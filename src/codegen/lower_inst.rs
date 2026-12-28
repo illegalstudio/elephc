@@ -52,6 +52,8 @@ mod enums;
 pub(super) mod exceptions;
 mod mixed_narrowing;
 mod scalar_param_guard;
+mod param_bind;
+pub(in crate::codegen) use param_bind::{emit_branch_if_refused, BIND_PARAM_HELPER};
 mod str_nul_guard;
 pub(in crate::codegen) use scalar_param_guard::{
     invoker_numeric_status_reg, INVOKER_FLOAT_PARAM_HELPER, INVOKER_INT_PARAM_HELPER,

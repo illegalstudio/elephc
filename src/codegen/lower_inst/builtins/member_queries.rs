@@ -250,6 +250,18 @@ pub(in crate::codegen::lower_inst) fn emit_is_callable_pointer_lookup(ctx: &mut 
 /// eval context and lets Magician answer, as PHP's `is_callable` sees every declared function.
 /// Outside an eval frame the context is null and the native answer (false) stands.
 fn emit_active_eval_frame_is_callable_fallback(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
+    emit_active_eval_frame_is_callable(ctx, |ctx, reg| ctx.load_value_to_reg(value, reg).map(drop))
+}
+
+/// Asks the active eval frame about the boxed value `load` puts in a register, when the native
+/// verdict in the integer result register is a miss. Leaves the final verdict there.
+///
+/// # Errors
+/// Returns only what `load` returns.
+pub(in crate::codegen::lower_inst) fn emit_active_eval_frame_is_callable<E>(
+    ctx: &mut FunctionContext<'_>,
+    load: impl Fn(&mut FunctionContext<'_>, &str) -> std::result::Result<(), E>,
+) -> std::result::Result<(), E> {
     if !crate::codegen::eval_callable_helpers::module_needs_eval_callable_descriptor_support(ctx.module) {
         return Ok(());
     }
@@ -260,11 +272,11 @@ fn emit_active_eval_frame_is_callable_fallback(ctx: &mut FunctionContext<'_>, va
     // -- a native hit stands; a miss asks the active eval frame, when there is one --
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &done);
     abi::emit_load_int_immediate(ctx.emitter, arg0, 0);
-    ctx.load_value_to_reg(value, arg1)?;
+    load(ctx, arg1)?;
     abi::emit_call_label(ctx.emitter, &target.extern_symbol("__elephc_eval_object_context"));
     abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
     abi::emit_reg_move(ctx.emitter, arg0, result);
-    ctx.load_value_to_reg(value, arg1)?;
+    load(ctx, arg1)?;
     abi::emit_call_label(ctx.emitter, &target.extern_symbol("__elephc_eval_is_callable"));
     match target.arch {
         Arch::AArch64 => {

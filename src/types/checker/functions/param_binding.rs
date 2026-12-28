@@ -67,6 +67,10 @@ impl Checker {
         if !by_ref && *expected == PhpType::Void && actual.codegen_repr() == PhpType::Mixed {
             return Ok(());
         }
+        // Only the runtime value tells whether a `mixed` argument is iterable; the call binds it.
+        if !by_ref && *expected == PhpType::Iterable && *actual == PhpType::Mixed {
+            return Ok(());
+        }
         if !by_ref && *expected == PhpType::DeclaredCallable {
             return self.require_declared_callable_arg(expected, actual, arg, env, context, owner);
         }
@@ -439,6 +443,15 @@ impl Checker {
         {
             self.record_scalar_guard_arg_site(span);
         }
+        // A nullable, union, `iterable` or `callable` parameter binds a runtime-typed argument through the
+        // binding guard, which can throw as well.
+        if matches!(expected, PhpType::Union(_) | PhpType::Iterable | PhpType::DeclaredCallable)
+            && matches!(actual, PhpType::Mixed | PhpType::Union(_))
+            && crate::types::param_binding::param_bind_spec(expected).is_some()
+            && crate::types::param_binding::runtime_bind_needed(expected, actual)
+        {
+            self.record_scalar_guard_arg_site(span);
+        }
         // A `mixed` argument bound to PHP's `array` contract is checked at run time as well
         // (`ParamBinding::ObjectGuard`). The optimizer has no entry check for an `array`
         // parameter, which a statically typed array always satisfies, so the argument is
@@ -457,6 +470,70 @@ impl Checker {
             )),
             None => Ok(()),
         }
+    }
+
+    /// Requires one collected argument to fit a declared variadic's element type, leaving the
+    /// decision to the call when only the runtime value can make it.
+    ///
+    /// A `mixed` or partly fitting union element is bound at run time, and so is a scalar PHP
+    /// converts in coercive mode. `storage_only` marks a by-reference or undeclared variadic,
+    /// whose elements are never converted.
+    ///
+    /// # Errors
+    /// Returns the ordinary argument mismatch when no value of `actual` can bind.
+    pub(crate) fn require_variadic_element_type(
+        &mut self,
+        expected: &PhpType,
+        actual: &PhpType,
+        arg: &Expr,
+        context: &str,
+        storage_only: bool,
+    ) -> Result<(), CompileError> {
+        use crate::types::param_binding::{
+            param_bind_spec, runtime_bind_needed, BIND_BOOL, BIND_FLOAT, BIND_INT, BIND_STRING,
+        };
+        let converts = param_bind_spec(expected)
+            .is_some_and(|spec| spec.flags & (BIND_INT | BIND_FLOAT | BIND_STRING | BIND_BOOL) != 0);
+        let scalar = |ty: &PhpType| matches!(ty,
+            PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False);
+        let bound_at_run_time = !storage_only
+            && param_bind_spec(expected).is_some()
+            && match actual {
+                PhpType::Mixed => true,
+                PhpType::Union(members) => members.iter().any(|member|
+                    !runtime_bind_needed(expected, member) || converts && scalar(member)),
+                _ => !self.strict_types && converts && scalar(actual)
+                    && !(matches!(arg.kind, ExprKind::StringLiteral(_))
+                        && matches!(classify_param_binding(expected, actual, arg),
+                            ParamBinding::Rejected | ParamBinding::TypeError(_))),
+            };
+        if bound_at_run_time {
+            return Ok(());
+        }
+        self.require_compatible_arg_type(expected, actual, arg.span, context)
+    }
+
+    /// Applies [`Self::require_strict_types_param_binding`] to one element a declared variadic
+    /// collects, and records the element when lowering must bind it at run time.
+    ///
+    /// Unlike a regular parameter, whose concrete arguments are converted where they are
+    /// lowered, an element of any other type than the declared one goes through the guard.
+    ///
+    /// # Errors
+    /// Returns the strict binding mismatch.
+    pub(crate) fn require_variadic_element_binding(
+        &mut self,
+        expected: &PhpType,
+        actual: &PhpType,
+        span: Span,
+        context: &str,
+    ) -> Result<(), CompileError> {
+        if crate::types::param_binding::param_bind_spec(expected).is_some()
+            && crate::types::param_binding::runtime_bind_needed(expected, actual)
+        {
+            self.record_scalar_guard_arg_site(span);
+        }
+        self.require_strict_types_param_binding(expected, actual, span, context)
     }
 
     /// Applies `declare(strict_types=1)` to the elements of fully static positional unpacks.

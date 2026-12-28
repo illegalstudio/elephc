@@ -32,7 +32,7 @@ pub(super) fn warn_indexed_ref_temporary(
     let scope = abi::symbol_scratch_reg(emitter);
     let mask = abi::tertiary_scratch_reg(emitter);
     abi::load_at_offset(emitter, scope, INVOKER_SCOPE_OFFSET);
-    abi::emit_load_int_immediate(emitter, mask, 3);
+    abi::emit_load_int_immediate(emitter, mask, CALLABLE_PROFILE_WARN_BY_REF);
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction(&format!("and {scope}, {scope}, {mask}"));      // isolate the invoker-private profile bits

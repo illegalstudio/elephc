@@ -189,6 +189,15 @@ pub(super) fn lower_positional_spread_args_with_signature(
     ctx.scalar_guard_deferral = previous_deferral;
 
     if sig.variadic.is_some() {
+        // Elements the variadic's declared type may convert or refuse are collected as
+        // `mixed` and bound after the regular parameters.
+        let spread_type = ctx.builder.value_php_type(spread_value.value).codegen_repr();
+        let element = match &spread_type {
+            PhpType::Array(element) => element.as_ref().clone(),
+            _ => PhpType::Mixed,
+        };
+        let unbound = !capture_values && super::bound_param_guards::bound_variadic_element(ctx, sig)
+            .is_some_and(|declared| crate::types::param_binding::runtime_bind_needed(&declared, &element));
         let tail_offset = regular_param_count.saturating_sub(spread_idx);
         let actual_count = positional_spread_actual_count_expr(
             &spread_expr,
@@ -215,13 +224,21 @@ pub(super) fn lower_positional_spread_args_with_signature(
         } else {
             lower_positional_spread_tail(
                 ctx,
-                sig,
                 &spread_expr,
                 tail_offset,
+                if unbound { PhpType::Array(Box::new(element)) } else { variadic_array_type(sig) },
                 args[spread_idx].span,
             )
         };
-        let tail = coerce_spread_variadic_array(ctx, sig, tail, args[spread_idx].span);
+        let expected = if unbound {
+            PhpType::Array(Box::new(PhpType::Mixed))
+        } else {
+            variadic_array_type(sig)
+        };
+        let tail = coerce_spread_variadic_array(ctx, expected, tail, args[spread_idx].span);
+        if unbound {
+            super::bound_param_guards::mark_unbound_unpacked_collector(ctx);
+        }
         operands.push(tail.value);
     }
 
@@ -481,12 +498,12 @@ fn lower_converted_hash_values(
     Some(emit_hash_values_as(ctx, source, element, spread.span))
 }
 
-/// Lowers a compiler-generated spread tail with the variadic slot's concrete element layout.
+/// Lowers a compiler-generated spread tail as a list of type `tail_type`.
 fn lower_positional_spread_tail(
     ctx: &mut LoweringContext<'_, '_>,
-    sig: &FunctionSig,
     spread: &Expr,
     offset: usize,
+    tail_type: PhpType,
     span: crate::span::Span,
 ) -> LoweredValue {
     let source = lower_expr(ctx, spread);
@@ -498,7 +515,7 @@ fn lower_positional_spread_tail(
         Some(Immediate::RuntimeCall(
             crate::ir::RuntimeCallTarget::Function(target),
         )),
-        variadic_array_type(sig),
+        tail_type,
         target.effects(),
         Some(span),
     )
@@ -545,14 +562,13 @@ fn positional_spread_actual_count_expr(
     }
 }
 
-/// Converts a sliced dynamic tail to the variadic slot's indexed storage representation.
+/// Converts a sliced dynamic tail to the `expected` collector's indexed storage representation.
 fn coerce_spread_variadic_array(
     ctx: &mut LoweringContext<'_, '_>,
-    sig: &FunctionSig,
+    expected: PhpType,
     tail: LoweredValue,
     span: crate::span::Span,
 ) -> LoweredValue {
-    let expected = variadic_array_type(sig);
     let actual = ctx.builder.value_php_type(tail.value).codegen_repr();
     let needs_mixed = matches!(expected.codegen_repr(), PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed)
         && !matches!(actual, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed);

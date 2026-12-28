@@ -27,6 +27,8 @@
 //!   after the message suffix and its receiver as the last operand (or reads the late-bound
 //!   called class). Only the cold path reads it: the receiver's class selects the message of
 //!   the method PHP runs, or the unchecked binding when that method accepts more.
+//! - The `m`/`M` modes carry any other declared type (nullable, union, class, `array`, ...):
+//!   `param_bind` binds them with one shared routine and the instruction yields the owned cell.
 //! - Descriptor invokers (calls through a callable value) have no `FunctionContext`; their
 //!   coercive `int`/`float` binding calls the module helpers `emit_invoker_numeric_param_helpers`
 //!   emits once from this same conversion code.
@@ -121,6 +123,9 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     let (Some(mode), Some(prefix), Some(suffix)) = (parts.next(), parts.next(), parts.next()) else {
         return Err(CodegenIrError::unsupported("malformed scalar_param_guard message".to_string()));
     };
+    if mode.starts_with(['m', 'M']) {
+        return lower_bind_guard(ctx, inst, value, mode, prefix, suffix);
+    }
     let rule = mode
         .chars()
         .next()
@@ -240,6 +245,56 @@ pub(in crate::codegen::lower_inst) fn lower_scalar_param_guard(
     Ok(())
 }
 
+/// Lowers the `m`/`M` modes: any declared type but a plain scalar, bound by the module routine.
+///
+/// The field before the prefix is the mode letter, the flags, `:` and the encoded
+/// `ParamBindSpec`; the instruction yields the owned bound cell. With the `p` flag the second
+/// operand is the argument number of a variadic element. The other flags and the operand order
+/// are the scalar modes'.
+fn lower_bind_guard(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    value: crate::ir::ValueId,
+    mode: &str,
+    prefix: &str,
+    suffix: &str,
+) -> Result<()> {
+    use crate::types::param_binding::ParamBindSpec;
+    let malformed = || CodegenIrError::unsupported(format!("malformed parameter binding {mode}"));
+    let (flags, spec) = mode.split_once(':').ok_or_else(malformed)?;
+    let (suffix, dispatch, reads_receiver) = match suffix.split_once('\u{1e}') {
+        Some((suffix, table)) => (suffix, OverrideDispatch::parse(ctx, table), table.starts_with('o')),
+        None => (suffix, None, false),
+    };
+    let mut variants = vec![super::param_bind::BindVariant {
+        spec: Some(ParamBindSpec::decode(spec).ok_or_else(malformed)?),
+        prefix: prefix.to_string(),
+        inst: inst.clone(),
+    }];
+    for group in dispatch.iter().flat_map(|dispatch| &dispatch.groups) {
+        let mut inst = inst.clone();
+        inst.span = group.site.or(inst.span);
+        variants.push(super::param_bind::BindVariant {
+            spec: (!group.accept).then(|| group.spec.clone().ok_or_else(malformed)).transpose()?,
+            prefix: group.prefix.clone(),
+            inst,
+        });
+    }
+    let position = flags.contains('p').then(|| inst.operands[1]);
+    let first = 1 + usize::from(position.is_some());
+    let end = inst.operands.len() - usize::from(reads_receiver);
+    let releases = if flags.contains('r') { inst.operands[first..end].to_vec() } else { Vec::new() };
+    let receiver = reads_receiver.then(|| *inst.operands.last().expect("guard receiver operand"));
+    super::param_bind::lower_param_bind_guard(
+        ctx, inst, value, &variants,
+        |ctx| dispatch.as_ref().map_or_else(
+            || Ok(Vec::new()),
+            |dispatch| emit_override_dispatch(ctx, dispatch, receiver),
+        ),
+        flags.starts_with('M'), suffix, position, &releases,
+    )
+}
+
 /// Emits the cold-path check (conversion, acceptance or `TypeError`) for one message prefix.
 #[allow(clippy::too_many_arguments)]
 fn emit_refusal_check(
@@ -277,6 +332,8 @@ struct OverrideGroup {
     prefix: String,
     /// Where the selected method declares the parameter (the `int` precision deprecation's site).
     site: Option<crate::span::Span>,
+    /// What the selected method's declaration accepts, for a guard of any other declared type.
+    spec: Option<crate::types::param_binding::ParamBindSpec>,
 }
 
 /// The per-class table EIR lowering appends to a guard whose overrides bind differently.
@@ -311,7 +368,8 @@ impl OverrideDispatch {
                     _ => None,
                 }
             });
-            (!class_ids.is_empty()).then_some(OverrideGroup { accept, class_ids, prefix, site })
+            let spec = fields.next().and_then(crate::types::param_binding::ParamBindSpec::decode);
+            (!class_ids.is_empty()).then_some(OverrideGroup { accept, class_ids, prefix, site, spec })
         }).collect::<Vec<_>>();
         (!groups.is_empty()).then_some(Self { late_static, groups })
     }
@@ -924,7 +982,7 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_string_argument(
 /// `__rt_sprintf_mixed_to_string` dispatches a compiled class through the same table and an
 /// eval-declared one through its eval context, and persists the text: its owner word (x0 on
 /// AArch64, rcx on x86_64) is the fresh copy the caller releases.
-fn emit_eval_aware_object_text(ctx: &mut FunctionContext<'_>, owner_slot: usize) {
+pub(in crate::codegen::lower_inst) fn emit_eval_aware_object_text(ctx: &mut FunctionContext<'_>, owner_slot: usize) {
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -1037,7 +1095,7 @@ fn emit_boxed_builtin_string_argument(
 }
 
 /// Converts the integer result register to a double in the float result register.
-fn emit_int_result_to_float(ctx: &mut FunctionContext<'_>) {
+pub(in crate::codegen::lower_inst) fn emit_int_result_to_float(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => ctx.emitter.instruction("scvtf d0, x0"),               // widen the integer argument to the float parameter
         Arch::X86_64 => ctx.emitter.instruction("cvtsi2sd xmm0, rax"),          // widen the integer argument to the float parameter
@@ -1423,6 +1481,17 @@ pub(in crate::codegen::lower_inst) fn emit_rejected_type_name(
     value: crate::ir::ValueId,
     null_label: &str,
 ) -> Result<()> {
+    ctx.load_value_to_result(value)?;
+    emit_rejected_cell_type_name(ctx, null_label);
+    Ok(())
+}
+
+/// Leaves PHP's name for the type of the cell in the integer result register in the string
+/// result registers; see [`emit_rejected_type_name`].
+pub(in crate::codegen::lower_inst) fn emit_rejected_cell_type_name(
+    ctx: &mut FunctionContext<'_>,
+    null_label: &str,
+) {
     let joined = ctx.next_label("scalar_param_guard_named");
     let object = ctx.next_label("scalar_param_guard_object");
     let boolean = ctx.next_label("scalar_param_guard_bool");
@@ -1433,7 +1502,6 @@ pub(in crate::codegen::lower_inst) fn emit_rejected_type_name(
     let word_labels: Vec<String> =
         words.iter().map(|_| ctx.next_label("scalar_param_guard_word")).collect();
     // -- message: dispatch on the rejected value's tag to PHP's type name --
-    ctx.load_value_to_result(value)?;
     emit_branch_if_null_cell(ctx, null_label);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     super::enums::emit_mixed_tag_branch(ctx, abi::int_result_reg(ctx.emitter), 6, &object);
@@ -1490,7 +1558,6 @@ pub(in crate::codegen::lower_inst) fn emit_rejected_type_name(
         abi::emit_jump(ctx.emitter, &joined);
     }
     ctx.emitter.label(&joined);
-    Ok(())
 }
 
 /// Loads a static type word into the string result registers.

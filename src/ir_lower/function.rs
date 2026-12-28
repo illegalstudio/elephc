@@ -1711,6 +1711,8 @@ pub(crate) struct ClosureCollector {
     pub(crate) boxed: bool,
     /// The declared scalar (or nullable scalar) each element is converted to on entry.
     pub(crate) element: Option<PhpType>,
+    /// The declared element type, which callers bind each collected argument to.
+    pub(crate) hint: Option<TypeExpr>,
 }
 
 /// Lowers one closure literal into an EIR function plus any nested closure functions.
@@ -1832,7 +1834,7 @@ fn lower_closure_function_with_signature(
     parent: &mut LoweringContext<'_, '_>,
     name: &str,
     params: &AstParams,
-    signature: FunctionSig,
+    mut signature: FunctionSig,
     body: &[Stmt],
     captures: &[(String, PhpType, bool)],
     logical_captures: &[(String, PhpType, bool)],
@@ -1841,6 +1843,12 @@ fn lower_closure_function_with_signature(
     callable_default: Option<Expr>,
     collector: ClosureCollector,
 ) -> FunctionSig {
+    if let (Some(index), Some(hint)) =
+        (crate::types::signatures::variadic_param_index(&signature), collector.hint)
+    {
+        signature.declared_params[index] = true;
+        signature.param_type_exprs[index] = Some(hint);
+    }
     closure_defaults::lower_helpers(parent, name, &signature);
     // Closure descriptors adapt boxed eval reference markers to the declared payload slot.
     // Keep the closure body on that same concrete ABI so descriptor and callee agree.

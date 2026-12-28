@@ -735,7 +735,9 @@ fn scalar_observation(inst: &crate::ir::Instruction) -> bool {
         && inst.result_type == IrType::I64 && inst.result_php_type == PhpType::Int)
         // A scalar parameter/return guard reads the tag and payload (converting an int or
         // float, naming the type when refusing) and never retains or frees the cell.
-        || (inst.op == Op::ScalarParamGuard && inst.operands.len() == 1)
+        // The binding guard instead returns a box, which can be the same cell retained.
+        || (inst.op == Op::ScalarParamGuard && inst.operands.len() == 1
+            && !matches!(inst.result_type, IrType::Heap(_)))
         || (inst.op == Op::Cast
         && matches!(
             (&inst.immediate, &inst.result_php_type),

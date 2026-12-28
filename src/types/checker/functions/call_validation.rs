@@ -1698,7 +1698,7 @@ impl Checker {
                         .copied()
                         .unwrap_or(false)
                     {
-                        self.require_strict_types_param_binding(
+                        self.require_variadic_element_binding(
                             expected_ty,
                             &actual_ty,
                             arg.span,
@@ -1717,11 +1717,15 @@ impl Checker {
                         &format!("{} variadic parameter ${}", callee_desc, vname),
                         variadic_by_ref,
                     )?;
-                    self.require_compatible_arg_type(
+                    self.require_variadic_element_type(
                         expected_ty,
                         &actual_ty,
-                        arg.span,
+                        arg,
                         &format!("{} variadic parameter ${}", callee_desc, vname),
+                        variadic_by_ref || !variadic_index
+                            .and_then(|index| sig.declared_params.get(index))
+                            .copied()
+                            .unwrap_or(false),
                     )?;
                     // Same list-to-hash rule as a regular declared parameter: a collected list
                     // is rebuilt as the element hash, or refused when no conversion exists.

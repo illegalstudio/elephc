@@ -76,26 +76,31 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
 
 /// Returns whether binding a builtin's runtime values to the callback's parameters can throw.
 ///
-/// The builtin passes container elements whose types are only known at run time, so a declared
-/// non-nullable `int`/`float`/`string`/`bool` parameter can reject one with `TypeError` even
+/// The builtin passes container elements whose types are only known at run time, so any declared
+/// by-value parameter other than `mixed` can reject one with `TypeError`, or convert it, even
 /// when the callback body is pure. Only a closure literal's parameters are visible here; a
 /// builtin's first-class callable is never checked, and any other callback (a user function's
 /// first-class callable, an alias) is assumed to declare one.
 pub(super) fn callback_binding_may_throw(callback: &Expr) -> bool {
-    let params = match &callback.kind {
-        ExprKind::Closure { params, .. } => params,
+    let checked = |hint: &Option<TypeExpr>, by_ref: bool| {
+        !by_ref
+            && hint.as_ref().is_some_and(|hint| {
+                !matches!(hint, TypeExpr::Named(name)
+                    if name.as_str().trim_start_matches('\\').eq_ignore_ascii_case("mixed"))
+            })
+    };
+    match &callback.kind {
+        ExprKind::Closure { params, variadic_type, variadic_by_ref, .. } => {
+            params.iter().any(|(_, hint, _, by_ref)| checked(hint, *by_ref))
+                || checked(variadic_type, *variadic_by_ref)
+        }
         // A builtin bound as a callback keeps its own argument rules: the runtime check only
         // covers user callables (a user function cannot reuse a builtin's name).
         ExprKind::FirstClassCallable(CallableTarget::Function(name)) => {
-            return crate::builtins::registry::lookup(name.as_str()).is_none();
+            crate::builtins::registry::lookup(name.as_str()).is_none()
         }
-        _ => return true,
-    };
-    params.iter().any(|(_, hint, default, by_ref)| {
-        !*by_ref
-            && matches!(hint, Some(TypeExpr::Int | TypeExpr::Float | TypeExpr::Str | TypeExpr::Bool))
-            && !matches!(default, Some(Expr { kind: ExprKind::Null, .. }))
-    })
+        _ => true,
+    }
 }
 
 /// Returns the callback operands and callback-free intrinsic effects for a typed runtime builtin.

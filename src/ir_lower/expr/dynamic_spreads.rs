@@ -310,7 +310,7 @@ fn bind_boxed_spread_args(
         }
         if check_in_order {
             // The rooted slot keeps the value alive if the check throws; the check borrows it.
-            let value = ctx.load_local(&state.slots[index], Some(span));
+            let mut value = ctx.load_local(&state.slots[index], Some(span));
             // A class-like parameter is checked at its turn too, so an earlier scalar
             // parameter's refusal (or `Stringable` conversion) comes first, as in PHP.
             if super::call_arg_coercion::boxed_slot_object_param(sig, index) {
@@ -318,9 +318,13 @@ fn bind_boxed_spread_args(
                 object_checked[index] = true;
             } else {
                 let guard_span = ctx.call_site_span.unwrap_or(span);
-                super::call_arg_coercion::check_boxed_slot_union_param(
+                if let Some(bound) = super::call_arg_coercion::check_boxed_slot_union_param(
                     ctx, sig, index, value, user_callee, guard_span,
-                );
+                ) {
+                    // PHP binds the converted value: it replaces the unpacked one in its slot.
+                    store_value_into_temp(ctx, &state.slots[index], PhpType::Mixed, bound, span);
+                    value = ctx.load_local(&state.slots[index], Some(span));
+                }
             }
             let source = super::scalar_param_guards::GuardSource::Unrecorded;
             if super::scalar_param_guards::guarded_scalar_param(ctx, sig, index, value.value, source).is_some() {
@@ -580,7 +584,7 @@ fn root_value(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> String {
 }
 
 /// Creates and publishes a refcounted temporary for same-frame exception cleanup.
-fn initialize_owned_slot(
+pub(super) fn initialize_owned_slot(
     ctx: &mut LoweringContext<'_, '_>,
     ty: PhpType,
     expr: &Expr,
@@ -591,14 +595,14 @@ fn initialize_owned_slot(
 }
 
 /// Creates a compiler-private local and initializes it using ordinary retaining-store semantics.
-fn initialize_slot(ctx: &mut LoweringContext<'_, '_>, ty: PhpType, expr: &Expr) -> String {
+pub(super) fn initialize_slot(ctx: &mut LoweringContext<'_, '_>, ty: PhpType, expr: &Expr) -> String {
     let slot = ctx.declare_hidden_temp(ty.clone());
     store_expr_into_temp(ctx, &slot, ty, expr, expr.span);
     slot
 }
 
 /// Retires one published temporary after all consumers have acquired their own references.
-fn retire_slot(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
+pub(super) fn retire_slot(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
     retire_owned_call_operand(ctx, ctx.local_slots[slot], span);
 }
 
@@ -620,7 +624,7 @@ fn retire_slot_after_call(ctx: &mut LoweringContext<'_, '_>, name: &str, span: S
 }
 
 /// Releases a published temporary early, leaving its (now empty) owner record for `retire_slot`.
-fn release_slot_keeping_owner(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
+pub(super) fn release_slot_keeping_owner(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
     ctx.emit_void(
         Op::ReleaseLocalSlot,
         Vec::new(),
@@ -811,7 +815,7 @@ fn set_flag(ctx: &mut LoweringContext<'_, '_>, slot: &str, span: Span) {
 }
 
 /// Compares scalar bookkeeping values with a typed EIR predicate.
-fn compare_ints(ctx: &mut LoweringContext<'_, '_>, left: ValueId, right: ValueId, predicate: CmpPredicate, span: Span) -> LoweredValue {
+pub(super) fn compare_ints(ctx: &mut LoweringContext<'_, '_>, left: ValueId, right: ValueId, predicate: CmpPredicate, span: Span) -> LoweredValue {
     ctx.emit_value(Op::ICmp, vec![left, right], Some(Immediate::CmpPredicate(predicate)),
         PhpType::Bool, Op::ICmp.default_effects(), Some(span))
 }
@@ -842,12 +846,12 @@ fn throw_expression(ctx: &mut LoweringContext<'_, '_>, class: &str, message: Exp
 }
 
 /// Connects a completed materialization branch to its continuation.
-fn branch(ctx: &mut LoweringContext<'_, '_>, target: BlockId) {
+pub(super) fn branch(ctx: &mut LoweringContext<'_, '_>, target: BlockId) {
     ctx.builder.terminate(Terminator::Br { target, args: Vec::new() });
 }
 
 /// Splits materialization control flow using a boolean EIR value.
-fn conditional(ctx: &mut LoweringContext<'_, '_>, cond: ValueId, then_target: BlockId, else_target: BlockId) {
+pub(super) fn conditional(ctx: &mut LoweringContext<'_, '_>, cond: ValueId, then_target: BlockId, else_target: BlockId) {
     ctx.builder.terminate(Terminator::CondBr {
         cond, then_target, then_args: Vec::new(), else_target, else_args: Vec::new(),
     });

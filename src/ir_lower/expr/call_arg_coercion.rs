@@ -1064,6 +1064,9 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
         if let Some(guarded) = guard_runtime_object_param(ctx, sig, index, value, arg) {
             return guarded;
         }
+        if let Some(bound) = guard_bound_param(ctx, sig, index, value, arg) {
+            return bound;
+        }
         if let Some(deferred) = defer_callable_param_check(ctx, sig, index, value, arg.span) {
             return deferred;
         }
@@ -1197,6 +1200,31 @@ fn guard_runtime_object_param(
     Some(emit_object_param_guard(ctx, sig, index, value, &boundary, arg.span))
 }
 
+/// Binds a runtime-typed argument to a nullable, union or `iterable` parameter, or defers that
+/// to the call's ordered parameter pass, which PHP runs after the last argument.
+fn guard_bound_param(
+    ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, value: LoweredValue, arg: &Expr,
+) -> Option<LoweredValue> {
+    let deferral = super::scalar_param_guards::deferred_guard_source(ctx, arg);
+    let source = deferral.unwrap_or(super::scalar_param_guards::GuardSource::Recorded(arg.span));
+    let source_type = argument_static_type(ctx, arg)
+        .unwrap_or_else(|| ctx.builder.value_php_type(value.value));
+    let declared = super::bound_param_guards::bound_param(
+        ctx, sig, index, value.value, source, &source_type,
+    )?;
+    let check = DeferredObjectParamCheck {
+        index, span: arg.span, reference_local: None, callable: false, bound: Some(declared.clone()),
+    };
+    if defer_param_check(ctx, sig, check) {
+        return Some(pin_evaluated_call_argument(ctx, value, arg.span));
+    }
+    if deferral.is_some() {
+        // No frame records the check (an unpacked element): the ordered pass finds it by type.
+        return Some(value);
+    }
+    Some(super::bound_param_guards::bind_param_value(ctx, sig, index, &declared, value, arg.span))
+}
+
 /// Emits the runtime class check of regular parameter `index` and, for raw object storage,
 /// unboxes the accepted value.
 fn emit_object_param_guard(
@@ -1324,6 +1352,7 @@ fn defer_reference_object_param_check(
         span: arg.span,
         reference_local: Some(name.clone()),
         callable: false,
+        bound: None,
     })
 }
 
@@ -1395,7 +1424,7 @@ pub(super) fn finish_deferred_object_param_checks(
 fn defer_object_param_check(
     ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, span: Span,
 ) -> bool {
-    let check = DeferredObjectParamCheck { index, span, reference_local: None, callable: false };
+    let check = DeferredObjectParamCheck { index, span, reference_local: None, callable: false, bound: None };
     defer_param_check(ctx, sig, check)
 }
 
@@ -1434,6 +1463,10 @@ pub(super) fn run_deferred_param_check(
         let (prefix, suffix) = param_error_text(ctx, sig, index, &param_ty, check.span);
         super::guard_declared_callable_value(ctx, lowered, &param_ty, prefix, &suffix, check.span);
         return value;
+    }
+    if let Some(declared) = &check.bound {
+        let bound = super::bound_param_guards::bind_param_value(ctx, sig, index, declared, lowered, check.span);
+        return root_evaluated_call_argument(ctx, bound, Span::dummy()).value;
     }
     let boundary = crate::types::object_boundary::declared_param_boundary(&param_ty)
         .expect("deferred object parameter check names a class-like or array parameter");
@@ -1504,7 +1537,7 @@ fn defer_callable_param_check(
     {
         return None;
     }
-    let check = DeferredObjectParamCheck { index, span, reference_local: None, callable: true };
+    let check = DeferredObjectParamCheck { index, span, reference_local: None, callable: true, bound: None };
     defer_param_check(ctx, sig, check).then(|| pin_evaluated_call_argument(ctx, value, span))
 }
 
@@ -1532,7 +1565,19 @@ pub(super) fn record_object_param_source(
         let lowered = lowered_value_from_id(ctx, value);
         return pin_evaluated_call_argument(ctx, lowered, source.span).value;
     }
+    let source_type = argument_static_type(ctx, source)
+        .unwrap_or_else(|| ctx.builder.value_php_type(value));
     let lowered = lowered_value_from_id(ctx, value);
+    if let Some(declared) = super::bound_param_guards::bound_param(
+        ctx, sig, index, value, super::scalar_param_guards::GuardSource::Unrecorded, &source_type,
+    ) {
+        let check = DeferredObjectParamCheck {
+            index, span: source.span, reference_local: None, callable: false, bound: Some(declared),
+        };
+        if defer_param_check(ctx, sig, check) {
+            return pin_evaluated_call_argument(ctx, lowered, source.span).value;
+        }
+    }
     defer_callable_param_check(ctx, sig, index, lowered, source.span)
         .map_or(value, |deferred| deferred.value)
 }
@@ -1551,7 +1596,7 @@ fn runtime_object_param_boundary(
 ///
 /// Locals retain their flow-sensitive PHP type even when their storage widened to a boxed
 /// Mixed cell; property and element places retain the declared property/element type.
-fn argument_static_type(
+pub(super) fn argument_static_type(
     ctx: &LoweringContext<'_, '_>,
     arg: &Expr,
 ) -> Option<PhpType> {
@@ -1726,7 +1771,7 @@ pub(super) fn unbox_callable_param_storage(
 
 /// Extracts a checked iterable's raw array, hash or Traversable pointer from a Mixed cell.
 /// The layout-neutral unbox acquires its payload before retiring the cell's source lease.
-fn unbox_iterable_param_storage(
+pub(super) fn unbox_iterable_param_storage(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
     span: Option<crate::span::Span>,
@@ -1815,6 +1860,9 @@ pub(super) fn check_boxed_slot_object_param(
 /// a `user_callee` an `iterable` or a `callable`. The slot keeps owning the value, also when the
 /// check throws.
 ///
+/// A nullable, union or `iterable` parameter of a `user_callee` is bound instead: the returned
+/// owned box holds the converted value and replaces the slot's.
+///
 /// A callee checks a `callable` again on entry, but only after the caller's other checks. An
 /// `iterable` is unboxed to a raw pointer below, so nothing after this could refuse a scalar.
 pub(super) fn check_boxed_slot_union_param(
@@ -1824,7 +1872,17 @@ pub(super) fn check_boxed_slot_union_param(
     value: LoweredValue,
     user_callee: bool,
     span: Span,
-) {
+) -> Option<LoweredValue> {
+    if user_callee {
+        let source_type = ctx.builder.value_php_type(value.value);
+        if let Some(declared) = super::bound_param_guards::bound_param(
+            ctx, sig, index, value.value, super::scalar_param_guards::GuardSource::Unrecorded, &source_type,
+        ) {
+            return Some(super::bound_param_guards::bind_boxed_param_value(
+                ctx, sig, index, &declared, value, span,
+            ));
+        }
+    }
     if user_callee && sig.declared_params.get(index).copied().unwrap_or(false) {
         let param_ty = sig.params[index].1.clone();
         if let Some(boundary) = crate::types::object_boundary::iterable_param_boundary(&param_ty) {
@@ -1832,7 +1890,7 @@ pub(super) fn check_boxed_slot_union_param(
             crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
                 ctx, value, &boundary, prefix, &suffix, false, span,
             );
-            return;
+            return None;
         }
         let callable = match &param_ty {
             PhpType::DeclaredCallable => true,
@@ -1842,10 +1900,11 @@ pub(super) fn check_boxed_slot_union_param(
         if callable {
             let (prefix, suffix) = param_error_text(ctx, sig, index, &param_ty, span);
             super::guard_declared_callable_value(ctx, value, &param_ty, prefix, &suffix, span);
-            return;
+            return None;
         }
     }
     guard_union_argument(ctx, sig, index, value, &Expr::new(ExprKind::Null, span));
+    None
 }
 
 /// Emits the `instanceof` test of [`guard_union_object_param`] and its refusal, leaving the
@@ -1965,7 +2024,7 @@ fn emit_object_param_check(
 ///
 /// Compiler-injected classes implement that coercion in their bodies; an `extern` function has
 /// its own nullable-string rejection path in the FFI lowering.
-fn internal_callee_handles_coercion(ctx: &LoweringContext<'_, '_>) -> bool {
+pub(super) fn internal_callee_handles_coercion(ctx: &LoweringContext<'_, '_>) -> bool {
     let Some(description) = ctx.call_description.as_deref() else {
         return false;
     };
@@ -2381,7 +2440,7 @@ pub(super) fn coerce_boxed_operands_to_params(
     let checked = |index: usize| prechecked.get(index).copied().unwrap_or(false);
     let object_checks = (0..limit)
         .filter(|index| boxed_slot_object_param(sig, *index) && !checked(*index))
-        .map(|index| DeferredObjectParamCheck { index, span, reference_local: None, callable: false })
+        .map(|index| DeferredObjectParamCheck { index, span, reference_local: None, callable: false, bound: None })
         .collect::<Vec<_>>();
     let mut operands =
         coerce_operands_to_params_with_checks(ctx, sig, operands, Some(sources), false, &object_checks);
@@ -2430,6 +2489,17 @@ pub(super) fn coerce_operands_to_params_with_checks(
     let regular_param_count = crate::types::call_args::regular_param_count(sig);
     let limit = operands.len().min(regular_param_count);
     let guard_span = ctx.call_site_span.unwrap_or_else(Span::dummy);
+    let unbound_collector = super::bound_param_guards::take_unbound_collector(ctx).filter(|_| operands.len() > limit);
+    // A runtime-typed operand of a nullable, union or `iterable` parameter no argument recorded
+    // (an unpacked element) is bound at its turn.
+    let bound_param = (0..limit).map(|index| {
+        let source = sources.and_then(|sources| sources.get(index)).copied()?;
+        let source_type = ctx.builder.value_php_type(operands[index]);
+        if object_checks.iter().any(|check| check.index == index) {
+            return None;
+        }
+        super::bound_param_guards::bound_param(ctx, sig, index, operands[index], source, &source_type)
+    }).collect::<Vec<_>>();
     let needs_guard = (0..limit)
         .map(|index| {
             let source = sources.map_or(GuardSource::Skip, |sources| {
@@ -2450,7 +2520,7 @@ pub(super) fn coerce_operands_to_params_with_checks(
         .map(|index| positional && needs_guard[index].is_some())
         .collect::<Vec<_>>();
     let needs_coercion = (0..limit)
-        .map(|index| (!deferred_positional[index]
+        .map(|index| bound_param[index].is_some() || (!deferred_positional[index]
             && (needs_guard[index].is_some() || operand_needs_param_coercion(ctx, sig, &operands, index)))
             || object_check(index).is_some() || callable_check(index).is_some())
         .collect::<Vec<_>>();
@@ -2461,7 +2531,8 @@ pub(super) fn coerce_operands_to_params_with_checks(
     // `int`/`float` binding, a string conversion) reads a borrowed value and never releases a
     // box an owner still points at.
     let publish = needs_coercion.iter().any(|needs| *needs)
-        || deferred_positional.iter().any(|deferred| *deferred);
+        || deferred_positional.iter().any(|deferred| *deferred)
+        || unbound_collector.is_some();
     if publish {
         // Source evaluation has completed, but any parameter conversion below can throw.
         // Publish the one last source value that did not need protection during source
@@ -2495,7 +2566,7 @@ pub(super) fn coerce_operands_to_params_with_checks(
     // The last operand whose check or conversion can throw. A string converted for it (or after
     // it) has nothing left to survive before the call, which roots it like any owned operand.
     let last_throwing_operand = (0..limit).rev().find(|index| {
-        needs_guard[*index].is_some() || needs_coercion[*index]
+        unbound_collector.is_some() || needs_guard[*index].is_some() || needs_coercion[*index]
             || (sig.ref_params.get(*index).copied().unwrap_or(false) && reference_check(*index).is_some())
     });
     for index in 0..limit {
@@ -2512,7 +2583,16 @@ pub(super) fn coerce_operands_to_params_with_checks(
         };
         let already_checked = sources.and_then(|sources| sources.get(index))
             .is_some_and(|source| matches!(source, GuardSource::Checked));
-        if !already_checked {
+        if let Some(declared) = &bound_param[index] {
+            emit_property_type_guards_before(ctx, index);
+            let lowered = lowered_value_from_id(ctx, operands[index]);
+            let bound = super::bound_param_guards::bind_param_value(
+                ctx, sig, index, declared, lowered, guard_span,
+            );
+            operands[index] = root_evaluated_call_argument(ctx, bound, Span::dummy()).value;
+            continue;
+        }
+        if !already_checked && object_checks.iter().all(|check| check.index != index || check.bound.is_none()) {
             let lowered = lowered_value_from_id(ctx, operands[index]);
             operands[index] = guard_union_argument(
                 ctx, sig, index, lowered, &Expr::new(ExprKind::Null, guard_span),
@@ -2648,6 +2728,14 @@ pub(super) fn coerce_operands_to_params_with_checks(
                     root_evaluated_call_argument(ctx, coerced, Span::dummy()).value;
             }
         }
+    }
+    if let Some(unpacked) = unbound_collector {
+        // The variadic comes last: its elements are bound once every regular parameter is.
+        let last = operands.len() - 1;
+        emit_property_type_guards_before(ctx, last);
+        let raw = lowered_value_from_id(ctx, operands[last]);
+        let bound = super::bound_param_guards::bind_variadic_collector(ctx, sig, raw, unpacked, guard_span);
+        operands[last] = root_evaluated_call_argument(ctx, bound, Span::dummy()).value;
     }
     operands
 }

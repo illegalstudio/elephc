@@ -129,20 +129,20 @@ echo call_user_func("str", box(new Name())), "\n";
     );
     assert_eq!(
         out,
-        "str(): Argument #1 ($s) must be of type string, null given\n\
-         str(): Argument #1 ($s) must be of type string, array given\n\
-         str(): Argument #1 ($s) must be of type string, Plain given\n\
+        "str(): Argument #1 ($s) must be of type string, null given, called in F on line 12\n\
+         str(): Argument #1 ($s) must be of type string, array given, called in F on line 12\n\
+         str(): Argument #1 ($s) must be of type string, Plain given, called in F on line 12\n\
          s:x\n\
-         num(): Argument #1 ($i) must be of type int, null given\n\
-         num(): Argument #1 ($i) must be of type int, array given\n\
-         num(): Argument #1 ($i) must be of type int, Plain given\n\
-         num(): Argument #1 ($i) must be of type int, string given\n\
-         flag(): Argument #1 ($b) must be of type bool, null given\n\
-         flag(): Argument #1 ($b) must be of type bool, array given\n\
-         flag(): Argument #1 ($b) must be of type bool, Plain given\n\
+         num(): Argument #1 ($i) must be of type int, null given, called in F on line 12\n\
+         num(): Argument #1 ($i) must be of type int, array given, called in F on line 12\n\
+         num(): Argument #1 ($i) must be of type int, Plain given, called in F on line 12\n\
+         num(): Argument #1 ($i) must be of type int, string given, called in F on line 12\n\
+         flag(): Argument #1 ($b) must be of type bool, null given, called in F on line 12\n\
+         flag(): Argument #1 ($b) must be of type bool, array given, called in F on line 12\n\
+         flag(): Argument #1 ($b) must be of type bool, Plain given, called in F on line 12\n\
          b:T\n\
          two(): Argument #2 ($b) must be of type string, array given, called in F on line 15\n\
-         {closure:F:16}(): Argument #1 ($x) must be of type int, string given\n\
+         {closure:F:16}(): Argument #1 ($x) must be of type int, string given, called in F on line 17\n\
          s:name\n"
     );
 }

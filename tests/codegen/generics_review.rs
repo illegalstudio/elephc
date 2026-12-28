@@ -28,10 +28,22 @@ run(false); run(true); run(0); run("");
     ));
 }
 
+/// Replaces the fixture's path in each `called in <path> on line N` suffix with `F`.
+fn name_call_file(out: &str) -> String {
+    let mut parts = out.split("called in ");
+    let mut named = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let rest = part.split_once("test.php").map_or(part, |(_, rest)| rest);
+        named.push_str("called in F");
+        named.push_str(rest);
+    }
+    named
+}
+
 /// Checks PHP-visible output and balanced ownership on all error paths.
 fn assert_clean(output: ProgramOutput, expected: &str) {
     assert!(output.success, "{}", output.stderr);
-    assert_eq!(output.stdout, expected, "{}", output.stderr);
+    assert_eq!(name_call_file(&output.stdout), expected, "{}", output.stderr);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
 
@@ -442,12 +454,24 @@ function run(mixed $c, mixed $x): void {
 $c = new Child(null);
 run($c, null); run($c, false); run($c, true); run($c, 0); run($c, ""); run($c, new stdClass());
 "#), concat!(
-        "accepted\n2\nNULL\n",
-        "C::__construct(): Argument #1 ($v) must be of type null, false given\n2\nNULL\n",
-        "C::__construct(): Argument #1 ($v) must be of type null, true given\n2\nNULL\n",
-        "C::__construct(): Argument #1 ($v) must be of type null, int given\n2\nNULL\n",
-        "C::__construct(): Argument #1 ($v) must be of type null, string given\n2\nNULL\n",
-        "C::__construct(): Argument #1 ($v) must be of type null, stdClass given\n2\nNULL\n",
+        "accepted\n",
+        "2\n",
+        "NULL\n",
+        "C::__construct(): Argument #1 ($v) must be of type null, false given, called in F on line 6\n",
+        "2\n",
+        "NULL\n",
+        "C::__construct(): Argument #1 ($v) must be of type null, true given, called in F on line 6\n",
+        "2\n",
+        "NULL\n",
+        "C::__construct(): Argument #1 ($v) must be of type null, int given, called in F on line 6\n",
+        "2\n",
+        "NULL\n",
+        "C::__construct(): Argument #1 ($v) must be of type null, string given, called in F on line 6\n",
+        "2\n",
+        "NULL\n",
+        "C::__construct(): Argument #1 ($v) must be of type null, stdClass given, called in F on line 6\n",
+        "2\n",
+        "NULL\n",
     ));
 }
 
@@ -465,10 +489,18 @@ function run(mixed $c, mixed $x): void {
 $c = new C(false);
 run($c, false); run($c, true); run($c, 0); run($c, new stdClass());
 "#), concat!(
-        "accepted\n2\nbool(false)\n",
-        "C::__construct(): Argument #1 ($v) must be of type false, true given\n2\nbool(false)\n",
-        "C::__construct(): Argument #1 ($v) must be of type false, int given\n2\nbool(false)\n",
-        "C::__construct(): Argument #1 ($v) must be of type false, stdClass given\n2\nbool(false)\n",
+        "accepted\n",
+        "2\n",
+        "bool(false)\n",
+        "C::__construct(): Argument #1 ($v) must be of type false, true given, called in F on line 5\n",
+        "2\n",
+        "bool(false)\n",
+        "C::__construct(): Argument #1 ($v) must be of type false, int given, called in F on line 5\n",
+        "2\n",
+        "bool(false)\n",
+        "C::__construct(): Argument #1 ($v) must be of type false, stdClass given, called in F on line 5\n",
+        "2\n",
+        "bool(false)\n",
     ));
 }
 
@@ -486,9 +518,10 @@ function run(mixed $c, mixed $x): void {
 $c = new C(); run($c, false); run($c, true); run($c, 0); run(new Wide(), true);
 "#), concat!(
         "accepted\n",
-        "C::m(): Argument #1 ($v) must be of type false, true given\n",
-        "C::m(): Argument #1 ($v) must be of type false, int given\n",
-        "bool(true)\naccepted\n",
+        "C::m(): Argument #1 ($v) must be of type false, true given, called in F on line 6\n",
+        "C::m(): Argument #1 ($v) must be of type false, int given, called in F on line 6\n",
+        "bool(true)\n",
+        "accepted\n",
     ));
 }
 
@@ -505,7 +538,13 @@ function run(mixed $callable, mixed $x): void {
 $c = new Child(null); $callback = $c->__construct(...);
 run($callback, 0); echo $c->calls, "\n";
 run($callback, null); echo $c->calls, "\n"; var_dump($c->v);
-"#), "C::__construct(): Argument #1 ($v) must be of type null, int given\n1\naccepted\n2\nNULL\n");
+"#), concat!(
+        "C::__construct(): Argument #1 ($v) must be of type null, int given, called in F on line 5\n",
+        "1\n",
+        "accepted\n",
+        "2\n",
+        "NULL\n",
+    ));
 }
 
 /// Named null arguments reject before construction and release earlier coerced string owners.
@@ -525,8 +564,12 @@ $c = new C("seed", null);
 run($c, new stdClass()); echo $c->calls, "|", $c->prefix, "\n"; var_dump($c->v);
 run($c, null); echo $c->calls, "|", $c->prefix, "\n"; var_dump($c->v);
 "#), concat!(
-        "C::__construct(): Argument #2 ($v) must be of type null, stdClass given\n",
-        "1|seed\nNULL\naccepted\n2|123\nNULL\n",
+        "C::__construct(): Argument #2 ($v) must be of type null, stdClass given, called in F on line 8\n",
+        "1|seed\n",
+        "NULL\n",
+        "accepted\n",
+        "2|123\n",
+        "NULL\n",
     ));
 }
 
@@ -546,9 +589,10 @@ run("accept_false", true);
 run([Child::class, "m"], true);
 run([Wide::class, "m"], true);
 "#), concat!(
-        "accept_false(): Argument #1 ($v) must be of type false, true given\n",
-        "C::m(): Argument #1 ($v) must be of type false, true given\n",
-        "wide\naccepted\n",
+        "accept_false(): Argument #1 ($v) must be of type false, true given, called in F on line 7\n",
+        "C::m(): Argument #1 ($v) must be of type false, true given, called in F on line 7\n",
+        "wide\n",
+        "accepted\n",
     ));
 }
 
@@ -564,5 +608,9 @@ function run(mixed $c): void {
     echo $c->calls, "\n"; var_dump($c->v);
 }
 $c = new C(null); run($c);
-"#), "C::__construct(): Argument #1 ($v) must be of type null, int given\n1\nNULL\n");
+"#), concat!(
+        "C::__construct(): Argument #1 ($v) must be of type null, int given, called in F on line 5\n",
+        "1\n",
+        "NULL\n",
+    ));
 }

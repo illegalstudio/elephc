@@ -33,6 +33,28 @@ fn test_example_class_typed_boundaries_compiles_and_runs() {
     );
 }
 
+/// Compiles and runs `examples/parameter-type-checks/main.php`: runtime-typed arguments bound
+/// to nullable, union, class, `iterable` and variadic parameters through callables and directly.
+#[test]
+fn test_example_parameter_type_checks_compiles_and_runs() {
+    let out = compile_and_run(include_str!("../../../examples/parameter-type-checks/main.php"));
+    assert_eq!(
+        out,
+        concat!(
+            "resize: 640 px\n",
+            "resize: auto 3\n",
+            "resize: Handlers::resize(): Argument #1 ($width) must be of type ?int, string given\n",
+            "tag: fast+2+1.5\n",
+            "tag: Handlers::tag(): Argument #2 must be of type string, array given\n",
+            "pay: 250 cents\n",
+            "pay: Handlers::pay(): Argument #1 ($amount) must be of type Money, int given\n",
+            "each: sum 3\n",
+            "each: Handlers::each(): Argument #1 ($items) must be of type Traversable|array, string given\n",
+            "640 px fast+2+1.5\n",
+        ),
+    );
+}
+
 /// Compiles and runs `examples/array-typed-parameters/main.php`: `mixed` values from decoded
 /// JSON and untyped constructor parameters reaching `array`, `?array` and `?Throwable`
 /// parameters, accepted or rejected with PHP's runtime `TypeError`.

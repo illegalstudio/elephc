@@ -33,8 +33,14 @@ use crate::names::Name;
 use crate::numeric_string::{scan_numeric_prefix, NumericScan};
 use crate::types::PhpType;
 
+mod bind_spec;
 mod union;
 mod native_selections;
+pub(crate) use bind_spec::{
+    is_plain_scalar, param_bind_spec, runtime_bound_param, ParamBindSpec, BIND_BOOL,
+    ANY_CLASS_SCOPE, BIND_CALLABLE, BIND_FALSE, BIND_FLOAT, BIND_INT, BIND_STRING,
+    PARAM_POSITION_MARK,
+};
 pub(crate) use native_selections::{
     native_selection_reference_receiver, native_selection_reference_receiver_type,
 };
@@ -139,6 +145,29 @@ pub(crate) fn runtime_scalar_guard_param(
         return None;
     }
     Some(declared)
+}
+
+/// Returns whether binding an argument of static type `actual` to `declared` must be decided at
+/// run time: some value of `actual` is not exactly a member of the declaration, so PHP converts
+/// or refuses it.
+///
+/// Class membership is left to the run-time test unless both sides name the same class.
+pub(crate) fn runtime_bind_needed(declared: &PhpType, actual: &PhpType) -> bool {
+    /// Returns whether every value of the single type `actual` is one `declared` names.
+    fn exact(declared: &PhpType, actual: &PhpType) -> bool {
+        let is_array = |ty: &PhpType| matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. });
+        match declared {
+            PhpType::Union(members) => members.iter().any(|member| exact(member, actual)),
+            PhpType::Bool => matches!(actual, PhpType::Bool | PhpType::False),
+            PhpType::Iterable => *actual == PhpType::Iterable || is_array(actual),
+            _ => declared == actual || is_array(declared) && is_array(actual),
+        }
+    }
+    match actual {
+        PhpType::Mixed => true,
+        PhpType::Union(members) => members.iter().any(|member| runtime_bind_needed(declared, member)),
+        _ => !exact(declared, actual),
+    }
 }
 
 /// Returns whether an argument of static type `actual` can hold a value PHP rejects for a

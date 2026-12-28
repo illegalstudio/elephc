@@ -6,7 +6,8 @@
 //!
 //! Key details:
 //! - The guard is one `ScalarParamGuard` instruction on the boxed argument, adding no basic
-//!   block; statically typed arguments, nullable parameters and builtins must not pay for it.
+//!   block; statically typed arguments and builtins must not pay for it.
+//! - Nullable, union, class and variadic declarations use its binding form, which owns a cell.
 
 use crate::ir::Op;
 
@@ -24,8 +25,8 @@ fn scalar_predicates(module: &crate::ir::Module, name: &str) -> usize {
         .count()
 }
 
-/// Verifies only the `mixed` argument bound to a non-nullable scalar parameter is checked:
-/// typed arguments, a `?string` parameter, a `= null` default and a builtin emit no predicate.
+/// Verifies a `mixed` argument bound to a scalar, `?string` or `= null` parameter is checked
+/// once, while typed arguments and a builtin emit no predicate.
 #[test]
 fn mixed_argument_to_scalar_parameter_is_guarded_only_where_needed() {
     let module = super::lower_source(
@@ -44,7 +45,7 @@ echo fromMixed("a"), fromString("b", 1), intoNullable(null), intoBuiltin("c");
     let from_mixed = module.functions.iter().find(|function| function.name == "fromMixed").unwrap();
     assert_eq!(from_mixed.blocks.len(), 1, "the guard must not split the caller's block");
     assert_eq!(scalar_predicates(&module, "fromString"), 0);
-    assert_eq!(scalar_predicates(&module, "intoNullable"), 0);
+    assert_eq!(scalar_predicates(&module, "intoNullable"), 2);
     assert_eq!(scalar_predicates(&module, "intoBuiltin"), 0);
 }
 
@@ -260,4 +261,36 @@ echo (new Named(Target::class))->getName(), get_class(newMixed("Plain", "a"));
     assert_eq!(ops_in(&module, "newMixed", Op::ScalarParamGuard), 1, "Plain is still checked");
     assert_eq!(ops_in(&module, "newMixed", Op::ObjectNew), 1, "Named keeps the generic dispatch");
     assert_eq!(ops_in(&module, "newMixed", Op::DynamicObjectNewMixed), 1);
+}
+
+/// Verifies every supported target emits one shared binding routine for nullable, union, class
+/// and variadic parameters, called by direct calls and by the descriptor invoker of a callable.
+#[test]
+fn declared_type_binding_uses_one_shared_routine_on_every_target() {
+    let source = r#"<?php
+class P {}
+function bound(?int $a, int|array $b, P $c, iterable $d, string ...$e): int { return 1; }
+function direct(mixed $v): int { return bound($v, $v, $v, $v, $v); }
+function through(string $name, mixed $v): mixed { return $name($v, $v, $v, $v, $v); }
+echo direct($argc), through($argv[0], $argc);
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source,
+            std::path::Path::new("main.php"),
+            std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        // The class parameter keeps its own object check on a direct call.
+        assert_eq!(scalar_predicates(&module, "direct"), 4, "{target}");
+        let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{target}: {error:?}"));
+        let named = |line: &&str| line.contains("__elephc_bind_param");
+        let defined = asm.lines().filter(named).filter(|line| line.trim_end().ends_with(':')).count();
+        let call = if target.ends_with("x86_64") { "call" } else { "bl" };
+        let calls = asm.lines().filter(named)
+            .filter(|line| line.split_whitespace().next() == Some(call)).count();
+        assert_eq!(defined, 1, "{target}: the routine is emitted once");
+        assert!(calls > 4 + 4, "{target}: both call forms bind through it, found {calls} calls");
+    }
 }

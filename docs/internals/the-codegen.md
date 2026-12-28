@@ -250,6 +250,8 @@ and link the resulting user object against the cached runtime object.
 | `src/codegen/value_placement.rs` | Stack/register placement for EIR values |
 | `src/codegen/callable_signatures.rs` | Shared EIR signature reconstruction for callable descriptors, native registration, and Fiber wrappers |
 | `src/codegen/runtime_callable_invoker.rs` | Generated uniform `(descriptor, argument array) -> Mixed` invoker trampolines |
+| `src/codegen/lower_inst/param_bind.rs` | The shared `__elephc_bind_param` routine and its per-declaration tables: run-time binding of nullable, class, `array`, `iterable`, `callable`, `object` and union parameters |
+| `src/codegen/lower_inst/param_bind/callable_scope.rs` | The non-public methods a `callable` parameter also accepts, listed per callee class |
 | `src/codegen_support/abi/` | Target ABI helpers for registers, calls, stack slots, symbols, and frame mechanics |
 | `src/codegen_support/arrays.rs` | Shared array metadata helpers used by EIR and runtime support |
 | `src/codegen_support/callable_descriptor.rs` | Callable descriptor layout, kind constants, and entry-slot loading |

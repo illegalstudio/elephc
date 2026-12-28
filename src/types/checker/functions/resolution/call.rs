@@ -757,11 +757,12 @@ impl Checker {
                         &format!("Function '{}' variadic parameter ${}", name, vname),
                         decl.variadic_by_ref,
                     )?;
-                    self.require_compatible_arg_type(
+                    self.require_variadic_element_type(
                         &elem_ty,
                         &ty,
-                        arg.span,
+                        arg,
                         &format!("Function '{}' variadic parameter ${}", name, vname),
+                        decl.variadic_by_ref,
                     )?;
                     if !decl.variadic_by_ref {
                         // A collected list is rebuilt as the element hash, or refused.
@@ -775,7 +776,7 @@ impl Checker {
                     // PHP applies `strict_types` to a variadic element exactly like a regular
                     // declared parameter, so the strict rejection runs here too; the coercive
                     // widenings `require_compatible_arg_type` allows are unchanged otherwise.
-                    self.require_strict_types_param_binding(
+                    self.require_variadic_element_binding(
                         &elem_ty,
                         &ty,
                         arg.span,

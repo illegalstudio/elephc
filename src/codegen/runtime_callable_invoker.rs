@@ -40,9 +40,11 @@ mod public_args;
 mod reference_args;
 pub(super) mod reference_return;
 mod string_return;
+mod bound_param_args;
 mod scalar_param_args;
 mod tagged_args;
 
+pub(in crate::codegen) use bound_param_args::BoundParameter;
 pub(in crate::codegen) use scalar_param_args::InvokerScalarGuards;
 
 pub(crate) use string_return::function_returns_owned_string;
@@ -80,13 +82,16 @@ use crate::types::{FunctionSig, PhpType};
 /// the low two bits so a cached invoker shared with ordinary dynamic calls can decide at runtime
 /// without colliding with the negative scope ids.
 pub(super) const CALLABLE_PROFILE_WARN_BY_REF: i64 = 2;
+/// Private profile bit: the program's own source makes this call, so a parameter `TypeError`
+/// names the calling file and line. A callback a builtin invokes leaves it clear.
+pub(super) const CALLABLE_PROFILE_SOURCE_CALL: i64 = 1;
 
 const INVOKER_DESCRIPTOR_OFFSET: usize = 8;
 const INVOKER_CONCAT_OFFSET: usize = 16;
 /// Spill slot for the boxed argument container across the eval exception-boundary `setjmp`.
 const INVOKER_ARG_ARRAY_OFFSET: usize = 24;
 /// Invocation profile: weak class id/global -1, or strict -class_id-3/global -2.
-const INVOKER_SCOPE_OFFSET: usize = 32;
+pub(super) const INVOKER_SCOPE_OFFSET: usize = 32;
 /// First frame slot of the callee-saved register save area (issue #487).
 /// Placed after descriptor/concat/arg-array so the eval boundary path can reuse those slots.
 const INVOKER_SAVED_REGS_OFFSET: usize = 40;
@@ -97,8 +102,13 @@ const INVOKER_SAVED_REGS_END: usize = INVOKER_SAVED_REGS_OFFSET + INVOKER_CALLEE
 /// Guard records follow the saved registers and own conversions through native exception unwinding.
 const INVOKER_ARGUMENT_GUARD: usize = INVOKER_SAVED_REGS_END + EXCEPTION_GUARD_SLOT_SIZE - 8;
 const INVOKER_RESULT_GUARD: usize = INVOKER_ARGUMENT_GUARD + EXCEPTION_GUARD_SLOT_SIZE;
+/// The file pointer, file length and line the invocation published, for a guarded invoker.
+/// Binding a parameter can run `__toString()`, which publishes its own call sites.
+pub(super) const INVOKER_CALL_FILE_OFFSET: usize = INVOKER_RESULT_GUARD + 8;
+pub(super) const INVOKER_CALL_FILE_LEN_OFFSET: usize = INVOKER_CALL_FILE_OFFSET + 8;
+pub(super) const INVOKER_CALL_LINE_OFFSET: usize = INVOKER_CALL_FILE_LEN_OFFSET + 8;
 /// The frame footer follows both guards with target-required stack alignment.
-const INVOKER_FRAME_SIZE: usize = (INVOKER_RESULT_GUARD + 16 + 15) & !15;
+const INVOKER_FRAME_SIZE: usize = (INVOKER_CALL_LINE_OFFSET + 16 + 15) & !15;
 const INVOKER_BOUNDARY_FRAME_SIZE: usize = INVOKER_FRAME_SIZE + TRY_HANDLER_SLOT_SIZE + 16;
 const INVOKER_BOUNDARY_BASE_OFFSET: usize = INVOKER_BOUNDARY_FRAME_SIZE - 16;
 
@@ -173,6 +183,8 @@ struct InvokerEmitContext {
     scalar_guards: Option<InvokerScalarGuards>,
     /// The declared scalar parameter currently being decoded, when it is checked.
     scalar_parameter: Option<scalar_param_args::ScalarParameter>,
+    /// The parameter of any other declared type currently being decoded, when it is checked.
+    bound_parameter: Option<BoundParameter>,
 }
 
 impl InvokerEmitContext {
@@ -197,6 +209,7 @@ impl InvokerEmitContext {
             literal_parameter: None,
             scalar_guards: None,
             scalar_parameter: None,
+            bound_parameter: None,
         }
     }
 
@@ -217,6 +230,16 @@ impl InvokerEmitContext {
             .is_some()
             .then(|| scalar_param_args::select(sig, index))
             .flatten();
+        self.bound_parameter = self.bound_parameter_at(index);
+        if self.bound_parameter.is_some() {
+            // The shared binding routine covers a literal `false`/`null` declaration too.
+            self.literal_parameter = None;
+        }
+    }
+
+    /// Returns the binding of parameter `index`, when this invoker performs one.
+    fn bound_parameter_at(&self, index: usize) -> Option<BoundParameter> {
+        self.scalar_guards.as_ref()?.bindings.get(index).cloned().flatten()
     }
 
     /// Allocates a deterministic local label for generated branches.
@@ -277,6 +300,19 @@ pub(super) fn prepare_invoker_owner_visitor(
     visitor
 }
 
+/// Copies the call site the invocation published into the invoker's frame.
+fn save_invocation_site(emitter: &mut Emitter) {
+    let scratch = abi::secondary_scratch_reg(emitter);
+    for (symbol, offset) in [
+        ("_php_diagnostic_file", INVOKER_CALL_FILE_OFFSET),
+        ("_php_diagnostic_file_len", INVOKER_CALL_FILE_LEN_OFFSET),
+        ("_php_diagnostic_line", INVOKER_CALL_LINE_OFFSET),
+    ] {
+        abi::emit_load_symbol_to_reg(emitter, scratch, symbol, 0);
+        abi::store_at_offset(emitter, scratch, offset);
+    }
+}
+
 /// Bounds every invoker's owners; eval receives a pending throw while native callers rethrow it.
 fn emit_runtime_callable_invoker_impl(
     emitter: &mut Emitter,
@@ -328,6 +364,9 @@ fn emit_runtime_callable_invoker_impl(
         abi::int_arg_reg_name(emitter.target, 2),
         INVOKER_SCOPE_OFFSET,
     );
+    if ctx.scalar_guards.is_some() {
+        save_invocation_site(emitter);
+    }
     ctx.argument_owners.link_frame(emitter, &owner_visitor);
     emit_invoker_exception_boundary_push(
         emitter,
@@ -766,6 +805,7 @@ fn emit_loaded_indexed_array_callback_call(
 
     ctx.literal_parameter = None;
     ctx.scalar_parameter = None;
+    ctx.bound_parameter = None;
 
     if shape.hidden_argc {
         // The invoker synthesizes argc from the container length; it never consumes a user slot.
@@ -843,11 +883,21 @@ fn emit_loaded_indexed_array_callback_call(
         emit_scale_index_to_offset(emitter, offset_reg, index_reg, elem_size);
         emit_add_reg(emitter, data_reg, offset_reg);
         load_array_element_to_result(emitter, &elem_ty, data_reg, 0);
-        let (stored_ty, boxed_to_mixed) =
-            coerce_current_value_to_target(emitter, ctx, data, &elem_ty, Some(&variadic_elem_ty));
-        if !boxed_to_mixed {
-            abi::emit_incref_if_refcounted(emitter, &stored_ty);
-        }
+        let binding = ctx.bound_parameter_at(owner_index)
+            .filter(|_| matches!(elem_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)));
+        let stored_ty = if let Some(parameter) = binding {
+            bound_param_args::bind_variadic_element(
+                emitter, ctx, data, &parameter, &variadic_elem_ty,
+                bound_param_args::ArgumentPosition::Register(tail_index_reg, source_base),
+            )
+        } else {
+            let (stored_ty, boxed_to_mixed) =
+                coerce_current_value_to_target(emitter, ctx, data, &elem_ty, Some(&variadic_elem_ty));
+            if !boxed_to_mixed {
+                abi::emit_incref_if_refcounted(emitter, &stored_ty);
+            }
+            stored_ty
+        };
         abi::emit_load_temporary_stack_slot(emitter, peek_reg, 0);
         emitter.instruction(&format!("mov {}, {}", index_reg, tail_index_reg)); // dest index starts after the synthesized count prefix
         emit_add_usize_if_nonzero(emitter, index_reg, prefix);
@@ -982,6 +1032,7 @@ fn emit_loaded_assoc_array_callback_call(
 
     ctx.literal_parameter = None;
     ctx.scalar_parameter = None;
+    ctx.bound_parameter = None;
     if shape.hidden_argc {
         public_args::push_arg_count_from_reg(emitter, count_reg);
         arg_types.push(PhpType::Int);
@@ -1971,6 +2022,11 @@ fn push_loaded_array_element_arg(
     ctx: &mut InvokerEmitContext,
     data: &mut DataSection,
 ) -> PhpType {
+    if ctx.bound_parameter.is_some()
+        && matches!(source_elem_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+    {
+        return push_materialized_mixed_hash_value_arg(target_ty, false, emitter, ctx, data);
+    }
     let (pushed_ty, boxed_to_mixed) =
         owned_value_args::coerce(emitter, ctx, data, source_elem_ty, target_ty);
     if !boxed_to_mixed {
@@ -2709,8 +2765,31 @@ fn push_loaded_mixed_hash_value_ref_arg(
     PhpType::Int
 }
 
-/// Coerces and pushes a materialized boxed Mixed hash value.
+/// Binds, coerces and pushes a materialized boxed Mixed value.
+///
+/// A parameter with a checked declared type is bound first, which always yields an owned cell.
 fn push_materialized_mixed_hash_value_arg(
+    target_ty: Option<&PhpType>,
+    release_source_mixed_after_coerce: bool,
+    emitter: &mut Emitter,
+    ctx: &mut InvokerEmitContext,
+    data: &mut DataSection,
+) -> PhpType {
+    let mut owned = release_source_mixed_after_coerce;
+    if let Some(parameter) = ctx.bound_parameter.clone() {
+        bound_param_args::bind(
+            emitter, ctx, data, &parameter, owned, bound_param_args::ArgumentPosition::Declared,
+        );
+        owned = true;
+    }
+    let pushed_ty = coerce_owned_mixed(target_ty, owned, emitter, ctx, data);
+    abi::emit_push_result_value(emitter, &pushed_ty);
+    pushed_ty
+}
+
+/// Converts the boxed value in the integer result register to `target_ty`'s storage with an
+/// owner of its own, consuming the source cell when `release_source_mixed_after_coerce`.
+fn coerce_owned_mixed(
     target_ty: Option<&PhpType>,
     release_source_mixed_after_coerce: bool,
     emitter: &mut Emitter,
@@ -2740,7 +2819,6 @@ fn push_materialized_mixed_hash_value_arg(
         ctx.argument_owners.clear_coercion_source(emitter);
         release_preserved_mixed_after_arg_coercion(emitter, &pushed_ty);
     }
-    abi::emit_push_result_value(emitter, &pushed_ty);
     pushed_ty
 }
 
@@ -2859,8 +2937,11 @@ fn push_default_value_arg(
     let source_ty = emit_default_to_result(index, target_ty, emitter, ctx, data);
     if source_ty.codegen_repr() == PhpType::Mixed {
         // Native EIR helpers return one owned box. Reuse the same transfer path
-        // as owned hash cells when a typed slot borrows the unboxed payload.
-        return push_materialized_mixed_hash_value_arg(target_ty, true, emitter, ctx, data);
+        // as owned hash cells when a typed slot borrows the unboxed payload. The compiler
+        // already checked the default against the declared type, so it is not bound again.
+        let pushed_ty = coerce_owned_mixed(target_ty, true, emitter, ctx, data);
+        abi::emit_push_result_value(emitter, &pushed_ty);
+        return pushed_ty;
     }
     let pushed_ty = if (source_ty.is_refcounted() || owned_runtime_string)
         && target_ty.is_some_and(|ty| ty.codegen_repr() == PhpType::Mixed)
@@ -3115,7 +3196,8 @@ fn coerce_result_to_type(
             PhpType::Str => {
                 abi::emit_call_label(emitter, "__rt_mixed_cast_string");
             }
-            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Object(_) => {
+            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Object(_)
+            | PhpType::Iterable => {
                 abi::emit_call_label(emitter, "__rt_mixed_unbox");
                 match emitter.target.arch {
                     Arch::AArch64 => emitter.instruction("mov x0, x1"),         // move the unboxed container pointer into the integer result
@@ -3165,6 +3247,7 @@ fn can_coerce_result_to_type(source_ty: &PhpType, target_ty: &PhpType) -> bool {
                 | PhpType::Array(_)
                 | PhpType::AssocArray { .. }
                 | PhpType::Object(_)
+                | PhpType::Iterable
                 | PhpType::Void
                 | PhpType::Mixed
                 | PhpType::Union(_)
@@ -3438,6 +3521,8 @@ pub(crate) fn variadic_collector_accepts_named_entries(sig: &FunctionSig) -> boo
 fn invoker_variadic_elem_ty(sig: &FunctionSig, container_elem_ty: &PhpType) -> PhpType {
     crate::types::signatures::variadic_param_index(sig)
         .and_then(|index| match &sig.params[index].1 {
+            // A declared `callable` keeps its boxed PHP value, so the array is stamped as boxed.
+            PhpType::Array(elem) if **elem == PhpType::DeclaredCallable => Some(PhpType::Mixed),
             PhpType::Array(elem) => Some((**elem).clone()),
             PhpType::Iterable => Some(PhpType::Mixed),
             _ => None,
@@ -3457,7 +3542,11 @@ fn emit_loaded_assoc_variadic_array_arg(
     ctx: &mut InvokerEmitContext,
     data: &mut DataSection,
 ) -> PhpType {
-    let variadic_elem_ty = invoker_variadic_elem_ty(sig, elem_ty);
+    // A nullable-int element has no inline hash payload: its entries are boxed or `null`.
+    let variadic_elem_ty = match invoker_variadic_elem_ty(sig, elem_ty) {
+        elem if elem.codegen_repr() == PhpType::TaggedScalar => PhpType::Mixed,
+        elem => elem,
+    };
     let variadic_ty = PhpType::AssocArray {
         key: Box::new(PhpType::Mixed),
         value: Box::new(variadic_elem_ty.clone()),
@@ -3483,6 +3572,7 @@ fn emit_loaded_assoc_variadic_array_arg(
         shape.visible_regular,
         shape.collector_prefix(),
         variadic_param_is_by_ref(sig),
+        shape.variadic_owner_index(),
         emitter,
         ctx,
         data,
@@ -3499,6 +3589,7 @@ fn emit_loaded_assoc_variadic_entries(
     skip_param_names_before: usize,
     first_numeric_key: usize,
     preserve_references: bool,
+    owner_index: usize,
     emitter: &mut Emitter,
     ctx: &mut InvokerEmitContext,
     data: &mut DataSection,
@@ -3512,7 +3603,10 @@ fn emit_loaded_assoc_variadic_entries(
     const VALUE_HI_OFF: usize = 40;
     const VALUE_TAG_OFF: usize = 48;
     const NUMERIC_KEY_OFF: usize = 56;
+    const BOUND_OFF: usize = 64;
+    const POSITION_OFF: usize = 72;
 
+    let binding = ctx.bound_parameter_at(owner_index);
     let loop_label = ctx.next_label("assoc_variadic_loop");
     let done_label = ctx.next_label("assoc_variadic_done");
     let skip_label = ctx.next_label("assoc_variadic_skip");
@@ -3593,6 +3687,12 @@ fn emit_loaded_assoc_variadic_entries(
     // -- numeric keys: skip the consumed prefix, renumber the rest compactly --
     emitter.label(&numeric_key_label);
     emit_skip_if_consumed_numeric_key(skip_numeric_before, &skip_label, emitter);
+    // Position of this argument for a refusal: the regular parameters, then the collected
+    // positional entries. A named entry reports the next positional number.
+    let position_base = skip_numeric_before as i64 + 1 - first_numeric_key as i64;
+    if binding.is_some() {
+        emit_variadic_entry_position(NUMERIC_KEY_OFF, POSITION_OFF, position_base, emitter);
+    }
     emit_use_next_variadic_numeric_key(KEY_PTR_OFF, KEY_LEN_OFF, NUMERIC_KEY_OFF, emitter);
     abi::emit_jump(emitter, &insert_label);
 
@@ -3601,9 +3701,36 @@ fn emit_loaded_assoc_variadic_entries(
     for (param_name, _) in sig.params.iter().take(skip_param_names_before) {
         emit_skip_if_key_matches_param(param_name, &skip_label, emitter, data);
     }
+    if binding.is_some() {
+        emit_variadic_entry_position(NUMERIC_KEY_OFF, POSITION_OFF, position_base, emitter);
+    }
 
     // -- insert the surviving entry into the variadic hash --
     emitter.label(&insert_label);
+    let inserted_label = ctx.next_label("assoc_variadic_inserted");
+    if let Some(parameter) = &binding {
+        // -- bind the entry to the declared element type; the collector is rooted meanwhile --
+        let (lo, hi, tag) = raw_hash_value_regs(emitter);
+        abi::emit_load_temporary_stack_slot(emitter, abi::int_result_reg(emitter), SCRATCH_BYTES);
+        ctx.argument_owners.record_result(owner_index, emitter);
+        abi::emit_load_temporary_stack_slot(emitter, lo, VALUE_LO_OFF);
+        abi::emit_load_temporary_stack_slot(emitter, hi, VALUE_HI_OFF);
+        abi::emit_load_temporary_stack_slot(emitter, tag, VALUE_TAG_OFF);
+        emit_box_loaded_hash_value_as_owned_mixed(emitter, ctx);
+        bound_param_args::bind(
+            emitter, ctx, data, parameter, true,
+            bound_param_args::ArgumentPosition::Stack(POSITION_OFF),
+        );
+        abi::emit_store_to_sp(emitter, abi::int_result_reg(emitter), BOUND_OFF);
+        abi::emit_call_label(emitter, "__rt_mixed_unbox");
+        let (tag, lo, hi) = match emitter.target.arch {
+            Arch::AArch64 => ("x0", "x1", "x2"),
+            Arch::X86_64 => ("rax", "rdi", "rdx"),
+        };
+        abi::emit_store_to_sp(emitter, tag, VALUE_TAG_OFF);
+        abi::emit_store_to_sp(emitter, lo, VALUE_LO_OFF);
+        abi::emit_store_to_sp(emitter, hi, VALUE_HI_OFF);
+    }
     emit_insert_assoc_variadic_entry(
         SCRATCH_BYTES,
         KEY_PTR_OFF,
@@ -3611,15 +3738,68 @@ fn emit_loaded_assoc_variadic_entries(
         VALUE_LO_OFF,
         VALUE_HI_OFF,
         VALUE_TAG_OFF,
-        &loop_label,
+        if binding.is_some() { &inserted_label } else { &loop_label },
         emitter,
         ctx,
     );
+    if binding.is_some() {
+        // -- the hash holds its own reference to the payload: the bound cell can go --
+        emitter.label(&inserted_label);
+        abi::emit_load_temporary_stack_slot(emitter, abi::int_result_reg(emitter), SCRATCH_BYTES);
+        ctx.argument_owners.record_result(owner_index, emitter);
+        abi::emit_load_temporary_stack_slot(emitter, abi::int_result_reg(emitter), BOUND_OFF);
+        abi::emit_decref_if_refcounted(emitter, &PhpType::Mixed);
+        abi::emit_jump(emitter, &loop_label);
+    }
 
     emitter.label(&skip_label);
     abi::emit_jump(emitter, &loop_label);
     emitter.label(&done_label);
     abi::emit_release_temporary_stack(emitter, SCRATCH_BYTES);
+}
+
+/// Stores the one-based PHP argument position of the entry about to be collected.
+fn emit_variadic_entry_position(
+    numeric_key_off: usize,
+    position_off: usize,
+    base: i64,
+    emitter: &mut Emitter,
+) {
+    let scratch = abi::symbol_scratch_reg(emitter);
+    abi::emit_load_temporary_stack_slot(emitter, scratch, numeric_key_off);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("add {scratch}, {scratch}, #{base}")); // regular parameters plus the entries already collected
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("add {scratch}, {base}"));             // regular parameters plus the entries already collected
+        }
+    }
+    abi::emit_store_to_sp(emitter, scratch, position_off);
+}
+
+/// Boxes the raw hash value in `raw_hash_value_regs` into one owned Mixed cell, reading the
+/// value behind an invoker reference marker and retaining an already boxed cell.
+fn emit_box_loaded_hash_value_as_owned_mixed(emitter: &mut Emitter, ctx: &mut InvokerEmitContext) {
+    let direct = ctx.next_label("hash_owned_direct_marker");
+    let marker = ctx.next_label("hash_owned_boxed_marker");
+    let boxed = ctx.next_label("hash_owned_boxed");
+    let done = ctx.next_label("hash_owned_done");
+    let (lo, hi, tag) = raw_hash_value_regs(emitter);
+    emit_branch_if_invoker_ref_cell_tag(tag, &direct, emitter);
+    emit_branch_if_boxed_invoker_ref_cell(lo, tag, &marker, emitter, ctx);
+    emit_branch_if_hash_value_tag(tag, 7, &boxed, emitter);
+    box_raw_hash_value_to_mixed_result(emitter);
+    abi::emit_jump(emitter, &done);
+    emitter.label(&boxed);
+    move_raw_hash_value_lo_to_result(emitter);
+    abi::emit_incref_if_refcounted(emitter, &PhpType::Mixed);
+    abi::emit_jump(emitter, &done);
+    emitter.label(&marker);
+    load_boxed_invoker_ref_cell_to_raw_regs(lo, hi, emitter);
+    emitter.label(&direct);
+    emit_box_raw_invoker_ref_cell_value_as_mixed(lo, hi, emitter, ctx);
+    emitter.label(&done);
 }
 
 /// Skips numeric keys consumed by fixed parameters.
@@ -3727,6 +3907,8 @@ fn emit_insert_assoc_variadic_entry(
             emitter.instruction(&format!("b.eq {}", value_string_label));       // strings must be persisted before insertion
             emitter.instruction("cmp x5, #11");                                 // managed PHP references must keep their shared cell
             emitter.instruction(&format!("b.eq {}", value_ref_label));          // retain the cell for the variadic hash
+            emitter.instruction("cmp x5, #10");                                 // a Closure descriptor is reference counted too
+            emitter.instruction(&format!("b.eq {}", value_ref_label));          // retain it for the variadic hash
             emitter.instruction("cmp x5, #4");                                  // tags below 4 are plain scalar payloads
             emitter.instruction(&format!("b.lo {}", value_scalar_label));       // scalars are inserted unchanged
             emitter.instruction("cmp x5, #7");                                  // check the refcounted tag range's upper bound
@@ -3770,6 +3952,8 @@ fn emit_insert_assoc_variadic_entry(
             emitter.instruction(&format!("je {}", value_string_label));         // strings must be persisted before insertion
             emitter.instruction("cmp r9, 11");                                  // managed PHP references must keep their shared cell
             emitter.instruction(&format!("je {}", value_ref_label));            // retain the cell for the variadic hash
+            emitter.instruction("cmp r9, 10");                                  // a Closure descriptor is reference counted too
+            emitter.instruction(&format!("je {}", value_ref_label));            // retain it for the variadic hash
             emitter.instruction("cmp r9, 4");                                   // tags below 4 are plain scalar payloads
             emitter.instruction(&format!("jl {}", value_scalar_label));         // scalars are inserted unchanged
             emitter.instruction("cmp r9, 7");                                   // check the refcounted tag range's upper bound

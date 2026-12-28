@@ -34,7 +34,13 @@ pub(super) fn lower_named_variadic_tail_array(
     let count_metadata = crate::func_args::sig_collects_optional_arg_count(sig);
     let variadic_count = tail.iter().filter(|source| source.param_idx().is_none()).count()
         + usize::from(count_metadata);
-    let array_ty = variadic_array_type(sig);
+    let unbound = tail_defers_binding(ctx, sig, tail);
+    let array_ty = if unbound {
+        super::bound_param_guards::mark_unbound_collector(ctx);
+        PhpType::Array(Box::new(PhpType::Mixed))
+    } else {
+        variadic_array_type(sig)
+    };
     let array = ctx.emit_value(
         Op::ArrayNew,
         Vec::new(),
@@ -77,6 +83,20 @@ pub(super) fn lower_named_variadic_tail_array(
     array
 }
 
+/// Returns whether the collected sources of a named-argument plan are bound to the variadic's
+/// declared element type only after the regular parameters.
+fn tail_defers_binding(
+    ctx: &LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    tail: &[crate::types::call_args::PlannedSourceValue],
+) -> bool {
+    let collected = tail.iter()
+        .filter(|source| source.param_idx().is_none())
+        .map(|source| source.expr())
+        .collect::<Vec<_>>();
+    super::bound_param_guards::defers_variadic_binding(ctx, sig, &collected)
+}
+
 /// Builds an associative variadic tail when unknown named args must keep string keys.
 pub(super) fn lower_named_variadic_tail_hash(
     ctx: &mut LoweringContext<'_, '_>,
@@ -88,7 +108,12 @@ pub(super) fn lower_named_variadic_tail_hash(
         .first()
         .map(|arg| arg.expr().span)
         .unwrap_or_else(crate::span::Span::dummy);
-    let value_ty = variadic_tail_value_type(sig);
+    let value_ty = if tail_defers_binding(ctx, sig, tail) {
+        super::bound_param_guards::mark_unbound_collector(ctx);
+        PhpType::Mixed
+    } else {
+        variadic_tail_value_type(sig)
+    };
     let variadic_count = tail.iter().filter(|source| source.param_idx().is_none()).count();
     let hash_ty = PhpType::AssocArray {
         key: Box::new(PhpType::Mixed),
@@ -155,7 +180,15 @@ pub(super) fn lower_variadic_tail_array(
         .first()
         .map(|arg| arg.span)
         .unwrap_or_else(crate::span::Span::dummy);
-    let array_ty = variadic_array_type(sig);
+    let unbound = super::bound_param_guards::defers_variadic_binding(
+        ctx, sig, &tail.iter().collect::<Vec<_>>(),
+    );
+    let array_ty = if unbound {
+        super::bound_param_guards::mark_unbound_collector(ctx);
+        PhpType::Array(Box::new(PhpType::Mixed))
+    } else {
+        variadic_array_type(sig)
+    };
     let array = ctx.emit_value(
         Op::ArrayNew,
         Vec::new(),
