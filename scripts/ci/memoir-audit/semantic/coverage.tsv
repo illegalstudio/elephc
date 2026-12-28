@@ -2,7 +2,7 @@
 both	elephc_memoir	runtime_opaque_owner::publish	1
 both	elephc_memoir	runtime_opaque_owner::publish_new	1
 both	elephc_memoir	runtime_opaque_owner::publish_registered	1
-both	elephc_memoir	runtime_opaque_owner::reclaim	1
+both	elephc_memoir	runtime_opaque_owner::reclaim	2
 both	elephc_magician	ffi::context::__elephc_eval_context_new	1
 both	elephc_magician	ffi::context::finish_eval_context	2
 both	elephc_magician	ffi::context::publish_eval_context	1
@@ -14,6 +14,10 @@ both	elephc_magician	interpreter::builtins::pcntl::exec::eval_pcntl_exec_add_arg
 both	elephc_magician	interpreter::builtins::pcntl::exec::eval_pcntl_exec_add_environment::{closure#0}	1
 both	elephc_magician	interpreter::builtins::pcntl::exec::eval_pcntl_exec_result	4
 both	elephc_magician	interpreter::builtins::regex::engine::Regex::compile	1
-both	elephc_magician	stream_resources::operations::<impl stream_resources::EvalStreamResources>::clone_hash_context	1
-both	elephc_magician	stream_resources::types::EvalHashContext::from_spec	1
+both	elephc_magician	stream_resources::operations::<impl stream_resources::EvalStreamResources>::clone_hash_context	2
+both	elephc_magician	stream_resources::types::EvalHashContext::from_spec	2
 both	elephc_magician	stream_resources::types::EvalHashContext::new	1
+both	elephc_memoir	eval_buffers::allocate_payload	1
+both	elephc_memoir	eval_buffers::free_payload	1
+curl	elephc_magician	curl_ffi::easy_str_op	3
+curl	elephc_magician	curl_ffi::easy_take_body	3

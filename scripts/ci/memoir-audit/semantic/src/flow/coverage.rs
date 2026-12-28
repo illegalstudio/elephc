@@ -7,6 +7,7 @@ use rustc_hir::def_id::LOCAL_CRATE;
 
 #[derive(Default)]
 pub(super) struct Coverage {
+    native: HashSet<(DefId, Span, DefId)>,
     sites: HashSet<(DefId, Span)>,
     failures: HashSet<(DefId, Span)>,
     unknown: BTreeSet<String>,
@@ -17,6 +18,11 @@ impl Coverage {
     /// Repeated visits to the same site count once across paths.
     pub fn record(&mut self, id: DefId, span: Span) {
         self.sites.insert((id, span));
+    }
+
+    /// Record the resolved ABI target, including function values adopted by RAII.
+    pub fn native(&mut self, caller: DefId, span: Span, callee: DefId) {
+        self.native.insert((caller, span, callee));
     }
 
     /// Keep a violation even if another path verified the same operation.
@@ -63,6 +69,37 @@ impl Coverage {
                 }
             }
             let krate = tcx.crate_name(LOCAL_CRATE);
+            // Adding a row to the HIR inventory cannot hide a missing MIR edge.
+            let mut actual = BTreeMap::new();
+            for (caller, span, callee) in &self.native {
+                if !self.failures.contains(&(*caller, *span)) && !self.gaps.contains(&(*caller, *span)) {
+                    *actual
+                        .entry((tcx.def_path_str(*caller), tcx.def_path_str(*callee)))
+                        .or_insert(0usize) += 1;
+                }
+            }
+            for row in include_str!("../../inventory.tsv").lines().skip(1) {
+                let fields = row.split('\t').collect::<Vec<_>>();
+                let [variant, name, caller, "ffi", target, n, _] = fields.as_slice() else {
+                    continue;
+                };
+                if *name != krate.as_str()
+                    || (*variant != "both" && *variant != mode)
+                    || !protocols::RULES.iter().any(|r| r.0 == *target && r.2 != "local")
+                {
+                    continue;
+                }
+                let symbol = target.split('(').next().unwrap();
+                let found = actual
+                    .get(&(caller.to_string(), symbol.to_owned()))
+                    .copied()
+                    .unwrap_or_default();
+                if found < n.parse::<usize>().unwrap_or(usize::MAX) {
+                    tcx.dcx().err(format!(
+                        "[memoir-coverage] {caller} -> {symbol} expected {n} ABI uses, verified {found}"
+                    ));
+                }
+            }
             let mut floors = BTreeMap::new();
             for row in include_str!("../../coverage.tsv")
                 .lines()

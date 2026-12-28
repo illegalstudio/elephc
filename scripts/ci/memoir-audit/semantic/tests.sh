@@ -104,3 +104,61 @@ MEMOIR_REPORT=default probe inventory 'pub fn f(x:&mut u8){let _=&raw mut *x;}' 
 MEMOIR_REPORT=default probe inventory 'pub unsafe fn f(x:std::mem::MaybeUninit<u8>)->u8{x.assume_init()}' unreviewed
 MEMOIR_REPORT=default probe inventory 'pub fn f(){let _=std::mem::ManuallyDrop::new(String::new());}' unreviewed
 MEMOIR_REPORT=default probe inventory 'pub unsafe fn f(){std::arch::asm!("nop")}' unreviewed
+# Match allocation families through wrappers, including clones and wrong deleters.
+heap='unsafe extern "C"{fn calloc(n:usize,w:usize)->*mut u8; fn free(p:*mut u8);}'
+probe pass "$heap unsafe fn f(){let p=calloc(2,1);free(p)}" libc
+probe 'mir] out of bounds' "$heap unsafe fn f(n:usize){let p=calloc(n,1);*p.wrapping_add(n)=7;free(p)}" libc
+probe unknown "$heap unsafe fn f(n:usize,i:usize){let p=calloc(n,1);*p.wrapping_add(i)=7;free(p)}" libc
+probe 'mir] allocator family' "$heap unsafe fn f(){let p=Box::into_raw(Box::new(1u8));free(p)}" libc
+probe 'mir] allocator family' "$heap unsafe fn f(){let p=calloc(2,1);drop(Box::from_raw(p))}" libc
+probe 'mir] out of bounds' "$heap unsafe fn f(){let p=calloc(2,1);*p.wrapping_add(2)=1;free(p)}" libc
+crypto='unsafe extern "C"{fn elephc_crypto_clone(p:*mut u8)->*mut u8;fn elephc_crypto_free(p:*mut u8);}'
+probe pass "$crypto unsafe fn f(p:*mut u8){let q=elephc_crypto_clone(p);elephc_crypto_free(p);elephc_crypto_free(q)}" elephc_crypto
+probe 'mir] borrow after' "$crypto unsafe fn f(p:*mut u8){elephc_crypto_free(p);let q=elephc_crypto_clone(p);elephc_crypto_free(q)}" elephc_crypto
+probe 'mir] unreleased' "$crypto unsafe fn f(p:*mut u8){let _=elephc_crypto_clone(p);elephc_crypto_free(p)}" elephc_crypto
+probe pass "$helpers fn f(i:usize){let p=make();retire(p.wrapping_add(i).wrapping_sub(i))}"
+probe 'mir] release through' "$helpers fn f(i:usize){let p=make();retire(p.wrapping_add(i).wrapping_sub(i as u8 as usize))}"
+probe 'mir] release through' "$helpers fn f(i:usize,j:usize){let p=make();retire(p.wrapping_add(i).wrapping_sub(j))}"
+probe 'mir] out of bounds' "$helpers unsafe fn f(){let p=make();*p.wrapping_add(1)=2;retire(p)}"
+probe unknown "$helpers unsafe fn f(i:usize){let p=make();*p.wrapping_add(i)=2;retire(p)}"
+wide='fn wide()->*mut u64{Box::into_raw(Box::new(0))} unsafe fn done(p:*mut u64){drop(Box::from_raw(p))}'
+probe pass "$wide unsafe fn f(i:usize){let p=wide();*p.cast::<u8>().wrapping_add(i&7)=2;done(p)}"
+probe 'mir] out of bounds' "$wide unsafe fn f(i:usize){let p=wide();*p.cast::<u8>().wrapping_add(i&15)=2;done(p)}"
+probe 'mir] misaligned' "$wide unsafe fn f(){let p=wide();*p.cast::<u8>().wrapping_add(1).cast::<u32>()=2;done(p)}"
+for set in HashSet BTreeSet; do
+    trace="let mut s=std::collections::$set::new();let p=make();s.insert(p);let q=s.take(&p).unwrap();"
+    PROBE_PANIC=abort probe pass "$helpers fn f(){$trace retire(q)}"
+    PROBE_PANIC=abort probe 'mir] double' "$helpers fn f(){$trace retire(q);retire(p)}"
+    PROBE_PANIC=abort probe 'mir] unreleased' "$helpers fn f(){$trace}"
+done
+for map in HashMap BTreeMap; do
+    trace="let mut m=std::collections::$map::new();let p=make();m.insert(k,p);let q=m.remove(&k).unwrap();"
+    PROBE_PANIC=abort probe pass "$helpers fn f(k:u32){$trace retire(q)}"
+    PROBE_PANIC=abort probe 'mir] double' "$helpers fn f(k:u32){$trace retire(q);retire(p)}"
+    PROBE_PANIC=abort probe unknown "$helpers fn f(k:u32,j:u32){let mut m=std::collections::$map::new();m.insert(k,make());retire(m.remove(&j).unwrap())}"
+    PROBE_PANIC=abort probe pass "$helpers fn f(k:u32){let mut m=std::collections::$map::new();m.insert(k,make());retire(m.insert(k,make()).unwrap());retire(m.remove(&k).unwrap())}"
+done
+probe pass "$helpers fn f(){let mut d=std::collections::VecDeque::with_capacity(2);let p=make();d.push_front(p);retire(d.pop_back().unwrap())}"
+probe 'mir] unreleased' "$helpers fn f(){let mut v=Vec::with_capacity(1);v.push(make());v.clear()}"
+PROBE_PANIC=abort probe pass "$helpers fn f(){let mut v=Vec::with_capacity(1);let mut m=Vec::with_capacity(1);v.push(make());m.push(v);retire(m.pop().unwrap().pop().unwrap())}"
+for iter in 'into_iter()' 'drain(..)'; do
+    trace="let mut v=Vec::with_capacity(1);let p=make();v.push(p);let mut it=v.$iter;retire(it.next().unwrap());"
+    PROBE_PANIC=abort probe pass "$helpers fn f(){$trace}"
+    PROBE_PANIC=abort probe 'mir] double' "$helpers fn f(){$trace retire(p)}"
+done
+probe pass "$helpers fn f(){let mut v=Vec::with_capacity(1);v.push(make());v.retain(|_|true);retire(v.pop().unwrap())}"
+probe 'mir] unreleased' "$helpers fn f(){let mut v=Vec::with_capacity(1);v.push(make());v.retain(|_|false)}"
+trace='let mut v=Vec::with_capacity(2);let p=make();v.push(p);v.push(make());let q=v.remove(i&1);'
+PROBE_PANIC=abort probe pass "$helpers fn f(i:usize){$trace retire(q);retire(v.pop().unwrap())}"
+PROBE_PANIC=abort probe 'mir] double' "$helpers fn f(i:usize){$trace retire(q);retire(p)}"
+borrow='mod curl_ffi{unsafe extern "C"{pub fn elephc_curl_easy_take_body(id:i64,p:*mut *mut u8,len:*mut usize)->i32;pub fn elephc_curl_easy_reset(id:i64);}}'
+take='let mut p=std::ptr::null_mut();let mut len=0;curl_ffi::elephc_curl_easy_take_body(1,&mut p,&mut len);'
+probe 'mir] borrowed output escapes' "$borrow unsafe fn f()->*mut u8{$take p}"
+probe 'mir] invalid borrowed output use' "$borrow $helpers unsafe fn f(){$take retire(p)}"
+probe 'mir] expired output borrow' "$borrow unsafe fn f(){$take curl_ffi::elephc_curl_easy_reset(1);let _=p.is_null();}"
+probe pass "$heap unsafe fn f(){let p=calloc(1,1);if p.is_null(){return} free(p)}" libc
+probe 'mir] null dereference' "$heap unsafe fn f(){let p=calloc(1,1);if p.is_null(){*p=2} free(p)}" libc
+probe 'mir] unreleased' "$heap unsafe fn f(){let p=calloc(1,1);if p.is_null(){free(p)}}" libc
+copy='mod elephc_memoir{pub mod runtime_bytes{pub fn copy_borrowed(_: *mut u8,_:usize){}}}'
+probe pass "$borrow $copy unsafe fn f(){$take elephc_memoir::runtime_bytes::copy_borrowed(p,len)}"
+probe 'mir] borrowed output length mismatch' "$borrow $copy unsafe fn f(){$take elephc_memoir::runtime_bytes::copy_borrowed(p,42)}"

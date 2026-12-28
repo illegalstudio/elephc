@@ -380,3 +380,6 @@ mod consuming_reference_cow;
 mod magic_call_argument_owners;
 #[path = "runtime_gc/formatter_argument_owners.rs"]
 mod formatter_argument_owners;
+
+#[path = "runtime_gc/memoir_traces.rs"]
+mod memoir_traces;

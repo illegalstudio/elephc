@@ -5,8 +5,10 @@
 use rustc_hir::def_id::DefId;
 use rustc_middle::{mir::*, ty::TyCtxt};
 use rustc_span::Span;
+mod bounds;
 mod coverage;
 mod places;
+pub(crate) mod protocols;
 mod transfers;
 use coverage::Coverage;
 use places::{Fact, Slot};
@@ -22,12 +24,18 @@ enum Origin {
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct State {
     bindings: BTreeMap<Slot, Fact>,
+    symbolic_sizes: BTreeMap<Origin, (usize, i128)>,
+    extents: BTreeMap<Origin, (i128, i128)>,
+    families: BTreeMap<Origin, &'static str>,
+    nulls: BTreeSet<Origin>,
     live: BTreeSet<Origin>,
     retired: BTreeSet<Origin>,
 }
 
 #[derive(Default, Clone, PartialEq, Eq)]
 struct Effect {
+    family: Option<&'static str>,
+    extent: Option<(i128, i128)>,
     fresh: bool,
     forwards: Option<usize>,
     consumes: BTreeSet<usize>,
@@ -40,24 +48,8 @@ struct Effect {
 fn contract(tcx: TyCtxt<'_>, id: DefId) -> Option<Effect> {
     let origin = tcx.crate_name(id.krate);
     let item = tcx.opt_item_name(id)?;
-    // The PCNTL builder crosses the C ABI twice. The run operation also
-    // consumes on failure, while populating argv and env only borrows.
-    if origin.as_str() == "elephc_pcntl" {
-        return match item.as_str() {
-            "elephc_pcntl_exec_new" => Some(Effect {
-                fresh: true,
-                ..Default::default()
-            }),
-            "elephc_pcntl_exec_free" | "elephc_pcntl_exec_run" => Some(Effect {
-                consumes: [0].into(),
-                ..Default::default()
-            }),
-            "elephc_pcntl_exec_add_arg" | "elephc_pcntl_exec_add_env" => Some(Effect {
-                borrows: [0].into(),
-                ..Default::default()
-            }),
-            _ => None,
-        };
+    if let Some(effect) = protocols::resolve(tcx, id) {
+        return Some(effect);
     }
     if !matches!(
         item.as_str(),
@@ -88,6 +80,7 @@ fn contract(tcx: TyCtxt<'_>, id: DefId) -> Option<Effect> {
         _ => return None,
     };
     Some(Effect {
+        family: (origin.as_str() == "alloc").then_some("box"),
         fresh,
         consumes: if fresh { BTreeSet::new() } else { [0].into() },
         ..Default::default()
@@ -104,6 +97,9 @@ fn analyze(
     let body = tcx.optimized_mir(id);
     let mut initial = State::default();
     for (i, arg) in body.args_iter().enumerate() {
+        if body.local_decls[arg].ty.is_integral() {
+            initial.bindings.insert(Slot(arg, vec![]), Fact::Symbol(i, None));
+        }
         if body.local_decls[arg].ty.is_raw_ptr() {
             initial
                 .bindings
@@ -158,8 +154,14 @@ fn analyze(
                 state.clear(&Slot(local, vec![]));
             }
             if let StatementKind::Assign(pair) = &stmt.kind {
-                if let Err(reason) = state.assign(tcx, body, pair.0, &pair.1) {
-                    if reason == "use after release" {
+                if let Err(reason) = state
+                    .check_access(tcx, id, body, pair.0, &pair.1)
+                    .and_then(|_| state.assign(tcx, body, pair.0, &pair.1))
+                {
+                    if matches!(
+                        reason,
+                        "use after release" | "null dereference" | "out of bounds" | "misaligned pointer"
+                    ) {
                         error(stmt.source_info.span, reason);
                     } else if !state.live.is_empty()
                         && let Some(c) = coverage.as_deref_mut()
@@ -187,6 +189,18 @@ fn analyze(
         }
         match &term.kind {
             TerminatorKind::SwitchInt { discr, targets } => {
+                if let Some(Fact::NullTest(o)) = discr
+                    .place()
+                    .and_then(|p| state.slot(p).ok())
+                    .and_then(|k| state.bindings.get(&k))
+                {
+                    let mut null = state.clone();
+                    null.live.remove(o);
+                    null.nulls.insert(*o);
+                    pending.push((targets.target_for_value(1), null));
+                    pending.push((targets.target_for_value(0), state));
+                    continue;
+                }
                 if let Some(key) = discr.place().and_then(|p| state.slot(p).ok())
                     && let Some(Fact::Number(n)) = state.bindings.get(&key)
                 {
@@ -202,6 +216,9 @@ fn analyze(
                     None
                 };
                 if let Some(origin) = result {
+                    if state.families.get(&origin) == Some(&"curl") {
+                        error(span, "borrowed output escapes");
+                    }
                     if state.retired.contains(&origin) {
                         error(span, "return after release");
                     }
@@ -212,6 +229,10 @@ fn analyze(
                 }
                 if returning {
                     let out = Effect {
+                        family: result
+                            .and_then(|o| state.families.get(&o).copied())
+                            .or_else(|| state.families.get(&Origin::Argument(0)).copied()),
+                        extent: result.and_then(|o| state.extents.get(&o).copied()),
                         fresh: matches!(result, Some(Origin::Fresh(_))),
                         forwards: match result {
                             Some(Origin::Argument(i)) => Some(i),
@@ -241,6 +262,12 @@ fn analyze(
                     };
                     if let Some(old) = &mut exits {
                         old.fresh |= out.fresh;
+                        if old.extent != out.extent {
+                            old.extent = None
+                        }
+                        if old.family != out.family {
+                            old.family = None
+                        }
                         if old.forwards != out.forwards {
                             old.forwards = None
                         }
@@ -271,7 +298,13 @@ fn analyze(
                         arg.node.place().and_then(|p| match state.slot(p) {
                             Ok(k) => Some(k),
                             Err(reason) => {
-                                if reason == "use after release" {
+                                if matches!(
+                                    reason,
+                                    "use after release"
+                                        | "null dereference"
+                                        | "out of bounds"
+                                        | "misaligned pointer"
+                                ) {
                                     error(span, reason);
                                 }
                                 None
@@ -344,7 +377,43 @@ fn analyze(
                     } else {
                         None
                     };
-                    match out.transfer(tcx, def, &keys, &numbers, *destination, stride) {
+                    let full_range = args.get(1).is_some_and(|arg| {
+                        let ty = arg.node.ty(&body.local_decls, tcx);
+                        ty.ty_adt_def().is_some_and(|adt| {
+                            tcx.crate_name(adt.did().krate).as_str() == "core"
+                                && tcx.item_name(adt.did()).as_str() == "RangeFull"
+                        })
+                    });
+                    // Fork all feasible masked indices. A failing alternative still blocks the gate.
+                    let mut numbers = numbers;
+                    if matches!(
+                        tcx.opt_item_name(def).map(|s| s.to_string()).as_deref(),
+                        Some("remove" | "swap_remove")
+                    ) && (tcx.def_path_str(def).contains("::vec::Vec")
+                        || tcx.def_path_str(def).contains("::VecDeque"))
+                        && let Some(Fact::Symbol(_, Some(max))) =
+                            keys.get(1).and_then(|k| state.bindings.get(k.as_ref()?))
+                        && *max <= 15
+                    {
+                        for n in 1..=*max {
+                            if n & !max != 0 {
+                                continue;
+                            }
+                            numbers[1] = Some(n);
+                            let mut branch = state.clone();
+                            match branch.transfer(tcx, def, &keys, &numbers, *destination, stride, full_range)
+                            {
+                                Ok(Some(false)) => pending.push((*normal, branch)),
+                                _ => {
+                                    if let Some(c) = coverage.as_deref_mut() {
+                                        c.gap(tcx, id, span, "unproven index alternative")
+                                    }
+                                }
+                            }
+                        }
+                        numbers[1] = Some(0);
+                    }
+                    match out.transfer(tcx, def, &keys, &numbers, *destination, stride, full_range) {
                         Ok(Some(may_unwind)) => {
                             if let Some(c) = coverage.as_deref_mut() {
                                 c.record(id, span);
@@ -363,7 +432,7 @@ fn analyze(
                             }
                             continue;
                         }
-                        Err("use after release") => error(span, "use after release"),
+                        Err(reason @ ("use after release" | "expired output borrow")) => error(span, reason),
                         Err(reason) => {
                             if let Some(c) = coverage.as_deref_mut() {
                                 c.gap(tcx, id, span, reason);
@@ -380,13 +449,63 @@ fn analyze(
                     state.owner(keys.get(i)?.as_ref()?)
                 };
                 if let Some(c) = coverage.as_deref_mut() {
-                    if effect.is_some() {
+                    if let Some(def) = callee
+                        && effect.is_some()
+                    {
                         c.record(id, span);
+                        c.native(id, span, def);
+                        if tcx
+                            .def_path_str(def)
+                            .contains("runtime_foreign_owner::ForeignOpaqueOwner")
+                            && tcx.item_name(def).as_str() == "new"
+                        {
+                            let callback = keys
+                                .get(1)
+                                .and_then(|k| match state.bindings.get(k.as_ref()?) {
+                                    Some(Fact::Function(f)) => Some(*f),
+                                    _ => None,
+                                })
+                                .or_else(|| args.get(1)?.node.const_fn_def().map(|(f, _)| f));
+                            if let Some(callback) = callback {
+                                c.native(id, span, callback);
+                                if let Some(o) = actual(0)
+                                    && let Some(&family) = state.families.get(&o)
+                                    && protocols::resolve(tcx, callback).and_then(|e| e.family)
+                                        != Some(family)
+                                {
+                                    error(span, "foreign callback family mismatch");
+                                }
+                            }
+                        }
                     } else if keys.iter().flatten().any(|k| state.carries(k)) && !state.live.is_empty() {
                         let reason = callee
                             .map(|d| format!("uncontracted call {}", tcx.def_path_str(d)))
                             .unwrap_or_else(|| "unresolved callback".to_owned());
                         c.gap(tcx, id, span, &reason);
+                    }
+                }
+                for k in keys.iter().flatten() {
+                    if let Some(Fact::Owner(o) | Fact::Interior(o, _)) = state.bindings.get(k)
+                        && state.families.get(o) == Some(&"curl")
+                    {
+                        if state.retired.contains(o) {
+                            error(span, "expired output borrow");
+                        }
+                        if callee.is_some_and(|d| {
+                            tcx.def_path_str(d) == "elephc_memoir::runtime_bytes::copy_borrowed"
+                        }) {
+                            if !matches!(state.bindings.get(k), Some(Fact::Owner(_)))
+                                || keys.get(1).and_then(|k| state.bindings.get(k.as_ref()?))
+                                    != Some(&Fact::BorrowLength(*o))
+                            {
+                                error(span, "borrowed output length mismatch");
+                            }
+                            if let Some(c) = coverage.as_deref_mut() {
+                                c.record(id, span)
+                            }
+                        } else {
+                            error(span, "invalid borrowed output use");
+                        }
                     }
                 }
                 let result = effect.and_then(|e| e.forwards).and_then(actual);
@@ -397,6 +516,17 @@ fn analyze(
                     .filter(|o| !state.retired.contains(o))
                     .collect::<Vec<_>>();
                 if let Some(e) = effect {
+                    let mut family_updates = vec![];
+                    for &i in e.consumes.iter().chain(&e.borrows) {
+                        if let Some(o) = actual(i)
+                            && let Some(f) = e.family
+                        {
+                            if state.families.get(&o).is_some_and(|old| *old != f) {
+                                error(span, "allocator family mismatch");
+                            }
+                            family_updates.push((o, f));
+                        }
+                    }
                     for &i in &e.consumes {
                         if let Some(Some(k)) = keys.get(i)
                             && matches!(state.bindings.get(k), Some(Fact::Interior(..)))
@@ -427,8 +557,12 @@ fn analyze(
                         .map(|&i| actual(i))
                         .chain(e.captures.iter().map(|&i| captured(i)))
                         .collect::<Vec<_>>();
+                    state.families.extend(family_updates);
                     for retired in releases {
                         if let Some(o) = retired {
+                            if state.nulls.contains(&o) {
+                                continue;
+                            }
                             if !state.retired.insert(o) {
                                 error(span, "double release");
                             }
@@ -470,6 +604,34 @@ fn analyze(
                         exceptional.clone()
                     };
                     if Some(next) == *target {
+                        // Any further bridge operation can overwrite the borrowed buffer.
+                        if callee.is_some_and(|d| tcx.def_path_str(d).starts_with("curl_ffi::elephc_curl_")) {
+                            for (&o, &family) in &out.families {
+                                if family == "curl" {
+                                    out.retired.insert(o);
+                                }
+                            }
+                        }
+                        if effect.is_some_and(|e| e.family == Some("curl")) {
+                            if let Some(Fact::Address(addr)) =
+                                keys.get(1).and_then(|k| state.bindings.get(k.as_ref()?))
+                            {
+                                let o = Origin::Fresh(bb);
+                                out.retired.remove(&o);
+                                out.nulls.remove(&o);
+                                out.families.insert(o, "curl");
+                                out.bindings.insert(addr.clone(), Fact::Owner(o));
+                                if let Some(Fact::Address(length)) =
+                                    keys.get(2).and_then(|k| state.bindings.get(k.as_ref()?))
+                                {
+                                    out.bindings.insert(length.clone(), Fact::BorrowLength(o));
+                                } else if let Some(c) = coverage.as_deref_mut() {
+                                    c.gap(tcx, id, span, "unresolved borrowed length slot")
+                                }
+                            } else if let Some(c) = coverage.as_deref_mut() {
+                                c.gap(tcx, id, span, "unresolved borrowed output slot")
+                            }
+                        }
                         if let Ok(local) = out.slot(*destination) {
                             out.clear(&local);
                             if let Some(o) = result {
@@ -490,6 +652,52 @@ fn analyze(
                                         error(span, "overwritten manual owner");
                                     }
                                     out.retired.remove(&o);
+                                    out.nulls.remove(&o);
+                                    out.extents.remove(&o);
+                                    out.symbolic_sizes.remove(&o);
+                                    if let Some(e) = effect {
+                                        if let Some(extent) = e.extent {
+                                            out.extents.insert(o, extent);
+                                        } else if e.family == Some("box")
+                                            && callee
+                                                .is_some_and(|d| tcx.crate_name(d.krate).as_str() == "alloc")
+                                            && let rustc_middle::ty::RawPtr(ty, _) =
+                                                destination.ty(&body.local_decls, tcx).ty.kind()
+                                            && let Some(extent) = bounds::layout(tcx, id, *ty)
+                                        {
+                                            out.extents.insert(o, extent);
+                                        } else if e.family == Some("libc") && args.len() == 2 {
+                                            let mut factors = args.iter().map(|arg| match &arg.node {
+                                                Operand::Constant(c) => c
+                                                    .const_
+                                                    .try_to_scalar_int()
+                                                    .and_then(|n| i128::try_from(n.to_bits(n.size())).ok()),
+                                                _ => None,
+                                            });
+                                            if let (Some(Some(a)), Some(Some(b))) =
+                                                (factors.next(), factors.next())
+                                                && let Some(n) = a.checked_mul(b)
+                                            {
+                                                out.extents.insert(o, (n, 1));
+                                            } else {
+                                                for i in 0..2 {
+                                                    if let Some(Fact::Symbol(symbol, _)) =
+                                                        keys[i].as_ref().and_then(|k| state.bindings.get(k))
+                                                        && let Operand::Constant(c) = &args[1 - i].node
+                                                        && let Some(n) =
+                                                            c.const_.try_to_scalar_int().and_then(|n| {
+                                                                i128::try_from(n.to_bits(n.size())).ok()
+                                                            })
+                                                    {
+                                                        out.symbolic_sizes.insert(o, (*symbol, n));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if let Some(f) = effect.and_then(|e| e.family) {
+                                        out.families.insert(o, f);
+                                    }
                                     out.bindings.insert(local.clone(), Fact::Owner(o));
                                 }
                             }
@@ -570,6 +778,12 @@ pub fn audit(tcx: TyCtxt<'_>, graph: HashMap<DefId, Vec<DefId>>) -> usize {
         }
         checked.insert(id);
         let summary = analyze(tcx, id, &effects, None);
+        // Registry insertion and rollback are checked as a single bridge protocol.
+        if tcx.def_path_str(id) == "eval_buffers::allocate_payload"
+            && tcx.crate_name(id.krate).as_str() == "elephc_memoir"
+        {
+            continue;
+        }
         if contract(tcx, id).is_none() && effects.get(&id).cloned().unwrap_or_default() != summary {
             effects.insert(id, summary);
             if matches!(tcx.def_kind(id), rustc_hir::def::DefKind::AssocFn)

@@ -24,9 +24,13 @@ impl Slot {
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(super) enum Fact {
     Owner(Origin),
-    Interior(Origin, Option<i128>),
-    Sequence(Vec<Origin>, usize),
-    Map(BTreeMap<u128, Origin>),
+    NullTest(Origin),
+    BorrowLength(Origin),
+    Interior(Origin, Option<bounds::Offset>),
+    Symbol(usize, Option<u128>),
+    Sequence(Vec<Fact>, usize),
+    Set(BTreeSet<Origin>),
+    Map(BTreeMap<Result<u128, usize>, Fact>),
     Address(Slot),
     Function(DefId),
     Concrete(DefId),
@@ -62,6 +66,9 @@ impl State {
                     }
                 }
                 ProjectionElem::Deref => match self.bindings.get(&key) {
+                    Some(Fact::Owner(o) | Fact::Interior(o, _)) if self.nulls.contains(o) => {
+                        return Err("null dereference");
+                    }
                     Some(Fact::Address(target)) => key = target.clone(),
                     Some(Fact::Owner(o) | Fact::Interior(o, _)) if self.retired.contains(o) => {
                         return Err("use after release");
@@ -128,6 +135,15 @@ impl State {
                     updates.push((target.clone(), Fact::Concrete(def.did())));
                 }
             }
+            Rvalue::Cast(_, op, ty)
+                if ty.is_integral()
+                    && op.ty(&body.local_decls, tcx).is_integral()
+                    && *ty != op.ty(&body.local_decls, tcx) =>
+            {
+                // A narrowing cast cannot cancel a displacement based on the original argument.
+                self.operand(op, &target, &mut updates)?;
+                updates.retain(|(_, v)| !matches!(v, Fact::Symbol(..) | Fact::Number(_)));
+            }
             Rvalue::Use(op, ..) | Rvalue::Cast(_, op, _) => self.operand(op, &target, &mut updates)?,
             Rvalue::Ref(_, _, p) | Rvalue::RawPtr(_, p) => {
                 if p.projection.len() == 1
@@ -160,6 +176,15 @@ impl State {
                 }
             }
             Rvalue::BinaryOp(op, pair) => {
+                if let (BinOp::BitAnd, Operand::Constant(c)) = (op, &pair.1)
+                    && let Some(n) = c.const_.try_to_scalar_int()
+                {
+                    updates.push((
+                        target.clone(),
+                        Fact::Symbol(body.arg_count + target.0.as_usize(), Some(n.to_bits(n.size()))),
+                    ));
+                }
+
                 for operand in [&pair.0, &pair.1] {
                     if let Some(p) = operand.place() {
                         let key = self.slot(p)?;
@@ -189,7 +214,7 @@ impl State {
             && updates.iter().any(|(_, v)| {
                 matches!(
                     v,
-                    Fact::Owner(_) | Fact::Interior(..) | Fact::Sequence(..) | Fact::Map(_)
+                    Fact::Owner(_) | Fact::Interior(..) | Fact::Sequence(..) | Fact::Map(_) | Fact::Set(_)
                 )
             })
         {
@@ -210,10 +235,15 @@ impl State {
                         k.within(other)
                             && matches!(
                                 f,
-                                Fact::Owner(_) | Fact::Interior(..) | Fact::Sequence(..) | Fact::Map(_)
+                                Fact::Owner(_)
+                                    | Fact::Interior(..)
+                                    | Fact::Sequence(..)
+                                    | Fact::Map(_)
+                                    | Fact::Set(_)
                             )
                     }),
                     Fact::Sequence(v, _) => !v.is_empty(),
+                    Fact::Set(v) => !v.is_empty(),
                     Fact::Map(v) => !v.is_empty(),
                     _ => false,
                 }

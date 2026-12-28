@@ -404,3 +404,144 @@ fn memoir_native_retirements() {
         }
     }
 }
+
+/// Execute the shared COW path while checking all three early exits still return the input.
+fn cow_flow(lines: &[String], x86: bool) -> bool {
+    let (arg, result) = if x86 { ("rdi", "rax") } else { ("x0", "x0") };
+    let mut values = BTreeMap::from([(arg.to_string(), "original")]);
+    let mut phase = 0;
+    let mut guards = 0;
+    for line in lines {
+        let (op, rest) = line.split_once(' ').unwrap_or((line, ""));
+        match op {
+            "mov" | "str" | "ldr" => {
+                let Some((a, b)) = rest.split_once(", ") else {
+                    return false;
+                };
+                let (dst, src) = if op == "str" { (b, a) } else { (a, b) };
+                let v = values.get(&location(src, 0)).copied().unwrap_or("other");
+                values.insert(location(dst, 0), v);
+            }
+            "je" | "jbe" | "cbz" | "b.eq" | "b.ls" => {
+                if phase != 0
+                    || !rest.ends_with("__rt_array_ensure_unique_done")
+                    || values.get(result) != Some(&"original")
+                {
+                    return false;
+                }
+                guards += 1;
+            }
+            "call" | "bl" => {
+                match (phase, rest) {
+                    (0, "__rt_array_clone_shallow")
+                        if guards == 3 && values.get(arg) == Some(&"original") =>
+                    {
+                        values.remove(arg);
+                        values.insert(result.into(), "clone");
+                    }
+                    (1, "__rt_decref_array") if values.get(result) == Some(&"original") => {
+                        values.remove(result);
+                    }
+                    _ => return false,
+                }
+                phase += 1;
+            }
+            "ret" => return phase == 2 && values.get(result) == Some(&"clone"),
+            _ if op.starts_with('j') || op.starts_with("b.") || op == "b" => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Compare ownership milestones independently of ABI-specific instruction scheduling.
+fn ordered_calls(lines: &[String], expected: &[&str]) -> bool {
+    lines
+        .iter()
+        .filter_map(|s| s.strip_prefix("call ").or_else(|| s.strip_prefix("bl ")))
+        .filter(|s| expected.contains(s))
+        .eq(expected.iter().copied())
+}
+
+/// Damage each required call in the emitted assembly and verify both omission and duplication fail.
+#[test]
+fn memoir_cow_gc_mutations() {
+    for target in [
+        "linux-x86_64",
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+    ] {
+        let x86 = target.ends_with("x86_64");
+        for (emit, calls) in [
+            (
+                super::arrays::emit_array_ensure_unique as fn(&mut Emitter),
+                &["__rt_array_clone_shallow", "__rt_decref_array"][..],
+            ),
+            (
+                super::arrays::emit_array_clone_shallow as fn(&mut Emitter),
+                &[
+                    "__rt_array_new",
+                    "__rt_str_persist",
+                    "__rt_reference_array_copy",
+                    "__rt_incref",
+                ][..],
+            ),
+            (
+                super::arrays::emit_gc_collect_cycles as fn(&mut Emitter),
+                &[
+                    "__rt_gc_collector_begin",
+                    "__rt_gc_prepare_candidates",
+                    "__rt_gc_mark_reachable",
+                    "__rt_gc_destructors",
+                    "__rt_gc_weak_observers",
+                    "__rt_gc_unpin_reachable",
+                    "__rt_gc_free_begin",
+                    "__rt_gc_finish_candidates",
+                    "__rt_gc_drop_pins",
+                    "__rt_gc_collector_end",
+                ][..],
+            ),
+        ] {
+            let mut emitter = Emitter::new(Target::parse(target).unwrap());
+            emit(&mut emitter);
+            let asm = emitter.output();
+            let lines = asm
+                .lines()
+                .map(|l| l.split("//").next().unwrap().trim().replace('\t', " "))
+                .collect::<Vec<_>>();
+            let check =
+                |code: &[String]| ordered_calls(code, calls) && (calls.len() != 2 || cow_flow(code, x86));
+            assert!(
+                check(&lines),
+                "{target} {calls:?} {:?}",
+                lines
+                    .iter()
+                    .filter(|s| calls.len() == 2 || s.starts_with("call ") || s.starts_with("bl "))
+                    .collect::<Vec<_>>()
+            );
+            for call in calls {
+                let i = lines
+                    .iter()
+                    .position(|s| s.ends_with(call) && (s.starts_with("call ") || s.starts_with("bl ")))
+                    .unwrap();
+                let mut broken = lines.clone();
+                broken.remove(i);
+                assert!(!check(&broken));
+                let mut twice = lines.clone();
+                twice.insert(i, lines[i].clone());
+                assert!(!check(&twice));
+            }
+            if calls.len() == 2 {
+                let mut wrong = lines.clone();
+                let i = wrong
+                    .iter()
+                    .position(|s| s.ends_with("__rt_decref_array"))
+                    .unwrap();
+                wrong[i - 1] = wrong[i + 1].clone();
+                assert!(!check(&wrong));
+            }
+        }
+    }
+}

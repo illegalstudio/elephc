@@ -302,18 +302,47 @@ entirely by RAII are outside the inventory.
 
 The driver follows raw Box and opaque handle publication through MIR copies,
 casts, local references, tuple and struct fields, enum payloads and known
-array indices. Local vectors support push, pop, remove and swap-remove.
-Hash maps and B-tree maps support insertion and removal with known scalar
-keys. A container of raw pointers cannot discharge ownership by dropping.
-The checker follows the normal transfer separately from allocation unwind
+array indices. The checker tracks vector and deque ends, full drains, consuming
+iterators, sets, nested sequences and maps. Replacing a map entry returns
+the old obligation. Dropping or clearing raw pointers cannot discharge it.
+A constant `retain` predicate filters a sequence. Other predicates and
+partial drains require review. Scalar arguments retain their identity as
+map keys. Distinct symbolic keys that might alias produce a diagnostic.
+For a vector index masked with a constant up to 15 the driver explores
+each possible index separately. Larger ranges require review. The worklist
+deduplicates equivalent states at loop headers.
+
+The checker follows normal transfers separately from allocation unwind
 paths. An owner written through a foreign output slot requires review.
-Pointer offset operations preserve allocation identity for use-after-release
-checks. Retirement through an interior or unproven offset is rejected.
+Pointer offsets use byte units and can retain one scaled symbolic argument.
+A matching subtraction restores the base pointer. Narrowing casts lose
+the original scalar identity. The driver checks direct typed loads and
+stores against known Box layouts and constant calloc sizes. For a symbolic
+calloc count and constant stride it rejects access at the matching end
+offset and flags other unproven symbolic bounds for review. Unbounded
+displacements and insufficient alignment information on tracked allocations
+require review. Retirement through an interior or unproven offset is rejected.
 Each path maintains its own bindings. Copying an aggregate
 copies its tracked fields, while overwriting a field invalidates that field
 and its descendants. Known function pointers, closure arguments and captures
 participate in call summaries. Rust resolves trait calls when the receiver
 can be recovered, including simple concrete types coerced to trait objects.
+
+The rules in `semantic/src/flow/protocols.rs` bind native shapes to roles.
+Each modeled external ABI use in the inventory requires a matching MIR
+call or adopted release callback in the same body. The gate checks
+allocator families, null branches and the independent ownership of a
+crypto clone. Both curl output slots lend storage until the next handle
+operation. Magician copies the bytes immediately. The checker requires
+the matching length from the same output operation and conservatively
+expires these loans on any subsequent curl bridge operation.
+
+The stable gate also parses selected producer and consumer functions in
+Memoir, Magician, PCNTL, Crypto and curl. Its ordered syntax summaries
+cover registration rollback, release, cloning and borrowed buffer publication.
+For the eval buffer registry, the summary checks the handoff from the
+raw calloc wrapper to the integer handle registry. This structural check
+does not infer all control paths in a bridge or inspect external C code.
 
 The contracts distinguish the PCNTL builder allocation, argument and
 environment borrows, adoption into a foreign owner, transfer to the run
@@ -353,6 +382,15 @@ path as well as the final reload. Additional instruction sequence tests
 check table removal before `pclose`, fiber stack mapping and publication,
 and both zero guards before `munmap`. These focused checks cover
 specific protocols. They do not model arbitrary assembly or all EIR programs.
+
+The `memoir_cow_gc_mutations` test traces array and clone identities in
+registers and spill slots through copy-on-write. It verifies the ordered
+retain and collector calls on all five targets and removes or duplicates
+each required call to test the detector. The generated PHP regression
+`test_memoir_generated_cow_traces` keeps mutations covering new transitions
+in a model of array sharing. The compiled program must match the model
+after every operation and report a clean debug heap. This measures model
+transitions, independently of native instruction coverage.
 
 When changing a lifetime, review each affected backend and exit before
 updating the corresponding row. Run both commands from the workspace root.

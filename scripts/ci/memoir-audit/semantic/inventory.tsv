@@ -363,9 +363,9 @@ curl	elephc_magician	curl_ffi::easy_setopt_long	scalar-ffi	curl_ffi::elephc_curl
 curl	elephc_magician	curl_ffi::easy_setopt_slist	ffi	curl_ffi::elephc_curl_easy_setopt_slist(--r-)->-	1	adapter
 curl	elephc_magician	curl_ffi::easy_setopt_str	ffi	curl_ffi::elephc_curl_easy_setopt_str(--r-)->-	1	adapter
 curl	elephc_magician	curl_ffi::easy_str_op	ffi	curl_ffi::elephc_curl_easy_str_op(--r--)->-	1	adapter
-curl	elephc_magician	curl_ffi::easy_str_op	ffi	curl_ffi::elephc_curl_easy_take_scratch(-ww)->-	1	transfer
+curl	elephc_magician	curl_ffi::easy_str_op	ffi	curl_ffi::elephc_curl_easy_take_scratch(-ww)->-	1	borrow
 curl	elephc_magician	curl_ffi::easy_str_op	unsafe	elephc_memoir::runtime_bytes::copy_borrowed	1	rust
-curl	elephc_magician	curl_ffi::easy_take_body	ffi	curl_ffi::elephc_curl_easy_take_body(-ww)->-	1	transfer
+curl	elephc_magician	curl_ffi::easy_take_body	ffi	curl_ffi::elephc_curl_easy_take_body(-ww)->-	1	borrow
 curl	elephc_magician	curl_ffi::easy_take_body	unsafe	elephc_memoir::runtime_bytes::copy_borrowed	1	rust
 curl	elephc_magician	curl_ffi::easy_upkeep	scalar-ffi	curl_ffi::elephc_curl_easy_upkeep(-)->-	1	handle
 curl	elephc_magician	curl_ffi::global_info_json::{closure#0}	ffi	curl_ffi::elephc_curl_global_info(w-w)->-	1	adapter

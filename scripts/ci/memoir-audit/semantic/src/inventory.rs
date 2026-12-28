@@ -163,6 +163,7 @@ impl Inventory {
             };
             let n = count.parse::<usize>().unwrap_or(0);
             if !valid
+                || !crate::flow::protocols::reviewed(target, policy)
                 || n == 0
                 || caller.is_empty()
                 || target.is_empty()

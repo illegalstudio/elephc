@@ -31,6 +31,7 @@ macro_rules! fancy {
 }
 
 mod assembly;
+mod bridges;
 mod cargo;
 mod contracts;
 mod owners;
@@ -108,6 +109,7 @@ fn checkout(root: &Path) -> Result<bool> {
         "1",
     ]))?;
     let mut bad = cargo::metadata(root, &serde_json::from_str(&metadata)?).show("Cargo.toml");
+    bridges::verify(root)?;
     let mut tree = BTreeMap::new();
     for dir in ["src", "crates/elephc-magician/src", "crates/elephc-memoir/src"] {
         files(root, &root.join(dir), &mut tree)?
