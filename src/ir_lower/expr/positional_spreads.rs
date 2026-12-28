@@ -100,6 +100,17 @@ pub(super) fn lower_positional_spread_args_with_signature(
     let spread_type = spread_temp_type(ctx, known_spread_type, spread.value);
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, args[spread_idx].span);
+    // Publish the staged source in the call's evaluation ledger like the root above it, so the
+    // ledger retires its reference with the call's intermediates instead of leaving it to frame
+    // teardown: an unpacked element's destructor must run at the source's `unset`, not at the
+    // caller's return (issue #3236).
+    if ctx
+        .call_argument_evaluation_scopes
+        .last()
+        .is_some_and(|scope| scope.expression_depth == ctx.expression_depth)
+    {
+        publish_scoped_value_local(ctx, &temp_name, args[spread_idx].span);
+    }
     let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
     let spread_value = lower_expr(ctx, &spread_expr);
     // The prefix parameters come before the unpacked ones, so their checks run before the

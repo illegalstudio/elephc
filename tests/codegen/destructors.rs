@@ -450,3 +450,63 @@ echo "\nend\n";
     assert_eq!(out.stdout, format!("{}\nend\n", round.repeat(2)), "stderr={}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A value unpacked into a call's arguments does not outlive the call: the staged spread
+/// source's reference is retired with the call's intermediates, so an unpacked object's
+/// destructor runs at the source's `unset`, not at the caller's return (issue #3236).
+#[test]
+fn test_spread_unpacked_argument_destructs_at_source_unset() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Tracked {
+    public function __construct(public string $name) {}
+    public function __destruct() { echo "destruct ", $this->name, "\n"; }
+}
+function f(...$args) { echo "f got ", count($args), "\n"; }
+function run(): void {
+    $held = [new Tracked("held")];
+    f(...$held);
+    unset($held);
+    echo "end of run\n";
+}
+run();
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "f got 1\ndestruct held\nend of run\n", "stderr={}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Fixed-parameter, prefix-plus-spread and named spreads release every unpacked element at the
+/// source's `unset`, in element order, exactly as PHP 8.5 does (issue #3236).
+#[test]
+fn test_spread_prefix_and_named_unpacked_arguments_destruct_at_source_unset() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Tracked {
+    public function __construct(public string $name) {}
+    public function __destruct() { echo "destruct ", $this->name, "\n"; }
+}
+function g($x, ...$rest) { echo "g ", count($rest), "\n"; }
+function h($a) { echo "h ", get_class($a), "\n"; }
+function run(): void {
+    $held = [new Tracked("h1"), new Tracked("h2")];
+    g(42, ...$held);
+    unset($held);
+    $named = ["a" => new Tracked("named")];
+    h(...$named);
+    unset($named);
+    echo "end\n";
+}
+run();
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "g 2\ndestruct h1\ndestruct h2\nh Tracked\ndestruct named\nend\n",
+        "stderr={}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

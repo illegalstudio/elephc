@@ -216,6 +216,16 @@ pub(super) fn lower_assoc_spread_only_args(
     let spread_type = ctx.builder.value_php_type(spread.value);
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, arg.span);
+    // Publish the staged source in the call's evaluation ledger like the root above it, so the
+    // ledger retires its reference with the call's intermediates instead of leaving it to frame
+    // teardown (issue #3236).
+    if ctx
+        .call_argument_evaluation_scopes
+        .last()
+        .is_some_and(|scope| scope.expression_depth == ctx.expression_depth)
+    {
+        publish_scoped_value_local(ctx, &temp_name, arg.span);
+    }
     let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
     let mut operands = Vec::with_capacity(sig.params.len());
     for (idx, (param_name, _)) in sig.params.iter().enumerate() {
