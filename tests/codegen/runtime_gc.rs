@@ -367,6 +367,8 @@ mod dynamic_first_class;
 mod closure_factory_storage;
 #[path = "runtime_gc/deep_release.rs"]
 mod deep_release;
+#[path = "runtime_gc/dispatched_default_owners.rs"]
+mod dispatched_default_owners;
 #[path = "runtime_gc/property_receiver_arguments.rs"]
 mod property_receiver_arguments;
 #[path = "runtime_gc/consuming_reference_cow.rs"]

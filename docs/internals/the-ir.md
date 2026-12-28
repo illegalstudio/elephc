@@ -1388,6 +1388,21 @@ pieces must stay in agreement:
    class-name dispatch (`dynamic_constructors.rs`), which checks it as `new A`
    does. The other classes keep the generic dynamic-new instruction.
 
+   Omitted defaults follow the same dispatch. The caller fills them from the
+   signature of the receiver's static class, so before argument lowering
+   `ir_lower::expr::dispatch_defaults::select_omitted_defaults` looks for
+   dispatched methods whose default for a possibly omitted parameter differs.
+   It then lowers on a copy of the signature whose default is a conditional
+   over the runtime class (`InstanceOf`, most derived class first, or the
+   called-class id for `static::`). Only the selected default is evaluated, and
+   it already names its declaring class instead of `self`/`parent`. The ABI, the
+   vtable slots and the count that `func_num_args()` reads are unchanged.
+   A default cannot travel through the static type's parameter when an override
+   declares another parameter type (`mixed $x = 7` behind `string $x = "a"`) or
+   takes it by reference. `dispatch_default_calls` then branches the whole call:
+   each arm calls through the class it selected, so that class's own signature
+   binds the arguments and an ordinary call-scoped cell holds the reference.
+
 9. **Declared return values** reuse the same instruction. A `return` from a
    function declaring `string`, `float` or `bool` whose expression the checker
    types as `mixed` (or a refusable union) is recorded in the same site set

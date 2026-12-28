@@ -548,6 +548,11 @@ pub(super) fn lower_method_call(
     if let Some(call) = magic_method_calls::lower(ctx, object, method, args, op, expr) {
         return call;
     }
+    if let Some(call) = super::dispatch_default_calls::try_lower_instance_call(
+        ctx, object, method, args, op, expr,
+    ) {
+        return call;
+    }
     let dispatch_method = method;
     let result_type = method_call_result_type(ctx, object.value, dispatch_method, op, expr);
     let sig = method_call_argument_signature(ctx, object_expr, object.value, dispatch_method);
@@ -598,7 +603,12 @@ pub(super) fn lower_method_call(
         .as_ref()
         .map_or(args, |rewrite| rewrite.args.as_slice());
     ctx.scalar_guards_unrecorded = unrecorded_scalar_guards;
-    let arg_values = dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), call_args, "");
+    let selected_sig = super::dispatch_defaults::select_omitted_defaults(
+        ctx, sig.as_ref(), dispatch_method, call_args, expr.span, false,
+    );
+    let arg_values = dynamic_spreads::lower_user_call_args(
+        ctx, selected_sig.as_ref().or(sig.as_ref()), call_args, "",
+    );
     ctx.scalar_guards_unrecorded = false;
     ctx.call_description = previous_description;
     ctx.call_guard_dispatch = previous_dispatch;

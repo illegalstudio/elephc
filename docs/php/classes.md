@@ -901,6 +901,18 @@ function fetch(PsrContainer $c) { return $c->get("svc"); }
 echo fetch(new Container()); // svc:1
 ```
 
+An override may also give an inherited optional parameter another default. As in PHP, a call that omits the argument gets the default of the method the runtime class selects, evaluated in that method's class scope, whether the call goes through a parent type, an interface or `static::`:
+
+```php
+<?php
+class Report { public function rows(int $limit = 10): int { return $limit; } }
+class ShortReport extends Report { public function rows(int $limit = 3): int { return $limit; } }
+function rows(Report $r): int { return $r->rows(); }
+echo rows(new Report()), rows(new ShortReport()); // 103
+```
+
+Not yet supported there: a callable created from a parent-typed receiver (`$r->rows(...)`) and an override declared by `eval()` still get the default of the receiver's static type, and a `mixed` receiver whose candidate classes disagree on an omitted default is not dispatched.
+
 An interface extending both the widening interface and the narrower one keeps the wider declaration when the widening parent is listed first (`interface K extends J, I`); PHP rejects the reverse order, and so does elephc. A call through the narrower parent or interface gets the override's defaults, and `func_num_args()` counts only the arguments the caller passed. Not yet supported: a widened override that calls `func_num_args()`/`func_get_args()` when an inherited parameter is optional and the parent method or interface does not count its own arguments, appending optional parameters to a static method, appending a variadic parameter, making an inherited required parameter optional, and calling a widened method on a `mixed`/untyped receiver whose candidate classes disagree on the parameter count (the call reports a member call on `null`).
 
 ## Traits

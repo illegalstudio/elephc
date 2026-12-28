@@ -443,6 +443,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// can follow the override PHP runs. `None` means unknown: such a check is skipped when
     /// an override binds the parameter differently.
     pub(crate) call_guard_dispatch: Option<crate::ir_lower::expr::GuardDispatch>,
+    /// Set right before lowering one arm of `dispatch_default_calls`, and taken by that call:
+    /// its class was already selected, so its signature's own defaults are the right ones.
+    pub(crate) dispatch_defaults_resolved: bool,
     /// Call span of the `ReflectionMethod::invoke*()` currently dispatching its target.
     ///
     /// Reflection calls run under weak typing in php-src, so an explicitly reflected
@@ -985,6 +988,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             typed_reference_bindings: Vec::new(),
             call_description: None,
             call_guard_dispatch: None,
+            dispatch_defaults_resolved: false,
             reflected_invoke_call_span: None,
             caller_argument_strict_types: None,
             call_site_span: None,
