@@ -171,6 +171,11 @@ pub struct Module {
     pub global_constants: HashMap<String, (ExprKind, PhpType)>,
     /// User-declared global constant names, separated from the seeded builtin inventory.
     pub user_defined_constants: Vec<String>,
+    /// Names whose compiled `define()` declarations sit in positions that may not run
+    /// (definition keys). Their runtime-arbitrated fetches read the native slot through the
+    /// flag-tag dispatch, so `lower_define` retains the stored payload for these names only;
+    /// unconditional slots keep the historical borrow semantics.
+    pub conditional_constant_names: HashSet<String>,
     pub class_infos: HashMap<String, ClassInfo>,
     pub interface_infos: HashMap<String, InterfaceInfo>,
     pub enum_infos: HashMap<String, EnumInfo>,
@@ -293,6 +298,7 @@ impl Module {
             declared_trait_final_constants: HashMap::new(),
             global_constants: HashMap::new(),
             user_defined_constants: Vec::new(),
+            conditional_constant_names: HashSet::new(),
             class_infos: HashMap::new(),
             interface_infos: HashMap::new(),
             enum_infos: HashMap::new(),
@@ -541,4 +547,31 @@ pub struct TraitTable {
 #[derive(Debug, Clone, Default)]
 pub struct PackedLayoutTable {
     pub names: Vec<String>,
+}
+
+/// Looks up one prescanned global constant by PHP identity.
+///
+/// The inventory keeps each declaration's original spelling, so a fetch spelled with a
+/// different namespace case (`APP\X` against a declared `App\X`) first tries the raw name,
+/// then the definition and lookup keys, and finally scans for a candidate whose definition
+/// key matches — PHP folds only the namespace bytes, never the constant's own name.
+pub fn lookup_global_constant<'a>(
+    constants: &'a HashMap<String, (ExprKind, PhpType)>,
+    name: &str,
+) -> Option<&'a (ExprKind, PhpType)> {
+    if let Some(hit) = constants.get(name) {
+        return Some(hit);
+    }
+    let definition = elephc_builtin_contract::constant_definition_key(name);
+    if let Some(hit) = constants.get(&definition) {
+        return Some(hit);
+    }
+    let lookup = elephc_builtin_contract::constant_lookup_key(name);
+    if let Some(hit) = constants.get(&lookup) {
+        return Some(hit);
+    }
+    constants
+        .iter()
+        .find(|(candidate, _)| elephc_builtin_contract::constant_definition_key(candidate) == definition)
+        .map(|(_, value)| value)
 }

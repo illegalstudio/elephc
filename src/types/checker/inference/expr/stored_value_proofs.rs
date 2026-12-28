@@ -59,7 +59,8 @@ impl Checker {
             ExprKind::ErrorSuppress(inner) => child(inner),
             ExprKind::Assignment { target, value, result_target: None, prelude, .. }
                 if prelude.is_empty() && matches!(target.kind, ExprKind::Variable(_)) => child(value),
-            ExprKind::ConstRef(name) => self.constants.get(name.as_str().trim_start_matches('\\'))
+            ExprKind::ConstRef(name) => self.constants.get(
+                &elephc_builtin_contract::constant_definition_key(name.as_str()))
                 .is_some_and(|ty| !type_admits_null(ty)),
             ExprKind::ScopedConstantAccess { receiver, name } => {
                 let Some(mut owner) = static_receiver_class_name(self, receiver) else { return false; };

@@ -771,16 +771,7 @@ fn resolve_global_constant_default(
     if elephc_builtin_contract::canonical_constant_name(name) == "PHP_BINARY" {
         return Some(ConstDefaultValue::Scalar { kind: CONST_DEFAULT_EXECUTABLE_PATH, payload: 0 });
     }
-    let expr_kind = context
-        .module
-        .global_constants
-        .get(name)
-        .or_else(|| {
-            context
-                .module
-                .global_constants
-                .get(name.trim_start_matches('\\'))
-        })
+    let expr_kind = crate::ir::lookup_global_constant(&context.module.global_constants, name)
         .map(|(expr_kind, _)| expr_kind.clone())?;
     let expr = Expr::new(expr_kind, crate::span::Span::dummy());
     resolve_const_default_at(&expr, context, depth + 1)

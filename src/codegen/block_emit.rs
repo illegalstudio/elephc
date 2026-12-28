@@ -353,6 +353,11 @@ pub(super) fn emit_module(
     if super::frame::module_binds_extern_callbacks(module) {
         super::frame::emit_extern_callback_release_routine(emitter, data);
     }
+    if emit == Emit::Executable && !module.conditional_constant_names.is_empty() {
+        super::frame::emit_constant_slots_payload_dtor_walk(emitter);
+        super::frame::emit_constant_slots_call_destructors(emitter, module, data);
+        super::frame::emit_constant_slots_release_routine(emitter, module, data);
+    }
     if web {
         super::web::emit_web_reset(emitter, module, data);
     }

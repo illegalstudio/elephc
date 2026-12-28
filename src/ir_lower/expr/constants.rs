@@ -13,8 +13,9 @@
 //! - `constant("NAME")` of a deprecated constant (`DATE_RFC7231`) raises `E_DEPRECATED`
 //!   through `emit_constant_deprecation`, which scoped constant reads share.
 
-use crate::ir::{CoreBuiltinOp, Immediate, Op, Ownership, Terminator};
+use crate::ir::{CoreBuiltinOp, Immediate, Op, Ownership, SwitchCase, Terminator};
 use crate::ir_lower::context::{value_ir_type, LoweredValue, LoweringContext};
+use crate::ir_lower::expr::{store_value_into_temp, take_owned_temp};
 use crate::names::{php_symbol_key, Name};
 use crate::parser::ast::{Expr, ExprKind};
 use crate::span::Span;
@@ -117,6 +118,17 @@ pub(super) fn register_static_define_call(
     let ExprKind::StringLiteral(constant_name) = &args[0].kind else {
         return;
     };
+    if ctx.conditional_depth > 0 {
+        // The define sits in a position that may not run (a ternary arm, a short-circuit
+        // right side, a match arm, a branch body, ...): record the identity and value type
+        // so reads arbitrate at runtime through the define() flag instead of folding a
+        // value for a constant that may never exist.
+        crate::ir_lower::program_eval::record_conditional_constant(
+            constant_name,
+            constant_expr_type(&args[1].kind),
+        );
+        return;
+    }
     ctx.register_constant(
         constant_name.clone(),
         args[1].kind.clone(),
@@ -174,6 +186,20 @@ pub(super) fn lower_static_defined_call(
             Some(expr.span),
         ));
     }
+    if !exists && crate::ir_lower::program_eval::is_conditional_constant(constant_name) {
+        // Every compiled define of this name sits in a position that may not run: whether
+        // the constant exists is a runtime fact, so probe the define() flag instead of
+        // folding a compile-time answer.
+        let data = ctx.intern_global_name(constant_name);
+        return Some(ctx.emit_value(
+            Op::ConstantDefined,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            PhpType::Bool,
+            Op::ConstantDefined.default_effects(),
+            Some(expr.span),
+        ));
+    }
     Some(emit_typed_constant(
         ctx,
         Op::ConstBool,
@@ -227,7 +253,7 @@ pub(super) fn lower_static_constant_call(
         return None;
     }
     let constant_name = static_constant_name_arg(&args[0])?;
-    let referenced = Name::unqualified(constant_name.trim_start_matches('\\'));
+    let referenced = Name::unqualified(elephc_builtin_contract::constant_lookup_key(constant_name));
     // php-src reports a deprecated constant from the fetch, so `constant()` reports it too;
     // `lower_const_ref` raises it at this call's span.
     Some(lower_const_ref(ctx, &referenced, expr))
@@ -480,16 +506,19 @@ pub(super) fn lower_const_ref(
         // a declared initializer, which is lowered in its own function and never
         // crosses the eval call itself.
         ctx.declare_eval_context_local();
+        // The eval registry ABI keeps the plain PHP name; the native slot read uses the
+        // fetch-anchored storage name so constant storage never collides with a variable's.
         let data = ctx.intern_global_name(name.as_str());
         if crate::ir_lower::program_eval::has_native_define(name.as_str()) {
             // A compiled `define()` for this name exists somewhere, but finding it is not
             // proof it ran: the eval registry may be the only store that holds the value.
             // Read the native slot through the normal global load and let codegen consult
             // the `define()` flag at run time before choosing between the two stores.
+            let slot = ctx.intern_global_name(&crate::names::constant_fetch_storage_name(name.as_str()));
             let native = ctx.emit_value(
                 Op::LoadGlobal,
                 Vec::new(),
-                Some(Immediate::GlobalName(data)),
+                Some(Immediate::GlobalName(slot)),
                 super::fallback_expr_type(expr),
                 Op::LoadGlobal.default_effects(),
                 Some(expr.span),
@@ -512,7 +541,16 @@ pub(super) fn lower_const_ref(
             Some(expr.span),
         );
     }
-    let data = ctx.intern_global_name(name.as_str());
+    let recorded = crate::ir_lower::program_eval::conditional_constant_types(name.as_str());
+    if !recorded.is_empty() {
+        // Every compiled define of this name sits in a position that may not run: the read
+        // arbitrates at runtime on the define() flag's tag word. The dispatch covers every
+        // tag a define can write (the tag comes from the lowered value's type, which the AST
+        // scan cannot always predict), so the recorded types only refine the tagged-scalar
+        // arm; the default arm — flag clear or an unwritable tag — raises PHP's Error.
+        return lower_tagged_conditional_fetch(ctx, name, expr, &recorded);
+    }
+    let data = ctx.intern_global_name(&crate::names::constant_fetch_storage_name(name.as_str()));
     ctx.emit_value(
         Op::LoadGlobal,
         Vec::new(),
@@ -521,6 +559,101 @@ pub(super) fn lower_const_ref(
         Op::LoadGlobal.default_effects(),
         Some(expr.span),
     )
+}
+
+/// Lowers a read of a conditionally-defined constant. The runtime `define()` flag word
+/// carries the winning declaration's storage tag, so the read switches on it over every tag
+/// a define can write: each arm reloads the native slot with that tag's storage shape and
+/// merges it as a `Mixed` box; the default arm — flag clear (the branch never ran) or an
+/// unwritable tag — raises PHP's undefined-constant `Error`. The recorded declaration types
+/// only refine the arms whose load annotation must preserve runtime detail (tagged-scalar
+/// unions, objects, resources, raw pointers).
+fn lower_tagged_conditional_fetch(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &Name,
+    expr: &Expr,
+    recorded: &[PhpType],
+) -> LoweredValue {
+    let span = expr.span;
+    let data = ctx.intern_global_name(name.as_str());
+    let tag = ctx.emit_value(
+        Op::ConstantDefineTag,
+        Vec::new(),
+        Some(Immediate::GlobalName(data)),
+        PhpType::Int,
+        Op::ConstantDefineTag.default_effects(),
+        Some(span),
+    );
+    let slot = ctx.intern_global_name(&crate::names::constant_fetch_storage_name(name.as_str()));
+    let temp_name = ctx.declare_owned_hidden_temp(PhpType::Mixed);
+    let mut join = crate::ir_lower::stmt::ExprBranchJoin::at_split(ctx);
+    let merge = ctx.builder.create_named_block("constant_fetch.merge", Vec::new());
+    let undefined = ctx.builder.create_named_block("constant_fetch.undefined", Vec::new());
+    // Every tag lower_define can write: int, bool, float, string, null, tagged scalar,
+    // heap container, object, Mixed cell, resource, callable descriptor, raw pointer.
+    // The tag comes from the lowered value's type at each define() call site, which the AST
+    // scan cannot always predict, so the dispatch covers all of them unconditionally.
+    let arm_tags = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
+    let mut cases = Vec::new();
+    let mut arms = Vec::new();
+    for &tag_value in &arm_tags {
+        let arm = ctx.builder.create_named_block("constant_fetch.arm", Vec::new());
+        cases.push(SwitchCase {
+            value: tag_value,
+            target: arm,
+            args: Vec::new(),
+        });
+        arms.push((tag_value, arm));
+    }
+    ctx.builder.terminate(Terminator::Switch {
+        scrutinee: tag.value,
+        cases,
+        default: undefined,
+        default_args: Vec::new(),
+    });
+    // Default: the flag is clear (no compiled define ran) or carries a tag no declaration
+    // registered — either way the read cannot produce a value, so raise PHP's Error.
+    ctx.builder.position_at_end(undefined);
+    let message = ctx.intern_string(&format!("Undefined constant \"{}\"", name.as_str()));
+    ctx.emit_void(
+        Op::ThrowError,
+        Vec::new(),
+        Some(Immediate::Data(message)),
+        Op::ThrowError.default_effects(),
+        Some(span),
+    );
+    ctx.builder.terminate(Terminator::Unreachable);
+    for (tag_value, arm) in arms {
+        ctx.builder.position_at_end(arm);
+        join.enter_arm(ctx);
+        let load_ty = crate::codegen_support::define_flag::constant_tag_load_type(tag_value, recorded);
+        let loaded = ctx.emit_value(
+            Op::LoadGlobal,
+            Vec::new(),
+            Some(Immediate::GlobalName(slot)),
+            load_ty.clone(),
+            Op::LoadGlobal.default_effects(),
+            Some(span),
+        );
+        // Genuine Mixed cells (tag 9) already load as a cell carrying its own runtime tag;
+        // every other storage shape boxes into one.
+        let boxed = if load_ty == PhpType::Mixed {
+            loaded
+        } else {
+            ctx.emit_owned_value(
+                Op::MixedBox,
+                vec![loaded.value],
+                None,
+                PhpType::Mixed,
+                Op::MixedBox.default_effects(),
+                Some(span),
+            )
+        };
+        store_value_into_temp(ctx, &temp_name, PhpType::Mixed, boxed, span);
+        join.leave_arm(ctx);
+    }
+    join.finish(ctx, merge, span);
+    take_owned_temp(ctx, &temp_name, span)
 }
 
 /// Lowers a prescanned constant value using its checker-visible PHP type.

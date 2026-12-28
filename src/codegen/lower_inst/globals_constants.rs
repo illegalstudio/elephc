@@ -372,3 +372,57 @@ pub(super) fn lower_clear_global_written(
     emit_global_written_marker(ctx, &name, 0);
     Ok(())
 }
+
+/// Lowers a runtime `defined()` probe for a constant whose only compiled `define()` sits in
+/// a position that may not run: reads the per-name define() flag the runtime guard sets when
+/// the call actually executes, so a skipped branch answers false and a taken branch true.
+pub(super) fn lower_constant_defined(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let data = expect_global_name(inst)?;
+    let name = ctx.global_name_data(data)?.to_string();
+    let result = inst
+        .result
+        .ok_or_else(|| CodegenIrError::invalid_module("constant_defined missing result value"))?;
+    // Same symbol the runtime define() guard writes (scalar_metadata::lower_define), under
+    // the lookup key a fetch removes one leading separator to reach. The word carries the
+    // winning declaration's storage tag, not a bare 1, so normalize it to a real 0/1 bool:
+    // a strict `defined('X') === true` comparison must not see the raw tag.
+    let flag = ctx.data.add_request_local_word(crate::names::define_seen_symbol(
+        &elephc_builtin_contract::constant_lookup_key(&name),
+    ));
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, &flag, 0);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp {}, #0", result_reg));        // compare the raw flag word against zero
+            ctx.emitter.instruction(&format!("cset {}, ne", result_reg));       // materialize the nonzero test as a real 0/1 bool
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("test {}, {}", result_reg, result_reg)); // test the raw flag word against itself
+            ctx.emitter.instruction("setne al");                                // materialize the nonzero test in the low byte
+            ctx.emitter.instruction(&format!("movzx {}, al", result_reg));      // widen the bool byte into the integer result register
+        }
+    }
+    ctx.store_result_value(result)
+}
+
+/// Lowers a raw read of the runtime `define()` flag word: zero when no compiled define ran,
+/// otherwise the type tag the winning declaration stored. The result is a plain `I64` (no
+/// bool coercion) so fetches can dispatch on the tag.
+pub(super) fn lower_constant_define_tag(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let data = expect_global_name(inst)?;
+    let name = ctx.global_name_data(data)?.to_string();
+    let result = inst
+        .result
+        .ok_or_else(|| CodegenIrError::invalid_module("constant_define_tag missing result value"))?;
+    let flag = ctx.data.add_request_local_word(crate::names::define_seen_symbol(
+        &elephc_builtin_contract::constant_lookup_key(&name),
+    ));
+    abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), &flag, 0);
+    ctx.store_result_value(result)
+}

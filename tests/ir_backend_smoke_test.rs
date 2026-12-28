@@ -6646,7 +6646,7 @@ fn ir_backend_handles_define_builtin() {
     );
     assert_eq!(
         display_diagnostics::normalize_stdout(String::from_utf8(duplicate.stdout).expect("stdout should be utf8")),
-        "\nWarning: define(): Constant already defined\nok1"
+        "\nWarning: Constant DUPLICATE_WARN already defined, this will be an error in PHP 9\nok1"
     );
     assert!(
         duplicate.stderr.is_empty(),

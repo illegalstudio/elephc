@@ -525,7 +525,8 @@ fn lower_foreach_selected(
     super::foreach_bindings::bind_current(
         ctx, iterator, &source_ty, key_var, value_var, value_by_ref, array_source, array.span,
     );
-    lower_block(ctx, body);
+    // A foreach body runs only when the source yields an element.
+    ctx.lower_conditional(|ctx| lower_block(ctx, body));
     ctx.loop_stack.pop();
     ctx.pop_loop_carried_missing_strings();
     match joins {

@@ -13,6 +13,12 @@ use crate::types::TypeEnv;
 use super::Checker;
 
 /// Resolves declaration types to a bounded fixed point without evaluating runtime statements.
+///
+/// Keys go through `constant_definition_key` like every other reader and writer of
+/// `checker.constants` (the ConstRef inference, `check_const_decl` and the `constant()`
+/// builtin): the key lowercases the namespace bytes, which PHP treats as case-insensitive,
+/// so a prescan insert must use the same key the lookups use or namespaced constants
+/// registered here stay invisible to class-schema default validation.
 pub(super) fn prescan(checker: &mut Checker, program: &Program) {
     let mut pending = program.iter().filter_map(|statement| match &statement.kind {
         StmtKind::ConstDecl { name, value } => Some((name, value)),
@@ -21,10 +27,10 @@ pub(super) fn prescan(checker: &mut Checker, program: &Program) {
     for _ in 0..128 {
         let before = pending.len();
         pending.retain(|(name, value)| {
-            if checker.constants.contains_key(*name) { return false; }
+            if checker.constants.contains_key(&elephc_builtin_contract::constant_definition_key(name)) { return false; }
             if !known_tree(checker, value) { return true; }
             if let Ok(ty) = checker.infer_type(value, &TypeEnv::new()) {
-                checker.constants.insert((*name).clone(), ty);
+                checker.constants.insert(elephc_builtin_contract::constant_definition_key(name), ty);
                 return false;
             }
             true
@@ -38,7 +44,8 @@ fn known_tree(checker: &Checker, expression: &Expr) -> bool {
     match &expression.kind {
         ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_) | ExprKind::StringLiteral(_)
             | ExprKind::BoolLiteral(_) | ExprKind::Null => true,
-        ExprKind::ConstRef(name) => checker.constants.contains_key(name.as_str()),
+        ExprKind::ConstRef(name) => checker.constants.contains_key(
+            &elephc_builtin_contract::constant_definition_key(name.as_str())),
         ExprKind::Negate(value) | ExprKind::Not(value) | ExprKind::BitNot(value)
             | ExprKind::Spread(value) | ExprKind::Cast { expr: value, .. } => known_tree(checker, value),
         ExprKind::BinaryOp { left, right, .. } => known_tree(checker, left) && known_tree(checker, right),

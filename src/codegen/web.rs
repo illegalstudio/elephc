@@ -7,9 +7,10 @@
 //! properties (their initializers re-run in the handler body and restore the
 //! defaults), releases and zeroes ordinary globals plus request superglobals
 //! ($_SERVER/$_GET/$_POST) that survive between requests, resets the
-//! concat-buffer write offset and request-local collector controls, and clears
-//! output/print_r capture plus request-scoped stream, wrapper, filter, parser,
-//! and exception state before the heap arena is reclaimed.
+//! concat-buffer write offset, constant-definition guards and request-local
+//! collector controls, and clears output/print_r capture plus request-scoped
+//! stream, wrapper, filter, parser, and exception state before the heap arena
+//! is reclaimed.
 //!
 //! Called from:
 //! - `crate::codegen::block_emit::emit_module()`, after every function and the
@@ -102,6 +103,10 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     }
     // The static locals and ordinary globals are released first, as the request's epilogue
     // already did; this call only reaches what a first request or an application worker left.
+    // The roots cleanup skips the runtime-arbitrated constant slots: __rt_constant_slots_release
+    // releases them below, after every cleanup that runs destructors, so those destructors
+    // still see the constants defined as php-src keeps the constant table registered until
+    // after the request's destructors.
     abi::emit_call_label(emitter, "__rt_web_release_roots");
     let (static_properties, hosting_tables) = static_properties_hosting_last(module);
     for (symbol, php_type) in static_properties {
@@ -182,6 +187,28 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     if module.required_runtime_features.mbstring || module.required_runtime_features.eval_bridge {
         abi::emit_call_label(emitter, "__rt_mbstring_release_catalog");
     }
+    // Runtime-arbitrated constant slots run their destructors and release after every cleanup
+    // above ran its destructors — roots, static properties, shutdown functions, ticks, cycles,
+    // the resource and stream registries, and the mbstring deferred-capture drain — so all of
+    // those destructors still saw the constants defined and readable, and a define() one of
+    // them attempts hits the duplicate guard instead of succeeding against a cleared flag.
+    // The destructor pass runs first and keeps each object alive (its called-mark makes it
+    // run exactly once), so the release pass frees without re-running anything; the roots
+    // cleanup skipped these slots, so the release routine is their only releaser, and the
+    // repeated roots sweep collects globals written by the destructors both routines ran
+    // before the arena reset wipes the heap they point into. The calls still precede the
+    // final state clears (so destructors they run cannot leave state surviving the arena
+    // reset) and the request-local words zeroing below, which retires the define flags.
+    if !module.conditional_constant_names.is_empty() {
+        abi::emit_call_label(emitter, super::frame::CONSTANT_SLOTS_DTOR_LABEL);
+        abi::emit_call_label(emitter, super::frame::CONSTANT_SLOTS_RELEASE_LABEL);
+        abi::emit_call_label(emitter, "__rt_web_release_roots");
+        // Retire diagnostic state the destructors above emitted (a duplicate-define warning
+        // among them) before the final clears and the arena reset: both helpers are
+        // idempotent, and the earlier pair above already retired the request's own state.
+        abi::emit_call_label(emitter, "__rt_error_clear_last");
+        abi::emit_call_label(emitter, "__rt_diag_reset");
+    }
     // Every cleanup above can run PHP: destructors may call `ob_start()`,
     // `stream_context_create()`, `json_decode()`, or reopen a stream. The early clears
     // kept those destructors from observing the previous request's state; these final
@@ -197,6 +224,11 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         let entry = emitter.target.extern_symbol("__elephc_reference_sources_reset_v1");
         abi::emit_call_label(emitter, &entry);
         abi::emit_branch_if_int_result_nonzero(emitter, "__rt_reference_sources_failure");
+    }
+    // Cleanup callbacks can define constants too. Retire their markers only after all
+    // callbacks have finished, so the next handler registers its own constants afresh.
+    for symbol in data.request_local_words() {
+        abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     }
     emit_heap_arena_reset(emitter);
     if module.web_application {
@@ -239,6 +271,11 @@ fn emit_web_roots_routine(
     for record in data.static_locals() {
         emit_static_local_reset(emitter, record, labels, forget);
     }
+    // Runtime-arbitrated constant slots are released by __rt_constant_slots_release, which
+    // the epilogue and this reset call after the roots destructors ran, so those destructors
+    // still see the constants defined; releasing a fetched slot here would free its payload
+    // through the untyped Mixed decref without running an object's destructor.
+    let constant_slots = super::frame::conditional_constant_slot_symbols(module);
     for name in &module.data.global_names {
         if superglobals::is_superglobal(name) || module.extern_globals.contains_key(name) {
             continue;
@@ -247,6 +284,9 @@ fn emit_web_roots_routine(
         // constant fetch registers its name for the eval runtime but never writes the native
         // `_eir_global_*` slot, so referencing it here would fail to link in `--web` builds.
         let symbol = ir_global_symbol(name);
+        if constant_slots.contains(&symbol) {
+            continue;
+        }
         if !data.has_comm(&symbol) {
             continue;
         }
@@ -541,6 +581,29 @@ mod handler_reset_tests {
             let mut emitter = Emitter::new(target);
             emit_web_reset(&mut emitter, &module, &DataSection::new());
             assert!(!emitter.output().contains("__elephc_reference_sources_reset_v1"), "{name}");
+        }
+    }
+
+    /// Request-local guards reset after cleanup callbacks and before arena reclamation.
+    #[test]
+    fn web_constant_guards_reset_after_cleanup_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            let mut module = Module::new(target);
+            module.required_runtime_features.eval_bridge = true;
+            let mut data = DataSection::new();
+            data.add_request_local_word("_test_constant_guard".to_string());
+            data.add_request_local_word("_test_constant_guard".to_string());
+            data.add_comm("_test_persistent_word".to_string(), 8);
+            assert_eq!(data.request_local_words().count(), 1);
+            emit_web_reset(&mut emitter, &module, &data);
+            let asm = emitter.output();
+            let cleanup = asm.find("__rt_mbstring_release_catalog").unwrap();
+            let guard = asm.find("_test_constant_guard").unwrap();
+            let heap = asm.find("_heap_off").unwrap();
+            assert!(cleanup < guard && guard < heap, "{name}: {asm}");
+            assert!(!asm.contains("_test_persistent_word"), "{name}");
         }
     }
 

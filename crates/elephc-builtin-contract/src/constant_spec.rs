@@ -1,5 +1,5 @@
 //! Purpose:
-//! Defines the backend-neutral contract for one PHP global constant elephc predefines.
+//! Defines PHP global-constant identity and backend-neutral predefined-constant contracts.
 //!
 //! Called from:
 //! - Shared constant catalog declarations (`crate::catalog_constants`,
@@ -101,4 +101,62 @@ pub struct ConstantContract {
     /// constant `#[\Deprecated]`; `None` when it is not deprecated. The deprecation warning is
     /// emitted at run time when the constant is evaluated, exactly like reference PHP.
     pub deprecation: Option<&'static str>,
+}
+
+/// Returns PHP's registration key: only namespace bytes are ASCII case-insensitive.
+///
+/// `define()` preserves every leading separator in its name; a lookup removes one
+/// separately. Keeping definition and lookup keys distinct mirrors zend_constants.c.
+pub fn constant_definition_key(name: &str) -> String {
+    match name.rfind('\\') {
+        Some(split) => format!("{}{}", name[..split].to_ascii_lowercase(), &name[split..]),
+        None => name.to_string(),
+    }
+}
+
+/// Returns PHP's fetch key after removing exactly one root separator.
+///
+/// `true`, `false` and `null` fetch case-insensitively and ignore any remaining
+/// leading separators — host PHP reads the predefined `FALSE` for `constant('false')`,
+/// `constant('\false')` and `constant('\\false')` alike — so they fold to their
+/// catalog spelling; every other name keeps its case and all but one separator.
+pub fn constant_lookup_key(name: &str) -> String {
+    let stripped = name.strip_prefix('\\').unwrap_or(name);
+    let literal = stripped.trim_start_matches('\\');
+    if literal.eq_ignore_ascii_case("true") {
+        return "TRUE".to_string();
+    }
+    if literal.eq_ignore_ascii_case("false") {
+        return "FALSE".to_string();
+    }
+    if literal.eq_ignore_ascii_case("null") {
+        return "NULL".to_string();
+    }
+    constant_definition_key(stripped)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Definitions retain separators; fetches remove one; only namespaces ignore case,
+    /// except `true`/`false`/`null` which fetch case-insensitively past any separator.
+    #[test]
+    fn constant_keys_match_php_registration_and_lookup() {
+        for (name, defined, fetched) in [
+            ("FOO", "FOO", "FOO"),
+            (r"\FOO", r"\FOO", "FOO"),
+            (r"\\FOO", r"\\FOO", r"\FOO"),
+            (r"App\Sub\X", r"app\sub\X", r"app\sub\X"),
+            (r"\App\Sub\x", r"\app\sub\x", r"app\sub\x"),
+            ("false", "false", "FALSE"),
+            (r"\nUlL", r"\nUlL", "NULL"),
+            (r"\\false", r"\\false", "FALSE"),
+            ("tRuE", "tRuE", "TRUE"),
+        ] {
+            assert_eq!(constant_definition_key(name), defined);
+            assert_eq!(constant_lookup_key(name), fetched);
+        }
+        assert_ne!(constant_definition_key(r"app\X"), constant_definition_key(r"APP\x"));
+    }
 }

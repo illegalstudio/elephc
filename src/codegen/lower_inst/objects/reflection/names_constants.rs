@@ -454,11 +454,7 @@ pub(super) fn reflection_global_constant_value(
     span: crate::span::Span,
     depth: usize,
 ) -> Result<ReflectionConstantValue> {
-    let expr_kind = ctx
-        .module
-        .global_constants
-        .get(name.as_str())
-        .or_else(|| ctx.module.global_constants.get(name.as_str().trim_start_matches('\\')))
+    let expr_kind = crate::ir::lookup_global_constant(&ctx.module.global_constants, name.as_str())
         .map(|(expr_kind, _)| expr_kind.clone())
         .ok_or_else(|| {
             CodegenIrError::unsupported(format!(

@@ -47,7 +47,8 @@ pub(super) fn lower_while(
 
     retain_loop_body_facts(ctx, &closure_facts);
     ctx.builder.position_at_end(body_block);
-    lower_block(ctx, body);
+    // A while body runs only when the condition holds.
+    ctx.lower_conditional(|ctx| lower_block(ctx, body));
     ctx.loop_stack.pop();
     ctx.pop_loop_carried_missing_strings();
     match joins {
@@ -192,7 +193,8 @@ fn lower_for_once(
 
     retain_loop_body_facts(ctx, &closure_facts);
     ctx.builder.position_at_end(body_block);
-    lower_block(ctx, body);
+    // A for body and its update run only when the condition held for an iteration.
+    ctx.lower_conditional(|ctx| lower_block(ctx, body));
     match &joins {
         Some(joins) => joins.finish_latch(ctx, loop_span),
         None => branch_to(ctx, update_block),
@@ -200,7 +202,7 @@ fn lower_for_once(
 
     ctx.builder.position_at_end(update_block);
     if let Some(update) = update {
-        lower_stmt(ctx, update);
+        ctx.lower_conditional(|ctx| lower_stmt(ctx, update));
     }
     ctx.loop_stack.pop();
     ctx.pop_loop_carried_missing_strings();

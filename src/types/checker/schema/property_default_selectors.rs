@@ -650,7 +650,7 @@ fn constant_resolves(
 ) -> bool {
     globals.contains_key(name)
         || defines.contains(name)
-        || checker.constants.contains_key(name)
+        || checker.constants.contains_key(&elephc_builtin_contract::constant_definition_key(name))
         || elephc_builtin_contract::lookup_constant(name).is_some()
 }
 

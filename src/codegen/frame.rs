@@ -36,7 +36,7 @@ use crate::ir::{
     Terminator, ValueDef, ValueId,
 };
 use crate::ir_passes::{allocate_registers, Allocation};
-use crate::names::{ir_global_symbol, ir_global_written_symbol};
+use crate::names::{constant_storage_name, define_seen_symbol, ir_global_symbol, ir_global_written_symbol};
 use crate::types::PhpType;
 
 use super::context::FunctionContext;
@@ -929,6 +929,27 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     if !ctx.module.web_application {
         abi::emit_call_label(ctx.emitter, "__rt_assert_callback_release_startup");
     }
+    // Runtime-arbitrated constant slots run their destructors and release after every cleanup
+    // and engine drain above (including the mbstring deferred-capture drain and the stream
+    // registry), so all of those destructors still saw the constants defined and readable, as
+    // php-src keeps the constant table registered until after the request's destructors. The
+    // destructor pass runs first and keeps each object alive (the helper's called-mark makes
+    // it run exactly once), so the release pass below frees without re-running anything; the
+    // generic global cleanup skipped these slots, so the release routine is their only
+    // releaser. The repeated global sweep then collects globals written by the destructors
+    // both routines ran (php-src collects such writes in the symbol-table cleanup that
+    // follows every destructor); already-zeroed slots make the repeated decref a safe no-op.
+    // The block sits before the last-error clear so a duplicate-define warning a destructor
+    // emits is retired by it, like every other shutdown diagnostic.
+    if !ctx.module.conditional_constant_names.is_empty() {
+        abi::emit_call_label(ctx.emitter, CONSTANT_SLOTS_DTOR_LABEL);
+        abi::emit_call_label(ctx.emitter, CONSTANT_SLOTS_RELEASE_LABEL);
+        emit_main_global_epilogue_cleanup(ctx);
+        // A destructor either routine or the repeated sweep ran can throw; propagate it as
+        // the shutdown cleanups do.
+        abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), "_exc_value", 0);
+        abi::emit_branch_if_int_result_nonzero(ctx.emitter, "__rt_throw_current");
+    }
     // php-src frees the last error at request shutdown (`php_free_request_globals`).
     abi::emit_call_label(ctx.emitter, "__rt_error_clear_last");
     // The exact root brackets every PHP callback that shutdown can invoke:
@@ -992,6 +1013,582 @@ pub(super) fn emit_extern_callback_release_routine(emitter: &mut Emitter, data: 
         crate::codegen::callable_descriptor::emit_release_current_descriptor(emitter);
     }
     abi::emit_frame_restore(emitter, 16);
+    abi::emit_return(emitter);
+}
+
+/// Kind-word bit used by the payload destructor walk as its visited mark for containers.
+///
+/// PHP arrays share storage through copy-on-write, so one conditional constant can hold a
+/// diamond graph whose two elements reference the same child array; repeating that shape
+/// across levels makes an unmarked recursive walk visit each shared child once per reference
+/// and the shutdown work grow exponentially in the depth while the graph grows linearly.
+/// The walk therefore marks every container it enters (indexed arrays, hashes, Mixed cells)
+/// with this bit and skips containers already carrying it, so each distinct container is
+/// walked once and the work stays linear in the distinct graph. Objects are leaves and need
+/// no mark: a repeated visit costs one helper call that no-ops on the destructor-called mark.
+///
+/// Bit 25 is unused by every other kind-word reader on both targets (kind byte 0-7,
+/// value_type 8-14, destructor-called 14, COW 15, GC reachable/candidate 16/17, destructor
+/// pin and snapshot ownership 18, GC root anchor 20; x86_64 keeps its heap magic in the high
+/// 32 bits), and no allocator ever stamps it. The mark persists until the container is freed
+/// or COW-cloned — shallow clones mask the kind word to the low 16 bits, so clones never
+/// inherit it — and every container the walk can reach is freed by the release pass of the
+/// same request (or the next reset), so a stale mark can only skip work whose destructors
+/// already ran (kind bit 14) or that an intervening exit() abandoned, which php also skips.
+pub(super) const CONSTANT_SLOTS_WALK_VISITED_BIT: u32 = 25;
+
+/// Label of the shared walk that runs the destructors of the objects a runtime-arbitrated
+/// constant's container payload holds, recursively, without releasing anything.
+pub(super) const CONSTANT_SLOTS_PAYLOAD_WALK_LABEL: &str = "__rt_constant_slots_payload_dtor_walk";
+
+/// Emits `__rt_constant_slots_payload_dtor_walk`: the recursive destructor walk for the
+/// objects held inside a runtime-arbitrated (conditional) constant's container payload.
+///
+/// Input: x0 (ARM64) or rax (x86_64) = any managed-heap pointer. The walk dispatches on the
+/// pointer's own heap kind word, so one entry covers every container shape a define() slot
+/// can own: an indexed array (kind 2) walks its pointer slots, a hash (kind 3) walks its
+/// occupied entries, a Mixed cell (kind 5) dispatches on the boxed value tag, and an object
+/// or throwable (kinds 4 and 6) runs its `__destruct` through `__rt_call_object_destructor`
+/// and drops the in-progress guard the helper leaves, exactly like the direct-object path of
+/// `__rt_constant_slots_call_destructors`. Nested containers recurse through the same entry.
+///
+/// Like php-src's `zend_call_destructors()`, the walk only CALLS destructors: the helper
+/// marks each object called (kind bit 14) before user code and never frees, so the container
+/// keeps owning every payload, the constant stays defined and readable for everything that
+/// runs afterwards, and the later release pass frees without re-running anything (the free
+/// path reaches the same helper, which no-ops on the called-mark). Output a destructor
+/// buffers is therefore still open when the request's final output flush runs, and an output
+/// handler callback the drain invokes still sees the constant defined, as php-src keeps the
+/// constant table registered through `php_output_end_all`.
+///
+/// Kinds the walk deliberately does not enter: strings (no destructor), callable descriptors
+/// and reference cells (their captures run at release time — documented residual), resources
+/// (native handles, no PHP `__destruct`) and raw/unknown blocks. Null, foreign and static
+/// pointers are no-ops (heap-range validation on ARM64, heap-magic validation on x86_64).
+/// The walk is idempotent: the helper's called-mark makes a repeated visit a no-op, and the
+/// container visited-mark ([`CONSTANT_SLOTS_WALK_VISITED_BIT`]) makes each distinct shared
+/// container be walked once, keeping the work linear on copy-on-write diamond graphs.
+pub(super) fn emit_constant_slots_payload_dtor_walk(emitter: &mut Emitter) {
+    if emitter.target.arch == Arch::X86_64 {
+        emit_constant_slots_payload_dtor_walk_x86_64(emitter);
+        return;
+    }
+    emitter.blank();
+    emitter.comment("--- runtime: constant payload destructor walk (runtime-arbitrated defines) ---");
+    emitter.label_global(CONSTANT_SLOTS_PAYLOAD_WALK_LABEL);
+    abi::emit_frame_prologue(emitter, 64);
+    emitter.instruction("str x0, [sp, #0]");                                    // save the payload pointer across nested calls
+    // -- null and heap-range validation, mirroring __rt_decref_any --
+    emitter.instruction("cbz x0, __rt_constant_slots_payload_walk_done");       // skip null payloads immediately
+    abi::emit_symbol_address(emitter, "x9", "_heap_buf");
+    emitter.instruction("cmp x0, x9");                                          // is the pointer below the heap buffer?
+    emitter.instruction("b.lo __rt_constant_slots_payload_walk_done");          // non-heap values own nothing here
+    abi::emit_symbol_address(emitter, "x10", "_heap_off");
+    emitter.instruction("ldr x10, [x10]");                                      // load the current heap offset
+    emitter.instruction("add x10, x9, x10");                                    // compute the current heap end
+    emitter.instruction("cmp x0, x10");                                         // is the pointer at or beyond the heap end?
+    emitter.instruction("b.hs __rt_constant_slots_payload_walk_done");          // skip invalid or non-heap pointers
+    // -- dispatch on the low-byte heap kind of the pointer's own header --
+    emitter.instruction("ldr x11, [x0, #-8]");                                  // load the full 64-bit kind word from the heap header
+    emitter.instruction("and x12, x11, #0xff");                                 // isolate the low-byte heap kind tag
+    emitter.instruction("cmp x12, #4");                                         // is this an object instance?
+    emitter.instruction("b.eq __rt_constant_slots_payload_walk_object");        // run its destructor (leaves need no visited mark)
+    emitter.instruction("cmp x12, #6");                                         // is this a throwable object?
+    emitter.instruction("b.eq __rt_constant_slots_payload_walk_object");        // run its destructor too
+    emitter.instruction("cmp x12, #2");                                         // is this an indexed array?
+    emitter.instruction("b.eq __rt_constant_slots_payload_walk_mark");          // containers take the visited-mark check
+    emitter.instruction("cmp x12, #3");                                         // is this an associative hash?
+    emitter.instruction("b.eq __rt_constant_slots_payload_walk_mark");          // containers take the visited-mark check
+    emitter.instruction("cmp x12, #5");                                         // is this a boxed Mixed cell?
+    emitter.instruction("b.eq __rt_constant_slots_payload_walk_mark");          // containers take the visited-mark check
+    emitter.instruction("b __rt_constant_slots_payload_walk_done");             // strings, descriptors and raw blocks own no reachable destructor
+    // -- visited mark: shared COW containers are walked once per distinct storage --
+    emitter.label("__rt_constant_slots_payload_walk_mark");
+    emitter.instruction(&format!("tbz x11, #{}, __rt_constant_slots_payload_walk_mark_set", CONSTANT_SLOTS_WALK_VISITED_BIT)); // not yet visited → set the mark and dispatch
+    emitter.instruction("b __rt_constant_slots_payload_walk_done");             // already visited → skip the whole subtree
+    emitter.label("__rt_constant_slots_payload_walk_mark_set");
+    emitter.instruction(&format!("orr x11, x11, #0x{:x}", 1u32 << CONSTANT_SLOTS_WALK_VISITED_BIT)); // publish the visited mark in the kind word
+    emitter.instruction("str x11, [x0, #-8]");                                  // persist the marked kind word
+    emitter.instruction("and x12, x11, #0xff");                                 // re-isolate the kind tag for the arm dispatch
+    emitter.instruction("cmp x12, #2");                                         // is this an indexed array?
+    emitter.instruction("b.eq __rt_constant_slots_payload_walk_array");         // walk its pointer slots
+    emitter.instruction("cmp x12, #3");                                         // is this an associative hash?
+    emitter.instruction("b.eq __rt_constant_slots_payload_walk_hash");          // walk its occupied entries
+    emitter.instruction("b __rt_constant_slots_payload_walk_mixed");            // the remaining marked kind is a Mixed cell
+    // -- indexed array: walk the pointer slots of heap-child value types 4 through 7 --
+    emitter.label("__rt_constant_slots_payload_walk_array");
+    emitter.instruction("ldr x9, [x0, #-8]");                                   // reload the full kind word for the packed value type
+    emitter.instruction("lsr x9, x9, #8");                                      // move the packed array value_type tag into the low bits
+    emitter.instruction("and x9, x9, #0x7f");                                   // isolate the value_type tag without the COW flag
+    emitter.instruction("cmp x9, #4");                                          // below 4: scalar or string slots hold no object
+    emitter.instruction("b.lo __rt_constant_slots_payload_walk_done");          // skip scalar and string arrays
+    emitter.instruction("cmp x9, #7");                                          // above 7: callable descriptors run at release time
+    emitter.instruction("b.hi __rt_constant_slots_payload_walk_done");          // skip descriptor arrays (documented residual)
+    emitter.instruction("ldr x9, [x0]");                                        // load the array length
+    emitter.instruction("str x9, [sp, #8]");                                    // save the length for the loop
+    emitter.instruction("str xzr, [sp, #16]");                                  // initialize the loop index to zero
+    emitter.label("__rt_constant_slots_payload_walk_array_loop");
+    emitter.instruction("ldr x10, [sp, #16]");                                  // reload the loop index
+    emitter.instruction("ldr x11, [sp, #8]");                                   // reload the length
+    emitter.instruction("cmp x10, x11");                                        // index >= length?
+    emitter.instruction("b.ge __rt_constant_slots_payload_walk_done");          // every slot visited
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the array pointer
+    emitter.instruction("add x12, x10, #3");                                    // scale (index + 3) * 8 = index * 8 + 24, skipping the header
+    emitter.instruction("ldr x0, [x0, x12, lsl #3]");                           // load the child pointer from the pointer-sized slot
+    emitter.instruction("cbz x0, __rt_constant_slots_payload_walk_array_next"); // skip empty slots
+    emitter.instruction("bl __rt_constant_slots_payload_dtor_walk");            // recurse into the child payload
+    emitter.label("__rt_constant_slots_payload_walk_array_next");
+    emitter.instruction("ldr x10, [sp, #16]");                                  // reload the loop index
+    emitter.instruction("add x10, x10, #1");                                    // advance to the next slot
+    emitter.instruction("str x10, [sp, #16]");                                  // save the updated index
+    emitter.instruction("b __rt_constant_slots_payload_walk_array_loop");       // continue with the next slot
+    // -- hash: walk the occupied entries whose value tag carries a heap child --
+    emitter.label("__rt_constant_slots_payload_walk_hash");
+    emitter.instruction("ldr x9, [x0, #8]");                                    // load the table capacity
+    emitter.instruction("str x9, [sp, #8]");                                    // save the capacity for the loop
+    emitter.instruction("str xzr, [sp, #16]");                                  // initialize the loop index to zero
+    emitter.label("__rt_constant_slots_payload_walk_hash_loop");
+    emitter.instruction("ldr x10, [sp, #16]");                                  // reload the loop index
+    emitter.instruction("ldr x11, [sp, #8]");                                   // reload the capacity
+    emitter.instruction("cmp x10, x11");                                        // index >= capacity?
+    emitter.instruction("b.ge __rt_constant_slots_payload_walk_done");          // every slot scanned
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the hash pointer
+    emitter.instruction("ldr x12, [x9, #40]");                                  // load the separate entry storage pointer
+    emitter.instruction("add x12, x12, x10, lsl #6");                           // address the 64-byte entry for this index
+    emitter.instruction("ldr x13, [x12]");                                      // load the occupied flag
+    emitter.instruction("cmp x13, #1");                                         // is this slot occupied?
+    emitter.instruction("b.ne __rt_constant_slots_payload_walk_hash_next");     // skip empty or tombstone slots
+    emitter.instruction("ldr x13, [x12, #40]");                                 // load the entry's runtime value tag
+    emitter.instruction("cmp x13, #4");                                         // below 4: string keys and scalars own no object
+    emitter.instruction("b.lo __rt_constant_slots_payload_walk_hash_next");     // skip scalar and string values
+    emitter.instruction("cmp x13, #7");                                         // above 7: descriptors and reference cells run at release
+    emitter.instruction("b.hi __rt_constant_slots_payload_walk_hash_next");     // skip them (documented residual)
+    emitter.instruction("ldr x0, [x12, #24]");                                  // load the heap-backed value pointer
+    emitter.instruction("cbz x0, __rt_constant_slots_payload_walk_hash_next");  // skip empty values
+    emitter.instruction("bl __rt_constant_slots_payload_dtor_walk");            // recurse into the value payload
+    emitter.label("__rt_constant_slots_payload_walk_hash_next");
+    emitter.instruction("ldr x10, [sp, #16]");                                  // reload the loop index
+    emitter.instruction("add x10, x10, #1");                                    // advance to the next slot
+    emitter.instruction("str x10, [sp, #16]");                                  // save the updated index
+    emitter.instruction("b __rt_constant_slots_payload_walk_hash_loop");        // continue scanning entries
+    // -- Mixed cell: dispatch on the boxed value tag, heap-backed tags 4 through 7 --
+    emitter.label("__rt_constant_slots_payload_walk_mixed");
+    emitter.instruction("ldr x9, [x0]");                                        // load the boxed runtime value tag
+    emitter.instruction("cmp x9, #4");                                          // below 4: strings and scalars own no object
+    emitter.instruction("b.lo __rt_constant_slots_payload_walk_done");          // skip scalar and string cells
+    emitter.instruction("cmp x9, #7");                                          // above 7: resources and descriptors run at release
+    emitter.instruction("b.hi __rt_constant_slots_payload_walk_done");          // skip them (documented residual)
+    emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed heap child pointer
+    emitter.instruction("cbz x0, __rt_constant_slots_payload_walk_done");       // skip empty cells
+    emitter.instruction("bl __rt_constant_slots_payload_dtor_walk");            // recurse into the child payload
+    emitter.instruction("b __rt_constant_slots_payload_walk_done");             // the cell itself owns no destructor
+    // -- object or throwable: run the destructor, then drop the in-progress guard --
+    emitter.label("__rt_constant_slots_payload_walk_object");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer for the helper
+    emitter.instruction("bl __rt_call_object_destructor");                      // mark called, run user code, never free
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer after the call
+    emitter.instruction("cbz x0, __rt_constant_slots_payload_walk_done");       // skip a null receiver defensively
+    emitter.instruction("ldr w9, [x0, #-12]");                                  // load the refcount word carrying the in-progress guard
+    emitter.instruction("and w9, w9, #0x7fffffff");                             // drop the guard bit, keep the real owner count
+    emitter.instruction("str w9, [x0, #-12]");                                  // persist the restored refcount word
+    emitter.label("__rt_constant_slots_payload_walk_done");
+    abi::emit_frame_restore(emitter, 64);
+    abi::emit_return(emitter);
+}
+
+/// Emits the x86_64 variant of `__rt_constant_slots_payload_dtor_walk`.
+///
+/// Same contract as the ARM64 walk: input rax = any managed-heap pointer, kind-dispatched
+/// recursive destructor calls without releasing. x86_64 heap headers carry the heap magic in
+/// the high 32 bits of the kind word, so foreign and static pointers fail the magic check and
+/// no-op; `__rt_call_object_destructor` takes its receiver in rdi on this target.
+fn emit_constant_slots_payload_dtor_walk_x86_64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: constant payload destructor walk (runtime-arbitrated defines) ---");
+    emitter.label_global(CONSTANT_SLOTS_PAYLOAD_WALK_LABEL);
+    abi::emit_frame_prologue(emitter, 64);
+    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the payload pointer across nested calls
+    // -- null and heap-magic validation, mirroring the x86_64 deep-free walkers --
+    emitter.instruction("test rax, rax");                                       // skip null payloads immediately
+    emitter.instruction("jz __rt_constant_slots_payload_walk_done");            // null payloads own nothing here
+    emitter.instruction("mov r10, QWORD PTR [rax - 8]");                        // load the stamped heap kind word
+    emitter.instruction("mov r11, r10");                                        // preserve the full word before isolating the marker
+    emitter.instruction("shr r11, 32");                                         // isolate the high-word heap magic marker
+    emitter.instruction(&format!("cmp r11d, 0x{:x}", crate::codegen_support::sentinels::X86_64_HEAP_MAGIC_HI32)); // reject foreign pointers without the elephc heap marker
+    emitter.instruction("jne __rt_constant_slots_payload_walk_done");           // only elephc-owned payloads participate
+    emitter.instruction("mov r11, r10");                                        // keep the full kind word for the visited mark
+    emitter.instruction("and r11, 0xff");                                       // isolate the low-byte heap kind tag
+    // -- dispatch on the low-byte heap kind of the pointer's own header --
+    emitter.instruction("cmp r11, 4");                                          // is this an object instance?
+    emitter.instruction("je __rt_constant_slots_payload_walk_object");          // run its destructor (leaves need no visited mark)
+    emitter.instruction("cmp r11, 6");                                          // is this a throwable object?
+    emitter.instruction("je __rt_constant_slots_payload_walk_object");          // run its destructor too
+    emitter.instruction("cmp r11, 2");                                          // is this an indexed array?
+    emitter.instruction("je __rt_constant_slots_payload_walk_mark");            // containers take the visited-mark check
+    emitter.instruction("cmp r11, 3");                                          // is this an associative hash?
+    emitter.instruction("je __rt_constant_slots_payload_walk_mark");            // containers take the visited-mark check
+    emitter.instruction("cmp r11, 5");                                          // is this a boxed Mixed cell?
+    emitter.instruction("je __rt_constant_slots_payload_walk_mark");            // containers take the visited-mark check
+    emitter.instruction("jmp __rt_constant_slots_payload_walk_done");           // strings, descriptors and raw blocks own no reachable destructor
+    // -- visited mark: shared COW containers are walked once per distinct storage --
+    emitter.label("__rt_constant_slots_payload_walk_mark");
+    emitter.instruction(&format!("test r10, 0x{:x}", 1u32 << CONSTANT_SLOTS_WALK_VISITED_BIT)); // already visited this container?
+    emitter.instruction("jnz __rt_constant_slots_payload_walk_done");           // skip the whole subtree
+    emitter.instruction(&format!("or r10, 0x{:x}", 1u32 << CONSTANT_SLOTS_WALK_VISITED_BIT)); // publish the visited mark in the kind word
+    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // persist the marked kind word
+    emitter.instruction("and r10, 0xff");                                       // re-isolate the kind tag for the arm dispatch
+    emitter.instruction("cmp r10, 2");                                          // is this an indexed array?
+    emitter.instruction("je __rt_constant_slots_payload_walk_array");           // walk its pointer slots
+    emitter.instruction("cmp r10, 3");                                          // is this an associative hash?
+    emitter.instruction("je __rt_constant_slots_payload_walk_hash");            // walk its occupied entries
+    emitter.instruction("jmp __rt_constant_slots_payload_walk_mixed");          // the remaining marked kind is a Mixed cell
+    // -- indexed array: walk the pointer slots of heap-child value types 4 through 7 --
+    emitter.label("__rt_constant_slots_payload_walk_array");
+    emitter.instruction("mov rcx, QWORD PTR [rax - 8]");                        // reload the stamped kind word for the packed value type
+    emitter.instruction("shr rcx, 8");                                          // move the packed array value_type tag into the low bits
+    emitter.instruction("and ecx, 0x7f");                                       // isolate the value_type tag without the COW flag
+    emitter.instruction("cmp ecx, 4");                                          // below 4: scalar or string slots hold no object
+    emitter.instruction("jb __rt_constant_slots_payload_walk_done");            // skip scalar and string arrays
+    emitter.instruction("cmp ecx, 7");                                          // above 7: callable descriptors run at release time
+    emitter.instruction("ja __rt_constant_slots_payload_walk_done");            // skip descriptor arrays (documented residual)
+    emitter.instruction("mov r10, QWORD PTR [rax]");                            // load the array length
+    emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // save the length for the loop
+    emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // initialize the loop index to zero
+    emitter.label("__rt_constant_slots_payload_walk_array_loop");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the loop index
+    emitter.instruction("cmp r10, QWORD PTR [rbp - 16]");                       // index >= length?
+    emitter.instruction("jae __rt_constant_slots_payload_walk_done");           // every slot visited
+    emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the array pointer
+    emitter.instruction("mov rax, QWORD PTR [r11 + r10 * 8 + 24]");             // load the child pointer from the pointer-sized slot
+    emitter.instruction("test rax, rax");                                       // skip empty slots
+    emitter.instruction("jz __rt_constant_slots_payload_walk_array_next");      // branch over the recursive call
+    emitter.instruction("call __rt_constant_slots_payload_dtor_walk");          // recurse into the child payload
+    emitter.label("__rt_constant_slots_payload_walk_array_next");
+    emitter.instruction("add QWORD PTR [rbp - 24], 1");                         // advance to the next slot
+    emitter.instruction("jmp __rt_constant_slots_payload_walk_array_loop");     // continue with the next slot
+    // -- hash: walk the occupied entries whose value tag carries a heap child --
+    emitter.label("__rt_constant_slots_payload_walk_hash");
+    emitter.instruction("mov r10, QWORD PTR [rax + 8]");                        // load the table capacity
+    emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // save the capacity for the loop
+    emitter.instruction("mov QWORD PTR [rbp - 24], 0");                         // initialize the loop index to zero
+    emitter.label("__rt_constant_slots_payload_walk_hash_loop");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the loop index
+    emitter.instruction("cmp r10, QWORD PTR [rbp - 16]");                       // index >= capacity?
+    emitter.instruction("jae __rt_constant_slots_payload_walk_done");           // every slot scanned
+    emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the hash pointer
+    emitter.instruction("mov rcx, r10");                                        // copy the index for scaling
+    emitter.instruction("shl rcx, 6");                                          // scale to the 64-byte entry size
+    emitter.instruction("add rcx, QWORD PTR [r11 + 40]");                       // address the entry in the separate storage
+    emitter.instruction("cmp QWORD PTR [rcx], 1");                              // is this slot occupied?
+    emitter.instruction("jne __rt_constant_slots_payload_walk_hash_next");      // skip empty or tombstone slots
+    emitter.instruction("mov rdx, QWORD PTR [rcx + 40]");                       // load the entry's runtime value tag
+    emitter.instruction("cmp rdx, 4");                                          // below 4: string keys and scalars own no object
+    emitter.instruction("jb __rt_constant_slots_payload_walk_hash_next");       // skip scalar and string values
+    emitter.instruction("cmp rdx, 7");                                          // above 7: descriptors and reference cells run at release
+    emitter.instruction("ja __rt_constant_slots_payload_walk_hash_next");       // skip them (documented residual)
+    emitter.instruction("mov rax, QWORD PTR [rcx + 24]");                       // load the heap-backed value pointer
+    emitter.instruction("test rax, rax");                                       // skip empty values
+    emitter.instruction("jz __rt_constant_slots_payload_walk_hash_next");       // branch over the recursive call
+    emitter.instruction("call __rt_constant_slots_payload_dtor_walk");          // recurse into the value payload
+    emitter.label("__rt_constant_slots_payload_walk_hash_next");
+    emitter.instruction("add QWORD PTR [rbp - 24], 1");                         // advance to the next slot
+    emitter.instruction("jmp __rt_constant_slots_payload_walk_hash_loop");      // continue scanning entries
+    // -- Mixed cell: dispatch on the boxed value tag, heap-backed tags 4 through 7 --
+    emitter.label("__rt_constant_slots_payload_walk_mixed");
+    emitter.instruction("mov rcx, QWORD PTR [rax]");                            // load the boxed runtime value tag
+    emitter.instruction("cmp rcx, 4");                                          // below 4: strings and scalars own no object
+    emitter.instruction("jb __rt_constant_slots_payload_walk_done");            // skip scalar and string cells
+    emitter.instruction("cmp rcx, 7");                                          // above 7: resources and descriptors run at release
+    emitter.instruction("ja __rt_constant_slots_payload_walk_done");            // skip them (documented residual)
+    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed heap child pointer
+    emitter.instruction("test rax, rax");                                       // skip empty cells
+    emitter.instruction("jz __rt_constant_slots_payload_walk_done");            // branch over the recursive call
+    emitter.instruction("call __rt_constant_slots_payload_dtor_walk");          // recurse into the child payload
+    emitter.instruction("jmp __rt_constant_slots_payload_walk_done");           // the cell itself owns no destructor
+    // -- object or throwable: run the destructor, then drop the in-progress guard --
+    emitter.label("__rt_constant_slots_payload_walk_object");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the receiver in the first argument register
+    emitter.instruction("call __rt_call_object_destructor");                    // mark called, run user code, never free
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the object pointer after the call
+    emitter.instruction("test rax, rax");                                       // skip a null receiver defensively
+    emitter.instruction("jz __rt_constant_slots_payload_walk_done");            // branch over the guard drop
+    emitter.instruction("and DWORD PTR [rax - 12], 0x7fffffff");                // drop the guard bit, keep the real owner count
+    emitter.label("__rt_constant_slots_payload_walk_done");
+    abi::emit_frame_restore(emitter, 64);
+    abi::emit_return(emitter);
+}
+
+/// Label of the routine running the destructors of runtime-arbitrated constant objects.
+pub(super) const CONSTANT_SLOTS_DTOR_LABEL: &str = "__rt_constant_slots_call_destructors";
+
+/// Emits `__rt_constant_slots_call_destructors`: runs the PHP `__destruct` of every
+/// runtime-arbitrated (conditional) constant slot that owns a reachable object payload,
+/// through the `__rt_call_object_destructor` helper, without releasing the payload.
+///
+/// This is the native analog of php-src's `zend_call_destructors()`: the helper marks the
+/// destructor as called in the object header (kind bit 14) before invoking user code, so the
+/// destructor runs exactly once no matter how many shutdown paths pass through here, and it
+/// never frees the storage — the slot keeps owning the payload, so the constant stays
+/// defined and readable for every destructor that runs afterwards, exactly like php-src
+/// keeps the constant table registered until after the request's destructors. The helper
+/// leaves its destruction-in-progress guard (refcount bit 31) set on return; the entry
+/// boundary below drops it again, mirroring `__rt_object_free_deep`'s resurrection path,
+/// which clears the same guard so the surviving owners release normally later.
+///
+/// Direct object payloads (storage tag 8) take the inline path below. Container payloads
+/// (storage tag 7: array, hash or iterable; storage tag 9: genuine Mixed cell) hand their
+/// pointer to `__rt_constant_slots_payload_dtor_walk`, which dispatches on the payload's own
+/// heap kind and recursively runs the destructor of every object the container holds —
+/// array elements, hash values, boxed children, nested containers — so those destructors
+/// also run while the constant is still registered, before the request's final output
+/// flush, exactly like php-src's object-store pass reaches objects held by constants.
+/// Payloads that own no reachable object (scalars, persisted strings, tagged scalars,
+/// resources, raw pointers, callable descriptors) are skipped; descriptor captures and
+/// reference cells still run their destructors at release time (documented residual).
+/// Calls sit immediately before `__rt_constant_slots_release` in every path, after the
+/// cleanups and engine drains that run the request's other destructors, so all of those
+/// still see the constants defined and readable and a `define()` they attempt hits the
+/// duplicate guard. The routine is idempotent: a zeroed flag skips the slot, and the
+/// helper's called-mark makes a repeated call on a live slot a no-op.
+pub(super) fn emit_constant_slots_call_destructors(emitter: &mut Emitter, module: &Module, data: &DataSection) {
+    if emitter.target.arch == Arch::AArch64 {
+        emitter.raw(".align 2");
+    }
+    emitter.blank();
+    emitter.comment("--- runtime: constant slots call destructors (runtime-arbitrated defines) ---");
+    emitter.label_global(CONSTANT_SLOTS_DTOR_LABEL);
+    abi::emit_frame_prologue(emitter, 32);
+    let mut label_n = 0usize;
+    let mut next_label = |prefix: &str| {
+        label_n += 1;
+        format!("__rt_constant_slots_dtor_{}_{}", prefix, label_n)
+    };
+    // Sorted so the emitted routine is deterministic across compiler runs (the module
+    // carries the names in a HashSet).
+    let mut names: Vec<&String> = module.conditional_constant_names.iter().collect();
+    names.sort();
+    for name in names {
+        let flag = define_seen_symbol(name);
+        let slot = ir_global_symbol(&constant_storage_name(name));
+        // A name whose compiled define never emitted the slot owns nothing to destruct;
+        // referencing the symbol here would fail to link.
+        if !data.has_comm(&slot) {
+            continue;
+        }
+        let skip = next_label("skip");
+        let container = next_label("container");
+        let direct = next_label("direct");
+        let result = abi::int_result_reg(emitter);
+        emitter.comment(&format!("call destructor of constant slot {name}"));
+        // Flag clear, or a payload that owns no reachable object: nothing to destruct here.
+        abi::emit_load_symbol_to_reg(emitter, result, &flag, 0);
+        match emitter.target.arch {
+            Arch::AArch64 => {
+                emitter.instruction(&format!("cmp {}, #8", result));            // compare the storage tag with the object tag
+                emitter.instruction(&format!("b.eq {}", direct));               // direct object payloads take the inline path below
+                emitter.instruction(&format!("cmp {}, #7", result));            // compare the storage tag with the container tag
+                emitter.instruction(&format!("b.eq {}", container));            // array payloads take the recursive walk
+                emitter.instruction(&format!("cmp {}, #9", result));            // compare the storage tag with the Mixed cell tag
+                emitter.instruction(&format!("b.eq {}", container));            // boxed payloads take the recursive walk too
+                emitter.instruction(&format!("b {}", skip));                    // scalar, string and raw payloads own no reachable destructor
+            }
+            Arch::X86_64 => {
+                emitter.instruction(&format!("cmp {}, 8", result));             // compare the storage tag with the object tag
+                emitter.instruction(&format!("je {}", direct));                 // direct object payloads take the inline path below
+                emitter.instruction(&format!("cmp {}, 7", result));             // compare the storage tag with the container tag
+                emitter.instruction(&format!("je {}", container));              // array payloads take the recursive walk
+                emitter.instruction(&format!("cmp {}, 9", result));             // compare the storage tag with the Mixed cell tag
+                emitter.instruction(&format!("je {}", container));              // boxed payloads take the recursive walk too
+                emitter.instruction(&format!("jmp {}", skip));                  // scalar, string and raw payloads own no reachable destructor
+            }
+        }
+        emitter.label(&container);
+        // Container payload (array, hash or Mixed cell): the shared walk dispatches on the
+        // payload's own heap kind and recursively runs every reachable object destructor.
+        abi::emit_load_symbol_to_reg(emitter, result, &slot, 0);                // load the stored container pointer as the walk input
+        abi::emit_call_label(emitter, CONSTANT_SLOTS_PAYLOAD_WALK_LABEL);       // recurse through the payload without releasing
+        abi::emit_jump(emitter, &skip);
+        emitter.label(&direct);
+        // Run the class's __destruct with the receiver borrowed; the helper marks the call
+        // in the object header first, so it runs exactly once and never frees the storage.
+        abi::emit_load_symbol_to_reg(emitter, result, &slot, 0);
+        if emitter.target.arch == Arch::X86_64 {
+            emitter.instruction(&format!("mov {}, {}", abi::int_arg_reg_name(emitter.target, 0), result)); // pass the receiver in the first argument register
+        }
+        abi::emit_call_label(emitter, "__rt_call_object_destructor");
+        // Drop the destruction-in-progress guard the helper left in the refcount word, so
+        // the slot's own release decrements a plain count again; null receivers never
+        // reached the helper body and have no guard to drop.
+        abi::emit_load_symbol_to_reg(emitter, result, &slot, 0);
+        match emitter.target.arch {
+            Arch::AArch64 => {
+                emitter.instruction(&format!("cbz {}, {}", result, skip));      // skip a null receiver defensively
+                emitter.instruction(&format!("ldr w9, [{}, #-12]", result));    // load the refcount word carrying the in-progress guard
+                emitter.instruction("and w9, w9, #0x7fffffff");                 // drop the guard bit, keep the real owner count
+                emitter.instruction(&format!("str w9, [{}, #-12]", result));    // persist the restored refcount word
+            }
+            Arch::X86_64 => {
+                emitter.instruction(&format!("test {}, {}", result, result));   // skip a null receiver defensively
+                emitter.instruction(&format!("jz {}", skip));                   // branch over the guard drop for null receivers
+                emitter.instruction(&format!("and DWORD PTR [{0} - 12], 0x7fffffff", result)); // drop the guard bit, keep the real owner count
+            }
+        }
+        emitter.label(&skip);
+    }
+    abi::emit_frame_restore(emitter, 32);
+    abi::emit_return(emitter);
+}
+
+/// Label of the routine releasing the payloads that runtime-arbitrated constant slots own.
+pub(super) const CONSTANT_SLOTS_RELEASE_LABEL: &str = "__rt_constant_slots_release";
+
+/// Returns the storage symbols of the runtime-arbitrated (conditional) constant slots.
+///
+/// The generic global cleanups walk `data.global_names` and would release a fetched
+/// conditional slot through the untyped Mixed decref before this module's release routine
+/// runs, freeing an object payload without running its destructor. Both cleanups skip the
+/// symbols in this set; `__rt_constant_slots_release` is their only releaser.
+pub(super) fn conditional_constant_slot_symbols(module: &Module) -> std::collections::HashSet<String> {
+    module
+        .conditional_constant_names
+        .iter()
+        .map(|name| ir_global_symbol(&constant_storage_name(name)))
+        .collect()
+}
+
+/// Emits `__rt_constant_slots_release`: releases the payload each runtime-arbitrated
+/// (conditional) constant slot owns, dispatching on the storage tag the define() flag word
+/// carries, then zeroes the slot and the flag.
+///
+/// `lower_define` retains refcounted payloads and persists strings for these names only,
+/// because their fetches read the slot through the flag-tag dispatch after the call frame
+/// has released its operand owner. Without this routine the retained payload would stay
+/// live until the arena dies: heap-debug reports a leak and an object's destructor never
+/// runs, where PHP destroys constants at request shutdown. The release helpers are the same
+/// typed ones the epilogue cleanups use, so a destructor runs while the frame is alive.
+///
+/// Calls sit immediately after `__rt_constant_slots_call_destructors` in every path, which
+/// itself sits after the cleanups and engine drains that run the request's other
+/// destructors (the generic global cleanup, static properties, tick release, cycle
+/// collection, eval context, hosting tables, extern callbacks, the mbstring deferred-capture
+/// drain and the stream registry in the main epilogue; the roots, static, shutdown-function,
+/// tick and cycle cleanups plus the mbstring drain in `__rt_web_reset`; the roots, tick,
+/// eval-context, output-flush and assert releases in the web handler epilogue). Every one of
+/// those destructors therefore still sees the constants defined and readable, and a
+/// `define()` it attempts hits the duplicate guard instead of succeeding against a cleared
+/// flag. The generic cleanups skip these slots (see [`conditional_constant_slot_symbols`])
+/// so this routine stays their only releaser, and each path re-runs its global/roots sweep
+/// once after the release to collect globals written by the destructors the two routines
+/// ran (php-src collects such writes in the symbol-table cleanup that follows every
+/// destructor). In `__rt_web_reset` the calls still precede the request-local words zeroing,
+/// which retires the flags, and the final state clears, so destructors they run cannot leave
+/// state surviving the arena reset. Both routines are idempotent: a zeroed flag skips the
+/// slot, and the destructor helper's called-mark makes a repeated destructor call a no-op.
+pub(super) fn emit_constant_slots_release_routine(emitter: &mut Emitter, module: &Module, data: &DataSection) {
+    if emitter.target.arch == Arch::AArch64 {
+        emitter.raw(".align 2");
+    }
+    emitter.blank();
+    emitter.comment("--- runtime: constant slots release (runtime-arbitrated defines) ---");
+    emitter.label_global(CONSTANT_SLOTS_RELEASE_LABEL);
+    abi::emit_frame_prologue(emitter, 32);
+    let mut label_n = 0usize;
+    let mut next_label = |prefix: &str| {
+        label_n += 1;
+        format!("__rt_constant_slots_release_{}_{}", prefix, label_n)
+    };
+    // Sorted so the emitted routine is deterministic across compiler runs (the module
+    // carries the names in a HashSet).
+    let mut names: Vec<&String> = module.conditional_constant_names.iter().collect();
+    names.sort();
+    for name in names {
+        let flag = define_seen_symbol(name);
+        let slot = ir_global_symbol(&constant_storage_name(name));
+        // A name whose compiled define never emitted the slot owns nothing to release;
+        // referencing the symbol here would fail to link.
+        if !data.has_comm(&slot) {
+            continue;
+        }
+        let done = next_label("done");
+        let zero_word = next_label("zero_word");
+        let zero_pair = next_label("zero_pair");
+        emitter.comment(&format!("release constant slot {name}"));
+        // Flag clear: no compiled define ran, so the slot owns nothing.
+        abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), &flag, 0);
+        abi::emit_branch_if_int_result_zero(emitter, &done);
+        // Dispatch on the storage tag, comparing like the EIR switch lowering does.
+        let result = abi::int_result_reg(emitter);
+        let case_reg = abi::secondary_scratch_reg(emitter);
+        let mut cases: Vec<(String, u64)> = Vec::new();
+        for tag in [4u64, 6, 7, 8, 9, 11] {
+            let case = next_label("case");
+            abi::emit_load_int_immediate(emitter, case_reg, tag as i64);
+            match emitter.target.arch {
+                Arch::AArch64 => {
+                    emitter.instruction(&format!("cmp {}, {}", result, case_reg)); // compare the flag tag with the case value
+                    emitter.instruction(&format!("b.eq {}", case));             // branch to the matching release case
+                }
+                Arch::X86_64 => {
+                    emitter.instruction(&format!("cmp {}, {}", result, case_reg)); // compare the flag tag with the case value
+                    emitter.instruction(&format!("je {}", case));               // branch to the matching release case
+                }
+            }
+            cases.push((case, tag));
+        }
+        // Scalar tags (int, bool, float, null, resource, raw pointer) own no heap payload.
+        abi::emit_jump(emitter, &zero_word);
+        for (case, tag) in cases {
+            emitter.label(&case);
+            match tag {
+                // Persisted string: free the independent block the persist allocated.
+                4 => {
+                    abi::emit_load_symbol_to_reg(emitter, result, &slot, 0);    // load the stored string pointer
+                    abi::emit_call_label(emitter, "__rt_heap_free_safe");       // validated release of the persisted block
+                    abi::emit_jump(emitter, &zero_pair);
+                }
+                // Tagged scalar: an inline payload/tag pair, no heap block to release.
+                6 => {
+                    abi::emit_jump(emitter, &zero_pair);
+                }
+                // Array/assoc/iterable: the heap kind decides between array and hash storage.
+                7 => {
+                    abi::emit_load_symbol_to_reg(emitter, result, &slot, 0);    // load the stored container pointer
+                    abi::emit_call_label(emitter, "__rt_decref_any");           // kind-dispatched container release
+                    abi::emit_jump(emitter, &zero_word);
+                }
+                // Object: the typed release runs the destructor while the frame is alive.
+                8 => {
+                    abi::emit_load_symbol_to_reg(emitter, result, &slot, 0);    // load the stored object pointer
+                    abi::emit_call_label(emitter, "__rt_decref_object");        // typed release, destructor included
+                    abi::emit_jump(emitter, &zero_word);
+                }
+                // Genuine Mixed cell: the cell owns its payload.
+                9 => {
+                    abi::emit_load_symbol_to_reg(emitter, result, &slot, 0);    // load the stored cell pointer
+                    abi::emit_call_label(emitter, "__rt_decref_mixed");         // cell release
+                    abi::emit_jump(emitter, &zero_word);
+                }
+                // Callable descriptor slot.
+                11 => {
+                    abi::emit_load_symbol_to_reg(emitter, result, &slot, 0);    // load the stored descriptor pointer
+                    abi::emit_call_label(emitter, "__rt_callable_descriptor_release"); // descriptor release
+                    abi::emit_jump(emitter, &zero_word);
+                }
+                _ => unreachable!("tag list and match arms agree"),
+            }
+        }
+        // String and tagged-scalar slots are sixteen bytes: clear both words.
+        emitter.label(&zero_pair);
+        abi::emit_store_zero_to_symbol(emitter, &slot, 0);                      // clear the slot payload word
+        abi::emit_store_zero_to_symbol(emitter, &slot, 8);                      // clear the slot second word
+        abi::emit_jump(emitter, &done);
+        emitter.label(&zero_word);
+        abi::emit_store_zero_to_symbol(emitter, &slot, 0);                      // clear the slot payload word
+        emitter.label(&done);
+        // Retire the flag so a repeated call (web reset backstop) no-ops.
+        abi::emit_store_zero_to_symbol(emitter, &flag, 0);                      // clear the define flag word
+    }
+    abi::emit_frame_restore(emitter, 32);
     abi::emit_return(emitter);
 }
 
@@ -1084,6 +1681,11 @@ fn emit_main_static_local_cleanup(ctx: &mut FunctionContext<'_>) {
 /// Releases global symbol storage owned by the top-level EIR body before diagnostics.
 fn emit_main_global_epilogue_cleanup(ctx: &mut FunctionContext<'_>) {
     let mut globals = ctx.module.data.global_names.clone();
+    // Runtime-arbitrated constant slots are released by __rt_constant_slots_release, which
+    // runs after this cleanup so the destructors here still see the constants defined;
+    // releasing a fetched slot here would free its payload through the untyped Mixed decref
+    // without running an object's destructor.
+    let constant_slots = conditional_constant_slot_symbols(ctx.module);
     // Eval exposes process globals even when no source-level global instruction names them.
     for name in ["argc", "argv"] {
         if superglobal_storage_needed(ctx, name) && !globals.iter().any(|global| global == name) {
@@ -1103,6 +1705,9 @@ fn emit_main_global_epilogue_cleanup(ctx: &mut FunctionContext<'_>) {
             continue;
         }
         let symbol = ir_global_symbol(&name);
+        if constant_slots.contains(&symbol) {
+            continue;
+        }
         if !ctx.data.has_comm(&symbol) {
             continue;
         }
@@ -1573,6 +2178,16 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
         abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
     }
     emit_eval_context_epilogue_cleanup(ctx);
+    // Runtime-arbitrated constant slots run their destructors before the request's final output
+    // flush, as php-src calls zend_call_destructors before php_output_end_all: a destructor that
+    // starts a buffer and writes to it has its output drained by the flush below instead of being
+    // discarded by the next request's reset, and a destructor writing into a buffer the script
+    // left open folds into it before the drain, as in php. The slots stay registered and their
+    // objects alive through the flush and the releases below (the release pass runs later), so
+    // every destructor in between still sees the constants defined and readable.
+    if !ctx.module.web_application && !ctx.module.conditional_constant_names.is_empty() {
+        abi::emit_call_label(ctx.emitter, CONSTANT_SLOTS_DTOR_LABEL);
+    }
     // php flushes the buffers still open at request shutdown, after the destructors, so
     // `ob_start(); echo "x";` and an `exit()` inside a buffer both send what they buffered.
     abi::emit_call_label(ctx.emitter, "__rt_ob_flush_all");
@@ -1600,6 +2215,25 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     // them so `Locale::setDefault()` or an Intl error of this request cannot reach the next.
     if module_links_intl_bridge(ctx.module) {
         ctx.emitter.bl_c("elephc_intl_request_reset");
+    }
+    // The release pass for the runtime-arbitrated constant slots runs after every cleanup above
+    // (roots, tick, eval context, the output flush and the assert releases), so all of those
+    // destructors still saw the constants defined and readable, as php-src keeps the constant
+    // table registered until after the request's destructors. The destructor pass ran before the
+    // output flush above and keeps each object alive, so this release frees without re-running
+    // anything; the roots cleanup skipped these slots, so the release routine is their only
+    // releaser, and the repeated roots sweep collects globals written by the destructors the
+    // passes ran. A second output drain then delivers what the late destructors buffered
+    // (payload elements the destructor pass does not reach, objects the sweep releases), matching
+    // php-src's guarantee that shutdown destructor output reaches the client; the drain's
+    // re-entry guard is cleared again so the next request's own flush is not skipped. Sitting
+    // before the instrumentation exit and the per-request heap-debug report, the release is
+    // visible to both; the exit() landing resumes above and flows through here too.
+    if !ctx.module.web_application && !ctx.module.conditional_constant_names.is_empty() {
+        abi::emit_call_label(ctx.emitter, CONSTANT_SLOTS_RELEASE_LABEL);
+        abi::emit_call_label(ctx.emitter, "__rt_web_release_roots");
+        abi::emit_call_label(ctx.emitter, "__rt_ob_flush_all");
+        abi::emit_store_zero_to_symbol(ctx.emitter, "_ob_flushing", 0);
     }
     emit_instr_exit(ctx);
     // Under `--web` the handler returns to the bridge server loop instead of

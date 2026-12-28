@@ -64,6 +64,7 @@ mod builtins_hash_files;
 mod builtins_strings_openssl;
 mod builtins_strings_text;
 mod builtins_symbols;
+mod constant_identity;
 mod builtins_system_network;
 mod class_constants;
 mod classes;
