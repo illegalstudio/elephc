@@ -86,6 +86,12 @@ pub(in crate::interpreter) fn eval_array_pad_result(
     // when padding: only integer keys are renumbered from zero, and only when padding is added.
     let renumber_int_keys = pad_count > 0;
 
+    // Charge the key buffer against memory_limit like every PHP-sized bridge allocation;
+    // the charge is released when the buffer (and this guard) drop at the end of the call.
+    let _key_buffer_charge = elephc_memory_contract::Charge::new(
+        len * std::mem::size_of::<RuntimeCellHandle>(),
+    )
+    .ok_or(EvalStatus::RuntimeFatal)?;
     let mut keys = Vec::with_capacity(len);
     let mut has_string_key = false;
     let mut dense_int_keys = true;
