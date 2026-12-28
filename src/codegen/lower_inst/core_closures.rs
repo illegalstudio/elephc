@@ -368,7 +368,21 @@ fn promote_local_slot_for_ref_cell(
     let local_ty = ctx.local_php_type(slot)?;
     let offset = ctx.local_offset(slot)?;
     abi::emit_load(ctx.emitter, &local_ty, offset);
-    retain_promoted_ref_cell_value(ctx, &local_ty);
+    if local_ty.codegen_repr() == PhpType::Mixed {
+        // A path that never assigned the local leaves its boxed slot zero. The reference creates
+        // the variable as null, and that null needs a cell of its own: a write through an alias
+        // (`$r[] = 1`) retags the cell in place, which a null pointer cannot record.
+        let assigned = ctx.next_label("promote_assigned_local");
+        let retained = ctx.next_label("promote_retained_local");
+        abi::emit_branch_if_int_result_nonzero(ctx.emitter, &assigned);
+        crate::codegen::literal_defaults::emit_boxed_null_literal_to_result(ctx);
+        abi::emit_jump(ctx.emitter, &retained);
+        ctx.emitter.label(&assigned);
+        retain_promoted_ref_cell_value(ctx, &local_ty);
+        ctx.emitter.label(&retained);
+    } else {
+        retain_promoted_ref_cell_value(ctx, &local_ty);
+    }
     abi::emit_push_result_value(ctx.emitter, &local_ty);
     abi::emit_load_int_immediate(
         ctx.emitter,

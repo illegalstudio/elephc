@@ -47,6 +47,7 @@ pub(super) fn lower_static_property_assign(
 ) {
     if let ExprKind::Reference(source) = &value.kind {
         if let ExprKind::Variable(name) = &source.kind {
+            ctx.create_missing_reference_source(name, Some(span));
             let target = Expr::new(
                 ExprKind::StaticPropertyAccess {
                     receiver: receiver.clone(),

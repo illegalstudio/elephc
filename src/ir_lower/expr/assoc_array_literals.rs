@@ -54,12 +54,7 @@ pub(super) fn lower_assoc_array_literal_as(
         let key_value = lower_expr(ctx, key);
         let key = root_array_literal_item(ctx, key_value, key.span, &mut roots);
         let value_operand = if reference_source.is_some() {
-            // A reference bind creates an undefined variable silently in PHP.
-            ctx.begin_quiet_undefined_reads(value_expr);
-            let value = lower_reference_literal_value(ctx, value_expr)
-                .unwrap_or_else(|| lower_expr(ctx, value_expr));
-            ctx.end_quiet_undefined_reads();
-            value
+            lower_reference_literal_source(ctx, value_expr)
         } else {
             lower_reference_literal_value(ctx, value_expr)
                 .unwrap_or_else(|| lower_expr(ctx, value_expr))
@@ -108,6 +103,24 @@ pub(super) fn lower_reference_literal_value(
         Op::LoadRefCellValue.default_effects(),
         Some(source.span),
     ))
+}
+
+/// Lowers the value inserted for a literal element spelled `&$name`.
+///
+/// PHP creates an undefined variable silently as null here, so a name some path left
+/// unassigned gets its null cell before its value is read.
+pub(super) fn lower_reference_literal_source(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: &Expr,
+) -> LoweredValue {
+    if let ExprKind::Variable(name) = &source.kind {
+        ctx.create_missing_reference_source(name, Some(source.span));
+    }
+    ctx.begin_quiet_undefined_reads(source);
+    let value = lower_reference_literal_value(ctx, source)
+        .unwrap_or_else(|| lower_expr(ctx, source));
+    ctx.end_quiet_undefined_reads();
+    value
 }
 
 /// Binds one `&$name` literal element to reference storage.

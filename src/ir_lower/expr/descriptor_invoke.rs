@@ -455,10 +455,7 @@ pub(super) fn lower_descriptor_invoker_arg_array_for_call_user_func_array(
                 .unwrap_or_else(|| {
                     // An inline `[&$x]` marker binds the pushed entry to `$x`, exactly like the
                     // ordinary array-literal builder; lower_expr alone would drop the marker.
-                    ctx.begin_quiet_undefined_reads(value_expr);
-                    let value = super::assoc_array_literals::lower_reference_literal_value(ctx, value_expr)
-                        .unwrap_or_else(|| lower_expr(ctx, value_expr));
-                    ctx.end_quiet_undefined_reads();
+                    let value = super::assoc_array_literals::lower_reference_literal_source(ctx, value_expr);
                     coerce_variadic_tail_value(ctx, value, &array_ty, item.span)
                 })
         } else {
@@ -534,11 +531,7 @@ fn lower_descriptor_invoker_assoc_arg_array(
         let value_expr = reference_source.unwrap_or(value);
         let key = lower_expr(ctx, key);
         let value = if reference_source.is_some() {
-            ctx.begin_quiet_undefined_reads(value_expr);
-            let value = super::assoc_array_literals::lower_reference_literal_value(ctx, value_expr)
-                .unwrap_or_else(|| lower_expr(ctx, value_expr));
-            ctx.end_quiet_undefined_reads();
-            value
+            super::assoc_array_literals::lower_reference_literal_source(ctx, value_expr)
         } else {
             lower_expr(ctx, value_expr)
         };

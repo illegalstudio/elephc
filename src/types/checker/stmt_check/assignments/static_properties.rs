@@ -75,7 +75,7 @@ pub(super) fn check_static_property_assign(
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
     if let ExprKind::Reference(source) = &value.kind {
-        let ExprKind::Variable(_) = &source.kind else {
+        let ExprKind::Variable(source_name) = &source.kind else {
             return Err(CompileError::new(
                 source.span,
                 "Reference assignment source must be a local variable",
@@ -93,6 +93,7 @@ pub(super) fn check_static_property_assign(
                 "Reference assignment to a static property that already has an alias is not supported; use `$alias =& Class::$property` instead",
             ));
         }
+        checker.bind_missing_reference_source(source_name, env);
         let source_ty = checker.infer_type_with_assignment_effects(source, env)?;
         let target =
             resolve_static_property_assignment_target(checker, receiver, property, span)?;

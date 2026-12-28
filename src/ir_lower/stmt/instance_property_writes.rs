@@ -57,7 +57,11 @@ fn lower_reference_property_bind(
     // matches the property's representation. A mismatch needs a shared-cell widening this
     // lowering cannot express safely, so refuse instead of writing a raw scalar through a
     // property reader that expects a boxed Mixed value.
-    if ctx.is_ref_bound_local(source) {
+    //
+    // A cell created here for a possibly missing source has no other alias yet, so the plain
+    // path below can still replace it with the property's own typed cell.
+    let created = ctx.create_missing_reference_source(source, Some(span));
+    if !created && ctx.is_ref_bound_local(source) {
         let receiver = crate::ir_lower::expr::lower_property_write_receiver(ctx, object);
         let receiver = crate::ir_lower::expr::refine_member_receiver_at_span(ctx, receiver, span);
         let property_ty = object_property_type(ctx, receiver.value, property)

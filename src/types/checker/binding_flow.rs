@@ -70,6 +70,31 @@ impl Checker {
         }
     }
 
+    /// Gives a local that some reaching path never assigned the boxed storage its reference needs.
+    ///
+    /// Taking a reference creates the missing name as null, so afterwards the variable and every
+    /// alias hold either that null or the value of the path that assigned it.
+    ///
+    /// An operand assignment (`$c && $x = 1`) records its binding without an environment entry.
+    /// A name this body never assigned keeps its "Undefined variable" diagnostic.
+    pub(super) fn bind_missing_reference_source(&mut self, name: &str, env: &mut TypeEnv) {
+        if self.definitely_bound_locals.contains(name)
+            || self.active_ref_params.contains(name)
+            || self.typed_local_names.contains_key(name)
+            || (!env.contains_key(name)
+                && (!self.local_binding_depth.contains_key(name)
+                    || self.strict_locals
+                    || self.eval_barrier_active))
+        {
+            return;
+        }
+        self.missing_reference_locals
+            .insert((self.current_loop_storage_scope.clone(), name.to_string()));
+        self.record_local_storage_effect(name, &PhpType::Mixed);
+        env.insert(name.to_string(), PhpType::Mixed);
+        self.definitely_bound_locals.insert(name.to_string());
+    }
+
     /// Follows indexed lvalues to the local created by a completed write.
     fn record_bound_target(&mut self, target: &Expr) {
         match &target.kind {
