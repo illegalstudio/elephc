@@ -241,7 +241,7 @@ jobs:
           VERIFIED_REUSE_RUN: ${{ steps.reuse.outputs.run-id }}
           WORKFLOW_FILE: ci.yml
           EXTENDED_LABEL: ci:package
-          EXTENDED_PATHS: ^(Cargo\.(toml|lock)$|build\.rs$|shared/|assets/logo-mark-48\.png$|crates/elephc-(builtin-contract|chopper|generics|monitoring-contract|pcntl|phar|probe|process-context|reference)/|scripts/ci/(set_workspace_version|strip_package_sources|check_published_crates)\.py$|\.github/workflows/(ci|release)\.yml$)
+          EXTENDED_PATHS: ^(Cargo\.(toml|lock)$|build\.rs$|shared/|assets/logo-mark-48\.png$|crates/elephc-(builtin-contract|chopper|generics|monitoring-contract|pcntl|phar|probe|process-context|reference|semantics)/|scripts/ci/(set_workspace_version|strip_package_sources|check_published_crates)\.py$|\.github/workflows/(ci|release)\.yml$)
         run: bash scripts/ci/plan_tiers.sh
 
       - name: Choose optional PDO coverage
@@ -2652,7 +2652,7 @@ jobs:
         shell: elephc-ci-shell {0}
         run: |
           bash scripts/ci/run_prebuilt_tests.sh 'binary(/^codegen_tests_/) and test(test_tokenizer_)'
-          bash scripts/ci/run_prebuilt_tests.sh 'binary(/^codegen_tests_/) and test(=codegen::lfc::lfc_and_strict_php_eval_calls_do_not_leak_profiles)'
+          bash scripts/ci/run_prebuilt_tests.sh 'binary(/^codegen_tests_/) and test(=codegen::lfc::lfc_and_php_only_eval_calls_do_not_leak_profiles)'
           bash scripts/ci/run_prebuilt_tests.sh 'binary_id(elephc::integration) and test(/^error_tests::/) and test(tokenizer_)'
           bash scripts/ci/run_prebuilt_tests.sh 'package(=elephc) and kind(lib) and test(=ir_lower::tests::corpus::lowers_tokenizer_example_on_every_target)'
           bash scripts/ci/run_prebuilt_tests.sh 'package(=elephc) and kind(lib) and test(=autoload::prelude_probe::tests::probe_detects_tokenizer_in_autoloaded_classes)'

@@ -42,6 +42,9 @@ fn static_receiver_declares_method(
 /// An explicit `__toString()` call asks the eval bridge first, like every other string
 /// conversion: an eval subclass keeps its compiled parent's class id and vtable.
 pub(super) fn lower_method_call(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    if let Some(Immediate::InitializedGetter { method, property }) = inst.immediate {
+        return super::magic_property_guards::lower_initialized_getter(ctx, inst, method, property);
+    }
     let object = expect_operand(inst, 0)?;
     let method_name = method_name_data(ctx, inst)?.to_string();
     if !typed_tostring_call_needs_eval_probe(ctx, object, &method_name)? {

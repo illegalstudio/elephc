@@ -51,6 +51,7 @@ Things that have a value:
 | `Reference(Expr)` | `[&$x]`, `$arr[0] = &$x` | `&$place` inside an array literal or an array/property reference assignment. The wrapper marks storage aliasing; ordinary expression contexts lower its inner value. |
 | `BinaryOp { left, op, right }` | `$a + $b` | See operator table below |
 | `InstanceOf { value, target }` | `$obj instanceof User`, `$obj instanceof $className` | Class/interface runtime type check. The target is either a named class/interface target or a dynamic target expression. |
+| `UnaryPlus(Expr)` | `+$x` | Numeric unary plus with its own operand and source span |
 | `Negate(Expr)` | `-$x` | Unary minus |
 | `Not(Expr)` | `!$x` | Logical NOT |
 | `BitNot(Expr)` | `~$x` | Bitwise NOT (complement) |

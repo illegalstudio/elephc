@@ -70,14 +70,10 @@ pub(in crate::interpreter) fn eval_array_combine_result(
         );
     }
 
-    let mut result = values.assoc_new(len)?;
+    let mut result = super::super::collection_builder::EvalArrayBuilder::assoc(values, len)?;
     for position in 0..len {
-        let source_key = values.array_iter_key(keys, position)?;
-        let target_key = values.array_get(keys, source_key)?;
-        let target_key = values.cast_string(target_key)?;
-        let value_key = values.array_iter_key(values_array, position)?;
-        let value = values.array_get(values_array, value_key)?;
-        result = values.array_set(result, target_key, value)?;
+        result.entry_key_first(|values| super::key_inputs::key_at(keys, position, true, context, values),
+            |values, _| super::key_inputs::value_at(values_array, position, values))?;
     }
-    Ok(result)
+    Ok(result.finish())
 }

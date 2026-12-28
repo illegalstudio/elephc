@@ -22,7 +22,7 @@ use crate::ir::{
 use crate::ir_lower::{builtin_datetime, function, LoweringError};
 use crate::names::php_symbol_key;
 use crate::parser::ast::{
-    ClassMethod, Expr, ExprKind, Program, StaticReceiver, Stmt, StmtKind, Visibility,
+    ClassMethod, Expr, Program, StaticReceiver, Stmt, StmtKind, Visibility,
 };
 use crate::types::{CheckResult, ClassInfo, FunctionSig, InterfaceInfo, PhpType};
 
@@ -112,7 +112,7 @@ fn lower_on_compiler_stack(
         )));
     }
     let _closure_param_hints =
-        crate::ir_lower::closure_param_hints::install(&check_result.closure_param_hints);
+        crate::ir_lower::closure_hints::install(&check_result.closure_param_hints, &check_result.closure_result_types);
     let _keyed_variadic_closures = crate::ir_lower::keyed_variadic_closures::install(
         &check_result.keyed_variadic_closures,
     );
@@ -125,6 +125,7 @@ fn lower_on_compiler_stack(
         &check_result.native_defined_constants,
     );
     let mut module = Module::new(target);
+    module.semantic_profile = check_result.semantic_profile;
     module.program_global_write_names = crate::global_decls::collect_global_write_names(program);
     module.checker_hydrates_objects = check_result.program_names_unserialize;
     module.source_path = source_path.map(crate::source::canonical_source_path);
@@ -182,6 +183,7 @@ fn lower_on_compiler_stack(
     if let Some(error) = super::diagnostics::take_first() {
         return Err(LoweringError::Unsupported(error));
     }
+    validate_dynamic_source_policy(&module)?;
     function::lower_eval_native_default_helpers(
         &mut module,
         check_result,
@@ -253,12 +255,17 @@ fn lower_on_compiler_stack(
     super::closure_scopes::specialize_module(&mut module);
     super::effect_refinement::refine_module(&mut module);
     reserve_eval_subclass_property_storage(&mut module);
+    super::reference_local_validators::lower_requested(&mut module)?;
+    if super::reference_property_validators::required_by_profile(&module) {
+        super::reference_property_validators::enable_native_reference_validation(&mut module)?;
+    }
     // A refused shape is reported before validation: the placeholder EIR those sites emit
     // keeps the module well formed, but the program must not reach codegen regardless.
     super::diagnostics::discharge(&module);
     if let Some(error) = super::diagnostics::take_first() {
         return Err(LoweringError::Unsupported(error));
     }
+    validate_dynamic_source_policy(&module)?;
     module.erase_declared_callable_types();
     validate_module(&module).map_err(|error| super::validation_context::describe(&module, error))?;
     Ok(module)

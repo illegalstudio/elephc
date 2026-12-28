@@ -241,6 +241,14 @@ class PrivReflOwner {
             return get_class($error) . ': ' . $error->getMessage();
         }
     }
+    public static function reflectArgsFromInside(): string {
+        try {
+            (new ReflectionClass('PrivReflChild'))->newInstanceArgs([]);
+            return 'bad';
+        } catch (Throwable $error) {
+            return get_class($error) . ': ' . $error->getMessage();
+        }
+    }
 }
 class PrivReflChild extends PrivReflOwner {}
 class ProtReflOwner {
@@ -266,12 +274,14 @@ try {
     echo get_class($error), ': ', $error->getMessage(), "\n";
 }
 echo PrivReflOwner::reflectFromInside(), "\n";
+echo PrivReflOwner::reflectArgsFromInside(), "\n";
 "#,
     );
     assert_eq!(
         out,
         "Error: Call to private PrivReflOwner::__construct() from scope PrivReflChild\n\
 ReflectionException: Access to non-public constructor of class ProtReflChild\n\
+Error: Call to private PrivReflOwner::__construct() from scope PrivReflChild\n\
 Error: Call to private PrivReflOwner::__construct() from scope PrivReflChild\n\
 Error: Call to private PrivReflOwner::__construct() from scope PrivReflChild\n"
     );

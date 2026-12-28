@@ -370,7 +370,7 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
             collect_in_expr(right, scan);
         }
         ExprKind::InstanceOf { value, .. }
-        | ExprKind::Negate(value)
+        | ExprKind::UnaryPlus(value) | ExprKind::Negate(value)
         | ExprKind::Not(value)
         | ExprKind::BitNot(value)
         | ExprKind::Throw(value)

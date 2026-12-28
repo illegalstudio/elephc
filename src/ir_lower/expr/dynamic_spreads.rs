@@ -108,16 +108,15 @@ fn unpacks_at_run_time(
     sig: &FunctionSig,
     args: &[Expr],
     preserve_values: bool,
-    user_callee: bool,
 ) -> bool {
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
     !(sig.variadic.is_some() && !hidden || sig.ref_params.iter().any(|by_ref| *by_ref)
-        || !hidden && !preserve_values && !user_callee && sig.defaults.iter().any(Option::is_some)
         || crate::func_args::sig_has_hidden_argc_param(sig)
         || !args.iter().any(|arg| match &arg.kind {
             ExprKind::Spread(source) => {
                 hidden || preserve_values
-                    || spread_source_storage_type_for_ir(ctx, source).codegen_repr() == PhpType::Mixed
+                    || matches!(spread_source_storage_type_for_ir(ctx, source).codegen_repr(),
+                        PhpType::Mixed | PhpType::AssocArray { .. })
                     || nested_spread_assoc_literal(source)
             }
             _ => false,
@@ -131,8 +130,9 @@ pub(super) fn binds_user_call_at_run_time(
     sig: &FunctionSig,
     args: &[Expr],
 ) -> bool {
-    unpacks_at_run_time(ctx, sig, args, false, true)
-        && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false).is_ok()
+    unpacks_at_run_time(ctx, sig, args, false)
+        && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false, ctx.semantic_profile)
+            .is_ok_and(|plan| plan.has_spread_args())
 }
 
 /// Binds unpack sources at run time; `callee` selects PHP's rules for the called signature.
@@ -146,12 +146,13 @@ fn bind_boxed_spread_args(
 ) -> Option<Vec<ValueId>> {
     let user_callee = callee == SpreadCallee::User;
     let variadic_builtin = callee == SpreadCallee::VariadicBuiltin;
-    if !unpacks_at_run_time(ctx, sig, args, preserve_values, user_callee) {
+    if !unpacks_at_run_time(ctx, sig, args, preserve_values) {
         return None;
     }
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
     let span = args.first()?.span;
-    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, false).ok()?;
+    let plan = crate::types::call_args::plan_call_args(sig, args, span, false, false, ctx.semantic_profile).ok()?;
+    if !hidden && !preserve_values && !plan.has_spread_args() { return None; }
     // Published before every other slot, because a user call keeps it until it returns. A builtin
     // refuses the surplus once every argument is evaluated; until then the values must live.
     let surplus = (!hidden).then(|| initialize_owned_slot(
@@ -211,8 +212,7 @@ fn bind_boxed_spread_args(
         retire_slot(ctx, &value, span);
     }
     // PHP requires every parameter up to the last one without a default.
-    let required = sig.defaults.iter().take(state.slots.len())
-        .rposition(Option::is_none).map_or(0, |last| last + 1);
+    let required = crate::types::call_args::required_param_count(sig);
     let internal_method = ctx.call_description.clone().filter(|callee| user_callee
         && super::scalar_param_guards::is_internal_class_callee(ctx, callee));
     if !hidden && (!user_callee || internal_method.is_some()) {
@@ -233,8 +233,8 @@ fn bind_boxed_spread_args(
     if variadic_builtin {
         emit_builtin_arity_checks(ctx, sig, &state, builtin);
     }
-    // A fixed user signature binds its parameters in PHP's order: a parameter skipped before a
-    // bound one fails first ("not passed"), then each parameter is either missing (too few
+    // A fixed user signature binds its parameters in PHP's order: a required parameter skipped
+    // before a bound one fails first ("not passed"), then each parameter is either missing (too few
     // arguments) or checked against its declared scalar type, so a `TypeError` for an earlier
     // parameter precedes the `ArgumentCountError` for a later missing one.
     let check_in_order = user_callee || !hidden && !preserve_values;
@@ -252,14 +252,14 @@ fn bind_boxed_spread_args(
     for (index, filled) in state.filled.iter().enumerate() {
         let mut defaulted = false;
         // A default before a required parameter cannot be omitted (`f($a = null, $b)`).
-        if defaults_omitted && (hidden || !user_callee || index >= required) {
-            if let Some(Some(default)) = sig.defaults.get(index) {
+        if (defaults_omitted || !preserve_values) && (hidden || !user_callee || index >= required) {
+            if let Some(default) = sig.default_value(index) {
                 let ready = ctx.load_local(filled, Some(span));
                 let done = ctx.builder.create_named_block("spread.default.done", Vec::new());
                 let missing = ctx.builder.create_named_block("spread.default.missing", Vec::new());
                 conditional(ctx, ready.value, done, missing);
                 ctx.builder.position_at_end(missing);
-                store_expr_into_temp(ctx, &state.slots[index], PhpType::Mixed, default, span);
+                store_expr_into_temp(ctx, &state.slots[index], PhpType::Mixed, &default, span);
                 branch(ctx, done);
                 ctx.builder.position_at_end(done);
                 if !check_in_order {
@@ -446,7 +446,7 @@ fn emit_builtin_arity_checks(
     }
 }
 
-/// Throws PHP's "not passed" `ArgumentCountError` for a parameter the unpacked arguments
+/// Throws PHP's "not passed" `ArgumentCountError` for a required parameter the unpacked arguments
 /// skipped while binding a later one (`f(...['t' => $x])` leaves `$s` unpassed), before any
 /// parameter is checked. A missing TRAILING parameter is reported later, in parameter order.
 ///
@@ -574,9 +574,15 @@ fn nested_spread_assoc_literal(source: &Expr) -> bool {
     matches!(source.kind, ExprKind::ArrayLiteralMixed(_))
 }
 
-/// Stores an expression in a rooted slot whose boxed layout does not depend on its current value.
+/// Captures an argument's value before later arguments can mutate a shared box.
 fn root_value(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> String {
-    initialize_owned_slot(ctx, PhpType::Mixed, expr)
+    let ty = PhpType::Mixed;
+    let slot = ctx.declare_hidden_temp(ty.clone());
+    let value = lower_expr(ctx, expr);
+    let value = crate::ir_lower::ownership::copy_assignment_value(ctx, value, Some(expr.span));
+    store_value_into_temp(ctx, &slot, ty, value, expr.span);
+    register_owned_call_operand(ctx, ctx.local_slots[&slot], expr.span);
+    slot
 }
 
 /// Creates and publishes a refcounted temporary for same-frame exception cleanup.

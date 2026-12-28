@@ -395,7 +395,7 @@ fn validate_object_default(
     context: &str,
     errors: &mut Vec<CompileError>,
 ) {
-    let default_ty = infer_expr_type_syntactic(default);
+    let default_ty = infer_expr_type_syntactic(default, checker.semantic_profile);
     if !Checker::object_default_needs_schemas(expected_ty, &default_ty) {
         return;
     }

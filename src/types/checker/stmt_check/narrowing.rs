@@ -67,9 +67,10 @@ enum GuardTarget {
 
 impl GuardTarget {
     /// Returns the conservative type used when the current type has no matching union member.
-    fn fallback_type(&self, current: &PhpType) -> PhpType {
+    fn fallback_type(&self, current: &PhpType, preserve_array_view: bool) -> PhpType {
         match self {
             Self::Exact(ty) => ty.clone(),
+            Self::AnyArray if preserve_array_view => PhpType::php_array(),
             Self::AnyArray => PhpType::Mixed,
             // A generic resource would satisfy every kind-specific parameter.
             Self::AnyResource => current.clone(),
@@ -442,12 +443,14 @@ impl Checker {
     /// so `Mixed` and incompatible concrete types use the target fallback; a `Union` keeps matching
     /// members; a concrete match is preserved, including its array element or object class type.
     fn narrow_to(&self, current: &PhpType, target: &GuardTarget) -> PhpType {
+        let preserve_array_view = self.semantic_source_mode != crate::source::SourceMode::Internal
+            && self.semantic_profile.contains(elephc_semantics::StrictFeature::Mixed);
         match current {
             PhpType::Union(members) => {
                 let kept: Vec<PhpType> = members.iter()
                     .filter_map(|m| guard_true_part(self, m, target)).collect();
                 if kept.is_empty() {
-                    target.fallback_type(current)
+                    target.fallback_type(current, preserve_array_view)
                 } else {
                     self.normalize_union_type(kept)
                 }
@@ -457,7 +460,7 @@ impl Checker {
             // bare `array` declaration has. On a concrete non-array type the branch is dead, and
             // the conservative fallback keeps a reassignment there legal.
             PhpType::Mixed if matches!(target, GuardTarget::AnyArray) => PhpType::php_array(),
-            _ => target.fallback_type(current),
+            _ => target.fallback_type(current, preserve_array_view),
         }
     }
 
@@ -573,7 +576,7 @@ fn guard_receiver_and_target(cond: &Expr) -> Option<(&Expr, GuardTarget, bool)> 
             let target = match php_symbol_key(name.trim_start_matches('\\')).as_str() {
                 "is_int" | "is_integer" | "is_long" => GuardTarget::Exact(PhpType::Int),
                 "is_float" | "is_double" => GuardTarget::Exact(PhpType::Float),
-                "is_real" if !crate::strict_php::is_enabled() => GuardTarget::Exact(PhpType::Float),
+                "is_real" if !crate::php_only::is_enabled() => GuardTarget::Exact(PhpType::Float),
                 "is_string" => GuardTarget::Exact(PhpType::Str),
                 "is_bool" => GuardTarget::Exact(PhpType::Bool),
                 // `is_null($x)`: same narrowing as `$x === null` — elephc models a `?T` value's
@@ -713,6 +716,9 @@ fn guard_matches(checker: &Checker, member: &PhpType, target: &GuardTarget) -> b
             matches!(member, PhpType::Object(_)) && checker.type_accepts(target, member)
         }
         GuardTarget::Exact(PhpType::Bool) => matches!(member, PhpType::Bool | PhpType::False),
+        GuardTarget::Exact(target @ PhpType::Resource(_)) => {
+            PhpType::resource_types_compatible(target, member)
+        }
         GuardTarget::Exact(target) => member == target,
     }
 }

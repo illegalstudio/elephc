@@ -19,7 +19,7 @@ pub(super) fn lower_static_is_callable(
     if php_symbol_key(name.trim_start_matches('\\')) != "is_callable" || args.len() != 1 {
         return None;
     }
-    if crate::types::call_args::has_named_args(args) || args.iter().any(is_spread_arg) {
+    if crate::types::call_args::has_named_args(args, ctx.semantic_profile) || args.iter().any(is_spread_arg) {
         return None;
     }
     // Eval can declare callable targets after static metadata has been built.
@@ -172,7 +172,7 @@ fn static_expr_type(ctx: &LoweringContext<'_, '_>, value: &Expr) -> Option<PhpTy
 pub(super) fn is_ffi_cdata_expr(ctx: &LoweringContext<'_, '_>, value: &Expr) -> bool {
     matches!(
         static_expr_type(ctx, value)
-            .unwrap_or_else(|| crate::ir_lower::expr::fallback_expr_type(value).codegen_repr()),
+            .unwrap_or_else(|| crate::ir_lower::expr::fallback_expr_type(value, ctx.semantic_profile).codegen_repr()),
         PhpType::Object(name)
             if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
     )
@@ -182,7 +182,7 @@ pub(super) fn is_ffi_cdata_expr(ctx: &LoweringContext<'_, '_>, value: &Expr) -> 
 fn is_ffi_context_expr(ctx: &LoweringContext<'_, '_>, value: &Expr) -> bool {
     matches!(
         static_expr_type(ctx, value)
-            .unwrap_or_else(|| crate::ir_lower::expr::fallback_expr_type(value).codegen_repr()),
+            .unwrap_or_else(|| crate::ir_lower::expr::fallback_expr_type(value, ctx.semantic_profile).codegen_repr()),
         PhpType::Object(name)
             if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI")
     )
@@ -206,7 +206,7 @@ fn is_string_expr(ctx: &LoweringContext<'_, '_>, value: &Expr) -> bool {
     matches!(value.kind, ExprKind::StringLiteral(_))
         || matches!(
             static_expr_type(ctx, value)
-                .unwrap_or_else(|| crate::ir_lower::expr::fallback_expr_type(value).codegen_repr()),
+                .unwrap_or_else(|| crate::ir_lower::expr::fallback_expr_type(value, ctx.semantic_profile).codegen_repr()),
             PhpType::Str
         )
 }
@@ -228,7 +228,7 @@ pub(super) fn may_hold_ffi_cdata(ctx: &LoweringContext<'_, '_>, value: &Expr) ->
         return true;
     }
     match static_expr_type(ctx, value)
-        .unwrap_or_else(|| crate::ir_lower::expr::fallback_expr_type(value).codegen_repr())
+        .unwrap_or_else(|| crate::ir_lower::expr::fallback_expr_type(value, ctx.semantic_profile).codegen_repr())
     {
         PhpType::Mixed | PhpType::Union(_) => true,
         // A declared `object` parameter or property accepts any class, including
@@ -416,6 +416,13 @@ pub(super) fn lower_static_call_user_func(
             {
                 return None;
             }
+            if crate::semantics::conversions::checked_references(ctx.semantic_profile, ctx.source_mode)
+                && callable_descriptor_signature_for_expr(ctx, callback_arg)
+                    .is_some_and(|sig| sig.ref_params.iter().any(|is_ref| *is_ref)) {
+                // Flattening an array of values into a direct call invents writable caller
+                // arguments. Keep its value container through descriptor invocation instead.
+                return None;
+            }
             if let Some(callback_args) = static_call_user_func_array_args(arg_array) {
                 // `call_user_func_array` binds every value entry to a by-value temporary and
                 // warns for a by-reference parameter. A direct call would alias the caller's
@@ -453,7 +460,7 @@ pub(super) fn lower_static_call_user_func(
                 _ => false,
             };
             if ffi_dynamic_callback || matches!(
-                crate::ir_lower::expr::fallback_expr_type(callback_arg).codegen_repr(),
+                crate::ir_lower::expr::fallback_expr_type(callback_arg, ctx.semantic_profile).codegen_repr(),
                 PhpType::Object(name) if name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
             ) {
                 // Lower the FFI callback once into a hidden CData local, then invoke its

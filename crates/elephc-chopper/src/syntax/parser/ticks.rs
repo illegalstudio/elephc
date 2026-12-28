@@ -285,7 +285,7 @@ fn list_items(stmt: Stmt) -> Vec<Stmt> {
             .into_iter()
             .map(|var| Stmt::new(StmtKind::Global { vars: vec![var] }, span))
             .collect(),
-        StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { name, args }, span: call_span }) => args
+        StmtKind::ExprStmt(Expr { kind: ExprKind::FunctionCall { name, args }, span: call_span, .. }) => args
             .into_iter()
             .map(|arg| {
                 let call = Expr::new(ExprKind::FunctionCall { name: name.clone(), args: vec![arg] }, call_span);

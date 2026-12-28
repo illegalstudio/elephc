@@ -131,8 +131,8 @@ pub(super) fn lower_requested(module: &mut Module) {
             by_ref_return: false, ref_params: vec![false; arity], declared_params: vec![true; arity],
             variadic: None, deprecation: None, is_generator: false,
         };
-        let mut function = super::function::lower_builtin_callable_body(
-            module, &name, &signature, false, statements(suffix),
+        let mut function = super::function::lower_internal_callable_body(
+            module, &name, &signature, statements(suffix),
         );
         function.flags.is_internal = true;
         function.flags.is_synthetic = true;

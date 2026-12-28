@@ -12,6 +12,7 @@ crate-type = ["rlib"]
 
 [dependencies]
 elephc-builtin-contract = { workspace = true }
+elephc-semantics = { workspace = true }
 stacker = "0.1"
 
 [dev-dependencies]

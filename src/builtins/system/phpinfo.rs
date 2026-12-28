@@ -35,6 +35,7 @@ builtin! {
         target_support: BuiltinTargetSupport::All,
         runtime_functions: BuiltinRuntimeFunctions::None,
         argument_lowering: crate::builtins::semantics::BuiltinArgumentLowering::Standard,
+        array_key_input: None,
         callable: BuiltinCallablePolicy::StaticOnly("phpinfo() accepts no callback"),
         lowering: BuiltinLowering::Eir(lower),
     },

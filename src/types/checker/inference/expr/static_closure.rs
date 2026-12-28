@@ -161,6 +161,7 @@ fn expr_uses_this(expr: &Expr, isset: IssetRule) -> bool {
                 }
         }
         ExprKind::Reference(inner)
+        | ExprKind::UnaryPlus(inner)
         | ExprKind::Negate(inner)
         | ExprKind::Not(inner)
         | ExprKind::BitNot(inner)

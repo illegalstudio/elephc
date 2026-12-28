@@ -239,7 +239,7 @@ class Application implements WorkerApplication {
 }
 Worker::register(new Application());
 "#;
-    let bin = compile_web_with_flags(&dir, src, "app", &["--web-lifecycle=application", "--strict-php"]);
+    let bin = compile_web_with_flags(&dir, src, "app", &["--web-lifecycle=application", "--php-only"]);
     let addr = format!("127.0.0.1:{}", free_port());
     let _server = spawn_server(&bin, &addr, "1");
     let first = http_request(&addr, "GET", "/", &[], "");
@@ -279,7 +279,7 @@ class Application implements WorkerApplication {
 }
 Worker::register(new Application());
 "#;
-    let bin = compile_web_with_flags(&dir, src, "app", &["--web-lifecycle=application", "--strict-php"]);
+    let bin = compile_web_with_flags(&dir, src, "app", &["--web-lifecycle=application", "--php-only"]);
     let addr = format!("127.0.0.1:{}", free_port());
     let _server = spawn_server(&bin, &addr, "1");
     let first = http_request(&addr, "GET", "/", &[], "");

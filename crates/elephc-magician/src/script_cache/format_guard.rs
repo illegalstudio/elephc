@@ -115,7 +115,8 @@ mod tests {
     /// BUMPED TO 35: `@` and `throw` expressions, `const` statements, the `@` token, and
     /// the by-reference return flag of eval functions and closures.
     /// BUMPED TO 36: the enum-case receiver check of property fetches in `const` initializers.
-    const RECORDED_FINGERPRINT: u64 = 5241366233980699535;
+    /// Format 39 fingerprints the combined profiles and web exit payload.
+    const RECORDED_FINGERPRINT: u64 = 5_680_267_690_004_764_837;
 
     /// Returns a stable fingerprint of every source the stored format depends on.
     ///

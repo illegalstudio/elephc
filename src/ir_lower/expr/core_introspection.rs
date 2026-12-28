@@ -98,6 +98,22 @@ pub(super) fn lower_globals_read(
     hash
 }
 
+/// Loads a live scope binding only inside the predecessor that proves its presence.
+fn insert_scope_binding(ctx: &mut LoweringContext<'_, '_>, name: &str,
+    hash: LoweredValue, expr: &Expr,
+) {
+    let key = lower_string_literal(ctx, name, expr);
+    let value = ctx.load_local(name, Some(expr.span));
+    let value = box_value_as_mixed(ctx, value, expr.span);
+    let mut roots = Vec::new();
+    let value = root_array_literal_item(ctx, value, expr.span, &mut roots);
+    ctx.emit_void(Op::HashSet, vec![hash.value, key.value, value.value], None,
+        Op::HashSet.default_effects(), Some(expr.span));
+    for slot in roots.into_iter().rev() {
+        retire_owned_call_operand(ctx, slot, expr.span);
+    }
+}
+
 /// Appends one definitely initialized local (or superglobal) to a `$GLOBALS` projection.
 fn append_projected_local(
     ctx: &mut LoweringContext<'_, '_>,
@@ -175,16 +191,13 @@ pub(super) fn lower_visible_defined_vars(
         Some(expr.span),
     );
     for name in names {
-        let key = lower_string_literal(ctx, &name, expr);
-        let value = ctx.load_local(&name, Some(expr.span));
-        let value = box_value_as_mixed(ctx, value, expr.span);
-        ctx.emit_void(
-            Op::HashSet,
-            vec![hash.value, key.value, value.value],
-            None,
-            Op::HashSet.default_effects(),
-            Some(expr.span),
-        );
+        let slot = ctx.local_slots[&name];
+        if ctx.builder.function().flags.tracks_local_binding_state {
+            crate::ir_lower::local_binding_state::when_bound(ctx, slot, expr.span,
+                |ctx| insert_scope_binding(ctx, &name, hash, expr));
+        } else {
+            insert_scope_binding(ctx, &name, hash, expr);
+        }
     }
     hash
 }

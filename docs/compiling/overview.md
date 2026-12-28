@@ -37,7 +37,7 @@ assembly stays beside it as `hello.s`. Nothing else is produced by default: the
 intermediate object file is removed, and no cache is written to your project
 directory. See
 [LFC source files](../beyond-php/lfc-source-files.md) for tags, mixed-project
-includes/autoloading, and `--strict-php`.
+includes/autoloading, and `--php-only`.
 
 ```bash
 elephc build src/app.php     # produces ./src/app

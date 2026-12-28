@@ -53,17 +53,21 @@ impl Pass for AssertionGuard {
         }
         let span = expr.span;
         if self.compiled_out {
-            return Expr { kind: ExprKind::BoolLiteral(true), span };
+            return expr.with_kind(ExprKind::BoolLiteral(true));
         }
         let guard = ExprKind::FunctionCall {
             name: Name::from_parts(NameKind::FullyQualified, vec!["__elephc_assertions_enabled".to_string()]),
             args: Vec::new(),
         };
+        let condition = Box::new(expr.with_kind(guard));
+        let else_expr = Box::new(expr.with_kind(ExprKind::BoolLiteral(true)));
         Expr {
+            source_profile: expr.source_profile,
+            producer_binding: expr.producer_binding,
             kind: ExprKind::Ternary {
-                condition: Box::new(Expr { kind: guard, span }),
+                condition,
                 then_expr: Box::new(expr),
-                else_expr: Box::new(Expr { kind: ExprKind::BoolLiteral(true), span }),
+                else_expr,
             },
             span,
         }

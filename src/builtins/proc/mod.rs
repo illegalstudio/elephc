@@ -104,6 +104,7 @@ pub(crate) const fn semantics(
         target_strategy: BuiltinTargetStrategy::EirGraph,
         target_support: BuiltinTargetSupport::HostOnly,
         runtime_functions: BuiltinRuntimeFunctions::None,
+        array_key_input: None,
         argument_lowering,
         callable,
         lowering: BuiltinLowering::Eir(lower),

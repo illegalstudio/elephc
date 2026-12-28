@@ -40,9 +40,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Expected capability reminder for eval fixtures that intentionally omit regex support.
 const EVAL_WITHOUT_REGEX_REMINDER: &str =
@@ -53,10 +50,7 @@ const DYN_HELPER: &str = "function dyn(string $s): string { return substr('x' . 
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
 fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
-    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
-    let tid = std::thread::current().id();
-    let pid = std::process::id();
-    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
+    crate::test_dir::TestDir::new(prefix)
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).

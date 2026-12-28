@@ -106,6 +106,7 @@ pub(super) fn emit_eval_runtime_bridge_entry(
     let defaults =
         crate::codegen::runtime_callable_invoker::resolve_invoker_defaults(ctx.module, None, sig);
     let invoker = RuntimeCallableInvoker {
+        semantic_profile: ctx.module.semantic_profile,
         mbstring_operation: None,
         mbstring_variable_ref_warnings: false,
         label: &label,

@@ -127,6 +127,12 @@ pub(super) fn execute_link_command(rendered: RenderedCommand) -> Result<(), Stri
     run_tool("Linker", &mut command)
 }
 
+/// Returns real linker output to a fixture that owns its cleanup and failure reporting.
+#[cfg(test)]
+pub(super) fn capture_link_command(rendered: RenderedCommand) -> std::process::Output {
+    rendered.into_command().output().expect("run staged native fixture linker")
+}
+
 /// Executes a macOS link, through the flat libSystem stub where it applies (see
 /// `libsystem_stub`), and returns the failure diagnostic like [`execute_link_command`].
 ///

@@ -10,6 +10,7 @@
 //!   are immutable metadata assigned when instructions are built.
 
 mod block;
+pub(crate) mod control_flow;
 mod runtime_fn;
 mod builder;
 mod effects;
@@ -44,7 +45,7 @@ pub use function::{
     LocalSlotId, MAIN_FUNCTION_NAME,
 };
 pub use instr::{
-    BuiltinId, CheckedNumericChainImmediate, CmpPredicate, CoreBuiltinOp, GcControlOp, Immediate,
+    BuiltinId, CheckedNumericChainImmediate, EvalBindingRole, EvalScopeStoreImmediate, CmpPredicate, CoreBuiltinOp, GcControlOp, Immediate,
     InstId, Instruction, IntBoundary, IterStartMetadata, MinMaxRule, MixedNumericOp, Op, PassOrigin, PhpTypePredicate,
     PropertyFetchMode, RuntimeId, RETURN_INT_RELEASE_ON_REFUSAL, scalar_param_guard_reads_receiver,
 };

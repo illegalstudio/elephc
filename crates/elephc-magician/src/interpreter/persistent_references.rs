@@ -26,7 +26,9 @@ pub(in crate::interpreter) fn eval_persistent_variable_reference(
             promote_array_reference_variable(target_scope, &name, context, values)?
         },
         EvalReferenceTarget::Cell { cell } if values.is_reference(cell)? => cell,
-        target if reference_target_has_object_root(&target) => {
+        target if reference_target_has_object_root(&target)
+            || matches!(target, EvalReferenceTarget::StaticProperty { .. }
+                | EvalReferenceTarget::ArrayElement { .. } | EvalReferenceTarget::NestedArrayElement { .. }) => {
             let Some(cell) = scope.visible_cell(local) else { return Ok(None); };
             if !values.is_reference(cell)? { return Ok(None); }
             cell
@@ -59,6 +61,9 @@ fn promote_array_reference_variable(
         // A superglobal lives in the global scope whatever scope names it.
         return promote_array_reference_variable(global_scope, name, context, values);
     }
+    let source_view = source.local_source_view(name, context).cloned();
+    let argument_source = source.local_argument_source(name, context).cloned();
+    let guarded = source.local_guard_source_view(name, context).is_some();
     let (value, ownership) = source.entry(name).filter(|entry| entry.flags().is_visible())
         .map(|entry| (entry.cell(), entry.flags().ownership))
         .map_or_else(|| values.null().map(|value| (value, ScopeCellOwnership::Owned)), Ok)?;
@@ -72,6 +77,11 @@ fn promote_array_reference_variable(
     }
     for old in source.set_respecting_references(name.to_string(), reference, ScopeCellOwnership::Owned) {
         values.release(old)?;
+    }
+    if let Some(packet) = argument_source { source.record_local_argument_source(name.to_string(), packet); }
+    if let Some(view) = source_view {
+        if guarded { source.record_local_guard_source_view(name.to_string(), view, context.source_view_epoch()); }
+        else { source.record_local_source_view(name.to_string(), view, context.source_view_epoch()); }
     }
     Ok(reference)
 }
@@ -100,40 +110,27 @@ pub(in crate::interpreter) fn persistent_reference_target(mut target: EvalRefere
     }
 }
 
-/// Replaces native index cells of an escaping element target with Rust-owned normalized keys.
-///
-/// The key is read while its cell is live (a borrowed index may be a variable that is rebound
-/// later), then an owned index cell is retired so the alias map never holds a native lease.
-pub(in crate::interpreter) fn snapshot_persistent_array_keys(
-    target: EvalReferenceTarget, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
-) -> Result<EvalReferenceTarget, EvalStatus> {
+/// Retains the normalized keys of an element target that outlives its call site.
+pub(in crate::interpreter) fn snapshot_persistent_array_keys(target: EvalReferenceTarget) -> EvalReferenceTarget {
     match target {
-        EvalReferenceTarget::NestedArrayElement { array_target, index } => {
-            let key = eval_array_reference_key(index, values)?.ok_or(EvalStatus::RuntimeFatal)?;
-            if !index.is_borrowed() { eval_release_value(context, values, index)?; }
-            let array_target = snapshot_persistent_array_keys(*array_target, context, values)?;
-            Ok(EvalReferenceTarget::PersistentArrayElement { array_target: Box::new(array_target), key })
-        },
-        EvalReferenceTarget::PersistentArrayElement { array_target, key } => {
-            let array_target = snapshot_persistent_array_keys(*array_target, context, values)?;
-            Ok(EvalReferenceTarget::PersistentArrayElement { array_target: Box::new(array_target), key })
-        },
-        target => Ok(target),
+        EvalReferenceTarget::NestedArrayElement { array_target, index: key }
+        | EvalReferenceTarget::PersistentArrayElement { array_target, key } => {
+            let array_target = Box::new(snapshot_persistent_array_keys(*array_target));
+            EvalReferenceTarget::PersistentArrayElement { array_target, key }
+        }
+        target => target,
     }
 }
 
 /// Detaches an element-alias target a stored parameter inherited from its call site.
-///
-/// The caller's index cells are retired once the call returns, but a promoted or static
-/// by-reference alias outlives it, so the key is copied into Rust-owned data while the cell is live.
 pub(in crate::interpreter) fn detach_inherited_element_target(
-    target: &EvalReferenceTarget, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+    target: &EvalReferenceTarget,
 ) -> Result<Option<EvalReferenceTarget>, EvalStatus> {
     let resolved = persistent_reference_target(target.clone())?;
     match resolved {
         EvalReferenceTarget::NestedArrayElement { .. } | EvalReferenceTarget::PersistentArrayElement { .. } => {
-            snapshot_persistent_array_keys(resolved, context, values).map(Some)
-        },
+            Ok(Some(snapshot_persistent_array_keys(resolved)))
+        }
         _ => Ok(None),
     }
 }

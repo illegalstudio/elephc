@@ -356,7 +356,7 @@ pub(super) fn lower_method_call(
     // Error before arguments run, while an ordinary object keeps the normal dispatch. The
     // runtime class check runs on the already evaluated receiver.
     if !allow_cdata_invoke
-        && crate::strict_php::current_source_mode() != crate::source::SourceMode::Internal
+        && crate::php_only::current_source_mode() != crate::source::SourceMode::Internal
         && super::callable_probes::may_hold_ffi_cdata(ctx, object_expr)
         && ctx.classes.contains_key("FFI\\CData")
     {
@@ -412,12 +412,12 @@ pub(super) fn lower_method_call(
     }
     if op == Op::MethodCall {
         if let Some(value) =
-            lower_reflection_function_invoke_call(ctx, Some(object_expr), method, args, expr)
+            lower_reflection_function_invoke_call(ctx, Some(object_expr), object, method, args, expr)
         {
             return value;
         }
         if let Some(value) =
-            lower_reflection_method_invoke_call(ctx, Some(object_expr), method, args, expr)
+            lower_reflection_method_invoke_call(ctx, Some(object_expr), object, method, args, expr)
         {
             return value;
         }

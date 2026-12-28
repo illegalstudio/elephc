@@ -371,7 +371,7 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<(), CompileError> {
-        if crate::types::call_args::has_named_args(args)
+        if crate::types::call_args::has_named_args(args, self.semantic_profile)
             || args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
         {
             return Err(CompileError::new(
@@ -804,7 +804,7 @@ impl Checker {
             return Ok(None);
         }
         if let Some(sig) = (!compiler_only)
-            .then(|| crate::types::first_class_callable_builtin_sig(&builtin_key))
+            .then(|| crate::types::first_class_callable_builtin_sig_with_semantics(&builtin_key, self.semantic_profile))
             .flatten()
         {
             return Ok(Some(sig));

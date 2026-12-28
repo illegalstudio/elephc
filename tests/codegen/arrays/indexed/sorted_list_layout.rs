@@ -462,6 +462,10 @@ function reflected_sort() {
     $r->invokeArgs([&$a, fn($x, $y) => $y <=> $x]);
     return $a;
 }
+function reflected_prepend_value() {
+    echo "P";
+    return 9;
+}
 $a = [1, 3, 2];
 asort($a);
 $sort = new ReflectionFunction("usort");
@@ -470,12 +474,12 @@ echo $a[0], ",", $a[1], ",", $a[2], " ", json_encode($a), "\n";
 $b = [1, 3, 2];
 asort($b);
 $unshift = new ReflectionFunction("array_unshift");
-$unshift->invokeArgs([&$b, 9]);
+echo $unshift->invokeArgs(args: [&$b, reflected_prepend_value()]), "|";
 echo $b[0], ",", $b[3], " ", json_encode($b), "\n";
 echo json_encode(reflected_sort()), "\n";
 "#,
     );
-    assert_eq!(out, "3,2,1 [3,2,1]\n9,3 [9,1,2,3]\n[3,2,1]\n");
+    assert_eq!(out, "3,2,1 [3,2,1]\nP4|9,3 [9,1,2,3]\n[3,2,1]\n");
 }
 
 /// Verifies a throwing `uasort` or `uksort` comparator propagates through the hash sort's

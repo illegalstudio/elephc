@@ -198,6 +198,7 @@ fn expr_any(expr: &Expr, pred: &dyn Fn(&Expr) -> bool) -> bool {
                 || matches!(target, InstanceOfTarget::Expr(target) if expr_any(target, pred))
         }
         ExprKind::Negate(inner)
+        | ExprKind::UnaryPlus(inner)
         | ExprKind::Not(inner)
         | ExprKind::BitNot(inner)
         | ExprKind::Throw(inner)

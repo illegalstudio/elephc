@@ -115,6 +115,10 @@ pub(super) fn detach_missing_local(
 ) -> Result<()> {
     let Some(state) = ctx.ref_cell_state_offset(local.slot) else { return Ok(()); };
     let offset = ctx.local_offset(local.slot)?;
+    if let Some(owner) = ctx.function.locals[local.slot.as_raw() as usize].ref_cell_owner {
+        let owner_offset = ctx.local_offset(owner)?;
+        crate::codegen::lower_inst::local_stores::unbind_local_contract(ctx, owner_offset);
+    }
     let result = abi::int_result_reg(ctx.emitter);
     let raw = ctx.next_label("eval_unset_raw_local");
     let owner = ctx.next_label("eval_unset_hidden_owner");
@@ -169,6 +173,7 @@ pub(super) fn detach_rebound_local(
             ctx.emitter.instruction(&format!("je {attached}"));                 // preserve the original alias unless unset detached this name
         }
     }
+    crate::codegen::local_binding_state::mark(ctx, local.slot, false);
     detach_missing_local(ctx, local, pending_throw)?;
     ctx.emitter.label(&attached);
     Ok(())

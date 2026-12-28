@@ -388,6 +388,34 @@ pub(crate) fn link_with_plan_and_inputs(
     plan: &LinkPlan,
     forced_whole_archive: &[String],
 ) -> Result<Vec<(PathBuf, Option<String>)>, LinkError> {
+    let (linked, inputs) = with_link_command(
+        target, emit, bin_path, obj_path, runtime_object_path, plan, forced_whole_archive,
+        |rendered, macos_stub| match macos_stub {
+            Some((sdk_path, sdk_version, eligible)) => {
+                command::execute_macos_link(rendered, sdk_path, sdk_version, eligible, bin_path)
+            }
+            None => command::execute_link_command(rendered),
+        },
+    )?;
+    linked.map_err(|message| LinkError::Tool { message })?;
+    Ok(inputs)
+}
+
+/// Captures a staged fixture's real linker diagnostics without exiting its owning test process.
+#[cfg(test)]
+pub(crate) fn link_test_fixture(
+    target: Target, bin_path: &Path, obj_path: &Path, runtime_object_path: &Path, plan: &LinkPlan,
+) -> Result<std::process::Output, LinkError> {
+    with_link_command(target, Emit::Executable, bin_path, obj_path, runtime_object_path, plan,
+        &[], |rendered, _| command::capture_link_command(rendered)).map(|(output, _)| output)
+}
+
+/// Shares archive resolution, SDK selection and cleanup between normal and captured execution.
+fn with_link_command<R>(
+    target: Target, emit: Emit, bin_path: &Path, obj_path: &Path, runtime_object_path: &Path,
+    plan: &LinkPlan, forced_whole_archive: &[String],
+    execute: impl FnOnce(command::RenderedCommand, Option<(&str, &str, bool)>) -> R,
+) -> Result<(R, Vec<(PathBuf, Option<String>)>), LinkError> {
     let resolved = bridges::resolve(plan, forced_whole_archive, target.platform)?;
     let inputs = resolved.plan.items().iter().filter_map(|item| match item {
         LinkItem::StaticArchive { path, origin, .. } => {
@@ -447,23 +475,21 @@ pub(crate) fn link_with_plan_and_inputs(
     if let Some(real_ld) = sdk_path.as_deref().and_then(sdk::direct_linker) {
         rendered.use_program(real_ld);
     }
-    let linked = match (&sdk_path, &sdk_version) {
+    let macos_stub = match (&sdk_path, &sdk_version) {
         (Some(sdk_path), Some(sdk_version)) if emit == Emit::Executable => {
-            // The flat libSystem stub only ever replaces the macOS arm64 libSystem lookup; every
-            // other Apple variant, and any link needing more SDK libraries, links the real SDK.
             let eligible = target.apple_variant == AppleVariant::MacOS
                 && target.arch == Arch::AArch64
                 && libsystem_stub::plan_allows_stub(render_plan);
-            command::execute_macos_link(rendered, sdk_path, sdk_version, eligible, bin_path)
+            Some((sdk_path.as_str(), sdk_version.as_str(), eligible))
         }
-        _ => command::execute_link_command(rendered),
+        _ => None,
     };
+    let output = execute(rendered, macos_stub);
 
     if let Some(prepared) = prepared {
         prepared.cleanup();
     }
-    linked.map_err(|message| LinkError::Tool { message })?;
-    Ok(inputs)
+    Ok((output, inputs))
 }
 
 /// Rejects a cached host when an auto-built bridge has newer local source inputs.

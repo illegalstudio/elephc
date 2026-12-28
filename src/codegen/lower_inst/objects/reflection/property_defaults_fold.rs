@@ -15,7 +15,7 @@ use crate::codegen::const_default_values::{self, ConstDefaultContext};
 pub(super) fn reflection_folded_property_default(
     ctx: &FunctionContext<'_>, declaring_class: Option<&str>, default: &Expr,
 ) -> Option<ReflectionParameterDefaultValue> {
-    let context = ConstDefaultContext { module: ctx.module, current_class: declaring_class };
+    let context = ConstDefaultContext::new(ctx.module, declaring_class);
     let mut default = default.clone();
     let folded_reads = const_default_values::fold_enum_case_property_accesses(&mut default, &context);
     if let Some(value) = const_default_values::resolve_enum_case_default(&default, &context) {
@@ -26,21 +26,30 @@ pub(super) fn reflection_folded_property_default(
     {
         let mut cases = folded_reads;
         cases.extend(enum_cases);
-        let value = reflection_literal_parameter_default_value(&Expr::new(literal, default.span))?;
+        let value = reflection_literal_parameter_default_value(&Expr::new(literal, default.span), ctx.module.semantic_profile)?;
         return Some(ReflectionParameterDefaultValue::Evaluated { value: Box::new(value), enum_cases: cases });
+    }
+    if let Some(literal) = const_default_values::resolve_const_default(&default, &context)
+        .and_then(const_default_values::resolved_literal_default)
+    {
+        if let Some(value) = reflection_literal_parameter_default_value(&default.with_kind(literal), ctx.module.semantic_profile) {
+            return Some(with_enum_reads(value, folded_reads));
+        }
     }
     fold(&mut default, &context);
     crate::types::deferred_defaults::prune_literal_branches(&mut default);
     let value = crate::types::deferred_defaults::unconditional_error_message(&default)
         .map(|message| ReflectionParameterDefaultValue::DeferredError(message.to_string()))
-        .or_else(|| reflection_literal_parameter_default_value(&default))?;
-    if folded_reads.is_empty() {
-        Some(value)
+        .or_else(|| reflection_literal_parameter_default_value(&default, ctx.module.semantic_profile))?;
+    Some(with_enum_reads(value, folded_reads))
+}
+
+/// Retains enum-case dependencies alongside the folded reflection default.
+fn with_enum_reads(value: ReflectionParameterDefaultValue, enum_cases: Vec<(String, String)>) -> ReflectionParameterDefaultValue {
+    if enum_cases.is_empty() {
+        value
     } else {
-        Some(ReflectionParameterDefaultValue::Evaluated {
-            value: Box::new(value),
-            enum_cases: folded_reads,
-        })
+        ReflectionParameterDefaultValue::Evaluated { value: Box::new(value), enum_cases }
     }
 }
 
@@ -93,7 +102,7 @@ fn fold(expr: &mut Expr, context: &ConstDefaultContext<'_>) {
             }
             if let Some(default) = default { fold(default, context); }
         }
-        ExprKind::Negate(inner) | ExprKind::Not(inner) | ExprKind::BitNot(inner)
+        ExprKind::UnaryPlus(inner) | ExprKind::Negate(inner) | ExprKind::Not(inner) | ExprKind::BitNot(inner)
         | ExprKind::Spread(inner) | ExprKind::Cast { expr: inner, .. } => fold(inner, context),
         _ => {}
     }
