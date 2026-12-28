@@ -25,6 +25,28 @@ pub(super) fn reject_invalid(
     reject_invalid_binding(ctx, class, method, signature, args, span, false)
 }
 
+/// Binds the arguments of a runtime-selected user method, checking each declared parameter.
+///
+/// The checker validated the arguments against the statically known method only, so a value can
+/// reach a parameter of another type here: PHP converts it or throws, and so does this binder.
+/// A shape no runtime binder covers is refused instead of being passed unchecked.
+pub(super) fn lower_guarded(
+    ctx: &mut LoweringContext<'_, '_>, signature: &FunctionSig, args: &[Expr],
+    class: &str, method: &str, span: Span,
+) -> Vec<ValueId> {
+    let outer = ctx.selected_guard_site.replace(span);
+    let values = enum_method_args::lower_arguments(ctx, signature, args, class, method, span)
+        .or_else(|| enum_static_args::lower_arguments(ctx, signature, args, class, method, span));
+    ctx.selected_guard_site = outer;
+    values.unwrap_or_else(|| {
+        crate::ir_lower::diagnostics::refuse(span, &format!(
+            "Unsupported virtual call: the unpacked arguments cannot be checked against \
+             {class}::{method}(), whose parameters differ from the method this call was checked against",
+        ));
+        dynamic_spreads::lower_user_call_args(ctx, Some(signature), args, "")
+    })
+}
+
 /// Like `reject_invalid()`, with php-src's `passed in <file> on line <n>` in the
 /// `ArgumentCountError` of a user method called from source code.
 pub(super) fn reject_invalid_at_call_site(

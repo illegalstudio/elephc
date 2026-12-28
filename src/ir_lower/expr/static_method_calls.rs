@@ -40,8 +40,11 @@ pub(super) fn lower_object_static_method_call(
 /// How a static call binds its receiver class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum StaticCallBinding<'a> {
-    /// The receiver as written; a late-bound call to a private method may still dispatch.
+    /// The receiver as written; a late-bound call may still dispatch on the called class.
     Lexical,
+    /// The receiver as written, called through its static-vtable slot: every override this call
+    /// can reach binds its arguments alike (`override_dispatch`).
+    Virtual,
     /// The receiver's own method, already chosen by a called-class dispatch.
     Resolved,
     /// The named receiver's method, with `static` forwarded from the caller's called class.
@@ -84,7 +87,13 @@ pub(super) fn lower_static_method_call_bound(
         ) {
             return call;
         }
+        if let Some(call) = super::override_dispatch::lower_static(
+            ctx, receiver, method, args, expr, object_receiver,
+        ) {
+            return call;
+        }
     }
+    let guard_selected = std::mem::take(&mut ctx.guard_selected_arguments);
     // PHP 8.5 deprecates the static `FFI::new()`, `FFI::cast()`, and `FFI::type()` spellings.
     // The deprecation is emitted after the argument expressions run, like php-src's method
     // invocation, and only for the profiles that declare it.
@@ -267,7 +276,11 @@ pub(super) fn lower_static_method_call_bound(
     };
     let previous_dispatch = ctx.call_guard_dispatch.replace(guard_dispatch);
     let previous_call_site = ctx.call_site_span.replace(expr.span);
-    let operands = dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), call_args, "");
+    let operands = match sig.as_ref().filter(|_| guard_selected) {
+        Some(signature) => super::selected_method_arguments::lower_guarded(
+            ctx, signature, call_args, &callee_description, dispatch_method, expr.span),
+        None => dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), call_args, ""),
+    };
     ctx.call_description = previous_description;
     ctx.call_guard_dispatch = previous_dispatch;
     ctx.call_site_span = previous_call_site;

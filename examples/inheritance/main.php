@@ -29,3 +29,24 @@ class Dog extends Animal {
 $dog = new Dog();
 echo $dog->label() . "\n";
 echo $dog->run() . "\n";
+
+// Named and omitted arguments bind to the method the object's own class provides,
+// even when it lists the parameters in another order.
+class Walk {
+    public function describe(int $steps = 10, int $speed = 2) {
+        return "walk steps=" . $steps . " speed=" . $speed;
+    }
+}
+
+class Sprint extends Walk {
+    public function describe(int $speed = 9, int $steps = 30) {
+        return "sprint steps=" . $steps . " speed=" . $speed;
+    }
+}
+
+function describeMove(Walk $move) {
+    return $move->describe(steps: 100);
+}
+
+echo describeMove(new Walk()) . "\n";
+echo describeMove(new Sprint()) . "\n";

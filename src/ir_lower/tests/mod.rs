@@ -167,6 +167,7 @@ mod reference_property_payload;
 mod reflection_mirror_ownership;
 mod reflection_static_lifetimes;
 mod reflection_branch_targets;
+mod override_argument_binding;
 mod reference_return_boundaries;
 mod reference_return_siblings;
 mod reference_override_results;

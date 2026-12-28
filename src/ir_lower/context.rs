@@ -471,6 +471,13 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// call, so its scalar-parameter checks decide from the value types. Consumed by the next
     /// argument lowering, so nested calls inside the arguments keep their own records.
     pub(crate) scalar_guards_unrecorded: bool,
+    /// Set just before a call is lowered against an override the checker did not validate its
+    /// arguments for (`expr::override_dispatch`): every declared parameter is then checked at
+    /// run time. Consumed by that call, so calls nested in its arguments are unaffected.
+    pub(crate) guard_selected_arguments: bool,
+    /// Source span of the user-method call whose selected arguments are being checked; its
+    /// `TypeError` then ends in PHP's "called in <file> on line <n>".
+    pub(crate) selected_guard_site: Option<Span>,
     /// The span of the synthetic argument a pipe passes to a first-class callable target
     /// (`$v |> f(...)`): the checker records no site for it, so its scalar check always runs.
     pub(crate) pipe_guard_arg_span: Option<Span>,
@@ -992,6 +999,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             pending_receiver_layout: None,
             scalar_guard_deferral: None,
             scalar_guards_unrecorded: false,
+            guard_selected_arguments: false,
+            selected_guard_site: None,
             pipe_guard_arg_span: None,
             source_path,
             closure_display_names: HashMap::new(),

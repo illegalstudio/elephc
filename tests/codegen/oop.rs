@@ -49,6 +49,8 @@ mod intersection_types;
 mod dynamic_dispatch;
 #[path = "oop/optional_parameter_widening.rs"]
 mod optional_parameter_widening;
+#[path = "oop/override_argument_binding.rs"]
+mod override_argument_binding;
 #[path = "oop/return_representation_override.rs"]
 mod return_representation_override;
 #[path = "oop/misc.rs"]

@@ -901,7 +901,20 @@ function fetch(PsrContainer $c) { return $c->get("svc"); }
 echo fetch(new Container()); // svc:1
 ```
 
-An interface extending both the widening interface and the narrower one keeps the wider declaration when the widening parent is listed first (`interface K extends J, I`); PHP rejects the reverse order, and so does elephc. A call through the narrower parent or interface gets the override's defaults, and `func_num_args()` counts only the arguments the caller passed. Not yet supported: a widened override that calls `func_num_args()`/`func_get_args()` when an inherited parameter is optional and the parent method or interface does not count its own arguments, appending optional parameters to a static method, appending a variadic parameter, making an inherited required parameter optional, and calling a widened method on a `mixed`/untyped receiver whose candidate classes disagree on the parameter count (the call reports a member call on `null`).
+An interface extending both the widening interface and the narrower one keeps the wider declaration when the widening parent is listed first (`interface K extends J, I`); PHP rejects the reverse order, and so does elephc. A call through the narrower parent or interface gets the override's defaults, and `func_num_args()` counts only the arguments the caller passed. Not yet supported: a widened override that calls `func_num_args()`/`func_get_args()` when an inherited parameter is optional and the parent method or interface does not count its own arguments, appending optional parameters to a static method, appending a variadic parameter, and making an inherited required parameter optional.
+
+An override may also rename or reorder parameters. As in PHP, a call binds its named, omitted and unpacked arguments against the method selected at run time, not the one its static type names:
+
+```php
+<?php
+class P { public function f(int $a = 1, int $b = 2): string { return "P a=$a b=$b"; } }
+class C extends P { public function f(int $b = 3, int $a = 4): string { return "C a=$a b=$b"; } }
+function call(P $o) { return $o->f(a: 9); }
+echo call(new P()); // P a=9 b=2
+echo call(new C()); // C a=9 b=3
+```
+
+This covers `$o->m()`, `$o?->m()`, `static::m()`, static methods called on an object, and calls through an interface. A name the selected method does not declare throws PHP's `Unknown named parameter`. The static type's method must still accept the call, and [Types → Incompatibilities](./types.md) lists the remaining differences.
 
 ## Traits
 Flattened at compile time. Support: `use Trait;`, multiple traits, `insteadof`, `as`, trait properties, static trait methods.

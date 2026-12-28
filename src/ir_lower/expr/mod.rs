@@ -182,6 +182,8 @@ mod packed_builtin_args;
 mod method_metadata;
 mod static_method_calls;
 mod private_late_static_calls;
+mod override_binding;
+mod override_dispatch;
 mod scoped_values;
 mod buffer_length;
 mod generators;
