@@ -823,3 +823,84 @@ foreach (["bad://x", "noopen://x", "php://memory", "nosuch://x", "missing"] as $
     // every warning is reported at the dir() call's line (line 7 of the fixture)
     assert_eq!(out.stderr.matches(" on line 7").count(), 6, "{}", out.stderr);
 }
+
+/// A wrapper that unregisters its own scheme inside `dir_opendir()` still gets named in the
+/// warning (the class name comes from the static class table, not the freed registry string),
+/// and a wrapper whose `__destruct()` opens another directory cannot replace the outer
+/// failure's reason. Expected texts captured from `php -n` 8.5.10 on this program.
+#[test]
+fn test_dir_object_failure_reason_survives_wrapper_side_effects() {
+    let out = compile_and_run_capture(r#"<?php
+class Dd {
+    public $context;
+    public function dir_opendir(string $p, int $o): bool {
+        stream_wrapper_unregister("dd");
+        return false;
+    }
+}
+class Ee {
+    public $context;
+    public function dir_opendir(string $p, int $o): bool { return false; }
+    public function __destruct() { @dir("/missing-inner"); }
+}
+stream_wrapper_register("dd", "Dd");
+stream_wrapper_register("ee", "Ee");
+var_dump(dir("dd://x"));
+var_dump(dir("ee://y"));
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "bool(false)\nbool(false)\n");
+    let expected = [
+        ("Warning: dir(dd://x): Failed to open directory: \"Dd::dir_opendir\" call failed in ", " on line 16"),
+        ("Warning: dir(ee://y): Failed to open directory: \"Ee::dir_opendir\" call failed in ", " on line 17"),
+    ];
+    for (warning, line) in expected {
+        assert!(out.stderr.contains(warning), "missing {warning} in {}", out.stderr);
+        assert!(out.stderr.contains(line), "missing {line} in {}", out.stderr);
+    }
+    assert_eq!(out.stderr.matches(" on line ").count(), 2, "{}", out.stderr);
+}
+
+/// An error handler that runs code between the two warnings of an unknown scheme cannot shift
+/// the second warning's line: both warnings are still reported at the `dir()` call's line.
+/// Expected output captured from `php -n` 8.5.10 on this program.
+#[test]
+fn test_dir_object_failure_keeps_the_call_line_under_an_error_handler() {
+    let out = compile_and_run(r#"<?php
+$depth = 0;
+set_error_handler(function (int $no, string $str, string $file, int $line) use (&$depth): bool {
+    echo "handler@$line: $str\n";
+    if ($depth++ === 0) {
+        $undefined;
+    }
+    return true;
+});
+var_dump(dir("nosuch://x"));
+"#);
+    assert_eq!(out, r#"handler@10: dir(): Unable to find the wrapper "nosuch" - did you forget to enable it when you configured PHP?
+handler@10: dir(nosuch://x): Failed to open directory: No such file or directory
+bool(false)
+"#);
+}
+
+/// A local path that merely contains `://` after a `/` is not a wrapper scheme: it fails with
+/// plain `strerror(errno)` and no `Unable to find the wrapper` warning, exactly like `php -n`.
+#[test]
+fn test_dir_object_local_paths_containing_a_scheme_separator_stay_local() {
+    let out = compile_and_run_capture(r#"<?php
+var_dump(dir("./parent/name://missing"));
+var_dump(dir("a/b://c"));
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "bool(false)\nbool(false)\n");
+    let expected = [
+        "Warning: dir(./parent/name://missing): Failed to open directory: No such file or directory in ",
+        "Warning: dir(a/b://c): Failed to open directory: No such file or directory in ",
+    ];
+    for warning in expected {
+        assert!(out.stderr.contains(warning), "missing {warning} in {}", out.stderr);
+    }
+    assert!(!out.stderr.contains("Unable to find the wrapper"), "{}", out.stderr);
+    assert_eq!(out.stderr.matches(" on line 2").count(), 1, "{}", out.stderr);
+    assert_eq!(out.stderr.matches(" on line 3").count(), 1, "{}", out.stderr);
+}
