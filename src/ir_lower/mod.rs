@@ -62,6 +62,7 @@ mod core_methods;
 pub(crate) mod tests;
 
 pub(crate) use expr::body_contains_eval_call;
+pub(crate) use expr::call_operand_owners::PinnedInFlightOwner;
 pub(crate) use expr::expand_static_call_spread_args;
 #[allow(unused_imports)] // used by the binary's pipeline only
 pub(crate) use program::module_runs_interpreted_code;

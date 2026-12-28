@@ -144,3 +144,42 @@ echo rebindWithSameFrameCatch(), ':', rebindWithSameFrameCatch();
         "rebound|caught|rebind:rebound|caught|rebind",
     );
 }
+
+/// A write-only by-reference output (`similar_text()`'s `$percent`) stored into a variable whose
+/// previous occupant has a throwing destructor must complete the assignment before the
+/// destructor's exception propagates: the variable reads the new value, not freed memory,
+/// and the heap stays clean (#3136). Expected output captured from `php -n` 8.5.10.
+#[test]
+fn test_write_only_output_store_completes_when_previous_destructor_throws() {
+    let source = r#"<?php
+class D3136 { function __destruct() { echo "dtor\n"; throw new LogicException("dtor"); } }
+$p = 7;
+function plant3136() { $GLOBALS['p'] = new D3136; }
+plant3136();
+try { similar_text("ab", "ac", $p); } catch (LogicException $e) { echo "caught\n"; }
+echo "p=", $p, "\n";
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "dtor\ncaught\np=50\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `getopt()`'s `$rest_index` store has the same contract, and the call result stays reachable
+/// by the unwinder across the store, so a throwing destructor neither skips the assignment nor
+/// leaks the result (#3136). Expected output captured from `php -n` 8.5.10.
+#[test]
+fn test_getopt_rest_index_store_completes_and_keeps_result_when_destructor_throws() {
+    let source = r#"<?php
+class D3136b { function __destruct() { echo "dtor\n"; throw new LogicException("dtor"); } }
+$rest = 7;
+function plant3136b() { $GLOBALS['rest'] = new D3136b; }
+plant3136b();
+try { getopt("a", [], $rest); } catch (LogicException $e) { echo "caught\n"; }
+echo "rest=", $rest, "\n";
+"#;
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "dtor\ncaught\nrest=1\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
