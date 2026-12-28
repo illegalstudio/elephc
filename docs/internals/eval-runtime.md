@@ -290,8 +290,9 @@ When interpreter fallback is required, generated code performs these steps:
    existing local and global cells is safe and whether the activation still
    has a numeric-deferral budget. Otherwise, register and publish the complete
    native catalog before flushing any scope owner.
-5. Flush selected locals and globals or the complete eligible scope into boxed
-   cells, mark global aliases and attach the global scope to the context.
+5. Flush selected locals or the complete eligible scope into boxed cells, mark
+   global aliases and attach the global scope to the context. Program globals are
+   not copied; see [Program globals](#program-globals).
 6. Ask `__elephc_eval_context_can_defer_native_catalog` whether the parsed
    fragment and current scopes can execute safely without native metadata. If
    not, register and publish the complete catalog before executing PHP. Both
@@ -303,6 +304,37 @@ When interpreter fallback is required, generated code performs these steps:
    then restore that class scope.
 8. Reload dirty, created or unset scope entries and propagate return/fatal/
    throwable state through the normal generated runtime paths.
+
+### Program globals
+
+Interpreted and compiled code work on the same storage for a program global, the
+`_eir_global_*` value word and its written marker. Before each fragment, generated
+code passes `__elephc_eval_scope_bind_native_globals_v1` a static table with one
+`{name, name length, value slot, written marker}` row per global, and the global
+scope resolves those names there (`crates/elephc-magician/src/scope/native_globals.rs`).
+A copy flushed before the fragment and reloaded after it would hide, and then
+overwrite, whatever compiled callees assigned in between.
+
+- The value word owns the boxed cell. The scope keeps no lease of its own, so an
+  object is destroyed as soon as either side replaces its last reference.
+- A clear marker means unset. A set marker with an empty word is a global that
+  was only declared; the scope stores a boxed null there on first read.
+- Binding such a name by reference stores a persistent reference wrapper (a
+  nested Mixed cell with marker 1) in the value word. A module that links the
+  interpreter therefore follows the wrapper on every global load, store and
+  container write-back, and `ClearGlobalWritten` drops it before the null store
+  of an `unset`, so the remaining aliases keep their value.
+- A scope-backed literal fragment binds its activation scope the same way when the
+  module links the interpreter. In a function that covers only declared `global`
+  aliases and superglobals, and the binding ends with the fragment. Its writes
+  change the value inside a reference wrapper, and its reads see that value.
+- Compiled code can replace a global, and free its previous cell, while the interpreter
+  evaluates an expression that uses it. A plain variable is therefore fetched after its
+  index or dynamic property name, as in PHP. User functions and methods own their
+  arguments. Builtins can borrow theirs, so a compiled global passed to one is leased in
+  the caller's scope until it returns. Globals only used to compute an argument are owned
+  while they are read, which keeps destructor timing the same as PHP's.
+- `--web` request superglobals have typed storage and are still copied in and out.
 
 The catalog also carries the runtime-bridge builtins: registry builtins the
 interpreter does not implement, listed by

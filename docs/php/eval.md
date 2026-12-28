@@ -161,6 +161,12 @@ alias compiler-known program-global storage, and `global $argc` / `global
 $argv` inside function eval fragments alias the CLI argument globals. Unsetting
 such a local alias removes the alias without unsetting the global value.
 
+Program globals have one storage. A global that a fragment assigns, unsets or
+binds by reference changes for the compiled functions, methods and magic
+methods it calls, and their changes are visible to the fragment at once and
+stay in place after `eval()` returns. The `$GLOBALS` array itself is not
+available inside fragments; use `global` there.
+
 Superglobals (`$_SERVER`, `$_ENV`, `$_GET`, `$_POST`, `$_COOKIE`, `$_FILES`,
 `$_REQUEST`, `$_SESSION`) resolve through the global scope from every fragment,
 with no `global` statement, so a fragment running inside a function reads and

@@ -219,20 +219,28 @@ pub(super) fn eval_array_unset_element_stmt(
             );
         }
         EvalExpr::LoadVar(name) => {
-            let existing = scope_entry(context, scope, name)
-                .filter(|entry| entry.flags().is_visible())
-                .map(|entry| (entry.cell(), entry.flags().ownership));
-            let Some((array, ownership)) = existing else {
-                return Ok(());
-            };
-            if let Some(array) =
-                eval_array_unset_target_result(array, index, context, scope, values)?
-            {
-                for replaced in set_scope_cell(context, scope, name.clone(), array, ownership, values)? {
-                    values.release(replaced)?;
+            return with_eval_void_operands(&[index], context, scope, values, |args, context, scope, values| {
+                // The index can run code that replaces the variable, so it is resolved afterwards.
+                let existing = scope_entry(context, scope, name)
+                    .filter(|entry| entry.flags().is_visible())
+                    .map(|entry| (entry.cell(), entry.flags().ownership));
+                let Some((array, ownership)) = existing else { return Ok(()); };
+                match values.type_tag(array)? {
+                    EVAL_TAG_OBJECT => with_eval_value_lease(array.borrowed(), context, values, |array, context, values| {
+                        eval_array_access_unset_value(array, args[0], context, values)
+                    }),
+                    EVAL_TAG_ARRAY | EVAL_TAG_ASSOC => {
+                        let index = normalized_array_index(args[0], values)?;
+                        let array = eval_array_unset_value(array, index, context, values)?;
+                        for replaced in set_scope_cell(context, scope, name.clone(), array, ownership, values)? {
+                            values.release(replaced)?;
+                        }
+                        Ok(())
+                    }
+                    EVAL_TAG_NULL => Ok(()),
+                    _ => Err(EvalStatus::UnsupportedConstruct),
                 }
-            }
-            return Ok(());
+            });
         }
         EvalExpr::PropertyGet { object, property } => {
             return eval_property_dimension_unset(object, DimensionProperty::Literal(property), index, context, scope, values);
@@ -307,6 +315,16 @@ pub(super) fn eval_array_unset_target_result(
         return Err(EvalStatus::UnsupportedConstruct);
     }
     let index = eval_owned_array_set_index(index, context, scope, values)?;
+    eval_array_unset_value(array, index, context, values).map(Some)
+}
+
+/// Rebuilds an array without one element, consuming its already normalized index.
+fn eval_array_unset_value(
+    array: RuntimeCellHandle,
+    index: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     let result = (|| {
         let key = eval_array_reference_key(index, values)?;
         let replacement = eval_array_without_key_result(array, index, values)?;
@@ -320,7 +338,7 @@ pub(super) fn eval_array_unset_target_result(
             let _ = values.release(result);
             Err(status)
         }
-        (Ok(result), Ok(())) => Ok(Some(result)),
+        (Ok(result), Ok(())) => Ok(result),
     }
 }
 
@@ -333,20 +351,30 @@ pub(super) fn eval_array_access_unset_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     with_eval_void_operands(&[index], context, scope, values, |args, context, _, values| {
-        if values.type_tag(array)? != EVAL_TAG_OBJECT {
-            return Err(EvalStatus::UnsupportedConstruct);
-        }
-        if !eval_array_access_object_matches(array, context, values)? {
-            return Err(EvalStatus::RuntimeFatal);
-        }
-        let result = match super::super::runtime_ops::simplexml_properties::dimension(
-            values, array, elephc_builtin_contract::ObjectDimension::Unset, args.to_vec(),
-        )? {
-            Some(value) => value,
-            None => eval_method_call_result(array, "offsetUnset", args.to_vec(), context, values)?,
-        };
-        eval_release_value(context, values, result)
+        eval_array_access_unset_value(array, args[0], context, values)
     })
+}
+
+/// Calls `offsetUnset()` with an index the caller has evaluated and still owns.
+fn eval_array_access_unset_value(
+    array: RuntimeCellHandle,
+    index: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if values.type_tag(array)? != EVAL_TAG_OBJECT {
+        return Err(EvalStatus::UnsupportedConstruct);
+    }
+    if !eval_array_access_object_matches(array, context, values)? {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    let result = match super::super::runtime_ops::simplexml_properties::dimension(
+        values, array, elephc_builtin_contract::ObjectDimension::Unset, vec![index],
+    )? {
+        Some(value) => value,
+        None => eval_method_call_result(array, "offsetUnset", vec![index], context, values)?,
+    };
+    eval_release_value(context, values, result)
 }
 
 /// Rebuilds an unset array with preserved keys, append history, and balanced temporary ownership.
@@ -419,15 +447,21 @@ fn eval_owned_array_set_index(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     with_eval_operands(&[index], context, scope, values, |args, _, _, values| {
-        let index = args[0];
-        if values.type_tag(index)? == EVAL_TAG_STRING {
-            let bytes = values.string_bytes(index)?;
-            if let Some(key) = eval_numeric_string_array_key(&bytes) {
-                return values.int(key);
-            }
-        }
-        values.retain(index)
+        normalized_array_index(args[0], values)
     })
+}
+
+/// Returns an owned array index, turning an integer-like string into its integer key.
+fn normalized_array_index(
+    index: RuntimeCellHandle, values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if values.type_tag(index)? == EVAL_TAG_STRING {
+        let bytes = values.string_bytes(index)?;
+        if let Some(key) = eval_numeric_string_array_key(&bytes) {
+            return values.int(key);
+        }
+    }
+    values.retain(index)
 }
 
 /// Converts indexed arrays to associative arrays before writing a non-numeric string key.

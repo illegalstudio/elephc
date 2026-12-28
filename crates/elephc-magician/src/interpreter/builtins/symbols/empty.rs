@@ -165,10 +165,13 @@ pub(in crate::interpreter) fn eval_empty_arg(
     }
     if let EvalExpr::ArrayGet { array, index } = arg {
         let mut empty = false;
-        with_eval_void_operands(&[array.as_ref(), index.as_ref()], context, scope, values,
+        // A plain variable is fetched after its index, as in an ordinary read.
+        let late = matches!(array.as_ref(), EvalExpr::LoadVar(_));
+        let operands = if late { [index.as_ref(), array.as_ref()] } else { [array.as_ref(), index.as_ref()] };
+        with_eval_void_operands(&operands, context, scope, values,
             |args, context, _, values| {
-                let array = args[0].borrowed();
-                let index = args[1].borrowed();
+                let array = args[usize::from(late)].borrowed();
+                let index = args[usize::from(!late)].borrowed();
                 if values.type_tag(array)? == EVAL_TAG_OBJECT {
                     empty = eval_array_access_empty_result(array, index, context, values)?;
                 } else {

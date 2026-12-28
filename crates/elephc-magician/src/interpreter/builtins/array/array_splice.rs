@@ -55,6 +55,7 @@ pub(in crate::interpreter) fn eval_array_splice_direct_args(
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalArraySpliceDirectArgs, EvalStatus> {
     let mut array = None;
+    let mut live_array = None;
     let mut offset = None;
     let mut length = None;
     let mut replacement = None;
@@ -91,6 +92,7 @@ pub(in crate::interpreter) fn eval_array_splice_direct_args(
                 array = Some(super::mutation::eval_array_mutation_lvalue_arg(
                     arg, context, scope, values,
                 )?);
+                live_array = matches!(arg.value(), EvalExpr::LoadVar(_)).then_some(arg);
             }
             "offset" => {
                 if offset.is_some() {
@@ -114,6 +116,10 @@ pub(in crate::interpreter) fn eval_array_splice_direct_args(
         }
     }
 
+    // The array is passed by reference, so it is the variable's value after the other arguments.
+    if let Some(arg) = live_array {
+        array = Some(super::mutation::eval_array_mutation_lvalue_arg(arg, context, scope, values)?);
+    }
     let (array, target) = array.ok_or(EvalStatus::RuntimeFatal)?;
     let offset = offset.ok_or(EvalStatus::RuntimeFatal)?;
     Ok((array, target, offset, length, replacement))

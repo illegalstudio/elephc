@@ -11,7 +11,22 @@
 use super::*;
 
 /// Acquires each argument before later argument side effects can replace its source storage.
+///
+/// Every returned argument is owned, so none needs a lease that would delay destructors.
 pub(in crate::interpreter) fn eval_owned_call_arg_values(
+    args: &[EvalCallArg],
+    modes: &CallArgumentModes,
+    context: &mut ElephcEvalContext,
+    caller_scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(Vec<EvaluatedCallArg>, Vec<RuntimeCellHandle>), EvalStatus> {
+    without_call_leases(caller_scope, |scope| {
+        eval_unleased_call_arg_values(args, modes, context, scope, values)
+    })
+}
+
+/// Evaluates and owns call arguments in source order, retiring completed ones on failure.
+fn eval_unleased_call_arg_values(
     args: &[EvalCallArg],
     modes: &CallArgumentModes,
     context: &mut ElephcEvalContext,

@@ -41,7 +41,9 @@ pub(in crate::interpreter) fn eval_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_call_with_error_name(name, name, args, context, scope, values)
+    with_call_leases(context, scope, values, |context, scope, values| {
+        eval_call_with_error_name(name, name, args, context, scope, values)
+    })
 }
 
 /// Normalizes mixed-case lookup keys without allocating for ordinary lowercase calls.
@@ -253,7 +255,9 @@ pub(in crate::interpreter) fn eval_namespaced_call(
     if let Some(function) = context.native_function(&lookup_name) {
         return eval_native_function(function, args, context, scope, values);
     }
-    eval_call_with_error_name(fallback_name, name, args, context, scope, values)
+    with_call_leases(context, scope, values, |context, scope, values| {
+        eval_call_with_error_name(fallback_name, name, args, context, scope, values)
+    })
 }
 
 /// Evaluates a variable or expression callable and dispatches it with source-order arguments.

@@ -189,6 +189,24 @@ pub(crate) unsafe fn install_dynamic_object_clone_hook(callback: usize) {
     }
 }
 
+/// Reports whether a boxed cell is the persistent wrapper of a PHP reference set.
+#[cfg(not(test))]
+pub(crate) fn is_reference_cell(cell: RuntimeCellHandle) -> bool {
+    unsafe { externs::__elephc_eval_value_is_reference(cell.as_ptr()) != 0 }
+}
+
+/// Allocates an owned boxed null for storage that has no cell yet.
+#[cfg(not(test))]
+pub(crate) fn new_null_cell() -> *mut RuntimeCell {
+    unsafe { externs::__elephc_eval_value_null() }
+}
+
+/// Acquires one more owner of a boxed cell for storage that outlives the caller's own lease.
+#[cfg(not(test))]
+pub(crate) fn retain_native_cell(cell: RuntimeCellHandle) {
+    unsafe { externs::__elephc_eval_value_retain(cell.as_ptr()); }
+}
+
 /// Reports whether one natively built override entry still belongs to a live PHP reference set.
 ///
 /// Magician's own array-element alias table only knows arrays eval itself built, so an override

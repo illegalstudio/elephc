@@ -172,7 +172,7 @@ fn eval_call_arg_value_with_selection(
     let by_reference = selection.is_some();
     match expr {
         EvalExpr::LoadVar(name) => {
-            let value = visible_scope_cell(context, caller_scope, name)
+            let value = borrow_scope_cell(context, caller_scope, name, values)?
                 .map_or_else(|| values.null(), Ok)?;
             Ok((
                 value,
@@ -192,9 +192,9 @@ fn eval_call_arg_value_with_selection(
         }
         EvalExpr::DynamicPropertyGet { object, property } => {
             let access_scope = context.execution_scope();
-            if by_reference && matches!(object.as_ref(), EvalExpr::LoadVar(_)) {
+            if matches!(object.as_ref(), EvalExpr::LoadVar(_)) {
                 let property = eval_dynamic_member_name(property, context, caller_scope, values)?;
-                let object = eval_call_argument_receiver(object, true, context, caller_scope, values)?;
+                let object = eval_call_argument_receiver(object, by_reference, context, caller_scope, values)?;
                 return eval_property_call_arg_value(object, property, access_scope, selection, context, values);
             }
             let object = eval_call_argument_receiver(object, by_reference, context, caller_scope, values)?;
@@ -259,8 +259,23 @@ fn eval_call_arg_value_with_selection(
     }
 }
 
-/// Keeps ordinary reference receivers while XML selections become independent temporary targets.
+/// Owns a borrowed receiver while its property is read, since `__get()` can replace the variable.
 fn eval_property_call_arg_value(
+    object: RuntimeCellHandle, property: String, access_scope: ElephcEvalExecutionScope,
+    selection: Option<elephc_builtin_contract::ObjectProperty>,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<(RuntimeCellHandle, Option<EvalReferenceTarget>), EvalStatus> {
+    if !object.is_borrowed() {
+        return eval_held_property_call_arg_value(object, property, access_scope, selection, context, values);
+    }
+    let lease = values.retain(object)?;
+    let result = eval_held_property_call_arg_value(object, property, access_scope, selection, context, values)
+        .and_then(|(value, target)| Ok((promote_borrowed_result(value, values)?, target)));
+    argument_owners::finish_argument_reference_owners(result, vec![lease], context, values)
+}
+
+/// Keeps ordinary reference receivers while XML selections become independent temporary targets.
+fn eval_held_property_call_arg_value(
     object: RuntimeCellHandle, property: String, access_scope: ElephcEvalExecutionScope,
     selection: Option<elephc_builtin_contract::ObjectProperty>,
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
@@ -321,11 +336,36 @@ fn eval_nested_array_element_call_arg_value(
     array: &EvalExpr, index: &EvalExpr, by_reference: bool, context: &mut ElephcEvalContext,
     caller_scope: &mut ElephcEvalScope, values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, Option<EvalReferenceTarget>), EvalStatus> {
-    let (array, mut array_target) = eval_call_arg_value_with_selection(array,
-        by_reference.then_some(elephc_builtin_contract::ObjectProperty::WriteSelect), context, caller_scope, values)?;
+    // PHP fetches a plain variable after its index, which can run code that replaces it.
+    let early_index = if matches!(array, EvalExpr::LoadVar(_)) {
+        Some(eval_owned_expr(index, context, caller_scope, values)?)
+    } else { None };
+    let selected = if let EvalExpr::LoadVar(name) = array {
+        // `offsetGet()` can replace the variable, so its container is owned until the read ends.
+        let owned = match visible_scope_cell(context, caller_scope, name) {
+            Some(cell) => values.retain(cell),
+            None => values.null(),
+        };
+        owned.map(|cell| (cell, Some(EvalReferenceTarget::Variable {
+            scope: caller_scope as *mut ElephcEvalScope, name: name.clone(),
+        })))
+    } else {
+        eval_call_arg_value_with_selection(array,
+            by_reference.then_some(elephc_builtin_contract::ObjectProperty::WriteSelect), context, caller_scope, values)
+    };
+    let (array, mut array_target) = match selected {
+        Ok(selected) => selected,
+        Err(status) => {
+            if let Some(index) = early_index { let _ = release_expr_result(index, context, values); }
+            return Err(status);
+        }
+    };
     let mut index_owner = None;
     let result = (|| {
-        let index = eval_expr(index, context, caller_scope, values)?;
+        let index = match early_index {
+            Some(index) => index,
+            None => eval_owned_expr(index, context, caller_scope, values)?,
+        };
         index_owner = Some(index);
         let value = if by_reference {
             match runtime_ops::simplexml_properties::dimension(values, array.borrowed(),

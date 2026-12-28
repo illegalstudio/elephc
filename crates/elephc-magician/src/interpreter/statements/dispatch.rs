@@ -57,7 +57,12 @@ pub(in crate::interpreter) fn execute_statements(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalControl, EvalStatus> {
-    execute_statement_sequence(statements, &[], context, scope, values)
+    // A nested `eval()` or `include` runs statements while a call of the same scope is pending.
+    // Their reads belong to no argument, so the pending call must not keep them alive.
+    let pending = scope.replace_call_leases(None);
+    let result = execute_statement_sequence(statements, &[], context, scope, values);
+    scope.replace_call_leases(pending);
+    result
 }
 
 /// Propagates control flow while skipping the statements already declared at program entry.
