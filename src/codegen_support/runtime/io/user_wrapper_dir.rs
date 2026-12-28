@@ -60,9 +60,10 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
     emitter.comment("--- runtime: user_wrapper_opendir ---");
     emitter.label_global("__rt_user_wrapper_opendir");
 
-    // Frame: 64 bytes. [sp,#0..16] x29/x30, [sp,#16] path ptr, [sp,#24] path
-    //   len, [sp,#32] obj, [sp,#40] wrapper class name ptr, [sp,#48] its length.
-    emitter.instruction("sub sp, sp, #64");                                     // helper frame for the opendir dispatch
+    // Frame: 80 bytes. [sp,#0..16] x29/x30, [sp,#16] path ptr, [sp,#24] path
+    //   len, [sp,#32] obj, [sp,#40] class id, [sp,#48] registry class ptr,
+    //   [sp,#56] registry class len, [sp,#64] failure code.
+    emitter.instruction("sub sp, sp, #80");                                     // helper frame for the opendir dispatch
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
     emitter.instruction("str x1, [sp, #16]");                                   // save the path pointer across the helper calls
@@ -72,12 +73,14 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "x9", "_rt_opfail_scheme_len", 0);
 
     // -- scan the path for the "://" scheme separator (x1=ptr, x2=len) --
-    emitter.instruction(&format!("mov x9, #{}", MIN_WRAPPER_SCHEME_LEN));       // scheme scan index: a one-letter scheme is never a wrapper
+    emitter.instruction("mov x9, #0");                                          // scan from index 0 so a '/' before "://" ends the URL scan
     emitter.label("__rt_uwod_scan");
     emitter.instruction("add x10, x9, #3");                                     // need three bytes for the "://" marker
     emitter.instruction("cmp x10, x2");                                         // do enough bytes remain in the path?
     emitter.instruction("b.gt __rt_uwod_none");                                 // no scheme separator → not a wrapper URL
-    emitter.instruction("ldrb w11, [x1, x9]");                                  // load the candidate ':' byte
+    emitter.instruction("ldrb w11, [x1, x9]");                                  // load the candidate byte
+    emitter.instruction("cmp w11, #47");                                        // is it '/'?
+    emitter.instruction("b.eq __rt_uwod_none");                                 // a '/' before any "://" means a local path, never a wrapper URL
     emitter.instruction("cmp w11, #58");                                        // is it ':'?
     emitter.instruction("b.ne __rt_uwod_scan_next");                            // not the scheme marker
     emitter.instruction("add x12, x9, #1");                                     // index of the first '/'
@@ -95,6 +98,8 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
 
     // -- match the scheme against the registered-wrapper table (x9=scheme len) --
     emitter.label("__rt_uwod_check");
+    emitter.instruction(&format!("cmp x9, #{}", MIN_WRAPPER_SCHEME_LEN));       // a shorter scheme is never a wrapper
+    emitter.instruction("b.lt __rt_uwod_none");                                 // too short → not a wrapper URL
     // NB: the store helper borrows x9 as its scratch, so stash the scheme length in x15
     // across the two stores and restore it — the slot loop below still compares against x9.
     emitter.instruction("mov x15, x9");                                         // keep the scheme length across the stores
@@ -128,15 +133,17 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
 
     // -- matched scheme: x12 = registry slot base --
     emitter.label("__rt_uwod_match");
-    emitter.instruction("ldr x14, [x12, #16]");                                  // wrapper class name pointer from the registry slot
-    emitter.instruction("str x14, [sp, #40]");                                   // save it for the failure reason before any call clobbers x12
-    emitter.instruction("ldr x14, [x12, #24]");                                  // wrapper class name length from the registry slot
-    emitter.instruction("str x14, [sp, #48]");                                   // save it the same way
+    emitter.instruction("ldr x14, [x12, #16]");                                 // wrapper class name pointer from the registry slot
+    emitter.instruction("str x14, [sp, #48]");                                  // save it: the registry string can be freed by an unregister
+    emitter.instruction("ldr x14, [x12, #24]");                                 // wrapper class name length from the registry slot
+    emitter.instruction("str x14, [sp, #56]");                                  // save it the same way
     emitter.instruction("ldr x1, [x12, #16]");                                  // wrapper class name pointer → new_by_name argument
     emitter.instruction("ldr x2, [x12, #24]");                                  // wrapper class name length → new_by_name argument
     emitter.instruction("bl __rt_new_by_name");                                 // instantiate the wrapper class → x0 = obj, or 0 when unknown
     emitter.instruction("cbz x0, __rt_uwod_fail_noobj");                        // unknown class → false (no object to free)
     emitter.instruction("str x0, [sp, #32]");                                   // save the wrapper instance
+    emitter.instruction("ldr x14, [x0]");                                       // class_id at the head of every wrapper object
+    emitter.instruction("str x14, [sp, #40]");                                  // the class table's name entry is stable, unlike the registry string
 
     // -- look up dir_opendir (vtable slot 19) for the object's class --
     emitter.instruction("ldr x9, [x0]");                                        // class_id at the head of every wrapper object
@@ -144,7 +151,7 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [x10, x9, lsl #3]");                          // per-class user-wrapper vtable
     emitter.instruction(&format!("ldr x13, [x10, #{}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before x10 is reused
     emitter.instruction(&format!("ldr x11, [x10, #{}]", VTABLE_DIR_OPENDIR_OFFSET)); // load the dir_opendir method pointer (slot 19)
-    emitter.instruction("cbz x11, __rt_uwod_no_method");                       // class did not implement dir_opendir → "not implemented"
+    emitter.instruction("cbz x11, __rt_uwod_no_method");                        // class did not implement dir_opendir → "not implemented"
 
     // -- call dir_opendir($this, path_ptr, path_len, options=0) → x0 = bool --
     emitter.instruction("ldr x0, [sp, #32]");                                   // $this = wrapper object
@@ -165,7 +172,7 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
     emitter.instruction("mov x12, #0");                                         // start scanning from handle slot 0
     emitter.label("__rt_uwod_hslot");
     emitter.instruction("cmp x12, #256");                                       // does any free handle slot remain (USER_WRAPPER_HANDLES_CAP)?
-    emitter.instruction("b.ge __rt_uwod_call_failed");                         // no free handle slot → free obj, "call failed"
+    emitter.instruction("b.ge __rt_uwod_call_failed");                          // no free handle slot → free obj, "call failed"
     emitter.instruction("ldr x13, [x10, x12, lsl #3]");                         // load slot — null means free
     emitter.instruction("cbz x13, __rt_uwod_hfound");                           // free slot found
     emitter.instruction("add x12, x12, #1");                                    // advance to the next handle slot
@@ -180,26 +187,32 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
 
     emitter.label("__rt_uwod_no_method");
     emitter.instruction("mov x14, #2");                                         // reason 2: "Class::dir_opendir" is not implemented
-    emitter.instruction("b __rt_uwod_fail");                                   // share the failure path
+    emitter.instruction("str x14, [sp, #64]");                                  // keep the reason on the frame across the destructor
+    emitter.instruction("b __rt_uwod_fail");                                    // share the failure path
     emitter.label("__rt_uwod_call_failed");
     emitter.instruction("mov x14, #1");                                         // reason 1: "Class::dir_opendir" call failed
-    emitter.instruction("b __rt_uwod_fail");                                   // share the failure path
+    emitter.instruction("str x14, [sp, #64]");                                  // keep the reason on the frame across the destructor
+    emitter.instruction("b __rt_uwod_fail");                                    // share the failure path
     emitter.label("__rt_uwod_fail");
-    abi::emit_store_reg_to_symbol(emitter, "x14", "_rt_opfail_code", 0);        // publish the reason before any call clobbers x14
-    emitter.instruction("ldr x15, [sp, #40]");                                  // wrapper class name pointer saved at match
-    abi::emit_store_reg_to_symbol(emitter, "x15", "_rt_opfail_class_ptr", 0);
-    emitter.instruction("ldr x15, [sp, #48]");                                  // wrapper class name length saved at match
-    abi::emit_store_reg_to_symbol(emitter, "x15", "_rt_opfail_class_len", 0);
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the wrapper object
-    emitter.instruction("bl __rt_decref_any");                                  // free the instance before returning false
+    emitter.instruction("bl __rt_decref_any");                                  // free the instance; its __destruct may run nested dir() calls
+    emitter.instruction("ldr x14, [sp, #64]");                                  // reload the reason: publish AFTER cleanup so a nested call cannot replace it
+    abi::emit_store_reg_to_symbol(emitter, "x14", "_rt_opfail_code", 0);
+    emitter.instruction("ldr x14, [sp, #40]");                                  // class id saved at match
+    abi::emit_symbol_address(emitter, "x10", "_class_name_entries");            // the class table is static data: its name entry survives an unregister
+    emitter.instruction("add x10, x10, x14, lsl #4");                           // entry = 16 bytes (name ptr + len) per class id
+    emitter.instruction("ldr x15, [x10]");                                      // stable class name pointer
+    abi::emit_store_reg_to_symbol(emitter, "x15", "_rt_opfail_class_ptr", 0);
+    emitter.instruction("ldr x15, [x10, #8]");                                  // stable class name length
+    abi::emit_store_reg_to_symbol(emitter, "x15", "_rt_opfail_class_len", 0);
     emitter.instruction("mov x0, #-1");                                         // -1: matched wrapper failed → opendir() boxes false
     emitter.instruction("b __rt_uwod_ret");                                     // share the common return path
     emitter.label("__rt_uwod_fail_noobj");
     emitter.instruction("mov x14, #1");                                         // unknown class counts as a failed call
-    abi::emit_store_reg_to_symbol(emitter, "x14", "_rt_opfail_code", 0);
-    emitter.instruction("ldr x15, [sp, #40]");                                  // the class name was saved at match, before the failed new_by_name
+    abi::emit_store_reg_to_symbol(emitter, "x14", "_rt_opfail_code", 0);        // no user code ran yet: publish immediately
+    emitter.instruction("ldr x15, [sp, #48]");                                  // registry class name pointer saved at match, before the failed new_by_name
     abi::emit_store_reg_to_symbol(emitter, "x15", "_rt_opfail_class_ptr", 0);
-    emitter.instruction("ldr x15, [sp, #48]");                                  // wrapper class name length
+    emitter.instruction("ldr x15, [sp, #56]");                                  // registry class name length saved at match
     abi::emit_store_reg_to_symbol(emitter, "x15", "_rt_opfail_class_len", 0);
     emitter.instruction("mov x0, #-1");                                         // -1: matched wrapper failed → opendir() boxes false
     emitter.instruction("b __rt_uwod_ret");                                     // share the common return path
@@ -209,7 +222,7 @@ pub fn emit_user_wrapper_opendir(emitter: &mut Emitter) {
 
     emitter.label("__rt_uwod_ret");
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the helper frame
+    emitter.instruction("add sp, sp, #80");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return fd / -1 / -2
 }
 
@@ -219,11 +232,11 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: user_wrapper_opendir ---");
     emitter.label_global("__rt_user_wrapper_opendir");
 
-    // Frame: [rbp-8] path ptr, [rbp-16] path len, [rbp-24] obj, [rbp-32] class
-    //   name ptr, [rbp-40] class name len.
+    // Frame: [rbp-8] path ptr, [rbp-16] path len, [rbp-24] obj, [rbp-32] class id,
+    //   [rbp-40] registry class ptr, [rbp-48] registry class len, [rbp-56] failure code.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 64");                                         // spill slots for path, object and the failure reason
+    emitter.instruction("sub rsp, 80");                                         // spill slots for path, object and the failure reason
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the path pointer across the helper calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the path length across the helper calls
     emitter.instruction("xor r10, r10");                                        // no scheme found yet: clear the scheme ptr/len
@@ -231,12 +244,14 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_opfail_scheme_len", 0);
 
     // -- scan the path for the "://" scheme separator (rax=ptr, rdx=len) --
-    emitter.instruction(&format!("mov r9d, {}", MIN_WRAPPER_SCHEME_LEN));       // scheme scan index: a one-letter scheme is never a wrapper
+    emitter.instruction("xor r9, r9");                                          // scan from index 0 so a '/' before "://" ends the URL scan
     emitter.label("__rt_uwod_scan_x86");
     emitter.instruction("lea r10, [r9 + 3]");                                   // need three bytes for the "://" marker
     emitter.instruction("cmp r10, rdx");                                        // do enough bytes remain in the path?
     emitter.instruction("jg __rt_uwod_none_x86");                               // no scheme separator → not a wrapper URL
-    emitter.instruction("movzx r11d, BYTE PTR [rax + r9]");                     // load the candidate ':' byte
+    emitter.instruction("movzx r11d, BYTE PTR [rax + r9]");                     // load the candidate byte
+    emitter.instruction("cmp r11b, 47");                                        // is it '/'?
+    emitter.instruction("je __rt_uwod_none_x86");                               // a '/' before any "://" means a local path, never a wrapper URL
     emitter.instruction("cmp r11b, 58");                                        // is it ':'?
     emitter.instruction("jne __rt_uwod_next_x86");                              // not the scheme marker
     emitter.instruction("lea r12, [r9 + 1]");                                   // index of the first '/'
@@ -254,10 +269,12 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
 
     // -- match the scheme against the registered-wrapper table (r9=scheme len) --
     emitter.label("__rt_uwod_check_x86");
-    emitter.instruction("mov r15, r9");                                          // keep the scheme length across the stores
+    emitter.instruction(&format!("cmp r9, {}", MIN_WRAPPER_SCHEME_LEN));        // a shorter scheme is never a wrapper
+    emitter.instruction("jl __rt_uwod_none_x86");                               // too short → not a wrapper URL
+    emitter.instruction("mov r15, r9");                                         // keep the scheme length across the stores
     abi::emit_store_reg_to_symbol(emitter, "r9", "_rt_opfail_scheme_len", 0);   // publish the scheme for an unknown-wrapper warning
     abi::emit_store_reg_to_symbol(emitter, "rax", "_rt_opfail_scheme_ptr", 0);
-    emitter.instruction("mov r9, r15");                                          // restore the scheme length for the slot scan
+    emitter.instruction("mov r9, r15");                                         // restore the scheme length for the slot scan
     abi::emit_symbol_address(emitter, "r10", "_user_wrappers");                 // base of the registered-wrapper table
     emitter.instruction("xor r11, r11");                                        // wrapper slot index
     emitter.label("__rt_uwod_slot_x86");
@@ -288,16 +305,18 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
 
     // -- matched scheme: r12 = registry slot base --
     emitter.label("__rt_uwod_match_x86");
-    emitter.instruction("mov r13, QWORD PTR [r12 + 16]");                         // wrapper class name pointer from the registry slot
-    emitter.instruction("mov QWORD PTR [rbp - 32], r13");                       // save it for the failure reason before any call clobbers r12
-    emitter.instruction("mov r13, QWORD PTR [r12 + 24]");                         // wrapper class name length from the registry slot
-    emitter.instruction("mov QWORD PTR [rbp - 40], r13");                       // save it the same way
+    emitter.instruction("mov r13, QWORD PTR [r12 + 16]");                       // wrapper class name pointer from the registry slot
+    emitter.instruction("mov QWORD PTR [rbp - 40], r13");                       // save it: the registry string can be freed by an unregister
+    emitter.instruction("mov r13, QWORD PTR [r12 + 24]");                       // wrapper class name length from the registry slot
+    emitter.instruction("mov QWORD PTR [rbp - 48], r13");                       // save it the same way
     emitter.instruction("mov rax, QWORD PTR [r12 + 16]");                       // wrapper class name pointer → new_by_name argument
     emitter.instruction("mov rdx, QWORD PTR [r12 + 24]");                       // wrapper class name length → new_by_name argument
     emitter.instruction("call __rt_new_by_name");                               // instantiate the wrapper class → rax = obj, or 0 when unknown
     emitter.instruction("test rax, rax");                                       // did instantiation fail?
     emitter.instruction("jz __rt_uwod_failnoobj_x86");                          // unknown class → false (no object to free)
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the wrapper instance
+    emitter.instruction("mov r13, QWORD PTR [rax]");                            // class_id at the head of the wrapper object
+    emitter.instruction("mov QWORD PTR [rbp - 32], r13");                       // the class table's name entry is stable, unlike the registry string
 
     // -- look up dir_opendir (vtable slot 19) for the object's class --
     emitter.instruction("mov r10, QWORD PTR [rax]");                            // class_id at the head of every wrapper object
@@ -306,7 +325,7 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov r8, QWORD PTR [r11 + {}]", USER_WRAPPER_VTABLE_BOXED_MASK_OFFSET)); // boxed-result mask, read before r11 is reused
     emitter.instruction(&format!("mov r11, QWORD PTR [r11 + {}]", VTABLE_DIR_OPENDIR_OFFSET)); // load the dir_opendir method pointer (slot 19)
     emitter.instruction("test r11, r11");                                       // class did not implement dir_opendir?
-    emitter.instruction("jz __rt_uwod_no_method_x86");                           // missing dir_opendir → "not implemented"
+    emitter.instruction("jz __rt_uwod_no_method_x86");                          // missing dir_opendir → "not implemented"
 
     // -- call dir_opendir($this, path_ptr, path_len, options=0) → rax = bool --
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // $this = wrapper object
@@ -343,27 +362,34 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_uwod_ret_x86");                               // return the synthetic directory descriptor
 
     emitter.label("__rt_uwod_no_method_x86");
-    emitter.instruction("mov r14, 2");                                           // reason 2: "Class::dir_opendir" is not implemented
+    emitter.instruction("mov r14, 2");                                          // reason 2: "Class::dir_opendir" is not implemented
+    emitter.instruction("mov QWORD PTR [rbp - 56], r14");                       // keep the reason on the frame across the destructor
     emitter.instruction("jmp __rt_uwod_fail_x86");                              // share the failure path
     emitter.label("__rt_uwod_call_failed_x86");
-    emitter.instruction("mov r14, 1");                                           // reason 1: "Class::dir_opendir" call failed
+    emitter.instruction("mov r14, 1");                                          // reason 1: "Class::dir_opendir" call failed
+    emitter.instruction("mov QWORD PTR [rbp - 56], r14");                       // keep the reason on the frame across the destructor
     emitter.instruction("jmp __rt_uwod_fail_x86");                              // share the failure path
     emitter.label("__rt_uwod_fail_x86");
-    abi::emit_store_reg_to_symbol(emitter, "r14", "_rt_opfail_code", 0);       // publish the reason before any call clobbers r14
-    emitter.instruction("mov r13, QWORD PTR [rbp - 32]");                        // wrapper class name pointer saved at match
-    abi::emit_store_reg_to_symbol(emitter, "r13", "_rt_opfail_class_ptr", 0);
-    emitter.instruction("mov r13, QWORD PTR [rbp - 40]");                        // wrapper class name length saved at match
-    abi::emit_store_reg_to_symbol(emitter, "r13", "_rt_opfail_class_len", 0);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the wrapper object
-    emitter.instruction("call __rt_decref_any");                                // free the instance before returning false
+    emitter.instruction("call __rt_decref_any");                                // free the instance; its __destruct may run nested dir() calls
+    emitter.instruction("mov r14, QWORD PTR [rbp - 56]");                       // reload the reason: publish AFTER cleanup so a nested call cannot replace it
+    abi::emit_store_reg_to_symbol(emitter, "r14", "_rt_opfail_code", 0);
+    emitter.instruction("mov r14, QWORD PTR [rbp - 32]");                       // class id saved at match
+    abi::emit_symbol_address(emitter, "r10", "_class_name_entries");            // the class table is static data: its name entry survives an unregister
+    emitter.instruction("shl r14, 4");                                          // entry = 16 bytes (name ptr + len) per class id
+    emitter.instruction("add r10, r14");                                        // entry base += class id * 16 bytes
+    emitter.instruction("mov r13, QWORD PTR [r10]");                            // stable class name pointer
+    abi::emit_store_reg_to_symbol(emitter, "r13", "_rt_opfail_class_ptr", 0);
+    emitter.instruction("mov r13, QWORD PTR [r10 + 8]");                        // stable class name length
+    abi::emit_store_reg_to_symbol(emitter, "r13", "_rt_opfail_class_len", 0);
     emitter.instruction("mov rax, -1");                                         // -1: matched wrapper failed → opendir() boxes false
     emitter.instruction("jmp __rt_uwod_ret_x86");                               // share the common return path
     emitter.label("__rt_uwod_failnoobj_x86");
-    emitter.instruction("mov r14, 1");                                           // unknown class counts as a failed call
-    abi::emit_store_reg_to_symbol(emitter, "r14", "_rt_opfail_code", 0);
-    emitter.instruction("mov r13, QWORD PTR [rbp - 32]");                        // the class name was saved at match, before the failed new_by_name
+    emitter.instruction("mov r14, 1");                                          // unknown class counts as a failed call
+    abi::emit_store_reg_to_symbol(emitter, "r14", "_rt_opfail_code", 0);        // no user code ran yet: publish immediately
+    emitter.instruction("mov r13, QWORD PTR [rbp - 40]");                       // registry class name pointer saved at match, before the failed new_by_name
     abi::emit_store_reg_to_symbol(emitter, "r13", "_rt_opfail_class_ptr", 0);
-    emitter.instruction("mov r13, QWORD PTR [rbp - 40]");                        // wrapper class name length
+    emitter.instruction("mov r13, QWORD PTR [rbp - 48]");                       // registry class name length saved at match
     abi::emit_store_reg_to_symbol(emitter, "r13", "_rt_opfail_class_len", 0);
     emitter.instruction("mov rax, -1");                                         // -1: matched wrapper failed → opendir() boxes false
     emitter.instruction("jmp __rt_uwod_ret_x86");                               // share the common return path
@@ -372,7 +398,7 @@ fn emit_user_wrapper_opendir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, -2");                                         // -2: no registered scheme matched → fall through to libc
 
     emitter.label("__rt_uwod_ret_x86");
-    emitter.instruction("add rsp, 64");                                         // release the helper frame
+    emitter.instruction("add rsp, 80");                                         // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return fd / -1 / -2
 }

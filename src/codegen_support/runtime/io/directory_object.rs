@@ -196,6 +196,9 @@ fn emit_dir(emitter: &mut Emitter) {
     send_symbol(&mut a, "_rt_dir_unknown_suffix", text_length("_rt_dir_unknown_suffix"));
     finish(&mut a);
     a.label("warn");
+    a.note("-- restore the call's line: the unknown-wrapper warning's error handler may have moved it --");
+    a.load(t1, D_LINE);
+    abi::emit_store_reg_to_symbol(a.e, t1, "_php_diagnostic_line", 0);
     send_symbol(&mut a, "_rt_dir_warning_prefix", text_length("_rt_dir_warning_prefix"));
     a.load(t0, D_PATH);
     a.load(t1, D_LENGTH);
