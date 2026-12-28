@@ -15,8 +15,7 @@ pub fn arguments(overrides: &[(String, String)]) -> Vec<Vec<u8>> {
     let directive = |name: &str| {
         use elephc_builtin_contract::mbstring_abi::ini::{catalog, core};
         catalog::lookup(name.as_bytes()).is_some() || core::lookup(name.as_bytes()).is_some()
-            || matches!(name, "default_mimetype" | "default_charset" | "sendmail_path"
-                | "mail.force_extra_parameters" | "mail.mixed_lf_and_crlf")
+            || matches!(name, "default_mimetype" | "default_charset")
     };
     let core = ["default_charset", "internal_encoding", "input_encoding", "output_encoding"];
     let effective = |name: &str| overrides.iter().rev().find(|(key, _)| key == name)
@@ -28,6 +27,9 @@ pub fn arguments(overrides: &[(String, String)]) -> Vec<Vec<u8>> {
     let mut args: Vec<_> = core[1..].iter().map(|name| effective(name).unwrap_or(charset).to_vec()).collect();
     for (name, value) in overrides.iter().filter(|(name, _)| directive(name)) {
         args.push(name.as_bytes().to_vec());
+        // `mail()` reads the mail settings as php's INI scanner spells them; `ini_get()` agrees.
+        let mail = name.starts_with("mail.") || matches!(name.as_str(), "sendmail_path" | "sendmail_from" | "SMTP" | "smtp_port");
+        let value = if mail { crate::opcache::directives::ini_scanner_value(value) } else { value };
         args.push(value.as_bytes().to_vec());
     }
     args
@@ -91,7 +93,7 @@ mod tests {
     fn mbstring_startup_mail_settings() {
         let settings = [("sendmail_path", "/bin/true -t"),
             ("mail.force_extra_parameters", "-f forced@example.test"),
-            ("mail.mixed_lf_and_crlf", "1")]
+            ("mail.mixed_lf_and_crlf", "On")]
             .map(|(key, value)| (key.into(), value.into()));
         let expected: Vec<_> = ["UTF-8", "UTF-8", "UTF-8", "sendmail_path", "/bin/true -t",
             "mail.force_extra_parameters", "-f forced@example.test", "mail.mixed_lf_and_crlf", "1"]

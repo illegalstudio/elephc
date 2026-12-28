@@ -70,6 +70,33 @@ fn core_ini_runtime_access_display_modes_and_restore() {
     assert_eq!(state.display_errors(), 1);
 }
 
+/// Reports PHP's mail defaults, its NULL values, access masks and refused startup values.
+#[test]
+fn core_ini_mail_directives() {
+    let mut state = CoreIni::default();
+    for (name, value) in [(b"SMTP".as_slice(), b"localhost".as_slice()), (b"smtp_port", b"25"),
+        (b"sendmail_from", b""), (b"sendmail_path", b"/usr/sbin/sendmail -t -i"),
+        (b"mail.add_x_header", b"0"), (b"mail.cr_lf_mode", b"crlf"), (b"mail.log", b""),
+        (b"mail.mixed_lf_and_crlf", b"0"), (b"mail.force_extra_parameters", b"")] {
+        assert_eq!(&*state.get(name).unwrap(), value, "{}", String::from_utf8_lossy(name));
+    }
+    assert!(state.get(b"smtp").is_none());
+    assert!(state.set(b"sendmail_path", IniString::new(b"/bin/cat")).is_none());
+    assert!(state.set(b"mail.log", IniString::new(b"x")).is_none());
+    assert_eq!(&*state.set(b"sendmail_from", IniString::new(b"a@b")).unwrap(), b"");
+    assert_eq!(&*state.get(b"sendmail_from").unwrap(), b"a@b");
+    state.restore(b"sendmail_from");
+    let (_, strings) = state.all(false);
+    assert_eq!(strings.len(), 13, "NULL values own no string, also after a restore");
+    let (state, warnings) = CoreIni::with_overrides(&settings(&[
+        (b"mail.cr_lf_mode", b"bogus"), (b"mail.force_extra_parameters", b"-f\0x"), (b"mail.log", b"syslog"),
+    ]));
+    assert!(warnings.is_empty());
+    assert_eq!(&*state.get(b"mail.cr_lf_mode").unwrap(), b"crlf");
+    assert_eq!(&*state.get(b"mail.force_extra_parameters").unwrap(), b"");
+    assert_eq!(&*state.get(b"mail.log").unwrap(), b"syslog");
+}
+
 /// Keeps original global/raw identities while scalar getters normalize one-byte strings.
 #[test]
 fn core_ini_array_and_scalar_identity_contracts() {
@@ -138,10 +165,9 @@ fn core_ini_abi_and_query_provider_share_request_state() {
     let mut all = call(INI_GET_ALL, &[MbArgV1::boolean(true)]);
     let bytes = unsafe { std::slice::from_raw_parts(all.bytes, all.len as usize) };
     let (graph, owners) = decode_ini_array(bytes, all.value as u64).unwrap();
-    // Seven Core directives: php's six (including `filter.default`/`filter.default_flags`)
-    // plus `open_basedir`; two owned strings (name and value) per entry.
-    assert_eq!(graph.arrays()[0].len(), 7);
-    assert_eq!(owners.len(), 14);
+    // Sixteen Core directives, three of them NULL; the others own a global and a local string.
+    assert_eq!(graph.arrays()[0].len(), 16);
+    assert_eq!(owners.len(), 26);
     unsafe { elephc_mbstring_release_v1(&mut all); }
     std::thread::spawn(|| assert_eq!(query(QUERY_CONFIG_ENTRY), (b";&".to_vec(), 2, 1, 0))).join().unwrap();
     assert_eq!(query(QUERY_CONFIG_FIELD).3, 1);

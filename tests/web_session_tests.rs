@@ -2785,7 +2785,7 @@ fn session_custom_handler_lazy_update_timestamp() {
 ///      rule that Core's `module_number` is 0 so the per-module filter is
 ///      skipped for it. The explicit `mbstring` filter returns its catalog.
 ///    - KEY ORDER: the combined result is sorted ascending across every
-///      catalog. The pin walks all keys with `strcmp` (`S`) and checks the
+///      catalog. The pin walks all keys with `strcasecmp` (`S`), php's order, and checks the
 ///      catalog-derived first key plus the final session key. The filtered
 ///      session and opcache surfaces retain their own established ordering.
 ///      `opcache_get_configuration()` keeps registration order and is unaffected.
@@ -2840,7 +2840,7 @@ if (is_array($json) && is_array($sess) && is_array($all) && is_array($zend) && i
         $aks = (string) $ak;
         if ($first === '') { $first = $aks; }
         if (substr($aks, 0, 8) === 'opcache.') {
-            if ($oprev !== '' && strcmp($aks, $oprev) <= 0) { $osorted = 0; }
+            if ($oprev !== '' && strcasecmp($aks, $oprev) <= 0) { $osorted = 0; }
             $oprev = $aks;
         }
         $last = $aks;
@@ -2863,7 +2863,7 @@ echo implode('#', $parts);"#;
     // `browscap`; `zend.assertions` sorts last.
     let all_count = 33 + 54 + shared_count + 3 + 6 + 5 + 1;
     let first_shared_key = core_ini::DIRECTIVES.iter().chain(mbstring_ini::DIRECTIVES.iter())
-        .map(|directive| directive.name).min().expect("shared INI catalog");
+        .map(|directive| directive.name).min_by_key(|name| name.to_ascii_lowercase()).expect("shared INI catalog");
     let expected = format!("1440,PHPSESSID,,files,nocache,180,0,/,,,,1,,1,1,,1,100,32,4,,php,\
 #1440>9999#XF#F:0:33:{all_count}:Y:{}#PHPSESSID|PHPSESSID|7#2\
 #54:F:{first_shared_key}:zend.assertions:S", mbstring_ini::DIRECTIVES.len());

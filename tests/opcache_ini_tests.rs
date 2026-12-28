@@ -250,7 +250,8 @@ fn default_details_returns_entry_arrays() {
 
 /// `ini_get_all` reports its keys SORTED ASCENDING (reference PHP 8.5.6), unlike
 /// `opcache_get_configuration()['directives']`, which uses registration order. The walk
-/// compares each key against its predecessor with `strcmp` and also pins the first/last key,
+/// compares each key against its predecessor with `strcasecmp`, because php's
+/// `ini_key_compare()` ignores case (`SMTP` sorts after `short_open_tag`), and also pins the first/last key,
 /// so a re-ordering of the rendered key list fails here.
 ///
 /// `zend.assertions` is the last modeled directive, as in php: `z` sorts after every other
@@ -266,7 +267,7 @@ fn keys_are_sorted_ascending() {
             foreach ($all as $k => $v) { \
                 $ks = (string) $k; \
                 if ($first === '') { $first = $ks; } \
-                if ($prev !== '' && strcmp($ks, $prev) <= 0) { $ok = 0; } \
+                if ($prev !== '' && strcasecmp($ks, $prev) <= 0) { $ok = 0; } \
                 $prev = $ks; $last = $ks; \
             } \
             echo ($ok === 1 ? 'SORTED' : 'UNSORTED'), \"\\n\"; \

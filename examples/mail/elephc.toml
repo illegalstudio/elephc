@@ -1,0 +1,4 @@
+# mail() pipes each message to this command. `cat` prints it instead of sending it;
+# remove the line to use the system's sendmail.
+[ini]
+sendmail_path = "cat"
