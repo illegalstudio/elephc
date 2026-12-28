@@ -402,6 +402,8 @@ mod ini_config;
 mod memory_metrics;
 #[path = "error_tests/time_limit.rs"]
 mod time_limit;
+#[path = "error_tests/process_info.rs"]
+mod process_info;
 #[path = "error_tests/assert.rs"]
 mod assert;
 #[path = "error_tests/callables.rs"]

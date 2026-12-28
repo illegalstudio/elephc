@@ -33,6 +33,7 @@ mod core_error_regressions;
 mod core_last_error;
 mod core_ini_config;
 mod core_time_limit;
+mod core_process_info;
 mod core_assert;
 mod core_forward_static_call;
 mod core_shutdown_functions;
