@@ -236,6 +236,7 @@ mod boxed_array_unshift;
 mod boxed_array_sort;
 mod boxed_array_reverse;
 mod boxed_array_splice;
+mod boxed_hash_splice;
 mod boxed_array_slice;
 mod boxed_array_key_sort;
 mod boxed_array_usort;

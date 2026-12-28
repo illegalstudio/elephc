@@ -422,6 +422,28 @@ echo prependBoxed($values), count($values);
     }
 }
 
+/// A boxed splice validates and separates its receiver, then handles both payload layouts on every target.
+#[test]
+fn boxed_array_splice_dispatches_hash_payloads_on_every_target() {
+    let source = r#"<?php
+function spliceBoxed(&$values): mixed { return array_splice($values, 0, 1, ["new"]); }
+$values = ["a" => 1, 2];
+echo json_encode(spliceBoxed($values)), count($values);
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source, std::path::Path::new("main.php"), std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+        let split = asm.find("__rt_array_cell_ensure_unique").expect("boxed receiver COW");
+        let list = asm.find("__rt_array_splice_refcounted").expect("list payload path");
+        let hash = asm.find("__rt_hash_splice").expect("hash payload path");
+        assert!(split < list && split < hash, "{target}");
+        assert!(asm[hash..].contains("__rt_decref_any"), "{target}: the old payload is released");
+    }
+}
+
 /// Concrete string pop/shift transfer the removed slot instead of retaining it through borrowed boxing.
 #[test]
 fn concrete_array_take_transfers_removed_strings_on_every_target() {

@@ -53,6 +53,9 @@ pub(super) fn lower_array_splice_args(
 /// 1, $box->items)`) inserts the pre-splice contents (issue #676) without the storage
 /// comparison `snapshot_array_splice_self_replacement` needs for plain locals, which cannot see
 /// through two reads of one property cell.
+///
+/// A boxed receiver holds Mixed values, so a concrete keyed or nested-container replacement
+/// takes the same copy after it is boxed. A typed receiver keeps the backend's diagnostic.
 fn materialize_boxed_array_splice_replacement(
     ctx: &mut LoweringContext<'_, '_>,
     args: &[Expr],
@@ -67,7 +70,11 @@ fn materialize_boxed_array_splice_replacement(
     // rather than PHP's `(array)` cast: a loud stop where the backend used to refuse the call
     // at compile time. Unions (`?array`) keep that refusal, since `null` inserts nothing in PHP.
     let replacement_ty = ctx.builder.value_php_type(replacement);
-    if !replacement_ty.is_php_array() && replacement_ty != PhpType::Mixed {
+    let boxed_replacement = replacement_ty.is_php_array() || replacement_ty == PhpType::Mixed;
+    let receiver_ty = ctx.builder.value_php_type(operands[0]).codegen_repr();
+    if !boxed_replacement
+        && !(receiver_ty == PhpType::Mixed && replacement_needs_boxed_copy(&replacement_ty))
+    {
         return;
     }
     let span = ctx
@@ -76,9 +83,14 @@ fn materialize_boxed_array_splice_replacement(
         .and_then(|inst| inst.span)
         .or_else(|| args.first().map(|arg| arg.span))
         .unwrap_or_else(Span::dummy);
-    let boxed = LoweredValue {
+    let source = LoweredValue {
         value: replacement,
-        ir_type: IrType::Heap(IrHeapKind::Mixed),
+        ir_type: ctx.builder.value_type(replacement),
+    };
+    let boxed = if boxed_replacement {
+        LoweredValue { value: replacement, ir_type: IrType::Heap(IrHeapKind::Mixed) }
+    } else {
+        ctx.box_value_as_mixed(source, PhpType::Mixed, Some(span))
     };
     let unpacked = indexed_array_literals::lower_boxed_array_spread_source(ctx, boxed, span);
     let values = function_calls::emit_builtin_call_value(
@@ -89,10 +101,24 @@ fn materialize_boxed_array_splice_replacement(
         span,
         None,
     );
-    // The hash was only the stepping stone to the indexed copy; the copy itself is an owning
-    // operand the call lowering releases after the splice, like any other temporary argument.
-    crate::ir_lower::ownership::release_if_owned(ctx, unpacked, Some(span));
+    // `emit_builtin_call_value` already released the hash, which was only the stepping stone to
+    // the indexed copy. The copy is an owning operand the call lowering releases after the splice.
     operands[3] = values.value;
+}
+
+/// Reports whether a concrete `$replacement` has to be copied into boxed slots for a boxed receiver.
+///
+/// The insert helpers read packed payloads whose elements are scalars or Mixed cells. PHP also
+/// takes the values of a keyed array, ignoring its keys, and nested containers or objects.
+fn replacement_needs_boxed_copy(replacement_ty: &PhpType) -> bool {
+    match replacement_ty.codegen_repr() {
+        PhpType::AssocArray { .. } => true,
+        PhpType::Array(element) => {
+            let element = element.codegen_repr();
+            element != PhpType::Mixed && element.is_refcounted()
+        }
+        _ => false,
+    }
 }
 
 /// Copies `$replacement` before the splice runs when it IS the receiver.
