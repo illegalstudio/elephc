@@ -240,7 +240,7 @@ echo typed([$argc => "a"]), untyped([$argc => "a"]), dynamic([$argc => "a"]);
         let path = dir.join("main.php");
         fs::write(&path, source).unwrap();
         let mut command = elephc_cli_command(&dir);
-        command.args(["--emit-asm", "--target", name]);
+        command.args(["--emit-asm", "--source-map", "--target", name]);
         if name.starts_with("ios-") { command.args(["--emit", "staticlib"]); }
         let output = command.arg(&path).output().unwrap();
         assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stderr));

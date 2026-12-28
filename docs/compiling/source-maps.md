@@ -120,8 +120,14 @@ into several functions gets one range per copy.
 ## Assembly markers
 
 The map is derived from comment markers codegen leaves in the assembly, so the
-`.s` file is self-describing too. Marker values are space-separated `key=value`
-tokens:
+`.s` file is self-describing too. Markers are emitted whenever `--source-map`
+or `--debug-info` is passed: the pipeline sets
+`emit_source_markers = emit_source_map || emit_debug_info` in
+`src/pipeline/backend.rs`, because `inject_line_directives` reads the same
+`@src`/`@fn`/`@endfn` markers to attach PHP line and function ranges to the
+DWARF output of a standalone `--debug-info` build. With neither flag, marker
+lines are dropped from the assembly entirely. Marker values are
+space-separated `key=value` tokens:
 
 - `@fn name=<php_name> symbol=<entry_symbol> [synthetic=1]` …
   `@endfn name=<php_name>` bracket each emitted function.

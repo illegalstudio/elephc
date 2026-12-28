@@ -844,6 +844,16 @@ loaded Elephc modules do not preempt each other's runtime state and Mach-O
 
 ## Key Mechanisms
 
+### Source markers
+
+Codegen can leave `@fn`/`@endfn`, `@block`, and `@src` comment markers in the
+assembly; `Emitter::source_markers` gates them and the CLI-facing decision is
+`emit_source_map || emit_debug_info` (see `src/pipeline/backend.rs`). Both the
+`--source-map` JSON map and the DWARF line/function ranges produced by
+`--debug-info` are derived from these markers, so a standalone `--debug-info`
+build still gets PHP locations. When neither flag is passed the markers are
+omitted and the `.s` file stays smaller.
+
 ### Mixed boxing
 
 `src/codegen_support/value_boxing.rs` owns the shared emitters that box PHP

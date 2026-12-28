@@ -53,6 +53,7 @@ fn generate_project_asm(
         regalloc_linear,
         false,
         elephc::codegen::WebIsolation::Worker,
+        true, // emit_source_markers
     )
     .expect("EIR backend codegen failed for project fixture");
     let mut runtime_features = ir_module.required_runtime_features;
