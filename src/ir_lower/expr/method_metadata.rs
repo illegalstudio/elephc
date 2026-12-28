@@ -112,36 +112,46 @@ pub(super) fn method_return_arg_alias(
 ) -> ReturnArgAlias {
     let object_ty = ctx.builder.value_php_type(object);
     let method_key = php_symbol_key(method);
-    let mut summary: Option<ReturnArgAlias> = None;
     if let Some((class_name, _)) = singular_object_class(&object_ty) {
-        let base_class = class_name.trim_start_matches('\\');
-        let Some(base_info) = ctx.classes.get(base_class) else {
-            // An interface has no class entry: any class declaring the method may answer the
-            // call, as for a dynamic receiver. A narrowed interface receiver dispatches a method
-            // the interface does not declare that way, and an `Unknown` summary kept its owned
-            // arguments alive after the call.
-            return declaring_classes_return_arg_alias(ctx, &method_key);
-        };
-        if base_info.is_final || base_info.final_methods.contains(&method_key) {
-            return class_method_return_arg_alias(ctx, base_class, &method_key)
-                .unwrap_or(ReturnArgAlias::Unknown);
-        }
-        for candidate in ctx.classes.keys() {
-            if !is_same_or_descendant_class(ctx, candidate, base_class) {
-                continue;
-            }
-            let Some(alias) = class_method_return_arg_alias(ctx, candidate, &method_key) else {
-                continue;
-            };
-            summary = Some(match summary {
-                Some(current) => current.merge(&alias),
-                None => alias,
-            });
-        }
-        return summary.unwrap_or(ReturnArgAlias::Unknown);
+        return dispatched_method_return_arg_alias(ctx, class_name, &method_key);
     }
     if dynamic_method_receiver_needs_mixed_fallback(&object_ty) {
         return declaring_classes_return_arg_alias(ctx, &method_key);
+    }
+    ReturnArgAlias::Unknown
+}
+
+/// Merges the return-alias summaries of every implementation a receiver of static class
+/// `class_name` can dispatch `method_key` to, for a method call or a callable bound to one.
+pub(super) fn dispatched_method_return_arg_alias(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    method_key: &str,
+) -> ReturnArgAlias {
+    let base_class = class_name.trim_start_matches('\\');
+    let Some(base_info) = ctx.classes.get(base_class) else {
+        // An interface has no class entry: any class declaring the method may answer the
+        // call, as for a dynamic receiver. A narrowed interface receiver dispatches a method
+        // the interface does not declare that way, and an `Unknown` summary kept its owned
+        // arguments alive after the call.
+        return declaring_classes_return_arg_alias(ctx, method_key);
+    };
+    if base_info.is_final || base_info.final_methods.contains(method_key) {
+        return class_method_return_arg_alias(ctx, base_class, method_key)
+            .unwrap_or(ReturnArgAlias::Unknown);
+    }
+    let mut summary: Option<ReturnArgAlias> = None;
+    for candidate in ctx.classes.keys() {
+        if !is_same_or_descendant_class(ctx, candidate, base_class) {
+            continue;
+        }
+        let Some(alias) = class_method_return_arg_alias(ctx, candidate, method_key) else {
+            continue;
+        };
+        summary = Some(match summary {
+            Some(current) => current.merge(&alias),
+            None => alias,
+        });
     }
     summary.unwrap_or(ReturnArgAlias::Unknown)
 }
@@ -173,7 +183,7 @@ fn declaring_classes_return_arg_alias(ctx: &LoweringContext<'_, '_>, method_key:
 }
 
 /// Resolves one concrete class's dispatched implementation and its source summary.
-pub(super) fn class_method_return_arg_alias(
+fn class_method_return_arg_alias(
     ctx: &LoweringContext<'_, '_>,
     class_name: &str,
     method_key: &str,

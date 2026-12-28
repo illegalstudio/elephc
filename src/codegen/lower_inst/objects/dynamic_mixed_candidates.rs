@@ -930,6 +930,7 @@ fn emit_dynamic_new_mixed_constructor_container_call_at_offset(
         &constructor.impl_class,
         &constructor_key,
         &constructor.sig,
+        None,
     )?;
     // A constructor's defaults resolve in its own declaring class scope, not the caller's.
     let invoker_label = super::super::runtime_wrappers::emit_runtime_callable_invoker_in_class(

@@ -221,6 +221,7 @@ fn emit_instance_target_table_scan(
             &target.method_key,
             &target.impl_class,
             &target.sig,
+            None,
         )?;
         let (name_label, name_len) = ctx.data.add_string(target.method_name.as_bytes());
         words.extend([

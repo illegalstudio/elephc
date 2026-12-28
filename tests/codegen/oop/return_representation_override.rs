@@ -285,3 +285,202 @@ var_dump((new C())->f());
     );
     assert_eq!(out, "int(3)\nint(13)\nint(10)\n");
 }
+
+/// Verifies a function without a declared return follows the return types of the overrides its
+/// parent-typed receiver can reach, through callers, methods, properties and arrays, whichever
+/// class is declared first. Expected output is copied from PHP 8.3.
+#[test]
+fn test_untyped_functions_forward_the_return_of_an_untyped_override() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class H { public $p; public static $s; function set(A $o) { $this->p = $o->m(1); self::$s = outer($o); return $this->p; } }
+class A { function m(int $x) { return $x; } }
+class B extends A { function m(int $x) { return "s$x"; } }
+class C extends A { function m(int $x): string { return "c$x"; } }
+class V { function id(A $o) { return outer($o); } }
+function outer(A $o) { return inner($o); }
+function inner(A $o) { return $o->m(4); }
+function viaMethod(A $o) { return (new V)->id($o); }
+function rec(A $o, int $n) { if ($n == 0) return $o->m(5); return rec($o, $n - 1); }
+function arr(A $o) { return [$o->m(6)]; }
+foreach ([1, 2, 3] as $k) {
+    $o = $k == 1 ? new A : ($k == 2 ? new B : new C);
+    var_dump(inner($o), outer($o), viaMethod($o), rec($o, 2), arr($o)[0]);
+    $h = new H;
+    var_dump($h->set($o), $h->p, H::$s);
+}
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "int(4)\nint(4)\nint(4)\nint(5)\nint(6)\nint(1)\nint(1)\nint(4)\n\
+         string(2) \"s4\"\nstring(2) \"s4\"\nstring(2) \"s4\"\nstring(2) \"s5\"\nstring(2) \"s6\"\n\
+         string(2) \"s1\"\nstring(2) \"s1\"\nstring(2) \"s4\"\n\
+         string(2) \"c4\"\nstring(2) \"c4\"\nstring(2) \"c4\"\nstring(2) \"c5\"\nstring(2) \"c6\"\n\
+         string(2) \"c1\"\nstring(2) \"c1\"\nstring(2) \"c4\"\n"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Source shared by the callable-dispatch tests: every way to call a method bound from a
+/// parent-typed receiver, over an untyped and a declared override.
+const BOUND_OVERRIDE_SOURCE: &str = r#"<?php
+class A { function m(int $x) { return $x; } function __invoke($x) { return $x; } }
+class B extends A { function m(int $x) { return "s$x"; } function __invoke($x) { return "i$x"; } }
+class C extends A { function m(int $x): string { return "c$x"; } }
+class D extends B { }
+function f1(A $o) { $c = $o->m(...); return $c(3); }
+function f2(A $o) { return ($o->m(...))(5); }
+function f3(A $o) { return array_map($o->m(...), [7])[0]; }
+function f4(A $o) { return call_user_func($o->m(...), 8); }
+function f5(A $o) { $c = [$o, 'm']; return $c(9); }
+function f6(A $o) { return call_user_func($o, 1) . call_user_func_array($o, [2]) . $o(3); }
+function f7(A $o) { $c = Closure::fromCallable([$o, 'm']); return $c(4); }
+function show(A $o) { var_dump(f1($o), f2($o), f3($o), f4($o), f5($o), f6($o), f7($o)); }
+show(new A); show(new B); show(new C); show(new D);
+"#;
+
+/// Output of [`BOUND_OVERRIDE_SOURCE`], copied from PHP 8.3.
+fn bound_override_output() -> String {
+    let ints = "int(3)\nint(5)\nint(7)\nint(8)\nint(9)\nstring(3) \"123\"\nint(4)\n".to_string();
+    let strings = |tag: &str, invoked: &str| {
+        let line = |n: &str| format!("string(2) \"{tag}{n}\"\n");
+        format!(
+            "{}{}{}{}{}string({}) \"{invoked}\"\n{}",
+            line("3"), line("5"), line("7"), line("8"), line("9"), invoked.len(), line("4"),
+        )
+    };
+    format!("{ints}{}{}{}", strings("s", "i1i2i3"), strings("c", "123"), strings("s", "i1i2i3"))
+}
+
+/// Verifies a callable bound to a parent-typed receiver runs the override of the receiver's
+/// runtime class and keeps its return type.
+#[test]
+fn test_bound_method_callables_run_the_runtime_override() {
+    assert_eq!(compile_and_run(BOUND_OVERRIDE_SOURCE), bound_override_output());
+}
+
+/// Verifies the late-bound callables release every bound receiver, argument and result.
+#[test]
+fn test_bound_method_callables_run_the_runtime_override_heap_clean() {
+    let out = compile_and_run_with_heap_debug(BOUND_OVERRIDE_SOURCE);
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, bound_override_output());
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies late-bound callables on an abstract parent, with stack-passed and variadic
+/// arguments, and with an override that returns its own argument (which the caller must not
+/// release twice). Expected output is copied from PHP 8.3.
+#[test]
+fn test_bound_method_callables_pass_arguments_to_the_runtime_override() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+abstract class S { abstract function m(int $x); function via(int $x) { return ($this->m(...))($x); } }
+class T extends S { function m(int $x) { return $x + 1; } }
+class U extends S { function m(int $x) { return "u$x"; } }
+function ab(S $o) { $c = $o->m(...); return [$c(2), $o->via(3)]; }
+echo json_encode([ab(new T), ab(new U)]), "\n";
+class M1 { function big($a, $b, $c, $d, $e, $f, $g, $h, $i) { return $a + $i; } }
+class M2 extends M1 { function big($a, $b, $c, $d, $e, $f, $g, $h, $i) { return "$a-$i"; } }
+function bg(M1 $o) { $c = $o->big(...); return [$c(1,2,3,4,5,6,7,8,9), call_user_func($c, 1,2,3,4,5,6,7,8,9)]; }
+echo json_encode([bg(new M1), bg(new M2)]), "\n";
+class R1 { function f(string $a, int ...$r) { return $a . count($r); } }
+class R2 extends R1 { function f(string $a, int ...$r) { return array_sum($r); } }
+function va(R1 $o) { $c = $o->f(...); return $c("z", 1, 2, 3); }
+echo json_encode([va(new R1), va(new R2)]), "\n";
+class K1 { function id($v) { return [1]; } }
+class K2 extends K1 { function id($v) { return $v; } }
+function kk(K1 $o, $n) { $c = $o->id(...); return $c(str_repeat("k", $n)); }
+echo json_encode([kk(new K1, 3), kk(new K2, 3)]), "\n";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "[[3,4],[\"u2\",\"u3\"]]\n[[10,10],[\"1-9\",\"1-9\"]]\n[\"z3\",6]\n[[1],\"kkk\"]\n"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies array callbacks bound to a parent-typed receiver run the override, while a callable
+/// bound to a private method keeps the declaring class's own method. Expected output is copied
+/// from PHP 8.3.
+#[test]
+fn test_array_callbacks_run_the_runtime_override_and_private_methods_stay_bound() {
+    let out = compile_and_run(
+        r#"<?php
+class A {
+    function cmp($a, $b) { return $a - $b; }
+    function keep($x) { return $x > 1; }
+    function add($c, $x) { return $c + $x; }
+    function each($v, $k) { echo "A$k=$v;"; }
+    private function own($x) { return "A$x"; }
+    function callOwn() { $c = $this->own(...); return $c(1) . ($this->own(...))(2); }
+}
+class B extends A {
+    function cmp($a, $b) { return $b - $a; }
+    function keep($x) { return $x < 3; }
+    function add($c, $x) { return $c * $x; }
+    function each($v, $k) { echo "B$k=$v;"; }
+    function own($x) { return "B$x"; }
+}
+function run(A $o) {
+    $v = [3, 1, 2]; usort($v, $o->cmp(...)); echo implode(',', $v), "|";
+    $v = [3, 1, 2]; usort($v, [$o, 'cmp']); echo implode(',', $v), "|";
+    $v = [3, 1, 2]; $c = $o->cmp(...); uasort($v, $c); echo implode(',', $v), "|";
+    $v = [3 => 1, 1 => 1, 2 => 2]; uksort($v, $o->cmp(...)); echo implode(',', array_keys($v)), "|";
+    echo implode(',', array_filter([1, 2, 3], $o->keep(...))), "|";
+    echo array_reduce([1, 2, 3], $o->add(...), 4), "|";
+    $v = [5, 6]; array_walk($v, $o->each(...));
+    echo $o->callOwn(), "\n";
+}
+run(new A);
+run(new B);
+"#,
+    );
+    assert_eq!(
+        out,
+        "1,2,3|1,2,3|1,2,3|1,2,3|2,3|10|A0=5;A1=6;A1A2\n\
+         3,2,1|3,2,1|3,2,1|3,2,1|1,2|24|B0=5;B1=6;A1A2\n"
+    );
+}
+
+/// Verifies late-static and object-receiver calls of an untyped static method read the override's
+/// own return type. Expected output is copied from PHP 8.3.
+#[test]
+fn test_untyped_static_overrides_keep_their_return_type() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class A {
+    static function m(int $x) { return $x; }
+    static function g() { return static::m(4); }
+    static function k() { $c = static::m(...); return $c(5); }
+    function i() { return $this->m(6); }
+}
+class B extends A { static function m(int $x) { return "s$x"; } }
+function g(A $o) { return $o->m(7); }
+var_dump(A::g(), B::g(), A::k(), B::k(), (new A)->i(), (new B)->i(), g(new A), g(new B), A::m(8), B::m(8));
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "int(4)\nstring(2) \"s4\"\nint(5)\nstring(2) \"s5\"\nint(6)\nstring(2) \"s6\"\n\
+         int(7)\nstring(2) \"s7\"\nint(8)\nstring(2) \"s8\"\n"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies an untyped property that held a scalar takes a `mixed` value with its runtime type.
+#[test]
+fn test_scalar_property_slot_takes_a_mixed_write() {
+    let out = compile_and_run(
+        r#"<?php
+class H { public $p; public $d = 5; function a() { $this->p = 3; } function b(mixed $m) { $this->p = $m; $this->d = $m; } }
+$h = new H; $h->a(); var_dump($h->p, $h->d); $h->b("str"); var_dump($h->p, $h->d);
+"#,
+    );
+    assert_eq!(out, "int(3)\nint(5)\nstring(3) \"str\"\nstring(3) \"str\"\n");
+}

@@ -345,7 +345,11 @@ pub(super) fn emit_instance_method_first_class_callable(
     // Start needs its dedicated argument array; state predicates need a hidden state operand.
     let has_descriptor_wrapper = IntrinsicCall::instance_method(&impl_class, &method_key)
         .is_some_and(|intrinsic| intrinsic.kind() == IntrinsicCallKind::FiberResume);
-    if !class_method_body_exists(ctx, &impl_class, &method_key) && !has_descriptor_wrapper {
+    let late_bound = late_bound_instance_method_target(ctx, &normalized_class, &method_key)?;
+    if late_bound.is_none()
+        && !class_method_body_exists(ctx, &impl_class, &method_key)
+        && !has_descriptor_wrapper
+    {
         return Err(CodegenIrError::unsupported(format!(
             "instance first-class callable '{}' without emitted method body",
             target
@@ -354,7 +358,7 @@ pub(super) fn emit_instance_method_first_class_callable(
     let receiver_ty = PhpType::Object(normalized_class.clone());
     let captures = vec![("receiver".to_string(), receiver_ty.clone(), false)];
     let entry_label =
-        emit_instance_method_descriptor_entry_wrapper(ctx, &impl_class, &method_key, &sig)?;
+        emit_instance_method_descriptor_entry_wrapper(ctx, &impl_class, &method_key, &sig, late_bound.as_ref())?;
     let owns_string_return = crate::codegen::runtime_callable_invoker::method_returns_owned_string(
         ctx.module, &impl_class, &method_key, false,
     );

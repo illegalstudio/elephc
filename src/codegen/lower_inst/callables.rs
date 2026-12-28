@@ -36,6 +36,7 @@ use super::{
     emit_runtime_callable_invoker_with_string_owner,
     emit_runtime_descriptor_with_receiver_capture, emit_runtime_extern_wrapper_inline,
     emit_static_method_descriptor_entry_wrapper, expect_operand, function_signature_from_eir,
+    late_bound_instance_method_target, MethodCallTarget,
     materialize_direct_call_args, materialize_method_call_args_with_receiver_reg_and_refs,
     runtime_builtin_wrapper_sig, store_compiled_call_result,
 };
@@ -1740,7 +1741,8 @@ pub(super) fn emit_invokable_object_descriptor_value(
         .get(method_key)
         .cloned()
         .unwrap_or_else(|| normalized_class.clone());
-    if !class_method_body_exists(ctx, &impl_class, method_key) {
+    let late_bound = late_bound_instance_method_target(ctx, &normalized_class, method_key)?;
+    if late_bound.is_none() && !class_method_body_exists(ctx, &impl_class, method_key) {
         return Err(CodegenIrError::unsupported(format!(
             "{} for invokable object '{}' without emitted __invoke body",
             op_name, normalized_class
@@ -1755,6 +1757,7 @@ pub(super) fn emit_invokable_object_descriptor_value(
         method_key,
         &impl_class,
         &sig,
+        late_bound.as_ref(),
     )?;
     emit_runtime_descriptor_with_receiver_capture(
         ctx,
@@ -1781,7 +1784,8 @@ pub(super) fn declared_method_name(
 
 /// Returns one module-wide static descriptor template for a public instance method.
 /// Receiver objects are captured into runtime copies, so the wrapper, invoker, and
-/// immutable descriptor header can be shared by every dynamic call site.
+/// immutable descriptor header can be shared by every dynamic call site. A receiver whose exact
+/// class was tested passes no `late_bound` target; one known only by its static class does.
 fn runtime_instance_method_descriptor_template(
     ctx: &mut FunctionContext<'_>,
     class_name: &str,
@@ -1789,19 +1793,21 @@ fn runtime_instance_method_descriptor_template(
     method_key: &str,
     impl_class: &str,
     sig: &FunctionSig,
+    late_bound: Option<&MethodCallTarget>,
 ) -> Result<RuntimeInstanceMethodDescriptorTemplate> {
     if let Some(template) = ctx.shared.runtime_instance_method_descriptor(
         class_name,
         method_key,
         impl_class,
         sig,
+        late_bound.is_some(),
     ) {
         return Ok(template);
     }
     let receiver_ty = PhpType::Object(class_name.to_string());
     let captures = vec![("receiver".to_string(), receiver_ty, false)];
     let entry_label =
-        emit_instance_method_descriptor_entry_wrapper(ctx, impl_class, method_key, sig)?;
+        emit_instance_method_descriptor_entry_wrapper(ctx, impl_class, method_key, sig, late_bound)?;
     let owns_string_return = crate::codegen::runtime_callable_invoker::method_returns_owned_string(
         ctx.module, impl_class, method_key, false,
     );
@@ -1832,6 +1838,7 @@ fn runtime_instance_method_descriptor_template(
         method_key,
         impl_class,
         sig,
+        late_bound.is_some(),
         template.clone(),
     );
     Ok(template)
@@ -3047,6 +3054,7 @@ fn emit_runtime_array_instance_descriptor_invoke(
         &target.method_key,
         &target.impl_class,
         &target.sig,
+        None,
     )?;
     emit_runtime_descriptor_with_saved_receiver_capture(
         ctx,
@@ -3078,6 +3086,7 @@ fn emit_runtime_array_instance_descriptor_value(
         &target.method_key,
         &target.impl_class,
         &target.sig,
+        None,
     )?;
     emit_runtime_receiver_descriptor(
         ctx,

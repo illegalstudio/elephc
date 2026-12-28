@@ -170,6 +170,7 @@ mod reflection_branch_targets;
 mod reference_return_boundaries;
 mod reference_return_siblings;
 mod reference_override_results;
+mod bound_method_override_dispatch;
 mod callable_operand_owners;
 mod late_string_argument_owners;
 mod native_isset_key_owners;
