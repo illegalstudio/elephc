@@ -244,3 +244,27 @@ echo "\n";
 fn transient_string_views_of_live_strings_are_not_claimed_no_ir_opt() {
     without_ir_opt(transient_string_views_of_live_strings_are_not_claimed);
 }
+
+/// A text that outgrows the shared buffer keeps the bytes written before it moved to the heap:
+/// AArch64 replaced them with the runtime data around `_heap_max`.
+#[test]
+fn test_grown_string_buffer_keeps_its_first_bytes() {
+    let out = compile_and_run_with_heap_debug(
+        r###"<?php
+class Report {
+    public function __construct(private array $values) {}
+    public function __toString(): string {
+        $text = serialize($this->values);
+        echo strlen($text), " ", substr($text, 0, 32), " ", substr($text, -5), "\n";
+        return "";
+    }
+}
+// sprintf() holds all but 288 KB of the shared 8 MiB buffer open while `__toString()` runs.
+$big = str_repeat("a", 400000 + $argc);
+echo strlen(sprintf("%'f8100000d%s", $argc, new Report(["key", $big]))), "\n";
+"###,
+    );
+    assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "400037 a:2:{i:0;s:3:\"key\";i:1;s:400001: aa\";}\n8100000\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
