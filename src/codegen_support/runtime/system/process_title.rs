@@ -21,6 +21,8 @@
 //!   Without process arguments (a library build) or with arguments that are not contiguous,
 //!   php-src's `clobber_error` path leaves the title "Not initialized correctly".
 //! - The title answers "" until one is set, as php-src keeps its length at 0.
+//! - php 8.5 refuses a title that does not fit and keeps NUL bytes. Earlier versions copy a C
+//!   string: the title ends at its first NUL byte or where the area does, and the call succeeds.
 
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter, platform::{Platform, Target}};
@@ -314,6 +316,12 @@ fn copy_vector(a: &mut Asm<'_>, vector: usize, count: usize) {
     a.store_word(t2, t1, 0);
 }
 
+/// Returns whether the compiled php version copies the title as a C string instead of refusing
+/// one that does not fit. The runtime cache keys its objects by version, so each has its own.
+fn copies_c_string() -> bool {
+    crate::codegen_support::compile_php_version() < crate::php_version::PhpVersion::Php85
+}
+
 /// Emits `__rt_cli_set_process_title(title, length)`, which answers 1, or warns and answers 0.
 fn emit_set_process_title(emitter: &mut Emitter) {
     emitter.blank();
@@ -327,16 +335,22 @@ fn emit_set_process_title(emitter: &mut Emitter) {
     a.store(title, S_TITLE);
     a.store(length, S_LENGTH);
     a.call("__rt_ps_title_init");
-    a.note("-- php-src checks the length first, then whether the area is there --");
+    let c_string = copies_c_string();
     // AArch64 symbol loads borrow x9 (`t0`) for the address, so each value is read after them.
-    abi::emit_load_symbol_to_reg(a.e, t1, SIZE, 0);
-    a.load(t0, S_LENGTH);
-    a.br(Cond::Hs, t0, t1, "too_long");
+    if !c_string {
+        a.note("-- php-src checks the length first, then whether the area is there --");
+        abi::emit_load_symbol_to_reg(a.e, t1, SIZE, 0);
+        a.load(t0, S_LENGTH);
+        a.br(Cond::Hs, t0, t1, "too_long");
+    }
     abi::emit_load_symbol_to_reg(a.e, t1, SAVED, 0);
     a.bri(Cond::Eq, t1, 0, "not_initialized");
     abi::emit_load_symbol_to_reg(a.e, t1, BUFFER, 0);
     a.bri(Cond::Eq, t1, 0, "not_contiguous");
 
+    if c_string {
+        emit_c_string_length(&mut a);
+    }
     a.note("-- copy the title, then pad the rest of the area with NUL bytes --");
     let (destination, source, count) = (a.arg(0), a.arg(1), a.arg(2));
     abi::emit_load_symbol_to_reg(a.e, destination, BUFFER, 0);
@@ -361,6 +375,9 @@ fn emit_set_process_title(emitter: &mut Emitter) {
         ("not_initialized", "_rt_ps_title_not_initialized"),
         ("not_contiguous", "_rt_ps_title_not_contiguous"),
     ] {
+        if c_string && label == "too_long" {
+            continue;
+        }
         a.label(label);
         warn(&mut a, "_rt_ps_title_set_error", reason);
         a.li(ret, 0);
@@ -369,6 +386,30 @@ fn emit_set_process_title(emitter: &mut Emitter) {
     a.label("done");
     abi::emit_frame_restore(a.e, SET_FRAME);
     abi::emit_return(a.e);
+}
+
+/// Shortens the title's length to what `strlcpy()` copies: up to the first NUL byte, and one byte
+/// less than the area.
+fn emit_c_string_length(a: &mut Asm<'_>) {
+    let [t0, t1, t2, t3, ..] = a.t;
+    a.note("-- before php 8.5 the title ends at a NUL byte or where the area does --");
+    abi::emit_load_symbol_to_reg(a.e, t1, SIZE, 0);
+    a.li(t2, 0);
+    a.bri(Cond::Eq, t1, 0, "measured");
+    a.subi(t1, 1);
+    a.load(t0, S_LENGTH);
+    a.br(Cond::Ls, t1, t0, "limited");
+    a.mov(t1, t0);
+    a.label("limited");
+    a.load(t0, S_TITLE);
+    a.label("title_byte");
+    a.br(Cond::Hs, t2, t1, "measured");
+    a.ldrb(t3, t0, t2);
+    a.bri(Cond::Eq, t3, 0, "measured");
+    a.addi(t2, 1);
+    a.jmp("title_byte");
+    a.label("measured");
+    a.store(t2, S_LENGTH);
 }
 
 /// Emits `__rt_cli_get_process_title()`, which answers a fresh `Mixed` cell: the title, or null

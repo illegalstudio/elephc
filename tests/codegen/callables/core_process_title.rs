@@ -62,6 +62,37 @@ echo getenv("ELEPHC_TITLE_PROBE"), " ", getenv("PATH") !== false ? "path" : "no 
     );
 }
 
+/// Verifies a title that does not fit or holds a NUL byte before php 8.5: the title is copied as
+/// a C string, so it is shortened without a warning. The expectations follow php-src 8.4's
+/// `set_ps_title()`, which ends it with `strlcpy()`.
+#[test]
+fn test_core_process_title_shortens_the_title_before_php_8_5() {
+    use elephc::php_version::PhpVersion;
+    let source = r##"<?php
+set_error_handler(function (int $no, string $msg): bool { echo "[$no] $msg\n"; return true; });
+var_dump(cli_set_process_title("a\0b"), bin2hex(cli_get_process_title()));
+var_dump(cli_set_process_title("\0"), cli_get_process_title(), cli_set_process_title("whole"), cli_get_process_title());
+var_dump(cli_set_process_title(str_repeat("x", 4 << 20)));
+$title = cli_get_process_title();
+var_dump(strlen($title) > 5, strlen($title) < 4 << 20, trim($title, "x"));
+// The longest title that fits keeps its length, and one more byte is dropped.
+var_dump(cli_set_process_title(str_repeat("y", strlen($title))), strlen(cli_get_process_title()) === strlen($title));
+var_dump(cli_set_process_title(str_repeat("z", strlen($title) + 1)), cli_get_process_title() === str_repeat("z", strlen($title)));
+"##;
+    for version in [PhpVersion::Php80, PhpVersion::Php84] {
+        assert_eq!(
+            compile_and_run_with_php_version(source, version),
+            "bool(true)\nstring(2) \"61\"\n\
+             bool(true)\nstring(0) \"\"\nbool(true)\nstring(5) \"whole\"\n\
+             bool(true)\n\
+             bool(true)\nbool(true)\nstring(0) \"\"\n\
+             bool(true)\nbool(true)\n\
+             bool(true)\nbool(true)\n",
+            "{version:?}"
+        );
+    }
+}
+
 /// Verifies every call form reaches the same title, and that strict mode refuses what is not
 /// a string, as PHP's CLI does.
 #[test]

@@ -159,6 +159,10 @@ const CORPUS: &[Case] = &[
         source: r#"<?php echo zend_version();"#,
     },
     Case {
+        name: "process_title_that_does_not_fit",
+        source: r#"<?php var_dump(cli_set_process_title(str_repeat("x", 4 << 20)));"#,
+    },
+    Case {
         name: "version_gate_branches",
         source: r#"<?php if (PHP_VERSION_ID >= 80400) { echo "new"; } else { echo "old"; }"#,
     },
@@ -341,6 +345,7 @@ case_tests!(
     minor_version_printed,
     phpversion_printed,
     zend_version_printed,
+    process_title_that_does_not_fit,
     version_gate_branches,
     opcache_configuration_shape,
     ini_get_opcache_directive,
