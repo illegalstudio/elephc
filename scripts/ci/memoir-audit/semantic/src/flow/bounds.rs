@@ -57,6 +57,13 @@ impl State {
                 {
                     return Err("out of bounds");
                 }
+                if let Some(d) = d
+                    && self.less.contains(&(d.symbol, symbol))
+                    && let rustc_middle::ty::RawPtr(ty, _) = body.local_decls[p.local].ty.kind()
+                    && let Some((width, alignment)) = layout(tcx, id, *ty)
+                {
+                    return prove(d, stride, width, alignment);
+                }
                 return Err("unproven symbolic allocation bound");
             }
             let Some(&(size, align)) = self.extents.get(o) else {
@@ -108,5 +115,60 @@ impl State {
             _ => {}
         }
         Ok(())
+    }
+}
+
+/// Look for a violating unsigned index on a successful calloc path.
+/// Integer arithmetic exposes overflow before any target-width truncation.
+fn prove(d: Offset, stride: i128, width: i128, alignment: i128) -> Result<(), &'static str> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::sync::{LazyLock, Mutex};
+    static CACHE: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
+    // The audited Linux x86-64 ABI guarantees 16-byte alignment for calloc.
+    if alignment > 16 {
+        return Err("unsupported allocation alignment");
+    }
+    let query = format!(
+        "(set-logic QF_LIA)
+ (set-option :timeout 2000)
+ (declare-const i Int) (declare-const n Int)
+ (define-fun size () Int (* n {stride}))
+ (define-fun offset () Int (+ (* i {factor}) {bytes}))
+ (assert (and (<= 0 i) (< i n) (<= n 18446744073709551615)
+              (<= size 18446744073709551615)))
+ (assert (or (< offset 0) (> (+ offset {width}) size)
+             (> offset 18446744073709551615) (not (= (mod offset {alignment}) 0))))
+ (check-sat)",
+        factor = d.factor,
+        bytes = d.bytes
+    );
+    let mut cache = CACHE.lock().unwrap();
+    let safe = if let Some(&v) = cache.get(&query) {
+        v
+    } else {
+        let mut child = Command::new("z3")
+            .args(["-in", "-smt2"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .map_err(|_| "Z3 unavailable")?;
+        let write = child.stdin.take().unwrap().write_all(query.as_bytes());
+        let result = child.wait_with_output().map_err(|_| "Z3 failed")?;
+        if write.is_err() || !result.status.success() {
+            return Err("Z3 failed");
+        }
+        let v = match result.stdout.as_slice() {
+            b"unsat\n" => true,
+            b"sat\n" => false,
+            _ => return Err("inconclusive Z3 result"),
+        };
+        cache.insert(query, v);
+        v
+    };
+    if safe {
+        Ok(())
+    } else {
+        Err("possible symbolic bounds or alignment violation")
     }
 }

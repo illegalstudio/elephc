@@ -21,6 +21,7 @@ use std::process::ExitCode;
 
 mod flow;
 mod inventory;
+mod providers;
 struct Analysis;
 struct Calls<'tcx, 'a> {
     inventory: &'a mut inventory::Inventory,
@@ -167,6 +168,10 @@ impl Callbacks for Analysis {
         tcx: TyCtxt<'tcx>,
     ) -> Compilation {
         let name = tcx.crate_name(LOCAL_CRATE);
+        if std::env::var_os("MEMOIR_PROVIDER").is_some() {
+            providers::audit(tcx);
+            return Compilation::Continue;
+        }
         let mut count = 0;
         let mut inventory = inventory::Inventory::default();
         let mut graph = std::collections::HashMap::new();

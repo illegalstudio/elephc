@@ -60,6 +60,13 @@ jobs:
           kind: compiler
           attempt: ${{ inputs.artifact-attempt }}
 
+      - name: Exercise generated heap code under Memcheck
+        if: inputs.target == 'linux-x86_64'
+        shell: bash
+        run: |
+          sudo bash "$GITHUB_WORKSPACE/scripts/ci/apt_install.sh" --no-install-recommends valgrind
+          scripts/ci/memoir-audit/semantic/native.sh
+
       - name: Restore shared bridges
         uses: ./.github/actions/restore-build-artifact
         with:

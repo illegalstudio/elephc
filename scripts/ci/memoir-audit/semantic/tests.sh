@@ -162,3 +162,35 @@ probe 'mir] unreleased' "$heap unsafe fn f(){let p=calloc(1,1);if p.is_null(){fr
 copy='mod elephc_memoir{pub mod runtime_bytes{pub fn copy_borrowed(_: *mut u8,_:usize){}}}'
 probe pass "$borrow $copy unsafe fn f(){$take elephc_memoir::runtime_bytes::copy_borrowed(p,len)}"
 probe 'mir] borrowed output length mismatch' "$borrow $copy unsafe fn f(){$take elephc_memoir::runtime_bytes::copy_borrowed(p,42)}"
+# Strong edges survive the last external Drop. A weak edge or an explicit cut breaks the cycle.
+for shared in 'rc::Rc' 'sync::Arc'; do
+    node="use std::${shared} as P;use std::cell::RefCell;struct N(RefCell<Option<P<N>>>);"
+    pair='let a=P::new(N(RefCell::new(None)));let b=P::new(N(RefCell::new(None)));'
+    link='a.0.replace(Some(b.clone()));b.0.replace(Some(a.clone()));'
+    PROBE_PANIC=abort probe heap "$node fn f(){$pair $link}"
+    PROBE_PANIC=abort probe pass "$node fn f(){$pair $link a.0.take();}"
+    PROBE_PANIC=abort probe heap "$node fn f(){$pair *a.0.borrow_mut()=Some(a.clone());}"
+    PROBE_PANIC=abort probe pass "$node fn f(){$pair a.0.replace(Some(b.clone()));}"
+    PROBE_PANIC=abort probe heap "use std::${shared} as P;use std::cell::UnsafeCell;struct N(UnsafeCell<Option<P<N>>>);fn f(){let a=P::new(N(UnsafeCell::new(None)));unsafe{*a.0.get()=Some(a.clone())}}"
+done
+probe pass 'use std::rc::{Rc,Weak};use std::cell::RefCell;struct N(RefCell<Option<Weak<N>>>);fn f(){let a=Rc::new(N(RefCell::new(None)));a.0.replace(Some(Rc::downgrade(&a)));}'
+# Keep the exported ABI constant while changing the provider's return or release.
+crypto_provider='fn into_handle()->*mut u8{Box::into_raw(Box::new(1))} fn elephc_crypto_init_spec()->*mut u8{into_handle()}'
+clone='fn elephc_crypto_clone(_: *mut u8)->*mut u8{Box::into_raw(Box::new(2))}'
+free='unsafe fn elephc_crypto_free(p:*mut u8){drop(Box::from_raw(p))}'
+MEMOIR_PROVIDER=1 probe pass "$crypto_provider $clone $free" elephc_crypto
+MEMOIR_PROVIDER=1 probe 'provider] elephc_crypto_clone' "$crypto_provider fn elephc_crypto_clone(p:*mut u8)->*mut u8{p} $free" elephc_crypto
+MEMOIR_PROVIDER=1 probe 'provider] elephc_crypto_free' "$crypto_provider $clone unsafe fn elephc_crypto_free(_: *mut u8){}" elephc_crypto
+MEMOIR_PROVIDER=1 probe 'provider] elephc_crypto_free' "$crypto_provider $clone unsafe fn elephc_crypto_free(p:*mut u8){drop(Box::from_raw(p));drop(Box::from_raw(p))}" elephc_crypto
+
+probe pass "$heap unsafe fn f(i:usize,n:usize){let p=calloc(n,1);if p.is_null(){return} if i<n{*p.wrapping_add(i)=7}free(p)}" libc
+probe pass "$heap unsafe fn f(i:usize,n:usize){let p=calloc(n,8);if p.is_null(){return} if i<n{*p.cast::<u64>().wrapping_add(i)=7}free(p)}" libc
+probe 'unknown] ' "$heap unsafe fn f(i:usize,n:usize){let p=calloc(n,1);if i<n{*p.wrapping_add(i).wrapping_add(1)=7}free(p)}" libc
+probe unknown "$heap unsafe fn f(i:usize,n:usize){let p=calloc(n,8);if i<n{*p.wrapping_add(1).cast::<u32>().wrapping_add(i)=7}free(p)}" libc
+MEMOIR_PROVIDER=1 probe 'provider] elephc_crypto_free' "$crypto_provider $clone unsafe fn elephc_crypto_free(p:*mut u8){std::mem::forget(Box::from_raw(p))}" elephc_crypto
+
+cells='use std::rc::Rc;use std::cell::RefCell;struct N(RefCell<Option<Rc<N>>>,RefCell<Option<Rc<N>>>);'
+init='let a=Rc::new(N(RefCell::new(None),RefCell::new(None)));a.0.replace(Some(a.clone()));'
+PROBE_PANIC=abort probe heap "$cells fn f(){$init a.1.take();}"
+PROBE_PANIC=abort probe pass "$cells fn f(){$init a.0.take();}"
+PROBE_PANIC=abort probe heap "$cells fn f(n:usize){let a=Rc::new(N(RefCell::new(None),RefCell::new(None)));for _ in 0..n{a.1.replace(Some(a.clone()));}}"

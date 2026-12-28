@@ -5,7 +5,7 @@
 use super::*;
 
 /// Each ABI shape pins the position of the pointer or output slot.
-pub(super) const RULES: &[(&str, &str, &str)] = &[
+pub(crate) const RULES: &[(&str, &str, &str)] = &[
     ("curl_ffi::elephc_curl_easy_take_body(-ww)->-", "borrow", "curl"),
     (
         "curl_ffi::elephc_curl_easy_take_scratch(-ww)->-",

@@ -545,3 +545,165 @@ fn memoir_cow_gc_mutations() {
         }
     }
 }
+
+/// Normalized ownership operations for both Linux and Darwin backends.
+#[derive(Debug)]
+enum Step<'a> {
+    Call(&'a str),
+    Jump(&'a str, bool),
+    Stack(i32),
+    Leave,
+    Return,
+    Other,
+}
+
+/// Decode explicit branch targets, frame operations and calls independently of register syntax.
+fn decode(line: &str) -> Step<'_> {
+    let (op, args) = line.split_once(' ').unwrap_or((line, ""));
+    let target = args.split_whitespace().last().unwrap_or("");
+    match op {
+        "bl" | "call" => Step::Call(target),
+        "b" | "jmp" => Step::Jump(target, false),
+        "cbz" | "cbnz" | "tbz" | "tbnz" => Step::Jump(target, true),
+        _ if op.starts_with("b.") || op.starts_with('j') => Step::Jump(target, true),
+        "push" => Step::Stack(8),
+        "pop" => Step::Stack(-8),
+        "sub" | "add" if args.starts_with("rsp,") || args.starts_with("sp,") => {
+            let n = target.trim_start_matches('#').parse::<i32>().unwrap();
+            Step::Stack(if op == "sub" { n } else { -n })
+        }
+        "leave" => Step::Leave,
+        "ret" => Step::Return,
+        _ => Step::Other,
+    }
+}
+
+/// Explore every explicit exit, including collection restarts after callbacks.
+/// A collector may skip all work or reach rethrow after releasing every pin.
+fn gc_flow(lines: &[String], x86: bool) -> bool {
+    let labels = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, l)| Some((l.strip_suffix(':')?, i)))
+        .collect::<BTreeMap<_, _>>();
+    let mut work = vec![(0usize, 0u8, 0i32)];
+    let mut seen = HashSet::new();
+    let mut exits = [false; 2];
+    while let Some((pc, mut phase, mut depth)) = work.pop() {
+        if !seen.insert((pc, phase, depth)) {
+            continue;
+        }
+        let Some(line) = lines.get(pc) else { return false };
+        match decode(line) {
+            Step::Jump("__rt_gc_rethrow_pending", false) => {
+                if phase != 9 || depth != 0 {
+                    return false;
+                }
+                exits[1] = true;
+                continue;
+            }
+            Step::Jump(label, conditional) => {
+                let Some(&next) = labels.get(label) else {
+                    return false;
+                };
+                work.push((next, phase, depth));
+                if !conditional {
+                    continue;
+                }
+            }
+            Step::Stack(change) => {
+                depth += change;
+                if !(0..=512).contains(&depth) {
+                    return false;
+                }
+            }
+            Step::Leave => {
+                if !x86 || depth != 72 {
+                    return false;
+                }
+                depth = 0;
+            }
+            Step::Return => {
+                if phase != 0 || depth != 0 {
+                    return false;
+                }
+                exits[0] = true;
+                continue;
+            }
+            Step::Call(symbol) => {
+                if depth % 16 != if x86 { 8 } else { 0 } {
+                    return false;
+                }
+                let (required, next) = match symbol {
+                    "__rt_gc_collector_begin" => (0, 1),
+                    "__rt_gc_prepare_candidates" if matches!(phase, 1 | 3 | 4) => (phase, 2),
+                    "__rt_gc_prepare_candidates" => return false,
+                    "__rt_gc_mark_reachable" => (2, 2),
+                    "__rt_gc_destructors" => (2, 3),
+                    "__rt_gc_weak_observers" => (3, 4),
+                    "__rt_gc_unpin_reachable" => (4, 5),
+                    "__rt_gc_free_begin" => (5, 6),
+                    "__rt_gc_finish_candidates" => (6, 7),
+                    "__rt_gc_drop_pins" => (7, 8),
+                    "__rt_gc_collector_end" => (8, 9),
+                    _ if symbol.ends_with("_free_deep") => (6, 6),
+                    _ => (phase, phase),
+                };
+                if phase != required {
+                    return false;
+                }
+                phase = next;
+            }
+            Step::Other => {}
+        }
+        work.push((pc + 1, phase, depth));
+    }
+    exits == [true, true]
+}
+
+/// A bypass preserves the static milestone order but leaks pins on one reachable path.
+#[test]
+fn memoir_gc_cfg() {
+    for target in [
+        "linux-x86_64",
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+    ] {
+        let mut emitter = Emitter::new(Target::parse(target).unwrap());
+        super::arrays::emit_gc_collect_cycles(&mut emitter);
+        let x86 = target.ends_with("x86_64");
+        let lines = emitter
+            .output()
+            .lines()
+            .map(|l| {
+                l.split(if x86 { "#" } else { ";" })
+                    .next()
+                    .unwrap()
+                    .split("//")
+                    .next()
+                    .unwrap()
+                    .trim()
+                    .replace('\t', " ")
+            })
+            .collect::<Vec<_>>();
+        assert!(gc_flow(&lines, x86), "{target}");
+        let at = lines
+            .iter()
+            .position(|l| l.ends_with(" __rt_gc_drop_pins"))
+            .unwrap();
+        for bad in [
+            if x86 {
+                "jz __rt_gc_collect_cycles_done"
+            } else {
+                "b.eq __rt_gc_collect_cycles_done"
+            },
+            if x86 { "push rdi" } else { "sub sp, sp, #16" },
+        ] {
+            let mut mutated = lines.clone();
+            mutated.insert(at, bad.into());
+            assert!(!gc_flow(&mutated, x86), "{target} {bad}");
+        }
+    }
+}

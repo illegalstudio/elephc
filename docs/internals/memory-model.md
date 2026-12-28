@@ -319,7 +319,12 @@ A matching subtraction restores the base pointer. Narrowing casts lose
 the original scalar identity. The driver checks direct typed loads and
 stores against known Box layouts and constant calloc sizes. For a symbolic
 calloc count and constant stride it rejects access at the matching end
-offset and flags other unproven symbolic bounds for review. Unbounded
+offset. For a recognized unsigned index guard such as `i < n`, the driver
+asks Z3 whether a scaled index plus a constant can cross the allocation
+boundary, exceed the address range or violate alignment. A proof requires
+an unsatisfiable counterexample query. Solver failure, timeout and
+unsupported symbolic bounds require review. The calculation assumes the
+successful allocation edge on the Linux x86-64 audit host. Unbounded
 displacements and insufficient alignment information on tracked allocations
 require review. Retirement through an interior or unproven offset is rejected.
 Each path maintains its own bindings. Copying an aggregate
@@ -391,6 +396,66 @@ each required call to test the detector. The generated PHP regression
 in a model of array sharing. The compiled program must match the model
 after every operation and report a clean debug heap. This measures model
 transitions, independently of native instruction coverage.
+
+### Additional verification layers
+
+The pinned driver also checks provider MIR in Crypto, PCNTL and curl against
+the ABI roles used by the caller. It follows selected returns, null guards,
+Box adoption and destruction, and output stores in the two curl closures.
+The build requires a report from each provider. These summaries cover the
+selected normal call edges. They do not prove the behavior of native code
+behind an unresolved FFI call.
+
+A separate MIR pass models shared allocations by constructor site. It tracks
+aliases and strong edges through local aggregates, clones, dereferences and
+cell replacements. Weak references do not retain nodes. The verifier checks
+for cycles on normal and unwind exits. It merges alternatives after 32 visits
+to a block and retains old edges at repeated allocation sites. A unique
+receiver can replace a single field precisely. Aliases hidden by custom
+callbacks, destructors and arbitrary collection operations remain outside
+this local analysis. The `memoir-shared` report counts bodies separately
+from verified manual ownership sites.
+
+The `memoir_gc_cfg` emitter test decodes branch, call and stack operations
+for the ordinary collector on all five targets. It follows both branch edges,
+including retries after destructors and weak observers. It checks stack
+alignment, balanced early returns and pin release before rethrow. It injects
+a jump around cleanup and an unbalanced stack operation on each target.
+The model is specific to the collector and the selected instruction classes.
+
+From the workspace root on Linux x86-64, use the following checks separately.
+
+```bash
+audit=scripts/ci/memoir-audit/semantic
+"$audit/check.sh"
+"$audit/fuzz.sh" 10000
+"$audit/fuzz.sh" replay path/to/input
+"$audit/fuzz.sh" minimize path/to/crash
+"$audit/native.sh" "$PWD/target/debug/elephc"
+"$audit/prove.sh"
+```
+
+- The semantic check needs Z3 on PATH and the pinned Rust toolchain.
+- Fuzzing uses Clang's libFuzzer, LLVM edge counters and AddressSanitizer.
+  Its isolated harness compiles the production registry and owner modules.
+  The corpus and crash inputs live under `target/memoir-fuzz`. Each input
+  ends by retiring every live allocation. Replay a minimized input and
+  preserve the failing operation sequence as a regression test.
+- The native check needs GCC, GNU objcopy and Valgrind with its headers.
+  It runs the original compiled COW fixture and a separately linked diagnostic
+  copy. The latter guards both ends of the arena, quarantines and poisons
+  freed payloads, and marks them inaccessible to Memcheck. The test verifies
+  that an intentional stale read fails and forces exhaustion at each
+  allocation in the trace. Undefined-value reports are disabled for static
+  libc startup. Invalid-address reports remain enabled. The harness relies
+  on the Linux x86-64 allocator ABI and is never linked into product builds.
+- The nightly job runs one million fuzz inputs and four Kani harnesses.
+  Kani checks the production handle encoding, canonical decoding,
+  one-slot removal and generation reuse, and exactly-once foreign release
+  through Drop or explicit transfer. The registry proof excludes system
+  allocation calls and bounds loop unwinding to six. It does not prove the
+  behavior of an unbounded registry. The workflow pins Kani 0.69.0 and
+  verifies its archive digest before use.
 
 When changing a lifetime, review each affected backend and exit before
 updating the corresponding row. Run both commands from the workspace root.

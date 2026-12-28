@@ -1,0 +1,57 @@
+name: Memoir nightly
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: memoir-nightly
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch and verify the pinned Kani distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          gh release download --repo model-checking/kani kani-0.69.0 \
+            --pattern kani-0.69.0-x86_64-unknown-linux-gnu.tar.gz -O kani.tar.gz
+          echo "1e1085ea784c153027bc0160b37fc530efbebad31751158f2a8063684de23e35  kani.tar.gz" | sha256sum -c -
+          tar -xzf kani.tar.gz
+      - name: Verify registry and foreign owner properties
+        run: |
+          k="$RUNNER_TEMP/kani-0.69.0"
+          export RUSTUP_TOOLCHAIN
+          RUSTUP_TOOLCHAIN="$(cat "$k/rust-toolchain-version")"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+          ln -s "$(rustc --print sysroot)" "$k/toolchain"
+          export LD_LIBRARY_PATH="$k/toolchain/lib:${LD_LIBRARY_PATH:-}"
+          export PATH="$k/bin:$PATH"
+          KANI=kani-driver scripts/ci/memoir-audit/semantic/prove.sh
+      - name: Install fuzzing tools
+        run: |
+          sudo bash "$GITHUB_WORKSPACE/scripts/ci/apt_install.sh" --no-install-recommends clang libclang-rt-dev
+          rustup toolchain install "$(cat scripts/ci/memoir-audit/semantic/channel)" --profile minimal
+      - name: Restore coverage corpus
+        uses: actions/cache@v6
+        with:
+          path: target/memoir-fuzz/corpus
+          key: memoir-corpus-v1-${{ github.run_id }}
+          restore-keys: memoir-corpus-v1-
+      - name: Exercise the instrumented runtime
+        run: scripts/ci/memoir-audit/semantic/fuzz.sh 1000000
+      - name: Save reproducible failures
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: memoir-reproducers
+          path: target/memoir-fuzz/failures
+          if-no-files-found: ignore

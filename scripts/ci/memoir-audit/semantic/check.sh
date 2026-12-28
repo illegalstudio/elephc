@@ -7,18 +7,22 @@ export RUSTUP_TOOLCHAIN LD_LIBRARY_PATH
 RUSTUP_TOOLCHAIN="$(cat "$here/channel")"
 LD_LIBRARY_PATH="$(rustc --print sysroot)/lib:${LD_LIBRARY_PATH:-}"
 export MEMOIR_DRIVER="$here/target/release/memoir-semantic"
-unset RUSTC_WORKSPACE_WRAPPER RUSTC_WRAPPER MEMOIR_REPORT
+unset RUSTC_WORKSPACE_WRAPPER RUSTC_WRAPPER MEMOIR_REPORT MEMOIR_PROVIDER
+command -v z3 >/dev/null || { echo "Install Z3 for symbolic bounds checks" >&2; exit 1; }
 cargo build --locked --release --manifest-path "$here/Cargo.toml" --target-dir "$here/target"
 bash "$here/tests.sh"
 export RUSTC_WORKSPACE_WRAPPER="$here/wrapper.sh"
 export CARGO_TARGET_DIR="$PWD/target/memoir-semantic"
 # Cargo fingerprints the wrapper path, not its contents. Invalidate only
 # these packages in the dedicated cache and require a fresh callback per crate.
-packages=(-p elephc -p elephc-magician -p elephc-memoir)
+packages=(-p elephc-crypto -p elephc-curl -p elephc-pcntl -p elephc -p elephc-magician -p elephc-memoir)
 cargo clean "${packages[@]}"
 log=$(mktemp "$here/target/audit.XXXXXXXX")
 trap 'rm -f -- "$log" "$log.curl"' EXIT
 MEMOIR_REPORT=default cargo check --locked --lib "${packages[@]}" 2>&1 | tee "$log"
+for crate in elephc_crypto elephc_pcntl elephc_curl; do
+    grep -q "^memoir-provider $crate " "$log" || exit 1
+done
 for crate in elephc elephc_magician elephc_memoir; do
     grep -Eq "^memoir-semantic $crate: [1-9][0-9]* resolved paths," "$log" || exit 1
 done

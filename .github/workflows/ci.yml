@@ -2397,10 +2397,21 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install isolated compiler driver toolchain
         run: rustup toolchain install "$(cat scripts/ci/memoir-audit/semantic/channel)" --profile minimal --component rustc-dev,llvm-tools-preview,miri,rust-src
+      - name: Install the integer solver and fuzzing tools
+        run: sudo bash "$GITHUB_WORKSPACE/scripts/ci/apt_install.sh" --no-install-recommends z3 clang libclang-rt-dev
       - name: Verify mutation diagnostics and production crates
         run: scripts/ci/memoir-audit/semantic/check.sh
       - name: Exercise runtime ownership under Miri and AddressSanitizer
         run: scripts/ci/memoir-audit/semantic/runtime.sh
+      - name: Run coverage-guided ownership mutations
+        run: scripts/ci/memoir-audit/semantic/fuzz.sh 10000
+      - name: Save ownership reproducer
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: memoir-reproducers
+          path: target/memoir-fuzz/failures
+          if-no-files-found: ignore
 
   security-audit:
     name: RustSec advisory audit

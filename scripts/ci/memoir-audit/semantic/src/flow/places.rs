@@ -27,6 +27,7 @@ pub(super) enum Fact {
     NullTest(Origin),
     BorrowLength(Origin),
     Interior(Origin, Option<bounds::Offset>),
+    Less(usize, usize, bool),
     Symbol(usize, Option<u128>),
     Sequence(Vec<Fact>, usize),
     Set(BTreeSet<Origin>),
@@ -176,6 +177,25 @@ impl State {
                 }
             }
             Rvalue::BinaryOp(op, pair) => {
+                let symbol = |operand: &Operand<'tcx>| {
+                    if operand.ty(&body.local_decls, tcx) != tcx.types.usize {
+                        return None;
+                    }
+                    match self.bindings.get(&self.slot(operand.place()?).ok()?) {
+                        Some(Fact::Symbol(i, None)) => Some(*i),
+                        _ => None,
+                    }
+                };
+                if let (Some(i), Some(n)) = (symbol(&pair.0), symbol(&pair.1)) {
+                    let fact = match op {
+                        BinOp::Lt | BinOp::Ge => Some(Fact::Less(i, n, *op == BinOp::Ge)),
+                        BinOp::Gt | BinOp::Le => Some(Fact::Less(n, i, *op == BinOp::Le)),
+                        _ => None,
+                    };
+                    if let Some(fact) = fact {
+                        updates.push((target.clone(), fact));
+                    }
+                }
                 if let (BinOp::BitAnd, Operand::Constant(c)) = (op, &pair.1)
                     && let Some(n) = c.const_.try_to_scalar_int()
                 {

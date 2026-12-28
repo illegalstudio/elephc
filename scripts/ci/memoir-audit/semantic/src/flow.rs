@@ -7,6 +7,7 @@ use rustc_middle::{mir::*, ty::TyCtxt};
 use rustc_span::Span;
 mod bounds;
 mod coverage;
+mod heap;
 mod places;
 pub(crate) mod protocols;
 mod transfers;
@@ -24,6 +25,7 @@ enum Origin {
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct State {
     bindings: BTreeMap<Slot, Fact>,
+    less: BTreeSet<(usize, usize)>,
     symbolic_sizes: BTreeMap<Origin, (usize, i128)>,
     extents: BTreeMap<Origin, (i128, i128)>,
     families: BTreeMap<Origin, &'static str>,
@@ -189,6 +191,17 @@ fn analyze(
         }
         match &term.kind {
             TerminatorKind::SwitchInt { discr, targets } => {
+                if let Some(&Fact::Less(i, n, inverted)) = discr
+                    .place()
+                    .and_then(|p| state.slot(p).ok())
+                    .and_then(|k| state.bindings.get(&k))
+                {
+                    let mut yes = state.clone();
+                    yes.less.insert((i, n));
+                    pending.push((targets.target_for_value((!inverted) as u128), yes));
+                    pending.push((targets.target_for_value(inverted as u128), state));
+                    continue;
+                }
                 if let Some(Fact::NullTest(o)) = discr
                     .place()
                     .and_then(|p| state.slot(p).ok())
@@ -742,7 +755,12 @@ pub fn audit(tcx: TyCtxt<'_>, graph: HashMap<DefId, Vec<DefId>>) -> usize {
     let mut pending = vec![];
     let mut seen_contracts = HashSet::new();
     let mut checked = HashSet::new();
+    let mut shared_bodies = 0;
     for (&id, edges) in &graph {
+        if edges.iter().any(|&d| heap::constructor(tcx, d)) {
+            heap::audit(tcx, id);
+            shared_bodies += 1;
+        }
         // Seed pure pointer-forwarding helpers even when they never call a primitive.
         if matches!(
             tcx.def_kind(id),
@@ -765,6 +783,10 @@ pub fn audit(tcx: TyCtxt<'_>, graph: HashMap<DefId, Vec<DefId>>) -> usize {
             }
         }
     }
+    eprintln!(
+        "memoir-shared {} {shared_bodies} bodies",
+        tcx.crate_name(rustc_hir::def_id::LOCAL_CRATE)
+    );
     pending.sort_by_key(|id| id.index.as_u32());
     pending.dedup();
     let mut rounds = HashMap::new();
