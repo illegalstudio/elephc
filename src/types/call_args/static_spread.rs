@@ -281,10 +281,34 @@ pub(crate) fn expand_static_mixed_spread(expr: &Expr, spread_span: Span) -> Opti
                         }
                     }
                     ExprKind::ArrayLiteralAssoc(pairs) => {
+                        // PHP builds the nested literal first — a repeated key replaces the
+                        // earlier value but keeps its insertion slot — and then renumbers every
+                        // integer key sequentially when unpacking it into the outer array, so
+                        // `[...[5 => 7], 0 => 9]` builds `[0 => 9]` and unpacks as `9`, not `7, 9`.
+                        let mut built: Vec<(StaticAssocSpreadKey, Expr)> = Vec::new();
                         for (key, value) in pairs {
-                            push_mixed_spread_entry(
-                                key, value, &mut next_int_key, &mut positional, &mut named,
-                            )?;
+                            let key = static_assoc_spread_key(key)?;
+                            if let Some((_, existing)) =
+                                built.iter_mut().find(|(existing_key, _)| *existing_key == key)
+                            {
+                                *existing = value.clone();
+                            } else {
+                                built.push((key, value.clone()));
+                            }
+                        }
+                        for (key, value) in built {
+                            match key {
+                                StaticAssocSpreadKey::Positional(_) => {
+                                    positional.push((next_int_key, value));
+                                    next_int_key += 1;
+                                }
+                                StaticAssocSpreadKey::Named(name) => {
+                                    if named.iter().any(|(existing, _)| *existing == name) {
+                                        return None;
+                                    }
+                                    named.push((name, value));
+                                }
+                            }
                         }
                     }
                     _ => return None,
@@ -345,6 +369,7 @@ fn push_mixed_spread_entry(
 
 /// Classifies a single array literal key as either a positional (integer-like)
 /// key or a named (string) key according to PHP array-unpack semantics.
+#[derive(Clone, PartialEq, Eq)]
 enum StaticAssocSpreadKey {
     Positional(i64),
     Named(String),

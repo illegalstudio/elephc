@@ -223,3 +223,37 @@ echo ':', userExtra(...$names);
 "#);
     assert_eq!(out, "DCAFS:SpreadArity");
 }
+
+/// Nested spreads inside a static mixed literal renumber integer keys like PHP's array build
+/// before unpacking: `[...[5 => 7], 0 => 9]` builds `[0 => 9]` and unpacks as `9`, not `7, 9`.
+#[test]
+fn test_static_mixed_spread_renumbers_nested_integer_keys() {
+    let source = r#"<?php
+function f($x, $y = 0, $z = 0) { echo "$x,$y,$z|"; }
+f(...[...[5 => 7], 0 => 9, "z" => 2]);
+f(...[...[5 => 7], 0 => 9]);
+f(...[5 => 7, ...[0 => 9]]);
+f(...[1 => "p", 0 => "q"]);
+"#;
+    assert_eq!(compile_and_run(source), "9,0,2|9,0,0|7,9,0|p,q,0|");
+    assert_eq!(compile_and_run_tagged(source), "9,0,2|9,0,0|7,9,0|p,q,0|");
+}
+
+/// The same renumbering applies to `ReflectionClass::newInstanceArgs()` mixed literals on a
+/// by-reference constructor, where the static expansion runs (issue #3240 review): PHP builds
+/// `[0 => 9]` and passes `9,0,2`, not `7,9,2`.
+#[test]
+fn test_reflection_new_instance_args_renumbers_nested_spread_integer_keys() {
+    let source = r#"<?php
+class ReflectNestedSpreadByRef {
+    public function __construct(&$x, $y = 0, $z = 0) { echo "$x,$y,$z|"; }
+}
+class ReflectNestedSpreadTarget {
+    public function __construct($x, $y = 0, $z = 0) { echo "$x,$y,$z|"; }
+}
+(new ReflectionClass(ReflectNestedSpreadByRef::class))->newInstanceArgs([...[5 => 7], 0 => 9, "z" => 2]);
+(new ReflectionClass(ReflectNestedSpreadTarget::class))->newInstanceArgs([...[5 => 7], 0 => 9, "z" => 2]);
+"#;
+    assert_eq!(compile_and_run(source), "9,0,2|9,0,2|");
+    assert_eq!(compile_and_run_tagged(source), "9,0,2|9,0,2|");
+}
