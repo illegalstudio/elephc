@@ -667,6 +667,67 @@ mail(): Argument #2 ($subject) must not contain any null bytes
 "###);
 }
 
+/// Verifies the texts mail() builds are freed when they are too long for the shared buffer: headers,
+/// with a refused element before or after the long one, recipient, message, log line and extra
+/// parameters.
+#[test]
+fn test_core_mail_releases_texts_on_the_heap() {
+    let out = run_with_heap_debug(
+        r###"<?php
+function attempt(string $to, string $message, array|string $headers, string $params): string {
+    try { $answer = mail($to, "s", $message, $headers, $params) ? "sent" : "not sent"; } catch (\Throwable $e) { $answer = $e->getMessage(); }
+    // Whether a command line this long runs depends on the system: only the memory matters then.
+    return $params !== "" ? "attempted" : $answer;
+}
+class Report {
+    public function __construct(private array $call) {}
+    public function __toString(): string { echo attempt(...$this->call), "\n"; return ""; }
+}
+set_error_handler(function (int $no, string $msg): bool { if (strpos($msg, "newlines") !== false) echo "[$no] $msg\n"; return true; });
+$big = str_repeat("a", 400000 + $argc);
+// One call at a time keeps the texts alive together inside the 8 MiB heap.
+for ($i = 0; $i < 9; $i++) {
+    $call = match ($i) {
+        0 => ["to", "m", ["X" => ["bad\nvalue", $big]], ""],
+        1 => ["to", "m", ["X" => [$big, "bad\nvalue"]], ""],
+        2 => ["to", "m", ["X" => [$big, 5]], ""],
+        3 => ["to", "m", ["X" => [$big]], ""],
+        4 => ["to", "m", "X: $big", ""],
+        5 => ["to", "m", "X: $big\n\nY", ""],
+        6 => [$big, "m", [], ""],
+        7 => ["to", "$big\r\n", [], ""],
+        default => ["to", "m", [], $big],
+    };
+    // sprintf() holds all but 288 KB of the shared 8 MiB buffer open while `__toString()` calls
+    // mail(), so the texts mail() builds move to the heap.
+    echo strlen(sprintf("%'f8100000d%s", $argc, new Report($call))), "\n";
+}
+restore_error_handler();
+"###,
+        &[("sendmail_path", "cat > /dev/null"), ("mail.log", "/dev/null"), ("mail.cr_lf_mode", "lf")],
+    );
+    assert_eq!(out, r###"Header "X" contains LF character that is not allowed in the header
+8100000
+Header "X" contains LF character that is not allowed in the header
+8100000
+Header "X" must only contain values of type string, int found
+8100000
+sent
+8100000
+sent
+8100000
+[2] mail(): Multiple or malformed newlines found in additional_header
+not sent
+8100000
+sent
+8100000
+sent
+8100000
+attempted
+8100000
+"###);
+}
+
 /// Verifies `mail.log=syslog` sends the line to the system logger, here copied to stderr by
 /// `LOG_PERROR`, and creates no file of that name.
 #[test]

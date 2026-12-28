@@ -323,9 +323,16 @@ fn escape_extra(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("jnz {failed}"));                  // a refused command leaves no parameters
         }
     }
+    // -- keep a copy, because an error handler may reuse the scratch the text can sit in --
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_store_to_sp(ctx.emitter, pointer, OWNED_EXTRA);
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     store_field(ctx, MAIL_EXTRA);
-    abi::emit_store_to_sp(ctx.emitter, pointer, OWNED_EXTRA);
+    // -- a text too long for the scratch came in an owned heap block: free it --
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, OWNED_EXTRA);
+    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, REQUEST + MAIL_EXTRA);
+    abi::emit_store_to_sp(ctx.emitter, result, OWNED_EXTRA);
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&failed);
     abi::emit_load_int_immediate(ctx.emitter, length, 0);

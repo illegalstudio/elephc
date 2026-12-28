@@ -397,7 +397,13 @@ pub(super) fn emit_headers(emitter: &mut Emitter) {
     a.call("__rt_decref_hash");
     a.label("report");
     a.load(t0, STATUS);
-    a.bri(Cond::Ne, t0, HEADERS_OK, "publish");
+    a.bri(Cond::Eq, t0, HEADERS_OK, "join");
+    a.note("-- the elements after a refused one were still appended: drop their text --");
+    let descriptor = a.arg(0);
+    a.area(descriptor, BUFFER);
+    a.call("__rt_strbuf_release");
+    a.jmp("publish");
+    a.label("join");
     let descriptor = a.arg(0);
     a.area(descriptor, BUFFER);
     a.call("__rt_strbuf_finish");
