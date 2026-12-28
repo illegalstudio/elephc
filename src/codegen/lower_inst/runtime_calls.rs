@@ -121,6 +121,13 @@ pub(super) fn lower(
             abi::emit_call_label(ctx.emitter, "__rt_mixed_bit_not");
             store_if_result(ctx, inst)
         }
+        RuntimeCallTarget::MixedBitwise(operator) => lower_mixed_bitwise(ctx, inst, operator),
+        RuntimeCallTarget::StringBitwise(operator) => lower_string_bitwise(ctx, inst, operator),
+        RuntimeCallTarget::StringBitNot => {
+            ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+            abi::emit_call_label(ctx.emitter, "__rt_str_bit_not");
+            store_if_result(ctx, inst)
+        }
         RuntimeCallTarget::MixedCellResolveForWrite => lower_mixed_cell_resolve_for_write(ctx, inst),
         RuntimeCallTarget::MixedCellCopyForWrite => lower_mixed_cell_copy_for_write(ctx, inst),
         RuntimeCallTarget::ArrayUnpackToHash => lower_array_unpack_to_hash(ctx, inst),
@@ -341,6 +348,50 @@ fn lower_exception_chain(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
     abi::emit_pop_reg(ctx.emitter, pending_reg);
     abi::emit_call_label(ctx.emitter, "__rt_exception_chain");
     Ok(())
+}
+
+/// Passes two borrowed cells and the operator number to the run-time string/integer dispatch.
+fn lower_mixed_bitwise(
+    ctx: &mut FunctionContext<'_>, inst: &Instruction, operator: crate::ir::BitwiseOperator,
+) -> Result<()> {
+    let (left, right, code) = match ctx.emitter.target.arch {
+        crate::codegen::platform::Arch::AArch64 => ("x0", "x1", "x2"),
+        crate::codegen::platform::Arch::X86_64 => ("rdi", "rsi", "rdx"),
+    };
+    let result = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_result(expect_operand(inst, 1)?)?;
+    abi::emit_push_reg(ctx.emitter, result);
+    ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+    if left != result {
+        abi::emit_reg_move(ctx.emitter, left, result);
+    }
+    abi::emit_pop_reg(ctx.emitter, right);
+    abi::emit_load_int_immediate(ctx.emitter, code, operator.runtime_code());
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_bitwise");
+    store_if_result(ctx, inst)
+}
+
+/// Passes two borrowed strings to the operator's byte-wise routine.
+fn lower_string_bitwise(
+    ctx: &mut FunctionContext<'_>, inst: &Instruction, operator: crate::ir::BitwiseOperator,
+) -> Result<()> {
+    let (left, right) = (expect_operand(inst, 0)?, expect_operand(inst, 1)?);
+    match ctx.emitter.target.arch {
+        crate::codegen::platform::Arch::AArch64 => {
+            ctx.load_string_value_to_regs(left, "x1", "x2")?;
+            ctx.load_string_value_to_regs(right, "x3", "x4")?;
+        }
+        crate::codegen::platform::Arch::X86_64 => {
+            ctx.load_string_value_to_regs(left, "rax", "rdx")?;
+            ctx.load_string_value_to_regs(right, "rdi", "rsi")?;
+        }
+    }
+    abi::emit_call_label(ctx.emitter, match operator {
+        crate::ir::BitwiseOperator::And => "__rt_str_bit_and",
+        crate::ir::BitwiseOperator::Or => "__rt_str_bit_or",
+        crate::ir::BitwiseOperator::Xor => "__rt_str_bit_xor",
+    });
+    store_if_result(ctx, inst)
 }
 
 /// Retains actual boxed caller storage without overwriting its reference marker.

@@ -53,6 +53,28 @@ impl ArrayKeySort {
     }
 }
 
+/// PHP bitwise operator with a byte-wise string form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BitwiseOperator {
+    /// `&`, over the shorter string's length.
+    And,
+    /// `|`, over the longer string's length.
+    Or,
+    /// `^`, over the shorter string's length.
+    Xor,
+}
+
+impl BitwiseOperator {
+    /// Returns the operator number `__rt_mixed_bitwise` takes at run time.
+    pub fn runtime_code(self) -> i64 {
+        match self {
+            Self::And => 0,
+            Self::Or => 1,
+            Self::Xor => 2,
+        }
+    }
+}
+
 /// Physical argument storage retained independently of a runtime function's PHP signature.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RuntimeArgumentLayout {
@@ -170,6 +192,12 @@ pub enum RuntimeCallTarget {
     MixedCellClone,
     /// Complements a borrowed PHP value, preserving string bytes and implicit float diagnostics.
     MixedBitNot,
+    /// Combines two borrowed boxed values: byte by byte when both are strings, as integers otherwise.
+    MixedBitwise(BitwiseOperator),
+    /// Combines two borrowed strings byte by byte into an owned string.
+    StringBitwise(BitwiseOperator),
+    /// Flips every byte of a borrowed string into an owned string.
+    StringBitNot,
     /// Registers an owner after the supplied guard (zero means chain head), returning its guard token.
     ExceptionGuardOwned,
     /// Removes an owned-value guard without releasing the value on the normal path.
@@ -326,6 +354,18 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Heap(IrHeapKind::Mixed)],
                 result: IrType::Heap(IrHeapKind::Mixed),
             }),
+            RuntimeCallTarget::MixedBitwise(_) => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::Heap(IrHeapKind::Mixed), IrType::Heap(IrHeapKind::Mixed)],
+                result: IrType::Heap(IrHeapKind::Mixed),
+            }),
+            RuntimeCallTarget::StringBitwise(_) => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::Str, IrType::Str],
+                result: IrType::Str,
+            }),
+            RuntimeCallTarget::StringBitNot => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::Str],
+                result: IrType::Str,
+            }),
             RuntimeCallTarget::ExceptionGuardOwned => Some(RuntimeCallSignature::Polymorphic {
                 min_operands: 2,
                 max_operands: Some(2),
@@ -436,6 +476,13 @@ impl RuntimeCallTarget {
             }
             RuntimeCallTarget::MixedCellClone => "array.mixed_cell_clone",
             RuntimeCallTarget::MixedBitNot => "mixed.bit_not",
+            RuntimeCallTarget::MixedBitwise(BitwiseOperator::And) => "mixed.bit_and",
+            RuntimeCallTarget::MixedBitwise(BitwiseOperator::Or) => "mixed.bit_or",
+            RuntimeCallTarget::MixedBitwise(BitwiseOperator::Xor) => "mixed.bit_xor",
+            RuntimeCallTarget::StringBitwise(BitwiseOperator::And) => "string.bit_and",
+            RuntimeCallTarget::StringBitwise(BitwiseOperator::Or) => "string.bit_or",
+            RuntimeCallTarget::StringBitwise(BitwiseOperator::Xor) => "string.bit_xor",
+            RuntimeCallTarget::StringBitNot => "string.bit_not",
             RuntimeCallTarget::ExceptionGuardOwned => "exception.guard_owned",
             RuntimeCallTarget::ExceptionUnguardOwned => "exception.unguard_owned",
             RuntimeCallTarget::ExceptionUpdateArrayGuard => "exception.update_array_guard",

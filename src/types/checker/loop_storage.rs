@@ -534,7 +534,76 @@ fn infer_array_literal_element_storage(
         | ExprKind::ConstRef(_) => infer_value(item, env)
             .unwrap_or_else(|| crate::types::checker::infer_expr_type_syntactic(item))
             .codegen_repr(),
+        ExprKind::BitNot(_) => bitwise_storage_type(item, env, infer_value, objects),
+        ExprKind::BinaryOp { op, .. } if crate::types::bitwise::is_byte_wise(op) => {
+            bitwise_storage_type(item, env, infer_value, objects)
+        }
+        ExprKind::Ternary { .. } | ExprKind::ShortTernary { .. } | ExprKind::NullCoalesce { .. }
+        | ExprKind::Match { .. } if has_bitwise_arm(item) => {
+            let mut storage = PhpType::Never;
+            for arm in branch_arms(item) {
+                let next = infer_array_literal_element_storage(arm, env, infer_value, objects);
+                storage = merge_materialized_array_element(storage, next);
+            }
+            storage
+        }
         _ => crate::types::checker::infer_expr_type_syntactic(item).codegen_repr(),
+    }
+}
+
+/// Returns the expressions a branching expression may evaluate to, or none for any other kind.
+fn branch_arms(expr: &Expr) -> Vec<&Expr> {
+    match &expr.kind {
+        ExprKind::Ternary { then_expr, else_expr, .. } => vec![then_expr.as_ref(), else_expr.as_ref()],
+        ExprKind::ShortTernary { value, default } | ExprKind::NullCoalesce { value, default } => {
+            vec![value.as_ref(), default.as_ref()]
+        }
+        ExprKind::Match { arms, default, .. } => {
+            arms.iter().map(|(_, arm)| arm).chain(default.as_deref()).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Returns whether one of the values a branching expression gives is `&`, `|`, `^` or `~`.
+fn has_bitwise_arm(expr: &Expr) -> bool {
+    branch_arms(expr).into_iter().any(|arm| match &arm.kind {
+        ExprKind::BitNot(_) => true,
+        ExprKind::BinaryOp { op, .. } => crate::types::bitwise::is_byte_wise(op),
+        _ => has_bitwise_arm(arm),
+    })
+}
+
+/// Returns the storage of `&`, `|`, `^` or `~`: a string, a boxed value when only the run-time
+/// operands can tell, or an integer. The syntactic fallback would answer `int` for all of them,
+/// while EIR lowering decides from the operand types (`string_bitwise_type_for_ir`).
+fn bitwise_storage_type(
+    expr: &Expr,
+    env: &TypeEnv,
+    infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
+    objects: ObjectRelations<'_>,
+) -> PhpType {
+    let mut operand = |expr: &Expr| match &expr.kind {
+        // A declared `int|float` is boxed but never a string, so the type is kept as declared.
+        ExprKind::Variable(_) => array_cast_source_type_for_storage(expr, env, infer_value),
+        ExprKind::Ternary { .. } | ExprKind::ShortTernary { .. } | ExprKind::Match { .. }
+        | ExprKind::NullCoalesce { .. } => {
+            infer_value(expr, env).unwrap_or(PhpType::Mixed)
+        }
+        _ => infer_array_literal_element_storage(expr, env, infer_value, objects),
+    };
+    match &expr.kind {
+        ExprKind::BinaryOp { left, right, .. } => {
+            let (left_ty, right_ty) = (operand(left), operand(right));
+            crate::types::bitwise::string_result_type(left, &left_ty, right, &right_ty)
+                .unwrap_or(PhpType::Int)
+        }
+        ExprKind::BitNot(inner) => match operand(inner).codegen_repr() {
+            PhpType::Str => PhpType::Str,
+            PhpType::Mixed => PhpType::Mixed,
+            _ => PhpType::Int,
+        },
+        _ => PhpType::Int,
     }
 }
 

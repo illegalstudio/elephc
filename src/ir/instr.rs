@@ -220,7 +220,8 @@ impl Instruction {
                     RuntimeCallTarget::UnaryString(_) | RuntimeCallTarget::StringOffsetSet,
                 )) => true,
                 Some(Immediate::RuntimeCall(
-                    RuntimeCallTarget::ExecutablePath | RuntimeCallTarget::ThrowableToString,
+                    RuntimeCallTarget::ExecutablePath | RuntimeCallTarget::ThrowableToString
+                    | RuntimeCallTarget::StringBitwise(_) | RuntimeCallTarget::StringBitNot,
                 )) => true,
                 Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(target))) => matches!(
                     target.result_ownership(),

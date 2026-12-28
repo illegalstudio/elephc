@@ -361,6 +361,10 @@ impl CounterProof {
                     // the same fast path the explicit-cast form already produces. Keeping the
                     // counter scalar avoids boxing every loop iteration just to unbox it again.
                     Op::RuntimeCall if runtime_call_accepts_integer_counter(inst, value) => {}
+                    // `$i ^ $j` borrows its operands. Only the lowering trial accepts it: once the
+                    // counter is proven, the replay emits the raw integer operator instead.
+                    Op::RuntimeCall if readonly_calls.is_some() && matches!(inst.immediate,
+                        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::MixedBitwise(_)))) => {}
                     _ if readonly_calls.is_some_and(|calls| {
                         calls.get(&id).is_some_and(|positions| {
                             inst.operands.iter().enumerate()
@@ -640,6 +644,15 @@ impl CounterProof {
                             Op::RuntimeCall | Op::ArrayPush | Op::MethodCall))
                 {
                     let operands = function.instructions[id.as_raw() as usize].operands.clone();
+                    // `MixedBitwise` takes boxed operands, so its copy is a box of the scalar. Only
+                    // the discarded storage trial meets that target.
+                    let boxed = matches!(function.instructions[id.as_raw() as usize].immediate,
+                        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::MixedBitwise(_))));
+                    let (op, ir_type, php_type, ownership) = if boxed {
+                        (Op::MixedBox, IrType::Heap(IrHeapKind::Mixed), PhpType::Mixed, Ownership::Owned)
+                    } else {
+                        (Op::Move, IrType::I64, PhpType::Int, Ownership::NonHeap)
+                    };
                     for (position, source) in operands.into_iter().enumerate() {
                         if !self.scalar_values.contains(&source) {
                             continue;
@@ -647,9 +660,9 @@ impl CounterProof {
                         let copy_id = InstId::from_raw(function.instructions.len() as u32);
                         let value = ValueId::from_raw(function.values.len() as u32);
                         function.values.push(Value {
-                            ir_type: IrType::I64,
-                            php_type: PhpType::Int,
-                            ownership: Ownership::NonHeap,
+                            ir_type,
+                            php_type: php_type.clone(),
+                            ownership,
                             def: ValueDef::Instruction {
                                 block: function.blocks[block_index].id,
                                 index: rewritten.len() as u32,
@@ -657,14 +670,14 @@ impl CounterProof {
                             },
                         });
                         function.instructions.push(Instruction::new(
-                            Op::Move,
+                            op,
                             vec![source],
                             None,
                             Some(value),
-                            IrType::I64,
-                            PhpType::Int,
-                            Ownership::NonHeap,
-                            Op::Move.default_effects(),
+                            ir_type,
+                            php_type.clone(),
+                            ownership,
+                            op.default_effects(),
                             None,
                         ));
                         rewritten.push(copy_id);

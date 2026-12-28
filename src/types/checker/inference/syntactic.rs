@@ -581,8 +581,13 @@ pub fn infer_expr_type_syntactic(expr: &Expr) -> PhpType {
             | BinOp::Or
             | BinOp::Xor => PhpType::Bool,
             BinOp::Concat => PhpType::Str,
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                crate::types::bitwise::syntactic_result_type(left, right)
+            }
             _ => PhpType::Int,
         },
+        // `~` on a string flips every byte and stays a string.
+        ExprKind::BitNot(_) if crate::types::bitwise::is_syntactic_string(expr) => PhpType::Str,
         ExprKind::InstanceOf { .. } => PhpType::Bool,
         // `!` always yields a bool, as the checker and `lower_not` type it; the `int` default
         // made a merge of `!$flag` with an int collapse into an int slot.

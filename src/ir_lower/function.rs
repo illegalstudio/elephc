@@ -3174,6 +3174,18 @@ fn direct_closure_return_expr_type(
         if let Some(plan) = crate::types::object_operators::binary_plan(op, &left_ty, &right_ty) {
             return plan.result_type(op);
         }
+        if crate::types::bitwise::is_byte_wise(op) {
+            if let Some(ty) = crate::types::bitwise::string_result_type(left, &left_ty, right, &right_ty) {
+                return ty;
+            }
+        }
+    }
+    if let ExprKind::BitNot(inner) = &expr.kind {
+        match direct_closure_return_expr_type(inner, captures, params, ctx).codegen_repr() {
+            PhpType::Str => return PhpType::Str,
+            PhpType::Mixed | PhpType::Union(_) => return PhpType::Mixed,
+            _ => {}
+        }
     }
     if let ExprKind::PropertyAccess { object, property } = &expr.kind {
         let receiver_name = match &object.kind {

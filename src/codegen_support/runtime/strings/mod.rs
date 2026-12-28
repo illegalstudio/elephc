@@ -67,6 +67,7 @@ mod strpbrk;
 mod stripos;
 mod strripos;
 mod str_repeat;
+mod str_bitwise;
 mod strrev;
 mod str_rot13;
 mod chr;
@@ -263,6 +264,7 @@ pub use strripos::emit_strripos;
 /// Emit case-insensitive string position lookup (last occurrence).
 pub use str_repeat::emit_str_repeat;
 /// Emit string repeat helper.
+pub use str_bitwise::emit_str_bitwise;
 pub use strrev::emit_strrev;
 pub use str_rot13::emit_str_rot13;
 /// Emit string reverse helper.

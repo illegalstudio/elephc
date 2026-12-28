@@ -9,6 +9,7 @@
 //! - `^` and `&` cover the shorter operand's length, `|` the longer one's (the shorter padded with
 //!   NUL bytes), and `~` flips every byte; the checker used to refuse two strings.
 //! - Results print through `bin2hex()` so every byte shows; expected output is reference PHP 8.5's.
+//! - `mixed` operands choose the string or the integer form from their run-time values.
 //! - Operands come from locals, parameters, compound assignment and a loop, so neither constant
 //!   folding nor one storage shape decides the result.
 
@@ -78,4 +79,224 @@ echo $sum, ' ', bin2hex(substr($key, 0, 2)), "\n";
     assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
     assert_eq!(out.stdout, "2000 6b6b\n", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Untyped, nullable and union operands: two strings work byte by byte, other pairs as integers.
+#[test]
+fn test_string_bitwise_mixed_operands_pick_the_form_at_run_time() {
+    let out = compile_and_run(
+        r#"<?php
+function both($a, $b): mixed { return $a ^ $b; }
+function nullable(?string $a, string|int $b): mixed { return $a & $b; }
+function flip(mixed $a): mixed { return ~$a; }
+var_dump(bin2hex(both("ab", "  ")), both(5, 3), both("5", 3), both(true, "6"));
+var_dump(bin2hex(nullable("abc", "ab")), nullable("7", 3));
+var_dump(bin2hex(flip("ab")), flip(5));
+foreach ([null, true, [1], new stdClass] as $bad) {
+    try { flip($bad); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert_eq!(out, r##"string(4) "4142"
+int(6)
+int(6)
+int(7)
+string(4) "6162"
+int(3)
+string(4) "9e9d"
+int(-6)
+Cannot perform bitwise not on null
+Cannot perform bitwise not on true
+Cannot perform bitwise not on array
+Cannot perform bitwise not on stdClass
+"##);
+}
+
+/// Literals, properties, constants, branches and closures store the string, not an integer.
+#[test]
+fn test_string_bitwise_results_keep_their_type_in_storage() {
+    let out = compile_and_run(
+        r#"<?php
+class Mask {
+    const BASE = "ab" ^ "  ";
+    public $any;
+    public string $text = "";
+    public array $list = [];
+    function __construct(string $a, string $b) {
+        $this->any = $a ^ $b;
+        $this->text = $a | $b;
+        $this->list["and"] = $a & $b;
+        $this->list[] = ~$a;
+        $this->text &= "__";
+        $this->any |= "    ";
+    }
+}
+define("KEY", "ab");
+const PADDED = "a" | "\x00b";
+$a = str_repeat("a", $argc);
+$b = str_repeat("B", $argc);
+$mask = new Mask($a, $b);
+var_dump($mask->any, $mask->text, bin2hex($mask->list["and"] . $mask->list[0]), Mask::BASE, PADDED, bin2hex(KEY ^ $a));
+$map = ["k" => $a | $b, "n" => ["m" => $a ^ $b]];
+$list = [$a & $b, 5 & $argc];
+var_dump($map["k"], $map["n"]["m"], $list);
+$chosen = $argc > 0 ? $a ^ $b : 7;
+$matched = match (true) { $argc > 5 => 1, default => $a | "  " };
+$join = fn($x, $y) => $x | $y;
+var_dump($chosen, $matched, $join($a, $b), bin2hex($a ^ $a));
+[$first, [$second]] = [$a ^ $b, [$a | $b]];
+var_dump($first, $second, strlen($a ^ $b) . ":" . ($a | $b));
+"#,
+    );
+    assert_eq!(out, r##"string(4) "#   "
+string(1) "C"
+string(4) "409e"
+string(2) "AB"
+string(2) "ab"
+string(2) "00"
+string(1) "c"
+string(1) "#"
+array(2) {
+  [0]=>
+  string(1) "@"
+  [1]=>
+  int(1)
+}
+string(1) "#"
+string(2) "a "
+string(1) "c"
+string(2) "00"
+string(1) "#"
+string(1) "c"
+string(3) "1:c"
+"##);
+}
+
+/// Lengths around the eight-byte step of the native routine, and a long string.
+#[test]
+fn test_string_bitwise_long_strings_cover_every_length() {
+    let out = compile_and_run(
+        r#"<?php
+foreach ([1, 7, 8, 9, 15, 16, 17, 1000] as $n) {
+    $a = str_repeat("aZ3", $n);
+    $b = str_repeat("\x0f\xf0", $n);
+    $short = substr($b, 0, $n);
+    echo $n, ' ', md5($a ^ $b), ' ', md5($a & $short), ' ', md5($a | $short), ' ', md5($short | $a), ' ', md5(~$a), "\n";
+}
+"#,
+    );
+    assert_eq!(out, r##"1 64d72c86356e3382316c9650e8f4646f 55a54008ad1ba589aa210d2629c1df41 04c9427bcd7d93c0a28a585bc288c485 04c9427bcd7d93c0a28a585bc288c485 e3d5885eeb1e7f6ee072dac7dd2455c6
+7 bb188c24ced1ac1f748848bd99d8d296 316c4d95f55c00cd2c8944477b471516 646d98d54e25db971c4609ae086e9722 646d98d54e25db971c4609ae086e9722 5023e00e0b317d6c7387fd3f6f9ee4b7
+8 9995adbd3176a302cff5eaaec16a67ea 5470be6b09d568968ab128a193940507 2c9c06ec20e1628416e40bfc51d8cbc8 2c9c06ec20e1628416e40bfc51d8cbc8 fcd15b85482b6526a0c1de4e406b9276
+9 a20e021655f6f29ddf09a7790273299b 4920674c085cc009e976eb533af892e3 8d54a24aa1290253f75752ae27b30655 8d54a24aa1290253f75752ae27b30655 157b8f8a18c21aaebaccf3bfb34be882
+15 e13e4e262e15174c9619c7d7b1b7b140 b76a1ce296b256c68e984a28a2858845 b2da3b769ef95dabda715e3511855254 b2da3b769ef95dabda715e3511855254 db13184d75b5639eda8f609f4f5f66fb
+16 e2ec114dbc33f15b89aa40c0101a6800 b651f2aa089c848900381c94f1d892af 1468e7c21f7fe9f565957c760a69f736 1468e7c21f7fe9f565957c760a69f736 a227f447ab2aa715d3935a8b2d873fe3
+17 ff9e01b6ec5785abed019045b6e46448 c7c1afcd104e860eed68d47745c8da38 5024c9b5c790c2b5e927dd75d41a1217 5024c9b5c790c2b5e927dd75d41a1217 7f422c8037c7ac4b2ad39f1ffb00b8d9
+1000 96987afd5a7c76828c47af97099b1ad4 6f04a1e79f90e87a40a345893efbc8fa 181137e34408dce4b605f053229c559a 181137e34408dce4b605f053229c559a 2519461b0c9889487487998e31fed477
+"##);
+}
+
+/// `eval()` applies the same rule to its boxed values.
+#[test]
+fn test_string_bitwise_in_eval_works_on_strings() {
+    let out = compile_and_run(
+        r#"<?php
+$a = "ab";
+$b = "  x";
+eval('$r = [$a ^ $b, $a | $b, $a & $b, bin2hex(~$a), 5 ^ 3, "6" & 3]; $a ^= "  ";');
+var_dump($r, $a);
+"#,
+    );
+    assert_eq!(out, r##"array(6) {
+  [0]=>
+  string(2) "AB"
+  [1]=>
+  string(3) "abx"
+  [2]=>
+  string(2) "  "
+  [3]=>
+  string(4) "9e9d"
+  [4]=>
+  int(6)
+  [5]=>
+  int(2)
+}
+string(2) "AB"
+"##);
+}
+
+/// Boxed operands, stored results and a conversion that throws release everything.
+#[test]
+fn test_string_bitwise_mixed_results_leave_no_leak() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function both(mixed $a, mixed $b): mixed { return $a ^ $b; }
+function refuse(mixed $a): mixed { return ~$a; }
+$total = 0;
+for ($i = 0; $i < 40; $i++) {
+    $a = str_repeat("a", 30 + $i);
+    $b = str_repeat("b", 32);
+    $row = ["x" => both($a, $b), "y" => $a | $b, "z" => both($i, 3)];
+    $total += strlen($row["x"]) + strlen($row["y"]) + $row["z"];
+    try { refuse([$a]); } catch (TypeError $e) { $total++; }
+}
+echo $total, "\n";
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, r#"4080
+"#, "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An array literal rebuilt in a loop keeps the element storage its first read was compiled for,
+/// whether the operator is the element itself, an operand or a branch of it.
+#[test]
+fn test_string_bitwise_elements_of_an_array_rebuilt_in_a_loop() {
+    let out = compile_and_run(
+        r##"<?php
+function xors(mixed $a, mixed $b) { $row = [0]; for ($i = 0; $i < 2; $i++) { echo $row[0], ","; $row = [$a ^ $b]; } echo "\n"; }
+xors(5, 3); xors("ab", "  ");
+function keyed(mixed $a, mixed $b) { $row = ["k" => 0]; for ($i = 0; $i < 2; $i++) { echo $row["k"], ","; $row = ["k" => $a & $b]; } echo "\n"; }
+keyed(6, 3); keyed("ab", "ab");
+function flipped(mixed $a) { $row = ["k" => 0]; for ($i = 0; $i < 2; $i++) { echo $row["k"], ","; $row = ["k" => ~$a]; } echo "\n"; }
+flipped(5); flipped(~"no");
+function chosen(mixed $a, mixed $b, bool $c) { $row = ["k" => 0]; for ($i = 0; $i < 2; $i++) { echo $row["k"], ","; $row = ["k" => $c ? $a | $b : 7]; } echo "\n"; }
+chosen(6, 1, true); chosen("a", "b", true); chosen(6, 1, false);
+function nested(mixed $a, mixed $b) { $row = ["k" => 0]; for ($i = 0; $i < 2; $i++) { echo $row["k"], ","; $row = ["k" => ($a ^ $b) ^ $b]; } echo "\n"; }
+nested(6, 1); nested("ab", "xy");
+function floats(int|float $a, mixed $b) { $row = ["k" => 0]; for ($i = 0; $i < 2; $i++) { echo $row["k"], ","; $row = ["k" => $a ^ $b]; } echo "\n"; }
+floats(6, 1);
+function matched(mixed $a, mixed $b, int $c) { $row = ["k" => 0]; for ($i = 0; $i < 2; $i++) { echo $row["k"], ","; $row = ["k" => match ($c) { 1 => $a ^ $b, 2 => $c > 5 ? ~$a : $a & $b, default => 7 }]; } echo "\n"; }
+matched("ab", "  ", 1); matched("ab", "ab", 2); matched(6, 1, 3);
+"##,
+    );
+    assert_eq!(out, r##"0,6,
+0,AB,
+0,2,
+0,ab,
+0,-6,
+0,no,
+0,7,
+0,c,
+0,7,
+0,6,
+0,ab,
+0,7,
+0,AB,
+0,ab,
+0,7,
+"##);
+}
+
+/// Typing a chain must not type its operands twice per level: this one would never finish.
+#[test]
+fn test_string_bitwise_long_chain_compiles_in_linear_time() {
+    let chain = vec!["$n"; 60].join(" | ");
+    let sums = vec!["$n"; 60].join(" + ");
+    let out = compile_and_run(&format!(
+        r##"<?php function f(int $n) {{ return [{chain}, ($n > 5 ? {chain} : 7), ({sums}) ^ $n]; }}
+echo implode(",", f($argc));"##
+    ));
+    assert_eq!(out, "1,7,61");
 }

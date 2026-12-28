@@ -9,6 +9,15 @@
 
 use super::*;
 
+/// Returns the bytes of a fake string cell, or `None` for any other value.
+fn fake_string_bytes(value: &FakeValue) -> Option<&[u8]> {
+    match value {
+        FakeValue::String(value) => Some(value.as_bytes()),
+        FakeValue::Bytes(value) => Some(value),
+        _ => None,
+    }
+}
+
 impl FakeOps {
     /// Casts a fake runtime cell to a fake integer cell.
     pub(super) fn runtime_cast_int(
@@ -194,15 +203,30 @@ impl FakeOps {
         let multiplier = 10_f64.powf(precision as f64);
         self.float((value * multiplier).round() / multiplier)
     }
-    /// Applies fake integer bitwise and shift operations for interpreter tests.
+    /// Applies fake bitwise and shift operations: byte by byte on two strings, else on integers.
     pub(super) fn runtime_bitwise(
         &mut self,
         op: EvalBinOp,
         left: RuntimeCellHandle,
         right: RuntimeCellHandle,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        let left = self.fake_int(&self.get(left));
-        let right = self.fake_int(&self.get(right));
+        let (left, right) = (self.get(left), self.get(right));
+        if let (Some(left), Some(right)) = (fake_string_bytes(&left), fake_string_bytes(&right)) {
+            let byte = |bytes: &[u8], index: usize| bytes.get(index).copied().unwrap_or(0);
+            let shorter = left.len().min(right.len());
+            let bytes: Option<Vec<u8>> = match op {
+                EvalBinOp::BitAnd => Some((0..shorter).map(|i| left[i] & right[i]).collect()),
+                EvalBinOp::BitXor => Some((0..shorter).map(|i| left[i] ^ right[i]).collect()),
+                EvalBinOp::BitOr => Some((0..left.len().max(right.len()))
+                    .map(|i| byte(left, i) | byte(right, i)).collect()),
+                _ => None,
+            };
+            if let Some(bytes) = bytes {
+                return self.string_bytes_value(&bytes);
+            }
+        }
+        let left = self.fake_int(&left);
+        let right = self.fake_int(&right);
         let value = match op {
             EvalBinOp::BitAnd => left & right,
             EvalBinOp::BitOr => left | right,

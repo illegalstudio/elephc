@@ -207,6 +207,9 @@ a different order are therefore not strictly equal.
 | `<<` | `$a << $b` | Left shift. A shift count of 64 or more yields `0`; a negative count raises a catchable `ArithmeticError` ("Bit shift by negative number"). |
 | `>>` | `$a >> $b` | Arithmetic right shift. A shift count of 64 or more yields `0` for a non-negative value and `-1` for a negative one; a negative count raises a catchable `ArithmeticError`. |
 
+When an operand's type is only known at run time (an untyped or `mixed` parameter, `?string`,
+`int|string`), its value decides: two strings work byte by byte, and any other pair as integers.
+
 ## Logical
 
 | Operator | Example | Notes |

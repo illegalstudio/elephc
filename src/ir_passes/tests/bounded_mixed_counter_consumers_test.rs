@@ -46,3 +46,28 @@ fn bounded_mixed_counter_storage_preserves_comparison_partners() {
         }
     }
 }
+
+/// `$i ^ $x` reads the counter without keeping it boxed: the trial re-boxes the scalar for the
+/// operator's boxed signature, so the counter is still proven.
+#[test]
+fn bounded_mixed_counter_storage_accepts_a_mixed_bitwise_reader() {
+    use crate::ir::{BitwiseOperator, Effects, Immediate, RuntimeCallTarget};
+    let mixed = IrType::Heap(IrHeapKind::Mixed);
+    let mut function = counter(CmpPredicate::Slt, 1, 0, false);
+    let body = function.blocks[2].id;
+    let body_term = function.blocks[2].terminator.take().unwrap();
+    {
+        let mut b = Builder::new(&mut function);
+        b.position_at_end(body);
+        let slot = LocalSlotId::from_raw(1);
+        let left = b.emit_load_local(slot, mixed, PhpType::Mixed);
+        let right = b.emit_load_local(slot, mixed, PhpType::Mixed);
+        b.emit_with_effects(Op::RuntimeCall, vec![left, right],
+            Some(Immediate::RuntimeCall(RuntimeCallTarget::MixedBitwise(BitwiseOperator::Xor))),
+            mixed, PhpType::Mixed, Ownership::Owned, Effects::all(), None);
+        b.terminate(body_term);
+    }
+    assert!(validate_function(&function).is_ok(), "{:?}", validate_function(&function));
+    let proven = crate::ir_passes::prove_integer_slots(&function, &mut DataPool::default(), &HashMap::new());
+    assert!(proven.slots.contains(&LocalSlotId::from_raw(1)));
+}

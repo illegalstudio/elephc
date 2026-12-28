@@ -20,7 +20,8 @@ use super::*;
 /// division. `+`, `-`, and `*` of floats are floats. Two ints stay `int` for the overflow-free
 /// identities and are boxed otherwise.
 ///
-/// Array union is chosen before this helper, from the already-lowered values. Unary `~` is
+/// Array union is chosen before this helper, from the already-lowered values, and so are `&`, `|`
+/// and `^` on operands that may be strings ([`crate::types::bitwise`]). Unary `~` is
 /// [`super::unary_logic::int_unary_result_type`]: an int is `int`, and any other operand is the
 /// mixed runtime call.
 pub(super) fn numeric_binary_result_type(
@@ -263,23 +264,14 @@ fn lower_numeric_binary_values(
         op,
         BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight
     ) {
-        let (lhs, rhs) = coerce_bitwise_operands(ctx, lhs, rhs, left, right, expr);
-        let iop = match op {
-            BinOp::BitAnd => Op::IBitAnd,
-            BinOp::BitOr => Op::IBitOr,
-            BinOp::BitXor => Op::IBitXor,
-            BinOp::ShiftLeft => Op::IShl,
-            BinOp::ShiftRight => Op::IShrA,
-            _ => Op::RuntimeCall,
-        };
-        return ctx.emit_value(
-            iop,
-            vec![lhs.value, rhs.value],
-            None,
-            numeric_ty,
-            arithmetic_effects(iop, right),
-            Some(expr.span),
-        );
+        let integer = |ctx: &mut LoweringContext<'_, '_>| lower_integer_bitwise(ctx, lhs, op, rhs, left, right, expr);
+        let native_cast = needs_native_int_cast(ctx, lhs, rhs);
+        if let Some(result) = crate::ir_lower::string_bitwise::lower_dynamic(
+            ctx, lhs, op, rhs, (left, right, expr), native_cast, integer,
+        ) {
+            return result;
+        }
+        return lower_integer_bitwise(ctx, lhs, op, rhs, left, right, expr);
     }
     if let Some(mixed_op) = mixed_numeric_op(op) {
         if should_use_mixed_numeric_binop(lhs.ir_type, rhs.ir_type) {
@@ -384,6 +376,34 @@ fn lower_numeric_binary_values(
     )
 }
 
+/// Lowers a bitwise operator or shift on integers, converting both operands first.
+fn lower_integer_bitwise(
+    ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, op: &BinOp, rhs: LoweredValue,
+    left: &Expr, right: &Expr, expr: &Expr,
+) -> LoweredValue {
+    let (lhs, rhs) = coerce_bitwise_operands(ctx, lhs, rhs, left, right, expr);
+    let iop = match op {
+        BinOp::BitAnd => Op::IBitAnd,
+        BinOp::BitOr => Op::IBitOr,
+        BinOp::BitXor => Op::IBitXor,
+        BinOp::ShiftLeft => Op::IShl,
+        BinOp::ShiftRight => Op::IShrA,
+        _ => Op::RuntimeCall,
+    };
+    ctx.emit_value(iop, vec![lhs.value, rhs.value], None, PhpType::Int,
+        arithmetic_effects(iop, right), Some(expr.span))
+}
+
+/// Returns whether an operand may be an object of a class with its own integer conversion.
+fn needs_native_int_cast(ctx: &LoweringContext<'_, '_>, lhs: LoweredValue, rhs: LoweredValue) -> bool {
+    let native_casts = ctx.classes.keys().any(|name| {
+        elephc_builtin_contract::lookup_class(name).and_then(|class| class.operators)
+            .and_then(|operators| operators.cast_method(elephc_builtin_contract::ObjectCast::Int)).is_some()
+    });
+    native_casts && (object_operators::can_contain_object(&ctx.builder.value_php_type(lhs.value))
+        || object_operators::can_contain_object(&ctx.builder.value_php_type(rhs.value)))
+}
+
 /// Keeps both operands rooted until native integer adapters have finished borrowing them.
 fn coerce_bitwise_operands(
     ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, rhs: LoweredValue,
@@ -391,13 +411,7 @@ fn coerce_bitwise_operands(
 ) -> (LoweredValue, LoweredValue) {
     // Publishing scalar checked boxes changes their producer chain and blocks numeric
     // fusion. A program without native integer casts keeps its ordinary coercion path.
-    let native_casts = ctx.classes.keys().any(|name| {
-        elephc_builtin_contract::lookup_class(name).and_then(|class| class.operators)
-            .and_then(|operators| operators.cast_method(elephc_builtin_contract::ObjectCast::Int)).is_some()
-    });
-    let possible_object = object_operators::can_contain_object(&ctx.builder.value_php_type(lhs.value))
-        || object_operators::can_contain_object(&ctx.builder.value_php_type(rhs.value));
-    if !native_casts || !possible_object {
+    if !needs_native_int_cast(ctx, lhs, rhs) {
         return (coerce_to_int(ctx, lhs, left), coerce_to_int(ctx, rhs, right));
     }
     let pins = pin_in_flight_owners(ctx, &[lhs.value, rhs.value], expr.span);

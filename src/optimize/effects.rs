@@ -69,6 +69,16 @@ fn may_hold_array_operand(expr: &Expr) -> bool {
         )
 }
 
+/// Returns whether `~` may meet a value PHP refuses with a `TypeError`: only `int`, `float` and
+/// `string` have a complement. This pass sees no types, so just a literal or a cast rules it out.
+pub(super) fn bit_not_may_throw(operand: &Expr) -> bool {
+    !matches!(
+        &operand.kind,
+        ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_) | ExprKind::StringLiteral(_)
+            | ExprKind::Cast { target: CastType::Int | CastType::Float | CastType::String, .. }
+    )
+}
+
 /// Excludes literal scalar operands while retaining operations that can dispatch object handlers.
 pub(super) fn internal_arithmetic_candidate(left: &Expr, op: &BinOp, right: &Expr) -> bool {
     matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow)
@@ -403,7 +413,8 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
         }
         ExprKind::Negate(inner) | ExprKind::BitNot(inner) => {
             let effect = expr_effect(inner);
-            if internal_object_operators_available() && !literal_scalar_operand(inner) {
+            if (internal_object_operators_available() && !literal_scalar_operand(inner))
+                || (matches!(expr.kind, ExprKind::BitNot(_)) && bit_not_may_throw(inner)) {
                 effect.with_may_throw()
             } else { effect }
         }

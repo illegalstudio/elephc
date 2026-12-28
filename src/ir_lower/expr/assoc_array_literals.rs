@@ -453,6 +453,10 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
         | ExprKind::DynamicPropertyAccess { .. }
         | ExprKind::NewDynamic { .. }
         | ExprKind::Pipe { .. } => PhpType::Mixed,
+        ExprKind::BinaryOp { .. } | ExprKind::BitNot(_) => {
+            super::array_cast_source::string_bitwise_type_for_ir(ctx, value)
+                .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value)))
+        }
         _ => ir_array_storage_type(infer_expr_type_syntactic(value)),
     }
 }

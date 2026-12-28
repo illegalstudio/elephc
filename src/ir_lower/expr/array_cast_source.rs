@@ -159,9 +159,33 @@ fn negate_source_type(ctx: &LoweringContext<'_, '_>, inner: &Expr) -> PhpType {
 /// Returns the type of `~`, using the same rule as `lower_int_unary`.
 ///
 /// An int or bool is an `i64` complement. A float is not coerced to int here, so the result
-/// is the mixed runtime call rather than `int`.
+/// is the mixed runtime call rather than `int`. A string stays a string, every byte flipped.
 fn bitnot_source_type(ctx: &LoweringContext<'_, '_>, inner: &Expr) -> PhpType {
-    int_unary_result_type(value_ir_type(&array_cast_source_type_for_ir(ctx, inner)))
+    match array_cast_source_type_for_ir(ctx, inner) {
+        PhpType::Str => PhpType::Str,
+        operand => int_unary_result_type(value_ir_type(&operand)),
+    }
+}
+
+/// Returns the type of `&`, `|`, `^` or `~` when its operands may hold strings.
+///
+/// The syntactic fallback cannot see a variable's type and answers `int`, which made an array
+/// literal or a branch merge store the string result as an integer. `None` leaves an integer
+/// result, or any other expression, to the caller.
+pub(super) fn string_bitwise_type_for_ir(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> Option<PhpType> {
+    match &expr.kind {
+        ExprKind::BinaryOp { left, op, right } if crate::types::bitwise::is_byte_wise(op) => {
+            let left_ty = array_cast_source_type_for_ir(ctx, left);
+            let right_ty = array_cast_source_type_for_ir(ctx, right);
+            crate::types::bitwise::string_result_type(left, &left_ty, right, &right_ty)
+        }
+        ExprKind::BitNot(inner) => match array_cast_source_type_for_ir(ctx, inner).codegen_repr() {
+            PhpType::Str => Some(PhpType::Str),
+            PhpType::Mixed | PhpType::Union(_) => Some(PhpType::Mixed),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Returns the type of a binary operator from the operand types lowering will see.
@@ -173,6 +197,11 @@ fn binary_source_type(
     expr: &Expr,
 ) -> PhpType {
     match op {
+        // Every pair without a string form gives an integer. Asking the numeric rule instead would
+        // type both operands a second time, which doubles the work at each level of a chain.
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+            string_bitwise_type_for_ir(ctx, expr).unwrap_or(PhpType::Int)
+        }
         BinOp::Concat => PhpType::Str,
         BinOp::Eq
         | BinOp::NotEq
@@ -192,11 +221,11 @@ fn binary_source_type(
         | BinOp::Div
         | BinOp::Mod
         | BinOp::Pow
-        | BinOp::BitAnd
-        | BinOp::BitOr
-        | BinOp::BitXor
         | BinOp::ShiftLeft
-        | BinOp::ShiftRight => numeric_binary_php_type(ctx, left, op, right, expr),
+        | BinOp::ShiftRight => numeric_binary_php_type(
+            &array_cast_source_type_for_ir(ctx, left), left, op,
+            &array_cast_source_type_for_ir(ctx, right), right, expr,
+        ),
         BinOp::NullCoalesce => PhpType::Mixed,
     }
 }
@@ -208,9 +237,9 @@ fn array_add_source_type(
     right: &Expr,
     expr: &Expr,
 ) -> PhpType {
-    let left_ty = array_cast_source_type_for_ir(ctx, left).codegen_repr();
-    let right_ty = array_cast_source_type_for_ir(ctx, right).codegen_repr();
-    let united = match (&left_ty, &right_ty) {
+    let left_ty = array_cast_source_type_for_ir(ctx, left);
+    let right_ty = array_cast_source_type_for_ir(ctx, right);
+    let united = match (&left_ty.codegen_repr(), &right_ty.codegen_repr()) {
         (PhpType::Array(left_elem), PhpType::Array(right_elem)) => {
             indexed_array_union_element_type(left_elem, right_elem)
                 .map(|elem_ty| PhpType::Array(Box::new(elem_ty)))
@@ -248,7 +277,7 @@ fn array_add_source_type(
         }
         _ => None,
     };
-    united.unwrap_or_else(|| numeric_binary_php_type(ctx, left, &BinOp::Add, right, expr))
+    united.unwrap_or_else(|| numeric_binary_php_type(&left_ty, left, &BinOp::Add, &right_ty, right, expr))
 }
 
 /// Returns the PHP type `lower_numeric_binary` stamps, from the operand types it will see.
@@ -256,14 +285,15 @@ fn array_add_source_type(
 /// `%` and the bitwise operators are decided before the float check, so a float operand still
 /// produces `int`. `/` and `**` follow the same helper, including float division of two ints.
 fn numeric_binary_php_type(
-    ctx: &LoweringContext<'_, '_>,
+    left_ty: &PhpType,
     left: &Expr,
     op: &BinOp,
+    right_ty: &PhpType,
     right: &Expr,
     expr: &Expr,
 ) -> PhpType {
-    let lhs = value_ir_type(&array_cast_source_type_for_ir(ctx, left));
-    let rhs = value_ir_type(&array_cast_source_type_for_ir(ctx, right));
+    let lhs = value_ir_type(left_ty);
+    let rhs = value_ir_type(right_ty);
     numeric_binary_result_type(
         op,
         lhs,

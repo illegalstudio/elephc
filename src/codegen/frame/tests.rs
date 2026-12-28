@@ -176,7 +176,6 @@ fn compiler_helpers_are_not_recognized_by_method_name_alone() {
         ("__elephc_sodium_fail", true),
         ("__ELEPHC_SODIUM_FAIL", true),
         ("__eir_boxed_operator@div", true),
-        ("__eir_string_bitwise@and", true),
         ("__elephcCustom", false),
         ("__eir_custom", false),
         ("User::__elephcCustom", false),

@@ -27,6 +27,16 @@ fn test_nan_string_cast_effects_preserve_callbacks() {
     assert!(!expr_is_observable(&finite));
 }
 
+/// `~` refuses a value without a complement, so only an operand known to have one cannot throw.
+#[test]
+fn test_bit_not_effects_keep_the_type_error() {
+    let complement = |operand: Expr| expr_effect(&Expr::new(ExprKind::BitNot(Box::new(operand)), Span::dummy()));
+    assert!(complement(Expr::var("value")).may_throw);
+    assert!(!complement(Expr::int_lit(5)).may_throw);
+    let cast = ExprKind::Cast { target: CastType::Int, expr: Box::new(Expr::var("value")) };
+    assert!(!complement(Expr::new(cast, Span::dummy())).may_throw);
+}
+
 /// Dynamic spreads retain validation and callback effects; known array literals keep their child effects.
 #[test]
 fn test_effect_analysis_keeps_dynamic_array_spread_observable() {
