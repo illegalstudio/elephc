@@ -1134,6 +1134,29 @@ echo $o->s, '|', $o->f, '|', $o->a[0], $o->a[1];
     assert_eq!(out, "str|1.5|12");
 }
 
+/// Regression for #3241: a method parameter default naming an undefined constant throws PHP's
+/// lazy `Undefined constant` error when the default is evaluated (argument omitted), instead of
+/// reading a zero-filled global slot; an explicit argument never evaluates the default.
+#[test]
+fn test_method_param_default_undefined_constant_throws_lazily() {
+    let out = crate::support::compile_and_run(r#"<?php
+class C {
+    public function __construct(public $x = NO_SUCH_CONST) {}
+    public function m($y = NO_SUCH_CONST) { var_dump($y); }
+}
+var_dump((new C(5))->x);
+try { var_dump((new C)->x); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+try { (new C(1))->m(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+class D { public function n($z = ALSO_MISSING) { return 1; } }
+echo (new D())->n(5), "\n";
+try { (new D())->n(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+"#);
+    assert_eq!(
+        out,
+        "int(5)\nUndefined constant \"NO_SUCH_CONST\"\nUndefined constant \"NO_SUCH_CONST\"\n1\nUndefined constant \"ALSO_MISSING\"\n"
+    );
+}
+
 /// The eval-aware lookup must still raise PHP's error when the constant was never defined.
 #[test]
 fn test_property_default_review_eval_missing_constant_throws() {
