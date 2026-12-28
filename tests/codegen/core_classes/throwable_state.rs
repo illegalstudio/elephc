@@ -235,3 +235,22 @@ fn test_core_review_error_exception_callable_constructor_args_eval() {
     assert_eq!(out.stdout, CALLABLE_EXPECTED);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Regression for #3239: a builtin's boxed-argument TypeError reports the call's line,
+/// not 0 — the creation line is stamped from the prepared call site, like a static refusal.
+#[test]
+fn test_builtin_boxed_type_error_reports_call_line() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+$s = $argc > 5 ? 1 : "1";
+$i = $argc > 5 ? "x" : 1;
+$z = $argc > 5 ? 1 : 0;
+try { set_time_limit($s); } catch (Throwable $e) { echo "set_time_limit @", $e->getLine(), "\n"; }
+try { parse_ini_string("a=1", false, $s); } catch (Throwable $e) { echo "parse_ini_string @", $e->getLine(), "\n"; }
+try { highlight_string($i, true); } catch (Throwable $e) { echo "highlight_string @", $e->getLine(), "\n"; }
+try { intdiv(1, $z); } catch (Throwable $e) { echo "intdiv @", $e->getLine(), "\n"; }
+"#,
+    );
+    assert_eq!(out, "set_time_limit @6\nparse_ini_string @7\nhighlight_string @8\nintdiv @9\n");
+}
