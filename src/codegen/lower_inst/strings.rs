@@ -226,9 +226,25 @@ fn emit_late_static_class_id_to_reg(ctx: &mut FunctionContext<'_>, reg: &str) ->
 }
 
 /// Lowers `Op::LoadCalledClassId` by reading the late-static class id into the int result register.
+///
+/// The native-only form (immediate `true`) yields -1, which is no class's id, when eval
+/// entered this frame for a class it declared: the frame then holds the native parent's id.
 pub(super) fn lower_load_called_class_id(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let reg = abi::int_result_reg(ctx.emitter);
+    let native_only = matches!(inst.immediate, Some(Immediate::Bool(true)))
+        && ctx.module.required_runtime_features.eval_bridge;
+    if !native_only {
+        emit_late_static_class_id_to_reg(ctx, reg)?;
+        return store_if_result(ctx, inst);
+    }
+    let overridden = ctx.next_label("called_class_id_eval");
+    let done = ctx.next_label("called_class_id_done");
+    emit_eval_native_frame_called_class_override_probe(ctx, &overridden);
     emit_late_static_class_id_to_reg(ctx, reg)?;
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&overridden);
+    abi::emit_load_int_immediate(ctx.emitter, reg, -1);
+    ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }
 

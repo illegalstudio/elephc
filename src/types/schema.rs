@@ -326,7 +326,7 @@ pub struct InterfaceInfo {
     pub reflection_hidden: bool,
 }
 
-/// One retired, narrower instance-vtable slot left behind by a widening override.
+/// One retired instance- or static-vtable slot left behind by an override with another ABI.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NarrowedVtableSlot {
     /// PHP's case-insensitive key of the method the slot dispatches.
@@ -533,6 +533,12 @@ pub struct ClassInfo {
     pub abstract_static_methods: HashSet<String>,
     pub static_vtable_methods: Vec<String>,
     pub static_vtable_slots: HashMap<String, usize>,
+    /// Inherited static-vtable slots an override retired by returning in another physical
+    /// representation, keyed by the slot's generated key in `static_vtable_methods`.
+    ///
+    /// The static counterpart of `narrowed_vtable_slots`: `static::m()` compiled in the ancestor
+    /// reaches an EIR adapter that returns through the ancestor's type.
+    pub narrowed_static_vtable_slots: HashMap<String, NarrowedVtableSlot>,
     /// Direct interface clauses in source order, including implicit enum contracts.
     /// Reflection prototype selection needs this before inheritance flattening and deduplication.
     pub declared_interfaces: Vec<String>,

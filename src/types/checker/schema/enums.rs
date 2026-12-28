@@ -28,13 +28,16 @@ use super::const_expr_forms::validate_constant_expression;
 use super::enum_backing::{fold_backing_value, FoldedBacking};
 use super::repeated_interfaces::reject_repeated_interface;
 use super::validation::build_method_sig;
+use super::super::override_returns::{is_engine_discarded_return, return_shapes_disagree};
 
 /// Propagates concrete return types from overrides to their abstract parent declarations.
 ///
 /// Iterates classes in reverse class-ID order so that subclasses override before their parents.
 /// For each instance and static method in a class, walks up the inheritance chain until it finds
 /// a parent that does NOT have an implementation for that method — the abstract declaration that
-/// needs the return type filled in. Skips parents that already have explicit implementations.
+/// needs the return type filled in. Skips parents that already have explicit implementations,
+/// and declarations whose return travels in another shape than the override's
+/// (`adopts_override_return`).
 ///
 /// Inputs:
 /// - `checker.classes`: populated class metadata including methods, static_methods, parent chain
@@ -67,7 +70,9 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
                 }
                 if let Some(parent_mut) = checker.classes.get_mut(&name) {
                     if let Some(parent_sig) = parent_mut.methods.get_mut(method_name) {
-                        parent_sig.return_type = sig.return_type.clone();
+                        if adopts_override_return(method_name, parent_sig, sig) {
+                            parent_sig.return_type = sig.return_type.clone();
+                        }
                     }
                 }
                 parent_name = parent_info.parent.clone();
@@ -91,13 +96,29 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
                 }
                 if let Some(parent_mut) = checker.classes.get_mut(&name) {
                     if let Some(parent_sig) = parent_mut.static_methods.get_mut(method_name) {
-                        parent_sig.return_type = sig.return_type.clone();
+                        if adopts_override_return(method_name, parent_sig, sig) {
+                            parent_sig.return_type = sig.return_type.clone();
+                        }
                     }
                 }
                 parent_name = parent_info.parent.clone();
             }
         }
     }
+}
+
+/// Returns true when an abstract declaration may take `child`'s more precise return type.
+///
+/// Several overrides can answer one declaration in different shapes (`: string` and `: int`), so
+/// it keeps its own type when an override's differs: retired-slot adapters return through it.
+/// Array element refinements share one hint and one shape. The engine discards what the three
+/// lifecycle methods return, so their families are never boxed.
+fn adopts_override_return(method_key: &str, parent: &FunctionSig, child: &FunctionSig) -> bool {
+    let array = |ty: &PhpType| matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. });
+    parent.by_ref_return
+        || is_engine_discarded_return(method_key)
+        || (array(&parent.return_type) && array(&child.return_type))
+        || !return_shapes_disagree(&parent.return_type, &child.return_type)
 }
 
 /// Why `build_enum_info` rejected an enum declaration.
@@ -851,6 +872,7 @@ pub(crate) fn insert_enum_metadata(
             abstract_static_methods,
             static_vtable_methods: Vec::new(),
             static_vtable_slots: HashMap::new(),
+            narrowed_static_vtable_slots: HashMap::new(),
             declared_interfaces,
             interfaces,
             constructor_param_to_prop: Vec::new(),
