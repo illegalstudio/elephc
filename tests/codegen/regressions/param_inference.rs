@@ -349,3 +349,23 @@ echo json_encode(flatten(['a' => ['a' => $argc, 'b' => 2], 'b' => ['a' => 3, 'b'
     );
     assert_eq!(out, "[1,2,3,4]");
 }
+
+/// Numeric compound writes retire the boxed arithmetic temporary after scalar coercion.
+#[test]
+fn test_numeric_array_update_retires_boxed_temporary() {
+    let output = compile_and_run_with_heap_debug(
+        "<?php $a=[1,2]; $b=$a; $c=$b; $a[0]+=1; $a[0]+=1; echo $a[0],$b[0],$c[0];"
+    );
+    assert_eq!(output.stdout, "311");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Late boxed local storage does not add a lease before an explicit Acquire.
+#[test]
+fn test_array_alias_swaps_retire_projected_local_owners() {
+    let output=compile_and_run_with_heap_debug(
+        "<?php $a=[1,2]; $b=$a; $c=$b; $a[1]=$c[1]; $tmp=$b; $b=$a; $a=$tmp; unset($tmp); $tmp=$b; $b=$a; $a=$tmp; unset($tmp); unset($b); $b=[1,2]; $a=$b; $b[1]+=15; echo $b[1];"
+    );
+    assert_eq!(output.stdout,"17");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"),"{}",output.stderr);
+}

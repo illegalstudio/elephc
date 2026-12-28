@@ -56,6 +56,9 @@ fn is_eval_bridge_name(target: Target, name: &str) -> bool {
 
 /// Assembly emitter.
 pub struct Emitter {
+    /// Entry points emitted through Memoir during a runtime verification pass.
+    #[cfg(test)]
+    pub(crate) memoir_entries: HashSet<String>,
     buf: String,
     pub target: Target,
     pub platform: Platform,
@@ -122,6 +125,8 @@ impl Emitter {
     pub fn new(target: Target) -> Self {
         Self {
             buf: String::with_capacity(4096),
+            #[cfg(test)]
+            memoir_entries: HashSet::new(),
             target,
             platform: target.platform,
             pic_data_refs: false,

@@ -21,7 +21,11 @@ impl elephc_memoir::AssemblyEmitter for Emitter {
     /// Preserves the existing compiler label behavior.
     fn label(&mut self, name: &str) { Emitter::label(self, name); }
     /// Preserves the existing compiler label global behavior.
-    fn label_global(&mut self, name: &str) { Emitter::label_global(self, name); }
+    fn label_global(&mut self, name: &str) {
+        #[cfg(test)]
+        self.memoir_entries.insert(name.to_owned());
+        Emitter::label_global(self, name);
+    }
     /// Preserves the existing compiler label shared behavior.
     fn label_shared(&mut self, name: &str) { Emitter::label_shared(self, name); }
     /// Preserves the existing compiler blank behavior.
@@ -35,6 +39,8 @@ impl elephc_memoir::AssemblyEmitter for Emitter {
 impl elephc_memoir::TargetAbi for Emitter {
     /// Applies the platform's C entry convention to a Memoir export.
     fn label_global_c_entry(&mut self, symbol: &str, stack_words: usize) {
+        #[cfg(test)]
+        self.memoir_entries.insert(symbol.to_owned());
         Emitter::label_global_c_entry(self, symbol, stack_words);
     }
     /// Supplies platform mapping policy without exposing compiler platform types to Memoir.

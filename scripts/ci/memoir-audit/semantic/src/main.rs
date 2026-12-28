@@ -90,7 +90,9 @@ impl<'tcx> Calls<'tcx, '_> {
                         item.as_str(),
                         "free" | "malloc" | "calloc" | "realloc" | "memmove" | "memcpy" | "memset" | "strdup"
                     ));
-        if (boxed || forbidden) && tcx.crate_name(LOCAL_CRATE).as_str() != "elephc_memoir" {
+        if (boxed || forbidden)
+            && matches!(tcx.crate_name(LOCAL_CRATE).as_str(), "elephc" | "elephc_magician")
+        {
             tcx.dcx().span_err(
                 span.source_callsite(),
                 format!("[memoir-hir] {name} must be encapsulated by Memoir"),
@@ -170,7 +172,9 @@ impl Callbacks for Analysis {
         let name = tcx.crate_name(LOCAL_CRATE);
         if std::env::var_os("MEMOIR_PROVIDER").is_some() {
             providers::audit(tcx);
-            return Compilation::Continue;
+            if std::env::var_os("MEMOIR_BRIDGES").is_none() {
+                return Compilation::Continue;
+            }
         }
         let mut count = 0;
         let mut inventory = inventory::Inventory::default();
@@ -207,6 +211,12 @@ impl Callbacks for Analysis {
             ) {
                 graph.insert(id.to_def_id(), v.edges);
             }
+        }
+        if std::env::var_os("MEMOIR_BRIDGES").is_some()
+            && !matches!(name.as_str(), "elephc" | "elephc_magician" | "elephc_memoir")
+        {
+            inventory.bridge(tcx);
+            return Compilation::Continue;
         }
         inventory.finish(tcx);
         let bodies = flow::audit(tcx, graph);

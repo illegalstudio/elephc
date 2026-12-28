@@ -7,7 +7,7 @@ export RUSTUP_TOOLCHAIN LD_LIBRARY_PATH
 RUSTUP_TOOLCHAIN="$(cat "$here/channel")"
 LD_LIBRARY_PATH="$(rustc --print sysroot)/lib:${LD_LIBRARY_PATH:-}"
 export MEMOIR_DRIVER="$here/target/release/memoir-semantic"
-unset RUSTC_WORKSPACE_WRAPPER RUSTC_WRAPPER MEMOIR_REPORT MEMOIR_PROVIDER
+unset MEMOIR_BRIDGES RUSTC_WORKSPACE_WRAPPER RUSTC_WRAPPER MEMOIR_REPORT MEMOIR_PROVIDER
 command -v z3 >/dev/null || { echo "Install Z3 for symbolic bounds checks" >&2; exit 1; }
 cargo build --locked --release --manifest-path "$here/Cargo.toml" --target-dir "$here/target"
 bash "$here/tests.sh"
@@ -15,11 +15,22 @@ export RUSTC_WORKSPACE_WRAPPER="$here/wrapper.sh"
 export CARGO_TARGET_DIR="$PWD/target/memoir-semantic"
 # Cargo fingerprints the wrapper path, not its contents. Invalidate only
 # these packages in the dedicated cache and require a fresh callback per crate.
-packages=(-p elephc-crypto -p elephc-curl -p elephc-pcntl -p elephc -p elephc-magician -p elephc-memoir)
+mapfile -t catalog < <(sed -nE 's/^[[:space:]]*crate_name: "(elephc-[^"]+)",.*/\1/p' src/linker/bridges.rs)
+packages=(-p elephc -p elephc-memoir)
+for bridge in "${catalog[@]}"; do packages+=(-p "$bridge"); done
+export MEMOIR_BRIDGES="${catalog[*]//-/_}"
+# Reject stale providers, including the last row of a removed bridge.
+while IFS= read -r bridge; do
+    [[ " $MEMOIR_BRIDGES " == *" $bridge "* ]] || { echo "Stale bridge $bridge" >&2; exit 1; }
+done < <(cut -f1 "$here/bridges.tsv" | LC_ALL=C sort -u)
 cargo clean "${packages[@]}"
 log=$(mktemp "$here/target/audit.XXXXXXXX")
 trap 'rm -f -- "$log" "$log.curl"' EXIT
 MEMOIR_REPORT=default cargo check --locked --lib "${packages[@]}" 2>&1 | tee "$log"
+for bridge in "${catalog[@]}"; do
+    [[ "$bridge" == elephc-magician ]] && continue
+    grep -q "^memoir-bridge ${bridge//-/_} " "$log" || exit 1
+done
 for crate in elephc_crypto elephc_pcntl elephc_curl; do
     grep -q "^memoir-provider $crate " "$log" || exit 1
 done

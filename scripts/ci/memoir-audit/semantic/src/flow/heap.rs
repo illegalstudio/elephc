@@ -4,13 +4,21 @@
 
 use super::*;
 
-type Nodes = BTreeSet<BasicBlock>;
+// Each allocation is distinguished by its complete local call string.
+type Node = usize;
+type Nodes = BTreeSet<Node>;
+#[derive(Default)]
+struct Context {
+    sites: HashMap<Vec<(DefId, BasicBlock)>, Node>,
+    calls: Vec<(DefId, BasicBlock)>,
+    steps: usize,
+}
 
 #[derive(Clone, Default, PartialEq, Eq, Hash)]
 struct Heap {
     aliases: BTreeMap<Local, Nodes>,
     fields: BTreeMap<Local, usize>,
-    edges: BTreeMap<(BasicBlock, usize), Nodes>,
+    edges: BTreeMap<(Node, usize), Nodes>,
     repeated: Nodes,
 }
 
@@ -66,29 +74,7 @@ impl Heap {
             false
         })
     }
-
-    /// Widen alternative states by union at a busy CFG join.
-    fn join(&mut self, other: &Self) {
-        for (&key, values) in &other.aliases {
-            if let Some(&field) = other.fields.get(&key) {
-                self.fields
-                    .entry(key)
-                    .and_modify(|f| {
-                        if *f != field {
-                            *f = usize::MAX
-                        }
-                    })
-                    .or_insert(field);
-            }
-            self.aliases.entry(key).or_default().extend(values);
-        }
-        for (&key, values) in &other.edges {
-            self.edges.entry(key).or_default().extend(values);
-        }
-        self.repeated.extend(&other.repeated);
-    }
 }
-
 /// Identify standard shared pointer constructors using their resolved crate and definition.
 pub(super) fn constructor(tcx: TyCtxt<'_>, def: DefId) -> bool {
     if tcx.crate_name(def.krate).as_str() != "alloc"
@@ -102,24 +88,38 @@ pub(super) fn constructor(tcx: TyCtxt<'_>, def: DefId) -> bool {
 
 /// Track strong aliases through cell updates and explicit or implicit local drops.
 pub(super) fn audit(tcx: TyCtxt<'_>, id: DefId) {
+    let mut ctx = Context::default();
+    let _ = explore(tcx, id, Heap::default(), &mut ctx);
+}
+
+/// Keep alternative paths separate up to a hard budget. Exceeding it is a
+/// diagnostic, never a successful proof obtained from a lossy merge.
+fn explore(tcx: TyCtxt<'_>, id: DefId, initial: Heap, ctx: &mut Context) -> Vec<(bool, Heap)> {
+    let mut exits = Vec::new();
     let body = tcx.optimized_mir(id);
-    let mut work = vec![(START_BLOCK, Heap::default())];
+    if ctx.calls.len() > 12 {
+        tcx.dcx()
+            .span_err(body.span, "[memoir-heap] unresolved recursive shared effect");
+        return exits;
+    }
+    let mut work = vec![(START_BLOCK, initial)];
     let mut seen = HashSet::new();
-    let mut joins = BTreeMap::<BasicBlock, (usize, Heap)>::new();
     while let Some((bb, mut h)) = work.pop() {
-        let (visits, union) = joins.entry(bb).or_default();
-        union.join(&h);
-        *visits += 1;
-        if *visits > 32 {
-            h = union.clone()
-        }
+        // MIR temporaries with no possible owner are indistinguishable from
+        // absent aliases. Do not fork paths solely on unrelated scalar locals.
+        h.aliases.retain(|_, nodes| !nodes.is_empty());
+        h.fields
+            .retain(|k, f| *f != usize::MAX && h.aliases.contains_key(k));
+        h.edges
+            .retain(|(_, field), nodes| *field == usize::MAX || !nodes.is_empty());
         if !seen.insert((bb, h.clone())) {
             continue;
         }
-        if seen.len() > 8192 {
+        ctx.steps += 1;
+        if ctx.steps > 32768 {
             tcx.dcx()
                 .span_err(body.span, "[memoir-heap] graph budget exceeded");
-            return;
+            return exits;
         }
         let block = &body.basic_blocks[bb];
         for st in &block.statements {
@@ -158,15 +158,44 @@ pub(super) fn audit(tcx: TyCtxt<'_>, id: DefId) {
         }
         let term = block.terminator();
         match &term.kind {
-            TerminatorKind::Return | TerminatorKind::UnwindResume if h.cyclic() => {
+            TerminatorKind::Return | TerminatorKind::UnwindResume => {
+                if !ctx.calls.is_empty() || !h.cyclic() {
+                    exits.push((matches!(term.kind, TerminatorKind::Return), h));
+                    continue;
+                }
                 tcx.dcx().span_err(
                     term.source_info.span,
                     "[memoir-heap] possible persistent strong cycle",
                 );
-                return;
+                return exits;
             }
-            TerminatorKind::Drop { place, .. } if place.as_local().is_some() => {
-                h.aliases.remove(&place.local);
+            TerminatorKind::Drop { place, target, .. } if place.as_local().is_some() => {
+                if let Some(nodes) = h.aliases.remove(&place.local)
+                    && !nodes.is_empty()
+                    && let rustc_middle::ty::Adt(adt, _) = body.local_decls[place.local].ty.kind()
+                    && let Some(drop) = adt.destructor(tcx)
+                    && drop.did.is_local()
+                    && tcx.is_mir_available(drop.did)
+                {
+                    let mut inner = h.clone();
+                    inner.aliases.clear();
+                    inner.fields.clear();
+                    inner.aliases.insert(Local::from_usize(1), nodes);
+                    ctx.calls.push((id, bb));
+                    let results = explore(tcx, drop.did, inner, ctx);
+                    ctx.calls.pop();
+                    for (normal, result) in results {
+                        let mut after = h.clone();
+                        after.edges = result.edges;
+                        after.repeated = result.repeated;
+                        for next in term.successors() {
+                            if (next == *target) == normal {
+                                work.push((next, after.clone()));
+                            }
+                        }
+                    }
+                    continue;
+                }
             }
             TerminatorKind::Call {
                 func,
@@ -182,19 +211,86 @@ pub(super) fn audit(tcx: TyCtxt<'_>, id: DefId) {
                     .and_then(|a| a.node.place())
                     .map_or(usize::MAX, |p| h.field(p));
                 out.fields.insert(destination.local, usize::MAX);
-                if let Some((def, _)) = func.const_fn_def() {
+                if let Some((def, types)) = func.const_fn_def() {
+                    let mut callee = def;
+                    if tcx.trait_of_assoc(def).is_some()
+                        && let Some(rustc_middle::ty::GenericArgKind::Type(ty)) =
+                            types.first().map(|t| t.kind())
+                        && let rustc_middle::ty::Closure(f, ..) = ty.kind()
+                    {
+                        callee = *f;
+                    }
+                    if callee.is_local()
+                        && tcx.is_mir_available(callee)
+                        && args.iter().any(|a| !h.read(&a.node).is_empty())
+                    {
+                        let mut inner = h.clone();
+                        inner.aliases.clear();
+                        inner.fields.clear();
+                        for (i, arg) in args.iter().enumerate() {
+                            let local = Local::from_usize(i + 1);
+                            inner.aliases.insert(local, h.read(&arg.node));
+                            if let Some(p) = arg.node.place() {
+                                inner.fields.insert(local, h.field(p));
+                            }
+                        }
+                        ctx.calls.push((id, bb));
+                        let results = explore(tcx, callee, inner, ctx);
+                        ctx.calls.pop();
+                        for (normal, mut result) in results {
+                            let mut after = h.clone();
+                            after.edges = result.edges;
+                            after.repeated = result.repeated;
+                            if normal {
+                                after.aliases.insert(
+                                    destination.local,
+                                    result.aliases.remove(&RETURN_PLACE).unwrap_or_default(),
+                                );
+                                after.fields.insert(
+                                    destination.local,
+                                    result.fields.get(&RETURN_PLACE).copied().unwrap_or(usize::MAX),
+                                );
+                            }
+                            for next in term.successors() {
+                                if (Some(next) == *target) == normal {
+                                    work.push((next, after.clone()));
+                                }
+                            }
+                        }
+                        continue;
+                    }
                     let first = args.first().map(|a| h.read(&a.node)).unwrap_or_default();
                     if constructor(tcx, def) {
-                        if out.edges.contains_key(&(bb, usize::MAX)) {
-                            out.repeated.insert(bb);
+                        let mut key = ctx.calls.clone();
+                        key.push((id, bb));
+                        let n = ctx.sites.len();
+                        let node = *ctx.sites.entry(key).or_insert(n);
+                        if out.edges.contains_key(&(node, usize::MAX)) {
+                            out.repeated.insert(node);
                         }
-                        v.insert(bb);
+                        v.insert(node);
                         out.store(&v, usize::MAX, &first);
                     } else if matches!(tcx.crate_name(def.krate).as_str(), "alloc" | "core" | "std") {
                         let name = tcx.item_name(def);
                         let path = tcx.def_path_str(def);
                         match name.as_str() {
                             "downgrade" => {}
+                            "push" | "push_back" | "push_front" | "insert" | "clear"
+                                if path.contains("::vec::") || path.contains("::collections::") =>
+                            {
+                                let mut values = Nodes::new();
+                                if name.as_str() != "clear" {
+                                    for node in &first {
+                                        values.extend(
+                                            h.edges.get(&(*node, field)).into_iter().flatten().copied(),
+                                        );
+                                    }
+                                    for a in args.iter().skip(1) {
+                                        values.extend(h.read(&a.node));
+                                    }
+                                }
+                                out.store(&first, field, &values);
+                            }
                             "clone" | "deref" | "deref_mut" | "borrow" | "borrow_mut" | "get" | "as_ptr"
                             | "new" => {
                                 v = first;
@@ -232,4 +328,5 @@ pub(super) fn audit(tcx: TyCtxt<'_>, id: DefId) {
             work.push((next, h.clone()));
         }
     }
+    exits
 }

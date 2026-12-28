@@ -123,7 +123,16 @@ impl State {
                     } else if let Some(Fact::Symbol(symbol, max)) = self.bindings.get(keys.get(1)?.as_ref()?)
                     {
                         if offset.factor != 0 && offset.symbol != *symbol {
-                            return None;
+                            if max.is_some() || offset.max.is_some() {
+                                return None;
+                            }
+                            let (other, prior) = offset.second.unwrap_or((*symbol, 0));
+                            if other != *symbol {
+                                return None;
+                            }
+                            let k = prior.checked_add(factor)?;
+                            offset.second = (k != 0).then_some((other, k));
+                            return Some(offset);
                         }
                         offset.symbol = *symbol;
                         offset.max = *max;
@@ -134,7 +143,7 @@ impl State {
                     Some(offset)
                 };
                 match delta() {
-                    Some(d) if d.bytes == 0 && d.factor == 0 => Some(Fact::Owner(*o)),
+                    Some(d) if d.bytes == 0 && d.factor == 0 && d.second.is_none() => Some(Fact::Owner(*o)),
                     known => Some(Fact::Interior(*o, known)),
                 }
             };

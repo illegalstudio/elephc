@@ -707,3 +707,104 @@ fn memoir_gc_cfg() {
         }
     }
 }
+
+/// Retain the position of every call, branch, return and stack operation.
+/// Include indirect exits and all labels, even if a jump bypasses the cleanup.
+fn control_trace(body: &[&str]) -> String {
+    let mut trace = String::new();
+    for (pc, line) in body.iter().enumerate() {
+        let op = line.split_whitespace().next().unwrap_or("");
+        if line.ends_with(':')
+            || op.starts_with('j')
+            || op.starts_with("b.")
+            || matches!(
+                op,
+                "bl" | "blr"
+                    | "br"
+                    | "b"
+                    | "cbz"
+                    | "cbnz"
+                    | "tbz"
+                    | "tbnz"
+                    | "call"
+                    | "push"
+                    | "pop"
+                    | "ret"
+                    | "leave"
+                    | "syscall"
+                    | "svc"
+                    | "ud2"
+                    | "brk"
+            )
+            || line
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|s| matches!(s, "rsp" | "sp" | "rbp" | "x29" | "x30"))
+        {
+            trace.push_str(&format!("{pc} {line}\n"));
+        }
+    }
+    trace
+}
+
+/// Verify all registered memory helpers, including feature-dependent entry points.
+/// Mutate one real control transfer per helper, preserving the instruction count.
+#[test]
+fn memoir_all_primitive_control_paths() {
+    use crate::codegen_support::RuntimeFeatures;
+    use sha2::{Digest, Sha256};
+    let mut rows = Vec::new();
+    for name in [
+        "linux-x86_64",
+        "linux-aarch64",
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+    ] {
+        let target = Target::parse(name).unwrap();
+        for (profile, features) in [("base", RuntimeFeatures::none()), ("all", RuntimeFeatures::all())] {
+            let mut emitter = Emitter::new(target);
+            super::emit_runtime(&mut emitter, features);
+            let mut entries = std::mem::take(&mut emitter.memoir_entries);
+            let assembly = emitter.output();
+            let mut bodies = BTreeMap::<&str, Vec<&str>>::new();
+            let mut active = None;
+            for line in assembly.lines() {
+                let text = line.split(target.line_comment_prefix()).next().unwrap().trim();
+                if let Some(label) = text.strip_prefix(".globl ") {
+                    let label = label.trim();
+                    active = entries.remove(label).then_some(label);
+                } else if let Some(label) = active {
+                    if !text.is_empty() && !text.starts_with('.') {
+                        bodies.entry(label).or_default().push(text);
+                    }
+                }
+            }
+            assert!(entries.is_empty(), "{name}: missing {entries:?}");
+            let mut digest = Sha256::new();
+            let mut mutants = 0;
+            for (label, mut body) in bodies.iter().map(|(k, v)| (*k, v.clone())) {
+                let trace = control_trace(&body);
+                digest.update(label);
+                digest.update(trace.as_bytes());
+                if let Some(op) = body.iter_mut().find(|line| {
+                    let op = line.split_whitespace().next().unwrap_or("");
+                    matches!(op, "call" | "bl" | "b" | "jmp" | "ret" | "br" | "blr")
+                }) {
+                    *op = "nop";
+                    assert_ne!(control_trace(&body), trace, "{name} {label}");
+                    mutants += 1;
+                }
+            }
+            assert!(mutants > 100, "{name}: only {mutants} mutation sites");
+            rows.push(format!(
+                "{name} {profile} {} {mutants} {:x}",
+                bodies.len(),
+                digest.finalize()
+            ));
+        }
+    }
+    assert_eq!(
+        rows.join("\n"),
+        include_str!("memoir_control_baseline.txt").trim()
+    );
+}

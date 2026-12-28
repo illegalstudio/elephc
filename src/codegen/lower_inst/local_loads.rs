@@ -56,7 +56,29 @@ pub(super) fn lower_load_local(ctx: &mut FunctionContext<'_>, inst: &Instruction
         elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result_reg);
         return ctx.store_result_value(result);
     }
-    coerce_loaded_local_to_result_type(ctx, &source_ty, &result_ty)?;
+    // An immediate Acquire already retains the projected child. Creating an
+    // additional unboxed owner here would leave a lease absent from EIR.
+    let mut after_load = false;
+    let mut immediate = false;
+    let mut uses = 0;
+    let mut only_acquires = true;
+    for instruction in &ctx.function.instructions {
+        if instruction.result == Some(result) { after_load = true; continue; }
+        if after_load && uses == 0 && instruction.op != crate::ir::Op::Nop {
+            immediate = instruction.op == crate::ir::Op::Acquire
+                && instruction.operands.contains(&result);
+            after_load = false;
+        }
+        if instruction.operands.contains(&result) {
+            uses += 1;
+            only_acquires &= instruction.op == crate::ir::Op::Acquire;
+        }
+    }
+    if immediate && uses > 0 && only_acquires && matches!(result_ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable) {
+        coerce_borrowed_ref_cell_local(ctx, &source_ty, &result_ty)?;
+    } else {
+        coerce_loaded_local_to_result_type(ctx, &source_ty, &result_ty)?;
+    }
     ctx.store_result_value(result)
 }
 

@@ -1,6 +1,6 @@
 //! Purpose: verify the actual Memoir registry and handle representation.
 //! Called from: prove.sh appends these checks to the private registry module.
-//! Key details: full-width symbolic inputs, bounded to one registry slot.
+//! Key details: full-width symbolic inputs, bounded to two registry slots.
 
 /// Every encodable pair maps to a positive tagged handle and decodes exactly.
 #[kani::proof]
@@ -85,4 +85,52 @@ fn foreign_owner() {
         assert!(null);
         assert_eq!(calls, 0);
     }
+}
+
+/// Establish the base case and isolate the second slot under a symbolic deletion.
+#[kani::proof]
+#[kani::unwind(6)]
+fn independent_slots() {
+    let mut registry = EvalBufferRegistry::new();
+    let first = registry.insert(11, 3).unwrap();
+    let second = registry.insert(22, 7).unwrap();
+    assert_eq!(decode_handle(first), Some((0, 1)));
+    assert_eq!(decode_handle(second), Some((1, 1)));
+    let (remove, keep) = if kani::any() { (first, second) } else { (second, first) };
+    let before = registry.resolve(keep).unwrap();
+    registry.remove(remove).unwrap();
+    let next = registry.insert(33, 8).unwrap();
+    assert!(registry.resolve(remove).is_none());
+    assert_ne!(next, keep);
+    assert_eq!(registry.resolve(next).unwrap().payload, 33);
+    let after = registry.resolve(keep).unwrap();
+    assert_eq!((after.payload, after.length), (before.payload, before.length));
+    assert!(registry.free.is_empty());
+}
+
+/// Inductive step for slot zero. Every older generation stays invalid across
+/// one complete reuse, including the terminal transition to permanent retirement.
+#[kani::proof]
+#[kani::unwind(6)]
+fn generation_invariant() {
+    let g: u32 = kani::any();
+    let stale: u32 = kani::any();
+    kani::assume(g > 0 && g <= EVAL_BUFFER_MAX_GENERATION && stale > 0 && stale <= g);
+    let mut registry = EvalBufferRegistry::new();
+    registry.slots.push(EvalBufferSlot { payload: 5, length: 1, generation: g, live: true });
+    let old = encode_handle(0, stale);
+    let current = encode_handle(0, g);
+    assert_eq!(registry.resolve(old).is_some(), stale == g);
+    registry.remove(current).unwrap();
+    assert!(!registry.slots[0].live);
+    assert_eq!(registry.slots[0].payload, 0);
+    assert_eq!(registry.slots[0].length, 0);
+    assert_eq!(registry.free.len(), usize::from(g < EVAL_BUFFER_MAX_GENERATION));
+    let next = registry.insert(9, 2).unwrap();
+    let index = u32::from(g == EVAL_BUFFER_MAX_GENERATION);
+    assert_eq!(decode_handle(next), Some((index, if index == 0 { g + 1 } else { 1 })));
+    assert!(registry.free.is_empty());
+    assert!(registry.remove(old).is_none());
+    assert!(registry.resolve(current).is_none());
+    assert_eq!(registry.resolve(next).unwrap().length, 2);
 }

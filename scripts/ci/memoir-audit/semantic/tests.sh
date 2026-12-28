@@ -169,6 +169,12 @@ for shared in 'rc::Rc' 'sync::Arc'; do
     link='a.0.replace(Some(b.clone()));b.0.replace(Some(a.clone()));'
     PROBE_PANIC=abort probe heap "$node fn f(){$pair $link}"
     PROBE_PANIC=abort probe pass "$node fn f(){$pair $link a.0.take();}"
+    PROBE_PANIC=abort probe heap "$node fn edge(a:&P<N>,b:&P<N>){a.0.replace(Some(b.clone()));} fn f(){$pair edge(&a,&b);edge(&b,&a);}"
+    PROBE_PANIC=abort probe pass "$node fn edge(a:&P<N>,b:&P<N>){a.0.replace(Some(b.clone()));} fn f(){$pair edge(&a,&b);edge(&a,&b);}"
+    PROBE_PANIC=abort probe heap "$node fn f(){$pair let link=||{a.0.replace(Some(a.clone()));};link();}"
+    vector="use std::$shared as P;use std::cell::RefCell;struct N(RefCell<Vec<P<N>>>);"
+    PROBE_PANIC=abort probe heap "$vector fn f(){let a=P::new(N(RefCell::new(vec![])));a.0.borrow_mut().push(a.clone());}"
+    PROBE_PANIC=abort probe pass "$vector fn f(){let a=P::new(N(RefCell::new(vec![])));a.0.borrow_mut().push(a.clone());a.0.borrow_mut().clear();}"
     PROBE_PANIC=abort probe heap "$node fn f(){$pair *a.0.borrow_mut()=Some(a.clone());}"
     PROBE_PANIC=abort probe pass "$node fn f(){$pair a.0.replace(Some(b.clone()));}"
     PROBE_PANIC=abort probe heap "use std::${shared} as P;use std::cell::UnsafeCell;struct N(UnsafeCell<Option<P<N>>>);fn f(){let a=P::new(N(UnsafeCell::new(None)));unsafe{*a.0.get()=Some(a.clone())}}"
@@ -194,3 +200,12 @@ init='let a=Rc::new(N(RefCell::new(None),RefCell::new(None)));a.0.replace(Some(a
 PROBE_PANIC=abort probe heap "$cells fn f(){$init a.1.take();}"
 PROBE_PANIC=abort probe pass "$cells fn f(){$init a.0.take();}"
 PROBE_PANIC=abort probe heap "$cells fn f(n:usize){let a=Rc::new(N(RefCell::new(None),RefCell::new(None)));for _ in 0..n{a.1.replace(Some(a.clone()));}}"
+
+probe pass "$heap unsafe fn f(i:usize,j:usize,n:usize){let p=calloc(n,2);if p.is_null(){return} if i<j && j<n{*p.wrapping_add(i).wrapping_add(j)=7}free(p)}" libc
+probe unknown "$heap unsafe fn f(i:usize,j:usize,n:usize){let p=calloc(n,1);if p.is_null(){return} if i<n && j<n{*p.wrapping_add(i).wrapping_add(j)=7}free(p)}" libc
+
+dropper='use std::{rc::Rc,cell::RefCell};struct N(RefCell<Option<Rc<N>>>);struct D(Rc<N>);'
+PROBE_PANIC=abort probe heap "$dropper impl Drop for D{fn drop(&mut self){self.0.0.replace(Some(self.0.clone()));}}fn f(){let a=Rc::new(N(RefCell::new(None)));let _d=D(a);}"
+PROBE_PANIC=abort probe pass "$dropper impl Drop for D{fn drop(&mut self){self.0.0.take();}}fn f(){let a=Rc::new(N(RefCell::new(None)));a.0.replace(Some(a.clone()));let _d=D(a);}"
+MEMOIR_BRIDGES=elephc_fixture probe bridge 'use std::mem::forget as hide;fn f(){hide(String::new())}' elephc_fixture
+MEMOIR_BRIDGES=elephc_fixture probe pass 'fn f(x:u32)->u32{x+1}' elephc_fixture

@@ -406,15 +406,25 @@ The build requires a report from each provider. These summaries cover the
 selected normal call edges. They do not prove the behavior of native code
 behind an unresolved FFI call.
 
-A separate MIR pass models shared allocations by constructor site. It tracks
-aliases and strong edges through local aggregates, clones, dereferences and
-cell replacements. Weak references do not retain nodes. The verifier checks
-for cycles on normal and unwind exits. It merges alternatives after 32 visits
-to a block and retains old edges at repeated allocation sites. A unique
-receiver can replace a single field precisely. Aliases hidden by custom
-callbacks, destructors and arbitrary collection operations remain outside
-this local analysis. The `memoir-shared` report counts bodies separately
-from verified manual ownership sites.
+The expanded HIR inventory covers every bridge in the linker catalog. Each
+provider's ABI calls, pointer casts, dereferences and manual ownership primitives
+must match the recorded multiplicities in `semantic/bridges.tsv`. An added
+bridge, operation or removed operation fails closed. These inventory entries
+record existing operations. Only the selected provider protocols above carry
+a MIR proof of the ownership transition.
+
+The shared-allocation pass distinguishes allocation sites by local call string
+and follows local helpers, captured closures, custom destructors and vector
+updates. It keeps alternative paths separate. Empty aliases are canonicalized
+before state comparison. It reports an error after 32768 steps or twelve nested
+local calls. Standard weak references do not retain nodes. Unknown library
+callbacks, arbitrary collection algorithms and type-erased custom destructors
+still require additional models. This pass is separate from the manual ownership
+coverage report.
+
+Symbolic displacement supports two independently guarded indices and transitive
+unsigned comparisons. Unsupported expressions still fail closed at tracked
+pointer accesses. It is not a general symbolic execution engine.
 
 The `memoir_gc_cfg` emitter test decodes branch, call and stack operations
 for the ordinary collector on all five targets. It follows both branch edges,
@@ -422,6 +432,21 @@ including retries after destructors and weak observers. It checks stack
 alignment, balanced early returns and pin release before rethrow. It injects
 a jump around cleanup and an unbalanced stack operation on each target.
 The model is specific to the collector and the selected instruction classes.
+
+The primitive control-flow baseline discovers entry points through the Memoir
+emitter adapter. It records branch targets, stack/frame operations, calls and
+returns, including their instruction positions, in minimal and full feature
+profiles on all five targets. It tests a deleted control transfer per helper.
+This baseline detects changes but does not establish semantic correctness of
+every helper. The GC path test independently explores its lifecycle protocol.
+
+The pipeline harness generates PHP array alias and mutation sequences from
+input bytes and compares output with an independent Rust value model. It runs
+each sequence through compilation, assembly, linking and execution, with IR
+optimization on and off, and requires a clean heap report. The initial operation
+seed covers every generator action. Saved byte inputs can be replayed as command
+arguments. Generation is deterministic per commit and is not guided by LLVM
+feedback across the compiler process.
 
 From the workspace root on Linux x86-64, use the following checks separately.
 
@@ -433,6 +458,7 @@ audit=scripts/ci/memoir-audit/semantic
 "$audit/fuzz.sh" minimize path/to/crash
 "$audit/native.sh" "$PWD/target/debug/elephc"
 "$audit/prove.sh"
+"$audit/pipeline.sh"
 ```
 
 - The semantic check needs Z3 on PATH and the pinned Rust toolchain.
@@ -447,15 +473,23 @@ audit=scripts/ci/memoir-audit/semantic
   freed payloads, and marks them inaccessible to Memcheck. The test verifies
   that an intentional stale read fails and forces exhaustion at each
   allocation in the trace. Undefined-value reports are disabled for static
-  libc startup. Invalid-address reports remain enabled. The harness relies
-  on the Linux x86-64 allocator ABI and is never linked into product builds.
-- The nightly job runs one million fuzz inputs and four Kani harnesses.
+  libc startup. Invalid-address reports remain enabled. Linux ARM64 additionally runs a direct allocator lifecycle probe.
+  Darwin ARM64 uses AddressSanitizer client poisoning and guard pages for
+  that probe. x86-64 interposes the allocator in the complete PHP fixture.
+  These test binaries are separate from product builds.
+- The nightly job runs one million fuzz inputs and six Kani harnesses.
   Kani checks the production handle encoding, canonical decoding,
   one-slot removal and generation reuse, and exactly-once foreign release
   through Drop or explicit transfer. The registry proof excludes system
   allocation calls and bounds loop unwinding to six. It does not prove the
   behavior of an unbounded registry. The workflow pins Kani 0.69.0 and
   verifies its archive digest before use.
+
+The added Kani checks establish independence of two registry slots and a
+symbolic generation transition for an arbitrary prior generation. They are
+bounded checks of the transition used by an induction argument. They do not
+prove an unbounded execution of the whole allocator or compiler.
+
 
 When changing a lifetime, review each affected backend and exit before
 updating the corresponding row. Run both commands from the workspace root.

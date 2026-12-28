@@ -12,6 +12,32 @@ pub struct Inventory {
 }
 
 impl Inventory {
+    /// Compare expanded calls and pointer operations with the bridge operation baseline.
+    pub fn bridge(self, tcx: TyCtxt<'_>) {
+        let name = tcx.crate_name(LOCAL_CRATE);
+        eprintln!("memoir-bridge {name} {}", self.rows.len());
+        let mut observed = self.rows;
+        let mut keys = HashSet::new();
+        for row in include_str!("../bridges.tsv").lines() {
+            let Some((key, n)) = row.rsplit_once('\t') else {
+                tcx.dcx().err("invalid bridge entry");
+                continue;
+            };
+            if !keys.insert(key) || n.parse::<usize>().is_err() || n == "0" {
+                tcx.dcx().err("duplicate or invalid bridge contract");
+            }
+            if key.split('\t').next() != Some(name.as_str()) {
+                continue;
+            }
+            if observed.remove(key).is_none_or(|v| Some(v) != n.parse().ok()) {
+                tcx.dcx().err(format!("[memoir-bridge] stale or changed {row}"));
+            }
+        }
+        for (key, n) in observed {
+            tcx.dcx().err(format!("[memoir-bridge] unclassified {key}\t{n}"));
+        }
+    }
+
     /// Keep a separate multiplicity for each boundary in a body.
     pub fn add(&mut self, tcx: TyCtxt<'_>, owner: DefId, kind: &str, target: &str) {
         let key = format!(

@@ -396,7 +396,9 @@ pub(super) fn coerce_indexed_array_set_value(
                     PhpType::Mixed | PhpType::TaggedScalar | PhpType::Union(_)
                 ) =>
         {
-            coerce_to_int(ctx, value, span)
+            let converted = coerce_to_int(ctx, value, span);
+            crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+            converted
         }
         _ => value,
     }
