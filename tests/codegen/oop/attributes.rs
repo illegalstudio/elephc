@@ -3757,6 +3757,31 @@ fn test_reflection_class_new_instance_spread_named_on_runtime_receiver_no_ir_opt
     without_ir_opt(test_reflection_class_new_instance_spread_named_on_runtime_receiver);
 }
 
+/// An unsupported `newInstanceArgs()` array shape in a value context compiles and reports its
+/// runtime fatal instead of panicking the compiler ("emit after terminator"); the builder is
+/// left in a fresh unreachable block after the `Fatal` (issue #3237).
+#[test]
+fn test_reflection_class_new_instance_args_unsupported_reports_fatal_not_panic() {
+    let out = compile_and_run_capture(
+        r#"<?php
+class ReflectUnsupportedArgs {
+    public function __construct(public int $x = 0) {}
+}
+function make_args(): array { return [3]; }
+$ref = new ReflectionClass("ReflectUnsupportedArgs");
+$p = $ref->newInstanceArgs(array_merge([], make_args()));
+echo $p->x;
+"#,
+    );
+    assert!(!out.success);
+    assert!(out.stdout.is_empty());
+    assert!(
+        out.stderr.contains("Fatal error: unsupported ReflectionClass::newInstanceArgs() argument array"),
+        "stderr was: {}",
+        out.stderr
+    );
+}
+
 /// Verifies that `ReflectionClass::newInstance()` accepts zero constructor
 /// arguments for classes with no-argument or absent constructors.
 #[test]

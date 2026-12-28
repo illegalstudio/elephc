@@ -195,19 +195,26 @@ fn lower_reflection_class_new_instance_container(
         expr.span,
     );
     let class_name_pins = pin_in_flight_owners(ctx, &[class_name.value], expr.span);
+    // Reflection forwards arguments BY VALUE (a by-reference constructor parameter gets
+    // php-src's "must be passed by reference, value given" warning), so the container is
+    // built in by-value mode: caller variables are not captured as reference markers.
+    let arg_container =
+        super::descriptor_calls::lower_untyped_descriptor_invoker_arg_container_by_value(
+            ctx, args, expr.span,
+        );
+    let owns_container = ctx.value_is_owning_temporary(arg_container);
+    if owns_container && !ctx.has_call_argument_guard(arg_container.value) {
+        super::descriptor_calls::guard_descriptor_container(ctx, arg_container, expr.span);
+    }
     // Reflection invokes the constructor as an internal caller: php-src keeps coercive
-    // binding there even when the file calling `newInstance*` declared strict_types.
+    // binding there even when the file calling `newInstance*` declared strict_types. Publish
+    // AFTER argument evaluation: a nested construction inside an argument would otherwise
+    // overwrite the published mode before the reflected constructor runs.
     crate::ir_lower::expr::object_construction::publish_call_strictness_value(
         ctx,
         expr.span,
         false,
     );
-    let arg_container =
-        super::descriptor_calls::lower_untyped_descriptor_invoker_arg_container(ctx, args, expr.span);
-    let owns_container = ctx.value_is_owning_temporary(arg_container);
-    if owns_container && !ctx.has_call_argument_guard(arg_container.value) {
-        super::descriptor_calls::guard_descriptor_container(ctx, arg_container, expr.span);
-    }
     let new_object = ctx.emit_value(
         Op::DynamicObjectNewMixed,
         vec![class_name.value, arg_container.value],
