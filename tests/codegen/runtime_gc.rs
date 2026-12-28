@@ -23,6 +23,8 @@ mod borrowed_numeric;
 mod print_r_capture;
 #[path = "runtime_gc/owned_tostring.rs"]
 mod owned_tostring;
+#[path = "runtime_gc/invoker_stringable_arguments.rs"]
+mod invoker_stringable_arguments;
 #[path = "runtime_gc/borrowed_string_reads.rs"]
 mod borrowed_string_reads;
 mod shared_property_reads;
