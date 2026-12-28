@@ -26,21 +26,33 @@ BuiltinContract {
         params: &[
             ParamSpec {
                 name: "pattern",
-                ty: TypeSpec::Str,
+                ty: TypeSpec::Union(&[TypeSpec::Array, TypeSpec::Str]),
                 default: None,
                 by_ref: false,
             },
             ParamSpec {
                 name: "replacement",
-                ty: TypeSpec::Str,
+                ty: TypeSpec::Union(&[TypeSpec::Array, TypeSpec::Str]),
                 default: None,
                 by_ref: false,
             },
             ParamSpec {
                 name: "subject",
-                ty: TypeSpec::Str,
+                ty: TypeSpec::Union(&[TypeSpec::Array, TypeSpec::Str]),
                 default: None,
                 by_ref: false,
+            },
+            ParamSpec {
+                name: "limit",
+                ty: TypeSpec::Int,
+                default: Some(DefaultSpec::Int(-1)),
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "count",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
+                by_ref: true,
             },
         ],
         variadic: None,
@@ -271,7 +283,7 @@ BuiltinContract {
         kind: BuiltinKind::PreludeProvided,
         params: &[
             ParamSpec {
-                name: "string",
+                name: "str",
                 ty: TypeSpec::Str,
                 default: None,
                 by_ref: false,
