@@ -11,8 +11,13 @@
 //! Key details:
 //! - The helpers follow php-src's `ext/standard/dir.c` as of PHP 8.5: `dir()` is `opendir()`
 //!   with an object around the stream, and a failed open warns
-//!   `dir(<path>): Failed to open directory: <strerror(errno)>` at the call's line and answers
-//!   false. An empty path answers false without a warning, as `php_stream_opendir()` does.
+//!   `dir(<path>): Failed to open directory: <reason>` at the call's line and answers false.
+//!   The reason is the stream wrapper's, as `php_stream_opendir()` reports it: `"Class::dir_opendir"
+//!   call failed` or `"Class::dir_opendir" is not implemented` for a user wrapper, plain
+//!   `not implemented` for `php://`, `Unable to find the wrapper "scheme"` first for an unknown
+//!   scheme, and `strerror(errno)` for a libc failure. `__rt_opendir` and
+//!   `__rt_user_wrapper_opendir` publish the reason through the `_rt_opfail_*` words; an empty
+//!   path answers false without a warning, as `php_stream_opendir()` does.
 //! - The object is the checker-injected internal `Directory` (`_directory_class_id`): the class
 //!   id, then the typed properties in declaration order, `string $path` (owned pointer and
 //!   length) and `mixed $handle` (a boxed directory resource, kind 4, and a zero metadata word).
@@ -37,18 +42,24 @@ pub(crate) const OBJECT_SIZE: i64 = 40;
 const DIRECTORY_KIND: i64 = 4;
 
 /// The texts the helpers use: their symbols and contents.
-const TEXTS: [(&str, &str); 6] = [
+const TEXTS: [(&str, &str); 12] = [
     ("_rt_dir_warning_prefix", "Warning: dir("),
     ("_rt_dir_warning_reason", "): Failed to open directory: "),
+    ("_rt_dir_unknown_prefix", "Warning: dir(): Unable to find the wrapper \""),
+    ("_rt_dir_unknown_suffix", "\" - did you forget to enable it when you configured PHP?"),
+    ("_rt_dir_quote", "\""),
+    ("_rt_dir_call_failed", "::dir_opendir\" call failed"),
+    ("_rt_dir_not_impl", "::dir_opendir\" is not implemented"),
+    ("_rt_dir_not_impl_plain", "not implemented"),
     ("_rt_directory_altered", "Internal directory stream has been altered"),
     ("_rt_directory_closed_read", "Directory::read(): cannot use Directory resource after it has been closed"),
     ("_rt_directory_closed_rewind", "Directory::rewind(): cannot use Directory resource after it has been closed"),
     ("_rt_directory_closed_close", "Directory::close(): cannot use Directory resource after it has been closed"),
 ];
 
-// `__rt_dir`: the path and its length, the handle, the object, errno, the error text and the
-// call's line. The frame size counts the saved frame pointer and return address, so the slots
-// stop 16 bytes short of it.
+// `__rt_dir`: the path and its length, the handle, the object, errno, the error text, the
+// call's line and the failure reason code. The frame size counts the saved frame pointer and
+// return address, so the slots stop 16 bytes short of it.
 const D_PATH: usize = 8;
 const D_LENGTH: usize = 16;
 const D_HANDLE: usize = 24;
@@ -56,6 +67,7 @@ const D_OBJECT: usize = 32;
 const D_ERRNO: usize = 40;
 const D_TEXT: usize = 48;
 const D_LINE: usize = 56;
+const D_CODE: usize = 64;
 const DIR_FRAME: usize = 80;
 
 // The throw path of `__rt_directory_handle`: the class id and the message.
@@ -70,10 +82,11 @@ pub fn emit_directory_object(emitter: &mut Emitter) {
     emit_directory_handle(emitter);
 }
 
-/// Emits the texts.
+/// Emits the texts, escaping `"` and `\` for the `.ascii` directive.
 pub(crate) fn emit_directory_object_data(out: &mut String, _target: Target) {
     for (symbol, text) in TEXTS {
-        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
+        let escaped = text.replace('\\', "\\\\").replace('"', "\\\"");
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{escaped}\"\n"));
     }
 }
 
@@ -165,12 +178,55 @@ fn emit_dir(emitter: &mut Emitter) {
     a.store(t1, D_ERRNO);
     a.load(t1, D_LINE);
     abi::emit_store_reg_to_symbol(a.e, t1, "_php_diagnostic_line", 0);
+    abi::emit_load_symbol_to_reg(a.e, t1, "_rt_opfail_code", 0);                 // the reason __rt_opendir left behind
+    a.store(t1, D_CODE);
+    let t2 = a.t[2];
+    a.load(t2, D_CODE);
+    a.bri(Cond::Eq, t2, 4, "unknown_wrapper");                                  // an unknown scheme warns first
+    a.jmp("warn");
+    a.label("unknown_wrapper");
+    a.note("-- php_stream_locate_url_wrapper's REPORT_ERRORS warning, same line --");
+    send_symbol(&mut a, "_rt_dir_unknown_prefix", text_length("_rt_dir_unknown_prefix"));
+    // NB: the load helper borrows t0's register (x9) as its scratch, so the length goes
+    // into t1 FIRST — loading the pointer into t0 afterwards would be clobbered by the
+    // first load otherwise.
+    abi::emit_load_symbol_to_reg(a.e, t1, "_rt_opfail_scheme_len", 0);
+    abi::emit_load_symbol_to_reg(a.e, t0, "_rt_opfail_scheme_ptr", 0);
+    send(&mut a, t0, t1);
+    send_symbol(&mut a, "_rt_dir_unknown_suffix", text_length("_rt_dir_unknown_suffix"));
+    finish(&mut a);
+    a.label("warn");
     send_symbol(&mut a, "_rt_dir_warning_prefix", text_length("_rt_dir_warning_prefix"));
     a.load(t0, D_PATH);
     a.load(t1, D_LENGTH);
     send(&mut a, t0, t1);
     send_symbol(&mut a, "_rt_dir_warning_reason", text_length("_rt_dir_warning_reason"));
-    send_strerror(&mut a, D_ERRNO, D_TEXT);
+    a.load(t2, D_CODE);
+    a.bri(Cond::Eq, t2, 1, "call_failed");
+    a.bri(Cond::Eq, t2, 2, "not_impl");
+    a.bri(Cond::Eq, t2, 3, "plain_not_impl");
+    send_strerror(&mut a, D_ERRNO, D_TEXT);                                    // reason 0 or 4: libc's errno text
+    a.jmp("warn_done");
+    a.label("call_failed");
+    a.note("-- \"Class::dir_opendir\" call failed --");
+    send_symbol(&mut a, "_rt_dir_quote", text_length("_rt_dir_quote"));
+    abi::emit_load_symbol_to_reg(a.e, t1, "_rt_opfail_class_len", 0);        // length into t1 first: the load borrows t0's register
+    abi::emit_load_symbol_to_reg(a.e, t0, "_rt_opfail_class_ptr", 0);
+    send(&mut a, t0, t1);
+    send_symbol(&mut a, "_rt_dir_call_failed", text_length("_rt_dir_call_failed"));
+    a.jmp("warn_done");
+    a.label("not_impl");
+    a.note("-- \"Class::dir_opendir\" is not implemented --");
+    send_symbol(&mut a, "_rt_dir_quote", text_length("_rt_dir_quote"));
+    abi::emit_load_symbol_to_reg(a.e, t1, "_rt_opfail_class_len", 0);
+    abi::emit_load_symbol_to_reg(a.e, t0, "_rt_opfail_class_ptr", 0);
+    send(&mut a, t0, t1);
+    send_symbol(&mut a, "_rt_dir_not_impl", text_length("_rt_dir_not_impl"));
+    a.jmp("warn_done");
+    a.label("plain_not_impl");
+    a.note("-- a built-in wrapper without a directory opener: plain \"not implemented\" --");
+    send_symbol(&mut a, "_rt_dir_not_impl_plain", text_length("_rt_dir_not_impl_plain"));
+    a.label("warn_done");
     finish(&mut a);
     a.label("false");
     let [tag, low, high] = a.boxed;
@@ -282,9 +338,39 @@ mod tests {
     /// Verifies the frames keep the stack 16-byte aligned and that every slot fits in them.
     #[test]
     fn frames_keep_the_stack_aligned() {
-        for (frame, last) in [(DIR_FRAME, D_TEXT), (THROW_FRAME, T_LENGTH)] {
+        for (frame, last) in [(DIR_FRAME, D_CODE), (THROW_FRAME, T_LENGTH)] {
             assert_eq!(frame % 16, 0);
             assert!(last <= frame - 16);
+        }
+    }
+
+    /// Verifies the failure path dispatches on the `_rt_opfail_code` reason word on every
+    /// target, and that the wrapper texts are emitted with their quotes escaped.
+    #[test]
+    fn the_failure_path_dispatches_on_the_opfail_reason_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).expect("supported target");
+            let mut emitter = Emitter::new(target);
+            emit_directory_object(&mut emitter);
+            let assembly = emitter.output();
+            assert!(assembly.contains("_rt_opfail_code"), "{name} must read the reason word");
+            for needle in [
+                "unknown_wrapper:", "call_failed:", "not_impl:", "plain_not_impl:",
+                "_rt_dir_unknown_prefix", "_rt_dir_call_failed", "_rt_dir_not_impl",
+                "_rt_dir_not_impl_plain", "_rt_opfail_class_ptr", "_rt_opfail_scheme_ptr",
+            ] {
+                assert!(assembly.contains(needle), "{name} lacks {needle}");
+            }
+            let mut data = String::new();
+            emit_directory_object_data(&mut data, target);
+            assert!(
+                data.contains("_rt_dir_unknown_prefix:\n    .ascii \"Warning: dir(): Unable to find the wrapper \\\"\""),
+                "{name}: the unknown-wrapper prefix must escape its quote:\n{data}"
+            );
+            assert!(
+                data.contains("_rt_dir_call_failed:\n    .ascii \"::dir_opendir\\\" call failed\""),
+                "{name}: the call-failed suffix must escape its quote:\n{data}"
+            );
         }
     }
 

@@ -787,3 +787,39 @@ dir(): Argument #1 ($directory) must be of type string, int given
 string(1) "1"
 "#);
 }
+
+/// A failed `dir()` names the stream wrapper's reason, exactly like `php_stream_opendir()`:
+/// `"Class::dir_opendir" call failed` when the method returns false, `"Class::dir_opendir"
+/// is not implemented` when it is missing, plain `not implemented` for `php://`, an
+/// `Unable to find the wrapper` warning first for an unknown scheme, and `strerror(errno)`
+/// for a libc failure. Expected texts captured from `php -n` 8.5.10 on this program.
+#[test]
+fn test_dir_object_failure_reasons_follow_the_wrapper() {
+    let out = compile_and_run_capture(r#"<?php
+class BadDir { public $context; public function dir_opendir(string $p, int $o): bool { return false; } }
+class NoOpen { public $context; }
+stream_wrapper_register("bad", "BadDir");
+stream_wrapper_register("noopen", "NoOpen");
+foreach (["bad://x", "noopen://x", "php://memory", "nosuch://x", "missing"] as $path) {
+    var_dump(dir($path));
+}
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "bool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\n"
+    );
+    let expected = [
+        "Warning: dir(bad://x): Failed to open directory: \"BadDir::dir_opendir\" call failed in ",
+        "Warning: dir(noopen://x): Failed to open directory: \"NoOpen::dir_opendir\" is not implemented in ",
+        "Warning: dir(php://memory): Failed to open directory: not implemented in ",
+        "Warning: dir(): Unable to find the wrapper \"nosuch\" - did you forget to enable it when you configured PHP? in ",
+        "Warning: dir(nosuch://x): Failed to open directory: No such file or directory in ",
+        "Warning: dir(missing): Failed to open directory: No such file or directory in ",
+    ];
+    for warning in expected {
+        assert!(out.stderr.contains(warning), "missing {warning} in {}", out.stderr);
+    }
+    // every warning is reported at the dir() call's line (line 7 of the fixture)
+    assert_eq!(out.stderr.matches(" on line 7").count(), 6, "{}", out.stderr);
+}

@@ -1948,6 +1948,17 @@ pub(crate) fn emit_runtime_data_fixed(
     // `USER_WRAPPER_FD_BASE + slot_index`. Slot is free when the stored pointer
     // is null. 256 slots × 8 bytes = 2048 bytes.
     out.push_str(&comm_directive("_user_wrapper_handles", 2048, target));
+    // _rt_opfail_*: the reason a directory open failed, as php_stream_opendir()'s cases.
+    // `__rt_opendir` resets the code to 0, `__rt_user_wrapper_opendir` sets 1 ("call
+    // failed") or 2 ("is not implemented") with the wrapper class name, and `__rt_opendir`
+    // itself sets 3 (php:// has no directory opener) or 4 (unknown scheme, which warns
+    // first); `__rt_dir` reads them to build PHP's warning text. The scheme ptr/len are
+    // the path's scheme when a "://" separator was found, for the unknown-wrapper text.
+    out.push_str(&comm_directive("_rt_opfail_code", 8, target));
+    out.push_str(&comm_directive("_rt_opfail_class_ptr", 8, target));
+    out.push_str(&comm_directive("_rt_opfail_class_len", 8, target));
+    out.push_str(&comm_directive("_rt_opfail_scheme_ptr", 8, target));
+    out.push_str(&comm_directive("_rt_opfail_scheme_len", 8, target));
     // _user_wrapper_drain_buf: 1 MiB accumulation buffer for the codegen-level
     // feof-gated read loop emitted by stream_get_contents on a wrapper fd.
     // Each fread chunk is copied here, building one contiguous result. Drains

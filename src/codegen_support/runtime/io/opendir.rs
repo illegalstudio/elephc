@@ -11,7 +11,7 @@
 //! - The `DIR*` is recorded in the `_dir_handles` table keyed by descriptor so
 //!   `readdir()`, `rewinddir()`, and `closedir()` can hand it back to libc.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// opendir: open a directory stream and return its descriptor.
@@ -27,6 +27,8 @@ pub fn emit_opendir(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: opendir ---");
     emitter.label_global("__rt_opendir");
+    emitter.instruction("mov x9, #0");                                          // reset the failure reason: libc errno unless a wrapper sets one
+    abi::emit_store_reg_to_symbol(emitter, "x9", "_rt_opfail_code", 0);
 
     // -- userspace stream-wrapper probe (registered scheme://) --
     emitter.instruction("stp x29, x30, [sp, #-32]!");                           // probe frame, save fp/lr
@@ -43,7 +45,49 @@ pub fn emit_opendir(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the probe frame
 
+    // -- a scheme the probe found decides the failure reason (x1=path, x2=len) --
+    abi::emit_load_symbol_to_reg(emitter, "x9", "_rt_opfail_scheme_len", 0);   // the probe stored the scheme length, 0 when no "://"
+    emitter.instruction("cbz x9, __rt_opendir_no_glob");                         // no scheme separator → plain libc path, errno reason
+    emitter.instruction("cmp x9, #3");                                          // "php" has a three-letter scheme
+    emitter.instruction("b.ne __rt_opendir_not_php");
+    emitter.instruction("ldrb w10, [x1, #0]");                                  // scheme byte 0
+    emitter.instruction("cmp w10, #112");                                       // 'p'?
+    emitter.instruction("b.ne __rt_opendir_not_php");
+    emitter.instruction("ldrb w10, [x1, #1]");                                  // scheme byte 1
+    emitter.instruction("cmp w10, #104");                                       // 'h'?
+    emitter.instruction("b.ne __rt_opendir_not_php");
+    emitter.instruction("ldrb w10, [x1, #2]");                                  // scheme byte 2
+    emitter.instruction("cmp w10, #112");                                       // 'p'?
+    emitter.instruction("b.ne __rt_opendir_not_php");
+    emitter.instruction("mov x10, #3");                                         // php:// has no directory opener: reason 3
+    abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_opfail_code", 0);
+    emitter.instruction("sub sp, sp, #32");                                     // main frame the fail epilogue expects
+    emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
+    emitter.instruction("mov x29, sp");                                         // establish the frame pointer
+    emitter.instruction("b __rt_opendir_fail");                                 // report the failure as "not implemented"
+    emitter.label("__rt_opendir_not_php");
+    emitter.instruction("cmp x9, #4");                                          // "glob" has a four-letter scheme
+    emitter.instruction("b.ne __rt_opendir_unknown_scheme");
+    emitter.instruction("ldrb w10, [x1, #0]");                                  // scheme byte 0
+    emitter.instruction("cmp w10, #103");                                       // 'g'?
+    emitter.instruction("b.ne __rt_opendir_unknown_scheme");
+    emitter.instruction("ldrb w10, [x1, #1]");                                  // scheme byte 1
+    emitter.instruction("cmp w10, #108");                                       // 'l'?
+    emitter.instruction("b.ne __rt_opendir_unknown_scheme");
+    emitter.instruction("ldrb w10, [x1, #2]");                                  // scheme byte 2
+    emitter.instruction("cmp w10, #111");                                       // 'o'?
+    emitter.instruction("b.ne __rt_opendir_unknown_scheme");
+    emitter.instruction("ldrb w10, [x1, #3]");                                  // scheme byte 3
+    emitter.instruction("cmp w10, #98");                                        // 'b'?
+    emitter.instruction("b.ne __rt_opendir_unknown_scheme");
+    emitter.instruction("b __rt_opendir_glob_check");                          // glob:// → the existing glob byte checks below
+    emitter.label("__rt_opendir_unknown_scheme");
+    emitter.instruction("mov x10, #4");                                         // unknown scheme: warn first, then the libc errno
+    abi::emit_store_reg_to_symbol(emitter, "x10", "_rt_opfail_code", 0);
+    emitter.instruction("b __rt_opendir_no_glob");                              // fall through to the libc open, which fails with ENOENT
+
     // -- glob:// scheme probe before the libc opendir path --
+    emitter.label("__rt_opendir_glob_check");
     emitter.instruction("cmp x2, #7");                                          // "glob://" needs at least seven bytes
     emitter.instruction("b.lt __rt_opendir_no_glob");                           // too short → fall through to libc opendir
     emitter.instruction("ldrb w9, [x1, #0]");                                   // load scheme byte 0
@@ -107,6 +151,8 @@ fn emit_opendir_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: opendir ---");
     emitter.label_global("__rt_opendir");
+    emitter.instruction("xor r11, r11");                                       // reset the failure reason: libc errno unless a wrapper sets one
+    abi::emit_store_reg_to_symbol(emitter, "r11", "_rt_opfail_code", 0);
 
     // -- userspace stream-wrapper probe (registered scheme://) --
     emitter.instruction("push rbp");                                            // probe frame: preserve the caller frame pointer
@@ -126,7 +172,50 @@ fn emit_opendir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 16");                                         // release the probe frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
 
+    // -- a scheme the probe found decides the failure reason (rax=path, rdx=len) --
+    abi::emit_load_symbol_to_reg(emitter, "r9", "_rt_opfail_scheme_len", 0);   // the probe stored the scheme length, 0 when no "://"
+    emitter.instruction("test r9, r9");                                        // any scheme separator?
+    emitter.instruction("jz __rt_opendir_no_glob_x86");                        // no scheme separator → plain libc path, errno reason
+    emitter.instruction("cmp r9, 3");                                             // "php" has a three-letter scheme
+    emitter.instruction("jne __rt_opendir_not_php_x86");
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 0]");                     // scheme byte 0
+    emitter.instruction("cmp r10b, 112");                                        // 'p'?
+    emitter.instruction("jne __rt_opendir_not_php_x86");
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 1]");                     // scheme byte 1
+    emitter.instruction("cmp r10b, 104");                                        // 'h'?
+    emitter.instruction("jne __rt_opendir_not_php_x86");
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 2]");                     // scheme byte 2
+    emitter.instruction("cmp r10b, 112");                                        // 'p'?
+    emitter.instruction("jne __rt_opendir_not_php_x86");
+    emitter.instruction("mov r10, 3");                                          // php:// has no directory opener: reason 3
+    abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_opfail_code", 0);
+    emitter.instruction("push rbp");                                             // main frame the fail epilogue expects
+    emitter.instruction("mov rbp, rsp");                                        // establish the frame pointer
+    emitter.instruction("sub rsp, 16");                                          // spill slot, as the libc path does
+    emitter.instruction("jmp __rt_opendir_fail_x86");                            // report the failure as "not implemented"
+    emitter.label("__rt_opendir_not_php_x86");
+    emitter.instruction("cmp r9, 4");                                             // "glob" has a four-letter scheme
+    emitter.instruction("jne __rt_opendir_unknown_x86");
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 0]");                     // scheme byte 0
+    emitter.instruction("cmp r10b, 103");                                        // 'g'?
+    emitter.instruction("jne __rt_opendir_unknown_x86");
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 1]");                     // scheme byte 1
+    emitter.instruction("cmp r10b, 108");                                        // 'l'?
+    emitter.instruction("jne __rt_opendir_unknown_x86");
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 2]");                     // scheme byte 2
+    emitter.instruction("cmp r10b, 111");                                        // 'o'?
+    emitter.instruction("jne __rt_opendir_unknown_x86");
+    emitter.instruction("movzx r10d, BYTE PTR [rax + 3]");                     // scheme byte 3
+    emitter.instruction("cmp r10b, 98");                                         // 'b'?
+    emitter.instruction("jne __rt_opendir_unknown_x86");
+    emitter.instruction("jmp __rt_opendir_glob_check_x86");                     // glob:// → the existing glob byte checks below
+    emitter.label("__rt_opendir_unknown_x86");
+    emitter.instruction("mov r10, 4");                                          // unknown scheme: warn first, then the libc errno
+    abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_opfail_code", 0);
+    emitter.instruction("jmp __rt_opendir_no_glob_x86");                        // fall through to the libc open, which fails with ENOENT
+
     // -- glob:// scheme probe before the libc opendir path --
+    emitter.label("__rt_opendir_glob_check_x86");
     emitter.instruction("cmp rdx, 7");                                          // "glob://" needs at least seven bytes
     emitter.instruction("jl __rt_opendir_no_glob_x86");                         // too short → fall through to libc opendir
     emitter.instruction("movzx ecx, BYTE PTR [rax + 0]");                       // load scheme byte 0
