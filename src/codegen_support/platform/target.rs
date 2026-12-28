@@ -193,6 +193,16 @@ impl Platform {
         1
     }
 
+    /// `SO_REUSEADDR` setsockopt option name. Differs between BSD (macOS) and
+    /// Linux: macOS uses 4, Linux uses 2.
+    pub fn so_reuseaddr(&self) -> u32 {
+        match self {
+            Platform::MacOS => 4,
+            Platform::Linux => 2,
+            Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
+        }
+    }
+
     /// `SO_REUSEPORT` setsockopt option name. Differs between BSD (macOS) and
     /// Linux: macOS uses 0x0200, Linux uses 15.
     pub fn so_reuseport(&self) -> u32 {
