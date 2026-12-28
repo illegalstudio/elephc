@@ -153,6 +153,10 @@ pub struct CheckResult {
     /// whose properties compatibly redeclare a used trait's, keyed by class or trait name. A
     /// trait has no `ClassInfo`, so lowering reads its entry here.
     pub trait_collision_defaults: HashMap<String, Vec<crate::types::TraitCollisionDefault>>,
+    /// Trait method signatures as rewritten by the checker (including deferred
+    /// `Undefined constant` defaults), keyed by trait then method key. Lowering rebuilds
+    /// trait metadata from source for display, but must bind these rewritten defaults.
+    pub declared_trait_methods: HashMap<String, HashMap<String, FunctionSig>>,
     /// How each user class-like is bound (compile time or at its statement) and where its
     /// trait-imported properties come from.
     pub class_binding: crate::types::ClassBindingFacts,

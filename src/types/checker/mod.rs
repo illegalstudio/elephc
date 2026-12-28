@@ -1939,6 +1939,7 @@ fn check_types_on_compiler_stack(
 
     Ok(CheckResult {
         trait_collision_defaults: std::mem::take(&mut checker.trait_property_origins.collision_defaults),
+        declared_trait_methods: std::mem::take(&mut checker.declared_trait_methods),
         class_binding: std::mem::take(&mut checker.trait_property_origins.binding),
         requested_instantiations: checker.requested_instantiations,
         requested_promotable_clones: checker.requested_promotable_clones,

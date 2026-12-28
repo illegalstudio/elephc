@@ -1150,10 +1150,17 @@ try { (new C(1))->m(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
 class D { public function n($z = ALSO_MISSING) { return 1; } }
 echo (new D())->n(5), "\n";
 try { (new D())->n(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+trait T3241 { public function m($x = MISSING_TRAIT_CONST) { return $x; } }
+$rp = new ReflectionParameter([T3241::class, 'm'], 'x');
+var_dump($rp->isDefaultValueAvailable());
+try { $rp->getDefaultValue(); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+class UsesT3241 { use T3241; }
+$rc = new ReflectionParameter([UsesT3241::class, 'm'], 'x');
+try { $rc->getDefaultValue(); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
 "#);
     assert_eq!(
         out,
-        "int(5)\nUndefined constant \"NO_SUCH_CONST\"\nUndefined constant \"NO_SUCH_CONST\"\n1\nUndefined constant \"ALSO_MISSING\"\n"
+        "int(5)\nUndefined constant \"NO_SUCH_CONST\"\nUndefined constant \"NO_SUCH_CONST\"\n1\nUndefined constant \"ALSO_MISSING\"\nbool(true)\nError: Undefined constant \"MISSING_TRAIT_CONST\"\nError: Undefined constant \"MISSING_TRAIT_CONST\"\n"
     );
 }
 
