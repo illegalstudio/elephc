@@ -1646,7 +1646,8 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
         // binds it again in a reset heap arena.
         abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
         abi::emit_call_label(ctx.emitter, "__rt_highlight_release");
-        abi::emit_call_label(ctx.emitter, "__rt_syslog_release");
+        // The system logger stays open here: `__rt_web_reset` closes it once it has collected
+        // this request's cycles, whose destructors may still log.
         abi::emit_call_label(ctx.emitter, "__rt_assert_callback_release_startup");
     }
     // The Intl bridge keeps a default locale and a last-error text per worker thread; clear

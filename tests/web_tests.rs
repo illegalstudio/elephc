@@ -1237,6 +1237,38 @@ fn web_reset_closes_syslog_between_requests() {
     assert!(!logged.contains("entry of /next"), "the first request's log stayed open: {logged:?}");
 }
 
+/// Verifies a request's log is still open for the destructors of the cycles it leaves, which run
+/// when the worker resets the request: their entry has the request's prefix and `LOG_PERROR`,
+/// and the next request's own entry does not.
+#[test]
+fn web_syslog_stays_open_for_the_destructors_of_cycles() {
+    let dir = make_test_dir("web_syslog_cycle");
+    let src = r#"<?php
+class Node {
+    public ?Node $other = null;
+    public function __destruct() { syslog(LOG_ERR, "cycle destructor"); }
+}
+$uri = $_SERVER["REQUEST_URI"] ?? "";
+if ($uri === "/open") {
+    openlog("web-syslog", LOG_PERROR, LOG_USER);
+    $a = new Node();
+    $b = new Node();
+    $a->other = $b;
+    $b->other = $a;
+}
+syslog(LOG_ERR, "entry of " . $uri);
+echo "logged";
+"#;
+    let bin = compile_web(&dir, src, "app");
+    let logged = syslog_of_two_requests(&dir, &bin);
+    assert!(logged.contains("entry of /open"), "missing the first entry: {logged:?}");
+    assert_eq!(logged.matches("cycle destructor").count(), 2, "{logged:?}");
+    if cfg!(target_os = "linux") {
+        assert_eq!(logged.matches("web-syslog: cycle destructor").count(), 2, "{logged:?}");
+    }
+    assert!(!logged.contains("entry of /next"), "the first request's log stayed open: {logged:?}");
+}
+
 /// Verifies what a request leaves to the next one in older versions: php 8.0 does not close the
 /// log, so the second entry still has the first request's prefix and `LOG_PERROR`; php 8.1 to 8.3
 /// close it, but glibc keeps the options and names the entry after the program.
