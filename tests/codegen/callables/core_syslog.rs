@@ -162,6 +162,35 @@ var_dump(openlog("strict", LOG_PERROR, LOG_USER), syslog(LOG_ERR, "strict"), clo
     assert_logged(&out.stderr, "strict: strict\n", &["strict"], &[]);
 }
 
+/// Verifies what older versions log: php 8.0 ends the message at a NUL byte, and php 8.1 to 8.3
+/// go on with the options of the last `openlog()` after `closelog()`, so `LOG_PERROR` still
+/// copies the entry to stderr, under the name `php`. PHP 8.5.10, whose `syslog()` is still that
+/// of 8.1 to 8.3, prints the lines expected for them.
+#[test]
+fn test_core_syslog_entries_by_version() {
+    use elephc::php_version::PhpVersion;
+    let source = r##"<?php
+syslog(LOG_ERR, "never opened");
+openlog("t", LOG_PERROR, LOG_USER);
+syslog(LOG_ERR, "a\0b\nc");
+closelog();
+syslog(LOG_ERR, "after close");
+"##;
+    for (version, linux) in [
+        (PhpVersion::Php80, "t: a\n"),
+        (PhpVersion::Php81, "t: a\\x00b\nt: c\nphp: after close\n"),
+        (PhpVersion::Php83, "t: a\\x00b\nt: c\nphp: after close\n"),
+        (PhpVersion::Php84, "t: a\\x00b\nt: c\n"),
+        (PhpVersion::Php85, "t: a\\x00b\nt: c\n"),
+    ] {
+        let out = compile_and_run_capture_merged_with_php_version(source, version);
+        assert!(out.success, "{version:?}: {}", out.stdout);
+        let whole = version >= PhpVersion::Php81;
+        assert_eq!(out.stdout.contains("a\\x00b"), whole, "{version:?}: {}", out.stdout);
+        assert_logged(&out.stdout, linux, &[], &["never opened"]);
+    }
+}
+
 /// Verifies a prefix with a NUL byte: php 8.6 throws `ValueError` before it binds the next
 /// argument and releases a `Stringable`'s text, and earlier versions open the log.
 #[test]

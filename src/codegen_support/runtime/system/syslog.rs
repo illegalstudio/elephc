@@ -14,6 +14,10 @@
 //!   library keeps the pointer; `syslog()` opens the log as `php` with `LOG_USER` (the defaults
 //!   of `syslog.ident` and `syslog.facility`) when nothing opened it; `closelog()` and the
 //!   release clear the open flag (php's `PG(have_called_openlog)`) and free the copy.
+//! - php 8.1 to 8.3 leave the opening to the C library, which goes on with the options and the
+//!   facility of the last `openlog()` after a `closelog()` and names the entries `php`, after
+//!   the program. For those profiles the implicit open repeats the values it kept.
+//! - php 8.0 reads the message as a C string, up to its first NUL byte.
 //! - A message goes through php's default `syslog.filter=no-ctrl`: printable ASCII and bytes
 //!   from 0x80 pass, each `\n` ends an entry, and every other byte is written as `\xNN`. The
 //!   entries are sent as `syslog(priority, "%s", entry)`, so `%` stays literal.
@@ -22,12 +26,17 @@
 //!   x86_64 clears `al`, the count of vector registers a variadic call uses.
 
 use crate::codegen_support::runtime::portable::{Asm, Cond};
-use crate::codegen_support::{abi, emit::Emitter, platform::{Arch, Target}};
+use crate::codegen_support::{abi, compile_php_version, emit::Emitter, platform::{Arch, Target}};
+use crate::php_version::PhpVersion;
 
 /// Set while the C library's log is open, php-src's `PG(have_called_openlog)`.
 const OPENED: &str = "_rt_syslog_opened";
 /// The C copy of the prefix `openlog()` passed, php-src's `BG(syslog_device)`, or 0.
 const DEVICE: &str = "_rt_syslog_device";
+/// The options of the last `openlog()`, which only php 8.1 to 8.3 programs keep.
+const LAST_FLAGS: &str = "_rt_syslog_last_flags";
+/// The facility of the last `openlog()`, kept likewise; 0 leaves the C library's own, `LOG_USER`.
+const LAST_FACILITY: &str = "_rt_syslog_last_facility";
 
 /// The texts the helpers pass to the C library: their symbols and contents.
 const TEXTS: [(&str, &str); 3] = [
@@ -62,6 +71,11 @@ const L_FILL: usize = 48;
 const L_VARARG: usize = 64;
 const LOG_FRAME: usize = L_VARARG + 16;
 
+/// Returns whether a `syslog()` on a closed log goes on with the last options and facility.
+fn keeps_last_options() -> bool {
+    (PhpVersion::Php81..PhpVersion::Php84).contains(&compile_php_version())
+}
+
 /// Emits the four helpers.
 pub fn emit_syslog(emitter: &mut Emitter) {
     emit_openlog(emitter);
@@ -72,7 +86,7 @@ pub fn emit_syslog(emitter: &mut Emitter) {
 
 /// Emits the logger state and the texts.
 pub(crate) fn emit_syslog_data(out: &mut String, target: Target) {
-    for symbol in [OPENED, DEVICE] {
+    for symbol in [OPENED, DEVICE, LAST_FLAGS, LAST_FACILITY] {
         out.push_str(&crate::codegen_support::data_section::comm_directive(symbol, 8, target));
     }
     for (symbol, text) in TEXTS {
@@ -135,6 +149,12 @@ fn emit_openlog(emitter: &mut Emitter) {
     a.load(facility, O_FACILITY);
     a.e.bl_c("openlog");
     mark_opened(&mut a, 1);
+    if keeps_last_options() {
+        for (slot, symbol) in [(O_FLAGS, LAST_FLAGS), (O_FACILITY, LAST_FACILITY)] {
+            a.load(t1, slot);
+            abi::emit_store_reg_to_symbol(a.e, t1, symbol, 0);
+        }
+    }
     let block = a.arg(0);
     a.load(block, O_OLD);
     a.e.bl_c("free");
@@ -183,8 +203,13 @@ fn emit_syslog_entry(emitter: &mut Emitter) {
     a.bri(Cond::Ne, t1, 0, "opened");
     let (ident, option, facility) = (a.arg(0), a.arg(1), a.arg(2));
     a.symbol(ident, "_rt_syslog_ident");
-    a.li(option, 0);
-    a.li(facility, LOG_USER);
+    if keeps_last_options() {
+        abi::emit_load_symbol_to_reg(a.e, option, LAST_FLAGS, 0);
+        abi::emit_load_symbol_to_reg(a.e, facility, LAST_FACILITY, 0);
+    } else {
+        a.li(option, 0);
+        a.li(facility, LOG_USER);
+    }
     a.e.bl_c("openlog");
     mark_opened(&mut a, 1);
     a.label("opened");
@@ -207,6 +232,9 @@ fn emit_syslog_entry(emitter: &mut Emitter) {
     a.br(Cond::Hs, t0, t1, "last");
     a.load(t2, L_MESSAGE);
     a.ldrb(t3, t2, t0);
+    if compile_php_version() < PhpVersion::Php81 {
+        a.bri(Cond::Eq, t3, 0, "last");
+    }
     a.addi(t0, 1);
     a.store(t0, L_INDEX);
     a.load(t4, L_BUFFER);
