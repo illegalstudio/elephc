@@ -160,7 +160,7 @@ pub fn emit_resource_type_name(emitter: &mut Emitter, pgsql: bool) {
     emitter.instruction("ret");                                                 // return the open process type name
 
     emitter.label("__rt_resource_type_name_eval");
-    emitter.instruction(&format!("cmp x3, #{EVAL_STREAM_CONTEXT_SUBTYPE}"));      // magician stamps an eval stream context with subtype 10
+    emitter.instruction(&format!("cmp x3, #{EVAL_STREAM_CONTEXT_SUBTYPE}"));    // magician stamps an eval stream context with subtype 10
     emitter.instruction("b.eq __rt_resource_type_name_context");                // name it stream-context like the host default context
     emitter.instruction("tbnz x3, #63, __rt_resource_type_name_closed");        // a negative subtype is an eval-side close: report Unknown
     abi::emit_jump(emitter, "__rt_resource_type_name_stream");                  // any other eval payload is a plain stream
@@ -184,8 +184,8 @@ fn emit_resource_type_name_x86_64(emitter: &mut Emitter, pgsql: bool) {
     emitter.instruction("je __rt_resource_type_name_filter_x86");               // preserve PHP's distinct stream filter resource name
     emitter.instruction(&format!("cmp rcx, {PROCESS_RESOURCE_KIND}"));          // proc_open() resources carry the process kind
     emitter.instruction("je __rt_resource_type_name_process_x86");              // report PHP's process resource name
-    emitter.instruction(&format!("bt rax, {EVAL_RESOURCE_PAYLOAD_BIT}"));         // bit 62 marks an eval-owned payload
-    emitter.instruction("jc __rt_resource_type_name_eval_x86");                   // an eval-owned payload names itself from the magician subtype
+    emitter.instruction(&format!("bt rax, {EVAL_RESOURCE_PAYLOAD_BIT}"));       // bit 62 marks an eval-owned payload
+    emitter.instruction("jc __rt_resource_type_name_eval_x86");                 // an eval-owned payload names itself from the magician subtype
     if pgsql {
         emit_pgsql_names(emitter);
     }
@@ -215,11 +215,11 @@ fn emit_resource_type_name_x86_64(emitter: &mut Emitter, pgsql: bool) {
     emitter.instruction("ret");                                                 // return the open process type name
 
     emitter.label("__rt_resource_type_name_eval_x86");
-    emitter.instruction(&format!("cmp rcx, {EVAL_STREAM_CONTEXT_SUBTYPE}"));      // magician stamps an eval stream context with subtype 10
+    emitter.instruction(&format!("cmp rcx, {EVAL_STREAM_CONTEXT_SUBTYPE}"));    // magician stamps an eval stream context with subtype 10
     emitter.instruction("je __rt_resource_type_name_context_x86");              // name it stream-context like the host default context
-    emitter.instruction("test rcx, rcx");                                        // a negative subtype is an eval-side close
+    emitter.instruction("test rcx, rcx");                                       // a negative subtype is an eval-side close
     emitter.instruction("js __rt_resource_type_name_closed_x86");               // report Unknown
-    abi::emit_jump(emitter, "__rt_resource_type_name_stream_x86");               // any other eval payload is a plain stream
+    abi::emit_jump(emitter, "__rt_resource_type_name_stream_x86");              // any other eval payload is a plain stream
 }
 
 #[cfg(test)]
