@@ -154,11 +154,13 @@ exit($own);
 }
 
 /// Eval subclasses of a builtin or compiled exception use their own conversion, and the
-/// inherited builtin one prints the eval class name and the previous exception.
+/// inherited builtin one prints the eval class name and the previous exceptions, including one of
+/// a compiled user class.
 #[test]
 fn test_eval_throwable_tostring_uses_the_eval_class() {
     let source = r#"<?php
 class MyEx extends Exception { public function __toString(): string { return "my:" . $this->getMessage(); } }
+class Compiled extends Exception {}
 function viaThrowable(Throwable $x): string { return "$x" . $x->__toString(); }
 function viaException(Exception $x): string { echo $x, ","; return (string) $x; }
 function viaMyEx(MyEx $x): string { return "$x" . $x->__toString(); }
@@ -166,7 +168,7 @@ $all = eval('class Own extends RuntimeException { public function __toString(): 
 class OwnMy extends MyEx { public function __toString(): string { return "ownmy:" . parent::__toString(); } }
 class Bare extends RuntimeException {}
 class Wraps extends RuntimeException { public function __toString(): string { return "<" . parent::__toString() . ">"; } }
-return [new Own("a"), new OwnMy("b"), new Bare("c", 0, new LogicException("root", 0, new DomainException("deep"))), new Wraps("d")]; //' . $argc);
+return [new Own("a"), new OwnMy("b"), new Bare("c", 0, new Compiled("root", 0, new DomainException("deep"))), new Wraps("d")]; //' . $argc);
 echo viaThrowable($all[0]), "|", viaException($all[0]), "|";
 echo viaThrowable($all[1]), "|", viaMyEx($all[1]), "|", viaMyEx(new MyEx("n")), "\n";
 echo $all[2], "\n", viaException($all[3]), "\n";
@@ -177,7 +179,7 @@ unset($all);
     let trace = "\nStack trace:\n#0 {main}";
     assert_eq!(out.stdout, format!(
         "own:aown:a|own:a,own:a|ownmy:my:bownmy:my:b|ownmy:my:bownmy:my:b|my:nmy:n\n\
-         DomainException: deep{trace}\n\nNext LogicException: root{trace}\n\nNext Bare: c{trace}\n<Wraps: d{trace}>,<Wraps: d{trace}>\n"
+         DomainException: deep{trace}\n\nNext Compiled: root{trace}\n\nNext Bare: c{trace}\n<Wraps: d{trace}>,<Wraps: d{trace}>\n"
     ));
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
