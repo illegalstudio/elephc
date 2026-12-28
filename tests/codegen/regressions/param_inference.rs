@@ -87,3 +87,148 @@ echo f(90.5, 2), "|", f(2, 90.5);
     );
     assert_eq!(out, "90.5,2|2,90.5");
 }
+
+/// A recursive walk over a nested literal passes each `mixed` element as it is. The recursive
+/// call unboxed it to the array type the outer call had given the untyped parameter, so an `int`
+/// element was walked as an array pointer (difffuzz seed 9, case 188).
+#[test]
+fn test_recursive_untyped_param_receives_nested_literal_elements() {
+    let out = compile_and_run(
+        r#"<?php
+function depth($a): int {
+    if (!is_array($a)) { return 0; }
+    $m = 0;
+    foreach ($a as $v) { $m = max($m, depth($v)); }
+    return $m + 1;
+}
+$n = $argc;
+$v0 = ['a' => [['a' => [($n + 1), ($n + 1)], ['a' => $n, ($n + 1)]], ['a' => ($n + 1), 'b' => $n], ($n + 1)], ['a' => [$n]]];
+echo depth($v0), "\n";
+"#,
+    );
+    assert_eq!(out, "4\n");
+}
+
+/// The first outer call fixes the checker's type for the parameter (a list here), and a
+/// recursive call through a variable function name must not coerce to it either.
+#[test]
+fn test_recursive_untyped_param_through_callable_string() {
+    let out = compile_and_run(
+        r#"<?php
+function depth($a): int {
+    if (!is_array($a)) { return 0; }
+    $m = 0;
+    $f = 'depth';
+    foreach ($a as $v) { $m = max($m, $f($v)); }
+    return $m + 1;
+}
+echo depth([[$argc]]), "\n";
+"#,
+    );
+    assert_eq!(out, "2\n");
+}
+
+/// Mutually recursive functions with untyped parameters forward `mixed` elements unconverted.
+#[test]
+fn test_mutually_recursive_untyped_params_receive_mixed_elements() {
+    let out = compile_and_run(
+        r#"<?php
+function even($a): int {
+    if (!is_array($a)) { return 0; }
+    $m = 0;
+    foreach ($a as $v) { $m = max($m, odd($v)); }
+    return $m + 1;
+}
+function odd($a): int {
+    if (!is_array($a)) { return 0; }
+    $m = 0;
+    foreach ($a as $v) { $m = max($m, even($v)); }
+    return $m + 1;
+}
+echo even([[$argc], ['k' => [$argc, 'x']]]), "\n";
+"#,
+    );
+    assert_eq!(out, "3\n");
+}
+
+/// An untyped parameter first called with a string keeps the runtime type of what a recursive
+/// call passes; the call cast every element to `string`.
+#[test]
+fn test_recursive_untyped_param_keeps_scalar_types_after_string_call() {
+    let out = compile_and_run(
+        r#"<?php
+function kind($s, $walk) {
+    echo gettype($s), ";";
+    if ($walk) {
+        foreach ([1, 2.5, "z", null, true, [3]] as $v) { kind($v, false); }
+    }
+}
+kind("x" . $argc, true);
+"#,
+    );
+    assert_eq!(out, "string;integer;double;string;NULL;boolean;array;");
+}
+
+/// The leaves a recursive call collects keep their types in the outer call's result. The
+/// parameter was typed by the outer call alone, so the returned array was inferred to hold
+/// hashes and the caller read scalars as arrays (difffuzz seed 9, case 118).
+#[test]
+fn test_recursive_untyped_param_types_the_returned_leaves() {
+    let out = compile_and_run(
+        r#"<?php
+function flat($a): array {
+    $o = [];
+    foreach ($a as $v) {
+        if (is_array($v)) { $o = array_merge($o, flat($v)); } else { $o[] = $v; }
+    }
+    return $o;
+}
+$n = $argc;
+$v = ['a' => ['a' => ['a' => ($n + 1), [$n, 's']], 'b' => ['a' => [42, 'b' => 's', 0]]], 'b' => ['a' => $n, [[$n, 's']]]];
+echo json_encode(flat($v)), "\n";
+"#,
+    );
+    assert_eq!(out, "[2,1,\"s\",42,\"s\",0,1,1,\"s\"]\n");
+}
+
+/// A value passed only by the recursive call comes back with its own type, and a parameter
+/// first bound to a closure accepts another kind of value from the recursive call.
+#[test]
+fn test_recursive_untyped_param_joins_types_only_the_recursive_call_passes() {
+    let out = compile_and_run(
+        r#"<?php
+function same($s, $again) { if ($again) { return same(5, false); } return $s; }
+var_dump(same("x" . $argc, true), same("x" . $argc, false));
+function apply($f, $again) {
+    if (is_string($f)) { return "name:" . $f; }
+    if ($again) { return apply("strlen", false); }
+    return $f("abc");
+}
+var_dump(apply(function ($x) { return $x . "!"; }, true));
+"#,
+    );
+    assert_eq!(out, "int(5)\nstring(2) \"x1\"\nstring(11) \"name:strlen\"\n");
+}
+
+/// One recursive call can widen an untyped parameter and the variadic collector together: both
+/// are recorded during the walk of the body, and neither may discard the other.
+#[test]
+fn test_recursive_call_widens_untyped_param_and_variadic_together() {
+    let out = compile_and_run(
+        r#"<?php
+function walk($a, ...$t) {
+    if (is_array($a)) {
+        foreach ($a as $v) { walk($v, "s", 2.5); }
+        return;
+    }
+    echo gettype($a), ":", json_encode($t), ";";
+}
+walk([$argc, "x", [2]], 7);
+walk("q");
+"#,
+    );
+    assert_eq!(
+        out,
+        "integer:[\"s\",2.5];string:[\"s\",2.5];integer:[\"s\",2.5];string:[];"
+    );
+}
