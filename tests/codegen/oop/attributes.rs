@@ -3739,10 +3739,31 @@ class ByRef3240 {
     public function __construct(&$x, int $y = 0) { $this->x = &$x; $this->y = $y; }
 }
 $br = (new ReflectionClass("ByRef3240"))->newInstanceArgs([...([7]), "y" => 2]);
-echo $br->x, ",", $br->y;
+echo $br->x, ",", $br->y, ":";
+// A by-reference constructor reads a runtime spread parameter by name first, then by its
+// positional rank among the integer-keyed entries (string keys never fill a positional slot).
+class ByRefDef3240 {
+    public $x; public int $y;
+    public function __construct(&$x = null, int $y = 0) { $this->x = $x; $this->y = $y; }
+}
+$src = $argc > 5 ? ["y" => 5] : ["y" => 6];
+$bd = (new ReflectionClass("ByRefDef3240"))->newInstanceArgs($src);
+echo ($bd->x === null ? "N" : $bd->x), ",", $bd->y, ":";
+// A repeated integer key replaces the spread's entry at array-construction time.
+class ByRef3p3240 {
+    public $x; public $y; public int $z;
+    public function __construct(&$x, $y = 0, int $z = 0) { $this->x = $x; $this->y = $y; $this->z = $z; }
+}
+function fail3240(): int { echo "F"; return 1; }
+$r3 = new ReflectionClass("ByRef3p3240");
+$o3 = $r3->newInstanceArgs([...([7]), 0 => 9, "z" => 2]);
+echo $o3->x, ",", $o3->y, ",", $o3->z, ":";
+// A repeated string key keeps the last value but still evaluates the overwritten entry.
+$o4 = $r3->newInstanceArgs([...[], "x" => fail3240(), "x" => 7]);
+echo $o4->x, ",", $o4->y, ",", $o4->z;
 "#,
     );
-    assert_eq!(out, "0,2:5,2:7,2");
+    assert_eq!(out, "0,2:5,2:7,2:N,6:9,0,2:F7,0,0");
 }
 
 /// Verifies that `ReflectionClass::newInstance()` accepts zero constructor

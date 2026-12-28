@@ -208,7 +208,12 @@ pub(super) fn lower_assoc_spread_only_args(
     let ExprKind::Spread(inner) = &arg.kind else {
         return None;
     };
-    if !is_assoc_spread_source(ctx, inner) || sig.variadic.is_some() {
+    // A by-reference callee skips the runtime spread binder, so any array-typed source (not
+    // only associative ones) must be read parameter by parameter here.
+    let by_ref = sig.ref_params.iter().any(|by_ref| *by_ref);
+    if sig.variadic.is_some()
+        || !(is_assoc_spread_source(ctx, inner) || (by_ref && is_array_spread_source(ctx, inner)))
+    {
         return None;
     }
     let spread = lower_expr(ctx, inner);
@@ -221,18 +226,50 @@ pub(super) fn lower_assoc_spread_only_args(
     for (idx, (param_name, _)) in sig.params.iter().enumerate() {
         let default = sig.defaults.get(idx).and_then(|default| default.as_ref());
         let param_expr = assoc_spread_param_expr(&spread_expr, idx, param_name, default, arg.span);
-        operands.push(lower_arg_with_signature(ctx, sig, idx, &param_expr));
+        if by_ref {
+            // A by-reference parameter reads the spread through a ternary of reads, whose
+            // merged type (e.g. a scalar union with the default) has no supported writeback
+            // shape: stage it through a boxed Mixed cell, like an omitted default.
+            let temp = ctx.declare_synthetic_php_local(PhpType::Mixed);
+            let value = lower_expr(ctx, &param_expr);
+            let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span));
+            store_value_into_temp(ctx, &temp, PhpType::Mixed, boxed, arg.span);
+            let variable = Expr::new(ExprKind::Variable(temp), arg.span);
+            operands.push(lower_arg_with_signature(ctx, sig, idx, &variable));
+        } else {
+            operands.push(lower_arg_with_signature(ctx, sig, idx, &param_expr));
+        }
     }
     Some(operands)
 }
 
+/// Returns true for spread sources whose entries can feed per-parameter reads (any array shape).
+fn is_array_spread_source(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Variable(name) => matches!(
+            ctx.local_types.get(name),
+            Some(PhpType::AssocArray { .. } | PhpType::Array(_))
+        ),
+        ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_) | ExprKind::ArrayLiteralMixed(_) => {
+            true
+        }
+        _ => matches!(
+            infer_expr_type_syntactic(expr),
+            PhpType::AssocArray { .. } | PhpType::Array(_)
+        ),
+    }
+}
+
+
+
 /// Builds an expression that reads one parameter from a mixed (assoc-or-indexed) spread.
 ///
-/// PHP binds a spread's string keys to the matching named parameters and its integer keys to
-/// positional parameters in iteration order, so a parameter is read by name first and falls
-/// back to its positional slot (`array_values($spread)[index]`) when the name is absent —
-/// previously only the name was read, which lost positional entries of a mixed array
-/// (issue #3240 follow-up: a by-reference constructor parameter takes this path).
+/// PHP binds a spread's string keys to the matching named parameters and its integer-keyed
+/// entries to positional parameters in iteration order (string keys never fill a positional
+/// slot), so a parameter is read by name first and falls back to its positional rank among the
+/// integer-keyed entries (`array_values(array_filter($spread, 'is_int', ARRAY_FILTER_USE_KEY))[index]`)
+/// when the name is absent — previously only the name was read, which lost positional entries
+/// of a mixed array (issue #3240 follow-up: a by-reference constructor parameter takes this path).
 pub(super) fn assoc_spread_param_expr(
     spread_expr: &Expr,
     param_index: usize,
@@ -248,16 +285,34 @@ pub(super) fn assoc_spread_param_expr(
         },
         span,
     );
-    // The param_index-th positional entry of the spread, if the spread is that long.
+    // The param_index-th positional entry of the spread, if the spread is that long. Unpacking
+    // binds only the integer-keyed entries positionally, in iteration order — string-keyed
+    // entries never fill a positional slot — so filter on the key type before renumbering.
+    let int_keyed_values = || {
+        Expr::new(
+            ExprKind::FunctionCall {
+                name: Name::unqualified("array_values"),
+                args: vec![Expr::new(
+                    ExprKind::FunctionCall {
+                        name: Name::unqualified("array_filter"),
+                        args: vec![
+                            spread_expr.clone(),
+                            Expr::new(ExprKind::StringLiteral("is_int".to_string()), span),
+                            Expr::new(
+                                ExprKind::ConstRef(Name::unqualified("ARRAY_FILTER_USE_KEY")),
+                                span,
+                            ),
+                        ],
+                    },
+                    span,
+                )],
+            },
+            span,
+        )
+    };
     let positional = Expr::new(
         ExprKind::ArrayAccess {
-            array: Box::new(Expr::new(
-                ExprKind::FunctionCall {
-                    name: Name::unqualified("array_values"),
-                    args: vec![spread_expr.clone()],
-                },
-                span,
-            )),
+            array: Box::new(int_keyed_values()),
             index: Box::new(Expr::new(
                 ExprKind::IntLiteral(param_index as i64),
                 span,
@@ -270,13 +325,7 @@ pub(super) fn assoc_spread_param_expr(
             name: Name::unqualified("array_key_exists"),
             args: vec![
                 Expr::new(ExprKind::IntLiteral(param_index as i64), span),
-                Expr::new(
-                    ExprKind::FunctionCall {
-                        name: Name::unqualified("array_values"),
-                        args: vec![spread_expr.clone()],
-                    },
-                    span,
-                ),
+                int_keyed_values(),
             ],
         },
         span,

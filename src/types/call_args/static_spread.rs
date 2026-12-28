@@ -241,6 +241,113 @@ fn expand_static_assoc_spread(
     Some(args)
 }
 
+/// Expands a static mixed array literal (`[...$a, k => v, w]`, `ExprKind::ArrayLiteralMixed`)
+/// into call arguments: integer keys become positional arguments in key order and string keys
+/// become named arguments, matching how unpacking that array would bind at run time.
+///
+/// Returns `None` when the literal is not fully static, when any key repeats, or when the
+/// integer keys are not exactly `0..n`: a repeated key must stay a runtime spread so array
+/// construction still evaluates the overwritten value expression (PHP keeps the last value of
+/// a duplicate key but runs every entry), and a gap in the integer keys cannot be spelled as
+/// positional call arguments.
+pub(crate) fn expand_static_mixed_spread(expr: &Expr, spread_span: Span) -> Option<Vec<Expr>> {
+    let ExprKind::ArrayLiteralMixed(entries) = &expr.kind else {
+        return None;
+    };
+    let mut next_int_key: i64 = 0;
+    let mut positional: Vec<(i64, Expr)> = Vec::new();
+    let mut named: Vec<(String, Expr)> = Vec::new();
+    for entry in entries {
+        match entry {
+            crate::parser::ast::ArrayEntry::Value(value) => {
+                positional.push((next_int_key, value.clone()));
+                next_int_key += 1;
+            }
+            crate::parser::ast::ArrayEntry::Keyed(key, value) => {
+                push_mixed_spread_entry(
+                    key, value, &mut next_int_key, &mut positional, &mut named,
+                )?;
+            }
+            crate::parser::ast::ArrayEntry::Spread(source) => {
+                // The parser can wrap a parenthesized spread source in a nested `Spread`.
+                let mut source = source;
+                while let ExprKind::Spread(inner) = &source.kind {
+                    source = inner;
+                }
+                match &source.kind {
+                    ExprKind::ArrayLiteral(items) => {
+                        for item in items {
+                            positional.push((next_int_key, item.clone()));
+                            next_int_key += 1;
+                        }
+                    }
+                    ExprKind::ArrayLiteralAssoc(pairs) => {
+                        for (key, value) in pairs {
+                            push_mixed_spread_entry(
+                                key, value, &mut next_int_key, &mut positional, &mut named,
+                            )?;
+                        }
+                    }
+                    _ => return None,
+                }
+            }
+            crate::parser::ast::ArrayEntry::Reference(_)
+            | crate::parser::ast::ArrayEntry::KeyReference(..) => return None,
+        }
+    }
+    positional.sort_by_key(|(key, _)| *key);
+    for (index, (key, _)) in positional.iter().enumerate() {
+        // Keys are unique (checked below) and sorted, so a gap or a negative key shows up here.
+        if *key != index as i64 {
+            return None;
+        }
+    }
+    let mut args: Vec<Expr> =
+        positional.into_iter().map(|(_, value)| value).collect();
+    args.extend(named.into_iter().map(|(name, value)| {
+        Expr::new(
+            ExprKind::NamedArg {
+                name,
+                value: Box::new(value),
+            },
+            spread_span,
+        )
+    }));
+    Some(args)
+}
+
+/// Folds one keyed entry of a static mixed literal into the positional/named accumulators,
+/// applying PHP array-construction key rules: integer keys keep their slot (and bump the next
+/// free slot past it), string keys name the entry, and any repeated key declines the static
+/// expansion so the runtime array still evaluates every entry.
+fn push_mixed_spread_entry(
+    key: &Expr,
+    value: &Expr,
+    next_int_key: &mut i64,
+    positional: &mut Vec<(i64, Expr)>,
+    named: &mut Vec<(String, Expr)>,
+) -> Option<()> {
+    match static_assoc_spread_key(key)? {
+        StaticAssocSpreadKey::Positional(key) => {
+            if key < 0 || positional.iter().any(|(existing, _)| *existing == key) {
+                return None;
+            }
+            positional.push((key, value.clone()));
+            if key >= *next_int_key {
+                *next_int_key = key + 1;
+            }
+            Some(())
+        }
+        StaticAssocSpreadKey::Named(name) => {
+            if named.iter().any(|(existing, _)| existing == &name) {
+                return None;
+            }
+            named.push((name, value.clone()));
+            Some(())
+        }
+    }
+}
+
 /// Classifies a single array literal key as either a positional (integer-like)
 /// key or a named (string) key according to PHP array-unpack semantics.
 enum StaticAssocSpreadKey {

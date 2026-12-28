@@ -41,7 +41,14 @@ pub(super) fn reflection_class_new_instance_args_value(
         _ => arg,
     };
     if let ExprKind::Variable(name) = &array_expr.kind {
-        return ctx.reflection_arg_array_local(name);
+        return ctx.reflection_arg_array_local(name).or_else(|| {
+            // An untracked array local still forwards exactly: `new $class(...$args)` binds
+            // the array's keys precisely like `newInstanceArgs($args)`.
+            Some(vec![Expr::new(
+                ExprKind::Spread(Box::new(array_expr.clone())),
+                array_expr.span,
+            )])
+        });
     }
     if let ExprKind::StaticPropertyAccess { receiver, property } = &array_expr.kind {
         let class_name = super::static_method_calls::static_receiver_class_name(ctx, receiver)?;
@@ -74,83 +81,6 @@ pub(super) fn reflection_class_new_instance_args_value_without_locals(arg: &Expr
             ExprKind::Spread(Box::new(array_expr.clone())),
             array_expr.span,
         )]),
-        _ => None,
-    }
-}
-
-/// Expands a mixed array literal into direct call arguments when every entry is static.
-///
-/// Integer-keyed entries become positional arguments in iteration order and string-keyed
-/// entries become named arguments; a duplicate string key keeps its last value, exactly like
-/// the array itself. Returns `None` when any spread source is not a static array literal or
-/// any entry is a reference, so callers can keep the runtime spread path instead.
-pub(super) fn expand_mixed_literal_args(expr: &Expr) -> Option<Vec<Expr>> {
-    let ExprKind::ArrayLiteralMixed(entries) = &expr.kind else {
-        return None;
-    };
-    let mut positional: Vec<Expr> = Vec::new();
-    let mut named: Vec<(String, Expr)> = Vec::new();
-    for entry in entries {
-        match entry {
-            crate::parser::ast::ArrayEntry::Spread(src) => {
-                // The parser can wrap a parenthesized spread source in a nested `Spread`.
-                let mut src = src;
-                while let ExprKind::Spread(inner) = &src.kind {
-                    src = inner;
-                }
-                match &src.kind {
-                    ExprKind::ArrayLiteral(items) => positional.extend(items.iter().cloned()),
-                    ExprKind::ArrayLiteralAssoc(entries) => {
-                        for (key, value) in entries {
-                            push_static_entry(key, value, &mut positional, &mut named)?;
-                        }
-                    }
-                    _ => return None,
-                }
-            }
-            crate::parser::ast::ArrayEntry::Value(value) => positional.push(value.clone()),
-            crate::parser::ast::ArrayEntry::Keyed(key, value) => {
-                push_static_entry(key, value, &mut positional, &mut named)?;
-            }
-            crate::parser::ast::ArrayEntry::Reference(_)
-            | crate::parser::ast::ArrayEntry::KeyReference(..) => return None,
-        }
-    }
-    let mut args = positional;
-    for (name, value) in named {
-        args.push(Expr::new(
-            ExprKind::NamedArg {
-                name,
-                value: Box::new(value),
-            },
-            expr.span,
-        ));
-    }
-    Some(args)
-}
-
-/// Pushes one static array entry into the positional or named argument lists.
-fn push_static_entry(
-    key: &Expr, value: &Expr, positional: &mut Vec<Expr>, named: &mut Vec<(String, Expr)>,
-) -> Option<()> {
-    match &key.kind {
-        ExprKind::IntLiteral(_) | ExprKind::BoolLiteral(_) | ExprKind::FloatLiteral(_) => {
-            positional.push(value.clone());
-            Some(())
-        }
-        ExprKind::StringLiteral(name) if crate::types::is_php_integer_array_key(name) => {
-            positional.push(value.clone());
-            Some(())
-        }
-        ExprKind::StringLiteral(name) => {
-            // A duplicate string key keeps the last value at its first position, like the array.
-            if let Some(slot) = named.iter_mut().find(|(existing, _)| existing == name) {
-                slot.1 = value.clone();
-            } else {
-                named.push((name.clone(), value.clone()));
-            }
-            Some(())
-        }
         _ => None,
     }
 }
@@ -385,6 +315,11 @@ pub(super) fn lower_reflection_class_new_instance_unsupported(
         "Fatal error: unsupported ReflectionClass::newInstance() argument forwarding\n",
     );
     ctx.builder.terminate(Terminator::Fatal { message });
+    // A value-context caller keeps emitting after this point; appending to a terminated block
+    // panics, so leave the builder in a fresh unreachable block (issue #3237).
+    let unreachable =
+        ctx.builder.create_named_block("reflection_unsupported_unreachable", Vec::new());
+    ctx.builder.position_at_end(unreachable);
     result
 }
 
@@ -398,6 +333,11 @@ pub(super) fn lower_reflection_class_new_instance_args_unsupported(
         "Fatal error: unsupported ReflectionClass::newInstanceArgs() argument array\n",
     );
     ctx.builder.terminate(Terminator::Fatal { message });
+    // A value-context caller keeps emitting after this point; appending to a terminated block
+    // panics, so leave the builder in a fresh unreachable block (issue #3237).
+    let unreachable =
+        ctx.builder.create_named_block("reflection_unsupported_unreachable", Vec::new());
+    ctx.builder.position_at_end(unreachable);
     result
 }
 
@@ -411,6 +351,11 @@ pub(super) fn lower_reflection_class_new_instance_without_constructor_unsupporte
         "Fatal error: unsupported ReflectionClass::newInstanceWithoutConstructor() arguments\n",
     );
     ctx.builder.terminate(Terminator::Fatal { message });
+    // A value-context caller keeps emitting after this point; appending to a terminated block
+    // panics, so leave the builder in a fresh unreachable block (issue #3237).
+    let unreachable =
+        ctx.builder.create_named_block("reflection_unsupported_unreachable", Vec::new());
+    ctx.builder.position_at_end(unreachable);
     result
 }
 

@@ -216,8 +216,9 @@ pub(super) fn lower_reflection_class_new_instance_args(
             }
             // A constructor with a by-reference parameter skips the runtime spread binder,
             // so a forwarded mixed literal is expanded into direct arguments here when it is
-            // fully static (positional entries first, then named ones; a duplicate string key
-            // keeps the last value, like the array itself). Runtime spreads still fall back.
+            // fully static (integer keys positional in key order, string keys named). The
+            // shared expansion declines repeated or gapped keys, so the whole literal keeps
+            // the runtime spread path and array construction still evaluates every entry.
             if let Some(sig) =
                 constructor_signature_for_class_name(ctx, class_name.trim_start_matches('\\'))
             {
@@ -225,7 +226,9 @@ pub(super) fn lower_reflection_class_new_instance_args(
                     if let [single] = forwarded_args.as_slice() {
                         if let ExprKind::Spread(inner) = &single.kind {
                             if let Some(expanded) =
-                                super::reflection_new_instance::expand_mixed_literal_args(inner)
+                                crate::types::call_args::expand_static_mixed_spread(
+                                    inner, inner.span,
+                                )
                             {
                                 forwarded_args = expanded;
                             }

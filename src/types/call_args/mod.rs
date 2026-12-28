@@ -27,5 +27,6 @@ pub(crate) use planner::{
 };
 pub(crate) use static_spread::{
     coalesce_planned_indexed_spreads, coalesce_planned_indexed_spreads_with_prefix,
-    expand_planned_positional_spreads, expand_static_assoc_spread_args, has_named_args,
+    expand_planned_positional_spreads, expand_static_assoc_spread_args,
+    expand_static_mixed_spread, has_named_args,
 };
