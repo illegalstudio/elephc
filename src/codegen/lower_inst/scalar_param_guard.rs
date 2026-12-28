@@ -798,12 +798,12 @@ fn emit_boxed_builtin_float_argument(
     // -- dispatch on the boxed value's tag --
     emit_branch_if_null_cell(ctx, if param.strict { &refuse } else { &null_arg });
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    super::enums::emit_mixed_tag_branch(ctx, tag, 0, &int_label);
-    super::enums::emit_mixed_tag_branch(ctx, tag, 2, &float_label);
+    super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::INT, &int_label);
+    super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::FLOAT, &float_label);
     if !param.strict {
-        super::enums::emit_mixed_tag_branch(ctx, tag, 3, &int_label);
-        super::enums::emit_mixed_tag_branch(ctx, tag, 1, &string_label);
-        super::enums::emit_mixed_tag_branch(ctx, tag, 8, &null_arg);
+        super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::BOOL, &int_label);
+        super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::STRING, &string_label);
+        super::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::NULL, &null_arg);
     }
     abi::emit_jump(ctx.emitter, &refuse);
     if !param.strict {

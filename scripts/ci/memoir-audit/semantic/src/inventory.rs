@@ -29,8 +29,11 @@ impl Inventory {
             if key.split('\t').next() != Some(name.as_str()) {
                 continue;
             }
-            if observed.remove(key).is_none_or(|v| Some(v) != n.parse().ok()) {
-                tcx.dcx().err(format!("[memoir-bridge] stale or changed {row}"));
+            let actual = observed.remove(key);
+            if actual.is_none_or(|v| Some(v) != n.parse().ok()) {
+                tcx.dcx().err(format!(
+                    "[memoir-bridge] stale or changed {row}, actual {actual:?}"
+                ));
             }
         }
         for (key, n) in observed {

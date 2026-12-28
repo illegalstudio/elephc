@@ -4443,6 +4443,11 @@ elephc_uri	read_hex	unsafe	std::ffi::CStr::from_ptr	1
 elephc_web	<files_tree::Key as std::cmp::PartialEq>::eq	unsafe	std::intrinsics::unreachable	1
 elephc_web	<listener::ListenAddr as std::cmp::PartialEq>::eq	unsafe	std::intrinsics::unreachable	1
 elephc_web	elephc_web_version	scalar-export	elephc_web_version()->-	1
+elephc_web	exec_timeout::defer	primitive	std::intrinsics::transmute	1
+elephc_web	exec_timeout::defer	scalar-ffi	callback(-)->-	1
+elephc_web	exec_timeout::defer	unsafe	std::intrinsics::transmute	1
+elephc_web	exec_timeout::elephc_web_set_timeout_hook	cast	raw	1
+elephc_web	exec_timeout::elephc_web_set_timeout_hook	scalar-export	exec_timeout::elephc_web_set_timeout_hook(-)->-	1
 elephc_web	handler_broker::HandlerBroker::dispatch::{closure#0}	unsafe	std::future::get_context	5
 elephc_web	handler_broker::HandlerBroker::dispatch::{closure#0}	unsafe	std::pin::Pin::<Ptr>::new_unchecked	5
 elephc_web	handler_broker::HandlerBroker::receive_ack::{closure#0}	unsafe	std::future::get_context	1
@@ -7645,16 +7650,12 @@ elephc_zend	hash::zend_symtable_update_ind	ffi	hash::zend_hash_index_update(w-w)
 elephc_zend	hash::zend_symtable_update_ind	ffi	hash::zend_hash_update_ind(www)->ptr	1
 elephc_zend	hash::zend_symtable_update_ind	unsafe	string::bytes	1
 elephc_zend	hash::zv_ptr	deref	raw	1
-elephc_zend	host::boot_module	cast	raw	1
-elephc_zend	host::boot_module	deref	raw	2
-elephc_zend	host::boot_module	ffi	abi::c_side::elephc_zend_protected_call(-www)->-	1
 elephc_zend	host::boot_module	ffi	host::boot_trampoline(ww)->-	1
-elephc_zend	host::boot_module	unsafe	std::ffi::CStr::from_ptr	1
+elephc_zend	host::boot_module	unsafe	host::start_with	1
 elephc_zend	host::boot_trampoline	deref	raw	1
 elephc_zend	host::boot_trampoline	export	host::boot_trampoline(ww)->-	1
-elephc_zend	host::boot_trampoline	ffi	module::zend_register_internal_module(w)->ptr	1
-elephc_zend	host::boot_trampoline	ffi	module::zend_startup_module_ex(w)->-	1
-elephc_zend	host::boot_trampoline	unsafe	global::Global::<T>::get	2
+elephc_zend	host::boot_trampoline	unsafe	global::Global::<T>::get	1
+elephc_zend	host::boot_trampoline	unsafe	host::host_module	1
 elephc_zend	host::boot_trampoline	unsafe	host::request_startup	1
 elephc_zend	host::boxed_value	primitive	std::boxed::Box::<T>::into_raw	1
 elephc_zend	host::call_hosted_closure	deref	raw	11
@@ -7934,6 +7935,11 @@ elephc_zend	host::elephc_php_ext_site_call	export	host::elephc_php_ext_site_call
 elephc_zend	host::elephc_php_ext_site_call	unsafe	host::held_object	1
 elephc_zend	host::elephc_php_ext_site_call	unsafe	host::new_call	2
 elephc_zend	host::elephc_php_ext_site_call::{closure#0}	unsafe	global::Global::<T>::get	1
+elephc_zend	host::elephc_php_ext_start_module	export	host::elephc_php_ext_start_module(w)->-	1
+elephc_zend	host::elephc_php_ext_start_module	ffi	host::module_start_trampoline(ww)->-	1
+elephc_zend	host::elephc_php_ext_start_module	unsafe	global::Global::<T>::get	3
+elephc_zend	host::elephc_php_ext_start_module	unsafe	host::start_with	1
+elephc_zend	host::elephc_php_ext_start_module::{closure#0}	unsafe	module::missing_dependency	1
 elephc_zend	host::elephc_php_ext_value_array	export	host::elephc_php_ext_value_array()->ptr	1
 elephc_zend	host::elephc_php_ext_value_array	ffi	hash::_zend_new_array(-)->ptr	1
 elephc_zend	host::elephc_php_ext_value_array	unsafe	zval::set_arr	1
@@ -8034,6 +8040,9 @@ elephc_zend	host::held	unsafe	global::Global::<T>::get	1
 elephc_zend	host::held_object::{closure#0}	unsafe	host::held	1
 elephc_zend	host::hold	deref	raw	2
 elephc_zend	host::hold	unsafe	host::held	1
+elephc_zend	host::host_module	ffi	module::zend_register_internal_module(w)->ptr	1
+elephc_zend	host::host_module	ffi	module::zend_startup_module_ex(w)->-	1
+elephc_zend	host::host_module	unsafe	global::Global::<T>::get	1
 elephc_zend	host::hosted_closure_slot	cast	raw	1
 elephc_zend	host::hosted_closure_slot	deref	raw	1
 elephc_zend	host::hosted_closure_slot	unsafe	host::closures	1
@@ -8089,6 +8098,9 @@ elephc_zend	host::lifecycle_trampoline	unsafe	std::ffi::CStr::from_ptr	1
 elephc_zend	host::lifecycle_trampoline::{closure#0}::{closure#0}	deref	raw	2
 elephc_zend	host::lifecycle_trampoline::{closure#0}::{closure#0}	scalar-ffi	callback(--)->-	1
 elephc_zend	host::lifecycle_trampoline::{closure#1}	scalar-ffi	callback()->-	1
+elephc_zend	host::module_start_trampoline	deref	raw	1
+elephc_zend	host::module_start_trampoline	export	host::module_start_trampoline(ww)->-	1
+elephc_zend	host::module_start_trampoline	unsafe	host::host_module	1
 elephc_zend	host::new_call	primitive	std::boxed::Box::<T>::into_raw	1
 elephc_zend	host::new_call	unsafe	api::new_frame	1
 elephc_zend	host::new_call	unsafe	global::Global::<T>::get	1
@@ -8134,6 +8146,10 @@ elephc_zend	host::run_lifecycle	ffi	abi::c_side::elephc_zend_protected_call(-www
 elephc_zend	host::run_lifecycle	ffi	host::lifecycle_trampoline(ww)->-	1
 elephc_zend	host::settle_without_exception	unsafe	global::Global::<T>::get	1
 elephc_zend	host::settle_without_exception	unsafe	host::forget_callback_marker	1
+elephc_zend	host::start_with	cast	raw	1
+elephc_zend	host::start_with	deref	raw	2
+elephc_zend	host::start_with	ffi	abi::c_side::elephc_zend_protected_call(-www)->-	1
+elephc_zend	host::start_with	unsafe	std::ffi::CStr::from_ptr	1
 elephc_zend	host::take_value	ffi	zval::zval_ptr_dtor(w)->-	1
 elephc_zend	host::take_value	primitive	std::boxed::Box::<T>::from_raw	1
 elephc_zend	host::take_value	unsafe	global::Global::<T>::get	1
@@ -8285,6 +8301,11 @@ elephc_zend	ini::zend_unregister_ini_entries_ex	deref	raw	5
 elephc_zend	ini::zend_unregister_ini_entries_ex	ffi	hash::zend_hash_del(ww)->-	1
 elephc_zend	ini::zend_unregister_ini_entries_ex	scalar-export	ini::zend_unregister_ini_entries_ex(--)->-	1
 elephc_zend	ini::zend_unregister_ini_entries_ex	unsafe	hash::bucket	1
+elephc_zend	interruptions::elephc_php_ext_defer_timeout	ffi	interruptions::setitimer(-rw)->-	1
+elephc_zend	interruptions::elephc_php_ext_defer_timeout	scalar-export	interruptions::elephc_php_ext_defer_timeout(-)->-	1
+elephc_zend	interruptions::elephc_zend_block_interruptions	scalar-export	interruptions::elephc_zend_block_interruptions()->-	1
+elephc_zend	interruptions::elephc_zend_unblock_interruptions	scalar-export	interruptions::elephc_zend_unblock_interruptions()->-	1
+elephc_zend	interruptions::elephc_zend_unblock_interruptions	scalar-ffi	interruptions::raise(-)->-	1
 elephc_zend	module::core_module	address	raw	1
 elephc_zend	module::current	unsafe	global::Global::<T>::get	1
 elephc_zend	module::current_number	deref	raw	1
@@ -8298,6 +8319,11 @@ elephc_zend	module::internal_function	unsafe	std::ptr::mut_ptr::<impl *mut T>::a
 elephc_zend	module::is_provided	address	raw	1
 elephc_zend	module::is_provided	unsafe	std::ptr::const_ptr::<impl *const T>::add	1
 elephc_zend	module::lower_name	unsafe	std::ffi::CStr::from_ptr	1
+elephc_zend	module::missing_dependency	deref	raw	6
+elephc_zend	module::missing_dependency	ffi	hash::zend_hash_str_find_ptr(rr-)->ptr	1
+elephc_zend	module::missing_dependency	unsafe	module::lower_name	1
+elephc_zend	module::missing_dependency	unsafe	std::ffi::CStr::from_ptr	1
+elephc_zend	module::missing_dependency	unsafe	std::ptr::const_ptr::<impl *const T>::add	1
 elephc_zend	module::register_provided_modules	address	raw	1
 elephc_zend	module::register_provided_modules	deref	raw	1
 elephc_zend	module::register_provided_modules	ffi	module::zend_register_internal_module(w)->ptr	1
@@ -8345,13 +8371,11 @@ elephc_zend	module::zend_set_function_arg_flags	unsafe	module::set_arg_flags	1
 elephc_zend	module::zend_startup_module	export	module::zend_startup_module(w)->-	1
 elephc_zend	module::zend_startup_module	ffi	module::zend_register_internal_module(w)->ptr	1
 elephc_zend	module::zend_startup_module	ffi	module::zend_startup_module_ex(w)->-	1
-elephc_zend	module::zend_startup_module_ex	deref	raw	17
+elephc_zend	module::zend_startup_module_ex	deref	raw	11
 elephc_zend	module::zend_startup_module_ex	export	module::zend_startup_module_ex(w)->-	1
 elephc_zend	module::zend_startup_module_ex	ffi	callback(w)->-	1
-elephc_zend	module::zend_startup_module_ex	ffi	hash::zend_hash_str_find_ptr(rr-)->ptr	1
-elephc_zend	module::zend_startup_module_ex	unsafe	module::lower_name	1
-elephc_zend	module::zend_startup_module_ex	unsafe	std::ffi::CStr::from_ptr	3
-elephc_zend	module::zend_startup_module_ex	unsafe	std::ptr::const_ptr::<impl *const T>::add	1
+elephc_zend	module::zend_startup_module_ex	unsafe	module::missing_dependency	1
+elephc_zend	module::zend_startup_module_ex	unsafe	std::ffi::CStr::from_ptr	2
 elephc_zend	module::zend_startup_module_ex::{closure#0}	deref	raw	2
 elephc_zend	module::zend_startup_module_ex::{closure#0}	scalar-ffi	callback(--)->-	1
 elephc_zend	module::zend_unregister_functions	deref	raw	2

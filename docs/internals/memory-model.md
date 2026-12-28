@@ -2622,6 +2622,7 @@ borrowed pointers rather than a second copy of the runtime heap.
 | `_assert_callback`, `_assert_callback_pending`, `_assert_deferred_throw` | 8 bytes each | The installed `assert.callback` as an owned `Mixed` cell, the flag telling that it changed since it was bound, and an exception an error handler threw for its deprecation, held until the new callback is bound |
 | `_rt_tick_head`, `_rt_tick_tail`, `_rt_tick_count` | 8 bytes each | The `register_tick_function()` list (40-byte raw heap entries) and the program-wide `declare(ticks=N)` counter |
 | `_time_limit_ptr`, `_time_limit_len`, `_time_limit_seconds`, `_time_limit_mode` | 8 bytes each | Owned `max_execution_time` text once the program changed it, the armed seconds the fatal error reports, and the timer selection (0 none, 1 `ITIMER_PROF`, 2 `ITIMER_VIRTUAL`) |
+| `_time_limit_defer_hook` | 8 bytes | Hosted-extension timeout callback. Memoir declares it separately from the four request-reset words so the process retains its callback between requests. |
 | `_include_path_ptr`, `_include_path_len` | 8 bytes each | Owned copy of `include_path` once the program changed it; a zero pointer means the startup value is live |
 | `_rt_getopt_optind` | 8 bytes | The argument index `getopt()` stopped at, read by the lowering for `$rest_index` |
 | `_rt_stdout_aborted` | 8 bytes | Set once a stdout write fails for good; the checked write then drops every later byte |

@@ -62,6 +62,16 @@ pub fn copy_diagnostic(
 pub const TIME_LIMIT_WORDS: [&str; 4] =
     ["_time_limit_ptr", "_time_limit_len", "_time_limit_seconds", "_time_limit_mode"];
 
+/// Process-wide hosted-extension callback, preserved across per-request timer resets.
+pub const TIME_LIMIT_DEFER_HOOK: &str = "_time_limit_defer_hook";
+
+/// Reserve all timer storage while keeping the callback outside request-reset words.
+pub fn emit_time_limit_storage(out: &mut String, target: &impl crate::data::DataTarget) {
+    for symbol in TIME_LIMIT_WORDS.into_iter().chain([TIME_LIMIT_DEFER_HOOK]) {
+        out.push_str(&target.common(symbol, 8));
+    }
+}
+
 pub const D_NEW: usize = 8;
 pub const D_NEW_LEN: usize = 16;
 pub const D_STARTUP: usize = 24;

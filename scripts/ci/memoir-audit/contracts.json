@@ -2499,8 +2499,8 @@
     "production_forbidden": ["const NODE_", "owned_bytes::emit_allocate(", "fn emit_release_owners(", "CallableDescriptorShape::InstanceMethod as"]
   }],
   ["src/codegen_support/runtime/system/time_limit.rs", {
-    "required": ["elephc_memoir::persistent_text", "replace_time_limit(&mut a)", "clear_time_limit(&mut a)"],
-    "production_forbidden": ["emit_store_reg_to_symbol(a.e, pointer, TIME_LIMIT_WORDS[0]", "const TIME_LIMIT_WORDS"]
+    "required": ["elephc_memoir::persistent_text", "emit_time_limit_storage(", "replace_time_limit(&mut a)", "clear_time_limit(&mut a)"],
+    "production_forbidden": ["emit_store_reg_to_symbol(a.e, pointer, TIME_LIMIT_WORDS[0]", "const TIME_LIMIT_WORDS", "const TIME_LIMIT_DEFER_HOOK", "comm_directive("]
   }],
   ["src/codegen_support/runtime/system/unserialize/allowed_classes_aarch64.rs", {
     "required": ["scoped_owners::emit_load_unserialize_state(", "scoped_owners::emit_store_unserialize_state(", "scoped_owners::emit_clear_unserialize_state(", "packed_slots::emit_retire_copied_string_append(", "packed_slots::emit_load_indexed_word(", "packed_slots::emit_load_indexed_pair(", "packed_slots::emit_indexed_pair_address(", "packed_slots::emit_load_slot_pair(", "layout::emit_mixed_low_address("],

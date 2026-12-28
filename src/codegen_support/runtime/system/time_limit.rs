@@ -41,7 +41,7 @@ pub(crate) use elephc_memoir::persistent_text::TIME_LIMIT_WORDS;
 /// `--web` entry of a program hosting extensions stores it; the handler returns when it answers
 /// nonzero, and the engine raises the signal again once the extension released its lock. Called
 /// with the negated signal, it forgets that deferral: `__rt_time_limit_arm` replaced the limit.
-pub(crate) const TIME_LIMIT_DEFER_HOOK: &str = "_time_limit_defer_hook";
+pub(crate) use elephc_memoir::persistent_text::TIME_LIMIT_DEFER_HOOK;
 
 /// The fixed pieces of php-src's timeout fatal error.
 pub(crate) const TIME_LIMIT_TEXTS: [(&str, &str); 4] = [
@@ -62,9 +62,7 @@ pub(crate) const MODE_VIRTUAL: i64 = 2;
 
 /// Appends the data directives of this module: the words and the fatal error texts.
 pub(crate) fn emit_time_limit_data(out: &mut String, target: crate::codegen_support::platform::Target) {
-    for symbol in TIME_LIMIT_WORDS.into_iter().chain([TIME_LIMIT_DEFER_HOOK]) {
-        out.push_str(&crate::codegen_support::data_section::comm_directive(symbol, 8, target));
-    }
+    elephc_memoir::persistent_text::emit_time_limit_storage(out, &target);
     for (symbol, value) in TIME_LIMIT_TEXTS {
         let escaped = value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{escaped}\"\n"));
