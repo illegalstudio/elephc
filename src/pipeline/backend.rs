@@ -250,6 +250,7 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         zlib: links("z"),
         bz2: links("bz2"),
         tokenizer: links("elephc_tokenizer"),
+        crypto: links("elephc_crypto"),
     });
 
     // Report the bridges actually linked into THIS compilation to

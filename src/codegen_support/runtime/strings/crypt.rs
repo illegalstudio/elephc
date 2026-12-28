@@ -13,14 +13,23 @@
 //!   names elephc-crypto.
 //! - The bridge writes straight into a concat reservation of the longest possible result
 //!   (122 bytes), and the helper publishes the length it wrote.
+//! - A null slot means the program does not link the bridge, which only an open-name callable
+//!   selector of a program that never names `crypt()` can reach. The helper then answers
+//!   php's failure string (`*0`, or `*1` for a salt starting with `*0`) instead of a hash, so
+//!   a verification against a stored hash fails closed.
 
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::runtime::portable::Asm;
+use crate::codegen_support::runtime::portable::{Asm, Cond};
 
 /// The longest result the bridge writes (`elephc_crypto::crypt::MAX_OUTPUT_LEN`).
 const MAX_OUTPUT_LEN: i64 = 122;
+
+/// php's failure string `*0`, as a little-endian word.
+const FAILURE_STAR_ZERO: i64 = 0x302a;
+/// php's failure string `*1`, for a salt starting with `*0`, as a little-endian word.
+const FAILURE_STAR_ONE: i64 = 0x312a;
 
 // The password, the salt, and the reserved result.
 const PASSWORD: usize = 8;
@@ -56,8 +65,9 @@ pub fn emit_crypt(emitter: &mut Emitter) {
     a.store(ret, RESULT);
 
     a.note("-- let the crypto bridge hash into it --");
-    let [_, _, entry, ..] = a.t;
+    let [answer, scratch, entry, index, byte, _] = a.t;
     abi::emit_load_symbol_to_reg(a.e, entry, "_elephc_crypto_crypt_fn", 0);
+    a.bri(Cond::Eq, entry, 0, "unlinked");
     a.load(password, PASSWORD);
     a.load(password_len, PASSWORD_LEN);
     a.load(salt, SALT);
@@ -68,12 +78,32 @@ pub fn emit_crypt(emitter: &mut Emitter) {
     abi::emit_call_reg(a.e, entry);
 
     a.note("-- publish the bytes it wrote --");
+    a.label("publish");
     let [pointer, length] = a.text;
     a.mov(length, ret);
     a.load(pointer, RESULT);
     a.call("__rt_concat_publish");
     abi::emit_frame_restore(a.e, FRAME);
     abi::emit_return(a.e);
+
+    a.note("-- no bridge linked: fail closed with php's failure string --");
+    a.label("unlinked");
+    a.li(answer, FAILURE_STAR_ZERO);
+    a.load(scratch, SALT_LEN);
+    a.bri(Cond::Lo, scratch, 2, "unlinked_store");
+    a.load(scratch, SALT);
+    a.li(index, 0);
+    a.ldrb(byte, scratch, index);
+    a.bri(Cond::Ne, byte, i64::from(b'*'), "unlinked_store");
+    a.li(index, 1);
+    a.ldrb(byte, scratch, index);
+    a.bri(Cond::Ne, byte, i64::from(b'0'), "unlinked_store");
+    a.li(answer, FAILURE_STAR_ONE);
+    a.label("unlinked_store");
+    a.load(scratch, RESULT);
+    a.store_word(answer, scratch, 0);
+    a.li(ret, 2);
+    a.jmp("publish");
 }
 
 #[cfg(test)]
@@ -95,6 +125,8 @@ mod tests {
             assert!(assembly.contains("__rt_concat_reserve"), "{name}");
             assert!(assembly.contains("__rt_concat_publish"), "{name}");
             assert!(!assembly.contains("elephc_crypto_crypt\n"), "{name}");
+            assert!(assembly.contains("__rt_crypt_unlinked:"), "{name}: the null-slot branch");
+            assert!(assembly.contains("__rt_crypt_publish:"), "{name}");
         }
     }
 }

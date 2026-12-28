@@ -162,6 +162,10 @@ pub(crate) fn lower_md5(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
 
 /// Lowers `crypt(string, salt)`: both strings go to `__rt_crypt`, which asks the crypto bridge
 /// through the `_elephc_crypto_crypt_fn` slot published here.
+///
+/// The slot is published only when the compilation links the bridge: an open-name callable
+/// selector (the one `ini_set()` lowers, for instance) emits this call in programs that never
+/// name `crypt()`, and naming the bridge's symbol there would fail their link.
 pub(crate) fn lower_crypt(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let name = "crypt";
     if inst.operands.len() != 2 {
@@ -171,10 +175,12 @@ pub(crate) fn lower_crypt(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
             inst.operands.len()
         )));
     }
+    // -- evaluate the password, then the salt, as PHP strings --
     let (pointer, length) = abi::string_result_regs(ctx.emitter);
     load_value_as_string_to_regs(ctx, expect_operand(inst, 0)?, name, pointer, length)?;
     abi::emit_push_reg_pair(ctx.emitter, pointer, length);
     load_value_as_string_to_regs(ctx, expect_operand(inst, 1)?, name, pointer, length)?;
+    // -- place the password and the salt in __rt_crypt's argument registers --
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x3, x1");                              // pass the salt pointer
@@ -187,7 +193,10 @@ pub(crate) fn lower_crypt(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
             abi::emit_pop_reg_pair(ctx.emitter, "rdi", "rsi");
         }
     }
-    crate::codegen::hash_crypto::publish_elephc_crypto_crypt_function_pointer(ctx.emitter);
+    // -- publish the bridge entry when it is linked, then hash --
+    if crate::codegen::linked_stream_readers().crypto {
+        crate::codegen::hash_crypto::publish_elephc_crypto_crypt_function_pointer(ctx.emitter);
+    }
     abi::emit_call_label(ctx.emitter, "__rt_crypt");
     store_if_result(ctx, inst)
 }

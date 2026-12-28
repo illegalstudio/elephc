@@ -76,6 +76,18 @@ rl.3StKT.4T8M 123\n"
     );
 }
 
+/// A program that never names `crypt()` still links without the crypto bridge when it lowers
+/// an open-name callable selector, as `ini_set()` does to validate `assert.callback`: the
+/// selector's `crypt` wrapper must not name the bridge's entry point.
+#[test]
+fn test_crypt_wrapper_links_without_the_crypto_bridge() {
+    let out = compile_and_run(r##"<?php
+var_dump(ini_set("highlight.string", "#123456"));
+echo ini_get("highlight.string"), "\n";
+"##);
+    assert_eq!(out, "string(7) \"#DD0000\"\n#123456\n");
+}
+
 /// Hashing in a loop, results kept and dropped, leaves a balanced heap.
 #[test]
 fn test_crypt_leaves_a_clean_heap() {
