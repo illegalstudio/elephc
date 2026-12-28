@@ -57,6 +57,16 @@ pub(crate) fn undefined_probe_root_variable<'a>(arg: &'a Expr, env: &TypeEnv) ->
     }
 }
 
+/// Returns the never-declared chain root that a probe must bind to `null`.
+///
+/// A top-level program global is not one: another body can create it before the probe runs, so
+/// ordinary inference types it `mixed` and lowering answers from the program storage.
+fn pending_probe_root(checker: &Checker, arg: &Expr, env: &TypeEnv) -> Option<String> {
+    undefined_probe_root_variable(arg, env)
+        .filter(|name| !checker.top_level_binding_is_program_global(name))
+        .map(str::to_string)
+}
+
 /// Returns a probe environment for `arg`: a clone of `env` in which a never-declared chain root
 /// is bound to `null`, or `None` when `env` already suffices.
 ///
@@ -65,7 +75,7 @@ pub(crate) fn undefined_probe_root_variable<'a>(arg: &'a Expr, env: &TypeEnv) ->
 /// propagated back to the caller's scope: PHP's probes do not create the variable
 /// (`if (isset($z)) {} echo $z;` still warns).
 pub(crate) fn null_probe_env(checker: &mut Checker, arg: &Expr, env: &TypeEnv) -> Option<TypeEnv> {
-    let name = undefined_probe_root_variable(arg, env)?.to_string();
+    let name = pending_probe_root(checker, arg, env)?;
     record_pending_root(checker, &name, arg.span);
     let mut probed = env.clone();
     probed.insert(name, PhpType::Void);
@@ -83,7 +93,7 @@ pub(crate) fn begin_null_probe_root(
     arg: &Expr,
     env: &mut TypeEnv,
 ) -> Option<String> {
-    let name = undefined_probe_root_variable(arg, env)?.to_string();
+    let name = pending_probe_root(checker, arg, env)?;
     record_pending_root(checker, &name, arg.span);
     env.insert(name.clone(), PhpType::Void);
     Some(name)

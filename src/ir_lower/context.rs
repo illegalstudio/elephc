@@ -437,6 +437,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub local_types: TypeEnv,
     /// Nested expression depth separates a reference-assignment call from its argument calls.
     pub(crate) expression_depth: usize,
+    /// Expression depth of the builtin call whose arguments are being lowered. A builtin writes
+    /// a by-reference global back to its symbol itself, so its place stays an ordinary load.
+    pub(crate) builtin_argument_depth: Option<usize>,
     /// Printed callable description (`Class::method`) for argument `TypeError` messages.
     pub(crate) call_description: Option<String>,
     /// How the method named by `call_description` is selected, so a scalar-parameter check
@@ -983,6 +986,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             int_seed_bindings: HashMap::new(),
             pointer_reference_bindings: Vec::new(),
             typed_reference_bindings: Vec::new(),
+            builtin_argument_depth: None,
             call_description: None,
             call_guard_dispatch: None,
             reflected_invoke_call_span: None,
@@ -4434,19 +4438,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if target == source {
             return;
         }
-        // A global declaration has no initialized local payload to promote. Its symbol owns
-        // the boxed value, so a function-local alias borrows that stable writable address.
-        if !self.in_main && self.local_uses_global_storage(source)
-            && !self.local_uses_global_storage(target)
-            && self.global_alias_type(source) == PhpType::Mixed
-            && !self.should_load_from_eval_scope(source)
-        {
-            let global = self.intern_global_name(source);
-            let address = self.emit_value(
-                Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
-                PhpType::Pointer(None), Op::LoadGlobalRefCell.default_effects(), span,
-            );
-            self.bind_local_ref_cell_ptr(target, address, PhpType::Mixed, span);
+        // A program global has no local payload to promote. Its symbol owns the boxed value, so
+        // the alias borrows that stable writable address.
+        if self.name_binds_global_ref_cell(source) && !self.local_uses_global_storage(target) {
+            self.bind_program_global_ref_cell(target, source, PhpType::Mixed, span);
             return;
         }
         // An existing reference can point into an object property whose payload remains raw.
@@ -4512,6 +4507,58 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             );
             self.initialized_slots.insert(target_owner);
         }
+    }
+
+    /// Returns whether a reference to `name` must address its boxed program-global symbol.
+    ///
+    /// True for a `global` alias in a function and for a top-level name some body reaches as a
+    /// global. Superglobals under `--web` keep their hash storage, and a name an eval scope
+    /// serves keeps the scope's own cell.
+    pub(crate) fn name_binds_global_ref_cell(&self, name: &str) -> bool {
+        self.local_uses_global_storage(name)
+            && !crate::superglobals::is_superglobal(name)
+            && !self.extern_globals.contains_key(name)
+            && self.global_alias_type(name) == PhpType::Mixed
+            && !self.should_load_from_eval_scope(name)
+    }
+
+    /// Binds the local `target` to the reference cell of the program global `name`.
+    ///
+    /// `view` is the boxed type the alias is read at: `Mixed`, or a declared `array`.
+    /// Taking the reference defines the global, as PHP does, so the written marker is set. A
+    /// write through the alias can store any type, so this frame's view of `name` becomes
+    /// `Mixed` from here on.
+    pub(crate) fn bind_program_global_ref_cell(
+        &mut self,
+        target: &str,
+        name: &str,
+        view: PhpType,
+        span: Option<Span>,
+    ) {
+        let global = self.intern_global_name(name);
+        let address = self.emit_value(
+            Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
+            PhpType::Pointer(None), Op::LoadGlobalRefCell.default_effects(), span,
+        );
+        self.bind_local_ref_cell_ptr(target, address, view, span);
+        self.clear_static_callable_local(name);
+        self.set_local_type(name, PhpType::Mixed);
+    }
+
+    /// Stages a hidden local bound to a program global's cell, for a by-reference argument or
+    /// capture of that global. Returns `None` when `name` is not such a global.
+    pub(crate) fn stage_global_reference(
+        &mut self,
+        name: &str,
+        view: PhpType,
+        span: Span,
+    ) -> Option<String> {
+        if !self.name_binds_global_ref_cell(name) {
+            return None;
+        }
+        let alias = self.declare_synthetic_php_local(view.clone());
+        self.bind_program_global_ref_cell(&alias, name, view, Some(span));
+        Some(alias)
     }
 
     /// Binds `target` to a borrowed ref-cell pointer without acquiring allocation ownership.
@@ -5911,6 +5958,24 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 || self.top_level_env.contains_key(name))
     }
 
+    /// Returns whether a top-level read of `name` must consult the global's written marker.
+    ///
+    /// Any body can create a program global, so the top level only knows the name is defined
+    /// after a store of its own that reaches this point. Names the process entry or a C library
+    /// provides, and names an eval scope serves, never take PHP's undefined-variable path here.
+    pub(crate) fn top_level_global_may_be_unwritten(&self, name: &str) -> bool {
+        self.in_main
+            && self.all_global_var_names.contains(name)
+            && !matches!(name, "argc" | "argv")
+            && !crate::superglobals::is_superglobal(name)
+            && !self.extern_globals.contains_key(name)
+            && !self.reads_from_eval_scope(name)
+            && !self
+                .local_slots
+                .get(name)
+                .is_some_and(|slot| self.slot_is_initialized(*slot))
+    }
+
     /// Reads a program global's written marker as a PHP `bool`.
     pub(crate) fn global_written(&mut self, name: &str, span: Span) -> LoweredValue {
         let data = self.intern_global_name(name);
@@ -5936,8 +6001,16 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         );
     }
 
-    /// Clears a program global's written marker after `unset` removes the binding.    /// Clears a program global's written marker after `unset` removes the binding.
+    /// Clears a program global's written marker after `unset` removes the binding.
+    ///
+    /// The top-level slot of that name stops being definitely initialized with it, so a later
+    /// top-level read consults the marker again.
     pub(crate) fn clear_global_written(&mut self, name: &str, span: Option<Span>) {
+        if self.in_main {
+            if let Some(slot) = self.local_slots.get(name) {
+                self.initialized_slots.remove(slot);
+            }
+        }
         let data = self.intern_global_name(name);
         self.emit_void(
             Op::ClearGlobalWritten,

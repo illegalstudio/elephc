@@ -115,6 +115,10 @@ fn lower_signature_argument(
         let variable = Expr::new(ExprKind::Variable(alias), arg.span);
         return lower_arg_with_signature(ctx, sig, index, &variable);
     }
+    if let Some(alias) = stage_global_reference_argument(ctx, sig, index, arg) {
+        let variable = Expr::new(ExprKind::Variable(alias), arg.span);
+        return lower_arg_with_signature(ctx, sig, index, &variable);
+    }
     // Named-argument wrappers are planner metadata, and `@` only changes diagnostics: the
     // storage place underneath is what the by-reference property and array-element rewrites
     // must see, while the argument itself still has to be lowered with suppression intact.
@@ -431,6 +435,30 @@ pub(super) fn stage_native_selection_reference(
     ctx.promote_local_mixed_ref_cell(&alias, Some(arg.span));
     publish_scoped_ref_receiver_alias(ctx, &alias, arg.span);
     alias
+}
+
+/// Binds a hidden local to the program global a by-reference argument names.
+///
+/// A global has no frame slot whose address a callee could take, so a boxed parameter received a
+/// detached cell and its writes were lost. Builtins write their result back to the symbol
+/// themselves and keep the ordinary global load as their place marker. A pointer parameter
+/// writes a raw word no boxed global can hold, so its refusal still names the global.
+fn stage_global_reference_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) -> Option<String> {
+    if !sig.ref_params.get(index).copied().unwrap_or(false)
+        || ctx.builtin_argument_depth == Some(ctx.expression_depth)
+        || sig.params.get(index).is_some_and(|(_, ty)| matches!(ty.codegen_repr(), PhpType::Pointer(_)))
+    {
+        return None;
+    }
+    let ExprKind::Variable(name) = &ref_argument_place(arg).0.kind else {
+        return None;
+    };
+    ctx.stage_global_reference(name, PhpType::Mixed, arg.span)
 }
 
 /// Strips planner named-argument wrappers and `@` from a by-reference argument, reporting

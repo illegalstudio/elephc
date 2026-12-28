@@ -291,6 +291,9 @@ pub struct CheckResult {
     /// `(function-like scope, local name)` pairs for `string` locals that are a `++`/`--`
     /// target, so EIR lowering can give them boxed `Mixed` storage from their first store.
     pub string_incdec_locals: HashSet<(String, String)>,
+    /// Program globals the top level uses before assigning them. Main keeps them in program
+    /// storage even when the optimizer removed the only body that declares them `global`.
+    pub unassigned_program_globals: HashSet<String>,
     /// `(local name, value span)` of each store into a declared `int`, `float`, `string` or
     /// `bool` local that binds like a parameter of that type, with the declared type; a `++`/`--`
     /// of a declared `int` local is keyed by its own span. EIR lowering converts or checks

@@ -175,8 +175,12 @@ fn check_assign_value_type(
     // handle undefined variables without warning.
     if !env.contains_key(name) && is_compound_assignment_self_read(value, name, span) {
         let is_null_coalesce = matches!(&value.kind, ExprKind::NullCoalesce { .. });
-        env.insert(name.to_string(), PhpType::Void);
-        if !is_null_coalesce {
+        // Another body may have created a program global already, so its old value is unknown
+        // here and the undefined-variable warning is decided at run time.
+        checker.bind_program_global_for_update(name, env);
+        let program_global = env.contains_key(name);
+        env.entry(name.to_string()).or_insert(PhpType::Void);
+        if !is_null_coalesce && !program_global {
             checker.warnings.push(CompileWarning {
                 span,
                 message: format!("Undefined variable: ${} (treated as null)", name),
@@ -726,7 +730,7 @@ fn check_ref_assign_variable(
     span: Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
-    let source_ty = env.get(source).cloned().ok_or_else(|| {
+    let source_ty = checker.binding_or_program_global(source, env).ok_or_else(|| {
         CompileError::new(span, &format!("Undefined variable: ${}", source))
     })?;
     if target == source {

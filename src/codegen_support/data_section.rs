@@ -232,8 +232,18 @@ impl DataSection {
 
     /// Looks up `label` in the common-symbol deduplication map; if found, returns the existing label.
     /// Otherwise inserts `label` into `comm_entries` with the given `size` and returns `label` unchanged.
+    ///
+    /// A symbol keeps the largest size any user declares. A plain load of a program global asks
+    /// for one word while a reference to it needs two, in whatever order functions are emitted.
     pub fn add_comm(&mut self, label: String, size: usize) -> String {
         if let Some(existing) = self.comm_dedup.get(&label) {
+            if let Some((_, declared)) = self
+                .comm_entries
+                .iter_mut()
+                .find(|(entry, declared)| *declared < size && entry == existing)
+            {
+                *declared = size;
+            }
             return existing.clone();
         }
 
@@ -369,6 +379,21 @@ mod tests {
     /// An ELF target, whose assembler reads `.comm`'s alignment operand as a byte count.
     fn linux(arch: Arch) -> Target {
         Target::new(Platform::Linux, arch)
+    }
+
+    /// Verifies that a common symbol keeps the largest size requested for it, in either order.
+    #[test]
+    fn test_common_symbol_keeps_the_largest_requested_size() {
+        for sizes in [[8, 16], [16, 8]] {
+            let mut data = DataSection::new();
+            for size in sizes {
+                data.add_comm("_eir_global_x".to_string(), size);
+            }
+
+            let asm = data.emit(linux(Arch::X86_64));
+
+            assert!(asm.contains("_eir_global_x, 16, "), "{asm}");
+        }
     }
 
     /// Verifies that float constants use power of two alignment directive.

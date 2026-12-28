@@ -162,6 +162,15 @@ pub(super) fn lower_visible_defined_vars(
     // which matters far beyond `func_*` users: once the backtrace gate fires, EVERY function in
     // the program receives the hidden argument collector.
     let names = ctx.visible_local_names();
+    // At top level another body may have created a program global this frame never stored, so
+    // those names are listed when their written marker is set.
+    let mut created_elsewhere: Vec<String> = ctx
+        .all_global_var_names
+        .iter()
+        .filter(|name| ctx.top_level_global_may_be_unwritten(name))
+        .cloned()
+        .collect();
+    created_elsewhere.sort();
     let hash_ty = PhpType::AssocArray {
         key: Box::new(PhpType::Str),
         value: Box::new(PhpType::Mixed),
@@ -169,7 +178,7 @@ pub(super) fn lower_visible_defined_vars(
     let hash = ctx.emit_value(
         Op::HashNew,
         Vec::new(),
-        Some(Immediate::Capacity(names.len() as u32)),
+        Some(Immediate::Capacity((names.len() + created_elsewhere.len()) as u32)),
         hash_ty,
         Op::HashNew.default_effects(),
         Some(expr.span),
@@ -185,6 +194,9 @@ pub(super) fn lower_visible_defined_vars(
             Op::HashSet.default_effects(),
             Some(expr.span),
         );
+    }
+    for name in created_elsewhere {
+        append_written_global(ctx, hash.value, &name, expr);
     }
     hash
 }

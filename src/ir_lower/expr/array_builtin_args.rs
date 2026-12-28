@@ -177,8 +177,10 @@ pub(super) fn lower_builtin_call_args(
     let normalized =
         declared_callable_callbacks_as_descriptors(ctx, sig, args, &callback_positions);
     let args = normalized.as_deref().unwrap_or(args);
+    let outer_builtin_depth = ctx.builtin_argument_depth.replace(ctx.expression_depth);
     let operands = borrowed_string_args::try_lower(ctx, name, sig, args)
         .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args));
+    ctx.builtin_argument_depth = outer_builtin_depth;
     let canonical = php_symbol_key(name.trim_start_matches('\\'));
     let operands = preg_match_args::normalize_operands(ctx, &canonical, args, operands);
     let operands = box_array_map_mixed_hash_source(ctx, &canonical, args, operands);

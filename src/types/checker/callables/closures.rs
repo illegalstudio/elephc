@@ -51,7 +51,7 @@ impl Checker {
         contextual_param_types: &[PhpType],
     ) -> Result<ClosureSignatureContext, CompileError> {
         for cap in captures {
-            if !env.contains_key(cap) {
+            if self.binding_or_program_global(cap, env).is_none() {
                 return Err(CompileError::new(
                     span,
                     &format!("Undefined variable in use(): ${}", cap),
@@ -60,6 +60,11 @@ impl Checker {
         }
 
         let mut closure_env = env.clone();
+        for cap in captures {
+            if let Some(ty) = self.binding_or_program_global(cap, env) {
+                closure_env.entry(cap.clone()).or_insert(ty);
+            }
+        }
         let mut param_types = Vec::new();
         let mut param_type_exprs = Vec::new();
         let mut defaults = Vec::new();

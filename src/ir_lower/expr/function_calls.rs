@@ -14,7 +14,16 @@ pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name
     // An int-keyed hash read positionally (`...$a`, `vsprintf($f, $a)`) passes its values.
     let rewritten = super::int_keyed_hash_adapters::rewrite_function_call_args(ctx, name.as_str(), args);
     let args = rewritten.as_deref().unwrap_or(args);
+    // `empty($x)` is a silent probe like `isset()`: an undeclared chain root is simply empty.
+    let probes_operand = args.len() == 1
+        && php_symbol_key(name.as_str().trim_start_matches('\\')) == "empty";
+    if probes_operand {
+        ctx.begin_quiet_undefined_reads(&args[0]);
+    }
     let value = lower_function_call_unviewed(ctx, name, args, expr);
+    if probes_operand {
+        ctx.end_quiet_undefined_reads();
+    }
     // `assert_options()` and the ini wrappers can store an `assert.callback` callback, which
     // the code that stored it binds to a descriptor right away.
     let value = super::assert_callback::bind_after_call(ctx, name.as_str(), value, expr.span);
@@ -115,6 +124,9 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
         return value;
     }
     if let Some(value) = lower_unregister_tick_function(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = boxed_global_array_args::lower_boxed_global_array_call(ctx, canonical, args, expr) {
         return value;
     }
     if let Some(value) = boxed_user_sort::lower_boxed_usort(ctx, canonical, args, expr) {

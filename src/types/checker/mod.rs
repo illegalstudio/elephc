@@ -434,6 +434,10 @@ pub(crate) struct Checker {
     /// which is exactly where a `global $a;` elsewhere aliases the top-level local's storage. See
     /// [`Checker::top_level_binding_is_program_global`].
     pub program_global_names: HashSet<String>,
+    /// Program globals the top level used before assigning them, typed `mixed` by
+    /// [`Checker::binding_or_program_global`]. Published as
+    /// `CheckResult::unassigned_program_globals`.
+    pub unassigned_program_globals: HashSet<String>,
     /// Names introduced via `static` declarations in the current local scope.
     pub active_statics: HashSet<String>,
     /// Names bound as `foreach` loop keys in the current function/closure scope.
@@ -1251,6 +1255,46 @@ impl Checker {
         self.null_probe_scope_is_top_level && self.program_global_names.contains(name)
     }
 
+    /// Returns whether `name` addresses boxed program-global storage in the body being checked:
+    /// a `global` alias, or a top-level name some other body reaches as a global.
+    pub(crate) fn name_is_program_global(&self, name: &str) -> bool {
+        !crate::superglobals::is_superglobal(name)
+            && !self.typed_local_names.contains_key(name)
+            && (self.active_globals.contains(name) || self.top_level_binding_is_program_global(name))
+    }
+
+    /// Returns the type `name` is bound to, treating a top-level program global as bound.
+    ///
+    /// Another body can create such a global (`global $x;`, `$GLOBALS['x'] = ...`) without the
+    /// top level ever assigning it. The checker cannot tell whether that body has run, so the
+    /// name is `mixed`; lowering reads the program storage and warns when it was never written.
+    /// The name is recorded so that lowering uses that storage even when the optimizer has since
+    /// removed the body that declares it.
+    pub(crate) fn binding_or_program_global(
+        &mut self,
+        name: &str,
+        env: &TypeEnv,
+    ) -> Option<PhpType> {
+        if let Some(ty) = env.get(name) {
+            return Some(ty.clone());
+        }
+        if !self.top_level_binding_is_program_global(name) {
+            return None;
+        }
+        self.unassigned_program_globals.insert(name.to_string());
+        Some(PhpType::Mixed)
+    }
+
+    /// Binds a top-level program global that this scope is about to update in place.
+    ///
+    /// An element write or append reads the old container, which another body may have stored,
+    /// so the name must not be treated as a new array the way an undefined local is.
+    pub(crate) fn bind_program_global_for_update(&mut self, name: &str, env: &mut TypeEnv) {
+        if let Some(ty) = self.binding_or_program_global(name, env) {
+            env.entry(name.to_string()).or_insert(ty);
+        }
+    }
+
     /// Enters a fresh local-binding eligibility scope for one function/method/closure/top-level
     /// body, seeding the parameters (all of them at binding depth 0, and the type-hinted ones
     /// additionally as declared).
@@ -1994,6 +2038,7 @@ fn check_types_on_compiler_stack(
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,
+        unassigned_program_globals: checker.unassigned_program_globals,
         typed_scalar_store_sites: checker.typed_scalar_store_sites,
         local_bind_kill_sites: checker.local_bind_kill_sites,
         local_ref_detach_sites: checker.local_ref_detach_sites,

@@ -85,7 +85,10 @@ pub(crate) fn lower_main(
         PhpType::Void,
     );
     function.flags.is_main = true;
-    let all_global_var_names = collect_global_var_names(program);
+    let mut all_global_var_names = collect_global_var_names(program);
+    // The optimizer may have removed the body that declares a name the checker typed from
+    // program storage. Nothing writes that storage then, so the read must still find it unset.
+    all_global_var_names.extend(check_result.unassigned_program_globals.iter().cloned());
     let mut function_global_names =
         crate::ir_lower::program::collect_function_global_names(program);
     crate::ir_lower::program::close_function_global_names_over_calls(

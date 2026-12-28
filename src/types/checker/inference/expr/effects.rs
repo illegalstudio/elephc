@@ -138,7 +138,7 @@ impl Checker {
                 Ok(ty)
             }
             ExprKind::PreIncrement(name) | ExprKind::PreDecrement(name) => {
-                let old_ty = env.get(name).cloned();
+                let old_ty = self.binding_or_program_global(name, env);
                 let fixed_tagged_reference = self.has_fixed_tagged_reference_storage(name, env);
                 let result_ty = self.infer_type(expr, env)?;
                 // A declared scalar local binds the step's result back to its declared type.
@@ -152,7 +152,7 @@ impl Checker {
                 Ok(result_ty)
             }
             ExprKind::PostIncrement(name) | ExprKind::PostDecrement(name) => {
-                let old_ty = env.get(name).cloned();
+                let old_ty = self.binding_or_program_global(name, env);
                 let fixed_tagged_reference = self.has_fixed_tagged_reference_storage(name, env);
                 let result_ty = self.infer_type(expr, env)?;
                 if self.record_declared_scalar_step(name, expr.span, env) {

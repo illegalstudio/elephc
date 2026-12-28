@@ -686,7 +686,7 @@ impl Checker {
         expr: &Expr,
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
-        let var_ty = env.get(var).cloned().ok_or_else(|| {
+        let var_ty = self.binding_or_program_global(var, env).ok_or_else(|| {
             CompileError::new(expr.span, &format!("Undefined variable: ${}", var))
         })?;
         if !var_ty.is_callable_like() {

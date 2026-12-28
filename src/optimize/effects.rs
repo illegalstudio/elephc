@@ -296,10 +296,10 @@ pub(super) fn stmt_effect(stmt: &Stmt) -> Effect {
                     .unwrap_or(Effect::PURE),
             ),
         StmtKind::NamespaceBlock { body, .. } => block_effect(body),
-        // Declaring `global` conservatively counts as writing global storage
-        // (a declaration almost always precedes a write). The bit stays out of
-        // `is_observable`, so the declaration itself remains removable.
-        StmtKind::Global { .. } => Effect::PURE.with_writes_globals(),
+        // Declaring `global $x` creates `$x` with a null value even when no write follows, and
+        // the top level or `$GLOBALS` can see that it exists. The declaration is therefore a
+        // side effect of its own, and it conservatively counts as writing global storage.
+        StmtKind::Global { .. } => Effect::PURE.with_side_effects().with_writes_globals(),
         StmtKind::FunctionDecl { .. }
         | StmtKind::NamespaceDecl { .. }
         | StmtKind::UseDecl { .. }

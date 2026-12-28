@@ -183,6 +183,41 @@ $local =& $GLOBALS["x"];       // aliases the same storage
 $local = 8;
 ```
 
+The top level can also read such a global as a plain variable, even when it never assigns
+the name itself. Until the function has run, the read is `null` with PHP's `Undefined
+variable $name` warning, and `isset()`, `??` and `empty()` treat the name as unset:
+
+```php
+function load() { global $config; $config = "ready"; }
+
+echo $config ?? "not loaded";   // not loaded
+load();
+echo $config;                   // ready
+```
+
+Such a global can also be used by reference: passed to a by-reference
+parameter, bound with `$r = &$config`, captured with `use (&$config)`, or given to an
+array builtin that changes its argument. The builtins check the value at run time and
+throw PHP's `TypeError` when it is not an array:
+
+```php
+function load() { global $items; $items = ["b" => 2, "a" => 1]; }
+
+load();
+ksort($items);                  // sorts the global itself
+$alias = &$items;
+$alias["c"] = 3;                // also visible through `global $items`
+```
+
+A parameter with a scalar type (`int &$n`) still needs a variable the compiler knows to
+hold that type, so passing such a global to it is a compile error. Storing a reference to
+the global in an array element or a property (`[&$items]`, `$object->p = &$items`) does not
+share it: later writes through the element or property stay there. The same applies when the
+global is the variable being rebound (`$items = &$other`, `foreach ($rows as &$items)`), and
+an alias still follows the global after `unset($items)`. `get_defined_vars()`
+and `$GLOBALS` list globals created only by functions last, in alphabetical order, where
+PHP uses creation order.
+
 A direct read of a name that was never defined emits PHP's `Warning: Undefined
 global variable $name`; `isset()` and `??` remain silent. `unset($GLOBALS['name'])`
 removes the binding, and `global $name` creates it with a `null` payload.

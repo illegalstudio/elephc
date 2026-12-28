@@ -462,22 +462,81 @@ impl Checker {
                     self.infer_type(arg, env)?;
                 }
             }
-            let mut cx = crate::builtins::spec::BuiltinCheckCtx {
-                checker: self,
+            let refused = match check(&mut crate::builtins::spec::BuiltinCheckCtx {
+                checker: &mut *self,
                 name,
                 args,
                 argument_plan: builtin_arg_plan.as_ref(),
                 span,
                 env,
+            }) {
+                Ok(ret) => return Ok(Some(ret)),
+                Err(refused) => refused,
             };
-            let ret = check(&mut cx)?;
-            return Ok(Some(ret));
+            // A builtin that mutates its array refuses a bare `mixed`, which is all the checker
+            // knows of a global another body assigns. PHP decides at run time, so check the call
+            // as if the global held an `array`; lowering tests the value first.
+            let Some((global, array_env)) = self.boxed_global_array_env(def, args, env)? else {
+                return Err(refused);
+            };
+            // The run-time test proves the value, so its read view must not admit null either.
+            let newly_bound = self.definitely_bound_locals.insert(global.clone());
+            let ret = check(&mut crate::builtins::spec::BuiltinCheckCtx {
+                checker: &mut *self,
+                name,
+                args,
+                argument_plan: builtin_arg_plan.as_ref(),
+                span,
+                env: &array_env,
+            });
+            if newly_bound {
+                self.definitely_bound_locals.remove(&global);
+            }
+            return ret.map(Some);
         }
 
         if matches!(builtin_key.as_str(), "exit" | "die" | "empty" | "unset" | "isset") {
             return language_constructs::check(self, &builtin_key, args, span, env).map(Some);
         }
         Ok(None)
+    }
+    /// Returns the environment a mutating array builtin is checked in when its by-reference
+    /// `$array` operand is a program global of unknown type, with that global's name, and
+    /// records the call for lowering.
+    ///
+    /// `None` when the call has another shape, so the builtin's own refusal stands.
+    fn boxed_global_array_env(
+        &mut self,
+        def: &crate::builtins::registry::BuiltinDef,
+        args: &[Expr],
+        env: &TypeEnv,
+    ) -> Result<Option<(String, TypeEnv)>, CompileError> {
+        if !def.ref_params.first().copied().unwrap_or(false)
+            || def.params.first().is_none_or(|(param, _)| param != "array")
+        {
+            return Ok(None);
+        }
+        let place = match args.first().map(|arg| &arg.kind) {
+            Some(ExprKind::NamedArg { name, value }) if name == "array" => value.as_ref(),
+            Some(ExprKind::Variable(_)) => &args[0],
+            _ => return Ok(None),
+        };
+        let ExprKind::Variable(name) = &place.kind else {
+            return Ok(None);
+        };
+        if !place.span.identifies_a_node()
+            || !self.name_is_program_global(name)
+            || self.infer_type(place, env)? != PhpType::Mixed
+        {
+            return Ok(None);
+        }
+        self.boxed_reference_promotion_sites
+            .entry((self.current_loop_storage_scope.clone(), place.span))
+            .or_default()
+            .insert(name.clone());
+        let mut array_env = env.clone();
+        array_env.insert(name.clone(), PhpType::php_array());
+        Ok(Some((name.clone(), array_env)))
     }
 }
 

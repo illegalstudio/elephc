@@ -38,6 +38,7 @@ mod array_merge_values;
 use array_merge_values::lower_array_value_for_merge;
 mod nullsafe_chain;
 mod ref_place_args;
+mod boxed_global_array_args;
 mod boxed_user_sort;
 mod exact_array_builtins;
 pub(crate) mod declared_callables;
@@ -399,9 +400,14 @@ fn lower_undefined_variable_read(
 ) -> LoweredValue {
     // `isset()` and the left operand of `??` are PHP's silent probes: they name storage that
     // may never have been declared, and answer null/false without an Undefined variable warning.
-    if ctx.suppresses_undefined_reads(name, expr.span) {
-        return lower_null(ctx, expr);
+    if !ctx.suppresses_undefined_reads(name, expr.span) {
+        emit_undefined_variable_warning(ctx, name, expr.span);
     }
+    lower_null(ctx, expr)
+}
+
+/// Emits PHP 8's `Undefined variable` warning at `span`.
+fn emit_undefined_variable_warning(ctx: &mut LoweringContext<'_, '_>, name: &str, span: Span) {
     let message = format!("Warning: Undefined variable ${name}\n");
     let data = ctx.intern_string(&message);
     let warning = ctx.emit_value(
@@ -410,16 +416,43 @@ fn lower_undefined_variable_read(
         Some(Immediate::Data(data)),
         PhpType::Str,
         Op::ConstStr.default_effects(),
-        Some(expr.span),
+        Some(span),
     );
     ctx.emit_void(
         Op::RuntimeCall,
         vec![warning.value],
         Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::WriteDiagnostic)),
         crate::ir::Effects::all(),
-        Some(expr.span),
+        Some(span),
     );
-    lower_null(ctx, expr)
+}
+
+/// Emits the `Undefined variable` warning for a top-level read of a program global that no body
+/// has written when the read runs. The storage itself then reads as `null`.
+///
+/// Does nothing when the top level already stored the name, or inside a silent probe.
+pub(super) fn warn_if_top_level_global_unwritten(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    span: Span,
+) {
+    if !ctx.top_level_global_may_be_unwritten(name) || ctx.suppresses_undefined_reads(name, span) {
+        return;
+    }
+    let written = ctx.global_written(name, span);
+    let missing = ctx.builder.create_named_block("global.read.missing", Vec::new());
+    let read = ctx.builder.create_named_block("global.read", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: written.value,
+        then_target: read,
+        then_args: Vec::new(),
+        else_target: missing,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(missing);
+    emit_undefined_variable_warning(ctx, name, span);
+    crate::ir_lower::expr::merge_temps::branch_to(ctx, read);
+    ctx.builder.position_at_end(read);
 }
 
 /// Reads an undefined program global as `null` and emits PHP 8's `Undefined global variable`
@@ -486,7 +519,10 @@ fn lower_expr_inner(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredVa
                     expr.span,
                     name.to_string(),
                 ));
-                if ctx.has_local_slot(name)
+                if ctx.top_level_global_may_be_unwritten(name) {
+                    warn_if_top_level_global_unwritten(ctx, name, expr.span);
+                    lower_local_value(ctx, name, expr.span)
+                } else if ctx.has_local_slot(name)
                     || ctx.reads_from_eval_scope(name)
                     || ctx.has_eval_barrier()
                     || entry_initialized_local(ctx, name)

@@ -69,7 +69,7 @@ fn contextual_closure_sig(
     };
 
     for cap in captures {
-        if !env.contains_key(cap) {
+        if checker.binding_or_program_global(cap, env).is_none() {
             return Err(CompileError::new(
                 callback.span,
                 &format!("Undefined variable in use(): ${}", cap),
@@ -78,6 +78,11 @@ fn contextual_closure_sig(
     }
 
     let mut closure_env = env.clone();
+    for cap in captures {
+        if let Some(ty) = checker.binding_or_program_global(cap, env) {
+            closure_env.entry(cap.clone()).or_insert(ty);
+        }
+    }
     let mut param_types = Vec::new();
     let mut param_type_exprs = Vec::new();
     let mut defaults = Vec::new();

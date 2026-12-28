@@ -91,6 +91,19 @@ This corrects local alias values, global rebinding, snapshots and destructor ord
 The `$GLOBALS` view is a literal-name projection backed by per-global written markers:
 `unset($GLOBALS['name'])` clears the binding, dynamic keys are rejected, and nested
 element writes through a literal key still do not write back.
+Main reads the same marker for a plain `$name` that another body may create and that no
+top-level store definitely initialized (`top_level_global_may_be_unwritten`): an unset marker
+emits the undefined-variable warning, except in `isset()`, `??` and `empty()`. The checker types
+such a name `mixed` and publishes it in `CheckResult::unassigned_program_globals`, which keeps
+it in program storage after the optimizer removes an uncalled function that declares it.
+
+Every place that needs a reference to such a global (a by-reference argument, `$r = &$name`, a
+`use (&$name)` capture, a descriptor invocation) binds a hidden local to the symbol through
+`bind_program_global_ref_cell`; the symbol outlives the frame, so the binding is borrowed. An
+array builtin that mutates its first operand gets the same alias typed `array`, after a run-time
+type check (`src/ir_lower/expr/boxed_global_array_args.rs`). A referenced global takes two words
+and a plain one takes one, so `DataSection::add_comm` keeps the largest size requested for a
+symbol, whichever function is emitted first.
 
 Finite string-callable analysis keeps CFG local states sparse. An absent slot
 means unknown; joins retain a finite fact only when both predecessors have it,

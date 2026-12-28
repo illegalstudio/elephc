@@ -311,7 +311,10 @@ fn lower_invoker_ref_arg_marker_at(
     storage: RefArgStorage,
     span: Span,
 ) -> LoweredValue {
-    if storage == RefArgStorage::WidenedToMixed {
+    // A global has no frame slot to mark, so the marker names a local bound to its cell.
+    let global_alias = ctx.stage_global_reference(var_name, PhpType::Mixed, span);
+    let var_name = global_alias.as_deref().unwrap_or(var_name);
+    if storage == RefArgStorage::WidenedToMixed && global_alias.is_none() {
         ctx.promote_local_mixed_ref_cell(var_name, Some(span));
     }
     let php_type = ctx.local_type(var_name);

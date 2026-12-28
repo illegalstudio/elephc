@@ -25,7 +25,12 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
     // checker injects the variable as `Void` and emits a warning. At the
     // lowering level, we must initialize the local slot to null/0 before
     // the compound read so the runtime does not read garbage from the stack.
-    if is_compound_assignment_self_read(value, name, span) && !ctx.has_local_slot(name) {
+    // A program global another body created already holds the old value; see
+    // `top_level_global_may_be_unwritten` for the read that decides whether it exists.
+    if is_compound_assignment_self_read(value, name, span)
+        && !ctx.has_local_slot(name)
+        && !ctx.top_level_global_may_be_unwritten(name)
+    {
         let null_value = ctx.builder.emit_const_null();
         let null_lowered = LoweredValue { value: null_value, ir_type: IrType::I64 };
         ctx.store_local(name, null_lowered, PhpType::Void, Some(span));

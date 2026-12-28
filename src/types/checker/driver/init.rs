@@ -139,6 +139,7 @@ impl Checker {
             // set here just means "no `global` declaration is known", which is the safe default
             // for the handful of tests that build a `Checker` directly.
             program_global_names: HashSet::new(),
+            unassigned_program_globals: HashSet::new(),
             active_statics: HashSet::new(),
             foreach_key_locals: HashSet::new(),
             proven_local_views: HashMap::new(),
