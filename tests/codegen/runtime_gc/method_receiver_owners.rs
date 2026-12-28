@@ -58,3 +58,51 @@ unset($error);
 fn test_method_receiver_owners_survive_caught_exceptions_no_ir_opt() {
     without_ir_opt(test_method_receiver_owners_survive_caught_exceptions);
 }
+
+/// A narrowed `getPrevious()` result used as a method receiver must release the unboxed
+/// receiver lease even when the module carries the eval bridge (any dynamic `new $class()`
+/// pulls the FFI classes in, enabling the CData receiver guard); otherwise the previous
+/// throwable and its message string leak (#3217). Expected output captured from `php -n` 8.5.10.
+#[test]
+fn test_narrowed_get_previous_receiver_releases_with_dynamic_new() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function line(Throwable $e): void {
+    $previous = $e->getPrevious();
+    if ($previous !== null) {
+        echo $previous->getLine(), "\n";
+    }
+    echo $e->getPrevious()?->getMessage() ?? "none", "\n";
+}
+$class = "stdClass";
+$object = new $class();
+line(new Exception("a", 0, new Error("b")));
+line(new Exception("c"));
+"#,
+    );
+    assert!(out.success, "stdout={:?}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "11\nb\nnone\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Same narrowing through a ternary and without EIR optimization.
+#[test]
+fn test_narrowed_get_previous_receiver_releases_no_ir_opt() {
+    without_ir_opt(|| {
+        let out = compile_and_run_with_heap_debug(
+            r#"<?php
+function line(Throwable $e): void {
+    $previous = $e->getPrevious();
+    $l = $previous === null ? 0 : $previous->getLine();
+    echo $l, "\n";
+}
+$class = "stdClass";
+$object = new $class();
+line(new Exception("a", 0, new Error("b")));
+"#,
+        );
+        assert!(out.success, "stdout={:?}\n{}", out.stdout, out.stderr);
+        assert_eq!(out.stdout, "9\n", "{}", out.stderr);
+        assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    });
+}

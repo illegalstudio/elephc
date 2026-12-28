@@ -252,6 +252,13 @@ pub(super) fn lower_guarded_cdata_method_call(
     // the store MOVEs it. The release at the merge then leaves the caller's variable intact.
     let retained = crate::ir_lower::ownership::acquire_if_refcounted(ctx, object, Some(expr.span));
     ctx.store_local(&object_local, retained, object_ty, Some(expr.span));
+    // An owning receiver temporary (an unboxed narrowed local, a chained-call result) keeps
+    // its own lease after the store: the slot holds the acquired reference, so release the
+    // temporary here or its reference leaks — the same release the dynamic-name variant of
+    // this guard performs (#3217).
+    if ctx.value_is_owning_temporary(object) {
+        crate::ir_lower::ownership::release_if_owned(ctx, object, Some(expr.span));
+    }
     let class = ctx.intern_class_name("FFI\\CData");
     let probe = ctx.load_local(&object_local, Some(expr.span));
     let is_cdata = ctx.emit_value(
