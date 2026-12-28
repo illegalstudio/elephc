@@ -954,14 +954,14 @@ pub fn narrowed_vtable_slot_key(method_key: &str, inherited_param_count: usize) 
     format!("{method_key}#abi{inherited_param_count}")
 }
 
-/// Returns the generated `vtable_methods` key of a slot retired by a return-representation change.
+/// Returns the generated vtable key of a slot retired by a value-representation change.
 ///
-/// An override whose return travels in a different physical shape than the inherited slot's
-/// (`int` in a register where the ancestor returns a boxed `mixed`) keeps the ancestor's slot
-/// behind a converting adapter. Successive such overrides can keep one parameter count, so the
-/// retired slot number, unique within one class's vtable, distinguishes their keys.
-pub fn narrowed_return_vtable_slot_key(method_key: &str, slot: usize) -> String {
-    format!("{method_key}#ret{slot}")
+/// An override whose return value or parameters travel in a different physical shape than the
+/// inherited slot's (`int` in a register where the other side uses a boxed `mixed`) keeps the
+/// ancestor's slot behind a converting adapter. Successive such overrides can keep one parameter
+/// count, so the retired slot number, unique within one class's vtable, distinguishes their keys.
+pub fn narrowed_representation_vtable_slot_key(method_key: &str, slot: usize) -> String {
+    format!("{method_key}#repr{slot}")
 }
 
 /// Returns the EIR function name of the adapter the runtime calls for `owner`'s destructor
@@ -972,10 +972,21 @@ pub fn destructor_discard_adapter_name(owner: &str) -> String {
 
 /// Returns the EIR function name of the adapter behind one retired vtable slot.
 ///
+/// `is_static` separates the two vtables, whose generated keys are numbered independently.
 /// `source_abi` selects the entry published in the source-visible vtable when the retired
 /// signature carries generated `func_args` slots that the physical entry receives.
-pub fn narrowed_vtable_adapter_name(owner: &str, slot_key: &str, source_abi: bool) -> String {
-    let prefix = if source_abi { "_vtnarrow_src" } else { "_vtnarrow" };
+pub fn narrowed_vtable_adapter_name(
+    owner: &str,
+    slot_key: &str,
+    is_static: bool,
+    source_abi: bool,
+) -> String {
+    let prefix = match (is_static, source_abi) {
+        (false, false) => "_vtnarrow",
+        (false, true) => "_vtnarrow_src",
+        (true, false) => "_stnarrow",
+        (true, true) => "_stnarrow_src",
+    };
     join_php_symbol(prefix, &[owner, slot_key])
 }
 

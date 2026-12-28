@@ -33,7 +33,10 @@ pub(crate) fn lower_destructor_discard_adapters(module: &mut Module) {
         adapters.insert(name, (owner.clone(), caller));
     }
     for (name, (owner, caller)) in adapters {
-        let function = lower_interface_adapter(module, &name, &owner, &key, &caller);
+        let function = lower_interface_adapter(
+            module, &name, &owner, &key, &caller,
+            crate::codegen_support::source_method_adapters::MethodKind::Instance,
+        );
         module.add_function(function);
     }
 }
