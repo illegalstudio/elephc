@@ -228,15 +228,8 @@ fn lower_untyped_descriptor_invoker_hash_container(
 }
 
 /// Selects write context only for an XML argument whose resolved parameter binds by reference.
-fn lower_untyped_descriptor_arg_with_selection(
-    ctx: &mut LoweringContext<'_, '_>, arg: &Expr,
-    selection: Option<&descriptor_native_selections::SelectionArgument>,
-) -> LoweredValue {
-    lower_untyped_descriptor_arg_with_selection_by_value(ctx, arg, selection, false)
-}
-
-/// Like [`lower_untyped_descriptor_arg_with_selection`], but `by_value` evaluates the argument
-/// as a plain value even when it is a caller variable (no reference marker).
+/// `by_value` evaluates the argument as a plain value even when it is a caller variable (no
+/// reference marker).
 fn lower_untyped_descriptor_arg_with_selection_by_value(
     ctx: &mut LoweringContext<'_, '_>, arg: &Expr,
     selection: Option<&descriptor_native_selections::SelectionArgument>,
