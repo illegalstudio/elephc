@@ -77,8 +77,9 @@ pub(super) fn lower_positional_spread_args_with_signature(
     let known_spread_type = indexed_spread_source_type(ctx, inner);
     let converts = spread_scalar_element(sig, spread_idx, regular_param_count)
         .is_some_and(|element| proven_scalar_hash(ctx, inner, &element));
-    if known_spread_type.is_none()
-        && !converts
+    // Whether the source's keys are proven indexed; a converted hash below proves them too.
+    let unproven_source = known_spread_type.is_none() && !converts;
+    if unproven_source
         && !(sig.variadic.is_some() && spread_idx >= regular_param_count)
     {
         return None;
@@ -96,6 +97,8 @@ pub(super) fn lower_positional_spread_args_with_signature(
                 }
             }
         };
+    // Still unproven after a conversion attempt: the staged source may carry string keys.
+    let source_unproven = unproven_source && known_spread_type.is_none();
     let spread = root_evaluated_call_argument(ctx, spread, inner.span);
     let spread_type = spread_temp_type(ctx, known_spread_type, spread.value);
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
@@ -137,6 +140,13 @@ pub(super) fn lower_positional_spread_args_with_signature(
         emit_positional_spread_min_len_guard(
             ctx, spread_value.value, required_len, args[spread_idx].span,
         );
+    }
+    // A source without a proven indexed storage may carry string keys, and PHP refuses an
+    // integer key that follows a string key within one unpacked array. The runtime binder
+    // enforces that rule per entry; this direct path slices the tail instead, so it scans the
+    // staged source's keys once here (issue #3235).
+    if source_unproven {
+        emit_spread_key_order_guard(ctx, spread_value, args[spread_idx].span);
     }
 
     // Spread elements have no checker record of their own: leave a boxed element for the
@@ -734,4 +744,108 @@ pub(super) fn emit_positional_spread_min_len_guard(
     ctx.builder.terminate(Terminator::Fatal { message });
 
     ctx.builder.position_at_end(ok);
+}
+
+/// Emits PHP's within-source unpack order check over a staged spread source whose keys are not
+/// statically known: an integer key that follows a string key in iteration order raises
+/// `Error: Cannot use positional argument after named argument during unpacking` (issue #3235).
+fn emit_spread_key_order_guard(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: LoweredValue,
+    span: Span,
+) {
+    let (iterator, iterator_owner, _) = ctx.emit_iter_start(source, false, span);
+    let named_seen = ctx.declare_hidden_temp(PhpType::Bool);
+    store_expr_into_temp(
+        ctx, &named_seen, PhpType::Bool,
+        &Expr::new(ExprKind::BoolLiteral(false), span), span,
+    );
+    let key_slot = ctx.declare_hidden_temp(PhpType::Mixed);
+    let header = ctx.builder.create_named_block("spread.key_order.next", Vec::new());
+    let body = ctx.builder.create_named_block("spread.key_order.body", Vec::new());
+    let exit = ctx.builder.create_named_block("spread.key_order.exit", Vec::new());
+    if !ctx.builder.insertion_block_is_terminated() {
+        ctx.builder.terminate(Terminator::Br { target: header, args: Vec::new() });
+    }
+    ctx.builder.position_at_end(header);
+    let next = ctx.emit_value(
+        Op::IterNext, vec![iterator.value], None, PhpType::Bool,
+        Op::IterNext.default_effects(), Some(span),
+    );
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: next.value, then_target: body, then_args: Vec::new(),
+        else_target: exit, else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(body);
+    let key = ctx.emit_value(
+        Op::IterCurrentKey, vec![iterator.value], None, PhpType::Mixed,
+        Op::IterCurrentKey.default_effects(), Some(span),
+    );
+    ctx.store_local(&key_slot, key, PhpType::Mixed, Some(span));
+    let key_expr = Expr::new(ExprKind::Variable(key_slot), span);
+    let is_string = lower_expr(ctx, &Expr::new(ExprKind::FunctionCall {
+        name: Name::unqualified("is_string"), args: vec![key_expr.clone()],
+    }, span));
+    let named = ctx.builder.create_named_block("spread.key_order.named", Vec::new());
+    let positional = ctx.builder.create_named_block("spread.key_order.positional", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_string.value, then_target: named, then_args: Vec::new(),
+        else_target: positional, else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(named);
+    store_expr_into_temp(
+        ctx, &named_seen, PhpType::Bool,
+        &Expr::new(ExprKind::BoolLiteral(true), span), span,
+    );
+    if !ctx.builder.insertion_block_is_terminated() {
+        ctx.builder.terminate(Terminator::Br { target: header, args: Vec::new() });
+    }
+    ctx.builder.position_at_end(positional);
+    let is_int = lower_expr(ctx, &Expr::new(ExprKind::FunctionCall {
+        name: Name::unqualified("is_int"), args: vec![key_expr],
+    }, span));
+    let int_key = ctx.builder.create_named_block("spread.key_order.int", Vec::new());
+    let bad_key = ctx.builder.create_named_block("spread.key_order.bad_key", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_int.value, then_target: int_key, then_args: Vec::new(),
+        else_target: bad_key, else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(bad_key);
+    throw_spread_error(ctx, "Error", "Keys must be of type int|string during argument unpacking", span);
+    ctx.builder.position_at_end(int_key);
+    let seen = ctx.load_local(&named_seen, Some(span));
+    let zero = emit_i64_at_span(ctx, 0, span);
+    let allowed = ctx.emit_value(
+        Op::ICmp, vec![seen.value, zero.value],
+        Some(Immediate::CmpPredicate(CmpPredicate::Eq)), PhpType::Bool,
+        Op::ICmp.default_effects(), Some(span),
+    );
+    let ok = ctx.builder.create_named_block("spread.key_order.ok", Vec::new());
+    let invalid = ctx.builder.create_named_block("spread.key_order.invalid", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: allowed.value, then_target: ok, then_args: Vec::new(),
+        else_target: invalid, else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(invalid);
+    throw_spread_error(
+        ctx, "Error", "Cannot use positional argument after named argument during unpacking", span,
+    );
+    ctx.builder.position_at_end(ok);
+    if !ctx.builder.insertion_block_is_terminated() {
+        ctx.builder.terminate(Terminator::Br { target: header, args: Vec::new() });
+    }
+    ctx.builder.position_at_end(exit);
+    if let Some(slot) = iterator_owner {
+        ctx.retire_iter_start_owner(slot, span);
+    }
+}
+
+/// Throws a catchable PHP `Error` with a fixed message from a spread guard.
+fn throw_spread_error(ctx: &mut LoweringContext<'_, '_>, class: &str, message: &str, span: Span) {
+    let exception = Expr::new(ExprKind::NewObject {
+        class_name: Name::unqualified(class),
+        args: vec![Expr::new(ExprKind::StringLiteral(message.to_string()), span)],
+    }, span);
+    let exception = lower_expr(ctx, &exception);
+    ctx.builder.terminate(Terminator::Throw { value: exception.value });
 }
