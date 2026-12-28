@@ -16,7 +16,8 @@
 //!   release clear the open flag (php's `PG(have_called_openlog)`) and free the copy.
 //! - php 8.1 to 8.3 leave that opening to the C library, which names the entries after the
 //!   program and, after a `closelog()`, goes on with the last options and facility.
-//! - php 8.0 reads the message as a C string, up to its first NUL byte.
+//! - php 8.0 reads the message as a C string, up to its first NUL byte, and has no request
+//!   shutdown for the log: a `--web` worker keeps the log one request opened for the next.
 //! - A message goes through php's default `syslog.filter=no-ctrl`: printable ASCII and bytes
 //!   from 0x80 pass, each `\n` ends an entry, and every other byte is written as `\xNN`. The
 //!   entries are sent as `syslog(priority, "%s", entry)`, so `%` stays literal.
@@ -304,16 +305,23 @@ fn emit_closelog(emitter: &mut Emitter) {
 }
 
 /// Emits `__rt_syslog_release()`, php-src's request shutdown of the logger: it closes the log
-/// only when PHP code opened it, then frees the kept prefix.
+/// only when PHP code opened it, then frees the kept prefix. php 8.1 to 8.3 close it in any
+/// case, and php 8.0 leaves both alone, so the C library's log and prefix outlive the request.
 fn emit_release(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: syslog_release ---");
     emitter.label_global("__rt_syslog_release");
+    if compile_php_version() < PhpVersion::Php81 {
+        abi::emit_return(emitter);
+        return;
+    }
     abi::emit_frame_prologue(emitter, 16);
     let mut a = Asm::new(emitter, "__rt_syslog_release");
-    let t1 = a.t[1];
-    abi::emit_load_symbol_to_reg(a.e, t1, OPENED, 0);
-    a.bri(Cond::Eq, t1, 0, "closed");
+    if !library_opens_log() {
+        let t1 = a.t[1];
+        abi::emit_load_symbol_to_reg(a.e, t1, OPENED, 0);
+        a.bri(Cond::Eq, t1, 0, "closed");
+    }
     a.e.bl_c("closelog");
     a.label("closed");
     forget_prefix(&mut a);

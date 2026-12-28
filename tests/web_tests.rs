@@ -1192,26 +1192,23 @@ if (($_SERVER["REQUEST_URI"] ?? "") === "/set") {
     );
 }
 
-/// Verifies the system logger a request opened is closed at the end of that request, as
-/// php-src's request shutdown does since GH-24308: the next request's `syslog()` opens the log
-/// again as `php`, without the first request's `LOG_PERROR`, so only the first entry reaches the
-/// worker's stderr.
-#[test]
-fn web_reset_closes_syslog_between_requests() {
-    let dir = make_test_dir("web_reset_syslog");
-    let src = r#"<?php
+/// Opens the log on `/open` with `LOG_PERROR` and logs one entry for every request.
+const SYSLOG_REQUESTS: &str = r#"<?php
 if (($_SERVER["REQUEST_URI"] ?? "") === "/open") {
     openlog("web-syslog", LOG_PERROR, LOG_USER);
 }
 syslog(LOG_ERR, "entry of " . ($_SERVER["REQUEST_URI"] ?? ""));
 echo "logged";
 "#;
-    let bin = compile_web(&dir, src, "app");
+
+/// Serves `bin` with one worker, requests `/open` and then `/next`, which both answer `logged`,
+/// and returns what the worker wrote to stderr.
+fn syslog_of_two_requests(dir: &Path, bin: &Path) -> String {
     let port = free_port();
     let addr = format!("127.0.0.1:{port}");
     let stderr_path = dir.join("server.stderr");
     let stderr = fs::File::create(&stderr_path).expect("create syslog stderr capture");
-    let mut child = Command::new(&bin)
+    let mut child = Command::new(bin)
         .args(["--listen", &addr, "--workers", "1"])
         .stderr(Stdio::from(stderr))
         .spawn_group()
@@ -1224,8 +1221,36 @@ echo "logged";
     let _ = child.wait();
     let logged = fs::read_to_string(&stderr_path).expect("read syslog stderr");
     assert!(first.ends_with("logged") && second.ends_with("logged"), "responses: {first:?} {second:?}");
+    logged
+}
+
+/// Verifies the system logger a request opened is closed at the end of that request, as
+/// php-src's request shutdown does since GH-24308: the next request's `syslog()` opens the log
+/// again as `php`, without the first request's `LOG_PERROR`, so only the first entry reaches the
+/// worker's stderr.
+#[test]
+fn web_reset_closes_syslog_between_requests() {
+    let dir = make_test_dir("web_reset_syslog");
+    let bin = compile_web(&dir, SYSLOG_REQUESTS, "app");
+    let logged = syslog_of_two_requests(&dir, &bin);
     assert!(logged.contains("entry of /open"), "missing the first entry: {logged:?}");
     assert!(!logged.contains("entry of /next"), "the first request's log stayed open: {logged:?}");
+}
+
+/// Verifies what a request leaves to the next one in older versions: php 8.0 does not close the
+/// log, so the second entry still has the first request's prefix and `LOG_PERROR`; php 8.1 to 8.3
+/// close it, but glibc keeps the options and names the entry after the program.
+#[test]
+fn web_syslog_between_requests_before_php_8_4() {
+    for (version, linux) in [("8.0", "web-syslog: entry of /next"), ("8.3", "app: entry of /next")] {
+        let dir = make_test_dir("web_syslog_by_version");
+        let bin = compile_web_with_flags(&dir, SYSLOG_REQUESTS, "app", &["--php-version", version]);
+        let logged = syslog_of_two_requests(&dir, &bin);
+        assert!(logged.contains("entry of /open"), "{version}: missing the first entry: {logged:?}");
+        if cfg!(target_os = "linux") {
+            assert!(logged.contains(linux), "{version}: {logged:?}");
+        }
+    }
 }
 
 /// Verifies the application lifecycle closes the system logger at the end of each request too:
@@ -1252,23 +1277,7 @@ class LogApplication implements WorkerApplication {
 Worker::register(new LogApplication());
 "#;
     let bin = compile_web_with_flags(&dir, src, "app", &["--web-lifecycle=application"]);
-    let port = free_port();
-    let addr = format!("127.0.0.1:{port}");
-    let stderr_path = dir.join("server.stderr");
-    let stderr = fs::File::create(&stderr_path).expect("create syslog stderr capture");
-    let mut child = Command::new(&bin)
-        .args(["--listen", &addr, "--workers", "1"])
-        .stderr(Stdio::from(stderr))
-        .spawn_group()
-        .expect("spawn syslog application server");
-    wait_until_ready(&addr);
-    let first = http_get(&addr, "/open");
-    let second = http_get(&addr, "/next");
-    let pid = child.id();
-    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
-    let _ = child.wait();
-    let logged = fs::read_to_string(&stderr_path).expect("read syslog stderr");
-    assert!(first.ends_with("logged") && second.ends_with("logged"), "responses: {first:?} {second:?}");
+    let logged = syslog_of_two_requests(&dir, &bin);
     assert!(logged.contains("entry of /open"), "missing the first entry: {logged:?}");
     assert!(!logged.contains("entry of /next"), "the first request's log stayed open: {logged:?}");
 }
