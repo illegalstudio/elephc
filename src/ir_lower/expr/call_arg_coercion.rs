@@ -1101,6 +1101,16 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
             return converted;
         }
     }
+    // A scalar union converts at its parameter's turn too, once every argument was evaluated.
+    if super::scalar_param_guards::deferred_guard_source(ctx, arg).is_some()
+        && super::union_param_binding::union_to_bind(ctx, sig, index, value.value).is_some()
+    {
+        mark_scalar_param_check_deferred(ctx);
+        return value;
+    }
+    if super::union_param_binding::awaits_receiver_binding(ctx, sig, index, value.value) {
+        return value;
+    }
     // A by-reference parameter must receive the caller's storage, not a converted temporary,
     // so declared-parameter scalar binding never applies to one. The checker keeps those on
     // the strict path for the same reason.
@@ -1817,6 +1827,8 @@ pub(super) fn check_boxed_slot_object_param(
 ///
 /// A callee checks a `callable` again on entry, but only after the caller's other checks. An
 /// `iterable` is unboxed to a raw pointer below, so nothing after this could refuse a scalar.
+///
+/// Returns the owned value a scalar union bound, which replaces the slot's as the operand.
 pub(super) fn check_boxed_slot_union_param(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -1824,7 +1836,7 @@ pub(super) fn check_boxed_slot_union_param(
     value: LoweredValue,
     user_callee: bool,
     span: Span,
-) {
+) -> Option<LoweredValue> {
     if user_callee && sig.declared_params.get(index).copied().unwrap_or(false) {
         let param_ty = sig.params[index].1.clone();
         if let Some(boundary) = crate::types::object_boundary::iterable_param_boundary(&param_ty) {
@@ -1832,7 +1844,7 @@ pub(super) fn check_boxed_slot_union_param(
             crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
                 ctx, value, &boundary, prefix, &suffix, false, span,
             );
-            return;
+            return None;
         }
         let callable = match &param_ty {
             PhpType::DeclaredCallable => true,
@@ -1842,10 +1854,11 @@ pub(super) fn check_boxed_slot_union_param(
         if callable {
             let (prefix, suffix) = param_error_text(ctx, sig, index, &param_ty, span);
             super::guard_declared_callable_value(ctx, value, &param_ty, prefix, &suffix, span);
-            return;
+            return None;
         }
     }
-    guard_union_argument(ctx, sig, index, value, &Expr::new(ExprKind::Null, span));
+    let checked = guard_union_argument(ctx, sig, index, value, &Expr::new(ExprKind::Null, span));
+    (checked.value != value.value).then_some(checked)
 }
 
 /// Emits the `instanceof` test of [`guard_union_object_param`] and its refusal, leaving the
@@ -1965,7 +1978,7 @@ fn emit_object_param_check(
 ///
 /// Compiler-injected classes implement that coercion in their bodies; an `extern` function has
 /// its own nullable-string rejection path in the FFI lowering.
-fn internal_callee_handles_coercion(ctx: &LoweringContext<'_, '_>) -> bool {
+pub(super) fn internal_callee_handles_coercion(ctx: &LoweringContext<'_, '_>) -> bool {
     let Some(description) = ctx.call_description.as_deref() else {
         return false;
     };
@@ -2003,6 +2016,9 @@ fn guard_union_argument(
     arg: &Expr,
 ) -> LoweredValue {
     let strict = crate::source::current_strict_types();
+    if let Some(bound) = super::union_param_binding::bind_union_argument(ctx, sig, index, value, arg.span) {
+        return bound;
+    }
     if !sig.declared_params.get(index).copied().unwrap_or(false)
         || sig.ref_params.get(index).copied().unwrap_or(false)
     {
@@ -2252,7 +2268,7 @@ fn stringable_object_predicate(
 /// Builds the runtime predicate for one accepted scalar union member.
 ///
 /// `false` needs an identity test because `TypePredicate::Bool` would also accept `true`.
-fn strict_member_predicate(
+pub(super) fn strict_member_predicate(
     ctx: &mut LoweringContext<'_, '_>,
     value: crate::ir::ValueId,
     member: &PhpType,
@@ -2513,10 +2529,22 @@ pub(super) fn coerce_operands_to_params_with_checks(
         let already_checked = sources.and_then(|sources| sources.get(index))
             .is_some_and(|source| matches!(source, GuardSource::Checked));
         if !already_checked {
-            let lowered = lowered_value_from_id(ctx, operands[index]);
-            operands[index] = guard_union_argument(
-                ctx, sig, index, lowered, &Expr::new(ExprKind::Null, guard_span),
-            ).value;
+            if super::union_param_binding::awaits_receiver_binding(ctx, sig, index, operands[index]) {
+                emit_property_type_guards_before(ctx, index);
+            }
+            if let Some(bound) = super::union_param_binding::bind_fixed_argument(
+                ctx, sig, index, operands[index], guard_span,
+            ) {
+                operands[index] = bound;
+            } else {
+                let lowered = lowered_value_from_id(ctx, operands[index]);
+                let checked = guard_union_argument(
+                    ctx, sig, index, lowered, &Expr::new(ExprKind::Null, guard_span),
+                );
+                if checked.value != lowered.value {
+                    operands[index] = root_evaluated_call_argument(ctx, checked, Span::dummy()).value;
+                }
+            }
         }
         let value = operands[index];
         if let Some(check) = object_checks.iter().find(|check| check.index == index
@@ -2561,6 +2589,9 @@ pub(super) fn coerce_operands_to_params_with_checks(
                 };
                 continue;
             }
+        }
+        if super::union_param_binding::awaits_receiver_binding(ctx, sig, index, value) {
+            continue;
         }
         let operand_ty = ctx.builder.value_php_type(value).codegen_repr();
         let declared_param_ty = param_ty.clone();
@@ -2701,6 +2732,7 @@ fn operand_needs_param_coercion(
         || (matches!(param_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
             && matches!(operand_ty, PhpType::Mixed | PhpType::Union(_)))
         || packed_argument_param_storage(ctx, sig, index, operands[index]).is_some()
+        || super::union_param_binding::binds_fixed_argument(ctx, sig, index, operands[index])
         || (sig.declared_params.get(index).copied().unwrap_or(false)
             && crate::types::param_binding::scalar_param_cast(
                 sig.params.get(index).map(|(_, ty)| ty).unwrap_or(&param_ty),
@@ -3195,10 +3227,18 @@ pub(super) fn lower_args_with_signature_options_for_capture(
         ctx.scalar_guard_deferral = Some((ctx.expression_depth, expanded_spread || unrecorded_sources));
     }
     begin_deferred_object_param_checks(ctx);
+    // The elements of a checked variadic wait until the fixed parameters were checked.
+    let checks_tail = !capture_values && args.len() > regular_param_count
+        && super::union_param_binding::binds_variadic_tail(ctx, sig);
     let operands = lower_positional_operands(
         ctx, sig, args, trim_trailing_defaults, capture_values, capture_output_index,
-        regular_param_count, fixed_arg_count,
+        regular_param_count, fixed_arg_count, checks_tail,
     );
+    let checked_tail = if checks_tail {
+        super::variadic_args::evaluate_checked_tail(ctx, sig, &args[regular_param_count..])
+    } else {
+        Vec::new()
+    };
     ctx.scalar_guard_deferral = previous_deferral;
     let object_checks = finish_deferred_object_param_checks(ctx);
     let sources = (!capture_values).then_some(guard_sources.as_slice());
@@ -3207,8 +3247,8 @@ pub(super) fn lower_args_with_signature_options_for_capture(
     );
     // PHP binds the supplied parameters before it evaluates an omitted default, so a refused
     // argument throws `TypeError` before a throwing default (`int $n = 1 % 0`) runs.
-    if !trim_trailing_defaults && fixed_arg_count < regular_param_count {
-        let throwing_default = sig.defaults.iter().take(regular_param_count).skip(fixed_arg_count)
+    if !trim_trailing_defaults && fixed_arg_count < regular_param_count || checks_tail {
+        let throwing_default = checks_tail || sig.defaults.iter().take(regular_param_count).skip(fixed_arg_count)
             .flatten().any(|default| !default_is_inert(default));
         if !capture_values && throwing_default {
             // The checks leave what they converted (a `mixed`-to-string cast) unrooted: claim
@@ -3227,6 +3267,7 @@ pub(super) fn lower_args_with_signature_options_for_capture(
         }
         lower_omitted_defaults_and_tail(
             ctx, sig, args, &mut operands, regular_param_count, fixed_arg_count, capture_values,
+            checked_tail,
         );
         // A default still gets the storage normalization (a packed `[]` bound to a hash).
         let defaults_end = operands.len().min(regular_param_count);
@@ -3263,7 +3304,11 @@ fn omitted_default_can_throw(sig: &FunctionSig, fixed_arg_count: usize, regular_
         .flatten().any(crate::types::deferred_defaults::contains_deferred_error)
 }
 
-/// Appends the omitted parameters' defaults and the (empty) variadic tail of a positional call.
+/// Appends the omitted parameters' defaults and the variadic tail of a positional call.
+///
+/// The tail is empty unless its elements are checked one by one; `checked_tail` then holds the
+/// values it collects.
+#[allow(clippy::too_many_arguments)]
 fn lower_omitted_defaults_and_tail(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -3272,6 +3317,7 @@ fn lower_omitted_defaults_and_tail(
     regular_param_count: usize,
     fixed_arg_count: usize,
     capture_values: bool,
+    checked_tail: Vec<(LoweredValue, Span)>,
 ) {
     for idx in fixed_arg_count..regular_param_count {
         let Some(Some(default)) = sig.defaults.get(idx) else {
@@ -3298,13 +3344,13 @@ fn lower_omitted_defaults_and_tail(
         if crate::func_args::sig_has_hidden_argc_param(sig) {
             operands.push(emit_i64_at_span(ctx, args.len() as i64, crate::span::Span::dummy()).value);
         }
-        operands.push(lower_variadic_tail_array(ctx, sig, tail, args.len()).value);
+        operands.push(lower_variadic_tail_array(ctx, sig, tail, checked_tail, args.len()).value);
     }
 }
 
 /// Lowers fixed positional arguments in source order, then the variadic tail.
 ///
-/// When a parameter is omitted, only the supplied arguments are returned: the caller checks
+/// When a parameter is omitted or `defer_tail` is set, only the supplied arguments are returned: the caller checks
 /// them and then appends the defaults and the (empty) tail.
 #[allow(clippy::too_many_arguments)]
 fn lower_positional_operands(
@@ -3316,6 +3362,7 @@ fn lower_positional_operands(
     capture_output_index: Option<(usize, PhpType)>,
     regular_param_count: usize,
     fixed_arg_count: usize,
+    defer_tail: bool,
 ) -> Vec<crate::ir::ValueId> {
     if sig.variadic.is_none() && fixed_arg_count >= regular_param_count {
         let operands = args
@@ -3363,7 +3410,7 @@ fn lower_positional_operands(
         .collect();
     // Omitted defaults (and the then empty variadic tail) are lowered by the caller once the
     // supplied parameters were checked: PHP binds those first.
-    if !trim_trailing_defaults && fixed_arg_count < regular_param_count {
+    if !trim_trailing_defaults && fixed_arg_count < regular_param_count || defer_tail {
         return operands;
     }
     if sig.variadic.is_some() {
@@ -3375,7 +3422,7 @@ fn lower_positional_operands(
         if crate::func_args::sig_has_hidden_argc_param(sig) {
             operands.push(emit_i64_at_span(ctx, args.len() as i64, crate::span::Span::dummy()).value);
         }
-        operands.push(lower_variadic_tail_array(ctx, sig, tail, args.len()).value);
+        operands.push(lower_variadic_tail_array(ctx, sig, tail, Vec::new(), args.len()).value);
     }
     operands
 }

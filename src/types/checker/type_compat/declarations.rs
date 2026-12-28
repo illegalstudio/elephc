@@ -947,7 +947,10 @@ impl Checker {
             } else {
                 PhpType::Int
             };
-            param_types.push((variadic_name.clone(), PhpType::Array(Box::new(elem_ty))));
+            param_types.push((
+                variadic_name.clone(),
+                crate::types::signatures::declared_variadic_container(elem_ty),
+            ));
         }
         // The body must see the same boxed storage the callers pass. Reflection keeps the
         // declaration from `param_type_exprs`; see `fileinfo_prelude::abi`.

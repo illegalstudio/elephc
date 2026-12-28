@@ -183,7 +183,7 @@ pub(super) fn param_decl_site(callee: &str, index: usize) -> Option<Span> {
 /// Spells the callee of a parameter `TypeError`: an anonymous class's method is named by the
 /// class alone (`class@anonymous`, `Parent@anonymous`), as PHP prints it, because the NUL in
 /// the class's runtime name ends the string before `::method`.
-fn guard_callee_label(ctx: &LoweringContext<'_, '_>, callable: &str) -> String {
+pub(super) fn guard_callee_label(ctx: &LoweringContext<'_, '_>, callable: &str) -> String {
     match callable.split_once("::") {
         Some((class, _)) if crate::parser::is_anonymous_class_name(class) => ctx.php_class_label(class),
         _ => callable.to_string(),
@@ -249,6 +249,10 @@ pub(super) fn guarded_scalar_param(
     source: GuardSource,
 ) -> Option<PhpType> {
     let description = ctx.call_description.as_deref()?;
+    // `union_param_binding::bind_unknown_receiver_arguments` binds these once all are evaluated.
+    if matches!(ctx.call_guard_dispatch, Some(GuardDispatch::AnyReceiver { .. })) {
+        return None;
+    }
     // The `ext/uri` classes are internal in PHP: in coercive mode a `null` argument is coerced
     // with a deprecation rather than refused, so their prelude methods keep the binding they
     // had before this guard existed. `strict_types=1` checks them like any callee.
@@ -336,6 +340,9 @@ pub(crate) enum GuardDispatch {
     /// The receiver object's runtime class selects the method (`$o->m()`, `$o::s()`); `class`
     /// is the receiver's static class and `is_static` picks the static-method table.
     Receiver { receiver: crate::ir::ValueId, class: String, is_static: bool },
+    /// The receiver has no single static class (`mixed $o`, `A|B $o`), so the call's description
+    /// is the bare method name and any class declaring the method can be selected.
+    AnyReceiver { receiver: crate::ir::ValueId },
     /// The late-bound called class selects it (`static::s()`), within `class`'s subtree.
     LateStatic { class: String, is_static: bool },
 }
@@ -353,7 +360,7 @@ pub(super) struct OverrideGroup {
 
 /// The `TypeError` message up to the given value's type name for parameter `index` of `sig`,
 /// named `callee` (`C::m(): Argument #1 ($s) must be of type string, `).
-fn guard_message_prefix(callee: &str, sig: &FunctionSig, index: usize, declared: &PhpType) -> String {
+pub(super) fn guard_message_prefix(callee: &str, sig: &FunctionSig, index: usize, declared: &PhpType) -> String {
     let argument = sig.params.iter().take(index).filter(|(name, _)| {
         name != crate::func_args::HIDDEN_ARGC_PARAM && name != crate::func_args::HIDDEN_ARGS_PARAM
     }).count() + 1;
@@ -362,6 +369,22 @@ fn guard_message_prefix(callee: &str, sig: &FunctionSig, index: usize, declared:
         sig.params[index].0,
         crate::types::diagnostic_names::php_type_name(declared),
     )
+}
+
+/// The `TypeError` message after the given value's type name, for a call to `callable`.
+///
+/// PHP's "called in" names the line where the call starts, not the argument's line. An internal
+/// method's refusal (`Exception::__construct()`, a URI method under `strict_types=1`) has no
+/// such suffix.
+pub(super) fn argument_refusal_suffix(
+    ctx: &LoweringContext<'_, '_>, callable: &str, span: Span,
+) -> String {
+    if is_internal_uri_callee(callable) || is_internal_class_callee(ctx, callable) {
+        return " given".to_string();
+    }
+    let source = ctx.source_path().unwrap_or("unknown");
+    let line = ctx.call_site_span.map_or(span.line, |call| call.line);
+    format!(" given, called in {source} on line {line}")
 }
 
 /// Returns the plain scalar (`int`, `float`, `string` or `bool`) parameter `index` of `sig` is
@@ -394,32 +417,12 @@ pub(super) fn override_groups(
     let (class, is_static) = match &ctx.call_guard_dispatch {
         Some(GuardDispatch::Exact) => return Some(Vec::new()),
         Some(GuardDispatch::Receiver { class, is_static, .. } | GuardDispatch::LateStatic { class, is_static }) => {
-            (class.trim_start_matches('\\'), *is_static)
+            (class.as_str(), *is_static)
         }
-        None => {
+        Some(GuardDispatch::AnyReceiver { .. }) | None => {
             return overrides_keep_scalar_param(ctx, description, index, declared).then(Vec::new);
         }
     };
-    let (_, method) = description.rsplit_once("::")?;
-    let method_key = crate::names::php_symbol_key(method);
-    let class_key = crate::names::php_symbol_key(class);
-    // `static::m()` on an instance method dispatches like `$this->m()`.
-    let is_static = is_static
-        && ctx.classes.get(class).is_none_or(|info| info.static_methods.contains_key(&method_key));
-    // A private method is never overridden: a subclass's method of the same name is another
-    // method, and the call runs the one its scope names. `static::m()` to a private static
-    // method is the exception: php-src looks `m` up in the late-bound class, so a subclass's
-    // redeclaration runs and its parameter is the one checked (`private_late_static_calls`).
-    let late_static_lookup =
-        is_static && matches!(ctx.call_guard_dispatch, Some(GuardDispatch::LateStatic { .. }));
-    let (declaring, _) = description.rsplit_once("::")?;
-    let private = !late_static_lookup && ctx.classes.get(declaring.trim_start_matches('\\')).is_some_and(|info| {
-        let visibilities = if is_static { &info.static_method_visibilities } else { &info.method_visibilities };
-        visibilities.get(&method_key) == Some(&crate::parser::ast::Visibility::Private)
-    });
-    if private {
-        return Some(Vec::new());
-    }
     let label = guard_callee_label(ctx, description);
     let default = OverrideGroup {
         accept: false,
@@ -428,21 +431,9 @@ pub(super) fn override_groups(
         site: param_decl_site(description, index),
     };
     let mut groups: Vec<OverrideGroup> = Vec::new();
-    let mut names = ctx.classes.keys().collect::<Vec<_>>();
-    names.sort();
-    for name in names {
-        let info = &ctx.classes[name];
-        let related = super::property_access::class_extends_class(ctx, name, class)
-            || info.interfaces.iter().any(|interface| crate::names::php_symbol_key(interface) == class_key);
-        // An abstract class has no instance of its own, but `static::` can name it.
-        if !related || (info.is_abstract && !is_static) {
-            continue;
-        }
-        let table = if is_static { &info.static_methods } else { &info.methods };
-        let Some(selected) = table.get(&method_key) else {
-            continue;
-        };
-        let selected_description = method_guard_description(ctx, name, method, is_static);
+    for SelectedMethod { class: name, signature: selected, description: selected_description }
+        in selectable_methods(ctx, description, class, is_static)?
+    {
         let outcome = match plain_scalar_guard_param(selected, index) {
             // PHP requires an override's parameter to accept everything the overridden one
             // does, so a different guarded scalar cannot occur; stay unchecked if it does.
@@ -466,8 +457,8 @@ pub(super) fn override_groups(
         match groups.iter_mut().find(|group| {
             group.accept == outcome.accept && group.prefix == outcome.prefix && group.site == outcome.site
         }) {
-            Some(group) => group.classes.push(name.clone()),
-            None => groups.push(OverrideGroup { classes: vec![name.clone()], ..outcome }),
+            Some(group) => group.classes.push(name.to_string()),
+            None => groups.push(OverrideGroup { classes: vec![name.to_string()], ..outcome }),
         }
     }
     // Only a receiver the guard can read selects a group at run time.
@@ -477,10 +468,235 @@ pub(super) fn override_groups(
     Some(groups)
 }
 
+/// The method one receiver class selects for a dispatched call.
+struct SelectedMethod<'a> {
+    class: &'a str,
+    signature: &'a FunctionSig,
+    /// `Declaring::method`, as PHP names it.
+    description: String,
+}
+
+/// Lists, by class name, what each class at or below `class` selects for the call to
+/// `description`; empty for a private method, which no subclass overrides. `None` when
+/// `description` names no method.
+fn selectable_methods<'a>(
+    ctx: &'a LoweringContext<'_, '_>,
+    description: &str,
+    class: &str,
+    is_static: bool,
+) -> Option<Vec<SelectedMethod<'a>>> {
+    let class = class.trim_start_matches('\\');
+    let (declaring, method) = description.rsplit_once("::")?;
+    let method_key = crate::names::php_symbol_key(method);
+    let class_key = crate::names::php_symbol_key(class);
+    // `static::m()` on an instance method dispatches like `$this->m()`.
+    let is_static = is_static
+        && ctx.classes.get(class).is_none_or(|info| info.static_methods.contains_key(&method_key));
+    // A private method is never overridden: a subclass's method of the same name is another
+    // method, and the call runs the one its scope names. `static::m()` to a private static
+    // method is the exception: php-src looks `m` up in the late-bound class, so a subclass's
+    // redeclaration runs and its parameter is the one checked (`private_late_static_calls`).
+    let late_static_lookup =
+        is_static && matches!(ctx.call_guard_dispatch, Some(GuardDispatch::LateStatic { .. }));
+    let private = !late_static_lookup && ctx.classes.get(declaring.trim_start_matches('\\')).is_some_and(|info| {
+        let visibilities = if is_static { &info.static_method_visibilities } else { &info.method_visibilities };
+        visibilities.get(&method_key) == Some(&crate::parser::ast::Visibility::Private)
+    });
+    if private {
+        return Some(Vec::new());
+    }
+    let mut selected = ctx.classes.iter()
+        .filter(|(name, info)| {
+            let related = super::property_access::class_extends_class(ctx, name, class)
+                || info.interfaces.iter().any(|interface| crate::names::php_symbol_key(interface) == class_key);
+            // An abstract class has no instance of its own, but `static::` can name it.
+            related && (!info.is_abstract || is_static)
+        })
+        .filter_map(|(name, info)| {
+            let table = if is_static { &info.static_methods } else { &info.methods };
+            Some(SelectedMethod {
+                class: name,
+                signature: table.get(&method_key)?,
+                description: method_guard_description(ctx, name, method, is_static),
+            })
+        })
+        .collect::<Vec<_>>();
+    selected.sort_by_key(|method| method.class);
+    Some(selected)
+}
+
+/// Lists, by class name, what each instantiable class selects for a call to `method` on a
+/// receiver of unknown class.
+fn methods_of_every_class<'a>(
+    ctx: &'a LoweringContext<'_, '_>,
+    method: &str,
+) -> Vec<SelectedMethod<'a>> {
+    let method_key = crate::names::php_symbol_key(method);
+    let mut selected = ctx.classes.iter()
+        .filter(|(_, info)| !info.is_abstract)
+        .filter_map(|(name, info)| Some(SelectedMethod {
+            class: name,
+            signature: info.methods.get(&method_key)?,
+            description: method_guard_description(ctx, name, method, false),
+        }))
+        .collect::<Vec<_>>();
+    selected.sort_by_key(|method| method.class);
+    selected
+}
+
+/// Lists the signatures of `method` in the program's own instantiable classes. A class PHP or the
+/// compiler provides binds its arguments itself.
+pub(super) fn user_methods_named<'a>(
+    ctx: &'a LoweringContext<'_, '_>, method: &str,
+) -> impl Iterator<Item = &'a FunctionSig> {
+    let method_key = crate::names::php_symbol_key(method);
+    ctx.classes.values()
+        .filter(|info| !info.is_abstract && !info.is_internal)
+        .filter_map(move |info| info.methods.get(&method_key))
+}
+
+/// An implementation a dispatched call can select besides the method its description names.
+pub(super) struct MethodImplementation {
+    /// The runtime classes that select it.
+    pub(super) classes: Vec<String>,
+    /// Its key in the parameter-site table, `Declaring::method`.
+    pub(super) description: String,
+    /// Its name in PHP's error messages.
+    pub(super) label: String,
+    pub(super) signature: FunctionSig,
+}
+
+/// Which method's declaration binds a call's arguments.
+pub(super) enum SelectedImplementation {
+    /// The one the call's description names.
+    Described,
+    /// The one listed for the runtime class name this expression reads, or else the described.
+    ByClass(Expr, Vec<MethodImplementation>),
+    /// Unknown until the callee runs, and the candidates may bind differently.
+    Unknown,
+}
+
+/// Finds the implementations the current call to `description` can select at run time.
+///
+/// `binds_alike` compares two signatures for the parameter being bound; it only matters for a
+/// call without a dispatch record (a bound callable).
+pub(super) fn selected_implementation(
+    ctx: &mut LoweringContext<'_, '_>,
+    description: &str,
+    span: Span,
+    binds_alike: impl Fn(&FunctionSig, &FunctionSig) -> bool,
+) -> SelectedImplementation {
+    let any_receiver = matches!(ctx.call_guard_dispatch, Some(GuardDispatch::AnyReceiver { .. }));
+    let (class, is_static) = match &ctx.call_guard_dispatch {
+        Some(GuardDispatch::Exact) => return SelectedImplementation::Described,
+        Some(GuardDispatch::AnyReceiver { .. }) => (String::new(), false),
+        Some(GuardDispatch::Receiver { class, is_static, .. } | GuardDispatch::LateStatic { class, is_static }) => {
+            (class.clone(), *is_static)
+        }
+        None => match description.rsplit_once("::") {
+            Some((class, method)) => {
+                let is_static = ctx.classes.get(class).is_some_and(|info| {
+                    info.static_methods.contains_key(&crate::names::php_symbol_key(method))
+                });
+                (class.to_string(), is_static)
+            }
+            None => return SelectedImplementation::Described,
+        },
+    };
+    let candidates = if any_receiver {
+        Some(methods_of_every_class(ctx, description))
+    } else {
+        selectable_methods(ctx, description, &class, is_static)
+    };
+    let Some(candidates) = candidates else {
+        return SelectedImplementation::Described;
+    };
+    if ctx.call_guard_dispatch.is_none() {
+        let alike = candidates.windows(2).all(|pair| binds_alike(pair[0].signature, pair[1].signature));
+        return if alike { SelectedImplementation::Described } else { SelectedImplementation::Unknown };
+    }
+    let mut implementations: Vec<MethodImplementation> = Vec::new();
+    for candidate in candidates.into_iter().filter(|candidate| candidate.description != description) {
+        match implementations.iter_mut().find(|known| known.description == candidate.description) {
+            Some(known) => known.classes.push(candidate.class.to_string()),
+            None => implementations.push(MethodImplementation {
+                classes: vec![candidate.class.to_string()],
+                label: guard_callee_label(ctx, &candidate.description),
+                description: candidate.description,
+                signature: candidate.signature.clone(),
+            }),
+        }
+    }
+    if implementations.is_empty() {
+        return SelectedImplementation::Described;
+    }
+    let slot = ctx.declare_hidden_temp(PhpType::Str);
+    match dispatch_receiver(ctx) {
+        Some((_, Some(receiver))) if any_receiver => {
+            // A receiver that is no object selects nothing here: the call itself reports it.
+            let receiver_value = lowered_value_from_id(ctx, receiver);
+            let probed = retain_operand(ctx, receiver_value, span);
+            let is_object = emit_builtin_call_value(ctx, "is_object", vec![probed], PhpType::Bool, span, None);
+            let object = ctx.builder.create_named_block("receiver.object", Vec::new());
+            let other = ctx.builder.create_named_block("receiver.other", Vec::new());
+            let done = ctx.builder.create_named_block("receiver.done", Vec::new());
+            ctx.builder.terminate(Terminator::CondBr {
+                cond: is_object.value,
+                then_target: object, then_args: Vec::new(),
+                else_target: other, else_args: Vec::new(),
+            });
+            ctx.builder.position_at_end(object);
+            let class_name = receiver_class_name(ctx, receiver, span);
+            store_value_into_temp(ctx, &slot, PhpType::Str, class_name, span);
+            ctx.builder.terminate(Terminator::Br { target: done, args: Vec::new() });
+            ctx.builder.position_at_end(other);
+            store_expr_into_temp(ctx, &slot, PhpType::Str, &Expr::string_lit(""), span);
+            ctx.builder.terminate(Terminator::Br { target: done, args: Vec::new() });
+            ctx.builder.position_at_end(done);
+        }
+        Some((_, Some(receiver))) => {
+            let class_name = receiver_class_name(ctx, receiver, span);
+            store_value_into_temp(ctx, &slot, PhpType::Str, class_name, span);
+        }
+        _ => {
+            let class_name = lower_expr(ctx, &Expr::new(
+                ExprKind::ClassConstant { receiver: StaticReceiver::Static }, span,
+            ));
+            store_value_into_temp(ctx, &slot, PhpType::Str, class_name, span);
+        }
+    }
+    SelectedImplementation::ByClass(Expr::new(ExprKind::Variable(slot), span), implementations)
+}
+
+/// Retains `value` for a builtin call, which releases an owning operand: the receiver is still
+/// to be called.
+fn retain_operand(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span,
+) -> crate::ir::ValueId {
+    let retained = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
+    ctx.builder.set_value_ownership(retained.value, Ownership::Owned);
+    retained.value
+}
+
+/// Reads the runtime class name of the object `receiver`.
+fn receiver_class_name(
+    ctx: &mut LoweringContext<'_, '_>, receiver: crate::ir::ValueId, span: Span,
+) -> LoweredValue {
+    let receiver_value = lowered_value_from_id(ctx, receiver);
+    let mut operands = vec![retain_operand(ctx, receiver_value, span)];
+    // A boxed receiver takes the operand form `$receiver::class` lowers to.
+    if !matches!(ctx.builder.value_php_type(receiver), PhpType::Object(_)) {
+        operands.push(emit_bool_literal(ctx, true, Some(span)).value);
+    }
+    emit_builtin_call_value(ctx, "get_class", operands, PhpType::Str, span, None)
+}
+
 /// The receiver operand and table encoding of the current call's dispatch, if it has one.
 fn dispatch_receiver(ctx: &LoweringContext<'_, '_>) -> Option<(char, Option<crate::ir::ValueId>)> {
     match &ctx.call_guard_dispatch {
-        Some(GuardDispatch::Receiver { receiver, .. }) => Some(('o', Some(*receiver))),
+        Some(GuardDispatch::Receiver { receiver, .. } | GuardDispatch::AnyReceiver { receiver }) => {
+            Some(('o', Some(*receiver)))
+        }
         Some(GuardDispatch::LateStatic { .. }) => Some(('l', None)),
         _ => None,
     }
@@ -592,17 +808,8 @@ pub(super) fn guard_scalar_param(
         Some((kind, receiver)) if !groups.is_empty() => (encode_override_groups(kind, &groups), receiver),
         _ => (String::new(), None),
     };
-    let source_path = ctx.source_path().unwrap_or("unknown").to_string();
-    // PHP's "called in" names the line where the call starts, not the argument's line. An
-    // internal method's refusal (`Exception::__construct()`, a URI method under
-    // `strict_types=1`) has no such suffix.
-    let line = ctx.call_site_span.map_or(span.line, |call| call.line);
     let prefix = guard_message_prefix(&guard_callee_label(ctx, &callable), sig, index, &declared);
-    let suffix = if is_internal_uri_callee(&callable) || is_internal_class_callee(ctx, &callable) {
-        format!(" given{dispatch}")
-    } else {
-        format!(" given, called in {source_path} on line {line}{dispatch}")
-    };
+    let suffix = format!("{}{dispatch}", argument_refusal_suffix(ctx, &callable, span));
     // The instruction's span is the site its diagnostics report: an `int` binding's precision
     // deprecation names the parameter's declaration file and line, as in PHP.
     let diagnostic_span = match declared {

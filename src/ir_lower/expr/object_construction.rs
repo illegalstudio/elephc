@@ -783,7 +783,10 @@ fn lower_unpacked_static_new(
     let mut candidates = ctx.classes.iter()
         .filter(|(name, info)| !info.is_abstract && class_extends_class(ctx, name, fallback))
         .filter(|(name, _)| constructor_signature(ctx, &Name::from(name.to_string()))
-            .is_some_and(|sig| super::dynamic_spreads::binds_user_call_at_run_time(ctx, sig, args)))
+            .is_some_and(|sig| {
+                let callee = super::scalar_param_guards::method_guard_description(ctx, name, "__construct", false);
+                super::dynamic_spreads::binds_user_call_at_run_time(ctx, sig, args, &callee)
+            }))
         // An inaccessible constructor keeps the generic dispatch, which refuses the call.
         .filter(|(name, _)| super::dynamic_constructors::dynamic_new_constructor_is_accessible(ctx, name))
         .map(|(name, _)| name.clone())

@@ -409,6 +409,7 @@ fn lower_method_call_with_binding(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, method: &str,
     args: &[Expr], op: Op, expr: &Expr, selected_enum: bool,
 ) -> LoweredValue {
+    let unrecorded_scalar_guards = std::mem::take(&mut ctx.scalar_guards_unrecorded);
     if let Some(call) = magic_method_calls::lower(ctx, object, method, args, op, expr) {
         return call;
     }
@@ -462,10 +463,11 @@ fn lower_method_call_with_binding(
                     ctx, signature, args, &class, dispatch_method, expr.span,
                 )).flatten())));
     // PHP checks the parameters of the method the receiver's runtime class selects.
-    let guard_dispatch = receiver_class.clone().map(|class| super::GuardDispatch::Receiver {
-        receiver: object.value,
-        class,
-        is_static: false,
+    let guard_dispatch = Some(match receiver_class.clone() {
+        Some(class) => super::GuardDispatch::Receiver {
+            receiver: object.value, class, is_static: false,
+        },
+        None => super::GuardDispatch::AnyReceiver { receiver: object.value },
     });
     let call_description = receiver_class
         .map(|class_name| super::scalar_param_guards::method_guard_description(ctx, &class_name, dispatch_method, false))
@@ -483,12 +485,17 @@ fn lower_method_call_with_binding(
     let call_args = ref_place_rewrite
         .as_ref()
         .map_or(args, |rewrite| rewrite.args.as_slice());
+    ctx.scalar_guards_unrecorded = unrecorded_scalar_guards;
     let arg_values =
         enum_args.unwrap_or_else(|| dynamic_spreads::lower_user_call_args(ctx, sig.as_ref(), call_args, ""));
+    ctx.scalar_guards_unrecorded = false;
+    let mut arg_values = arg_values;
+    super::union_param_binding::bind_unknown_receiver_arguments(
+        ctx, sig.as_ref(), dispatch_method, call_args, &mut arg_values, expr.span,
+    );
     ctx.call_description = previous_description;
     ctx.call_guard_dispatch = previous_dispatch;
     ctx.call_site_span = previous_call_site;
-    let mut arg_values = arg_values;
     let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut arg_values);
     let roots = root_user_call_operands(
         ctx,

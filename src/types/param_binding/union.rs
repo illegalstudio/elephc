@@ -3,6 +3,7 @@
 //!
 //! Called from:
 //! - Selected enum method runtime argument and variadic-element lowering.
+//! - `crate::ir_lower::expr::union_param_binding`, for every user call's scalar-union parameter.
 //!
 //! Key details:
 //! - Exact union members win before numeric, string and bool coercion priority.
@@ -24,6 +25,52 @@ pub(crate) fn runtime_scalar_param_binding(expected: &PhpType, value: &Expr) -> 
         };
         return Some(cast(target, value));
     };
+    weak_union_binding(members, value, cast(CastType::Int, value), cast(CastType::Int, value), value.clone())
+}
+
+/// Builds the whole coercive-mode binding of `value` to a scalar declaration: an exact member unchanged,
+/// else PHP's preferred conversion, else `refused` (a `throw` expression).
+///
+/// `value` must be the local `LoweringContext::implicit_int_local` names while the expression is
+/// lowered: a cast to `int` of that local raises the precision deprecation, at `declared_at`.
+pub(crate) fn runtime_weak_scalar_binding(
+    members: &[PhpType], value: &Expr, declared_at: Span, refused: Expr,
+) -> Expr {
+    // Only a float or a float string takes the diagnosed cast; `|` converts everything else.
+    let exact_int = Expr::new(ExprKind::BinaryOp {
+        left: Box::new(value.clone()), op: BinOp::BitOr,
+        right: Box::new(Expr::new(ExprKind::IntLiteral(0), value.span)),
+    }, value.span);
+    let diagnosed = Expr::new(cast(CastType::Int, value).kind, declared_at);
+    let to_int = select(call("is_float", &numeric_value(value)), diagnosed, exact_int.clone(), value.span);
+    weak_union_binding(members, value, to_int, exact_int, refused.clone())
+        .unwrap_or_else(|| exact_or(members, value, refused))
+}
+
+/// Builds the `strict_types=1` binding of `value` to a scalar declaration: an exact member unchanged, an
+/// `int` converted for a `float` member (PHP's one strict conversion), else `refused`.
+pub(crate) fn runtime_strict_scalar_binding(members: &[PhpType], value: &Expr, refused: Expr) -> Expr {
+    let refused = if members.contains(&PhpType::Float) && !members.contains(&PhpType::Int) {
+        select(call("is_int", value), cast(CastType::Float, value), refused, value.span)
+    } else {
+        refused
+    };
+    exact_or(members, value, refused)
+}
+
+/// Selects `value` when it already is an exact member of the union, else `otherwise`.
+fn exact_or(members: &[PhpType], value: &Expr, otherwise: Expr) -> Expr {
+    members.iter().filter_map(|member| exact_member(member, value))
+        .reduce(|a, b| either(a, b, value.span))
+        .map_or(otherwise.clone(), |exact| select(exact, value.clone(), otherwise, value.span))
+}
+
+/// Orders the coercive conversions of a union: `to_int` binds to an `int` member without a
+/// `float` one, `exact_int` an integer-shaped value when both are declared, and `refused` is
+/// the result when no member accepts the value. `None` when the union converts nothing.
+fn weak_union_binding(
+    members: &[PhpType], value: &Expr, to_int: Expr, exact_int: Expr, refused: Expr,
+) -> Option<Expr> {
     if members.contains(&PhpType::Mixed) { return None; }
     let span = value.span;
     let exact = members.iter().map(|member| exact_member(member, value))
@@ -33,15 +80,11 @@ pub(crate) fn runtime_scalar_param_binding(expected: &PhpType, value: &Expr) -> 
     if members.contains(&PhpType::Int) && members.contains(&PhpType::Float) {
         // Arithmetic selects the PHP numeric kind, including exponent/overflow spellings.
         // Cast the original value afterwards: adding zero alone would erase negative zero.
-        let numeric_value = Expr::new(ExprKind::BinaryOp {
-            left: Box::new(value.clone()), op: BinOp::Add,
-            right: Box::new(Expr::new(ExprKind::IntLiteral(0), span)),
-        }, span);
-        let converted = select(call("is_int", &numeric_value),
-            cast(CastType::Int, value), cast(CastType::Float, value), span);
+        let converted = select(call("is_int", &numeric_value(value)),
+            exact_int, cast(CastType::Float, value), span);
         conversions.push((numeric, converted));
     } else if members.contains(&PhpType::Int) {
-        conversions.push((runtime_weak_int_param_acceptance(value), cast(CastType::Int, value)));
+        conversions.push((runtime_weak_int_param_acceptance(value), to_int));
     } else if members.contains(&PhpType::Float) {
         conversions.push((numeric, cast(CastType::Float, value)));
     }
@@ -58,7 +101,7 @@ pub(crate) fn runtime_scalar_param_binding(expected: &PhpType, value: &Expr) -> 
         conversions.push((call("is_scalar", value), cast(CastType::Bool, value)));
     }
     if conversions.is_empty() { return None; }
-    let converted = conversions.into_iter().rev().fold(value.clone(), |fallback, (test, converted)| {
+    let converted = conversions.into_iter().rev().fold(refused, |fallback, (test, converted)| {
         select(test, converted, fallback, span)
     });
     Some(select(exact, value.clone(), converted, span))

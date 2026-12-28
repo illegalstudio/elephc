@@ -24,7 +24,7 @@ pub(crate) mod builtin_stdclass;
 mod builtin_types;
 mod builtin_user_filter;
 pub(crate) mod builtins;
-mod callables;
+pub(crate) mod callables;
 pub(crate) mod clone_override_storage;
 pub(crate) mod scope_dynamic_storage;
 mod driver;
@@ -149,6 +149,12 @@ pub(crate) struct Checker {
     /// Closures whose body reads its by-value variadic collector as an exact `array`. Installed
     /// before the walk by `callables::keyed_closure_tail`.
     pub(crate) keyed_variadic_closures: HashSet<Span>,
+    /// Functions and methods whose by-value variadic collector the body reads as an exact
+    /// `array`. Installed before the walk; see `callables::keyed_callable_tail` for the keys.
+    pub(crate) keyed_variadic_callables: HashSet<String>,
+    /// The `(class or "", name)` of each variadic callee a direct call unpacks a source with
+    /// run-time keys into.
+    pub(crate) runtime_unpack_callees: HashSet<(String, String)>,
     /// Every closure literal with a by-value variadic collector this walk has met.
     pub(crate) variadic_closures: HashSet<Span>,
     /// Whether some call through a callable value may pass string keys.
@@ -1976,6 +1982,7 @@ fn check_types_on_compiler_stack(
         closure_generator_spans: checker.closure_generator_spans,
         closure_param_hints: checker.closure_param_hints,
         keyed_variadic_closures: checker.keyed_variadic_closures,
+        keyed_variadic_callables: checker.keyed_variadic_callables,
         array_push_property_plans: checker.array_push_property_plans,
         member_receiver_types: checker.member_receiver_types,
         array_append_element_types: checker.array_append_element_types,

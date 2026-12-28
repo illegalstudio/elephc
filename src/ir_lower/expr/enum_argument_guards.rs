@@ -308,7 +308,8 @@ pub(crate) fn guard_declared_callable_variadic_entry(
     element_type: &PhpType,
 ) {
     let span = Span::synthetic();
-    check_variadic_elements(ctx, function, first_position, name, element_type, |element, _| {
+    let error = VariadicElementError::on_entry(function);
+    check_variadic_elements(ctx, &error, first_position, name, element_type, |element, _| {
         let accepted = accepts_type(element_type, element, span)
             .unwrap_or_else(|| predicate("is_callable", element, span));
         (accepted, None)
@@ -328,17 +329,70 @@ fn scalar_element_member(ty: &PhpType) -> Option<&PhpType> {
     }
 }
 
-/// Whether a closure's declared variadic element type is converted on entry. Wider unions keep
-/// the value unconverted, as every other scalar-union parameter does.
-pub(super) fn is_declared_scalar_element(ty: &PhpType) -> bool {
+/// Whether a declared variadic element type is converted when it is bound: a scalar or a union
+/// of scalars (`int`, `?string`, `int|float`).
+pub(crate) fn is_declared_scalar_element(ty: &PhpType) -> bool {
     scalar_element_member(ty).is_some()
+        || matches!(ty, PhpType::Union(_)) && crate::types::param_binding::strict_scalar_declaration(ty)
 }
 
-/// Converts every element a closure's `T ...$name` collected to the declared scalar, on entry.
+/// The text around the argument number and types of a variadic element's `TypeError`.
+pub(super) struct VariadicElementError {
+    /// Evaluates to the callee's PHP name; only the failing path evaluates it.
+    pub(super) callee: Expr,
+    /// Follows the given value's type.
+    pub(super) suffix: String,
+}
+
+impl VariadicElementError {
+    /// The error a callee raises for its own collector, which does not know the call site.
+    fn on_entry(function: &str) -> Self {
+        let callee = Expr::new(ExprKind::StringLiteral(function.to_string()), Span::synthetic());
+        Self { callee, suffix: " given".to_string() }
+    }
+}
+
+/// Checks the elements a call collected in `name`, an exact `array`, against the declared
+/// element type, and converts them when it is a scalar.
+///
+/// `function` is the callee's name for the parameter's declaration site. The caller's
+/// `strict_types` mode applies, as for any argument of the call. A type without a runtime test
+/// (`mixed`) accepts every element.
+pub(super) fn bind_collected_variadic_elements(
+    ctx: &mut LoweringContext<'_, '_>,
+    function: &str,
+    error: &VariadicElementError,
+    first_position: usize,
+    name: &str,
+    element_type: &PhpType,
+) {
+    if is_declared_scalar_element(element_type) {
+        convert_variadic_elements(ctx, function, error, first_position, name, element_type);
+        return;
+    }
+    let probe = Expr::new(ExprKind::Null, Span::synthetic());
+    if element_acceptance(element_type, &probe).is_none() {
+        return;
+    }
+    check_variadic_elements(ctx, error, first_position, name, element_type, |element, _| {
+        (element_acceptance(element_type, element).expect("probed above"), None)
+    });
+}
+
+/// Builds the test PHP's binding applies to one element under the current `strict_types` mode.
+fn element_acceptance(element_type: &PhpType, element: &Expr) -> Option<Expr> {
+    if crate::source::current_strict_types() {
+        crate::types::param_binding::runtime_strict_param_acceptance(element_type, element)
+    } else {
+        accepts_type(element_type, element, Span::synthetic())
+    }
+}
+
+/// Converts every element a `T ...$name` collected to the declared scalar, on entry.
 ///
 /// The collector's storage is `array<mixed>` whoever fills it, so an `int` passed to
 /// `float ...$name` arrives as an `int`. An element PHP cannot bind raises its `TypeError`; the
-/// closure's own file decides whether `strict_types` applies.
+/// callee's own file decides whether `strict_types` applies.
 pub(crate) fn bind_declared_scalar_variadic_entry(
     ctx: &mut LoweringContext<'_, '_>,
     function: &str,
@@ -346,9 +400,22 @@ pub(crate) fn bind_declared_scalar_variadic_entry(
     name: &str,
     element_type: &PhpType,
 ) {
-    let Some(scalar) = scalar_element_member(element_type) else {
+    let error = VariadicElementError::on_entry(function);
+    convert_variadic_elements(ctx, function, &error, first_position, name, element_type);
+}
+
+/// Checks and converts the elements of `name` in place; see its two callers for who runs it.
+fn convert_variadic_elements(
+    ctx: &mut LoweringContext<'_, '_>,
+    function: &str,
+    error: &VariadicElementError,
+    first_position: usize,
+    name: &str,
+    element_type: &PhpType,
+) {
+    if !is_declared_scalar_element(element_type) {
         return;
-    };
+    }
     let span = Span::synthetic();
     // Writing through a runtime key turns a raw `array<mixed>` local into a hash, which every
     // reader of the raw collector would then take for a list. An exact `array` keeps its layout.
@@ -358,7 +425,7 @@ pub(crate) fn bind_declared_scalar_variadic_entry(
         let raw = ctx.load_local(name, Some(span));
         let boxed = ctx.box_value_as_mixed(raw, PhpType::Mixed, Some(span));
         ctx.store_local(&exact, boxed, PhpType::php_array(), Some(span));
-        bind_declared_scalar_variadic_entry(ctx, function, first_position, &exact, element_type);
+        convert_variadic_elements(ctx, function, error, first_position, &exact, element_type);
         let converted = ctx.load_local(&exact, Some(span));
         let payload = ctx.emit_owned_value(
             Op::MixedUnbox, vec![converted.value], None, raw_type.clone(),
@@ -373,11 +440,24 @@ pub(crate) fn bind_declared_scalar_variadic_entry(
     // PHP reports a conversion's deprecation at the parameter's declaration.
     let declared_at = super::scalar_param_guards::param_decl_site(function, first_position - 1)
         .unwrap_or(span);
-    check_variadic_elements(ctx, function, first_position, name, element_type, |element, key| {
-        let accepted = if crate::source::current_strict_types() {
-            crate::types::param_binding::runtime_strict_param_acceptance(element_type, element)
-        } else {
-            accepts_type(element_type, element, span)
+    check_variadic_elements(ctx, error, first_position, name, element_type, |element, key| {
+        let accepted = element_acceptance(element_type, element);
+        let Some(scalar) = scalar_element_member(element_type) else {
+            // The walk refused every other value, so the binding needs no refusal of its own.
+            let keep = crate::types::param_binding::runtime_reference_param_acceptance(element_type, element)
+                .expect("a union of scalars has an exact test");
+            let PhpType::Union(members) = element_type else { unreachable!("checked on entry") };
+            let converted = if crate::source::current_strict_types() {
+                crate::types::param_binding::runtime_strict_scalar_binding(
+                    members, element, element.clone(),
+                )
+            } else {
+                crate::types::param_binding::runtime_weak_scalar_binding(
+                    members, element, declared_at, element.clone(),
+                )
+            };
+            let store = store_converted_element(name, key, &keep, converted, span);
+            return (accepted.unwrap_or(keep), Some(store));
         };
         let cast = |target| ExprKind::Cast { target, expr: Box::new(element.clone()) };
         let (exact, converted) = match scalar {
@@ -409,26 +489,33 @@ pub(crate) fn bind_declared_scalar_variadic_entry(
         if matches!(element_type, PhpType::Union(_)) {
             keep = either(keep, predicate("is_null", element, span));
         }
-        let store = Stmt::new(StmtKind::If {
-            condition: Expr::new(ExprKind::Not(Box::new(keep.clone())), span),
-            then_body: vec![Stmt::new(StmtKind::ArrayAssign {
-                array: name.to_string(),
-                index: key.clone(),
-                value: Expr::new(converted, declared_at),
-            }, span)],
-            elseif_clauses: Vec::new(),
-            else_body: None,
-        }, span);
+        let store = store_converted_element(
+            name, key, &keep, Expr::new(converted, declared_at), span,
+        );
         (accepted.map_or(keep.clone(), |accepted| either(keep, accepted)), Some(store))
     });
 }
 
-/// Walks a variadic collector on entry, raising PHP's `f(): Argument #N must be of type T, U
+/// Builds `if (!keep) { $name[key] = converted; }` for one element of a variadic collector.
+fn store_converted_element(name: &str, key: &Expr, keep: &Expr, converted: Expr, span: Span) -> Stmt {
+    Stmt::new(StmtKind::If {
+        condition: Expr::new(ExprKind::Not(Box::new(keep.clone())), span),
+        then_body: vec![Stmt::new(StmtKind::ArrayAssign {
+            array: name.to_string(),
+            index: key.clone(),
+            value: converted,
+        }, span)],
+        elseif_clauses: Vec::new(),
+        else_body: None,
+    }, span)
+}
+
+/// Walks a variadic collector, raising PHP's `f(): Argument #N must be of type T, U
 /// given` for the first element the predicate `per_element` builds does not accept, and running
 /// the statement it may add for each accepted one. `per_element` receives the element and key.
 fn check_variadic_elements(
     ctx: &mut LoweringContext<'_, '_>,
-    function: &str,
+    error: &VariadicElementError,
     first_position: usize,
     name: &str,
     element_type: &PhpType,
@@ -449,10 +536,10 @@ fn check_variadic_elements(
     ));
     let argument = variable(&number);
     let message = concat(
-        literal(format!("{function}(): Argument #")),
+        concat(error.callee.clone(), literal("(): Argument #".to_string()), span),
         concat(argument, concat(
             literal(format!(" must be of type {}, ", diagnostic_type(element_type))),
-            concat(runtime_debug_type(&element, span), literal(" given".to_string()), span),
+            concat(runtime_debug_type(&element, span), literal(error.suffix.clone()), span),
             span,
         ), span),
         span,

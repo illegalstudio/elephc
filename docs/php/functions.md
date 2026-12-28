@@ -46,6 +46,7 @@ function repeat(string $label, int $count): string {
 - Argument unpacking cannot follow a named argument: `foo(c: 9, ...$args)` is a compile-time error ("cannot use argument unpacking after named arguments"), matching PHP's fatal. The rule is syntactic, so it applies whatever the unpacked array contains — including a static string-keyed literal such as `foo(c: 9, ...["a" => 1])` — and on every call surface, including calls whose target is only known at run time. Back-to-back spreads (`foo(...$a, ...$b)`) and a string-keyed spread on its own (`foo(...["a" => 1])`) stay legal.
 - Associative-array unpacking maps string keys to named arguments (`foo(...["name" => "Ada"])`) and keeps numeric keys positional. Variable associative-array spreads can satisfy any parameter by string key, including parameters after explicit named arguments. Duplicate static string keys use PHP's last-wins behavior before argument planning.
 - A positional spread into a variadic function fills regular parameters first; only excess spread elements are collected into the variadic parameter. If a spread is too short to fill required parameters, the call fails instead of reading beyond the array payload.
+- An array whose keys are only known at run time, such as a parameter declared `array`, can be unpacked into a function, method or constructor with fixed parameters and a by-value variadic (`function f(int $x, int ...$rest)`), including through `new $class(...$args)`, before a named argument (`f(...$args, x: 5)`) and inside a literal (`f(...["q", ...$args])`). String keys that match no parameter become string-keyed entries of the variadic, and missing arguments throw `ArgumentCountError`. If the body only compiles with a typed list in the variadic (for example `array_merge($rest[0], $rest[1])` on an `array ...$rest`), the call is a compile-time error.
 - User-defined variadic functions collect unknown named arguments into the variadic parameter using string keys
 - Built-in variadic functions reject unknown named arguments, matching PHP's internal-function behavior
 
@@ -997,7 +998,8 @@ echo join_with("-", "a", "b", "c"); // a-b-c
 A type hint on the variadic constrains its elements: `function sum(int ...$nums)`
 collects integers into `$nums`, and every argument passed to the variadic is checked
 against the declared element type, so passing an argument of the wrong type is
-rejected. An untyped variadic (`...$nums`) accepts heterogeneous arguments, and each one
+rejected. A `mixed` argument is converted or refused at run time, as for a fixed
+parameter of that type. An untyped variadic (`...$nums`) accepts heterogeneous arguments, and each one
 keeps its own type:
 
 ```php
@@ -1015,8 +1017,21 @@ variadic (nullable or not) on entry, whatever route the call took: `function (fl
 called with `1` collects `1.0`, and an element PHP cannot convert throws a `TypeError`. The
 check follows the `strict_types` mode of the file that declares the closure, not the caller's.
 
+A function or method checks the elements a call unpacks from such an array against the declared
+type as well, following the `strict_types` mode of the caller:
+
+```php
+<?php
+function total(int $first, int ...$rest): int { return $first + array_sum($rest); }
+function call(array $args): int { return total(...$args); }
+
+echo call([1, 2, "3"]);          // 6
+echo call([1, "bonus" => 10]);   // 11
+echo call([1, 2, "x"]);          // TypeError: total(): Argument #3 must be of type int, string given
+```
+
 Arguments passed by name, or unpacked from an array with string keys, keep those keys in the
-collector. A closure's collector then behaves as an ordinary PHP `array` in its body.
+collector. It then behaves as an ordinary PHP `array` in the body.
 
 ## Argument introspection
 

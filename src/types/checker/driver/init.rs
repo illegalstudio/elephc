@@ -62,6 +62,8 @@ impl Checker {
             closure_return_types: HashMap::new(),
             closure_param_hints: HashMap::new(),
             keyed_variadic_closures: HashSet::new(),
+            keyed_variadic_callables: HashSet::new(),
+            runtime_unpack_callees: HashSet::new(),
             variadic_closures: HashSet::new(),
             callable_value_may_receive_names: false,
             callable_sigs: HashMap::new(),

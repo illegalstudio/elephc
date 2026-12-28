@@ -211,6 +211,17 @@ fn merged_global_write_names(module: &Module, body: &[Stmt]) -> std::collections
     names
 }
 
+/// Makes a body box its by-value variadic collector on entry and convert its scalar elements.
+///
+/// Its callers fill `array<mixed>` storage, possibly a hash, whatever element type it declares.
+fn read_collector_as_exact_array(function: &mut Function, signature: &FunctionSig) {
+    function.flags.boxes_variadic_collector = true;
+    function.closure_variadic_element =
+        crate::types::signatures::variadic_source_element_type_expr(signature)
+            .map(crate::ir_lower::context::type_expr_to_php_type)
+            .filter(crate::ir_lower::expr::is_declared_scalar_element);
+}
+
 /// Lowers one user-defined function declaration into an EIR function.
 pub(crate) fn lower_user_function(
     name: &str,
@@ -257,6 +268,9 @@ pub(crate) fn lower_user_function(
     function.flags.is_synthetic = is_internal && crate::ftp_prelude::is_private_function(name);
     function.flags.by_ref_return = signature.by_ref_return;
     function.flags.is_null_return = is_null_only_return_type(return_type);
+    if crate::ir_lower::keyed_variadic_closures::contains_function(name) {
+        read_collector_as_exact_array(&mut function, signature);
+    }
     // A typed promotable clone is the original function to PHP: backtraces and introspection
     // name the original, and `function_exists()` never lists the clone.
     function.source_name = crate::generics::promotable_clones::promotable_clone_source_name(name)
@@ -389,6 +403,9 @@ pub(crate) fn lower_class_method(
         is_null_return: is_null_only_return_type(return_type),
         ..FunctionFlags::default()
     };
+    if crate::ir_lower::keyed_variadic_closures::contains_method(class_name, method_name) {
+        read_collector_as_exact_array(&mut function, &signature);
+    }
     function.source_signature = Some(source_signature(&name, &signature));
     function.signature = Some(eir_runtime_metadata_signature(&signature));
     let mut env = env_from_signature(&signature, web);

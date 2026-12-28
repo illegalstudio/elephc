@@ -283,6 +283,17 @@ pub(crate) fn descriptor_variadic_container() -> PhpType {
     PhpType::Array(Box::new(PhpType::Mixed))
 }
 
+/// The storage of a by-value collector whose declared element type is `element`.
+///
+/// An indexed array has no complete tagged-null layout (iterating one is not implemented), so
+/// `?int ...$xs` collects boxed elements like every other nullable or union declaration.
+pub(crate) fn declared_variadic_container(element: PhpType) -> PhpType {
+    if element.codegen_repr() == PhpType::TaggedScalar {
+        return descriptor_variadic_container();
+    }
+    PhpType::Array(Box::new(element))
+}
+
 /// The parameter slot `sig`'s variadic collector occupies, when it declares one.
 ///
 /// The collector is the last slot today, including for a `func_get_args()` body: the hidden

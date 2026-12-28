@@ -97,27 +97,28 @@ use declaration_metadata::{
 /// any `try`, is checked once: a top-level guarded call is in no callee summary, and a `try`
 /// sees its own guarded calls through the sites recorded so far in the same pass.
 ///
-/// A program with variadic closures that some call may hand string keys is checked again with
-/// those closures' collectors typed as an exact `array`; see `callables::keyed_closure_tail`.
+/// A program with by-value variadics that some call may hand string keys is checked again with
+/// those collectors typed as an exact `array`; see `callables::keyed_closure_tail` for closures
+/// and `callables::keyed_callable_tail` for functions and methods.
 pub(super) fn check_types_impl(
     program: &Program,
     target: Target,
     options: CheckOptions,
     generics: &crate::generics::GenericContext,
 ) -> Result<(Checker, TypeEnv), CompileError> {
-    super::callables::keyed_closure_tail::check_with_keyed_closures(|keyed_closures| {
-        check_types_to_guard_fixpoint(program, target, options, generics, keyed_closures)
+    super::callables::keyed_closure_tail::check_with_keyed_collectors(|keyed| {
+        check_types_to_guard_fixpoint(program, target, options, generics, keyed)
     })
 }
 
-/// Runs checker passes for one choice of `keyed_closures` until the runtime scalar-parameter
+/// Runs checker passes for one choice of `keyed` collectors until the runtime scalar-parameter
 /// checks its callee summaries were built with stop growing (see [`check_types_impl`]).
 fn check_types_to_guard_fixpoint(
     program: &Program,
     target: Target,
     options: CheckOptions,
     generics: &crate::generics::GenericContext,
-    keyed_closures: &HashSet<crate::span::Span>,
+    keyed: &super::callables::keyed_closure_tail::KeyedCollectors,
 ) -> Result<(Checker, TypeEnv), CompileError> {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
     loop {
@@ -125,7 +126,8 @@ fn check_types_to_guard_fixpoint(
         // evaluates directly invoked closure bodies through it while it walks a `try`.
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
-        checker.keyed_variadic_closures = keyed_closures.clone();
+        checker.keyed_variadic_closures = keyed.closures.clone();
+        checker.keyed_variadic_callables = keyed.callables.clone();
         let result = check_types_pass(&mut checker, program, options, generics);
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)
@@ -630,6 +632,7 @@ fn check_types_pass(
     // object passed or returned as `Stringable` must already satisfy it, or the first pass
     // reports an error the final pass cannot withdraw.
     apply_implicit_stringable_interfaces(&mut checker.classes);
+    checker.install_keyed_method_collectors();
 
     // Every class, interface and enum is registered, and no body has been checked: a violated
     // bound is reported now, alone, instead of as whatever the instantiated body trips over.

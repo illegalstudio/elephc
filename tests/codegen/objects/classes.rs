@@ -542,7 +542,7 @@ try {
         "ab|Error|Named parameter $second overwrites previous argument\
          |lm|Error|long\
          |ev|Error|Named parameter $second overwrites previous argument\
-         |xy|Error|Cannot use positional argument after named argument during unpacking\
+         |xy|Error|Named parameter $second overwrites previous argument\
          |i|Error|Cannot use positional argument after named argument during unpacking"
     );
     assert!(

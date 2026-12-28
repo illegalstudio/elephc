@@ -24,6 +24,7 @@ pub(super) fn lower_named_variadic_tail_array(
     tail: &[crate::types::call_args::PlannedSourceValue],
     source_values: &[crate::ir::ValueId],
 ) -> LoweredValue {
+    let source_values = &bind_named_variadic_sources(ctx, sig, tail, source_values);
     if tail.iter().any(|source| source.key().is_some()) {
         return lower_named_variadic_tail_hash(ctx, sig, tail, source_values);
     }
@@ -75,6 +76,30 @@ pub(super) fn lower_named_variadic_tail_array(
         );
     }
     array
+}
+
+/// Binds the sources a named-argument plan collects in the variadic to its declared element
+/// type, before the collector exists; the other source values are returned as they are.
+fn bind_named_variadic_sources(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    tail: &[crate::types::call_args::PlannedSourceValue],
+    source_values: &[crate::ir::ValueId],
+) -> Vec<crate::ir::ValueId> {
+    let collected = tail.iter().filter(|source| source.param_idx().is_none()).collect::<Vec<_>>();
+    let mut values = collected.iter()
+        .map(|source| (
+            lowered_value_from_id(ctx, source_values[source.source_index()]), source.expr().span,
+        ))
+        .collect::<Vec<_>>();
+    super::union_param_binding::bind_variadic_tail(
+        ctx, sig, &mut values, |position| collected[position].key().is_some(),
+    );
+    let mut bound = source_values.to_vec();
+    for (source, (value, _)) in collected.iter().zip(values) {
+        bound[source.source_index()] = value.value;
+    }
+    bound
 }
 
 /// Builds an associative variadic tail when unknown named args must keep string keys.
@@ -144,11 +169,32 @@ pub(super) fn lowered_value_from_id(
     }
 }
 
+/// Evaluates and roots the values a variadic of checked elements collects, or returns nothing
+/// when building the collector may evaluate them.
+///
+/// PHP evaluates every argument, then checks the fixed parameters, then the elements.
+pub(super) fn evaluate_checked_tail(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    tail: &[Expr],
+) -> Vec<(LoweredValue, crate::span::Span)> {
+    if !super::union_param_binding::binds_variadic_tail(ctx, sig) {
+        return Vec::new();
+    }
+    tail.iter().map(|item| {
+        let value = lower_expr(ctx, item);
+        (root_evaluated_call_argument(ctx, value, item.span), item.span)
+    }).collect()
+}
+
 /// Lowers the synthetic variadic tail array using the variadic parameter's storage type.
+///
+/// `values` holds what [`evaluate_checked_tail`] returned for `tail`.
 pub(super) fn lower_variadic_tail_array(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
     tail: &[Expr],
+    values: Vec<(LoweredValue, crate::span::Span)>,
     actual_count: usize,
 ) -> LoweredValue {
     let span = tail
@@ -156,6 +202,9 @@ pub(super) fn lower_variadic_tail_array(
         .map(|arg| arg.span)
         .unwrap_or_else(crate::span::Span::dummy);
     let array_ty = variadic_array_type(sig);
+    let by_ref_variadic = variadic_param_is_by_ref(sig);
+    let mut values = values;
+    super::union_param_binding::bind_variadic_tail(ctx, sig, &mut values, |_| false);
     let array = ctx.emit_value(
         Op::ArrayNew,
         Vec::new(),
@@ -169,7 +218,6 @@ pub(super) fn lower_variadic_tail_array(
         Some(span),
     );
     let elem_ty = indexed_array_literal_element_type(&array_ty);
-    let by_ref_variadic = variadic_param_is_by_ref(sig);
     if crate::func_args::sig_collects_optional_arg_count(sig) {
         push_func_args_count(
             ctx,
@@ -180,8 +228,10 @@ pub(super) fn lower_variadic_tail_array(
             span,
         );
     }
-    for item in tail {
-        let value = lower_variadic_tail_source_value(ctx, item, by_ref_variadic, None, &array_ty);
+    for (index, item) in tail.iter().enumerate() {
+        let value = lower_variadic_tail_source_value(
+            ctx, item, by_ref_variadic, values.get(index).map(|(value, _)| value.value), &array_ty,
+        );
         ctx.emit_void(
             Op::ArrayPush,
             vec![array.value, value.value],

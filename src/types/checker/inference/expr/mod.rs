@@ -112,6 +112,7 @@ impl Checker {
             | ExprKind::MagicConstant(_) => {
                 let result = self.infer_call_or_object_expr_type(expr, env);
                 self.observe_callable_value_call(expr, env);
+                self.observe_runtime_unpack_call(expr, env);
                 result
             }
         }

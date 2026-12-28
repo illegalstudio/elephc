@@ -150,7 +150,11 @@ pub(super) fn lower_named_args_with_signature_options(
     // runs, but after a throwing default declared before the last supplied parameter.
     let throwing_default = !capture_values && plan.regular_args.iter().any(|arg| matches!(arg,
         crate::types::call_args::PlannedRegularArg::Default(default)
-            if !super::call_arg_coercion::default_is_inert(default)));
+            if !super::call_arg_coercion::default_is_inert(default)))
+        // The elements of a checked variadic are checked after the parameters too.
+        || !capture_values
+            && super::union_param_binding::binds_variadic_tail(ctx, sig)
+            && plan.source_values.iter().any(|source| source.param_idx().is_none());
     let mut leading_defaults = vec![None; plan.regular_args.len()];
     let mut object_guarded = vec![false; plan.regular_args.len()];
     if throwing_default {
@@ -327,9 +331,12 @@ fn check_supplied_scalar_params_before_defaults(
     let any_scalar = supplied.iter().any(|(param_index, source_index)| {
         super::scalar_param_guards::guarded_scalar_param(
             ctx, sig, *param_index, source_values[*source_index], GuardSource::Unrecorded,
-        ).is_some()
+        ).is_some() || super::union_param_binding::binds_fixed_argument(
+            ctx, sig, *param_index, source_values[*source_index],
+        )
     });
-    if !any_scalar {
+    // The class-like checks alone still have to come before a variadic's elements.
+    if !any_scalar && !super::union_param_binding::binds_variadic_tail(ctx, sig) {
         return;
     }
     // Every owned source is rooted before the first check can throw: the regular parameters'
@@ -397,29 +404,50 @@ fn check_supplied_scalar_params_before_defaults(
             }
             continue;
         }
-        let value = source_values[source_index];
-        if super::scalar_param_guards::guarded_scalar_param(ctx, sig, param_index, value, GuardSource::Unrecorded).is_none() {
-            continue;
-        }
-        // An earlier by-reference property argument's check comes first, as in the final
-        // operand pass (`f(a: $o->s, s: $bad)` for `f(int &$a, string $s)` refuses `$a`
-        // without converting `$s`).
-        super::call_arg_coercion::emit_property_type_guards_before(ctx, param_index);
-        let lowered = lowered_value_from_id(ctx, value);
-        if let Some(converted) = super::scalar_param_guards::guard_scalar_param(
-            ctx, sig, param_index, lowered, GuardSource::Unrecorded, guard_span, false, &[],
-        ) {
-            source_values[source_index] = converted.value;
-        } else if sig.params[param_index].1.codegen_repr() == PhpType::Str {
-            // PHP binds (converts) each parameter before it checks the next: an accepted
-            // `Stringable` runs `__toString()` now, so its side effects and its own exception
-            // come before a later parameter's `TypeError`. The string stays rooted while the
-            // defaults run.
-            let string = coerce_to_string_at_span(ctx, lowered, Some(guard_span));
-            source_values[source_index] =
-                super::call_operand_owners::root_evaluated_call_argument(ctx, string, Span::dummy()).value;
+        if let Some(bound) =
+            bind_scalar_param_in_order(ctx, sig, param_index, source_values[source_index], guard_span)
+        {
+            source_values[source_index] = bound;
         }
     }
+}
+
+/// Checks and converts one evaluated scalar argument at its parameter's turn; `None` when it
+/// needs nothing. A converted `string` is returned rooted.
+fn bind_scalar_param_in_order(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    param_index: usize,
+    value: crate::ir::ValueId,
+    guard_span: Span,
+) -> Option<crate::ir::ValueId> {
+    use super::scalar_param_guards::{guard_scalar_param, guarded_scalar_param, GuardSource};
+    let binds = super::union_param_binding::binds_fixed_argument(ctx, sig, param_index, value);
+    if !binds && guarded_scalar_param(ctx, sig, param_index, value, GuardSource::Unrecorded).is_none() {
+        return None;
+    }
+    // An earlier by-reference property argument's check comes first, as in the final
+    // operand pass (`f(a: $o->s, s: $bad)` for `f(int &$a, string $s)` refuses `$a`
+    // without converting `$s`).
+    super::call_arg_coercion::emit_property_type_guards_before(ctx, param_index);
+    if binds {
+        return super::union_param_binding::bind_fixed_argument(ctx, sig, param_index, value, guard_span);
+    }
+    let lowered = lowered_value_from_id(ctx, value);
+    if let Some(converted) = guard_scalar_param(
+        ctx, sig, param_index, lowered, GuardSource::Unrecorded, guard_span, false, &[],
+    ) {
+        return Some(converted.value);
+    }
+    if sig.params[param_index].1.codegen_repr() != PhpType::Str {
+        return None;
+    }
+    // PHP binds (converts) each parameter before it checks the next: an accepted
+    // `Stringable` runs `__toString()` now, so its side effects and its own exception
+    // come before a later parameter's `TypeError`. The string stays rooted while the
+    // defaults run.
+    let string = coerce_to_string_at_span(ctx, lowered, Some(guard_span));
+    Some(super::call_operand_owners::root_evaluated_call_argument(ctx, string, Span::dummy()).value)
 }
 
 /// Lowers a plan's normalized arguments, giving each regular parameter's literal its declared type.
@@ -639,7 +667,7 @@ pub(super) fn lower_dynamic_named_spread_variadic_args(
             }
         }
     }
-    operands.push(lower_variadic_tail_array(ctx, sig, &[], 0).value);
+    operands.push(lower_variadic_tail_array(ctx, sig, &[], Vec::new(), 0).value);
     Some(operands)
 }
 
@@ -822,6 +850,23 @@ fn lower_named_args_with_spread_plan_impl(
         }
     }
 
+    // The last named value was not followed by an evaluation; the checks below can throw too.
+    for source in &plan.source_values {
+        let by_ref = source.param_idx()
+            .is_some_and(|index| sig.ref_params.get(index).copied().unwrap_or(false))
+            || source.param_idx().is_none() && variadic_param_is_by_ref(sig);
+        if let Some(value) = source_values[source.source_index()].as_mut().filter(|_| !capture_values && !by_ref) {
+            let lowered = lowered_value_from_id(ctx, *value);
+            *value = root_evaluated_call_argument(ctx, lowered, call_span).value;
+        }
+    }
+
+    // The prefix's elements are checked below, in parameter order and once they are rooted.
+    let checks_in_order = !capture_values && ctx.call_description.is_some();
+    let previous_deferral = ctx.scalar_guard_deferral;
+    if checks_in_order {
+        ctx.scalar_guard_deferral = Some((ctx.expression_depth, true));
+    }
     let mut operands = Vec::with_capacity(plan.regular_args.len());
     for (param_idx, arg) in plan.regular_args.iter().enumerate() {
         match arg {
@@ -836,7 +881,7 @@ fn lower_named_args_with_spread_plan_impl(
                     );
                     operands.push(lower_arg_with_signature(ctx, sig, param_idx, &expr));
                 } else {
-                    operands.push(source_values.get(*source_index).copied().flatten()?);
+                    operands.push(source_values[*source_index].expect("named source was evaluated"));
                 }
             }
             crate::types::call_args::PlannedRegularArg::Default(default) => {
@@ -882,6 +927,24 @@ fn lower_named_args_with_spread_plan_impl(
                     )
                 };
                 operands.push(lower_arg_with_signature(ctx, sig, param_idx, &expr));
+            }
+        }
+        // A later parameter's check can throw, so what this one holds is released with it.
+        if !capture_values && !sig.ref_params.get(param_idx).copied().unwrap_or(false) {
+            let operand = operands.last_mut().expect("operand just pushed");
+            let claimed = super::call_operand_owners::claim_owned_string_operand(ctx, *operand, call_span);
+            let lowered = lowered_value_from_id(ctx, claimed);
+            *operand = root_evaluated_call_argument(ctx, lowered, call_span).value;
+        }
+    }
+    ctx.scalar_guard_deferral = previous_deferral;
+    if checks_in_order {
+        let guard_span = ctx.call_site_span.unwrap_or(call_span);
+        for (index, operand) in operands.iter_mut().enumerate() {
+            if let Some(check) = super::call_arg_coercion::take_deferred_param_check(ctx, index) {
+                *operand = super::call_arg_coercion::run_deferred_param_check(ctx, sig, &check, *operand);
+            } else if let Some(bound) = bind_scalar_param_in_order(ctx, sig, index, *operand, guard_span) {
+                *operand = bound;
             }
         }
     }
