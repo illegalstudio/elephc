@@ -93,6 +93,7 @@ mod call_coercion_owners;
 mod integer_destinations;
 mod callable_flow_safety;
 mod loop_closures;
+mod loop_null_stores;
 mod method_loop_counters;
 mod nullable_fallback_flow;
 mod reused_loop_counters;

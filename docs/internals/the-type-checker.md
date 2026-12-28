@@ -344,6 +344,20 @@ The widening is driven by evidence, not by the entry type alone: a loop that
 never assigns the local leaves it `null`, so a null local a loop only reads is
 untouched (issue #562).
 
+The opposite shape, a local that enters holding a raw `int`, `float`, `bool` or
+`string` and may be set to `null`, is recorded beside the contracts, in
+`LoopStorageContract::null_stores`. While the body is checked, every completed
+store whose value may be `null` (the result of a `?T` call, a `?T` property, a
+`mixed` value) is logged, and the loop publishes the names once its body is done.
+Judging the store where it is checked keeps guards: in
+`while (($y = f()) !== null) { $x = $y; }` the value stored into `$x` cannot be
+`null`. EIR lowering (`apply_null_store_boxing`) boxes the recorded locals before
+the loop, so `while ($x !== null)` tests a runtime tag, and a loop that never
+stores `null` keeps the raw slot. Lowering also boxes for a direct member call or
+property read whose final type may be `null`, because an inferred method return or
+an untyped property can settle after the function holding the loop was checked.
+The checker's own type of the local does not change.
+
 A keyed write does not widen the value payload of a local **declared**
 `array<K, V>` with a concrete `V`. The fixed point runs before the body's guards
 are known, so it can only type a guarded value `mixed`:
