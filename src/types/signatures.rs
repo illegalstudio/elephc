@@ -374,6 +374,15 @@ pub(crate) fn variadic_needs_descriptor_container(sig: &FunctionSig) -> bool {
     }
 }
 
+/// Returns whether the source declares a by-value variadic on this signature. The collector
+/// synthesized for `func_get_args()` is not one: the source never reads it as an array.
+pub(crate) fn has_by_value_collector(sig: &FunctionSig) -> bool {
+    variadic_param_index(sig).is_some_and(|index| {
+        sig.params[index].0 != crate::func_args::HIDDEN_ARGS_PARAM
+            && !sig.ref_params.get(index).copied().unwrap_or(false)
+    })
+}
+
 /// Moves `sig`'s variadic collector onto the descriptor container, reporting whether it moved.
 ///
 /// The ONE mutation in this contract. `declared_params`, `ref_params`, `param_type_exprs` and

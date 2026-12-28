@@ -150,6 +150,10 @@ fn exact_member(ty: &PhpType, value: &Expr) -> Option<Expr> {
         PhpType::Iterable => either(call("is_array", value), instance_of("Traversable", value), value.span),
         PhpType::Object(class) if class.is_empty() || class.eq_ignore_ascii_case("object") => call("is_object", value),
         PhpType::Object(class) => instance_of(class, value),
+        // `array` beside another member is itself a union of its two storages.
+        PhpType::Union(members) => return members.iter()
+            .map(|member| exact_member(member, value))
+            .collect::<Option<Vec<_>>>()?.into_iter().reduce(|a, b| either(a, b, value.span)),
         _ => return None,
     })
 }

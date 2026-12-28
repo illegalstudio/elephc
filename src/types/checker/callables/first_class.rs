@@ -475,6 +475,13 @@ impl Checker {
         &mut self,
         name: &str,
     ) -> Result<bool, CompileError> {
+        let by_value = self.fn_decls.get(name).is_some_and(|decl| {
+            decl.variadic.as_deref().is_some_and(|name| name != crate::func_args::HIDDEN_ARGS_PARAM)
+                && !decl.variadic_by_ref
+        });
+        if by_value && !self.eval_native_callables_reachable {
+            self.descriptor_variadic_callables.insert(name.to_string());
+        }
         if self.resolving_functions.contains(name) {
             return Ok(false);
         }
@@ -547,6 +554,11 @@ impl Checker {
             return;
         };
         crate::types::signatures::promote_variadic_to_descriptor_container(sig);
+        if crate::types::signatures::has_by_value_collector(sig)
+            && !self.eval_native_callables_reachable
+        {
+            self.descriptor_variadic_callables.insert(format!("{class_name}::{key}"));
+        }
     }
 
     /// Gives every eval-reachable native variadic the container Magician actually constructs.

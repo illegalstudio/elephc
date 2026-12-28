@@ -187,6 +187,7 @@ impl Checker {
                 let declared_flags =
                     Self::declared_method_param_flags(owner_info, "__construct", false);
                 let effective_sig = Self::callable_sig_for_declared_params(sig, &declared_flags);
+                let declaring_class_name = declaring_class.to_string();
                 let param_to_prop = owner_info.constructor_param_to_prop.clone();
                 let mixed_owner = self.classes.get(declaring_class).unwrap_or(owner_info);
                 let owned_mixed_references = param_to_prop.iter().map(|property| property.as_ref()
@@ -257,6 +258,9 @@ impl Checker {
                     &constructor_label,
                     class_name.as_str(),
                 )?;
+                self.widen_method_variadic(
+                    &declaring_class_name, "__construct", false, &normalized_args, env,
+                );
                 for (i, arg) in normalized_args.iter().enumerate() {
                     let arg_ty = self.infer_type(arg, env)?;
                     if param_to_prop.get(i).is_some_and(|mapped| mapped.is_some()) {

@@ -315,41 +315,40 @@ pub(crate) fn guard_declared_callable_variadic_entry(
     });
 }
 
-/// Returns the one scalar `ty` declares, alone or beside `null`.
-fn scalar_element_member(ty: &PhpType) -> Option<&PhpType> {
-    let is_scalar = |ty: &&PhpType| {
-        matches!(ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
-    };
-    match ty {
-        PhpType::Union(members) if members.len() == 2 && members.contains(&PhpType::Void) => {
-            members.iter().find(is_scalar)
-        }
-        other => Some(other).filter(is_scalar),
-    }
-}
-
-/// Whether a closure's declared variadic element type is converted on entry. Wider unions keep
-/// the value unconverted, as every other scalar-union parameter does.
+/// Whether a closure's declared variadic element type converts on entry: a scalar, or a union
+/// with a scalar member.
 pub(super) fn is_declared_scalar_element(ty: &PhpType) -> bool {
-    scalar_element_member(ty).is_some()
+    crate::types::param_binding::runtime_scalar_param_binding(
+        ty, &Expr::new(ExprKind::Null, Span::synthetic()),
+    ).is_some()
 }
 
-/// Converts every element a closure's `T ...$name` collected to the declared scalar, on entry.
+/// Checks every element a `T ...$name` collected on entry, and converts it to a declared scalar,
+/// picking a union's member as PHP does.
+///
+/// A declared type without a runtime predicate leaves the elements unchecked.
 ///
 /// The collector's storage is `array<mixed>` whoever fills it, so an `int` passed to
-/// `float ...$name` arrives as an `int`. An element PHP cannot bind raises its `TypeError`; the
-/// closure's own file decides whether `strict_types` applies.
-pub(crate) fn bind_declared_scalar_variadic_entry(
+/// `float ...$name` arrives as an `int`. An element PHP cannot bind raises its `TypeError`.
+///
+/// A closure applies its own file's `strict_types` mode. A function or method converts as a
+/// coercive call does: `variadic_tail_strictness` has already checked a strict caller's values.
+pub(crate) fn bind_declared_variadic_entry(
     ctx: &mut LoweringContext<'_, '_>,
     function: &str,
     first_position: usize,
     name: &str,
     element_type: &PhpType,
 ) {
-    let Some(scalar) = scalar_element_member(element_type) else {
-        return;
-    };
     let span = Span::synthetic();
+    if !is_declared_scalar_element(element_type) {
+        if accepts_type(element_type, &Expr::new(ExprKind::Null, span), span).is_some() {
+            check_variadic_elements(ctx, function, first_position, name, element_type, |element, _| {
+                (accepts_type(element_type, element, span).expect("probed above"), None)
+            });
+        }
+        return;
+    }
     // Writing through a runtime key turns a raw `array<mixed>` local into a hash, which every
     // reader of the raw collector would then take for a list. An exact `array` keeps its layout.
     let raw_type = Some(ctx.local_type(name)).filter(|ty| !ty.is_php_array());
@@ -358,7 +357,7 @@ pub(crate) fn bind_declared_scalar_variadic_entry(
         let raw = ctx.load_local(name, Some(span));
         let boxed = ctx.box_value_as_mixed(raw, PhpType::Mixed, Some(span));
         ctx.store_local(&exact, boxed, PhpType::php_array(), Some(span));
-        bind_declared_scalar_variadic_entry(ctx, function, first_position, &exact, element_type);
+        bind_declared_variadic_entry(ctx, function, first_position, &exact, element_type);
         let converted = ctx.load_local(&exact, Some(span));
         let payload = ctx.emit_owned_value(
             Op::MixedUnbox, vec![converted.value], None, raw_type.clone(),
@@ -373,6 +372,8 @@ pub(crate) fn bind_declared_scalar_variadic_entry(
     // PHP reports a conversion's deprecation at the parameter's declaration.
     let declared_at = super::scalar_param_guards::param_decl_site(function, first_position - 1)
         .unwrap_or(span);
+    // Only the precision-losing cast may read the walk's marked element local.
+    let unmarked = ctx.declare_hidden_temp(PhpType::Mixed);
     check_variadic_elements(ctx, function, first_position, name, element_type, |element, key| {
         let accepted = if crate::source::current_strict_types() {
             crate::types::param_binding::runtime_strict_param_acceptance(element_type, element)
@@ -380,42 +381,36 @@ pub(crate) fn bind_declared_scalar_variadic_entry(
             accepts_type(element_type, element, span)
         };
         let cast = |target| ExprKind::Cast { target, expr: Box::new(element.clone()) };
-        let (exact, converted) = match scalar {
-            // The walk marks its element local, so that cast raises the precision deprecation.
-            // It takes only the floats and float strings; `|` converts everything else.
-            PhpType::Int => {
-                let plain = ExprKind::BinaryOp {
-                    left: Box::new(element.clone()),
-                    op: BinOp::BitOr,
-                    right: Box::new(Expr::new(ExprKind::IntLiteral(0), span)),
-                };
-                let converted = crate::types::param_binding::runtime_int_binding_needs_diagnostics(
-                    element_type, element,
-                ).map_or(plain.clone(), |lossy| ExprKind::Ternary {
-                    condition: Box::new(lossy),
-                    then_expr: Box::new(Expr::new(cast(CastType::Int), declared_at)),
-                    else_expr: Box::new(Expr::new(plain, span)),
-                });
-                ("is_int", converted)
-            }
-            PhpType::Float => ("is_float", cast(CastType::Float)),
-            PhpType::Str => ("is_string", cast(CastType::String)),
-            _ => ("is_bool", cast(CastType::Bool)),
+        let copy = Expr::new(ExprKind::Variable(unmarked.clone()), span);
+        let binding = crate::types::param_binding::runtime_scalar_param_binding(element_type, &copy)
+            .expect("checked above");
+        // An int-binding float or float string raises the precision deprecation.
+        let converted = match crate::types::param_binding::runtime_int_binding_needs_diagnostics(
+            element_type, element,
+        ) {
+            Some(lossy) => ExprKind::Ternary {
+                condition: Box::new(lossy),
+                then_expr: Box::new(Expr::new(cast(CastType::Int), declared_at)),
+                else_expr: Box::new(binding),
+            },
+            None => binding.kind,
         };
         let either = |left, right| Expr::new(ExprKind::BinaryOp {
             left: Box::new(left), op: BinOp::Or, right: Box::new(right),
         }, span);
-        let mut keep = predicate(exact, element, span);
-        if matches!(element_type, PhpType::Union(_)) {
-            keep = either(keep, predicate("is_null", element, span));
-        }
+        // A value of a declared member's own type is stored as it is.
+        let keep = crate::types::param_binding::runtime_reference_param_acceptance(element_type, element)
+            .expect("a scalar binding knows every member");
         let store = Stmt::new(StmtKind::If {
             condition: Expr::new(ExprKind::Not(Box::new(keep.clone())), span),
-            then_body: vec![Stmt::new(StmtKind::ArrayAssign {
-                array: name.to_string(),
-                index: key.clone(),
-                value: Expr::new(converted, declared_at),
-            }, span)],
+            then_body: vec![
+                Stmt::assign(&unmarked, element.clone()),
+                Stmt::new(StmtKind::ArrayAssign {
+                    array: name.to_string(),
+                    index: key.clone(),
+                    value: Expr::new(converted, declared_at),
+                }, span),
+            ],
             elseif_clauses: Vec::new(),
             else_body: None,
         }, span);
