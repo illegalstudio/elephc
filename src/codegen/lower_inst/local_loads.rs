@@ -58,6 +58,12 @@ pub(super) fn lower_load_local(ctx: &mut FunctionContext<'_>, inst: &Instruction
     }
     // An immediate Acquire already retains the projected child. Creating an
     // additional unboxed owner here would leave a lease absent from EIR.
+    if source_ty.codegen_repr() != PhpType::Mixed
+        || !matches!(result_ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable)
+    {
+        coerce_loaded_local_to_result_type(ctx, &source_ty, &result_ty)?;
+        return ctx.store_result_value(result);
+    }
     let mut after_load = false;
     let mut immediate = false;
     let mut uses = 0;
