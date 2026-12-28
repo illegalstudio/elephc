@@ -166,6 +166,24 @@ fn sha512_result_that_fills_php_buffer_fails() {
     assert_eq!(crypt(b"x", b"$6$rounds=100000000$0123456789abcdef$"), b"*0");
 }
 
+/// SHA-crypt charges its password-sized P sequence and its S sequence against `memory_limit`
+/// while it hashes and gives them back on return; one byte past the limit, the hash fails
+/// instead of allocating.
+#[test]
+fn sha_crypt_charges_its_sequences_against_memory_limit() {
+    use elephc_memory_contract::fake;
+    fake::reset();
+    // P holds the 64-byte password's length, S the 4-byte salt's, both live at once.
+    fake::set_limit(68);
+    assert!(crypt(&[b'p'; 64], b"$5$salt$").starts_with(b"$5$salt$"));
+    assert_eq!(fake::live(), 0);
+    assert_eq!(fake::refused(), 0);
+    assert_eq!(crypt(&[b'p'; 65], b"$6$salt$"), b"*0");
+    assert_eq!(fake::refused(), 1);
+    assert_eq!(fake::live(), 0);
+    fake::reset();
+}
+
 /// Verifies the C ABI: it writes the result into the caller's buffer, accepts empty inputs
 /// with null pointers, and never writes past `out_cap`.
 #[test]
