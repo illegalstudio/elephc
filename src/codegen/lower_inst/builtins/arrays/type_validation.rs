@@ -24,6 +24,11 @@ pub(super) fn eight_byte_callback_array_element_type(ty: PhpType, name: &str) ->
 pub(super) fn array_map_callback_array_element_type(ty: PhpType) -> Result<PhpType> {
     match ty.codegen_repr() {
         PhpType::Array(elem) => {
+            // A resource element keeps its declared type so the callback wrapper boxes it
+            // with runtime tag 9 instead of the integer tag its codegen word would suggest.
+            if matches!(elem.as_ref(), PhpType::Resource(_)) {
+                return Ok((*elem).clone());
+            }
             let elem = elem.codegen_repr();
             if matches!(
                 elem,

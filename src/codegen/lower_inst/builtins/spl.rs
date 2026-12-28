@@ -1504,7 +1504,7 @@ fn emit_release_saved_iterator(ctx: &mut FunctionContext<'_>) {
 fn emit_append_current_to_saved_array(ctx: &mut FunctionContext<'_>) -> Result<()> {
     reload_saved_iterator_receiver(ctx);
     let current_ty = iterators::emit_interface_dispatch_call(ctx, "Iterator", "current", None)?;
-    emit_box_current_value_as_mixed(ctx.emitter, &current_ty.codegen_repr());
+    emit_box_current_value_as_mixed(ctx.emitter, &crate::types::mixed_box_php_type(&current_ty));
 
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -1536,7 +1536,7 @@ fn emit_insert_current_with_iterator_key(ctx: &mut FunctionContext<'_>) -> Resul
 
     reload_saved_iterator_receiver_at_offset(ctx, 16);
     let current_ty = iterators::emit_interface_dispatch_call(ctx, "Iterator", "current", None)?;
-    emit_box_current_value_as_mixed(ctx.emitter, &current_ty.codegen_repr());
+    emit_box_current_value_as_mixed(ctx.emitter, &crate::types::mixed_box_php_type(&current_ty));
 
     match ctx.emitter.target.arch {
         Arch::AArch64 => {

@@ -344,11 +344,14 @@ fn load_spilled_visible_arg_to_result(
 
 /// Converts the current visible argument result to an owned boxed-Mixed argument cell.
 fn emit_box_visible_arg_as_mixed(emitter: &mut Emitter, ty: &PhpType) {
-    match ty.codegen_repr() {
+    // Box with the resource-aware type: a resource keeps its declared type so it boxes with
+    // runtime tag 9 instead of the integer tag its codegen word would produce.
+    let lowered = crate::types::mixed_box_php_type(ty);
+    match lowered.codegen_repr() {
         PhpType::Mixed | PhpType::Union(_) => {
             abi::emit_incref_if_refcounted(emitter, &PhpType::Mixed);
         }
-        lowered => crate::codegen_support::emit_box_current_value_as_mixed(emitter, &lowered),
+        _ => crate::codegen_support::emit_box_current_value_as_mixed(emitter, &lowered),
     }
 }
 

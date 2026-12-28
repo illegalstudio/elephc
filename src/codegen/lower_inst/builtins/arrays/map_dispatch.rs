@@ -374,8 +374,10 @@ fn try_emit_direct_closure_wrapper(
     {
         return Ok(None);
     }
-    let element = elem_ty.codegen_repr();
-    if !matches!(element, PhpType::Int | PhpType::Bool | PhpType::Mixed) {
+    // Box with the resource-aware type: a resource element boxes with runtime tag 9, and its
+    // codegen representation (int) still passes the scalar guard below.
+    let element = crate::types::mixed_box_php_type(elem_ty);
+    if !matches!(element.codegen_repr(), PhpType::Int | PhpType::Bool | PhpType::Mixed) {
         return Ok(None);
     }
     // The wrapper returns the closure's `x0` as an owned Mixed cell. Only a closure whose

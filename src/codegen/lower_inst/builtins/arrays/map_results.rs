@@ -79,6 +79,11 @@ pub(super) fn hash_map_result_kind(callback_elem_ty: &PhpType, env_bytes: usize)
 pub(super) fn hash_map_source_value_type(source_ty: &PhpType) -> Result<PhpType> {
     match source_ty {
         PhpType::AssocArray { value, .. } => {
+            // A resource value keeps its declared type so the callback wrapper boxes it
+            // with runtime tag 9 instead of the integer tag its codegen word would suggest.
+            if matches!(value.as_ref(), PhpType::Resource(_)) {
+                return Ok((**value).clone());
+            }
             let value = value.codegen_repr();
             if matches!(value, PhpType::Int | PhpType::Bool | PhpType::Str) {
                 return Ok(value);
