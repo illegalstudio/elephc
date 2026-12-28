@@ -564,17 +564,23 @@ impl Checker {
         };
         let method_key = php_symbol_key(&method.name);
         // An untyped override family whose members return in different shapes shares `mixed`.
-        let effective_return = if method.is_static || method.by_ref_return {
+        let effective_return = if method.by_ref_return
+            || (method.is_static
+                && self.settle_declared_static_override_family(
+                    &class.name, &method_key, &effective_return,
+                ))
+        {
             effective_return
         } else {
             let unified = self.unify_untyped_override_return(
                 &class.name,
                 &method_key,
+                method.is_static,
                 method.return_type.is_some(),
                 effective_return.clone(),
             );
             if unified != effective_return {
-                self.widen_untyped_override_family(&class.name, &method_key);
+                self.widen_untyped_override_family(&class.name, &method_key, method.is_static);
             }
             unified
         };

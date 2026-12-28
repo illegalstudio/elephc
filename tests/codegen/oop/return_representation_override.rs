@@ -205,6 +205,54 @@ echo $n, "\n";
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// Verifies untyped static overrides that return in different shapes reach a `static::` caller
+/// of the ancestor as `mixed`, including from an untyped abstract or interface declaration.
+#[test]
+fn test_untyped_static_override_family_returns_through_late_static_call() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class A { static function s($x) { return 1; } static function late($v) { return static::s($v); } }
+class B extends A { static function s($x) { return "str" . $x; } }
+class C extends B { static function s($x) { return [1.5]; } }
+class D extends A {}
+interface I { static function mk(string $x); }
+abstract class M implements I { static function go() { return static::mk("m"); } }
+class M1 extends M { static function mk(string $x) { return $x . "!"; } }
+class M2 extends M { static function mk(string $x) { return null; } }
+class M3 extends M { static function mk(string $x) { return 2.5; } }
+for ($i = 0; $i < $argc; $i++) {
+    echo json_encode([A::late(1), B::late(1), C::late(1), D::late(1), B::s(2)]), "\n";
+    echo json_encode([M1::go(), M2::go(), M3::go()]), "\n";
+}
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "[1,\"str1\",[1.5],1,\"str2\"]\n[\"m!\",null,2.5]\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies an untyped abstract static declaration takes the type its implementations declare,
+/// and that a declared static override keeps an untyped family that already agrees with it
+/// unboxed: a static override has no adapter that would box its result.
+#[test]
+fn test_declared_static_override_family_returns_through_late_static_call() {
+    let out = compile_and_run(
+        r#"<?php
+abstract class A { abstract static function s(string $x); static function late() { return static::s("w"); } }
+class B extends A { static function s(string $x): string { return $x; } }
+class C extends A { static function s(string $x) { return $x . "c"; } }
+class P { static function s(string $x) { return "p" . $x; } static function late() { return static::s("w"); } }
+class Q extends P { static function s(string $x): string { return "q" . $x; } }
+class R extends P { static function s(string $x) { return "r" . $x; } }
+var_dump(B::late(), C::late(), P::late(), Q::late(), R::late());
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(1) \"w\"\nstring(2) \"wc\"\nstring(2) \"pw\"\nstring(2) \"qw\"\nstring(2) \"rw\"\n"
+    );
+}
+
 /// Verifies narrower magic-method and interface-method overrides box through the parent type.
 ///
 /// `__invoke()` and `__get()` keep their exact parameter shape, but an `int` override of a

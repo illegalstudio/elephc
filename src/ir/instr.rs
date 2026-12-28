@@ -1210,6 +1210,9 @@ pub enum Op {
     ConstBool,
     ConstClassName,
     ConstEnumCase,
+    /// Loads the frame's late-static called class id.
+    /// Immediate: absent, or `true` for the native-only form, which yields -1 when an
+    /// eval-declared called class overrides the frame's native id.
     LoadCalledClassId,
     DataAddr,
     LoadLocal,
