@@ -3937,8 +3937,8 @@ fn lower_runtime_string_call(
     }
 
     ctx.emitter.label(&miss_label);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
     emit_undefined_runtime_string_call_fatal(ctx);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
 
     ctx.emitter.label(&done_label);
     Ok(())
@@ -4135,31 +4135,54 @@ fn store_runtime_string_call_result(
     ctx.store_result_value(result)
 }
 
-/// Emits the fatal path for an unmatched runtime string callable name.
+/// Emits the fatal path for an unmatched runtime string callable name, naming the function
+/// exactly as php-src prints it when its (ptr, len) is spilled on the temporary stack.
 fn emit_undefined_runtime_string_call_fatal(ctx: &mut FunctionContext<'_>) {
-    let message = b"Fatal error: Call to undefined function <dynamic>()\n";
-    let (message_label, message_len) = ctx.data.add_string(message);
+    let prefix = b"Fatal error: Call to undefined function ";
+    let suffix = b"()\n";
+    let (prefix_label, prefix_len) = ctx.data.add_string(prefix);
+    let (suffix_label, suffix_len) = ctx.data.add_string(suffix);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #2");                              // write the undefined dynamic-call diagnostic to stderr
-            ctx.emitter.adrp("x1", &message_label); // load the dynamic-call diagnostic string page
-            ctx.emitter.add_lo12("x1", "x1", &message_label); // resolve the dynamic-call diagnostic string address
-            ctx.emitter
-                .instruction(&format!("mov x2, #{}", message_len)); // pass the dynamic-call diagnostic byte length to write
-            ctx.emitter.syscall(4);
+            ctx.emitter.instruction("mov x0, #2");                              // write the undefined-function prefix to stderr
+            ctx.emitter.adrp("x1", &prefix_label);                              // prefix string page
+            ctx.emitter.add_lo12("x1", "x1", &prefix_label);                    // prefix string address
+            ctx.emitter.instruction(&format!("mov x2, #{}", prefix_len));       // prefix byte length
+            ctx.emitter.syscall(4);                                             // write(2, prefix, len)
+            ctx.emitter.instruction("ldr x9, [sp, #0]");                        // spilled function-name pointer
+            ctx.emitter.instruction("ldr x10, [sp, #8]");                       // spilled function-name length
+            ctx.emitter.instruction("mov x0, #2");                              // write the unmatched function name to stderr
+            ctx.emitter.instruction("mov x1, x9");                              // function-name buffer
+            ctx.emitter.instruction("mov x2, x10");                             // function-name byte length
+            ctx.emitter.syscall(4);                                             // write(2, name, len)
+            ctx.emitter.instruction("mov x0, #2");                              // write the undefined-function suffix to stderr
+            ctx.emitter.adrp("x1", &suffix_label);                              // suffix string page
+            ctx.emitter.add_lo12("x1", "x1", &suffix_label);                    // suffix string address
+            ctx.emitter.instruction(&format!("mov x2, #{}", suffix_len));       // suffix byte length
+            ctx.emitter.syscall(4);                                             // write(2, suffix, len)
             abi::emit_exit(ctx.emitter, 1);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov edi, 2");                              // write the undefined dynamic-call diagnostic to Linux stderr
-            abi::emit_symbol_address(ctx.emitter, "rsi", &message_label);
-            ctx.emitter
-                .instruction(&format!("mov edx, {}", message_len)); // pass the dynamic-call diagnostic byte length to write
+            ctx.emitter.instruction("mov edi, 2");                              // write the undefined-function prefix to Linux stderr
+            abi::emit_symbol_address(ctx.emitter, "rsi", &prefix_label);
+            ctx.emitter.instruction(&format!("mov edx, {}", prefix_len));       // prefix byte length
             ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
-            ctx.emitter.instruction("syscall");                                 // emit the fatal diagnostic before terminating
+            ctx.emitter.instruction("syscall");                                 // Linux x86_64 write syscall
+            ctx.emitter.instruction("mov rsi, QWORD PTR [rsp]");                // spilled function-name pointer
+            ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");            // spilled function-name length
+            ctx.emitter.instruction("mov edi, 2");                              // write the unmatched function name to Linux stderr
+            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
+            ctx.emitter.instruction("syscall");                                 // Linux x86_64 write syscall
+            ctx.emitter.instruction("mov edi, 2");                              // write the undefined-function suffix to Linux stderr
+            abi::emit_symbol_address(ctx.emitter, "rsi", &suffix_label);
+            ctx.emitter.instruction(&format!("mov edx, {}", suffix_len));       // suffix byte length
+            ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
+            ctx.emitter.instruction("syscall");                                 // Linux x86_64 write syscall
             abi::emit_exit(ctx.emitter, 1);
         }
     }
 }
+
 
 #[cfg(test)]
 mod array_dispatch_join_tests {

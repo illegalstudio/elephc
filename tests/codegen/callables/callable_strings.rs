@@ -375,3 +375,65 @@ echo $r;
     assert_eq!(out.stdout, "QA,ZB|XiM|CbA|qq|zz", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// `opendir()` and `popen()` are callable through every callable form — first-class callable,
+/// run-time string name, and `call_user_func()` — like `dir()`, and their resource result is
+/// closed by `closedir()`/`pclose()` exactly as on a direct call (#3220). Expected output
+/// captured from `php -n` 8.5.10; the harness runs each fixture in a fresh working directory.
+#[test]
+fn test_opendir_and_popen_work_through_callable_wrappers() {
+    let out = compile_and_run(
+        r#"<?php
+mkdir("d3220");
+touch("d3220/a.txt");
+$f = opendir(...);
+$h = $f("d3220");
+var_dump(is_resource($h), get_resource_type($h));
+var_dump(readdir($h));
+closedir($h);
+var_dump(is_resource($h));
+$g = $argc > 0 ? "opendir" : "is_int";
+$h2 = $g("d3220");
+var_dump(is_resource($h2));
+closedir($h2);
+$p = popen(...);
+$pp = $p("echo hi", "r");
+var_dump(is_resource($pp), trim(fgets($pp)));
+var_dump(pclose($pp));
+$r = call_user_func("opendir", "d3220");
+var_dump(is_resource($r));
+closedir($r);
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"bool(true)
+string(6) "stream"
+string(1) "."
+bool(false)
+bool(true)
+bool(true)
+string(2) "hi"
+int(0)
+bool(true)
+"#
+    );
+}
+
+/// A run-time callable name that matches nothing fails with php's message naming the actual
+/// function, not a `<dynamic>` placeholder (#3220).
+#[test]
+fn test_undefined_runtime_string_call_names_the_function() {
+    let out = compile_and_run_capture(
+        r#"<?php
+$f = $argc > 0 ? "no_such_fn_3220" : "is_int";
+$f("x");
+"#,
+    );
+    assert!(!out.success, "{}", out.stderr);
+    assert!(
+        out.stderr.contains("Fatal error: Call to undefined function no_such_fn_3220()"),
+        "{}",
+        out.stderr
+    );
+}
