@@ -242,14 +242,13 @@ fn expand_static_assoc_spread(
 }
 
 /// Expands a static mixed array literal (`[...$a, k => v, w]`, `ExprKind::ArrayLiteralMixed`)
-/// into call arguments: integer keys become positional arguments in key order and string keys
-/// become named arguments, matching how unpacking that array would bind at run time.
+/// into call arguments: integer-keyed entries become positional arguments in the array's
+/// iteration order and string keys become named arguments, matching how unpacking that array
+/// would bind at run time.
 ///
-/// Returns `None` when the literal is not fully static, when any key repeats, or when the
-/// integer keys are not exactly `0..n`: a repeated key must stay a runtime spread so array
-/// construction still evaluates the overwritten value expression (PHP keeps the last value of
-/// a duplicate key but runs every entry), and a gap in the integer keys cannot be spelled as
-/// positional call arguments.
+/// Returns `None` when the literal is not fully static or when any key repeats: a repeated key
+/// must stay a runtime spread so array construction still evaluates the overwritten value
+/// expression (PHP keeps the last value of a duplicate key but runs every entry).
 pub(crate) fn expand_static_mixed_spread(expr: &Expr, spread_span: Span) -> Option<Vec<Expr>> {
     let ExprKind::ArrayLiteralMixed(entries) = &expr.kind else {
         return None;
@@ -295,13 +294,9 @@ pub(crate) fn expand_static_mixed_spread(expr: &Expr, spread_span: Span) -> Opti
             | crate::parser::ast::ArrayEntry::KeyReference(..) => return None,
         }
     }
-    positional.sort_by_key(|(key, _)| *key);
-    for (index, (key, _)) in positional.iter().enumerate() {
-        // Keys are unique (checked below) and sorted, so a gap or a negative key shows up here.
-        if *key != index as i64 {
-            return None;
-        }
-    }
+    // Unpacking binds integer-keyed entries positionally in the array's ITERATION order (the
+    // order of first insertion), not in key order: `[1 => 11, 0 => 22]` unpacks as `11, 22`.
+    // `positional` already holds that order; only repeated keys were declined above.
     let mut args: Vec<Expr> =
         positional.into_iter().map(|(_, value)| value).collect();
     args.extend(named.into_iter().map(|(name, value)| {

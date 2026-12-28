@@ -221,10 +221,48 @@ pub(super) fn lower_assoc_spread_only_args(
     let spread_type = ctx.builder.value_php_type(spread.value);
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, arg.span);
-    let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
+    let spread_expr = Expr::new(ExprKind::Variable(temp_name.clone()), inner.span);
     let mut operands = Vec::with_capacity(sig.params.len());
     for (idx, (param_name, _)) in sig.params.iter().enumerate() {
         let default = sig.defaults.get(idx).and_then(|default| default.as_ref());
+        if by_ref && default.is_none() && idx < crate::types::call_args::required_param_count(sig) {
+            // A required parameter with no key in the spread must throw ArgumentCountError
+            // before the constructor runs, not bind null.
+            let present = lower_expr(ctx, &Expr::new(
+                ExprKind::BinaryOp {
+                    left: Box::new(Expr::new(
+                        ExprKind::FunctionCall {
+                            name: Name::unqualified("array_key_exists"),
+                            args: vec![
+                                Expr::new(ExprKind::StringLiteral(param_name.to_string()), arg.span),
+                                spread_expr.clone(),
+                            ],
+                        },
+                        arg.span,
+                    )),
+                    op: BinOp::Or,
+                    right: Box::new(Expr::new(
+                        ExprKind::FunctionCall {
+                            name: Name::unqualified("array_key_exists"),
+                            args: vec![
+                                Expr::new(ExprKind::IntLiteral(idx as i64), arg.span),
+                                int_keyed_values_expr(&spread_expr, arg.span),
+                            ],
+                        },
+                        arg.span,
+                    )),
+                },
+                arg.span,
+            ));
+            let required = crate::types::call_args::required_param_count(sig);
+            let message = match ctx.call_description.clone() {
+                Some(callee) => format!(
+                    "Too few arguments to function {callee}(), {idx} passed and exactly {required} expected"
+                ),
+                None => "Too few arguments for unpacked call".to_string(),
+            };
+            super::array_push_spread::require(ctx, present, "ArgumentCountError", &message, true, arg.span);
+        }
         let param_expr = assoc_spread_param_expr(&spread_expr, idx, param_name, default, arg.span);
         if by_ref {
             // A by-reference parameter reads the spread through a ternary of reads, whose
@@ -241,6 +279,31 @@ pub(super) fn lower_assoc_spread_only_args(
         }
     }
     Some(operands)
+}
+
+/// Builds `array_values(array_filter($spread, 'is_int', ARRAY_FILTER_USE_KEY))`: the spread's
+/// integer-keyed entries in iteration order, which are the only ones unpacking binds positionally.
+fn int_keyed_values_expr(spread_expr: &Expr, span: crate::span::Span) -> Expr {
+    Expr::new(
+        ExprKind::FunctionCall {
+            name: Name::unqualified("array_values"),
+            args: vec![Expr::new(
+                ExprKind::FunctionCall {
+                    name: Name::unqualified("array_filter"),
+                    args: vec![
+                        spread_expr.clone(),
+                        Expr::new(ExprKind::StringLiteral("is_int".to_string()), span),
+                        Expr::new(
+                            ExprKind::ConstRef(Name::unqualified("ARRAY_FILTER_USE_KEY")),
+                            span,
+                        ),
+                    ],
+                },
+                span,
+            )],
+        },
+        span,
+    )
 }
 
 /// Returns true for spread sources whose entries can feed per-parameter reads (any array shape).
@@ -288,31 +351,9 @@ pub(super) fn assoc_spread_param_expr(
     // The param_index-th positional entry of the spread, if the spread is that long. Unpacking
     // binds only the integer-keyed entries positionally, in iteration order — string-keyed
     // entries never fill a positional slot — so filter on the key type before renumbering.
-    let int_keyed_values = || {
-        Expr::new(
-            ExprKind::FunctionCall {
-                name: Name::unqualified("array_values"),
-                args: vec![Expr::new(
-                    ExprKind::FunctionCall {
-                        name: Name::unqualified("array_filter"),
-                        args: vec![
-                            spread_expr.clone(),
-                            Expr::new(ExprKind::StringLiteral("is_int".to_string()), span),
-                            Expr::new(
-                                ExprKind::ConstRef(Name::unqualified("ARRAY_FILTER_USE_KEY")),
-                                span,
-                            ),
-                        ],
-                    },
-                    span,
-                )],
-            },
-            span,
-        )
-    };
     let positional = Expr::new(
         ExprKind::ArrayAccess {
-            array: Box::new(int_keyed_values()),
+            array: Box::new(int_keyed_values_expr(spread_expr, span)),
             index: Box::new(Expr::new(
                 ExprKind::IntLiteral(param_index as i64),
                 span,
@@ -325,7 +366,7 @@ pub(super) fn assoc_spread_param_expr(
             name: Name::unqualified("array_key_exists"),
             args: vec![
                 Expr::new(ExprKind::IntLiteral(param_index as i64), span),
-                int_keyed_values(),
+                int_keyed_values_expr(spread_expr, span),
             ],
         },
         span,
