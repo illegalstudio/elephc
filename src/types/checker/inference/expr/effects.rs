@@ -581,6 +581,7 @@ impl Checker {
                             // Lowering refuses to abandon the same slots, from the same collected
                             // set — see `Checker::top_level_binding_is_program_global`.
                             self.invalidate_local_flow_narrowing(var, env);
+                            self.note_static_local_unset(var);
                             if env.contains_key(var)
                                 && self.local_binding_is_killable(var)
                                 && !self.top_level_binding_is_program_global(var)

@@ -75,6 +75,8 @@ mod guarded_interface_mutations;
 mod large_unary_string_results;
 #[path = "runtime_gc/static_local_initializers.rs"]
 mod static_local_initializers;
+#[path = "runtime_gc/static_local_retyping.rs"]
+mod static_local_retyping;
 #[path = "runtime_gc/ini_lookup_arguments.rs"]
 mod ini_lookup_arguments;
 #[path = "runtime_gc/memory_limit_runtime.rs"]

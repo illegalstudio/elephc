@@ -31,7 +31,8 @@ impl Checker {
     ///
     /// The body is walked again while a walk denies a local the promotable `?int` read view
     /// (`Checker::end_promotable_walk`), so the result is the one of the walk whose views match
-    /// its promotions. Denials only grow, which bounds the repetition. It is also walked again
+    /// its promotions. Denials only grow, which bounds the repetition. A walk that found a static
+    /// local retyped (`Checker::note_static_local_store`) is repeated the same way. It is also walked again
     /// when a call inside it collected a variadic tail the current container cannot hold.
     ///
     /// The same happens when a recursive call passed types the walk's other parameters do not
@@ -45,7 +46,7 @@ impl Checker {
     ) -> Result<PhpType, CompileError> {
         self.apply_in_flight_variadic_tail(name, decl, &mut param_types);
         loop {
-            let denials = self.promotable_view_denials_within(name);
+            let denials = self.rewalk_facts_within(name);
             let result = self.resolve_function_signature_walk(name, decl, param_types.clone());
             let joined = self.in_flight_param_types.remove(name);
             let widened = joined.is_some();
@@ -59,7 +60,7 @@ impl Checker {
             if self.stale_in_flight_return_readers.remove(name) && result.is_ok() {
                 continue;
             }
-            if self.promotable_view_denials_within(name) == denials {
+            if self.rewalk_facts_within(name) == denials {
                 return result;
             }
         }

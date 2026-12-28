@@ -2132,7 +2132,9 @@ Static variables persist their value across calls to the same function. Each sta
 .comm _static_counter_count_init, 8, 3 ; 8-byte init flag (0 = uninitialized)
 ```
 
-The naming pattern is `_static_FUNCNAME_VARNAME`. The init flag ensures the initial value expression is evaluated only on the first call. At function epilogue, variables marked as static are saved back to their BSS storage.
+The naming pattern is `_static_FUNCNAME_VARNAME`. The init flag ensures the initial value expression is evaluated only on the first call.
+
+A read near the top of the function sees the value a store further down left behind on the previous call, so the storage type comes from every store in the body, not from the initializer. When a store does not have the initializer's representation (`static $n = 0; ... $n = [3, 4];`), the static holds a boxed `Mixed` cell and every access is typed `Mixed`. The checker (`src/types/checker/static_local_storage.rs`) repeats its walk of the body with the static typed `mixed`, or `?array` when it holds only null and arrays; EIR lowering (`src/ir_lower/static_local_storage.rs`) lowers the body again with boxed storage. A null or empty-array initializer always gets boxed storage. At function epilogue, variables marked as static are saved back to their BSS storage.
 
 ### Static properties (`ClassName::$prop`)
 

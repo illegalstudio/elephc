@@ -27,15 +27,16 @@ impl Checker {
     ///
     /// The pass is repeated while it denies a top-level local the promotable `?int` read view
     /// (`Checker::end_promotable_walk`), so its environment and errors come from the walk whose
-    /// views match its promotions. Denials only grow, which bounds the repetition.
+    /// views match its promotions. Denials only grow, which bounds the repetition. A walk that
+    /// found a static local retyped (`Checker::note_static_local_store`) is repeated the same way.
     pub(super) fn check_top_level_program(
         &mut self,
         program: &Program,
     ) -> (TypeEnv, Vec<Vec<CompileError>>) {
         loop {
-            let denials = self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE);
+            let denials = self.rewalk_facts_within(crate::types::TOP_LEVEL_SCOPE);
             let result = self.check_top_level_program_walk(program);
-            if self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE) == denials {
+            if self.rewalk_facts_within(crate::types::TOP_LEVEL_SCOPE) == denials {
                 return result;
             }
         }

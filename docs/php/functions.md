@@ -445,6 +445,25 @@ counter(); // 2
 The initializer is optional: `static $x;` declares the variable with an
 implicit `null` initial value, exactly like `static $x = null;`.
 
+A static may hold values of different types. The value stored by one call is read by the next, so
+its storage fits every value the function assigns to it:
+
+```php
+<?php
+function last($value) {
+    static $previous = 0;
+    $result = $previous;
+    $previous = $value;
+    return $result;
+}
+last("a");           // 0
+last([1, 2]);        // "a"
+echo count(last(1)); // 2
+```
+
+`unset()` of a static whose function also stores values of another type is rejected at compile
+time.
+
 ## Pass by reference
 
 ```php

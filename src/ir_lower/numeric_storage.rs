@@ -125,7 +125,7 @@ pub(crate) fn lower_body(
     ctx.conditional_local_declarations =
         super::integer_local_contracts::conditional_declarations(body);
     let checkpoint = ctx.snapshot();
-    lower_stmts(ctx, body);
+    super::static_local_storage::lower_body(ctx, body, &checkpoint);
     let scalar_force = loop_carried(ctx);
     let sites = ctx.numeric_closure_sites.clone();
     let tracked = ctx.numeric_tracked_locals.clone();
@@ -314,7 +314,7 @@ fn readonly_calls(ctx: &LoweringContext<'_, '_>) -> HashMap<InstId, HashSet<usiz
 }
 
 /// Lowers each statement in source order.
-fn lower_stmts(ctx: &mut LoweringContext<'_, '_>, body: &[Stmt]) {
+pub(super) fn lower_stmts(ctx: &mut LoweringContext<'_, '_>, body: &[Stmt]) {
     for stmt in body {
         crate::ir_lower::stmt::lower_stmt(ctx, stmt);
     }

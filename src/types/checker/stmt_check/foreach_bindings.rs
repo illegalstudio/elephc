@@ -47,12 +47,14 @@ impl Checker {
         if crate::types::checker::type_may_be_null(&value_type) {
             self.record_null_store(value_name);
         }
+        let value_type = self.static_local_store_view(value_name, value_type);
         env.insert(value_name.to_string(), value_type);
         self.definitely_bound_locals.insert(value_name.to_string());
         if can_iterate { self.record_binding_retirement_exception_flow(&retired, env); }
         if let Some((name, ty)) = &key {
             let retired = self.binding_retirement_type(name, env);
-            env.insert((*name).to_string(), ty.clone());
+            let ty = self.static_local_store_view(name, ty.clone());
+            env.insert((*name).to_string(), ty);
             self.definitely_bound_locals.insert((*name).to_string());
             if can_iterate { self.record_binding_retirement_exception_flow(&retired, env); }
         }

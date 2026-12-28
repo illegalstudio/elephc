@@ -50,6 +50,7 @@ mod member_receivers;
 mod local_values;
 mod binding_flow;
 mod mixed_storage_scan;
+mod static_local_storage;
 mod numeric_regions;
 mod packed_counter;
 mod promotable_arrays;
@@ -900,6 +901,17 @@ pub(crate) struct Checker {
     /// that walk made them promotable. It only grows, so re-walking a body until it stops growing
     /// terminates, and the last walk gives the view exactly to the locals it promotes.
     pub promotable_view_denied: HashSet<(String, String)>,
+    /// The `static` locals, keyed by `(scope, local)`, that some store of the body gives a value
+    /// the initializer's type does not describe. They are `mixed` (or `?array`) from their
+    /// declaration on, because the next call reads what this one stored. The value is the one type stored next to
+    /// a null initializer, or `mixed`. It only widens, and a walk that adds or widens an entry is
+    /// repeated (`static_local_storage`).
+    pub retyped_static_locals: HashMap<(String, String), PhpType>,
+    /// The initializer type of each `static` local declared so far, keyed like
+    /// `retyped_static_locals`.
+    pub static_local_init_types: HashMap<(String, String), PhpType>,
+    /// Static locals, by scope and name, that a checked `unset()` detached.
+    pub unset_static_locals: HashSet<(String, String)>,
     /// AST address of the expression that forms the ENTIRE expression-statement currently being
     /// checked, or `None` outside one.
     ///

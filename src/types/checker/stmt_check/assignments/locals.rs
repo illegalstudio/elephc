@@ -233,7 +233,14 @@ fn check_assign_value_type(
                     checker.finish_conditional_flow(flow, env);
                     ty
                 };
+                if let Some(coalesced) = checker.coalesced_static_local_type(name, &default_ty) {
+                    return Ok(coalesced);
+                }
                 null_coalesce_assignment_type(checker, name, &existing, &default_ty, default, span, env)
+                    .or_else(|error| {
+                        // A static can hold the default when a later call evaluates this.
+                        checker.note_static_local_store(name, &default_ty).ok_or(error)
+                    })
             } else {
                 checker.infer_type_with_assignment_effects(value, env)
             }
@@ -1331,6 +1338,10 @@ fn merge_local_assignment_type(
         env.insert(name.to_string(), PhpType::Mixed);
         return Ok(());
     }
+    if let Some(retyped) = checker.note_static_local_store(name, ty) {
+        env.insert(name.to_string(), retyped);
+        return Ok(());
+    }
     if let Some(existing) = env.get(name) {
         // A null store into an object-typed local widens it to the nullable union instead of
         // being absorbed. `merged_assignment_type` keeps `existing` for a `Void` store, which
@@ -1827,7 +1838,8 @@ pub(super) fn check_list_unpack(
     for var in vars {
         checker.record_loop_binding_end(var);
         checker.invalidate_local_flow_narrowing(var, env);
-        env.insert(var.clone(), unpack_ty.clone());
+        let bound_ty = checker.static_local_store_view(var, unpack_ty.clone());
+        env.insert(var.clone(), bound_ty);
         update_list_unpack_callable_metadata(checker, var, value, &unpack_ty);
         checker.reflection_class_targets.remove(var);
     }
@@ -1950,7 +1962,8 @@ pub(super) fn check_global(
 ///
 /// Infers the type of the initializer expression, marks the variable as static in
 /// `checker.active_statics`, and inserts the inferred type into the local environment.
-/// Static variables retain their values across function calls.
+/// Static variables retain their values across function calls, so one that some store of the
+/// body retypes has a wider type from here on (`Checker::declare_static_local_type`).
 pub(super) fn check_static_var(
     checker: &mut Checker,
     name: &str,
@@ -1971,6 +1984,7 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
+    let ty = checker.declare_static_local_type(name, ty);
     env.insert(name.to_string(), ty);
     Ok(())
 }

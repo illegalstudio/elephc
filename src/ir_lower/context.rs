@@ -756,6 +756,12 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Ordinals keep an unset/rebound variable independent from its old storage.
     /// This map fixes storage only; fast arithmetic needs its own numeric-domain proof.
     pub(crate) final_mixed_locals: HashMap<String, HashSet<usize>>,
+    /// `static` locals whose storage is a boxed `Mixed` cell from their declaration on, because
+    /// some store in the body does not have the initializer's representation.
+    ///
+    /// Set by `static_local_storage::lower_body` between two lowerings of the body, so it is
+    /// deliberately not part of a rollback snapshot.
+    pub(crate) boxed_static_locals: HashSet<String>,
     /// Explicit integer local declarations whose arithmetic writes are integer sinks.
     pub(crate) integer_local_declarations: HashSet<String>,
     /// Names whose conditional declarations prevent a path-independent integer write contract.
@@ -977,6 +983,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             numeric_closure_sites: HashSet::new(),
             numeric_tracked_locals: HashSet::new(),
             final_mixed_locals: HashMap::new(),
+            boxed_static_locals: HashSet::new(),
             integer_local_declarations: HashSet::new(),
             conditional_local_declarations: HashSet::new(),
             numeric_proof_sealed: false,
@@ -2882,7 +2889,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // in every scope. Ordinary globals remain boxed Mixed cells.
         if uses_global {
             self.global_alias_type(name)
-        } else if self.is_final_mixed_local(name) && !self.is_ref_bound_local(name) {
+        } else if self.is_boxed_static_local(name)
+            || (self.is_final_mixed_local(name) && !self.is_ref_bound_local(name))
+        {
             // Replay fixed the final representation. Preserve its actual runtime tag
             // instead of truncating a promoted float to the entry integer type.
             PhpType::Mixed
@@ -3203,6 +3212,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if reset_array_cursor {
             self.reset_array_pointer_cursor(name);
         }
+        let (value, php_type) = self.box_static_local_store(name, value, php_type, span);
         let previous_slot = self.local_slots.get(name).copied();
         let previous_type = self.local_type(name);
         // A local bound to a `?int &$v` parameter keeps the caller-side tagged cell for the whole
@@ -3874,6 +3884,14 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .unwrap_or(LocalKind::PhpLocal);
             let clears_global = self.uses_global_storage(name, kind)
                 && !crate::superglobals::is_superglobal(name);
+            // `unset()` only detaches the name: the static keeps its value for the next call, and
+            // a later assignment makes an ordinary local. Storing null here would erase it.
+            if self.is_boxed_static_local(name) {
+                crate::ir_lower::diagnostics::refuse(
+                    span.unwrap_or_else(Span::dummy),
+                    &format!("unset() of the static local ${name} is not supported"),
+                );
+            }
             let value = self.store_local(name, null, PhpType::Void, span);
             if clears_global {
                 self.clear_global_written(name, span);
