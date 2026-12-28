@@ -182,6 +182,7 @@ fn dummy_check_result() -> CheckResult {
         sparse_key_write_sites: Default::default(),
         array_layout_change_sites: Default::default(),
         promotable_arrays: Default::default(),
+        keyed_variadic_collectors: Default::default(),
     }
 }
 

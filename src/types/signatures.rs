@@ -274,10 +274,11 @@ pub(crate) fn callable_wrapper_sig(sig: &FunctionSig) -> FunctionSig {
 /// dispatches on the heap kind (`crate::codegen::lower_inst::iterators`) and its release walks
 /// hash entries when that is what the block holds (`__rt_decref_array`).
 ///
-/// `array<mixed>` rather than the `iterable` marker a direct unknown-named call installs: that
-/// marker has its own runtime shape, and a variadic body is ordinary PHP that may still call
-/// `count($rest)` or index it, neither of which accepts `iterable`. Both shapes iterate the same
-/// way, and `array<mixed>` is also what `callable_wrapper_sig` already publishes to callers, so
+/// A direct call that puts string keys into the collector installs it too
+/// (`crate::types::checker::callables::keyed_variadic_tail`), and that callee's body then reads
+/// its parameter as PHP's exact `array`. The `iterable` marker is no substitute: a variadic body
+/// is ordinary PHP that may call `count($rest)` or index it, neither of which accepts `iterable`.
+/// Both shapes iterate the same way, and `array<mixed>` is also what `callable_wrapper_sig` already publishes to callers, so
 /// the promoted callee and its descriptor agree by construction.
 pub(crate) fn descriptor_variadic_container() -> PhpType {
     PhpType::Array(Box::new(PhpType::Mixed))

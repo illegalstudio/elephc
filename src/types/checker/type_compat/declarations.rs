@@ -1036,6 +1036,8 @@ impl Checker {
     {
         let saved_local_binding_scope = self.enter_local_binding_scope(param_names);
         self.definitely_bound_locals.extend(pre_bound_own_storage.keys().cloned());
+        // Set by `f` when this body's own collector receives string keys.
+        let saved_keyed_variadic_locals = std::mem::take(&mut self.keyed_variadic_locals);
         if self.current_class.is_some() { self.definitely_bound_locals.insert("this".to_string()); }
         let saved_ref_params = self.active_ref_params.clone();
         let saved_external_ref_bindings = self.active_external_ref_bindings.clone();
@@ -1102,6 +1104,7 @@ impl Checker {
 
         let result = f(self);
 
+        self.keyed_variadic_locals = saved_keyed_variadic_locals;
         self.integer_valued_locals = saved_integer_locals;
         self.converting_typed_locals = saved_converting_locals;
 

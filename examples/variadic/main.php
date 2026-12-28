@@ -55,6 +55,23 @@ function describe(...$values) {
 describe("two", 1.5, null, true);
 describe(42);
 
+// Named arguments no parameter takes land in the variadic under their names
+function html_tag(string $name, string ...$attributes): string {
+    $out = "<" . $name;
+    foreach ($attributes as $key => $value) {
+        $out .= " " . $key . '="' . $value . '"';
+    }
+    return $out . "> (" . count($attributes) . " attributes)";
+}
+
+// An unpacked array keeps its string keys, and the collector can be unpacked again
+function html_link(...$attributes): string {
+    return $attributes["title"] . ": " . html_tag("a", ...$attributes);
+}
+
+echo html_tag("img", src: "logo.png", alt: "Logo") . "\n";
+echo html_link(...["href" => "/docs", "title" => "Docs"]) . "\n";
+
 // Spread operator: pass array elements as individual arguments
 $numbers = [5, 10, 15, 20];
 echo "sum(...[5,10,15,20]) = " . sum(...$numbers) . "\n";

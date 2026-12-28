@@ -46,7 +46,7 @@ function repeat(string $label, int $count): string {
 - Argument unpacking cannot follow a named argument: `foo(c: 9, ...$args)` is a compile-time error ("cannot use argument unpacking after named arguments"), matching PHP's fatal. The rule is syntactic, so it applies whatever the unpacked array contains — including a static string-keyed literal such as `foo(c: 9, ...["a" => 1])` — and on every call surface, including calls whose target is only known at run time. Back-to-back spreads (`foo(...$a, ...$b)`) and a string-keyed spread on its own (`foo(...["a" => 1])`) stay legal.
 - Associative-array unpacking maps string keys to named arguments (`foo(...["name" => "Ada"])`) and keeps numeric keys positional. Variable associative-array spreads can satisfy any parameter by string key, including parameters after explicit named arguments. Duplicate static string keys use PHP's last-wins behavior before argument planning.
 - A positional spread into a variadic function fills regular parameters first; only excess spread elements are collected into the variadic parameter. If a spread is too short to fill required parameters, the call fails instead of reading beyond the array payload.
-- User-defined variadic functions collect unknown named arguments into the variadic parameter using string keys
+- User-defined variadic functions and methods collect unknown named arguments, and the string keys of an unpacked array, into the variadic parameter. The parameter is then an ordinary PHP `array` with those keys
 - Built-in variadic functions reject unknown named arguments, matching PHP's internal-function behavior
 
 ## Recursion
@@ -1015,8 +1015,22 @@ variadic (nullable or not) on entry, whatever route the call took: `function (fl
 called with `1` collects `1.0`, and an element PHP cannot convert throws a `TypeError`. The
 check follows the `strict_types` mode of the file that declares the closure, not the caller's.
 
-Arguments passed by name, or unpacked from an array with string keys, keep those keys in the
-collector. A closure's collector then behaves as an ordinary PHP `array` in its body.
+Named arguments that match no parameter, and the string keys of an unpacked array, become
+string keys of the collector:
+
+```php
+<?php
+function tag(string $name, string ...$attributes): string {
+    return $name . count($attributes) . $attributes["href"];
+}
+echo tag("a", href: "/docs", title: "Docs"); // a2/docs
+echo tag("a", ...["href" => "/"]);           // a1/
+```
+
+A collector that receives string keys behaves like a declared `array` parameter in the body of
+the function, method or closure. The few builtins that need a statically known element type
+(`array_unique()`, `array_combine()`, `array_pad()` and similar) reject it at compile time, as
+they do for `array $x`.
 
 ## Argument introspection
 

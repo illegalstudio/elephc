@@ -840,6 +840,13 @@ impl Checker {
         if let Some(ref vp) = decl.variadic {
             if decl.variadic_by_ref {
                 param_types.push((vp.clone(), PhpType::Array(Box::new(PhpType::Mixed))));
+            } else if self.note_function_variadic_tail(
+                name, &normalization_sig, &plan.possible_variadic_args(), caller_env,
+            ) {
+                param_types.push((
+                    vp.clone(),
+                    crate::types::signatures::descriptor_variadic_container(),
+                ));
             } else if let Some(declared) = &decl.variadic_type {
                 // A declared element type (`int ...$xs`) constrains every collected argument;
                 // it takes precedence over inference so call validation enforces the hint.
