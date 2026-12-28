@@ -12,8 +12,12 @@
 //!   through php's INI scanner spellings (`On` is `1`, `Off` is empty).
 //! - A refused value (an unknown `mail.cr_lf_mode`, a NUL byte in
 //!   `mail.force_extra_parameters`) leaves php's default in place.
+//! - php 8.6 reads an empty `sendmail_path` or `mail.force_extra_parameters` as unset; earlier
+//!   versions run the empty command and drop the call's parameters.
 
 use elephc_builtin_contract::mbstring_abi::ini::core::MAIL_CR_LF_MODES;
+
+use crate::php_version::PhpVersion;
 
 /// The mail directives as `mail()` uses them.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -31,6 +35,10 @@ pub(crate) struct MailConfig {
     pub crlf: bool,
     /// Whether `mail.cr_lf_mode=lf` also rewrites the `\r\n` of the message body to `\n`.
     pub convert_message: bool,
+    /// php 8.6 with an empty `sendmail_path`: `mail()` answers `false` and runs nothing.
+    pub no_command: bool,
+    /// php 8.6: messages print a header name past its first NUL byte.
+    pub whole_names: bool,
 }
 
 /// Returns the last override of `name`, as php's INI scanner reads it.
@@ -42,23 +50,27 @@ fn setting<'a>(overrides: &'a [(String, String)], name: &str) -> Option<&'a str>
         .map(|(_, value)| crate::opcache::directives::ini_scanner_value(value))
 }
 
-/// Resolves the mail directives from an override list.
-pub(crate) fn mail_config(overrides: &[(String, String)]) -> MailConfig {
+/// Resolves the mail directives from an override list, as `version` of php reads them.
+pub(crate) fn mail_config(overrides: &[(String, String)], version: PhpVersion) -> MailConfig {
+    let empty_is_unset = version >= PhpVersion::Php86;
     let switch = |name| setting(overrides, name).is_some_and(super::ini_bool);
     // php accepts an empty mode and names no separator for it (`ZEND_ASSERT(0)` in
     // `php_mail()`); its release builds separate with "\n" and leave the message alone.
     let mode = setting(overrides, "mail.cr_lf_mode")
         .filter(|mode| mode.is_empty() || MAIL_CR_LF_MODES.contains(mode))
         .unwrap_or("crlf");
+    let sendmail_path = setting(overrides, "sendmail_path").unwrap_or("/usr/sbin/sendmail -t -i");
     MailConfig {
-        sendmail_path: setting(overrides, "sendmail_path").unwrap_or("/usr/sbin/sendmail -t -i").to_string(),
+        sendmail_path: sendmail_path.to_string(),
         force_extra_parameters: setting(overrides, "mail.force_extra_parameters")
-            .filter(|value| !value.contains('\0'))
+            .filter(|value| !value.contains('\0') && !(empty_is_unset && value.is_empty()))
             .map(str::to_string),
         log: setting(overrides, "mail.log").filter(|value| !value.is_empty()).map(str::to_string),
         add_x_header: switch("mail.add_x_header"),
         crlf: mode == "crlf" && !switch("mail.mixed_lf_and_crlf"),
         convert_message: mode == "lf",
+        no_command: empty_is_unset && sendmail_path.is_empty(),
+        whole_names: empty_is_unset,
     }
 }
 
@@ -87,7 +99,7 @@ mod tests {
     #[test]
     fn mail_config_defaults_match_php() {
         assert_eq!(
-            mail_config(&[]),
+            mail_config(&[], PhpVersion::Php85),
             MailConfig {
                 sendmail_path: "/usr/sbin/sendmail -t -i".into(),
                 force_extra_parameters: None,
@@ -95,6 +107,8 @@ mod tests {
                 add_x_header: false,
                 crlf: true,
                 convert_message: false,
+                no_command: false,
+                whole_names: false,
             }
         );
         assert_eq!(mail_startup_diagnostic(&[]), None);
@@ -107,22 +121,35 @@ mod tests {
             ("sendmail_path", "/bin/false"), ("sendmail_path", "cat > out"), ("mail.log", ""),
             ("mail.add_x_header", "On"), ("mail.mixed_lf_and_crlf", "yes"),
             ("mail.force_extra_parameters", "-f a@b"), ("SENDMAIL_PATH", "ignored"),
-        ]));
+        ]), PhpVersion::Php85);
         assert_eq!(config.sendmail_path, "cat > out");
         assert_eq!(config.force_extra_parameters.as_deref(), Some("-f a@b"));
         assert_eq!((config.log, config.add_x_header, config.crlf, config.convert_message), (None, true, false, false));
         for (mode, crlf, convert) in [("crlf", true, false), ("lf", false, true), ("mixed", false, false), ("os", false, false),
             ("", false, false), ("Off", false, false)] {
-            let config = mail_config(&overrides(&[("mail.cr_lf_mode", mode)]));
+            let config = mail_config(&overrides(&[("mail.cr_lf_mode", mode)]), PhpVersion::Php85);
             assert_eq!((config.crlf, config.convert_message), (crlf, convert), "{mode}");
         }
+    }
+
+    /// php 8.6 reads an empty command and empty forced parameters as unset; 8.5 uses them.
+    #[test]
+    fn mail_config_reads_empty_texts_by_version() {
+        for empty in ["", "Off"] {
+            let empty = overrides(&[("sendmail_path", empty), ("mail.force_extra_parameters", empty)]);
+            let old = mail_config(&empty, PhpVersion::Php85);
+            assert_eq!((old.force_extra_parameters.as_deref(), old.no_command, old.whole_names), (Some(""), false, false));
+            let new = mail_config(&empty, PhpVersion::Php86);
+            assert_eq!((new.force_extra_parameters, new.no_command, new.whole_names), (None, true, true));
+        }
+        assert!(!mail_config(&[], PhpVersion::Php86).no_command);
     }
 
     /// An unknown line mode prints php's startup error and keeps `crlf`.
     #[test]
     fn mail_config_refuses_an_unknown_line_mode() {
         let bogus = overrides(&[("mail.cr_lf_mode", "bogus")]);
-        assert!(mail_config(&bogus).crlf);
+        assert!(mail_config(&bogus, PhpVersion::Php85).crlf);
         assert_eq!(
             mail_startup_diagnostic(&bogus).as_deref(),
             Some("Fatal error: PHP Startup: Invalid value \"bogus\" for mail.cr_lf_mode. Must be one of: \"crlf\", \"lf\", \"mixed\", \"os\"")

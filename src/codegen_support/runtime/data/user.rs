@@ -81,7 +81,10 @@ fn emit_highlight_startup_data(out: &mut String) {
 
 /// Emits the settings `mail()` runs with, from `--ini` / `elephc.toml`.
 fn emit_mail_startup_data(out: &mut String) {
-    let config = crate::codegen_support::mail_config::mail_config(&crate::codegen_support::ini_overrides());
+    let config = crate::codegen_support::mail_config::mail_config(
+        &crate::codegen_support::ini_overrides(),
+        crate::codegen_support::compile_php_version(),
+    );
     crate::codegen_support::runtime::system::emit_mail_config_data(out, &config);
 }
 

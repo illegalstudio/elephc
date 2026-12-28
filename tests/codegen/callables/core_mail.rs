@@ -7,11 +7,13 @@
 //! Key details:
 //! - `sendmail_path` is a shell command that keeps the message in a file of the test's directory,
 //!   so no message leaves the machine and the tests compare its exact bytes.
-//! - The expectations are the output of PHP 8.5.10 (`php -n -d ...`) on the same fixtures.
+//! - The expectations are the output of PHP 8.5.10 (`php -n -d ...`) on the same fixtures, and of
+//!   PHP 8.6.0 where a test selects that profile.
 //! - php chains several refusals of one header list as `getPrevious()`; elephc throws the last
 //!   one alone, so the fixtures read only the message of the exception they catch.
 
 use crate::support::*;
+use elephc::php_version::PhpVersion;
 
 /// Turns `(name, value)` pairs into the override list the compiler takes.
 fn overrides(ini: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -743,4 +745,74 @@ var_dump(file_exists("out.txt"), file_exists("syslog"));
     assert_eq!(out.stdout, "bool(true)\nbool(true)\nbool(false)\n", "{}", out.stderr);
     assert!(out.stderr.contains("mail-test: mail() on ["), "{}", out.stderr);
     assert!(out.stderr.contains("test.php:3]: To: a b -- Headers: X: 1  Y: 2  Y: 3 -- Subject: s"), "{}", out.stderr);
+}
+
+/// Compiles `source` for the php `version` profile and returns its stdout and stderr together.
+fn run_merged(source: &str, ini: &[(&str, &str)], version: PhpVersion) -> String {
+    let out = with_ini_overrides(&overrides(ini), || compile_and_run_capture_merged_with_php_version(source, version));
+    assert!(out.success, "{}", out.stdout);
+    out.stdout
+}
+
+/// Verifies what an empty `sendmail_path` means: up to php 8.5 the shell runs the empty command,
+/// which succeeds, and 8.6 answers `false` without a warning, after the check of the headers.
+#[test]
+fn test_core_mail_empty_command_by_version() {
+    let source = r###"<?php
+set_error_handler(function (int $no, string $msg): bool { echo "[$no] $msg\n"; return true; });
+var_dump(ini_get("sendmail_path"), mail("a", "s", "m"), mail("a", "s", "m", "X: 1\n\nY"));
+"###;
+    let warning = "[2] mail(): Multiple or malformed newlines found in additional_header\n";
+    for value in ["", "Off"] {
+        for (version, sent) in [(PhpVersion::Php85, true), (PhpVersion::Php86, false)] {
+            assert_eq!(
+                run_merged(source, &[("sendmail_path", value)], version),
+                format!("{warning}string(0) \"\"\nbool({sent})\nbool(false)\n"),
+                "{value:?} {version:?}"
+            );
+        }
+    }
+}
+
+/// Verifies what an empty `mail.force_extra_parameters` means: up to php 8.5 it drops the call's
+/// parameters, and 8.6 keeps them.
+#[test]
+fn test_core_mail_empty_forced_parameters_by_version() {
+    let source = r###"<?php
+file_put_contents("cmd.sh", "cat > /dev/null; echo \"[\$*]\"\n");
+var_dump(mail("a", "s", "m", [], "-x a;b"));
+"###;
+    for value in ["", "Off"] {
+        for (version, seen) in [(PhpVersion::Php85, "[]"), (PhpVersion::Php86, "[-x a;b]")] {
+            assert_eq!(
+                run_merged(source, &[("sendmail_path", "sh cmd.sh"), ("mail.force_extra_parameters", value)], version),
+                format!("{seen}\nbool(true)\n"),
+                "{value:?} {version:?}"
+            );
+        }
+    }
+}
+
+/// Verifies how a message prints a header name that holds a NUL byte: up to it before php 8.6,
+/// and whole from 8.6 on.
+#[test]
+fn test_core_mail_names_with_a_nul_byte_by_version() {
+    let source = r###"<?php
+foreach ([["A\0B" => "v"], ["X" => ["a\0b" => "v"]], ["A\0B" => 5], ["A\0B" => ["k" => "v"]], ["A\0B" => [5]]] as $headers) {
+    try { mail("a", "s", "m", $headers); } catch (\Throwable $e) { echo str_replace("\0", "<0>", $e->getMessage()), "\n"; }
+}
+"###;
+    for (version, name, key) in [(PhpVersion::Php85, "A", "a"), (PhpVersion::Php86, "A<0>B", "a<0>b")] {
+        assert_eq!(
+            run_merged(source, &[("sendmail_path", "cat > /dev/null")], version),
+            format!(
+                "Header name \"{name}\" contains invalid characters\n\
+                 Header \"X\" must only contain numeric keys, \"{key}\" found\n\
+                 Header \"{name}\" must be of type array|string, int given\n\
+                 Header \"{name}\" must only contain numeric keys, \"k\" found\n\
+                 Header \"{name}\" must only contain values of type string, int found\n"
+            ),
+            "{version:?}"
+        );
+    }
 }

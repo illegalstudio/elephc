@@ -20,8 +20,10 @@
 //! - An element list keeps being read after an element is refused, as in php-src, so the last
 //!   refusal is the one reported. php chains the earlier ones as `getPrevious()`; the record
 //!   carries only the last.
-//! - A message shows a header name up to its first NUL byte, as php's `%s` does.
+//! - A message shows a header name up to its first NUL byte, as php's `%s` does up to 8.5;
+//!   php 8.6 prints the whole name (`FLAG_WHOLE_NAMES`).
 
+use super::send::{branch_unless, FLAG_WHOLE_NAMES};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::runtime::strings::strbuf::STRBUF_SIZE;
 use crate::codegen_support::{abi, emit::Emitter};
@@ -262,7 +264,7 @@ pub(super) fn emit_headers(emitter: &mut Emitter) {
     emitter.label_global("__rt_mail_headers");
     abi::emit_frame_prologue(emitter, FRAME);
     let mut a = Asm::new(emitter, "__rt_mail_headers");
-    let [t0, t1, t2, t3, ..] = a.t;
+    let [t0, t1, ..] = a.t;
     let ret = a.ret;
     let [text, text_len] = a.text;
     let (tag, container, record) = (a.arg(0), a.arg(1), a.arg(2));
@@ -292,17 +294,7 @@ pub(super) fn emit_headers(emitter: &mut Emitter) {
     a.load(t0, NAME_LEN);
     a.bri(Cond::Eq, t0, INT_KEY, "numeric");
 
-    a.note("-- a message shows the name up to its first NUL byte --");
-    a.load(t1, NAME);
-    a.li(t2, 0);
-    a.label("shown");
-    a.br(Cond::Hs, t2, t0, "shown_done");
-    a.ldrb(t3, t1, t2);
-    a.bri(Cond::Eq, t3, 0, "shown_done");
-    a.addi(t2, 1);
-    a.jmp("shown");
-    a.label("shown_done");
-    a.store(t2, SHOWN_LEN);
+    emit_shown_length(&mut a, "shown", NAME, NAME_LEN, SHOWN_LEN);
 
     branch_if_named(&mut a, RESERVED_TO, "reserved_to");
     branch_if_named(&mut a, RESERVED_SUBJECT, "reserved_subject");
@@ -359,18 +351,8 @@ pub(super) fn emit_headers(emitter: &mut Emitter) {
     refuse(&mut a, HEADERS_BAD_ITEM, &[Piece::Text(HEADER), Piece::Slots(NAME, SHOWN_LEN), Piece::Text(BAD_ITEM)]);
     a.jmp("list_done");
     a.label("string_key");
-    // php prints the element's key with `%s` too.
-    a.load(t0, ITEM_KEY_LEN);
-    a.load(t1, ITEM_KEY);
-    a.li(t2, 0);
-    a.label("key_shown");
-    a.br(Cond::Hs, t2, t0, "key_shown_done");
-    a.ldrb(t3, t1, t2);
-    a.bri(Cond::Eq, t3, 0, "key_shown_done");
-    a.addi(t2, 1);
-    a.jmp("key_shown");
-    a.label("key_shown_done");
-    a.store(t2, ITEM_KEY_LEN);
+    // php prints the element's key the same way.
+    emit_shown_length(&mut a, "key_shown", ITEM_KEY, ITEM_KEY_LEN, ITEM_KEY_LEN);
     refuse(&mut a, HEADERS_TYPE_ERROR, &[
         Piece::Text(HEADER), Piece::Slots(NAME, SHOWN_LEN), Piece::Text(STRING_KEY),
         Piece::Slots(ITEM_KEY, ITEM_KEY_LEN), Piece::Text(FOUND),
@@ -422,6 +404,29 @@ pub(super) fn emit_headers(emitter: &mut Emitter) {
     }
     abi::emit_frame_restore(a.e, FRAME);
     abi::emit_return(a.e);
+}
+
+/// Stores in `shown` how much of the name at `text` a message prints: up to its first NUL byte,
+/// or all of it for a php 8.6 program. `label` names the helper's jump targets.
+fn emit_shown_length(a: &mut Asm<'_>, label: &str, text: usize, length: usize, shown: usize) {
+    let [t0, t1, t2, t3, ..] = a.t;
+    let (cut, done) = (format!("{label}_cut"), format!("{label}_done"));
+    a.note("-- a message shows the name up to its first NUL byte before php 8.6 --");
+    branch_unless(a, FLAG_WHOLE_NAMES, &cut);
+    a.load(t2, length);
+    a.jmp(&done);
+    a.label(&cut);
+    a.load(t0, length);
+    a.load(t1, text);
+    a.li(t2, 0);
+    a.label(label);
+    a.br(Cond::Hs, t2, t0, &done);
+    a.ldrb(t3, t1, t2);
+    a.bri(Cond::Eq, t3, 0, &done);
+    a.addi(t2, 1);
+    a.jmp(label);
+    a.label(&done);
+    a.store(t2, shown);
 }
 
 /// Emits the check of one `name: value` pair, php-src's `php_mail_build_headers_elem()`, which

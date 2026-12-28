@@ -173,6 +173,10 @@ are fixed at compile time, as they are for a running PHP script:
 `SMTP`, `smtp_port` and `sendmail_from` are readable with `ini_get()` and have no effect, as in
 PHP outside Windows.
 
+An empty `sendmail_path` or `mail.force_extra_parameters` counts as unset with
+`--php-version 8.6`: `mail()` then returns `false` without a warning, or keeps the call's
+`$additional_params`. Up to 8.5 PHP runs the empty command and drops the parameters.
+
 When a list of header values holds several refused elements, PHP throws the last refusal and
 chains the earlier ones as `getPrevious()`; elephc throws the last one alone.
 

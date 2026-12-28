@@ -22,8 +22,8 @@ pub use send::{
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::mail_config::MailConfig;
 use send::{
-    CONFIG_COMMAND, CONFIG_COMMAND_LEN, CONFIG_FLAGS, CONFIG_LOG, CONFIG_LOG_LEN, FLAG_CONVERT, FLAG_CRLF, FLAG_SYSLOG,
-    FLAG_X_HEADER,
+    CONFIG_COMMAND, CONFIG_COMMAND_LEN, CONFIG_FLAGS, CONFIG_LOG, CONFIG_LOG_LEN, FLAG_CONVERT, FLAG_CRLF,
+    FLAG_NO_COMMAND, FLAG_SYSLOG, FLAG_WHOLE_NAMES, FLAG_X_HEADER,
 };
 
 /// Emits every `__rt_mail_*` helper; `web` selects the web bridge's `popen()`.
@@ -58,6 +58,8 @@ pub(crate) fn emit_mail_config_data(out: &mut String, config: &MailConfig) {
         (config.add_x_header, FLAG_X_HEADER),
         (config.crlf, FLAG_CRLF),
         (config.convert_message, FLAG_CONVERT),
+        (config.no_command, FLAG_NO_COMMAND),
+        (config.whole_names, FLAG_WHOLE_NAMES),
     ]
     .into_iter()
     .filter(|(set, _)| *set)
@@ -115,10 +117,12 @@ mod tests {
             add_x_header: true,
             crlf: false,
             convert_message: true,
+            no_command: false,
+            whole_names: true,
         });
         assert!(out.contains(".ascii \"cat \\042x\\042\\000\""), "{out}");
         assert!(out.contains("_mail_sendmail_path_len:\n    .quad 7\n"), "{out}");
-        let flags = FLAG_SYSLOG + FLAG_X_HEADER + FLAG_CONVERT;
+        let flags = FLAG_SYSLOG + FLAG_X_HEADER + FLAG_CONVERT + FLAG_WHOLE_NAMES;
         assert!(out.contains(&format!("_mail_flags:\n    .quad {flags}\n")), "{out}");
     }
 }

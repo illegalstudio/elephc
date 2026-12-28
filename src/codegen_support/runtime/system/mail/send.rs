@@ -62,6 +62,10 @@ pub(crate) const FLAG_X_HEADER: i64 = 2;
 pub(crate) const FLAG_CRLF: i64 = 4;
 /// `mail.cr_lf_mode=lf`: the message's `\r\n` become `\n`.
 pub(crate) const FLAG_CONVERT: i64 = 8;
+/// php 8.6 with an empty `sendmail_path`: `mail()` runs nothing and answers `false`.
+pub(crate) const FLAG_NO_COMMAND: i64 = 16;
+/// php 8.6: a message prints a header name past its first NUL byte.
+pub(crate) const FLAG_WHOLE_NAMES: i64 = 32;
 
 /// `LOG_NOTICE`, on every supported target.
 const LOG_NOTICE: i64 = 5;
@@ -317,7 +321,7 @@ fn free_slot(a: &mut Asm<'_>, slot: usize) {
 }
 
 /// Jumps to `target` when the program's switch `flag` is clear.
-fn branch_unless(a: &mut Asm<'_>, flag: i64, target: &str) {
+pub(super) fn branch_unless(a: &mut Asm<'_>, flag: i64, target: &str) {
     let t1 = a.t[1];
     abi::emit_load_symbol_to_reg(a.e, t1, CONFIG_FLAGS, 0);
     a.shr(t1, flag.trailing_zeros());
@@ -630,6 +634,10 @@ fn emit_delivery(emitter: &mut Emitter, web: bool) {
 
     a.label("headers");
     emit_newline_check(&mut a);
+    branch_unless(&mut a, FLAG_NO_COMMAND, "transport");
+    free_slot(&mut a, D_OWNED);
+    a.jmp("not_sent");
+    a.label("transport");
 
     a.note("-- the command: sendmail_path, then the escaped extra parameters --");
     open(&mut a, D_BUFFER);
@@ -742,6 +750,7 @@ fn emit_delivery(emitter: &mut Emitter, web: bool) {
     send_symbol(&mut a, W_QUOTE.0, W_QUOTE.1.len());
     a.label("warned");
     finish(&mut a);
+    a.label("not_sent");
     a.li(ret, 0);
     a.jmp("return");
     a.label("sent");

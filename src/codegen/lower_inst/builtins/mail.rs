@@ -299,7 +299,10 @@ fn clean_field(ctx: &mut FunctionContext<'_>, field: usize, owner: usize) {
 /// Escapes the extra parameters: `mail.force_extra_parameters` when the program sets it, or the
 /// call's own. The status is kept for `throw_escape_error`.
 fn escape_extra(ctx: &mut FunctionContext<'_>) {
-    let config = crate::codegen_support::mail_config::mail_config(&crate::codegen_support::ini_overrides());
+    let config = crate::codegen_support::mail_config::mail_config(
+        &crate::codegen_support::ini_overrides(),
+        crate::codegen_support::compile_php_version(),
+    );
     let (pointer, length) = abi::string_result_regs(ctx.emitter);
     match config.force_extra_parameters {
         Some(forced) => {
