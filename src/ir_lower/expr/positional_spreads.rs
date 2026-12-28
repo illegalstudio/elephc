@@ -96,16 +96,22 @@ pub(super) fn lower_positional_spread_args_with_signature(
                 }
             }
         };
-    // Stage the source once, without a second root on top of the staged temp: the temp's own
-    // lease is the only extra reference, it is published for the unwind chain, and it is retired
-    // before the call (see the end of this function) so an unpacked element's destructor runs
-    // at the source's `unset`, not at frame teardown — and so the post-call cleanup window keeps
-    // exactly the pre-existing owners (issue #3236).
+    let spread = root_evaluated_call_argument(ctx, spread, inner.span);
     let spread_type = spread_temp_type(ctx, known_spread_type, spread.value);
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, args[spread_idx].span);
-    register_owned_call_operand(ctx, ctx.local_slots[&temp_name], args[spread_idx].span);
-    let spread_expr = Expr::new(ExprKind::Variable(temp_name.clone()), inner.span);
+    // Publish the staged source in the call's evaluation ledger like the root above it, so the
+    // ledger retires its reference with the call's intermediates instead of leaving it to frame
+    // teardown: an unpacked element's destructor must run at the source's `unset`, not at the
+    // caller's return (issue #3236).
+    if ctx
+        .call_argument_evaluation_scopes
+        .last()
+        .is_some_and(|scope| scope.expression_depth == ctx.expression_depth)
+    {
+        publish_scoped_value_local(ctx, &temp_name, args[spread_idx].span);
+    }
+    let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
     let spread_value = lower_expr(ctx, &spread_expr);
     // The prefix parameters come before the unpacked ones, so their checks run before the
     // unpacked count is checked, as PHP's parameter-order binding does.
@@ -230,17 +236,10 @@ pub(super) fn lower_positional_spread_args_with_signature(
         operands.push(tail.value);
     }
 
-    let operands = {
+    Some({
         let sources = vec![super::scalar_param_guards::GuardSource::Unrecorded; operands.len()];
         coerce_operands_to_params_guarded(ctx, sig, operands, Some(&sources), true)
-    };
-    // Retire the staged source before the call: every operand and the variadic tail already
-    // hold their own references, and releasing the source here — not after the call — keeps
-    // an unpacked element's destructor at the source's `unset`, not at frame teardown, and
-    // keeps a throwing destructor off the post-call window where the call result is already
-    // exposed (issue #3236).
-    retire_owned_call_operand(ctx, ctx.local_slots[&temp_name], args[spread_idx].span);
-    Some(operands)
+    })
 }
 
 /// Checks the operands a positional spread call has bound so far, then roots them, before an
