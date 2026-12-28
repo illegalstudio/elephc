@@ -27,10 +27,11 @@
 //! - The primary result remains the spaceship ordering value. A secondary flag reports
 //!   unordered IEEE comparisons so relational consumers can return `false` for every NaN
 //!   predicate without changing spaceship's PHP result of `1`.
-//! - A number against a numeric *string* is still resolved as `double`s, so two values
-//!   beyond 2^53 can compare equal there where PHP compares them exactly. Two STRINGS
-//!   no longer share that deviation: `__rt_str_smart_cmp` classifies each side and
-//!   compares two integer strings as `zend_long`.
+//! - An int against a string that spells an int compares as `zend_long`, and so do two
+//!   integer strings (`__rt_str_smart_cmp`), so values beyond 2^53 stay distinct. An int
+//!   against a float-form string, or against integer text that overflows `zend_long`,
+//!   compares as `double`s, as in PHP: the overflow rules of `__rt_str_smart_cmp` belong to
+//!   string pairs only.
 //! - Known deviations: arrays, objects, resources and callables only rank above the
 //!   scalar tags and compare equal to each other.
 
@@ -310,11 +311,15 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_pcmp_num_str_parse");
     emitter.instruction("ldr x1, [sp, #80]");                                   // pass the string pointer to the numeric parser
     emitter.instruction("ldr x2, [sp, #88]");                                   // pass the string length to the numeric parser
-    emitter.instruction("bl __rt_str_to_number");                               // parse the string under PHP's numeric-string grammar
+    emitter.instruction("bl __rt_str_numeric_ex");                              // classify the string as PHP's IS_LONG, IS_DOUBLE or non-numeric
     emitter.instruction("cbz x0, __rt_pcmp_num_str_bytes");                     // PHP 8 compares a number with a non-numeric string as strings
-    emitter.instruction("str d0, [sp, #48]");                                   // save the parsed string value
     emitter.instruction("ldr x9, [sp, #64]");                                   // reload the number's runtime tag
     emitter.instruction("ldr x10, [sp, #72]");                                  // reload the number's payload word
+    emitter.instruction("cbz x1, __rt_pcmp_num_str_parsed");                    // a float-form or overflowing string already sits in d0
+    emitter.instruction("cbz x9, __rt_pcmp_num_str_ints");                      // an int against an integer string never goes through a double
+    emitter.instruction("scvtf d0, x3");                                        // widen the integer string for a comparison against a double
+    emitter.label("__rt_pcmp_num_str_parsed");
+    emitter.instruction("str d0, [sp, #48]");                                   // save the parsed string value
     emitter.instruction("cmp x9, #2");                                          // is the number already a double?
     emitter.instruction("b.eq __rt_pcmp_num_str_double");                       // reinterpret its payload word
     emitter.instruction("scvtf d0, x10");                                       // widen the int payload into a double
@@ -328,6 +333,11 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.mi __rt_pcmp_maybe_neg");                            // the number is smaller, before any swap correction
     emitter.instruction("b.eq __rt_pcmp_zero");                                 // both values are numerically equal
     emitter.instruction("b __rt_pcmp_maybe_pos");                               // the number is larger, before any swap correction
+    emitter.label("__rt_pcmp_num_str_ints");
+    emitter.instruction("cmp x10, x3");                                         // compare the int with the integer string exactly
+    emitter.instruction("b.lt __rt_pcmp_maybe_neg");                            // the int is smaller, before any swap correction
+    emitter.instruction("b.gt __rt_pcmp_maybe_pos");                            // the int is larger, before any swap correction
+    emitter.instruction("b __rt_pcmp_zero");                                    // both integers are equal
     emitter.label("__rt_pcmp_num_str_unordered");
     emitter.instruction("mov x9, #1");                                          // mark the number/string comparison as IEEE unordered
     emitter.instruction("str x9, [sp, #104]");                                  // expose unordered state to relational consumers
@@ -664,12 +674,18 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_pcmp_num_str_parse");
     emitter.instruction("mov rax, QWORD PTR [rbp - 88]");                       // pass the string pointer to the numeric parser
     emitter.instruction("mov rdx, QWORD PTR [rbp - 96]");                       // pass the string length to the numeric parser
-    emitter.instruction("call __rt_str_to_number");                             // parse the string under PHP's numeric-string grammar
+    emitter.instruction("call __rt_str_numeric_ex");                            // classify the string as PHP's IS_LONG, IS_DOUBLE or non-numeric
     emitter.instruction("test rax, rax");                                       // was the string fully numeric?
     emitter.instruction("jz __rt_pcmp_num_str_bytes");                          // PHP 8 compares a number with a non-numeric string as strings
-    emitter.instruction("movsd QWORD PTR [rbp - 56], xmm0");                    // save the parsed string value
     emitter.instruction("mov r10, QWORD PTR [rbp - 72]");                       // reload the number's runtime tag
     emitter.instruction("mov r11, QWORD PTR [rbp - 80]");                       // reload the number's payload word
+    emitter.instruction("test rdx, rdx");                                       // did the string spell an integer that fits zend_long?
+    emitter.instruction("jz __rt_pcmp_num_str_parsed");                         // a float-form or overflowing string already sits in xmm0
+    emitter.instruction("test r10, r10");                                       // is the number an int as well?
+    emitter.instruction("jz __rt_pcmp_num_str_ints");                           // an int against an integer string never goes through a double
+    emitter.instruction("cvtsi2sd xmm0, r8");                                   // widen the integer string for a comparison against a double
+    emitter.label("__rt_pcmp_num_str_parsed");
+    emitter.instruction("movsd QWORD PTR [rbp - 56], xmm0");                    // save the parsed string value
     emitter.instruction("cmp r10, 2");                                          // is the number already a double?
     emitter.instruction("je __rt_pcmp_num_str_double");                         // reinterpret its payload word
     emitter.instruction("cvtsi2sd xmm0, r11");                                  // widen the int payload into a double
@@ -683,6 +699,11 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jb __rt_pcmp_maybe_neg");                              // the number is smaller, before any swap correction
     emitter.instruction("je __rt_pcmp_zero");                                   // both values are numerically equal
     emitter.instruction("jmp __rt_pcmp_maybe_pos");                             // the number is larger, before any swap correction
+    emitter.label("__rt_pcmp_num_str_ints");
+    emitter.instruction("cmp r11, r8");                                         // compare the int with the integer string exactly
+    emitter.instruction("jl __rt_pcmp_maybe_neg");                              // the int is smaller, before any swap correction
+    emitter.instruction("jg __rt_pcmp_maybe_pos");                              // the int is larger, before any swap correction
+    emitter.instruction("jmp __rt_pcmp_zero");                                  // both integers are equal
     emitter.label("__rt_pcmp_num_str_unordered");
     emitter.instruction("mov QWORD PTR [rbp - 112], 1");                        // expose unordered state to relational consumers
     emitter.instruction("jmp __rt_pcmp_pos");                                   // PHP spaceship returns 1 whenever either operand is NaN
