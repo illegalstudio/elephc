@@ -45,8 +45,10 @@ fn setting<'a>(overrides: &'a [(String, String)], name: &str) -> Option<&'a str>
 /// Resolves the mail directives from an override list.
 pub(crate) fn mail_config(overrides: &[(String, String)]) -> MailConfig {
     let switch = |name| setting(overrides, name).is_some_and(super::ini_bool);
+    // php accepts an empty mode and names no separator for it (`ZEND_ASSERT(0)` in
+    // `php_mail()`); its release builds separate with "\n" and leave the message alone.
     let mode = setting(overrides, "mail.cr_lf_mode")
-        .filter(|mode| MAIL_CR_LF_MODES.contains(mode))
+        .filter(|mode| mode.is_empty() || MAIL_CR_LF_MODES.contains(mode))
         .unwrap_or("crlf");
     MailConfig {
         sendmail_path: setting(overrides, "sendmail_path").unwrap_or("/usr/sbin/sendmail -t -i").to_string(),
@@ -64,7 +66,7 @@ pub(crate) fn mail_config(overrides: &[(String, String)]) -> MailConfig {
 /// stays in place and the program still runs.
 pub(crate) fn mail_startup_diagnostic(overrides: &[(String, String)]) -> Option<String> {
     let mode = setting(overrides, "mail.cr_lf_mode")?;
-    (!MAIL_CR_LF_MODES.contains(&mode)).then(|| {
+    (!mode.is_empty() && !MAIL_CR_LF_MODES.contains(&mode)).then(|| {
         let accepted = MAIL_CR_LF_MODES.map(|mode| format!("\"{mode}\"")).join(", ");
         format!(
             "Fatal error: PHP Startup: Invalid value \"{mode}\" for mail.cr_lf_mode. Must be one of: {accepted}"
@@ -109,7 +111,8 @@ mod tests {
         assert_eq!(config.sendmail_path, "cat > out");
         assert_eq!(config.force_extra_parameters.as_deref(), Some("-f a@b"));
         assert_eq!((config.log, config.add_x_header, config.crlf, config.convert_message), (None, true, false, false));
-        for (mode, crlf, convert) in [("crlf", true, false), ("lf", false, true), ("mixed", false, false), ("os", false, false)] {
+        for (mode, crlf, convert) in [("crlf", true, false), ("lf", false, true), ("mixed", false, false), ("os", false, false),
+            ("", false, false), ("Off", false, false)] {
             let config = mail_config(&overrides(&[("mail.cr_lf_mode", mode)]));
             assert_eq!((config.crlf, config.convert_message), (crlf, convert), "{mode}");
         }
@@ -124,6 +127,8 @@ mod tests {
             mail_startup_diagnostic(&bogus).as_deref(),
             Some("Fatal error: PHP Startup: Invalid value \"bogus\" for mail.cr_lf_mode. Must be one of: \"crlf\", \"lf\", \"mixed\", \"os\"")
         );
-        assert_eq!(mail_startup_diagnostic(&overrides(&[("mail.cr_lf_mode", "lf")])), None);
+        for accepted in ["lf", "", "Off"] {
+            assert_eq!(mail_startup_diagnostic(&overrides(&[("mail.cr_lf_mode", accepted)])), None, "{accepted}");
+        }
     }
 }

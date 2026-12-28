@@ -95,6 +95,8 @@ fn core_ini_mail_directives() {
     assert_eq!(&*state.get(b"mail.cr_lf_mode").unwrap(), b"crlf");
     assert_eq!(&*state.get(b"mail.force_extra_parameters").unwrap(), b"");
     assert_eq!(&*state.get(b"mail.log").unwrap(), b"syslog");
+    let (state, _) = CoreIni::with_overrides(&settings(&[(b"mail.cr_lf_mode", b"")]));
+    assert_eq!(&*state.get(b"mail.cr_lf_mode").unwrap(), b"", "php accepts an empty mode");
 }
 
 /// Keeps original global/raw identities while scalar getters normalize one-byte strings.

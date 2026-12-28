@@ -167,7 +167,7 @@ are fixed at compile time, as they are for a running PHP script:
 | `mail.force_extra_parameters` | none | Replaces `$additional_params` in every call |
 | `mail.log` | none | Logs every call to a file, or to the system logger with the value `syslog` |
 | `mail.add_x_header` | `0` | Adds `X-PHP-Originating-Script` with the script owner's user ID and the file name |
-| `mail.cr_lf_mode` | `crlf` | The line separator: `crlf`, `lf` (which also converts the message), `mixed` or `os` (both `\n`, message unchanged) |
+| `mail.cr_lf_mode` | `crlf` | The line separator: `crlf`, `lf` (which also converts the message), `mixed`, `os` or empty (all `\n`, message unchanged) |
 | `mail.mixed_lf_and_crlf` | `0` | Separates lines with `\n` in `crlf` mode |
 
 `SMTP`, `smtp_port` and `sendmail_from` are readable with `ini_get()` and have no effect, as in

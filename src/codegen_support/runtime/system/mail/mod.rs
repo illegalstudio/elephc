@@ -96,6 +96,9 @@ mod tests {
                     assert!(assembly.contains(&format!("__rt_mail_{helper}:")), "{name}: {helper}");
                 }
                 assert_eq!(assembly.contains("elephc_web_application_popen"), web, "{name}");
+                // The C library reports a refused shell this way only on some systems, so no
+                // compiled fixture reaches this warning.
+                assert!(assembly.contains("_mail_w_denied"), "{name}");
             }
         }
     }

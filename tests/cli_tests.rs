@@ -1171,7 +1171,7 @@ fn help_and_information_flags_win_in_any_position() {
 }
 
 /// An unknown `mail.cr_lf_mode` prints php's startup error on stderr and the command still
-/// succeeds; the four accepted modes print nothing.
+/// succeeds; the four accepted modes and an empty one print nothing.
 #[test]
 fn an_unknown_mail_line_mode_prints_the_startup_error() {
     let source = std::env::temp_dir().join(format!("elephc-cli-mail-mode-{}.php", std::process::id()));
@@ -1184,7 +1184,7 @@ fn an_unknown_mail_line_mode_prints_the_startup_error() {
             .expect("spawn elephc")
     };
     let refused = check("dos");
-    let accepted: Vec<Output> = ["crlf", "lf", "mixed", "os"].into_iter().map(check).collect();
+    let accepted: Vec<Output> = ["crlf", "lf", "mixed", "os", ""].into_iter().map(check).collect();
     let _ = std::fs::remove_file(&source);
     assert!(refused.status.success(), "{}", stderr(&refused));
     assert!(

@@ -65,7 +65,7 @@ impl CoreIni {
                 Key::Smtp | Key::SmtpPort | Key::SendmailFrom | Key::SendmailPath | Key::MailLog
                     | Key::MailAddXHeader | Key::MailMixedLfAndCrlf => true,
                 // The compiler reports a refused mode while it registers the overrides.
-                Key::MailCrLfMode => MAIL_CR_LF_MODES.iter().any(|mode| mode.as_bytes() == value.as_slice()),
+                Key::MailCrLfMode => value.is_empty() || MAIL_CR_LF_MODES.iter().any(|mode| mode.as_bytes() == value.as_slice()),
                 Key::MailForceExtraParameters => !value.contains(&0),
                 Key::MaxNesting | Key::MaxVariables => {
                     let (parsed, warning) = numeric::quantity(value);

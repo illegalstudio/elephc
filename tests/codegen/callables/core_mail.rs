@@ -416,6 +416,38 @@ bool(true)
 "###);
 }
 
+/// Verifies an empty mode, which php accepts, separates with `\n` and keeps the message.
+#[test]
+fn test_core_mail_line_mode_empty() {
+    let out = run(
+        r###"<?php
+set_error_handler(function (int $no, string $msg): bool { echo "[$no] $msg\n"; return true; });
+function sent(): string { if (!is_file("out.txt")) return "nothing"; $t = (string) file_get_contents("out.txt"); unlink("out.txt"); return str_replace(getmyuid() . ":test.php", "OWNER:FILE", (string) json_encode($t)); }
+var_dump(mail("a\nb", "sub", "l1\r\nl2\rl3\nl4\r\n\r\n", ["X-A" => "1", "X-B" => ["2", "3"]]));
+echo sent(), "\n";
+var_dump(mail("a", "sub", "l1\nl2"));
+echo sent(), "\n";
+if (is_file("log.txt")) {
+    // Each entry is "[date zone] mail() on [path:line]: ...": keep what does not vary.
+    foreach (explode("\n", (string) file_get_contents("log.txt")) as $entry) {
+        $at = strpos($entry, "] mail() on [");
+        if ($at !== false) {
+            $stamp = substr($entry, 1, $at - 1);
+            $rest = substr($entry, $at + 13);
+            echo strlen($stamp), " ", substr($stamp, -4), " ", basename(substr($rest, 0, (int) strpos($rest, ":"))), substr($rest, (int) strpos($rest, ":")), "\n";
+        }
+    }
+}
+"###,
+        &[("sendmail_path", "cat > out.txt"), ("mail.cr_lf_mode", "")],
+    );
+    assert_eq!(out, r###"bool(true)
+"To: a b\nSubject: sub\nX-A: 1\r\nX-B: 2\r\nX-B: 3\n\nl1\r\nl2\rl3\nl4\r\n\r\n\n"
+bool(true)
+"To: a\nSubject: sub\n\nl1\nl2\n"
+"###);
+}
+
 /// Verifies `mail.mixed_lf_and_crlf` separates with `\n` in `crlf` mode.
 #[test]
 fn test_core_mail_line_mode_flag() {
@@ -500,6 +532,31 @@ try { mail(new Text(), new Text(), new Text(), ["X" => "1"], new Text()); echo "
     assert_eq!(out, r###"[2] mail(/nonexistent/mail.log): Failed to open stream: No such file or directory
 bool(true)
 thrown: mail(/nonexistent/mail.log): Failed to open stream: No such file or directory
+"###);
+}
+
+/// Verifies the warning when `popen()` cannot open a pipe: the program runs itself again with few
+/// descriptors and opens files until none is left.
+#[test]
+fn test_core_mail_without_a_pipe() {
+    let out = run(
+        r###"<?php
+if ($argc === 1) {
+    passthru("ulimit -n 64; " . escapeshellarg($argv[0]) . " fill");
+    exit;
+}
+set_error_handler(function (int $no, string $msg): bool { if (strpos($msg, "mail()") === 0) echo "[$no] $msg\n"; return true; });
+$open = [];
+while (($handle = fopen("/dev/null", "r")) !== false) { $open[] = $handle; }
+var_dump(mail("a", "s", "m", ["X" => "1"]));
+$open = [];
+var_dump(mail("a", "s", "m", ["X" => "1"]));
+"###,
+        &[("sendmail_path", "cat > /dev/null")],
+    );
+    assert_eq!(out, r###"[2] mail(): Could not execute mail delivery program 'cat > /dev/null'
+bool(false)
+bool(true)
 "###);
 }
 
@@ -608,4 +665,21 @@ Header name "X 2" contains invalid characters
 mail(): Multiple or malformed newlines found in additional_header
 mail(): Argument #2 ($subject) must not contain any null bytes
 "###);
+}
+
+/// Verifies `mail.log=syslog` sends the line to the system logger, here copied to stderr by
+/// `LOG_PERROR`, and creates no file of that name.
+#[test]
+fn test_core_mail_logs_to_the_system_logger() {
+    let out = compile_and_run_capture_with_ini(
+        r###"<?php
+openlog("mail-test", LOG_PERROR, LOG_USER);
+var_dump(mail("a\nb", "s", "m", ["X" => "1", "Y" => ["2", "3"]]));
+var_dump(file_exists("out.txt"), file_exists("syslog"));
+"###,
+        &overrides(&[("sendmail_path", "cat > out.txt"), ("mail.log", "syslog")]),
+    );
+    assert_eq!(out.stdout, "bool(true)\nbool(true)\nbool(false)\n", "{}", out.stderr);
+    assert!(out.stderr.contains("mail-test: mail() on ["), "{}", out.stderr);
+    assert!(out.stderr.contains("test.php:3]: To: a b -- Headers: X: 1  Y: 2  Y: 3 -- Subject: s"), "{}", out.stderr);
 }
