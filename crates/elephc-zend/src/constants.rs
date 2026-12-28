@@ -17,6 +17,7 @@ use std::ptr;
 
 use crate::abi::*;
 use crate::alloc::alloc_struct;
+use crate::global::Global;
 use crate::hash;
 use crate::startup::eg;
 use crate::string::{self, intern};
@@ -37,7 +38,39 @@ pub unsafe extern "C" fn zend_register_constant(c: *mut zend_constant) -> *mut z
         crate::alloc::free(stored.cast());
         return ptr::null_mut();
     }
+    let persistent = (*stored).value.u2.constant_flags & CONST_PERSISTENT as u32 != 0;
+    if crate::alloc::is_recording() && !persistent {
+        REQUEST_CONSTANTS.get().push((*stored).name);
+    }
     stored
+}
+
+/// The names of the constants registered while a request runs without `CONST_PERSISTENT`: their
+/// values may be request memory. A persistent constant outlives the request that registered it.
+static REQUEST_CONSTANTS: Global<Vec<*mut zend_string>> = Global::new(Vec::new());
+
+/// php-src's `clean_non_persistent_constants`: the constants the finished request registered go
+/// with it, before the request heap is swept. All leave the table before any value is released,
+/// since releasing one may run extension code that ends in a fatal error.
+pub unsafe fn remove_request_constants() {
+    for mut value in detach_request_constants() {
+        zval_ptr_dtor(&mut value);
+    }
+}
+
+/// Takes the constants registered during the request out of the table and returns their values,
+/// which the caller releases or leaves to the request heap sweep.
+pub unsafe fn detach_request_constants() -> Vec<zval> {
+    let mut removed = Vec::new();
+    for name in std::mem::take(REQUEST_CONSTANTS.get()) {
+        let stored = hash::zend_hash_find_ptr(eg().zend_constants, name).cast::<zend_constant>();
+        if !stored.is_null() {
+            hash::zend_hash_del(eg().zend_constants, name);
+            removed.push((*stored).value);
+            crate::alloc::free(stored.cast());
+        }
+    }
+    removed
 }
 
 /// Builds a `zend_constant` from a name, value and flags (module number packed into the upper bits

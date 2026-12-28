@@ -23,7 +23,7 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 use std::ptr;
 
 use crate::abi::*;
-use crate::alloc::{alloc_struct, erealloc};
+use crate::alloc::{__zend_realloc, alloc_struct};
 use crate::global::Global;
 use crate::hash;
 use crate::startup::cg;
@@ -38,7 +38,15 @@ pub struct DeclaredProperty {
 }
 
 static DECLARED: Global<Option<HashMap<usize, Vec<DeclaredProperty>>>> = Global::new(None);
-static STATICS: Global<Option<HashMap<(usize, Vec<u8>), *mut zval>>> = Global::new(None);
+/// Every declared static property: its live slot and the default it starts each request with.
+static STATICS: Global<Option<HashMap<(usize, Vec<u8>), StaticProperty>>> = Global::new(None);
+
+/// A static property's storage: `slot` is what extensions read and write, `default` the declared
+/// value request shutdown restores.
+struct StaticProperty {
+    slot: *mut zval,
+    default: zval,
+}
 
 // Built-in classes extensions name directly; set by `crate::exception`.
 #[no_mangle]
@@ -289,7 +297,8 @@ unsafe fn add_interface(ce: *mut zend_class_entry, iface: *mut zend_class_entry)
         return;
     }
     let count = (*ce).num_interfaces as usize;
-    let list = erealloc(
+    // The interface list lives as long as the class: persistent, never swept with a request.
+    let list = __zend_realloc(
         (*ce).interfaces_u.interfaces.cast::<c_void>(),
         (count + 1) * std::mem::size_of::<*mut zend_class_entry>(),
     )
@@ -553,10 +562,14 @@ pub unsafe extern "C" fn zend_declare_typed_property(
         } else {
             (*slot).u1.type_info = IS_NULL as u32;
         }
+        let mut property = StaticProperty { slot, default: zval::UNDEF };
+        copy(&mut property.default, slot);
         // A redeclaration replaces the previous default, which php-src releases.
-        if let Some(previous) = STATICS.get().get_or_insert_with(HashMap::new).insert((ce as usize, bytes(name).to_vec()), slot) {
-            zval_ptr_dtor(previous);
-            crate::alloc::free(previous.cast());
+        if let Some(previous) = STATICS.get().get_or_insert_with(HashMap::new).insert((ce as usize, bytes(name).to_vec()), property) {
+            let StaticProperty { slot, mut default } = previous;
+            zval_ptr_dtor(slot);
+            zval_ptr_dtor(&mut default);
+            crate::alloc::free(slot.cast());
         }
         return info;
     }
@@ -686,12 +699,40 @@ unsafe fn static_slot(scope: *mut zend_class_entry, name: &[u8]) -> *mut zval {
     let statics = STATICS.get().get_or_insert_with(HashMap::new);
     let mut current = scope;
     while !current.is_null() {
-        if let Some(slot) = statics.get(&(current as usize, name.to_vec())) {
-            return *slot;
+        if let Some(property) = statics.get(&(current as usize, name.to_vec())) {
+            return property.slot;
         }
         current = (*current).parent_u.parent;
     }
     ptr::null_mut()
+}
+
+/// php-src's `zend_cleanup_internal_classes`: the finished request's static property values are
+/// released and every one starts the next request from its declared default. A value a request
+/// stored is request memory, so it must be gone before the request heap is swept.
+pub unsafe fn reset_static_properties() {
+    // Detached first: releasing a value may run extension code that reads another static.
+    let mut stale = Vec::new();
+    for property in STATICS.get().get_or_insert_with(HashMap::new).values_mut() {
+        stale.push(ptr::read(property.slot));
+        copy(property.slot, &mut property.default);
+    }
+    for mut value in stale {
+        zval_ptr_dtor(&mut value);
+    }
+}
+
+/// Points every static property a teardown callback wrote after `reset_static_properties` back at
+/// its default, releasing nothing: the heap sweep that follows frees what it held, and no extension
+/// code may run any more.
+pub unsafe fn discard_static_values() {
+    for property in STATICS.get().get_or_insert_with(HashMap::new).values_mut() {
+        let (slot, default) = (property.slot, &mut property.default);
+        let unchanged = (*slot).u1.type_info == default.u1.type_info && (*slot).value.lval == default.value.lval;
+        if !unchanged {
+            copy(slot, default);
+        }
+    }
 }
 
 /// Returns the zval slot of a static property, throwing `Error: Access to undeclared static

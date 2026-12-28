@@ -121,9 +121,14 @@ pub unsafe extern "C" fn elephc_php_ext_ini(name: *const c_char, value: *const c
 /// `elephc_zend_protected_call`.
 unsafe extern "C" fn boot_trampoline(module: *mut c_void, booted: *mut c_void) {
     let module = module.cast::<zend_module_entry>();
+    // MINIT's allocations outlive every request; the module starts inside a running request, whose
+    // RINIT allocations are request ones again.
+    crate::alloc::set_request_recording(false);
     let registered = crate::module::zend_register_internal_module(module);
     let mut ok = false;
-    if !registered.is_null() && crate::module::zend_startup_module_ex(registered) == SUCCESS {
+    let started = !registered.is_null() && crate::module::zend_startup_module_ex(registered) == SUCCESS;
+    crate::alloc::set_request_recording(true);
+    if started {
         HOSTED.get().push(registered);
         ok = request_startup(registered);
         if ok {
@@ -148,19 +153,43 @@ static HOSTED: Global<Vec<*mut zend_module_entry>> = Global::new(Vec::new());
 /// Hosted modules whose request startup (RINIT) has run and whose request
 /// shutdown (RSHUTDOWN) has not, in start order.
 static IN_REQUEST: Global<Vec<*mut zend_module_entry>> = Global::new(Vec::new());
+/// Hosted modules whose RSHUTDOWN has run and whose post-deactivation has not, in start order:
+/// the request is being torn down (objects, resources, INI) between the two.
+static DEACTIVATING: Global<Vec<*mut zend_module_entry>> = Global::new(Vec::new());
 
 /// What `lifecycle_trampoline` runs.
 const PHASE_REQUEST_SHUTDOWN: usize = 0;
 const PHASE_REQUEST_STARTUP: usize = 1;
 const PHASE_MODULE_SHUTDOWN: usize = 2;
+const PHASE_REQUEST_DEACTIVATE: usize = 3;
+
+/// The steps of request deactivation, in order; php-src's `php_request_shutdown` runs each in its
+/// own `zend_try`, so a fatal error in one never skips the next. Each step that runs extension code
+/// first detaches what it releases from the engine: a fatal error there may leave values
+/// unreleased, but nothing the engine keeps still points at them when the heap is swept.
+const DEACTIVATE_CLOSE_RESOURCES: usize = 0;
+const DEACTIVATE_RESET_STATICS: usize = 1;
+const DEACTIVATE_REMOVE_CONSTANTS: usize = 2;
+const DEACTIVATE_RESET_SYMBOLS: usize = 3;
+const DEACTIVATE_FREE_OBJECTS: usize = 4;
+const DEACTIVATE_RESTORE_INI: usize = 5;
+const DEACTIVATE_POST_DEACTIVATE: usize = 6;
+const DEACTIVATE_CLEAR_EXCEPTION: usize = 7;
+const DEACTIVATE_SWEEP_HEAP: usize = 8;
 
 /// Bailout-protected body of one lifecycle phase over the hosted modules, as
-/// php-src orders them: request shutdown (RSHUTDOWN, then the post-deactivate
-/// hooks) walks the modules that are in a request in reverse start order,
-/// request startup (RINIT) walks every hosted module in start order, and module
-/// shutdown (MSHUTDOWN, then the globals destructors) walks them in reverse.
-/// A phase a fatal error interrupts stops there, as in PHP.
-unsafe extern "C" fn lifecycle_trampoline(phase: *mut c_void, _unused: *mut c_void) {
+/// php-src's `php_request_shutdown` orders them:
+/// - request shutdown runs RSHUTDOWN on the modules in the request, in reverse start order;
+/// - the caller then releases the request's objects (the program's hosting tables);
+/// - request deactivation (`zend_deactivate`, then `zend_post_deactivate_modules`, then
+///   `shutdown_memory_manager`) closes the regular resources, restores the INI directives the
+///   request changed, runs the post-deactivate hooks in reverse start order, and frees the
+///   request allocations left behind;
+/// - request startup (RINIT) walks every hosted module in start order;
+/// - module shutdown (MSHUTDOWN, then the globals destructors) walks them in reverse.
+/// A phase a fatal error interrupts stops there, as in PHP; request shutdown and deactivation
+/// run each step in its own bailout frame instead (`shut_down_request`, `deactivate_request`).
+unsafe extern "C" fn lifecycle_trampoline(phase: *mut c_void, step: *mut c_void) {
     let call = |module: *mut zend_module_entry, handler: module_func_t| {
         if let Some(handler) = handler {
             crate::module::with_module(module, || {
@@ -170,19 +199,44 @@ unsafe extern "C" fn lifecycle_trampoline(phase: *mut c_void, _unused: *mut c_vo
     };
     match phase as usize {
         PHASE_REQUEST_SHUTDOWN => {
-            let modules = std::mem::take(IN_REQUEST.get());
-            for &module in modules.iter().rev() {
-                call(module, (*module).request_shutdown_func);
+            let module = step.cast::<zend_module_entry>();
+            call(module, (*module).request_shutdown_func);
+        }
+        PHASE_REQUEST_DEACTIVATE => match step as usize {
+            // `shutdown_executor`: every resource the request left open is closed, then the
+            // objects no wrapper released are freed.
+            DEACTIVATE_CLOSE_RESOURCES => crate::api::close_regular_resources(),
+            DEACTIVATE_RESET_STATICS => crate::class::reset_static_properties(),
+            DEACTIVATE_REMOVE_CONSTANTS => crate::constants::remove_request_constants(),
+            DEACTIVATE_RESET_SYMBOLS => {
+                // The request's symbol table goes with it: `init_executor` makes a new one.
+                let symbols = &mut eg().symbol_table as *mut HashTable;
+                let mut finished = ptr::read(symbols);
+                hash::init(symbols, 8, Some(zval_ptr_dtor), false);
+                hash::zend_hash_destroy(&mut finished);
             }
-            for &module in modules.iter().rev() {
-                if let Some(post_deactivate) = (*module).post_deactivate_func {
-                    crate::module::with_module(module, || post_deactivate());
+            DEACTIVATE_FREE_OBJECTS => free_held_objects(),
+            // `zend_deactivate`: the INI directives the request changed go back to their
+            // configured values.
+            DEACTIVATE_RESTORE_INI => crate::ini::zend_ini_deactivate(),
+            DEACTIVATE_POST_DEACTIVATE => {
+                let modules = std::mem::take(DEACTIVATING.get());
+                for &module in modules.iter().rev() {
+                    if let Some(post_deactivate) = (*module).post_deactivate_func {
+                        crate::module::with_module(module, || post_deactivate());
+                    }
                 }
             }
-            // php-src's request shutdown then closes every resource the request left open.
-            crate::api::close_regular_resources();
-        }
+            // An exception a shutdown hook left pending goes with its request.
+            DEACTIVATE_CLEAR_EXCEPTION => crate::exception::zend_clear_exception(),
+            // `shutdown_memory_manager`: what the request allocated and did not free goes now.
+            _ => {
+                discard_request_state();
+                crate::alloc::sweep_request_heap();
+            }
+        },
         PHASE_REQUEST_STARTUP => {
+            crate::alloc::set_request_recording(true);
             for &module in HOSTED.get().clone().iter() {
                 if !request_startup(module) {
                     // php-src's `zend_activate_modules`: warn, then end the process. The module
@@ -219,31 +273,124 @@ unsafe extern "C" fn lifecycle_trampoline(phase: *mut c_void, _unused: *mut c_vo
 
 /// Runs one lifecycle phase inside a bailout frame.
 unsafe fn run_lifecycle(phase: usize) {
-    elephc_zend_protected_call(
-        Some(lifecycle_trampoline),
-        phase as *mut c_void,
-        ptr::null_mut(),
-        &mut eg().bailout,
-    );
+    run_step(phase, ptr::null_mut());
 }
 
-/// Ends the request that finished in a long-lived process (a `--web` worker serving one request
-/// after another): request shutdown (RSHUTDOWN) for every module in it. The worker calls it once
-/// the request's destructors have run and before its memory is released, as php-src does.
-/// Does nothing before any hosted extension has started, or twice for one request.
+/// Runs one step of a lifecycle phase inside its own bailout frame.
+unsafe fn run_step(phase: usize, step: *mut c_void) {
+    elephc_zend_protected_call(Some(lifecycle_trampoline), phase as *mut c_void, step, &mut eg().bailout);
+}
+
+/// Request shutdown: RSHUTDOWN for every module in the request, in reverse start order, each in its
+/// own bailout frame as php-src's `zend_deactivate_modules` runs them. The modules await
+/// deactivation from the start, so a fatal RSHUTDOWN never cancels it.
+///
+/// The regular resources close here too, before the caller releases the request's objects:
+/// `shutdown_executor` runs `zend_close_rsrc_list` before
+/// `zend_objects_store_free_object_storage`, so a resource destructor still finds the objects it
+/// refers to, and a `free_obj` handler finds its resources closed. Deactivation's own close step
+/// then finds nothing left open.
+unsafe fn shut_down_request() {
+    let modules = std::mem::take(IN_REQUEST.get());
+    DEACTIVATING.get().extend(modules.iter().copied());
+    for &module in modules.iter().rev() {
+        run_step(PHASE_REQUEST_SHUTDOWN, module.cast());
+    }
+    run_step(PHASE_REQUEST_DEACTIVATE, DEACTIVATE_CLOSE_RESOURCES as *mut c_void);
+}
+
+/// Request deactivation, one bailout frame per step.
+unsafe fn deactivate_request() {
+    // The program released its hosting tables, and with them the callables hosted closures name: a
+    // closure freed or called from here on must not dispatch into them. One the sweep frees must not
+    // stay known by its address either, which the next request may reuse.
+    closures().clear();
+    for step in DEACTIVATE_CLOSE_RESOURCES..=DEACTIVATE_SWEEP_HEAP {
+        // A directive a later step's callback changed is restored through its handler too, before
+        // the sweep: the module variable the handler sets may point at the request's string.
+        if step == DEACTIVATE_SWEEP_HEAP {
+            restore_ini();
+        }
+        run_step(PHASE_REQUEST_DEACTIVATE, step as *mut c_void);
+        if step == DEACTIVATE_RESTORE_INI {
+            restore_ini();
+        }
+    }
+}
+
+/// Restores the INI directives still changed. php-src protects each directive's handler: one that
+/// ends in a fatal error does not keep the others from being restored. Every run restores at least
+/// one, so this ends.
+unsafe fn restore_ini() {
+    while crate::ini::has_runtime_changes() {
+        run_step(PHASE_REQUEST_DEACTIVATE, DEACTIVATE_RESTORE_INI as *mut c_void);
+    }
+}
+
+/// Last thing before the request heap is swept: drops every engine pointer into it. The steps
+/// before released each kind of state in php-src's order, but the extension code they ran (a
+/// `free_obj`, an INI handler, a post-deactivate hook) may have written some of it again. This runs
+/// no extension code, so nothing can write after it; the sweep frees what is dropped here.
+unsafe fn discard_request_state() {
+    crate::class::discard_static_values();
+    crate::constants::detach_request_constants();
+    hash::init(&mut eg().symbol_table, 8, Some(zval_ptr_dtor), false);
+    // Closed long ago, but only now can nothing release a reference to one any more.
+    crate::api::destroy_regular_resources();
+    held().clear();
+    // Iterations a fatal error or `exit()` interrupted: their iterators go with the sweep.
+    iterations().clear();
+    *CALLBACK_MARKER.get() = ptr::null_mut();
+    *CALLBACK_THREW.get() = false;
+    let executor = eg();
+    executor.exception = ptr::null_mut();
+    executor.prev_exception = ptr::null_mut();
+    executor.current_execute_data = ptr::null_mut();
+    executor.error_handling = EH_NORMAL;
+    executor.exception_class = ptr::null_mut();
+    executor.user_error_handler = zval::UNDEF;
+    executor.user_exception_handler = zval::UNDEF;
+    executor.filename_override = ptr::null_mut();
+    crate::startup::cg().compiled_filename = ptr::null_mut();
+    // A walk position is found by its table's address, which the next request may reuse.
+    CURSORS.get().fill(Cursor { table: ptr::null_mut(), index: 0, slot: 0, used: 0 });
+}
+
+/// Ends the request that finished: request shutdown (RSHUTDOWN) for every module in it, then the
+/// request's open resources close (`shut_down_request`). The
+/// program calls it once the request's destructors have run and before it releases the request's
+/// objects; `elephc_php_ext_request_deactivate` follows once they are gone, as php-src orders
+/// `zend_deactivate_modules` before `zend_deactivate`. Does nothing before any hosted extension
+/// has started, or twice for one request.
 /// c: hidden
 #[no_mangle]
 pub unsafe extern "C" fn elephc_php_ext_request_shutdown() {
     if HOSTED.get().is_empty() {
         return;
     }
-    run_lifecycle(PHASE_REQUEST_SHUTDOWN);
+    shut_down_request();
     // The next request takes its own start time, as php-src's `sapi_activate` resets it.
     (*ptr::addr_of_mut!(crate::startup::sapi_globals)).global_request_time = 0.0;
 }
 
+/// Finishes tearing down the request after the program released its objects: the objects nobody
+/// released are freed, the INI directives the request changed are restored, the post-deactivate hooks run and
+/// the request's leftover allocations are freed, in php-src's order. Does nothing when no request
+/// is being torn down.
+/// c: hidden
+#[no_mangle]
+pub unsafe extern "C" fn elephc_php_ext_request_deactivate() {
+    // Only a request RSHUTDOWN ended is torn down: a stray call must not close the resources,
+    // restore the INI or sweep the heap of a request still running.
+    if HOSTED.get().is_empty() || DEACTIVATING.get().is_empty() {
+        return;
+    }
+    deactivate_request();
+}
+
 /// Begins the next request in a long-lived process: request startup (RINIT) for every hosted
-/// module, so per-request extension state never crosses requests. Does nothing before any hosted
+/// module, so per-request extension state never crosses requests. A previous request whose
+/// deactivation the program did not reach is finished first. Does nothing before any hosted
 /// extension has started.
 /// c: hidden
 #[no_mangle]
@@ -251,20 +398,31 @@ pub unsafe extern "C" fn elephc_php_ext_request_startup() {
     if HOSTED.get().is_empty() || !IN_REQUEST.get().is_empty() {
         return;
     }
+    if !DEACTIVATING.get().is_empty() {
+        deactivate_request();
+    }
     run_lifecycle(PHASE_REQUEST_STARTUP);
 }
 
-/// The compiled program is about to terminate: the request ends (RSHUTDOWN) and
-/// then the modules shut down (MSHUTDOWN), in php-src's order. Called by every
-/// exit path after output buffers are flushed; calling it again is harmless.
+/// The compiled program is about to terminate: the request ends (RSHUTDOWN, then deactivation)
+/// and then the modules shut down (MSHUTDOWN), in php-src's order. Called by every exit path
+/// after output buffers are flushed; a phase the epilogue already ran finds nothing left to do.
 /// c: hidden
 #[no_mangle]
 pub unsafe extern "C" fn elephc_php_ext_exit_hook() {
     if HOSTED.get().is_empty() {
         return;
     }
-    run_lifecycle(PHASE_REQUEST_SHUTDOWN);
+    shut_down_request();
+    if !DEACTIVATING.get().is_empty() {
+        deactivate_request();
+    }
     run_lifecycle(PHASE_MODULE_SHUTDOWN);
+    // A fatal error while the request or the modules shut down ends the process with status 255,
+    // as php-src's `EG(exit_status)` does, whatever status the program was leaving with.
+    if eg().exit_status == 255 {
+        std::process::exit(255);
+    }
 }
 
 /// Registers and starts `module` (MINIT, then RINIT) the first time it is
@@ -967,9 +1125,31 @@ unsafe fn held() -> &'static mut std::collections::HashMap<u32, (*mut zend_objec
     HELD.get().get_or_insert_with(Default::default)
 }
 
+/// Frees the objects wrappers still hold as the request is torn down (a wrapper the program
+/// leaked, or kept alive past its cleanup), as php-src's `zend_objects_store_free_object_storage`
+/// frees every live object before the memory manager reclaims the request heap: newest first, each
+/// object's free handler runs once, with no destructor. Its memory goes with the request heap sweep,
+/// as in php-src: a later free handler, hook or pending exception may still hold a reference to it.
+/// A wrapper that releases its object later finds no handle and does nothing.
+unsafe fn free_held_objects() {
+    let mut objects: Vec<(u32, *mut zend_object)> = held().drain().map(|(handle, (object, _))| (handle, object)).collect();
+    objects.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+    for &(_, object) in &objects {
+        let flags = &mut (*object).gc.u.type_info;
+        if *flags & IS_OBJ_FREE_CALLED != 0 {
+            continue;
+        }
+        *flags |= IS_OBJ_DESTRUCTOR_CALLED | IS_OBJ_FREE_CALLED;
+        (*object).gc.refcount += 1;
+        if let Some(free_obj) = (*(*object).handlers).free_obj {
+            free_obj(object);
+        }
+    }
+}
+
 /// Records one more wrapper reference to `object` (the caller already
 /// counted it in the object's refcount) and returns its handle.
-unsafe fn hold(object: *mut zend_object) -> i64 {
+pub(crate) unsafe fn hold(object: *mut zend_object) -> i64 {
     let entry = held().entry((*object).handle).or_insert((object, 0));
     entry.1 += 1;
     i64::from((*object).handle)
@@ -1690,11 +1870,16 @@ pub unsafe extern "C" fn elephc_php_ext_set_dispatcher(dispatcher: Dispatcher) {
 pub unsafe extern "C" fn elephc_php_ext_call_arg_callable(handle: *mut c_void, index: i64, slot: i64) -> i64 {
     let call = handle.cast::<Call>();
     let arg = frame_arg((*call).frame, index as u32 + 1);
+    set_obj(arg, new_hosted_closure(slot));
+    CALL_OK
+}
+
+/// A `Closure` standing for the program callable in `slot`.
+pub(crate) unsafe fn new_hosted_closure(slot: i64) -> *mut zend_object {
     let object = crate::object::zend_objects_new(crate::class::zend_ce_closure);
     (*object).handlers = closure_handlers();
     closures().insert(object as usize, slot);
-    set_obj(arg, object);
-    CALL_OK
+    object
 }
 
 /// Runs a hosted closure for `zend_call_function`. `None` when the callable is

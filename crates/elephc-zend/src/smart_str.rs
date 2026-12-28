@@ -31,9 +31,15 @@ fn new_len(len: usize) -> usize {
 /// the first buffer when none exists.
 #[no_mangle]
 pub unsafe extern "C" fn smart_str_erealloc(str: *mut smart_str, len: usize) {
+    grow(str, len, false);
+}
+
+/// Body of `smart_str_erealloc` and `smart_str_realloc`: a first buffer is persistent or belongs to
+/// the request, and growing keeps it so (`erealloc` follows a recorded block and records no other).
+unsafe fn grow(str: *mut smart_str, len: usize, persistent: bool) {
     if (*str).s.is_null() {
         (*str).a = if len <= START_LEN { START_LEN } else { new_len(len) };
-        (*str).s = zend_string_alloc((*str).a, false);
+        (*str).s = zend_string_alloc((*str).a, persistent);
         (*(*str).s).len = 0;
     } else {
         (*str).a = new_len(len);
@@ -44,22 +50,22 @@ pub unsafe extern "C" fn smart_str_erealloc(str: *mut smart_str, len: usize) {
     }
 }
 
-/// `smart_str_realloc`: persistent spelling of `smart_str_erealloc`; both behave the same here.
+/// `smart_str_realloc`: persistent spelling of `smart_str_erealloc`: the buffer outlives the request.
 #[no_mangle]
 pub unsafe extern "C" fn smart_str_realloc(str: *mut smart_str, len: usize) {
-    smart_str_erealloc(str, len);
+    grow(str, len, true);
 }
 
 /// Makes room for `len` more bytes; returns the new length.
 #[no_mangle]
-pub unsafe extern "C" fn smart_str_alloc(str: *mut smart_str, len: usize, _persistent: bool) -> usize {
+pub unsafe extern "C" fn smart_str_alloc(str: *mut smart_str, len: usize, persistent: bool) -> usize {
     if (*str).s.is_null() {
-        smart_str_erealloc(str, len);
+        grow(str, len, persistent);
         return len;
     }
     let total = len + (*(*str).s).len;
     if total >= (*str).a {
-        smart_str_erealloc(str, total);
+        grow(str, total, persistent);
     }
     total
 }
@@ -286,20 +292,26 @@ pub unsafe extern "C" fn smart_str_append_zval(dest: *mut smart_str, value: *con
 /// `_smart_string_alloc`: allocates or grows a `smart_string` buffer to fit `len` more bytes.
 #[no_mangle]
 pub unsafe extern "C" fn _smart_string_alloc(str: *mut smart_string, len: usize) {
+    grow_string(str, len, false);
+}
+
+/// Body of `_smart_string_alloc` and its persistent spelling; see `grow`.
+unsafe fn grow_string(str: *mut smart_string, len: usize, persistent: bool) {
     if (*str).c.is_null() {
         (*str).len = 0;
         (*str).a = if len <= 255 { 255 } else { len + 128 };
-        (*str).c = crate::alloc::alloc((*str).a + 1).cast();
+        (*str).c = crate::alloc::record_unless_persistent(crate::alloc::alloc((*str).a + 1), persistent).cast();
     } else {
         (*str).a = (*str).len + len + 128;
         (*str).c = crate::alloc::erealloc((*str).c.cast::<c_void>(), (*str).a + 1).cast();
     }
 }
 
-/// `_smart_string_alloc_persistent`: persistent spelling of `_smart_string_alloc`.
+/// `_smart_string_alloc_persistent`: persistent spelling of `_smart_string_alloc`: the buffer
+/// outlives the request.
 #[no_mangle]
 pub unsafe extern "C" fn _smart_string_alloc_persistent(str: *mut smart_string, len: usize) {
-    _smart_string_alloc(str, len);
+    grow_string(str, len, true);
 }
 
 /// `smart_string_alloc_repeated`: growth helper for repeated appends; same as
@@ -312,9 +324,9 @@ pub unsafe extern "C" fn smart_string_alloc_repeated(str: *mut smart_string, len
 /// `smart_string_alloc`: ensures a `smart_string` has room for `len` more bytes, growing it only
 /// when needed.
 #[no_mangle]
-pub unsafe extern "C" fn smart_string_alloc(str: *mut smart_string, len: usize, _persistent: bool) {
+pub unsafe extern "C" fn smart_string_alloc(str: *mut smart_string, len: usize, persistent: bool) {
     if (*str).c.is_null() || len >= (*str).a - (*str).len {
-        _smart_string_alloc(str, len);
+        grow_string(str, len, persistent);
     }
 }
 

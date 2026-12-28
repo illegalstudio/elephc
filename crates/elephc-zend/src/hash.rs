@@ -92,7 +92,12 @@ unsafe fn is_undef(p: *const Bucket) -> bool {
 /// Allocates storage for `size` buckets with all slots empty.
 unsafe fn allocate(ht: *mut HashTable, size: u32) {
     let mask = (size as u32).wrapping_mul(2).wrapping_neg();
-    let block = alloc(hash_size(mask) + size as usize * std::mem::size_of::<Bucket>());
+    // A request table's storage goes with its request when nobody destroyed the table.
+    let persistent = (*ht).gc.u.type_info & GC_PERSISTENT != 0;
+    let block = crate::alloc::record_unless_persistent(
+        alloc(hash_size(mask) + size as usize * std::mem::size_of::<Bucket>()),
+        persistent,
+    );
     ptr::write_bytes(block.cast::<u8>(), 0xff, hash_size(mask));
     (*ht).nTableMask = mask;
     (*ht).nTableSize = size;
@@ -598,7 +603,8 @@ pub unsafe extern "C" fn zend_symtable_clean(ht: *mut HashTable) {
 /// A new PHP array (values released with `zval_ptr_dtor`).
 #[no_mangle]
 pub unsafe extern "C" fn _zend_new_array(size: u32) -> *mut HashTable {
-    let ht = crate::alloc::alloc_struct::<HashTable>();
+    let ht = crate::alloc::record_unless_persistent(crate::alloc::alloc_struct::<HashTable>().cast(), false)
+        .cast::<HashTable>();
     _zend_hash_init(ht, size, Some(zval_ptr_dtor), false);
     ht
 }
@@ -1266,9 +1272,10 @@ unsafe fn zv_ptr(zv: *mut zval) -> *mut c_void {
 }
 
 /// Allocates `size` bytes with the engine allocator and copies `data` into them; used by the
-/// `*_mem` inserts.
-unsafe fn mem_copy(data: *mut c_void, size: usize) -> *mut c_void {
-    let p = alloc(size);
+/// `*_mem` inserts. As php-src's `pemalloc`, the copy lasts as long as the table: one in a request
+/// table goes with its request.
+unsafe fn mem_copy(ht: *const HashTable, data: *mut c_void, size: usize) -> *mut c_void {
+    let p = crate::alloc::record_unless_persistent(alloc(size), (*ht).gc.u.type_info & GC_PERSISTENT != 0);
     ptr::copy_nonoverlapping(data.cast::<u8>(), p.cast::<u8>(), size);
     p
 }
@@ -1378,17 +1385,17 @@ pub unsafe extern "C" fn zend_hash_next_index_insert_ptr(ht: *mut HashTable, pDa
 #[no_mangle]
 pub unsafe extern "C" fn zend_hash_add_mem(ht: *mut HashTable, key: *mut zend_string, pData: *mut c_void, size: usize) -> *mut c_void {
     let mut placeholder = ptr_zval(ptr::null_mut());
-    fill_mem(zend_hash_add(ht, key, &mut placeholder), pData, size)
+    fill_mem(ht, zend_hash_add(ht, key, &mut placeholder), pData, size)
 }
 
 /// Completes a `*_add_mem` insert as php-src does: the slot was added holding a NULL pointer, and
 /// only then is the copy made, so a refused add (the key exists) allocates nothing. NULL when
 /// `slot` is NULL.
-unsafe fn fill_mem(slot: *mut zval, data: *mut c_void, size: usize) -> *mut c_void {
+unsafe fn fill_mem(ht: *const HashTable, slot: *mut zval, data: *mut c_void, size: usize) -> *mut c_void {
     if slot.is_null() {
         return ptr::null_mut();
     }
-    (*slot).value.ptr = mem_copy(data, size);
+    (*slot).value.ptr = mem_copy(ht, data, size);
     (*slot).value.ptr
 }
 
@@ -1402,7 +1409,7 @@ pub unsafe extern "C" fn zend_hash_str_add_mem(
     size: usize,
 ) -> *mut c_void {
     let mut placeholder = ptr_zval(ptr::null_mut());
-    fill_mem(zend_hash_str_add(ht, str, len, &mut placeholder), pData, size)
+    fill_mem(ht, zend_hash_str_add(ht, str, len, &mut placeholder), pData, size)
 }
 
 /// Copies `size` bytes and stores the copy under a `zend_string` key, replacing any existing value.
@@ -1413,7 +1420,7 @@ pub unsafe extern "C" fn zend_hash_update_mem(
     pData: *mut c_void,
     size: usize,
 ) -> *mut c_void {
-    zend_hash_update_ptr(ht, key, mem_copy(pData, size))
+    zend_hash_update_ptr(ht, key, mem_copy(ht, pData, size))
 }
 
 /// Copies `size` bytes and stores the copy under a C-string key, replacing any existing value.
@@ -1425,20 +1432,20 @@ pub unsafe extern "C" fn zend_hash_str_update_mem(
     pData: *mut c_void,
     size: usize,
 ) -> *mut c_void {
-    zend_hash_str_update_ptr(ht, str, len, mem_copy(pData, size))
+    zend_hash_str_update_ptr(ht, str, len, mem_copy(ht, pData, size))
 }
 
 /// Copies `size` bytes and stores the copy under integer key `h`, replacing any existing value.
 #[no_mangle]
 pub unsafe extern "C" fn zend_hash_index_update_mem(ht: *mut HashTable, h: zend_ulong, pData: *mut c_void, size: usize) -> *mut c_void {
-    zend_hash_index_update_ptr(ht, h, mem_copy(pData, size))
+    zend_hash_index_update_ptr(ht, h, mem_copy(ht, pData, size))
 }
 
 /// Copies `size` bytes and appends the copy under the next free integer key.
 #[no_mangle]
 pub unsafe extern "C" fn zend_hash_next_index_insert_mem(ht: *mut HashTable, pData: *mut c_void, size: usize) -> *mut c_void {
     let mut placeholder = ptr_zval(ptr::null_mut());
-    fill_mem(zend_hash_next_index_insert(ht, &mut placeholder), pData, size)
+    fill_mem(ht, zend_hash_next_index_insert(ht, &mut placeholder), pData, size)
 }
 
 /// Returns the raw pointer stored at the iteration position `pos`, or null past the end.
