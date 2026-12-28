@@ -728,6 +728,29 @@ fn untyped_property_value_needs_nullable_storage(val_ty: &PhpType) -> bool {
     )
 }
 
+/// Returns whether a boxed write must widen an untyped property slot holding inline scalar
+/// storage (`T` or the nullable `?T`).
+///
+/// `type_accepts` lets `mixed` flow into any type, which suits a declared contract that is
+/// checked at runtime. An untyped slot has no such contract: `$h->v = $o->n(1)` through a
+/// boxed override family would cast a string result to the `int` an earlier write inferred.
+/// Compiler-injected classes are the caller's exception; the runtime reads their raw slots.
+pub(in crate::types::checker) fn boxed_write_widens_scalar_slot(current: &PhpType, val_ty: &PhpType) -> bool {
+    let is_scalar = |ty: &PhpType| {
+        matches!(
+            ty,
+            PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Str
+        )
+    };
+    *val_ty == PhpType::Mixed
+        && match current {
+            PhpType::Union(members) => {
+                members.iter().all(|member| *member == PhpType::Void || is_scalar(member))
+            }
+            _ => is_scalar(current),
+        }
+}
+
 /// Computes the refined stored type for an untyped property after a write, shared by the
 /// instance and static property refinement paths. Returns `None` when the type is unchanged.
 /// Other incompatible writes widen the slot to `Mixed`, preserving both earlier and later
@@ -875,17 +898,21 @@ fn refine_object_property_type(
                 .unwrap_or_else(|| class_name.to_string());
             checker.null_written_properties.insert((declaring, property.to_string()));
         }
-        let Some(refined_ty) = refined_untyped_property_assignment_type(
-            checker,
-            &class_info.properties[slot].1,
-            val_ty,
-            definitely_initialized,
-            checker.method_property_refinements.as_ref().is_none_or(|slots|
-                slots.contains(&(class_name.to_string(), slot))),
-        ) else {
-            return;
-        };
-        refined_ty
+        if !class_info.is_internal && boxed_write_widens_scalar_slot(&class_info.properties[slot].1, val_ty) {
+            PhpType::Mixed
+        } else {
+            let Some(refined_ty) = refined_untyped_property_assignment_type(
+                checker,
+                &class_info.properties[slot].1,
+                val_ty,
+                definitely_initialized,
+                checker.method_property_refinements.as_ref().is_none_or(|slots|
+                    slots.contains(&(class_name.to_string(), slot))),
+            ) else {
+                return;
+            };
+            refined_ty
+        }
     };
     update_inherited_property_slot_type(checker, class_name, property, refined_ty);
 }

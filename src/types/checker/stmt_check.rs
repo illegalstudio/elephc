@@ -19,6 +19,7 @@ mod switch_storage;
 mod narrowing;
 pub(super) use narrowing::type_is_definitely_non_null;
 
+pub(super) use assignments::boxed_write_widens_scalar_slot;
 pub(super) use assignments::expr_is_string_offset_target;
 
 use std::collections::HashSet;

@@ -138,6 +138,7 @@ impl Checker {
             CallableTarget::StaticMethod { receiver, method } => {
 
                 let method_key = crate::names::php_symbol_key(method);
+                self.record_method_return_reader(&method_key);
 
                 // A receiver written `Box<int>::of()` names `Box` until instantiation renames
                 // it, and this pass can run on a generic function's template body — which is
@@ -250,6 +251,7 @@ impl Checker {
             }
             CallableTarget::Method { object, method } => {
                 let method_key = crate::names::php_symbol_key(method);
+                self.record_method_return_reader(&method_key);
                 let object_ty = self.infer_type(object, env)?;
                 match object_ty {
                     PhpType::Object(class_name) => {

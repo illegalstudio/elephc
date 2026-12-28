@@ -131,7 +131,7 @@ fn diagnostic_help(
                     .to_string(),
             );
         }
-        CompileErrorKind::General => {}
+        CompileErrorKind::General | CompileErrorKind::StorageMismatch => {}
     }
 
     if let Some(rest) = message

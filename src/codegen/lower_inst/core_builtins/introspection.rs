@@ -130,7 +130,10 @@ pub(super) fn lower_get_defined_functions(
         .module
         .functions
         .iter()
-        .filter(|function| !function.flags.is_synthetic && !function.flags.is_main)
+        // Compiler-generated bodies (method adapters among them) are not user functions.
+        .filter(|function| {
+            !function.flags.is_synthetic && !function.flags.is_internal && !function.flags.is_main
+        })
         .filter(|function| {
             let key = php_symbol_key(function.name.trim_start_matches('\\'));
             !internal_keys.contains(&key)
