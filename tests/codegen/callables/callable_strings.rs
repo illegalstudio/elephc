@@ -378,8 +378,9 @@ echo $r;
 
 /// `opendir()` and `popen()` are callable through every callable form — first-class callable,
 /// run-time string name, and `call_user_func()` — like `dir()`, and their resource result is
-/// closed by `closedir()`/`pclose()` exactly as on a direct call (#3220). Expected output
-/// captured from `php -n` 8.5.10; the harness runs each fixture in a fresh working directory.
+/// closed by `closedir()`/`pclose()` exactly as on a direct call (#3220). Directory entries are
+/// collected and sorted before asserting, because readdir order is filesystem-dependent. Expected
+/// output captured from `php -n` 8.5.10; the harness runs each fixture in a fresh working directory.
 #[test]
 fn test_opendir_and_popen_work_through_callable_wrappers() {
     let out = compile_and_run(
@@ -389,7 +390,10 @@ touch("d3220/a.txt");
 $f = opendir(...);
 $h = $f("d3220");
 var_dump(is_resource($h), get_resource_type($h));
-var_dump(readdir($h));
+$names = [];
+while (($e = readdir($h)) !== false) { $names[] = $e; }
+sort($names);
+echo implode(",", $names), "\n";
 closedir($h);
 var_dump(is_resource($h));
 $g = $argc > 0 ? "opendir" : "is_int";
@@ -409,7 +413,7 @@ closedir($r);
         out,
         r#"bool(true)
 string(6) "stream"
-string(1) "."
+.,..,a.txt
 bool(false)
 bool(true)
 bool(true)

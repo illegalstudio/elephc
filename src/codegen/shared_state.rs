@@ -19,7 +19,10 @@
 //!   trailing id keeps two functions with similar names from emitting the same label.
 
 use crate::codegen::callable_dispatch::{RuntimeCallableCase, RuntimeStaticMethodCallableCase};
-use crate::ir::{CoreBuiltinOp, Function, Immediate, Module, Op, RuntimeCallTarget, RuntimeFnId};
+use crate::ir::{
+    CoreBuiltinOp, Function, Immediate, Module, Op, ResourceCleanupKind, RuntimeCallTarget,
+    RuntimeFnId,
+};
 use crate::types::{FunctionSig, PhpType};
 
 mod module_runtime;
@@ -31,6 +34,8 @@ pub(crate) struct GeneratedRuntimeFeatures {
     pub(crate) handler_state: bool,
     pub(crate) object_clone: bool,
     pub(crate) addcslashes: bool,
+    pub(crate) popen_resource: bool,
+    pub(crate) directory_resource: bool,
 }
 
 /// Module-wide artifacts emitted once and reused by every function lowering context.
@@ -252,6 +257,19 @@ impl SharedCodegenState {
                         target == Some(RuntimeFnId::CloneWith);
                     self.generated_runtime_features.addcslashes |=
                         target == Some(RuntimeFnId::Addcslashes);
+                    // A wrapper built for a runtime-supplied name can be the ONLY producer of
+                    // an `opendir()`/`popen()` resource in a program; carry its cleanup kind so
+                    // the scope-exit arms are emitted even when the EIR scan saw no direct
+                    // call, or the boxed handle would be freed without closedir/pclose.
+                    match target.and_then(|t| t.resource_cleanup_kind()) {
+                        Some(ResourceCleanupKind::PopenPipe) => {
+                            self.generated_runtime_features.popen_resource = true
+                        }
+                        Some(ResourceCleanupKind::Directory) => {
+                            self.generated_runtime_features.directory_resource = true
+                        }
+                        Some(ResourceCleanupKind::StreamFd) | None => {}
+                    }
                 }
                 Op::CoreBuiltin => {
                     let operation = match inst.immediate {

@@ -1262,8 +1262,12 @@ fn runtime_builtin_descriptor_cases_at_arity(
     strict_php: bool, arity: Option<usize>,
 ) -> Result<Vec<callable_dispatch::RuntimeCallableCase>> {
     let mut cases = Vec::new();
-    for name in crate::types::checker::builtins::supported_builtin_function_names_for_profile(
+    // Target-aware list: `HostOnly` builtins such as `popen()` are refused on iOS by the
+    // checker, and the runtime callable table must refuse them the same way — otherwise a
+    // runtime-supplied name would get a wrapper that calls a host-only registry entry.
+    for name in crate::types::checker::builtins::supported_builtin_function_names_for_target(
         strict_php,
+        ctx.emitter.target,
     ) {
         if !runtime_callable_name_is_reachable(name, candidate_names)
             || !if arity.is_some() {
@@ -4144,17 +4148,20 @@ fn emit_undefined_runtime_string_call_fatal(ctx: &mut FunctionContext<'_>) {
     let (suffix_label, suffix_len) = ctx.data.add_string(suffix);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
+            // -- write the undefined-function prefix to stderr --
             ctx.emitter.instruction("mov x0, #2");                              // write the undefined-function prefix to stderr
             ctx.emitter.adrp("x1", &prefix_label);                              // prefix string page
             ctx.emitter.add_lo12("x1", "x1", &prefix_label);                    // prefix string address
             ctx.emitter.instruction(&format!("mov x2, #{}", prefix_len));       // prefix byte length
             ctx.emitter.syscall(4);                                             // write(2, prefix, len)
+            // -- write the unmatched function name to stderr --
             ctx.emitter.instruction("ldr x9, [sp, #0]");                        // spilled function-name pointer
             ctx.emitter.instruction("ldr x10, [sp, #8]");                       // spilled function-name length
             ctx.emitter.instruction("mov x0, #2");                              // write the unmatched function name to stderr
             ctx.emitter.instruction("mov x1, x9");                              // function-name buffer
             ctx.emitter.instruction("mov x2, x10");                             // function-name byte length
             ctx.emitter.syscall(4);                                             // write(2, name, len)
+            // -- write the undefined-function suffix to stderr --
             ctx.emitter.instruction("mov x0, #2");                              // write the undefined-function suffix to stderr
             ctx.emitter.adrp("x1", &suffix_label);                              // suffix string page
             ctx.emitter.add_lo12("x1", "x1", &suffix_label);                    // suffix string address
@@ -4163,16 +4170,19 @@ fn emit_undefined_runtime_string_call_fatal(ctx: &mut FunctionContext<'_>) {
             abi::emit_exit(ctx.emitter, 1);
         }
         Arch::X86_64 => {
+            // -- write the undefined-function prefix to Linux stderr --
             ctx.emitter.instruction("mov edi, 2");                              // write the undefined-function prefix to Linux stderr
             abi::emit_symbol_address(ctx.emitter, "rsi", &prefix_label);
             ctx.emitter.instruction(&format!("mov edx, {}", prefix_len));       // prefix byte length
             ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
             ctx.emitter.instruction("syscall");                                 // Linux x86_64 write syscall
+            // -- write the unmatched function name to Linux stderr --
             ctx.emitter.instruction("mov rsi, QWORD PTR [rsp]");                // spilled function-name pointer
             ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");            // spilled function-name length
             ctx.emitter.instruction("mov edi, 2");                              // write the unmatched function name to Linux stderr
             ctx.emitter.instruction("mov eax, 1");                              // Linux x86_64 syscall 1 = write
             ctx.emitter.instruction("syscall");                                 // Linux x86_64 write syscall
+            // -- write the undefined-function suffix to Linux stderr --
             ctx.emitter.instruction("mov edi, 2");                              // write the undefined-function suffix to Linux stderr
             abi::emit_symbol_address(ctx.emitter, "rsi", &suffix_label);
             ctx.emitter.instruction(&format!("mov edx, {}", suffix_len));       // suffix byte length
