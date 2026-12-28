@@ -20,12 +20,15 @@
 //!   throws `Error("Internal directory stream has been altered")`, a closed one throws
 //!   `TypeError("Directory::<method>(): cannot use Directory resource after it has been
 //!   closed")`. The throwable's line is the method call's, which the call site published.
+//! - Two texts follow the `--php-version` profile: from PHP 8.6 the warning leaves the path out,
+//!   and before PHP 8.5 the two method errors have the words of php-src's `FETCH_DIRP()`.
 
 use crate::codegen_support::runtime::io::include_open::{
     finish, load_errno, send, send_strerror, send_symbol,
 };
 use crate::codegen_support::runtime::portable::{Asm, Cond};
-use crate::codegen_support::{abi, emit::Emitter, platform::{Arch, Target}, sentinels};
+use crate::codegen_support::{abi, compile_php_version, emit::Emitter, platform::{Arch, Target}, sentinels};
+use crate::php_version::PhpVersion;
 
 /// Offset of `$path` in the object: after the class id, the first property slot.
 pub(crate) const PATH_SLOT: usize = 8;
@@ -36,7 +39,7 @@ pub(crate) const OBJECT_SIZE: i64 = 40;
 /// The resource kind a directory handle carries in its box's high word.
 const DIRECTORY_KIND: i64 = 4;
 
-/// The texts the helpers use: their symbols and contents.
+/// The texts the helpers use: their symbols and contents, as of PHP 8.5.
 const TEXTS: [(&str, &str); 6] = [
     ("_rt_dir_warning_prefix", "Warning: dir("),
     ("_rt_dir_warning_reason", "): Failed to open directory: "),
@@ -44,6 +47,14 @@ const TEXTS: [(&str, &str); 6] = [
     ("_rt_directory_closed_read", "Directory::read(): cannot use Directory resource after it has been closed"),
     ("_rt_directory_closed_rewind", "Directory::rewind(): cannot use Directory resource after it has been closed"),
     ("_rt_directory_closed_close", "Directory::close(): cannot use Directory resource after it has been closed"),
+];
+
+/// The texts of `TEXTS` whose words differ before PHP 8.5.
+const TEXTS_BEFORE_8_5: [(&str, &str); 4] = [
+    ("_rt_directory_altered", "Unable to find my handle property"),
+    ("_rt_directory_closed_read", "Directory::read(): supplied resource is not a valid Directory resource"),
+    ("_rt_directory_closed_rewind", "Directory::rewind(): supplied resource is not a valid Directory resource"),
+    ("_rt_directory_closed_close", "Directory::close(): supplied resource is not a valid Directory resource"),
 ];
 
 // `__rt_dir`: the path and its length, the handle, the object, errno, the error text and the
@@ -72,15 +83,22 @@ pub fn emit_directory_object(emitter: &mut Emitter) {
 
 /// Emits the texts.
 pub(crate) fn emit_directory_object_data(out: &mut String, _target: Target) {
-    for (symbol, text) in TEXTS {
+    for (symbol, _) in TEXTS {
+        let text = text_of(symbol, compile_php_version());
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
     }
 }
 
-/// The byte length of the text at `symbol`.
-fn text_length(symbol: &str) -> usize {
-    TEXTS.iter().find(|(name, _)| *name == symbol).map(|(_, text)| text.len())
+/// The text at `symbol` in the profile `version`.
+fn text_of(symbol: &str, version: PhpVersion) -> &'static str {
+    let older: &[(&str, &'static str)] = if version < PhpVersion::Php85 { &TEXTS_BEFORE_8_5 } else { &[] };
+    older.iter().chain(&TEXTS).find(|(name, _)| *name == symbol).map(|(_, text)| *text)
         .expect("a directory text")
+}
+
+/// The byte length of the text at `symbol` in the program's profile.
+fn text_length(symbol: &str) -> usize {
+    text_of(symbol, compile_php_version()).len()
 }
 
 /// Stamps the heap kind `kind` into the header of the block in the result register.
@@ -166,9 +184,11 @@ fn emit_dir(emitter: &mut Emitter) {
     a.load(t1, D_LINE);
     abi::emit_store_reg_to_symbol(a.e, t1, "_php_diagnostic_line", 0);
     send_symbol(&mut a, "_rt_dir_warning_prefix", text_length("_rt_dir_warning_prefix"));
-    a.load(t0, D_PATH);
-    a.load(t1, D_LENGTH);
-    send(&mut a, t0, t1);
+    if compile_php_version() < PhpVersion::Php86 {
+        a.load(t0, D_PATH);
+        a.load(t1, D_LENGTH);
+        send(&mut a, t0, t1);
+    }
     send_symbol(&mut a, "_rt_dir_warning_reason", text_length("_rt_dir_warning_reason"));
     send_strerror(&mut a, D_ERRNO, D_TEXT);
     finish(&mut a);
@@ -301,10 +321,13 @@ mod tests {
             ("_rt_directory_closed_rewind", "rewind"),
             ("_rt_directory_closed_close", "close"),
         ] {
-            let text = TEXTS.iter().find(|(name, _)| *name == symbol).unwrap().1;
             assert_eq!(
-                text,
+                text_of(symbol, PhpVersion::Php85),
                 format!("Directory::{method}(): cannot use Directory resource after it has been closed")
+            );
+            assert_eq!(
+                text_of(symbol, PhpVersion::Php84),
+                format!("Directory::{method}(): supplied resource is not a valid Directory resource")
             );
         }
     }

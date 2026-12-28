@@ -112,6 +112,38 @@ try {
     assert!(out.stderr.contains(" on line 2"), "{}", out.stderr);
 }
 
+/// Verifies the texts that differ between versions: PHP 8.6 leaves the path out of the warning,
+/// as `php -n` 8.6.0 prints it, and before PHP 8.5 a closed handle and an altered object have the
+/// messages of php-src's `FETCH_DIRP()`.
+#[test]
+fn test_core_dir_texts_by_version() {
+    use elephc::php_version::PhpVersion;
+    let source = r#"<?php
+var_dump(dir("missing"));
+$d = dir(".");
+$d->close();
+$bare = (new ReflectionClass("Directory"))->newInstanceWithoutConstructor();
+foreach ([$d, $bare] as $target) {
+    try { $target->read(); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+"#;
+    let closed_84 = "TypeError: Directory::read(): supplied resource is not a valid Directory resource\n\
+                     Error: Unable to find my handle property\n";
+    let closed_85 = "TypeError: Directory::read(): cannot use Directory resource after it has been closed\n\
+                     Error: Internal directory stream has been altered\n";
+    for (version, name, errors) in [
+        (PhpVersion::Php84, "dir(missing)", closed_84),
+        (PhpVersion::Php85, "dir(missing)", closed_85),
+        (PhpVersion::Php86, "dir()", closed_85),
+    ] {
+        let out = compile_and_run_capture_merged_with_php_version(source, version);
+        assert!(out.success, "{version:?}: {}", out.stdout);
+        let warning = format!("Warning: {name}: Failed to open directory: No such file or directory in ");
+        assert!(out.stdout.contains(&warning), "{version:?}: {}", out.stdout);
+        assert!(out.stdout.ends_with(&format!("bool(false)\n{errors}")), "{version:?}: {}", out.stdout);
+    }
+}
+
 /// An empty path, also from a `Stringable`, answers false without a warning, as
 /// `php_stream_opendir()` refuses it before any open. A user wrapper whose `dir_opendir()` fails
 /// warns at the `dir()` call's line, not at the last line its method body ran.
