@@ -146,8 +146,9 @@ fn publish_call_site(
     // Local retirement cannot emit its own PHP warning. A nested destructor publishes its
     // source location from its own frame, so eagerly updating diagnostics here only burdens
     // scalar Mixed rebinds whose fast path cannot invoke PHP code.
-    // The int boundary conversions publish their own site on the string branch that can warn,
-    // which keeps the hot int path free of it.
+    // The int boundary conversions publish their own site on every branch that can throw or
+    // warn (their `TypeError` creation line reads `_php_diagnostic_line`, issue #3239), which
+    // keeps the hot int path free of it.
     let warns_at_call_site = inst.effects.contains(crate::ir::Effects::MAY_WARN)
         && !matches!(
             inst.op,

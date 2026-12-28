@@ -397,3 +397,30 @@ line_mixed($s);
 "#);
     assert_eq!(out, "10: Implicit conversion from float-string \"1.5\" to int loses precision\nenum(LineBacked::B)\n7: Implicit conversion from float-string \"1.5\" to int loses precision\nenum(LineBacked::B)\n");
 }
+
+/// An enum `from()` refusal through a Mixed parameter names its own call line, not a previous
+/// call's: the `TypeError` creation line reads `_php_diagnostic_line`, which the call-site
+/// publish skips for this op, so the op publishes its site on every refusing branch
+/// (issue #3239 follow-up).
+#[test]
+fn test_enum_backing_mixed_refusal_names_current_line() {
+    let out = compile_and_run(r#"<?php
+enum RefusalLevel: int { case Low = 1; case High = 2; }
+function pick(mixed $a, mixed $b): void {
+    RefusalLevel::from($a);
+    try {
+        RefusalLevel::from($b);
+    } catch (TypeError $e) {
+        echo 'line=', $e->getLine(), ' ', $e->getMessage(), "\n";
+    }
+}
+pick('1', [1]);
+"#);
+    assert_eq!(out, "line=6 RefusalLevel::from(): Argument #1 ($value) must be of type int, array given\n");
+}
+
+/// The refusal line must not depend on EIR optimization recovering the published site.
+#[test]
+fn test_enum_backing_mixed_refusal_names_current_line_no_ir_opt() {
+    without_ir_opt(test_enum_backing_mixed_refusal_names_current_line);
+}

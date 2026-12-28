@@ -544,6 +544,11 @@ pub(super) fn lower_enum_backing_mixed_to_int(
         ));
     };
     let (prefix_label, prefix_len) = ctx.intern_string_data(data_id)?;
+    // Every refusal throws a `TypeError` whose creation line reads `_php_diagnostic_line`
+    // (issue #3239), and the call-site publish skips this op, so publish this instruction's
+    // site once, before dispatching on the tag — not just on the string branch that warns.
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
+    ctx.alloc_site_line = None;
     ctx.load_value_to_result(input)?;
     // Unbox the Mixed cell. `__rt_mixed_unbox` returns tag in the int-result register and the
     // payload lo/hi in target-specific registers (AArch64: x1/x2; x86_64: rdi/rdx).
@@ -588,10 +593,10 @@ pub(super) fn lower_enum_backing_mixed_to_int(
     ctx.emitter.label(&l_float);
     emit_float_payload_to_int(ctx, lo_reg);
     abi::emit_jump(ctx.emitter, &done);
-    // string: move the payload ptr/len into the string-result regs, then coerce strictly.
+    // string: move the payload ptr/len into the string-result regs, then coerce strictly
+    // (the diagnostic site was published above: a float-form string's deprecation and a
+    // refused string's TypeError both name this instruction's line).
     ctx.emitter.label(&l_string);
-    super::core_builtins::publish_diagnostic_site(ctx, inst);
-    ctx.alloc_site_line = None;
     let (string_ptr_reg, string_len_reg) = abi::string_result_regs(ctx.emitter);
     emit_move_reg(ctx, string_ptr_reg, lo_reg);
     emit_move_reg(ctx, string_len_reg, hi_reg);
