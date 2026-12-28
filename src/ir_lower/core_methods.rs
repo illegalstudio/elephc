@@ -14,6 +14,9 @@ use super::context::LoweringContext;
 
 /// Replaces native Core method bodies with typed operations and the normal return cleanup.
 pub(super) fn lower(ctx: &mut LoweringContext<'_, '_>, body: &[crate::parser::ast::Stmt]) -> bool {
+    if body.is_empty() {
+        return false;
+    }
     if matches!(ctx.owner_name(), "ArrayObject::__elephc_fetch_for_write" | "ArrayIterator::__elephc_fetch_for_write")
         && ctx.current_class.as_ref().and_then(|name| ctx.classes.get(name)).is_some_and(|info| info.is_internal)
     {

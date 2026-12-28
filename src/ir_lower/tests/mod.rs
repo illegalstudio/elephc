@@ -365,7 +365,7 @@ fn try_lower_source_at_for_target_with_reachability(
         ast
     };
     let ast = crate::name_resolver::resolve(ast).expect("name resolution failed");
-    let (ast, _) = crate::autoload::run_collecting_included_with_defines(
+    let (ast, _, _) = crate::autoload::run_collecting_included_with_defines(
         ast,
         parent,
         &autoload_registry,

@@ -241,6 +241,13 @@ fn lower_foreach_selected(
     ctx: &mut LoweringContext<'_, '_>, array: &Expr, key_var: Option<&str>,
     value_var: &str, value_by_ref: bool, body: &[Stmt], loop_span: Span,
 ) {
+    // A by-reference foreach aliases the iterated array's elements, so the source array is no
+    // longer a compile-time-known literal list.
+    if value_by_ref {
+        if let ExprKind::Variable(name) = &array.kind {
+            ctx.clear_reflection_arg_array_local(name);
+        }
+    }
     // FFI CData iteration yields CData view objects: mutating `$value->cdata` writes through
     // to the underlying memory, so the loop does not need an engine reference binding.
     let ffi_receiver = match &array.kind {

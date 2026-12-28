@@ -147,6 +147,9 @@ pub(in crate::ir_lower) fn eval_demand(module: &Module) -> EvalDemand {
             if found.hazards.dynamic_function
                 || found.hazards.dynamic_method
                 || found.hazards.dynamic_class
+                || found.hazards.probe_dynamic_functions
+                || found.hazards.probe_dynamic_classes
+                || found.hazards.probe_dynamic_methods
                 || found.hazards.enumerates_functions
             {
                 return EvalDemand::Everything;
@@ -164,6 +167,19 @@ pub(in crate::ir_lower) fn eval_demand(module: &Module) -> EvalDemand {
                 names.wildcard_methods.insert(method);
             }
             names.classes.extend(found.classes);
+            names.functions.extend(found.declaration_only_functions);
+            names.classes.extend(found.declaration_only_classes);
+            names.classes.extend(found.introspection_default_classes);
+            names.classes.extend(found.probe_method_classes);
+            names.classes.extend(found.probe_method_subclass_roots);
+            for (class, method, _) in found.declaration_only_methods {
+                names.classes.insert(class);
+                names.methods.insert(method);
+            }
+            for (method, _) in found.declaration_only_wildcard_methods {
+                names.methods.insert(method.clone());
+                names.wildcard_methods.insert(method);
+            }
         }
     }
     if !any_bridge_fragment {

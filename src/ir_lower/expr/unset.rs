@@ -53,6 +53,9 @@ pub(super) fn lower_unset_locals(
                 None
             }
             ExprKind::ArrayAccess { array, index } => {
+                if let ExprKind::Variable(root) = &array.kind {
+                    ctx.clear_reflection_arg_array_local(root);
+                }
                 lower_unset_array_access(ctx, array, index, arg)
             }
             ExprKind::PropertyAccess { object, property }
@@ -271,6 +274,12 @@ fn lower_unset_array_access_from_key(
                 if ctx.in_main {
                     ctx.unset_local(name, null, Some(expr.span));
                 } else {
+                    if ctx.is_dynamic_global(name) {
+                        // PHP unset() removes the global symbol-table entry but existing bound
+                        // locals keep their current value; detach the local cell before clearing
+                        // the global symbol so it cannot observe the cleared payload.
+                        ctx.detach_dynamic_global_local(name, Some(expr.span));
+                    }
                     ctx.store_program_global(name, null, Some(expr.span));
                     ctx.clear_global_written(name, Some(expr.span));
                 }

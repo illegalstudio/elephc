@@ -220,6 +220,41 @@ echo (new ReflectionParameter("strlen", "string"))->getDeclaringFunction()->getN
     assert_eq!(out, "strlen:strlen:I:u:T:int:1:string:P:string:D:strlen");
 }
 
+/// Verifies reflected builtin invocation raises PHP's catchable arity and named-argument
+/// errors instead of reaching lowering with missing operands.
+#[test]
+fn test_reflection_function_invoke_builtin_arity_errors_are_catchable() {
+    let out = compile_and_run(
+        r#"<?php
+try { (new ReflectionFunction("strlen"))->invoke(); } catch (ArgumentCountError $e) { echo $e->getMessage(), "
+"; }
+try { (new ReflectionFunction("strlen"))->invoke("a", "b"); } catch (ArgumentCountError $e) { echo $e->getMessage(), "
+"; }
+try { (new ReflectionFunction("strlen"))->invokeArgs([]); } catch (ArgumentCountError $e) { echo $e->getMessage(), "
+"; }
+try { (new ReflectionFunction("array_slice"))->invoke([]); } catch (ArgumentCountError $e) { echo $e->getMessage(), "
+"; }
+try { (new ReflectionFunction("array_slice"))->invoke(array: []); } catch (ArgumentCountError $e) { echo $e->getMessage(), "
+"; }
+try { (new ReflectionFunction("strlen"))->invoke(foo: "x"); } catch (Error $e) { echo $e->getMessage(), "
+"; }
+echo (new ReflectionFunction("strlen"))->invoke(string: "abc"), "
+";
+"#,
+    );
+    assert_eq!(
+        out,
+        "strlen() expects exactly 1 argument, 0 given
+strlen() expects exactly 1 argument, 2 given
+strlen() expects exactly 1 argument, 0 given
+array_slice() expects at least 2 arguments, 1 given
+array_slice() expects at least 2 arguments, 1 given
+Unknown named parameter $foo
+3
+"
+    );
+}
+
 /// Verifies `ReflectionFunction::invoke()` and `invokeArgs()` call supported builtins.
 #[test]
 fn test_reflection_function_invoke_calls_builtin_functions() {
@@ -304,6 +339,166 @@ echo $ref->invokeArgs(args: ["Q"]);
 "#,
     );
     assert_eq!(out, "XY:OP:AC:QB");
+}
+
+/// Dynamic ReflectionFunction receivers still enforce builtin arity through descriptor
+/// invocation, including typed parameters, try/catch-cleared traces, reference aliases,
+/// invokeArgs arrays, and named invokeArgs openings.
+#[test]
+fn test_reflection_function_dynamic_invoke_builtin_arity_errors() {
+    let out = compile_and_run(
+        r#"<?php
+function run(ReflectionFunction $f): void {
+    try { var_dump($f->invoke("hello", "world")); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump($f->invokeArgs(["hello", "world"])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump($f->invokeArgs(args: ["hello", "world"])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump($f->invoke()); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump($f->invokeArgs([])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    var_dump($f->invoke("hello"));
+    var_dump($f->invokeArgs(["abcdef"]));
+}
+function aliasRun(ReflectionFunction $f): void {
+    $alias =& $f;
+    try { var_dump($alias->invoke("hello", "world")); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    var_dump($alias->invoke("hello"));
+}
+function sliceArity(ReflectionFunction $f): void {
+    try { $f->invokeArgs([]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { $f->invokeArgs(["a", "b", "c"]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    var_dump($f->invokeArgs([" x "]));
+}
+function clearedRun(bool $clear): void {
+    $f = new ReflectionFunction("strlen");
+    try { if ($clear) { $f = new ReflectionFunction("strlen"); } } catch (Throwable $e) {}
+    try { var_dump($f->invokeArgs(["hello", "world"])); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    var_dump($f->invoke("hello"));
+}
+run(new ReflectionFunction("strlen"));
+aliasRun(new ReflectionFunction("strlen"));
+clearedRun(false);
+sliceArity(new ReflectionFunction("trim"));
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+ArgumentCountError: strlen() expects exactly 1 argument, 0 given
+ArgumentCountError: strlen() expects exactly 1 argument, 0 given
+int(5)
+int(6)
+ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+int(5)
+ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+int(5)
+ArgumentCountError: trim() expects at least 1 argument, 0 given
+ArgumentCountError: trim() expects at most 2 arguments, 3 given
+string(1) \"x\"
+"
+    );
+}
+
+/// An earlier argument that mutates a tracked spread array is observed by the runtime spread,
+/// matching PHP's source-order evaluation.
+#[test]
+fn test_reflection_function_invoke_earlier_argument_mutation_updates_spread() {
+    let out = compile_and_run(
+        r#"<?php
+function reflect_invoke_join(string $left, string $right): string {
+    return $left . ":" . $right;
+}
+$ref = new ReflectionFunction("reflect_invoke_join");
+$args = ["old"];
+var_dump($ref->invoke($args[0] = "new", ...$args));
+"#,
+    );
+    assert_eq!(out, "string(7) \"new:new\"\n");
+}
+
+/// A tracked reflection argument array is invalidated by in-place mutation, by-reference
+/// calls, and by-reference foreach, so the spread replays the runtime array, not the stale
+/// literal binding.
+#[test]
+fn test_reflection_function_invoke_tracked_spread_mutation_invalidates() {
+    let out = compile_and_run(
+        r#"<?php
+$ref = new ReflectionFunction("strlen");
+$args = ["abc"];
+$args[] = "def";
+try { var_dump($ref->invoke(...$args)); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "
+"; }
+$args = ["abc"];
+$args[0] = "wxyz";
+var_dump($ref->invoke(...$args));
+$args = ["abcd"];
+sort($args);
+var_dump($ref->invoke(...$args));
+$args = ["abcde"];
+foreach ($args as &$v) { $v = "abcdef"; }
+var_dump($ref->invoke(...$args));
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+int(4)
+int(4)
+int(6)
+"
+    );
+}
+
+/// A conditional-global local holding an ordinary class keeps normal dispatch even when a global
+/// of the same name is a ReflectionFunction.
+#[test]
+fn test_conditional_global_ordinary_class_invoke_not_hijacked() {
+    let out = compile_and_run(
+        r#"<?php
+class C { public function invoke(string $a = "x", string $b = "y"): string { return "C" . $a . $b; } }
+function right(): string { return "right"; }
+$r = new ReflectionFunction("right");
+function f(bool $flag): void {
+    $r = new C();
+    if ($flag) { global $r; }
+    echo $r->invoke(), "
+";
+}
+f(false);
+f(true);
+"#,
+    );
+    assert_eq!(out, "Cxy
+right
+");
+}
+
+/// A compile-time-known tracked argument array spread into `ReflectionFunction::invoke(...)`
+/// expands to fixed arguments before builtin lowering, so empty and surplus arrays report the
+/// normal catchable arity error instead of panicking on void array element types.
+#[test]
+fn test_reflection_function_invoke_tracked_spread_arrays() {
+    let out = compile_and_run(
+        r#"<?php
+$ref = new ReflectionFunction("strlen");
+$empty = [];
+try { var_dump($ref->invoke(...$empty)); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+$two = ["hello", "world"];
+try { var_dump($ref->invoke(...$two)); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+$one = ["hello"];
+var_dump($ref->invoke(...$one));
+$named = ["string" => "abcdef"];
+var_dump($ref->invoke(...$named));
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: strlen() expects exactly 1 argument, 0 given
+ArgumentCountError: strlen() expects exactly 1 argument, 2 given
+int(5)
+int(6)
+"
+    );
 }
 
 /// Verifies `ReflectionFunction::invoke()` supports inferred AOT signatures.
@@ -702,4 +897,130 @@ echo get_class($f), "|", gettype((string) $f);
     );
 
     assert_eq!(out, "ReflectionFunction|string");
+}
+
+/// By-reference Reflection targets replace their compile-time class/function/property/method
+/// facts instead of retaining the stale pre-call target.
+#[test]
+fn test_reflection_byref_arguments_clear_stale_targets() {
+    let out = compile_and_run(
+        r#"<?php
+function right(): string { return "right"; }
+function other(): string { return "other"; }
+function changeFunction(ReflectionFunction &$f): void { $f = new ReflectionFunction("other"); }
+$fn = new ReflectionFunction("right");
+changeFunction($fn);
+echo $fn->invoke(), "|";
+
+class FirstTarget { public string $first = "a"; public function firstMethod(): void {} }
+class SecondTarget { public string $second = "b"; public function secondMethod(): void {} }
+function changeClass(ReflectionClass &$c): void { $c = new ReflectionClass(SecondTarget::class); }
+function changeProperty(ReflectionProperty &$p): void { $p = new ReflectionProperty(SecondTarget::class, "second"); }
+function changeMethod(ReflectionMethod &$m): void { $m = new ReflectionMethod(SecondTarget::class, "secondMethod"); }
+$class = new ReflectionClass(FirstTarget::class);
+changeClass($class);
+echo $class->getName(), "|";
+$prop = new ReflectionProperty(FirstTarget::class, "first");
+changeProperty($prop);
+echo $prop->getName(), "|";
+$method = new ReflectionMethod(FirstTarget::class, "firstMethod");
+changeMethod($method);
+echo $method->getName();
+"#,
+    );
+
+    assert_eq!(out, "other|SecondTarget|second|secondMethod");
+}
+
+/// Variadic builtin reflected invocation with a missing required parameter reports the
+/// "at least" bound instead of leaking an unbounded maximum sentinel.
+#[test]
+fn test_reflection_function_variadic_missing_required_reports_at_least() {
+    let out = compile_and_run(
+        r#"<?php
+try { (new ReflectionFunction("printf"))->invokeArgs(["values" => 1]); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+
+    assert_eq!(out, "printf() expects at least 1 argument, 1 given\n");
+}
+
+/// `invokeArgs()` over a runtime-tracked argument array must observe every later mutation
+/// route: element replacement, nested writes, reference aliases, by-ref callees, foreach
+/// rebinding, unset removal, and runtime-typed scalar parameter guards.
+#[test]
+fn test_reflection_invoke_args_runtime_array_tracks_mutations() {
+    let out = compile_and_run(
+        r#"<?php
+function userfn($a) { return $a * 2; }
+$ref = new ReflectionFunction("userfn");
+$args = [21];
+$args[0] = 5;
+echo $ref->invokeArgs($args), "|";
+
+$ref2 = new ReflectionFunction("strlen");
+$args2 = [["abc"]];
+$args2[0][0] = "abcd";
+try { echo $ref2->invokeArgs($args2), "|"; } catch (Throwable $e) { echo get_class($e), ":", $e->getMessage(), "|"; }
+
+$count = new ReflectionFunction("count");
+$cargs = [["a" => 1, "b" => 2]];
+$cargs[0]["a"] = 9;
+echo $count->invokeArgs($cargs), "|";
+
+$t2 = [["a" => 1, "b" => 2]];
+$x =& $t2[0];
+$x = ["z"];
+echo $count->invokeArgs($t2), "|";
+
+$ap = [["a" => 1, "b" => 2]];
+$ap[0] = ["z"];
+echo $count->invokeArgs($ap), "|";
+
+function mut(&$x) { $x = ["z"]; }
+$rf = [["a" => 1, "b" => 2]];
+mut($rf[0]);
+echo $count->invokeArgs($rf), "|";
+
+$fe = [["a" => 1, "b" => 2]];
+foreach ($fe as &$v) { $v = ["z"]; }
+unset($v);
+echo $count->invokeArgs($fe), "|";
+
+$un = [["a" => 1, "b" => 2]];
+unset($un[0]);
+try { echo $count->invokeArgs($un), "|"; } catch (Throwable $e) { echo get_class($e), ":", $e->getMessage(), "|"; }
+
+$f = $count->name;
+echo $f(["a" => 1]), "|";
+$h = $argc > 0 ? "strlen" : "count";
+echo $h("abc"), "|";
+$k = $argc > 0 ? "count" : "strlen";
+echo $k(["a" => 1]), "|";
+echo "\n";
+"#,
+    );
+
+    assert_eq!(
+        out,
+        "10|TypeError:strlen(): Argument #1 ($string) must be of type string, array given|2|1|1|1|1|ArgumentCountError:count() expects exactly 1 argument, 0 given|1|3|1|\n"
+    );
+}
+
+/// An unsupported reflection invocation form compiles to a clean runtime fatal instead of
+/// leaving instructions after the EIR terminator.
+#[test]
+fn test_reflection_invoke_args_unsupported_form_fatals_cleanly() {
+    let err = compile_and_run_expect_failure(
+        r#"<?php
+$args = [["abc"]];
+$ref = new ReflectionFunction("strlen");
+var_dump($ref->invokeArgs(...$args));
+"#,
+    );
+
+    assert!(
+        err.contains("unsupported ReflectionFunction::invokeArgs() target or argument forwarding"),
+        "{err}"
+    );
 }

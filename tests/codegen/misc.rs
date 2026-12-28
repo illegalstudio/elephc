@@ -863,6 +863,7 @@ fn globals_array_dynamic_key_is_a_compile_error() {
         r#"<?php $key = "x" . $argv[1]; echo $GLOBALS[$key];"#,
         r#"<?php $key = "x" . $argv[1]; unset($GLOBALS[$key]);"#,
         r#"<?php $key = "x" . $argv[1]; $GLOBALS[$key][0] = 1;"#,
+        r#"<?php $key = "x" . $argv[1]; $alias =& $GLOBALS[$key]; $alias = 1;"#,
     ] {
         let result = std::panic::catch_unwind(|| compile_and_run(source));
         let message = match result {
@@ -878,6 +879,127 @@ fn globals_array_dynamic_key_is_a_compile_error() {
             "got: {message}"
         );
     }
+}
+
+/// A conditional `global` declaration for a by-reference variable cannot be represented as a
+/// switchable local ref-cell, so lowering refuses it instead of silently rebinding the alias.
+#[test]
+fn conditional_global_by_reference_is_a_compile_error() {
+    let result = std::panic::catch_unwind(|| {
+        compile_and_run(
+            r#"<?php
+function f(&$x, $flag) { if ($flag) { global $x; } return $x; }
+$g = 1;
+echo f($g, true);
+"#,
+        )
+    });
+    let message = match result {
+        Err(payload) => payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|value| value.to_string()))
+            .unwrap_or_default(),
+        Ok(output) => panic!("expected a compile error, got {output:?}"),
+    };
+    assert!(
+        message.contains("Conditional global declaration for by-reference variable $x is not supported"),
+        "got: {message}"
+    );
+}
+
+/// A conditional `global` name that becomes a local reference alias later in the body is
+/// refused instead of corrupting the prepared ref-cell on the non-global path.
+#[test]
+fn delayed_reference_alias_on_conditional_global_is_a_compile_error() {
+    let result = std::panic::catch_unwind(|| {
+        compile_and_run(
+            r#"<?php
+function f(bool $flag): void {
+    $y = "local";
+    $x =& $y;
+    if ($flag) { global $x; }
+    $x = "changed";
+    echo "y=$y x=$x\n";
+}
+$x = "top";
+f(false);
+f(true);
+echo "top=$x\n";
+"#,
+        )
+    });
+    let message = match result {
+        Err(payload) => payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|value| value.to_string()))
+            .unwrap_or_default(),
+        Ok(output) => panic!("expected a compile error, got {output:?}"),
+    };
+    assert!(
+        message.contains(
+            "Conditional global declaration for by-reference variable $x is not supported"
+        ),
+        "got: {message}"
+    );
+}
+
+/// A by-reference closure capture inside an expression is a local reference binding too, so a
+/// conditional `global` for the same name is refused rather than silently boxing the alias.
+#[test]
+fn conditional_global_captured_by_reference_closure_is_a_compile_error() {
+    let sources = [
+        r#"<?php
+function f($flag) { if ($flag) { global $x; } $g = function () use (&$x) { $x = 1; }; $g(); return $x; }
+$x = 5;
+echo f(true), ' ', $x;
+"#,
+        r#"<?php
+function f($flag) {
+    if ($flag) { global $x; }
+    $run = function () use (&$x) { $x = 1; };
+    call_user_func($run);
+    return $x;
+}
+$x = 5;
+echo f(true), ' ', $x;
+"#,
+    ];
+    for source in sources {
+        let result = std::panic::catch_unwind(|| compile_and_run(source));
+        let message = match result {
+            Err(payload) => payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|value| value.to_string()))
+                .unwrap_or_default(),
+            Ok(output) => panic!("expected a compile error for {source:?}, got {output:?}"),
+        };
+        assert!(
+            message.contains(
+                "Conditional global declaration for by-reference variable $x is not supported"
+            ),
+            "got: {message}"
+        );
+    }
+}
+
+/// Ordinary local reference aliasing without a conditional global keeps PHP value semantics.
+#[test]
+fn local_reference_alias_without_conditional_global_keeps_php_semantics() {
+    let out = compile_and_run(
+        r#"<?php
+function f(): void {
+    $y = "local";
+    $x =& $y;
+    $x = "changed";
+    echo "y=$y x=$x\n";
+}
+f();
+"#,
+    );
+    assert_eq!(out, "y=changed x=changed\n");
 }
 
 /// Nested element writes, appends, compound updates and unset through `$GLOBALS['name']`

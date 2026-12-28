@@ -64,7 +64,9 @@ pub(crate) fn lower_dynamic_object_binary(
     let rt = ctx.builder.value_php_type(rhs.value);
     if !can_contain_object(&lt) && !can_contain_object(&rt) { return None; }
     let mut plans = ctx.classes.keys().filter_map(|name| {
-        crate::types::object_operators::binary_plan(op, &PhpType::Object(name.clone()), &PhpType::Mixed)
+        let plan = crate::types::object_operators::binary_plan(op, &PhpType::Object(name.clone()), &PhpType::Mixed)?;
+        ctx.classes.get(name).and_then(|info| info.static_methods.get(&crate::names::php_symbol_key(plan.method)))?;
+        Some(plan)
     }).collect::<Vec<_>>();
     plans.sort_unstable_by_key(|plan| plan.class.name);
     plans.dedup_by_key(|plan| plan.class.name);
@@ -89,7 +91,9 @@ pub(super) fn lower_dynamic_object_negate(
         let operation = if class.operators?.arithmetic_result == elephc_builtin_contract::ObjectArithmeticResult::Number {
             BinOp::Mul
         } else { BinOp::Sub };
-        crate::types::object_operators::binary_plan(&operation, &PhpType::Int, &ty)
+        let plan = crate::types::object_operators::binary_plan(&operation, &PhpType::Int, &ty)?;
+        ctx.classes.get(name).and_then(|info| info.static_methods.get(&crate::names::php_symbol_key(plan.method)))?;
+        Some(plan)
     }).collect::<Vec<_>>();
     plans.sort_unstable_by_key(|plan| plan.class.name);
     plans.dedup_by_key(|plan| plan.class.name);
@@ -308,7 +312,9 @@ pub(super) fn lower_object_bitnot(
         if !can_contain_object(&ty) { return None; }
         let mut handlers = ctx.classes.keys().filter_map(|name| {
             let class = elephc_builtin_contract::lookup_class(name)?;
-            Some((class.name, class.operators?.bit_not?))
+            let method = class.operators?.bit_not?;
+            ctx.classes.get(name).and_then(|info| info.methods.get(&crate::names::php_symbol_key(method)))?;
+            Some((class.name, method))
         }).collect::<Vec<_>>();
         handlers.sort_unstable(); handlers.dedup();
         if handlers.is_empty() { return None; }
@@ -371,8 +377,12 @@ pub(super) fn lower_object_cast(
     class_names.sort();
     let classes: Vec<_> = class_names
         .iter()
-        .filter_map(|name| elephc_builtin_contract::lookup_class(name))
-        .filter(|class| crate::types::object_operators::cast_method(class, cast).is_some())
+        .filter_map(|name| {
+            let class = elephc_builtin_contract::lookup_class(name)?;
+            let method = crate::types::object_operators::cast_method(class, cast)?;
+            ctx.classes.get(name).and_then(|info| info.methods.get(&crate::names::php_symbol_key(method)))?;
+            Some(class)
+        })
         .collect();
     if classes.is_empty() {
         return None;
@@ -481,7 +491,9 @@ pub(crate) fn lower_object_truthy(
     if !can_contain_object(&ty) { return None; }
     let mut handlers = ctx.classes.keys().filter_map(|name| {
         let class = elephc_builtin_contract::lookup_class(name)?;
-        Some((class.name, class.operators?.boolean?))
+        let method = class.operators?.boolean?;
+        ctx.classes.get(name).and_then(|info| info.methods.get(&crate::names::php_symbol_key(method)))?;
+        Some((class.name, method))
     }).collect::<Vec<_>>();
     handlers.sort_unstable();
     handlers.dedup();
@@ -541,7 +553,9 @@ pub(super) fn lower_object_numeric_cast(
     let result_type = if matches!(target, CastType::Int) { PhpType::Int } else { PhpType::Float };
     let mut handlers = ctx.classes.keys().filter_map(|name| {
         let class = elephc_builtin_contract::lookup_class(name)?;
-        Some((class.name, class.operators?.cast_method(cast)?))
+        let method = class.operators?.cast_method(cast)?;
+        ctx.classes.get(name).and_then(|info| info.methods.get(&crate::names::php_symbol_key(method)))?;
+        Some((class.name, method))
     }).collect::<Vec<_>>();
     handlers.sort_unstable(); handlers.dedup();
     if handlers.is_empty() { return None; }

@@ -13,7 +13,8 @@
 //! - The function set is exact, taken from the shared contract catalog: a user function
 //!   such as `readline_helper()` does not inject the surface or link the bridge.
 //! - `READLINE_LIB` is predefined and needs no declaration, so a program that only
-//!   reads it stays bridge-free.
+//!   reads it stays bridge-free; an `extension_loaded('readline')` query names the
+//!   extension, not the readline function, so it does not inject the surface either.
 //! - An opaque `eval()` does not inject the surface: dynamic-only use opts in with
 //!   `--with-readline`, so ordinary eval programs never link a line editor.
 //! - Soundness beats precision: a missed reference removes declarations a valid program
@@ -44,7 +45,10 @@ fn names_readline_function(name: &str) -> bool {
 pub(super) fn program_uses_readline(program: &[Stmt]) -> bool {
     let usage = crate::prelude_prune::usage::collect(program);
     usage.functions.iter().any(|name| names_readline_function(name))
-        || usage.literals.iter().any(|name| names_readline_function(name))
+        || usage
+            .referenced_literals
+            .iter()
+            .any(|name| names_readline_function(name))
         || usage
             .callable_slot_literals
             .iter()
@@ -93,6 +97,8 @@ mod tests {
     #[test]
     fn ignores_programs_without_the_surface() {
         assert!(!program_uses_readline(&parse("<?php echo READLINE_LIB;")));
+        assert!(!program_uses_readline(&parse("<?php var_dump(extension_loaded('readline'));")));
+        assert!(!program_uses_readline(&parse("<?php var_dump(extension_loaded('read' . 'line'));")));
         assert!(!program_uses_readline(&parse("<?php function readline_helper() {} readline_helper();")));
         assert!(!program_uses_readline(&parse("<?php echo fgets(STDIN);")));
         assert!(!program_uses_readline(&parse("<?php echo 'hello';")));

@@ -79,7 +79,8 @@ pub fn run_collecting_included(
     base_dir: &Path,
     registry: &Registry,
 ) -> Result<(Program, Vec<PathBuf>), CompileError> {
-    run_collecting_included_with_defines(program, base_dir, registry, &HashSet::new())
+    let (program, autoload_files, _included) = run_collecting_included_with_defines(program, base_dir, registry, &HashSet::new())?;
+    Ok((program, autoload_files))
 }
 
 /// Runs autoload expansion while applying conditional symbols to every physical file loaded.
@@ -88,10 +89,12 @@ pub fn run_collecting_included_with_defines(
     base_dir: &Path,
     registry: &Registry,
     defines: &HashSet<String>,
-) -> Result<(Program, Vec<PathBuf>), CompileError> {
-    crate::compiler_stack::with_compiler_stack(|| {
-        run_collecting_included_on_compiler_stack(program, base_dir, registry, defines)
-    })
+) -> Result<(Program, Vec<PathBuf>, Vec<PathBuf>), CompileError> {
+    let (program, autoload_files, included) =
+        crate::compiler_stack::with_compiler_stack(|| {
+            run_collecting_included_on_compiler_stack(program, base_dir, registry, defines)
+        })?;
+    Ok((program, autoload_files, included))
 }
 
 /// Expands autoloads after the public entry point has established the recursive stack budget.
@@ -100,9 +103,9 @@ fn run_collecting_included_on_compiler_stack(
     base_dir: &Path,
     registry: &Registry,
     defines: &HashSet<String>,
-) -> Result<(Program, Vec<PathBuf>), CompileError> {
+) -> Result<(Program, Vec<PathBuf>, Vec<PathBuf>), CompileError> {
     if registry.is_empty() {
-        return Ok((program, Vec::new()));
+        return Ok((program, Vec::new(), Vec::new()));
     }
     let mut included: HashSet<PathBuf> = HashSet::new();
     let mut nested_includes: HashSet<PathBuf> = HashSet::new();
@@ -120,7 +123,14 @@ fn run_collecting_included_on_compiler_stack(
             let known = collect_declared_functions(&prefix).into_iter()
                 .chain(collect_declared_functions(&program)).collect::<Vec<_>>();
             let (loaded, loaded_includes) =
-                load_autoloaded_file(&canonical, base_dir, defines, &known)?;
+                match load_autoloaded_file(&canonical, base_dir, defines, &known) {
+                    Ok(loaded) => loaded,
+                    Err(error) if crate::scanner::session_active() => {
+                        crate::scanner::record_broken_file(&canonical, &error, &[]);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
             nested_includes.extend(loaded_includes);
             prefix.extend(loaded);
         }
@@ -144,7 +154,14 @@ fn run_collecting_included_on_compiler_stack(
                 let canonical = path.canonicalize().unwrap_or(path);
                 if included.insert(canonical.clone()) {
                     let (loaded, loaded_includes) =
-                        load_autoloaded_file(&canonical, base_dir, defines, &known_functions)?;
+                        match load_autoloaded_file(&canonical, base_dir, defines, &known_functions) {
+                            Ok(loaded) => loaded,
+                            Err(error) if crate::scanner::session_active() => {
+                                crate::scanner::record_broken_file(&canonical, &error, &[]);
+                                continue;
+                            }
+                            Err(error) => return Err(error),
+                        };
                     nested_includes.extend(loaded_includes);
                     insertions.push((stmt_idx, loaded));
                 }
@@ -161,10 +178,17 @@ fn run_collecting_included_on_compiler_stack(
         }
     }
 
+    // Autoload provenance covers every file this pass loaded: the always-included
+    // `files` entries, every PSR-4 or user-rule class file resolved on demand, and every
+    // include those files pulled in; the entry source is not in `included`.
+    let mut autoload_files: Vec<PathBuf> =
+        included.iter().cloned().chain(nested_includes.iter().cloned()).collect();
     included.extend(nested_includes);
+    autoload_files.sort();
+    autoload_files.dedup();
     let mut loaded_files: Vec<PathBuf> = included.into_iter().collect();
     loaded_files.sort();
-    Ok((program, loaded_files))
+    Ok((program, autoload_files, loaded_files))
 }
 
 /// Lower any top-level literal `class_alias()` calls left after another
@@ -213,6 +237,22 @@ fn load_autoloaded_file(
     defines: &HashSet<String>,
     known_functions: &[String],
 ) -> Result<(Program, Vec<PathBuf>), CompileError> {
+    crate::scanner::begin_source_load(path);
+    let result = load_autoloaded_file_inner(path, base_dir, defines, known_functions);
+    crate::scanner::end_source_load();
+    result
+}
+
+/// Loads one autoloaded source inside the scanner owner scope opened by its caller.
+fn load_autoloaded_file_inner(
+    path: &Path,
+    base_dir: &Path,
+    defines: &HashSet<String>,
+    known_functions: &[String],
+) -> Result<(Program, Vec<PathBuf>), CompileError> {
+    // Record the path before reading or resolving so report destinations cannot
+    // overwrite it when loading this file fails before returning its includes.
+    crate::scanner::record_discovered_source(path);
     let content = std::fs::read_to_string(path).map_err(|e| {
         CompileError::new(
             Span::dummy(),
@@ -237,11 +277,22 @@ fn load_autoloaded_file(
         crate::source::finalize_physical_program(parsed, &content, path, source_mode, defines)?;
     // `continuing`, not the root entry: the root one rewinds the source identities, which handed
     // this file's includes the identities of the entry program's includes.
-    let (resolved, nested_includes) = crate::resolver::resolve_collecting_includes_continuing(
-        parsed,
-        path.parent().unwrap_or(base_dir),
-        defines,
-    )?;
+    let (resolved, nested_includes) =
+        crate::resolver::resolve_collecting_includes_continuing_from(
+            parsed,
+            path.parent().unwrap_or(base_dir),
+            defines,
+            path,
+        )?;
+    // A file withheld behind a broken include is not executable; strip its statements before
+    // alias validation so a dead `class_alias(..., false)` cannot turn it into a broken load.
+    let resolved = if crate::scanner::session_active() {
+        let mut resolved = resolved;
+        crate::scanner::drop_withheld(&mut resolved);
+        resolved
+    } else {
+        resolved
+    };
     let resolved = collect_aliases(resolved).map_err(|e| e.with_file(file_label.clone()))?;
     let canonicalized: Vec<Stmt> =
         crate::name_resolver::resolve_with_declared_functions(resolved, known_functions)?;

@@ -69,7 +69,7 @@ fn lower_false_write(
     ctx.builder.terminate(Terminator::Br { target: done, args: Vec::new() });
 
     ctx.builder.position_at_end(caught);
-    ctx.clear_static_callable_locals();
+    ctx.clear_static_callable_locals_keep_plain_reflection();
     super::exceptions::emit_try_pop_handler(ctx, token, span);
     let throwable = PhpType::Object("Throwable".into());
     let pending_name = ctx.declare_owned_hidden_temp(throwable.clone());

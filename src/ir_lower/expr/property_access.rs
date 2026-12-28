@@ -528,6 +528,11 @@ pub(crate) fn lower_ref_assign_array_elem(
     let ExprKind::ArrayAccess { array, index } = &source.kind else {
         return;
     };
+    // Binding a reference to an element lets later writes through either alias mutate the
+    // root array; its tracked literal Reflection argument array is no longer exact.
+    if let Some(root) = crate::prelude_prune::usage::array_lvalue_root_variable_public(source) {
+        ctx.clear_reflection_arg_array_local(root);
+    }
     if instance_object_class_for_ir(ctx, array)
         .is_some_and(|class| class.eq_ignore_ascii_case("WeakMap"))
     {
@@ -609,6 +614,9 @@ fn prepare_addressable_ref_array_receiver_impl(
     source: &Expr,
     mut scoped_aliases: Option<&mut Vec<String>>,
 ) -> Option<Expr> {
+    if let Some(root) = crate::prelude_prune::usage::array_lvalue_root_variable_public(source) {
+        ctx.clear_reflection_arg_array_local(root);
+    }
     match &source.kind {
         ExprKind::Variable(_) => Some(source.clone()),
         ExprKind::PropertyAccess { object, property }

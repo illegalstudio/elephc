@@ -2297,6 +2297,40 @@ fn lower_body_into_function(
             ctx.privatize_container_param(name, php_type, None);
         }
     }
+    if !in_main {
+        let mut dynamic_globals = crate::global_decls::collect_conditional_global_names(body);
+        let unset_globals = crate::global_decls::collect_unset_global_names(body);
+        if !unset_globals.is_empty() {
+            let mut leading_globals = std::collections::HashSet::new();
+            for statement in body {
+                if let crate::parser::ast::StmtKind::Global { vars } = &statement.kind {
+                    leading_globals.extend(vars.iter().cloned());
+                } else {
+                    break;
+                }
+            }
+            let body_by_ref_bound =
+                crate::global_decls::collect_by_reference_bound_names(body);
+            for name in unset_globals {
+                if leading_globals.contains(&name) && !body_by_ref_bound.contains(&name) {
+                    dynamic_globals.insert(name);
+                }
+            }
+        }
+        if !dynamic_globals.is_empty() {
+            let fallback_span = body
+                .first()
+                .map(|statement| statement.span)
+                .unwrap_or_else(crate::span::Span::dummy);
+            let body_by_ref_bound =
+                crate::global_decls::collect_by_reference_bound_names(body);
+            ctx.prepare_dynamic_globals(
+                &dynamic_globals,
+                &body_by_ref_bound,
+                fallback_span,
+            );
+        }
+    }
     seed_recursive_closure_binding(&mut ctx, recursive_closure_binding);
     ctx.lower_with_final_string_storage(|ctx| {
         if !eager_parameters {

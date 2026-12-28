@@ -226,6 +226,19 @@ fn bind_boxed_spread_args(
                 );
                 require_expression(ctx, valid, "ArgumentCountError", message, span);
             }
+            None if !builtin.is_empty() => {
+                let required = crate::types::call_args::required_param_count(sig);
+                let maximum = state.slots.len();
+                let relation = if required == maximum { "exactly" } else { "at most" };
+                let message = super::positional_spreads::builtin_spread_arity_message_expr(
+                    builtin,
+                    relation,
+                    maximum,
+                    &state.next,
+                    span,
+                );
+                require_expression(ctx, valid, "ArgumentCountError", message, span);
+            }
             None => require(ctx, valid, "ArgumentCountError",
                 &format!("{builtin}(): Too many arguments for unpacked call"), span),
         }
@@ -303,6 +316,24 @@ fn bind_boxed_spread_args(
                         if required < state.slots.len() { "at least" } else { "exactly" },
                     )),
                 );
+                throw_expression(ctx, "ArgumentCountError", message, span);
+                ctx.builder.position_at_end(ok);
+            }
+            _ if !builtin.is_empty() => {
+                let required = crate::types::call_args::required_param_count(sig);
+                let maximum = state.slots.len();
+                let relation = if required == maximum { "exactly" } else { "at least" };
+                let message = super::positional_spreads::builtin_spread_arity_message_expr(
+                    builtin,
+                    relation,
+                    required,
+                    &state.next,
+                    span,
+                );
+                let ok = ctx.builder.create_named_block("spread.arity.ok", Vec::new());
+                let missing = ctx.builder.create_named_block("spread.arity.missing", Vec::new());
+                conditional(ctx, ready.value, ok, missing);
+                ctx.builder.position_at_end(missing);
                 throw_expression(ctx, "ArgumentCountError", message, span);
                 ctx.builder.position_at_end(ok);
             }

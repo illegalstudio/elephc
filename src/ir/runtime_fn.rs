@@ -3271,7 +3271,7 @@ impl RuntimeFnId {
 
     /// Accepts a proven callback arity when a builtin's wrapper supports a narrower optional-argument subset.
     pub fn callable_accepts_arity(self, source: Option<&crate::types::PhpType>, arity: Option<usize>) -> bool {
-        if self == Self::Count { return arity == Some(1); }
+        if self == Self::Count { return arity.is_none_or(|count| count == 1); }
         self.callable_accepts(source)
     }
 

@@ -427,39 +427,276 @@ pub(super) fn reflection_member_constructor_expr(
     )
 }
 
-/// Lowers reflected function invocation for statically-known `ReflectionFunction` objects.
+/// Returns whether the checker proved the method receiver at `call_span` is a
+/// `ReflectionFunction`. Reference binding boxes the runtime value to `Mixed`, so the
+/// lowered value type no longer carries the class even though the checked type does.
+fn checked_reflection_function_invoke_receiver(
+    ctx: &LoweringContext<'_, '_>,
+    call_span: Span,
+) -> bool {
+    ctx.member_receiver_types
+        .get(&(ctx.loop_storage_scope.clone(), call_span))
+        .and_then(Option::as_ref)
+        .and_then(singular_object_class)
+        .is_some_and(|(class, _)| class_extends_class(ctx, class, "ReflectionFunction"))
+}
+
+/// Returns whether a receiver expression can hold a `ReflectionFunction` (or subclass).
+///
+/// Ordinary objects with their own `invoke()`/`invokeArgs()` methods must keep normal
+/// dispatches. A delayed or conditional `global` local or a reference-bound local is boxed
+/// to `Mixed`, so the checker's top-level environment or method receiver type supplies the
+/// class fact when available.
+fn is_reflection_function_invoke_receiver(
+    ctx: &LoweringContext<'_, '_>,
+    object_expr: &Expr,
+    object: &LoweredValue,
+    call_span: Span,
+) -> bool {
+    let object_ty = ctx.builder.value_php_type(object.value);
+    if let Some((class, _)) = singular_object_class(&object_ty) {
+        return class_extends_class(ctx, class, "ReflectionFunction");
+    }
+    if checked_reflection_function_invoke_receiver(ctx, call_span) {
+        return true;
+    }
+    match &object_expr.kind {
+        ExprKind::NewObject { class_name, .. } => class_extends_class(
+            ctx,
+            class_name.as_str().trim_start_matches('\\'),
+            "ReflectionFunction",
+        ),
+        // A conditional/delayed `global` local can hold any receiver on the unexecuted path,
+        // so the top-level environment must NOT turn a same-named global into a local proof.
+        _ => false,
+    }
+}
+
+/// Lowers runtime-target `ReflectionFunction::invoke()`/`invokeArgs()` on a receiver whose
+/// class is known while the reflected function name is only read at run time.
+pub(super) fn lower_reflection_function_dynamic_invoke(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    method: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    match reflector_dynamic_invoke_arguments(method, args) {
+        Some(forwarded) => {
+            let name = lower_property_get_from_value(ctx, object, "name", Op::PropGet, expr);
+            Some(super::descriptor_calls::lower_expr_call_from_value(
+                ctx,
+                name,
+                &forwarded,
+                expr,
+            ))
+        }
+        None => Some(lower_reflection_function_invoke_unsupported(
+            ctx,
+            &php_symbol_key(method),
+            expr,
+        )),
+    }
+}
+
+/// Tries the dynamic reflector invocation used by mixed-receiver dispatch, declining argument
+/// shapes that the strict reflection entry point reports as an unsupported lowering.
+pub(super) fn try_lower_reflection_function_dynamic_invoke(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    method: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    let forwarded = reflector_dynamic_invoke_arguments(method, args)?;
+    let name = lower_property_get_from_value(ctx, object, "name", Op::PropGet, expr);
+    Some(super::descriptor_calls::lower_expr_call_from_value(
+        ctx,
+        name,
+        &forwarded,
+        expr,
+    ))
+}
+
+/// Builds the descriptor-call arguments for a runtime-target ReflectionFunction invocation.
+fn reflector_dynamic_invoke_arguments(method: &str, args: &[Expr]) -> Option<Vec<Expr>> {
+    let method_key = php_symbol_key(method);
+    match method_key.as_str() {
+        "invoke" => Some(args.to_vec()),
+        "invokeargs" => {
+            let normalized = reflection_class_new_instance_args(args);
+            if normalized.iter().any(is_spread_arg) {
+                return None;
+            }
+            let [single] = normalized.as_slice() else {
+                return None;
+            };
+            let array_expr = match &single.kind {
+                ExprKind::NamedArg { name, value } if php_symbol_key(name) == "args" => {
+                    value.as_ref().clone()
+                }
+                ExprKind::NamedArg { .. } => return None,
+                _ => single.clone(),
+            };
+            let span = array_expr.span;
+            Some(vec![Expr::new(ExprKind::Spread(Box::new(array_expr)), span)])
+        }
+        _ => None,
+    }
+}
+
+/// Lowers reflected function invocation for `ReflectionFunction` receivers.
 pub(super) fn lower_reflection_function_invoke_call(
     ctx: &mut LoweringContext<'_, '_>,
     object_expr: Option<&Expr>,
+    object: LoweredValue,
     method: &str,
     args: &[Expr],
     expr: &Expr,
 ) -> Option<LoweredValue> {
     let method_key = php_symbol_key(method);
     let object_expr = object_expr?;
-    let function_name = reflection_function_reflected_target(ctx, object_expr)?;
-    let Some(forwarded_args) = (match method_key.as_str() {
-        "invoke" => Some(reflection_function_invoke_args(args)),
-        "invokeargs" => reflection_function_invoke_args_array(ctx, args),
-        _ => return None,
-    }) else {
-        return Some(lower_reflection_function_invoke_unsupported(
-            ctx,
-            &method_key,
-            expr,
-        ));
+    if !matches!(method_key.as_str(), "invoke" | "invokeargs") {
+        return None;
+    }
+    let Some(function_name) = reflection_function_reflected_target(ctx, object_expr) else {
+        // The reflected target is no longer statically known (for example after a global
+        // rebind): read the object's runtime function name and dispatch dynamically. Only a
+        // receiver statically known to be a ReflectionFunction may enter this path.
+        if !is_reflection_function_invoke_receiver(ctx, object_expr, &object, expr.span) {
+            return None;
+        }
+        return lower_reflection_function_dynamic_invoke(ctx, object, method, args, expr);
     };
-    if let Some(signature) = first_class_builtin_signature(&function_name) {
+    let mut runtime_spread = false;
+    let forwarded_args = match method_key.as_str() {
+        "invoke" => reflection_function_invoke_args(ctx, args),
+        "invokeargs" => match reflection_function_invoke_args_array(ctx, args) {
+            Some(forwarded) => forwarded,
+            None => {
+                let Some(array_expr) = reflection_function_invoke_args_runtime_array_expr(args)
+                else {
+                    return Some(lower_reflection_function_invoke_unsupported(
+                        ctx,
+                        &method_key,
+                        expr,
+                    ));
+                };
+                // Box the runtime array as Mixed so ordinary dynamic-spread lowering keeps
+                // PHP's parameter type guards (for example strlen(array) TypeError).
+                let value = lower_expr(ctx, &array_expr);
+                let temp = ctx.declare_synthetic_php_local(PhpType::Mixed);
+                ctx.store_local(&temp, value, PhpType::Mixed, Some(array_expr.span));
+                runtime_spread = true;
+                let source = Expr::new(ExprKind::Variable(temp), array_expr.span);
+                vec![Expr::new(ExprKind::Spread(Box::new(source)), array_expr.span)]
+            }
+        },
+        _ => return None,
+    };
+    let name = Name::from(function_name.clone());
+    if runtime_spread || forwarded_args.iter().any(is_spread_arg) {
+        // The specialized count wrapper is only reachable through the runtime callable
+        // descriptor path for a dynamic spread; generic spread lowering has a separate
+        // Count policy. Other targets keep direct spread guard semantics.
+        if php_symbol_key(&function_name).as_str() == "count" {
+            let target = Expr::new(ExprKind::StringLiteral(function_name), expr.span);
+            let callee = lower_expr(ctx, &target);
+            return Some(super::descriptor_calls::lower_expr_call_from_value(
+                ctx,
+                callee,
+                &forwarded_args,
+                expr,
+            ));
+        }
+        if let Some(signature) = first_class_builtin_signature(&function_name) {
+            return Some(lower_reflection_builtin_function_call(
+                ctx,
+                &function_name,
+                &signature,
+                &forwarded_args,
+                expr,
+            ));
+        }
+        return Some(lower_function_call(ctx, &name, &forwarded_args, expr));
+    }
+    if let Some(signature) = first_class_builtin_signature(name.as_str()) {
         return Some(lower_reflection_builtin_function_call(
             ctx,
-            &function_name,
+            name.as_str(),
             &signature,
             &forwarded_args,
             expr,
         ));
     }
-    let name = Name::from(function_name);
     Some(lower_function_call(ctx, &name, &forwarded_args, expr))
+}
+
+/// Returns PHP's arity or named-argument error when forwarded reflection arguments cannot
+/// bind against the reflected builtin's signature. Reflection bypasses the checker's arity
+/// validation, so lowering must turn a missing operand into a catchable PHP error instead of
+/// handing the backend fewer operands than the registry lowering requires.
+fn reflection_builtin_argument_error(
+    ctx: &LoweringContext<'_, '_>,
+    function_name: &str,
+    signature: &FunctionSig,
+    args: &[Expr],
+    span: Span,
+) -> Option<(&'static str, String)> {
+    let regular = crate::types::call_args::regular_param_count(signature);
+    let required = crate::types::call_args::required_param_count(signature);
+    let maximum = if signature.variadic.is_some() { usize::MAX } else { regular };
+    let has_named = crate::types::call_args::has_named_args(args);
+    let expanded = crate::types::call_args::expand_planned_positional_spreads(args);
+    let dynamic_spread = args.iter().any(is_spread_arg) && expanded.is_none();
+    if !has_named && !dynamic_spread {
+        let given = expanded.as_deref().map_or(args.len(), <[Expr]>::len);
+        if given < required || given > maximum {
+            return Some((
+                "ArgumentCountError",
+                super::callable_resolution::callable_arity_message(
+                    function_name,
+                    required,
+                    maximum,
+                    given,
+                ),
+            ));
+        }
+        return None;
+    }
+    if dynamic_spread {
+        return None;
+    }
+    let binding = crate::types::call_args::required_argument_binding_signature(signature);
+    let plan = crate::types::call_args::plan_call_args_with_regular_param_count_and_assoc_spreads(
+        &binding,
+        args,
+        span,
+        regular,
+        false,
+        signature.variadic.is_some() && !crate::func_args::sig_collects_surplus_args(signature),
+        &assoc_spread_sources(ctx, args),
+    );
+    match plan {
+        Ok(_) => None,
+        Err(crate::types::call_args::CallArgPlanError::MissingRequired { .. }) => Some((
+            "ArgumentCountError",
+            super::callable_resolution::callable_arity_message(
+                function_name,
+                required,
+                maximum,
+                args.len(),
+            ),
+        )),
+        Err(crate::types::call_args::CallArgPlanError::UnknownNamed { name, .. }) => {
+            Some(("Error", format!("Unknown named parameter ${name}")))
+        }
+        Err(crate::types::call_args::CallArgPlanError::Duplicate { name, .. }) => Some((
+            "Error",
+            format!("Named parameter ${name} overwrites previous argument"),
+        )),
+        Err(_) => None,
+    }
 }
 
 /// Lowers reflected invocation of a supported callable builtin.
@@ -470,6 +707,45 @@ pub(super) fn lower_reflection_builtin_function_call(
     args: &[Expr],
     expr: &Expr,
 ) -> LoweredValue {
+    if let Some((exception_class, message)) =
+        reflection_builtin_argument_error(ctx, function_name, signature, args, expr.span)
+    {
+        super::callable_resolution::lower_callable_guard_arguments(ctx, args);
+        return crate::ir_lower::stmt::lower_throw_access_exception_expr_as(
+            ctx,
+            exception_class,
+            &message,
+            expr.span,
+            PhpType::Mixed,
+        );
+    }
+    // A dynamic spread argument bypasses the checker, so enable the signature's scalar
+    // parameter guards before binding its runtime elements; otherwise an array could coerce
+    // to a string warning instead of raising PHP's TypeError.
+    if args.iter().any(is_spread_arg) {
+        let mut guarded_sig = signature.clone();
+        for (index, (_, ty)) in guarded_sig.params.iter().enumerate() {
+            if matches!(ty.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool) {
+                guarded_sig.declared_params[index] = true;
+            }
+        }
+        let previous_description = ctx.call_description.replace(function_name.to_string());
+        let bound = super::dynamic_spreads::lower_boxed_spread_args(
+            ctx,
+            &guarded_sig,
+            args,
+            function_name,
+            false,
+        );
+        ctx.call_description = previous_description;
+        if let Some(operands) = bound {
+            let php_type = registry_builtin_result_type(ctx, function_name, args, &operands, expr.span)
+                .unwrap_or_else(|| call_return_type(ctx, function_name, &operands));
+            let call = emit_builtin_call_value(ctx, function_name, operands, php_type, expr.span, None);
+            super::int_keyed_hash_adapters::restore_pending_receiver_hash(ctx, expr.span);
+            return call;
+        }
+    }
     let operands = lower_builtin_call_args(ctx, function_name, Some(signature), args);
     let php_type = registry_builtin_result_type(ctx, function_name, args, &operands, expr.span)
         .unwrap_or_else(|| call_return_type(ctx, function_name, &operands));
@@ -488,8 +764,131 @@ pub(super) fn lower_reflection_builtin_function_call(
 }
 
 /// Returns direct `ReflectionFunction::invoke(...$args)` arguments after static spread expansion.
-pub(super) fn reflection_function_invoke_args(args: &[Expr]) -> Vec<Expr> {
-    reflection_class_new_instance_args(args)
+///
+/// A tracked local holding a literal argument array is expanded just like a literal spread so a
+/// compile-time-known empty array reaches the builtin arity check instead of lowering `void`
+/// array elements, and extra known arguments report PHP's arity error before a call is emitted.
+pub(super) fn reflection_function_invoke_args(
+    ctx: &LoweringContext<'_, '_>,
+    args: &[Expr],
+) -> Vec<Expr> {
+    let expanded = reflection_class_new_instance_args(args);
+    let mut forwarded = Vec::with_capacity(expanded.len());
+    for (index, arg) in expanded.iter().enumerate() {
+        if let ExprKind::Spread(inner) = &arg.kind {
+            if let ExprKind::Variable(name) = &inner.kind {
+                if let Some(tracked) = ctx.reflection_arg_array_local(name) {
+                    // An earlier argument can mutate the tracked array before the spread
+                    // evaluates (for example `invoke($args[0] = "new", ...$args)`), so reuse
+                    // its literal contents only when every earlier argument is read-only for
+                    // that local; otherwise keep the runtime spread for current PHP semantics.
+                    let earlier_can_write = expanded[..index]
+                        .iter()
+                        .any(|earlier| expr_may_modify_local(earlier, name));
+                    if !earlier_can_write {
+                        forwarded.extend(tracked);
+                        continue;
+                    }
+                }
+            }
+        }
+        forwarded.push(arg.clone());
+    }
+    forwarded
+}
+
+/// Returns whether evaluating `expr` may write a local named `name`, directly or through a
+/// call that can mutate by-reference/global storage.
+fn expr_may_modify_local(expr: &Expr, name: &str) -> bool {
+    match &expr.kind {
+        ExprKind::StringLiteral(_)
+        | ExprKind::IntLiteral(_)
+        | ExprKind::FloatLiteral(_)
+        | ExprKind::BoolLiteral(_)
+        | ExprKind::Null
+        | ExprKind::Variable(_)
+        | ExprKind::ConstRef(_)
+        | ExprKind::ClassConstant { .. }
+        | ExprKind::ScopedConstantAccess { .. }
+        | ExprKind::MagicConstant(_)
+        | ExprKind::This
+        | ExprKind::FirstClassCallable(_) => false,
+        ExprKind::Assignment { target, value, prelude, .. } => {
+            !prelude.is_empty()
+                || lvalue_writes_local(target, name)
+                || expr_may_modify_local(value, name)
+        }
+        ExprKind::PreIncrement(target)
+        | ExprKind::PostIncrement(target)
+        | ExprKind::PreDecrement(target)
+        | ExprKind::PostDecrement(target) => target == name,
+        ExprKind::ArrayAccess { array, index } => {
+            expr_may_modify_local(array, name) || expr_may_modify_local(index, name)
+        }
+        ExprKind::NamedArg { value, .. }
+        | ExprKind::Spread(value)
+        | ExprKind::ErrorSuppress(value)
+        | ExprKind::Reference(value)
+        | ExprKind::Negate(value)
+        | ExprKind::Not(value)
+        | ExprKind::BitNot(value)
+        | ExprKind::Cast { expr: value, .. }
+        | ExprKind::PtrCast { expr: value, .. } => expr_may_modify_local(value, name),
+        ExprKind::BinaryOp { left, right, .. } => {
+            expr_may_modify_local(left, name) || expr_may_modify_local(right, name)
+        }
+        ExprKind::NullCoalesce { value, default }
+        | ExprKind::ShortTernary { value, default } => {
+            expr_may_modify_local(value, name) || expr_may_modify_local(default, name)
+        }
+        ExprKind::Ternary { condition, then_expr, else_expr } => {
+            expr_may_modify_local(condition, name)
+                || expr_may_modify_local(then_expr, name)
+                || expr_may_modify_local(else_expr, name)
+        }
+        ExprKind::ArrayLiteral(items) => {
+            items.iter().any(|item| expr_may_modify_local(item, name))
+        }
+        ExprKind::ArrayLiteralAssoc(items) => {
+            items.iter().any(|(key, value)| {
+                expr_may_modify_local(key, name) || expr_may_modify_local(value, name)
+            })
+        }
+        ExprKind::ArrayLiteralMixed(items) => items
+            .iter()
+            .flat_map(|entry| entry.exprs())
+            .any(|value| expr_may_modify_local(value, name)),
+        // Calls, closures, includes, throws and other side-effecting forms may reach the local
+        // through by-reference arguments, captures, globals or object hooks.
+        _ => true,
+    }
+}
+
+/// Returns whether an assignment target's root lvalue is the local `name`.
+fn lvalue_writes_local(target: &Expr, name: &str) -> bool {
+    match &target.kind {
+        ExprKind::Variable(variable) => variable == name,
+        ExprKind::ArrayAccess { array, .. }
+        | ExprKind::PropertyAccess { object: array, .. }
+        | ExprKind::NullsafePropertyAccess { object: array, .. }
+        | ExprKind::DynamicPropertyAccess { object: array, .. }
+        | ExprKind::NullsafeDynamicPropertyAccess { object: array, .. } => {
+            lvalue_writes_local(array, name)
+        }
+        ExprKind::NamedArg { value, .. }
+        | ExprKind::Reference(value)
+        | ExprKind::ErrorSuppress(value) => lvalue_writes_local(value, name),
+        // Destructuring targets contain lvalues of their own.
+        ExprKind::ArrayLiteral(items) => items.iter().any(|item| lvalue_writes_local(item, name)),
+        ExprKind::ArrayLiteralAssoc(items) => items
+            .iter()
+            .any(|(key, value)| lvalue_writes_local(key, name) || lvalue_writes_local(value, name)),
+        ExprKind::ArrayLiteralMixed(items) => items
+            .iter()
+            .flat_map(|entry| entry.exprs())
+            .any(|value| lvalue_writes_local(value, name)),
+        _ => false,
+    }
 }
 
 /// Extracts the argument list passed to `ReflectionFunction::invokeArgs($args)`.
@@ -532,13 +931,31 @@ pub(super) fn reflection_function_invoke_args_array(
     reflection_class_new_instance_args_value(ctx, forwarded_arg)
 }
 
+/// Extracts a runtime argument array passed to `ReflectionFunction::invokeArgs($args)`
+/// when the array's literal contents are no longer statically tracked.
+fn reflection_function_invoke_args_runtime_array_expr(args: &[Expr]) -> Option<Expr> {
+    let args = reflection_class_new_instance_args(args);
+    if args.iter().any(is_spread_arg) {
+        return None;
+    }
+    let [single] = args.as_slice() else {
+        return None;
+    };
+    match &single.kind {
+        ExprKind::NamedArg { name, value } if php_symbol_key(name) == "args" => {
+            Some(value.as_ref().clone())
+        }
+        ExprKind::NamedArg { .. } => None,
+        _ => Some(single.clone()),
+    }
+}
+
 /// Emits a runtime fatal for ReflectionFunction invocation forms not yet lowered.
 pub(super) fn lower_reflection_function_invoke_unsupported(
     ctx: &mut LoweringContext<'_, '_>,
     method_key: &str,
     expr: &Expr,
 ) -> LoweredValue {
-    let result = lower_boxed_null(ctx, expr);
     let method_name = if method_key == "invokeargs" {
         "invokeArgs"
     } else {
@@ -548,6 +965,18 @@ pub(super) fn lower_reflection_function_invoke_unsupported(
         "Fatal error: unsupported ReflectionFunction::{}() target or argument forwarding\n",
         method_name
     ));
+    let live = ctx.builder.create_named_block("reflection.invoke.unsupported.live", Vec::new());
+    let fatal = ctx.builder.create_named_block("reflection.invoke.unsupported.fatal", Vec::new());
+    let flag = crate::ir_lower::expr::emit_bool_literal(ctx, true, Some(expr.span));
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: flag.value,
+        then_target: fatal,
+        then_args: Vec::new(),
+        else_target: live,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(fatal);
     ctx.builder.terminate(Terminator::Fatal { message });
-    result
+    ctx.builder.position_at_end(live);
+    lower_boxed_null(ctx, expr)
 }

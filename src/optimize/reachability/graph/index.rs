@@ -13,7 +13,7 @@ use crate::names::php_symbol_key;
 use crate::parser::ast::{ClassMethod, Stmt, StmtKind, TraitUse};
 use crate::types::CheckResult;
 
-use super::{ClassKind, ClassNode, DeclarationIndex};
+use super::{ClassKind, ClassNode, DeclarationIndex, IndexedCallable};
 use crate::optimize::reachability::usage::{self, CallSignatureIndex};
 
 impl DeclarationIndex {
@@ -50,12 +50,20 @@ impl DeclarationIndex {
                 .map(|method| {
                     (
                         (php_symbol_key(&method.name), method.is_static),
-                        usage::scan_method(
-                            method,
-                            class_name,
-                            parent.as_deref(),
-                            call_signatures,
-                        ),
+                        IndexedCallable {
+                            shell: usage::scan_method_shell(
+                                method,
+                                class_name,
+                                parent.as_deref(),
+                                call_signatures,
+                            ),
+                            body: usage::scan_method_body(
+                                method,
+                                class_name,
+                                parent.as_deref(),
+                                call_signatures,
+                            ),
+                        },
                     )
                 })
                 .collect();
@@ -129,11 +137,13 @@ impl DeclarationIndex {
         for statement in statements {
             match &statement.kind {
                 StmtKind::FunctionDecl { name, .. } => {
-                    self.functions
-                        .insert(
-                            php_symbol_key(name),
-                            usage::scan_function(statement, call_signatures),
-                        );
+                    self.functions.insert(
+                        php_symbol_key(name),
+                        IndexedCallable {
+                            shell: usage::scan_function_shell(statement, call_signatures),
+                            body: usage::scan_function_body(statement, call_signatures),
+                        },
+                    );
                 }
                 StmtKind::FunctionVariantGroup { name, variants } => {
                     self.function_variants.insert(
@@ -330,7 +340,20 @@ impl DeclarationIndex {
             .map(|method| {
                 (
                     (php_symbol_key(&method.name), method.is_static),
-                    usage::scan_method(method, name, parent.as_deref(), call_signatures),
+                    IndexedCallable {
+                        shell: usage::scan_method_shell(
+                            method,
+                            name,
+                            parent.as_deref(),
+                            call_signatures,
+                        ),
+                        body: usage::scan_method_body(
+                            method,
+                            name,
+                            parent.as_deref(),
+                            call_signatures,
+                        ),
+                    },
                 )
             })
             .collect();
@@ -338,7 +361,8 @@ impl DeclarationIndex {
             class_key,
             ClassNode {
                 kind,
-                usage: usage::scan_class_shell(statement),
+                usage: usage::scan_class_contract(statement),
+                body_usage: usage::scan_class_initializers(statement),
                 methods,
                 parent,
                 interfaces,

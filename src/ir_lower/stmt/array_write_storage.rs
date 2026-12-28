@@ -158,6 +158,8 @@ pub(super) fn publish_current_auto_vivified_container(
 
 /// Lowers `$array[] = value`.
 pub(super) fn lower_array_push(ctx: &mut LoweringContext<'_, '_>, array: &str, value: &Expr, span: Span) {
+    // An append mutates the array a tracked reflection argument may still name.
+    ctx.clear_reflection_arg_array_local(array);
     if super::native_reference_mutations::lower(ctx, array, span,
         |ctx| lower_array_push_inner(ctx, array, value, span)) { return; }
     lower_array_push_inner(ctx, array, value, span);
@@ -176,6 +178,12 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
     let array_value = if let Some(ty) = auto_vivified_array_type(ctx, array) {
         let empty = empty_auto_vivified_container(ctx, array, &ty, span);
         publish_auto_vivified_container(ctx, array, empty, ty, span)
+    } else if ctx.is_dynamic_global(array) {
+        // A conditional `global` is a ref-bound local whose cell may still point at raw
+        // global storage with no boxed value (or at the prepared fallback cell). Publish a
+        // detached boxed cell through the reference before appending, as the keyed writer
+        // does, so an unbound global auto-vivifies instead of dropping a null receiver.
+        load_array_local_for_write(ctx, array, span)
     } else if ctx.is_ref_bound_local(array) {
         ctx.load_local_for_mutation(array, Some(span))
     } else {

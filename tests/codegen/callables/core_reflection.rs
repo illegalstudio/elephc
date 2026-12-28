@@ -363,3 +363,35 @@ fn test_core_class_introspection_aot_array_map_reachability() {
     );
     assert_eq!(out, "9:mapped");
 }
+
+/// Verifies `get_class_vars()` defaults resolve class constants from their dependency classes.
+#[test]
+fn test_core_get_class_vars_default_reaches_dependency_class_constant() {
+    let out = compile_and_run(
+        r#"<?php
+        class CoreVarsDependency { const K = 42; }
+        class CoreVarsDependentDefault { public $x = CoreVarsDependency::K; }
+        $vars = get_class_vars("CoreVarsDependentDefault");
+        echo $vars["x"];
+        "#,
+    );
+    assert_eq!(out, "42");
+}
+
+/// Verifies an emitted interface implementation's dependency class keeps its property default.
+#[test]
+fn test_core_interface_emission_keeps_dependency_class_default() {
+    let out = compile_and_run(
+        r#"<?php
+        interface CoreEmissionContract { public function run(): int; }
+        class CoreEmissionDependency { const K = 42; }
+        class CoreEmissionHelper { public int $x = CoreEmissionDependency::K; }
+        class CoreEmissionImpl implements CoreEmissionContract {
+            public function run(): int { return (new CoreEmissionHelper())->x; }
+        }
+        $c = new CoreEmissionImpl();
+        echo $c instanceof CoreEmissionContract ? "y" : "n";
+        "#,
+    );
+    assert_eq!(out, "y");
+}

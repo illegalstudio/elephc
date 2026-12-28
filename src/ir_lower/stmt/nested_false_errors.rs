@@ -40,7 +40,7 @@ pub(super) fn capture(
     branch_to(ctx, after);
     ctx.builder.position_at_end(handler);
     ctx.restore_initialized_slots(initialized);
-    ctx.clear_static_callable_locals();
+    ctx.clear_static_callable_locals_keep_plain_reflection();
     super::exceptions::emit_try_pop_handler(ctx, handler.as_raw() as i64, span);
     let caught = ctx.emit_owned_value(Op::CatchBind, Vec::new(), None,
         PhpType::Object("Throwable".into()), Op::CatchBind.default_effects(), Some(span));
@@ -49,7 +49,7 @@ pub(super) fn capture(
     ctx.store_local(&flag, present, PhpType::Bool, Some(span));
     branch_to(ctx, after);
     ctx.builder.position_at_end(after);
-    ctx.clear_static_callable_locals();
+    ctx.clear_static_callable_locals_keep_plain_reflection();
     PendingConversion { exception, flag }
 }
 
@@ -120,7 +120,7 @@ fn complete_and_rethrow(
         rethrow(ctx, pending, span);
     }
     ctx.builder.position_at_end(handler);
-    ctx.clear_static_callable_locals();
+    ctx.clear_static_callable_locals_keep_plain_reflection();
     super::exceptions::emit_try_pop_handler(ctx, handler.as_raw() as i64, span);
     let escaped = ctx.emit_owned_value(Op::CatchBind, Vec::new(), None,
         PhpType::Object("Throwable".into()), Op::CatchBind.default_effects(), Some(span));

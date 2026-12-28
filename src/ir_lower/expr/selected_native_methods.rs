@@ -44,7 +44,12 @@ pub(super) fn lower(
     let select_all = key == "__invoke" || ctx.classes.values().any(|info|
         !info.methods.contains_key(&key) && info.methods.contains_key("__call"))
         || ctx.classes.values().any(|info| info.methods.get(&key).is_some_and(|sig|
-            sig.variadic.is_none() && args.len() > sig.params.len()));
+            sig.variadic.is_none()
+                && args.len() != sig.params.len()
+                && args.len() >= crate::types::call_args::required_param_count(sig)))
+        || (matches!(key.as_str(), "invoke" | "invokeargs")
+            && ctx.classes.get("ReflectionFunction")
+                .is_some_and(|info| info.methods.contains_key(&key)));
     if signature.is_some() && !select_all { return None; }
     let candidates = candidates(ctx, method, select_all);
     if candidates.is_empty() && key != "__invoke" { return None; }
@@ -174,15 +179,30 @@ fn dispatch(
                 ctx.emit_owned_value(Op::MixedUnbox, vec![object.value], None, ty.clone(),
                     Op::mixed_unbox_effects(&ty), Some(span))
             };
-            let call = super::nullable_method_calls::lower_method_call_with_receiver_direct(
-                ctx, receiver, method, args, Op::MethodCall, expr,
-            );
-            store_value_into_temp(ctx, &result, PhpType::Mixed, call, span);
-            branch_to(ctx, done);
-            let slots = ctx.initialized_slots_snapshot();
-            merged = Some(match merged {
-                Some(previous) => previous.intersection(&slots).copied().collect(), None => slots,
-            });
+            let call = if candidate.implementation == "ReflectionFunction"
+                && matches!(php_symbol_key(method).as_str(), "invoke" | "invokeargs")
+            {
+                super::reflection_class_calls::try_lower_reflection_function_dynamic_invoke(
+                    ctx, receiver, method, args, expr,
+                )
+                .unwrap_or_else(|| {
+                    super::nullable_method_calls::lower_method_call_with_receiver_direct(
+                        ctx, receiver, method, args, Op::MethodCall, expr,
+                    )
+                })
+            } else {
+                super::nullable_method_calls::lower_method_call_with_receiver_direct(
+                    ctx, receiver, method, args, Op::MethodCall, expr,
+                )
+            };
+            if !ctx.builder.insertion_block_is_terminated() {
+                store_value_into_temp(ctx, &result, PhpType::Mixed, call, span);
+                branch_to(ctx, done);
+                let slots = ctx.initialized_slots_snapshot();
+                merged = Some(match merged {
+                    Some(previous) => previous.intersection(&slots).copied().collect(), None => slots,
+                });
+            }
         }
         ctx.builder.position_at_end(next);
         ctx.restore_initialized_slots(before);

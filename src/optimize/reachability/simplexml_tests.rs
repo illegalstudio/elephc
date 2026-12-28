@@ -93,6 +93,10 @@ fn simplexml_family_precision_does_not_narrow_unvalidated_calls() {
     ] {
         let tokens = crate::lexer::tokenize(source).unwrap();
         let ast = crate::parser::parse_internal(&tokens).unwrap();
-        assert!(usage::scan_program(&ast).hazards.dynamic_class, "{source}");
+        let usage = usage::scan_program(&ast);
+        assert!(
+            usage.hazards.dynamic_class || usage.hazards.probe_dynamic_classes,
+            "{source}",
+        );
     }
 }

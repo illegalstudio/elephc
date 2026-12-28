@@ -40,7 +40,8 @@ pub(crate) fn fixed_requirements(id: BuiltinId) -> &'static [BuiltinRequirement]
     if crate::catalog_sysv::CONTRACTS.iter().any(|c| c.id == id) { return &[BuiltinRequirement::Bridge("elephc_sysv")]; }
     if crate::catalog_pgsql::CONTRACTS.iter().any(|c| c.id == id) { return &[BuiltinRequirement::Bridge("elephc_pgsql")]; }
     if matches_name(id, &["finfo_open", "finfo_close", "finfo_set_flags", "finfo_file", "finfo_buffer", "mime_content_type"]) { return FILEINFO; }
-    if matches_name(id, &["mb_ereg_match", "mb_split", "mb_ereg_replace", "mb_eregi_replace",
+    if matches_name(id, &["mb_ereg", "mb_eregi", "mb_ereg_match", "mb_split", "mb_ereg_replace",
+        "mb_eregi_replace", "mb_ereg_replace_callback",
         "mb_ereg_search_init", "mb_ereg_search", "mb_ereg_search_pos", "mb_ereg_search_regs", "mb_ereg_search_getpos", "mb_ereg_search_getregs", "mb_ereg_search_setpos"
     ]) { return MBREGEX; }
     if crate::catalog_xml::contract_names()

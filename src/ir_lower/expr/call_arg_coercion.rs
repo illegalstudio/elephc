@@ -80,6 +80,7 @@ pub(super) fn lower_arg_with_signature(
 ) -> crate::ir::ValueId {
     let value = lower_signature_argument(ctx, sig, index, arg);
     if sig.ref_params.get(index).copied().unwrap_or(false) {
+        clear_reflection_facts_on_ref_arg(ctx, arg);
         root_reference_value_view(ctx, value, arg.span);
         if let Some((param, param_ty)) = sig.params.get(index) {
             ctx.record_typed_reference_binding(value, arg, param, param_ty);
@@ -517,10 +518,27 @@ pub(super) fn lower_arg_with_signature_options(
     }
     if sig.ref_params.get(index).copied().unwrap_or(false) {
         promote_captured_reference_argument(ctx, arg);
+        clear_reflection_facts_on_ref_arg(ctx, arg);
         return lower_arg_with_signature(ctx, sig, index, arg);
     }
     let lowered = lower_expr(ctx, arg);
     capture_call_argument_value(ctx, lowered, index, arg.span).value
+}
+
+/// Clears every tracked Reflection target fact when a by-reference call can mutate the local.
+pub(super) fn clear_reflection_facts_on_ref_arg_public(
+    ctx: &mut LoweringContext<'_, '_>, arg: &Expr,
+) {
+    clear_reflection_facts_on_ref_arg(ctx, arg);
+}
+
+/// Clears every tracked Reflection target fact when a by-reference call can mutate the local.
+fn clear_reflection_facts_on_ref_arg(ctx: &mut LoweringContext<'_, '_>, arg: &Expr) {
+    match &arg.kind {
+        ExprKind::Variable(name) => ctx.clear_reflection_facts(name),
+        ExprKind::NamedArg { value, .. } => clear_reflection_facts_on_ref_arg(ctx, value),
+        _ => {}
+    }
 }
 
 /// Promotes a runtime-parser output local at its source-order argument evaluation point.
@@ -2924,6 +2942,8 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
     let ExprKind::Variable(array_name) = &array.kind else {
         return None;
     };
+    // Passing an element by reference exposes the root array to mutation through the callee.
+    ctx.clear_reflection_arg_array_local(array_name);
     let local_ty = ctx.local_type(array_name).codegen_repr();
     let (_, param_ty) = sig.params.get(index)?;
     if let PhpType::AssocArray { key, value } = &local_ty {

@@ -287,12 +287,16 @@ pub(super) fn emit_builtin_spread_arity_guard(
     name: &str,
     span: Span,
 ) {
-    let len = lower_spread_length(ctx, spread, span);
-    for (bound, predicate, direction) in [
-        (Some(min), CmpPredicate::Sge, "few"),
-        (max, CmpPredicate::Sle, "many"),
+    let length = lower_spread_length(ctx, spread, span);
+    let count_slot = ctx.declare_hidden_temp(PhpType::Int);
+    store_value_into_temp(ctx, &count_slot, PhpType::Int, length, span);
+    let len = ctx.load_local(&count_slot, Some(span));
+    for (bound, predicate, range_relation) in [
+        (Some(min), CmpPredicate::Sge, "at least"),
+        (max, CmpPredicate::Sle, "at most"),
     ] {
         let Some(bound) = bound else { continue };
+        let bound_value = bound;
         let bound = emit_i64_at_span(ctx, bound as i64, span);
         let valid = ctx.emit_value(
             Op::ICmp, vec![len.value, bound.value],
@@ -306,16 +310,43 @@ pub(super) fn emit_builtin_spread_arity_guard(
             else_target: invalid, else_args: Vec::new(),
         });
         ctx.builder.position_at_end(invalid);
+        let relation = if max == Some(min) { "exactly" } else { range_relation };
+        let message = builtin_spread_arity_message_expr(
+            name, relation, bound_value, &count_slot, span,
+        );
         let exception = Expr::new(ExprKind::NewObject {
             class_name: Name::unqualified("ArgumentCountError"),
-            args: vec![Expr::new(ExprKind::StringLiteral(
-                format!("{name}(): Too {direction} arguments for unpacked call")
-            ), span)],
+            args: vec![message],
         }, span);
         let exception = lower_expr(ctx, &exception);
         ctx.builder.terminate(Terminator::Throw { value: exception.value });
         ctx.builder.position_at_end(ok);
     }
+}
+
+/// Builds PHP's internal-function arity message with a runtime supplied-argument count.
+pub(super) fn builtin_spread_arity_message_expr(
+    name: &str,
+    relation: &str,
+    bound: usize,
+    count_slot: &str,
+    span: Span,
+) -> Expr {
+    let noun = if bound == 1 { "argument" } else { "arguments" };
+    let prefix = format!("{name}() expects {relation} {bound} {noun}, ");
+    let count = Expr::new(ExprKind::Variable(count_slot.to_string()), span);
+    let lead = Expr::new(ExprKind::StringLiteral(prefix), span);
+    let tail = Expr::new(ExprKind::StringLiteral(" given".to_string()), span);
+    let with_count = Expr::new(ExprKind::BinaryOp {
+        left: Box::new(lead),
+        op: BinOp::Concat,
+        right: Box::new(count),
+    }, span);
+    Expr::new(ExprKind::BinaryOp {
+        left: Box::new(with_count),
+        op: BinOp::Concat,
+        right: Box::new(tail),
+    }, span)
 }
 
 /// Returns the one scalar every parameter a spread fills takes, when there is one.
