@@ -66,6 +66,14 @@ pub(super) fn reflection_class_new_instance_args_value_without_locals(arg: &Expr
     match &array_expr.kind {
         ExprKind::ArrayLiteral(items) => Some(items.clone()),
         ExprKind::ArrayLiteralAssoc(entries) => reflection_class_new_instance_assoc_args(entries),
+        // A mixed literal (spread entries followed by keyed ones) cannot be flattened into
+        // call arguments: the array keeps the LAST value of a duplicate key while a call with
+        // `...$a, k: v` refuses it. Forwarding the whole literal as one spread is equivalent
+        // instead: `new $class(...$array)` binds keys exactly like `newInstanceArgs($array)`.
+        ExprKind::ArrayLiteralMixed(_) => Some(vec![Expr::new(
+            ExprKind::Spread(Box::new(array_expr.clone())),
+            array_expr.span,
+        )]),
         _ => None,
     }
 }

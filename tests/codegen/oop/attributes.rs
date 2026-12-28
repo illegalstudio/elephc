@@ -3717,6 +3717,28 @@ echo $empty->label();
     assert_eq!(out, "XY:QR:LB:MN:OP:empty");
 }
 
+/// Regression for #3240: `newInstanceArgs()` accepts a mixed array literal (spread entries
+/// followed by keyed ones); the array is built first and bound like a runtime argument array,
+/// so a duplicate key keeps the LAST value instead of refusing the call.
+#[test]
+fn test_reflection_class_new_instance_args_mixed_spread_and_keys() {
+    let out = compile_and_run(
+        r#"<?php
+class Point3240 {
+    public function __construct(public int $x = 0, public int $y = 0) {}
+}
+$none = $argc > 5 ? [7] : [];
+$ref = new ReflectionClass("Point3240");
+$p = $ref->newInstanceArgs([...$none, "y" => 2]);
+echo $p->x, ",", $p->y, ":";
+$dup = ["y" => 9, "x" => 5];
+$q = $ref->newInstanceArgs([...$dup, "y" => 2]);
+echo $q->x, ",", $q->y;
+"#,
+    );
+    assert_eq!(out, "0,2:5,2");
+}
+
 /// Verifies that `ReflectionClass::newInstance()` accepts zero constructor
 /// arguments for classes with no-argument or absent constructors.
 #[test]
