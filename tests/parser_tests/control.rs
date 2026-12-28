@@ -69,6 +69,36 @@ fn test_for_parses() {
     assert!(matches!(&stmts[0].kind, StmtKind::For { .. }));
 }
 
+/// Issue #838: a comma list in the `for` condition leaves the loop without a condition and
+/// starts its body with the leading expressions and a guard on the last one, in both forms.
+#[test]
+fn test_for_condition_list_parses_to_a_guarded_body() {
+    for source in [
+        "<?php for ($i = 0; $a = f(1, 2), $i++, $i < 3; $i++) { echo $i; }",
+        "<?php for ($i = 0; $a = f(1, 2), $i++, $i < 3; $i++): echo $i; endfor;",
+    ] {
+        let stmts = parse_source(source);
+        let StmtKind::For { init: Some(_), condition: None, update: Some(_), body } = &stmts[0].kind else {
+            panic!("expected a For without a condition: {:?}", stmts[0].kind);
+        };
+        let [assign, step, guard, echo] = body.as_slice() else {
+            panic!("expected two leading expressions, the guard and the body: {body:?}");
+        };
+        assert!(matches!(&assign.kind, StmtKind::Assign { name, .. } if name == "a"));
+        assert!(matches!(&step.kind, StmtKind::ExprStmt(_)));
+        let StmtKind::If { condition, then_body, elseif_clauses, else_body: None } = &guard.kind else {
+            panic!("expected the guard: {guard:?}");
+        };
+        assert!(matches!(&condition.kind, ExprKind::Not(last) if matches!(last.kind, ExprKind::BinaryOp { .. })));
+        assert!(matches!(then_body.as_slice(), [Stmt { kind: StmtKind::Break(1), .. }]));
+        assert!(elseif_clauses.is_empty());
+        assert!(matches!(&echo.kind, StmtKind::Echo(_)));
+    }
+
+    let stmts = parse_source("<?php for (; f([1, 2], 3); ) {}");
+    assert!(matches!(&stmts[0].kind, StmtKind::For { condition: Some(_), body, .. } if body.is_empty()));
+}
+
 /// Verifies that `<?php while (1) { break; }` parses with the `Break(1)` statement nested
 /// inside `While`. The argument 1 means break one level.
 #[test]

@@ -159,9 +159,9 @@ for ($i = 0; $i < 10; $i++) {
 }
 ```
 
-The **init** and **update** clauses take any PHP expression, not just an assignment or an
-increment — an array push, an indexed or property assignment, a call — and either may be a
-comma-separated list, which PHP evaluates left to right:
+The three clauses take any PHP expression, not just an assignment or an increment — an array
+push, an indexed or property assignment, a call — and each may be a comma-separated list,
+evaluated left to right:
 
 ```php
 <?php
@@ -174,6 +174,17 @@ $box = new Box();
 for ($i = 0; $i < 4; $box->total = $i) {
     $i++;
 }
+```
+
+A list in the **condition** clause is evaluated in full before every pass, and only its last
+expression decides whether the loop goes on:
+
+```php
+<?php
+for ($i = 0, $checks = 0; $checks++, $i < 2; $i++) {
+    echo $i;
+}
+echo "|", $checks; // 01|3
 ```
 
 A comma inside a call's argument list, an array literal or a closure body is **not** a clause
@@ -200,15 +211,11 @@ for ($i = 0; $i < 3; throw new RuntimeException("one pass only")) {
 }
 ```
 
-Three limits, the first two matching PHP:
+Two limits, the first matching PHP:
 
 - The clauses accept **expressions only**. `for (echo "x"; …)` is a parse error, as it is in
   PHP; so is a named declaration (`function f() {}`), which PHP rejects because it reads
   `function` in that position as the start of a closure.
-- The **condition** clause does not yet accept a comma-separated list. PHP evaluates every
-  expression there and uses the last one's value, but elephc has no sequence expression to
-  hold the list and the condition re-runs each iteration, so it reports a diagnostic naming
-  the limitation rather than mis-parsing.
 - `include` / `require` **are** expressions and PHP does run them in a clause, but elephc
   rejects them there: include resolution expands a value-include by rewriting the surrounding
   statement *list*, which a clause is not. Move it above the loop. An include inside a

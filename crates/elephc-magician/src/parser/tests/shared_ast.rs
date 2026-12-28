@@ -271,6 +271,7 @@ fn chopper_ast_lowers_supported_eval_fragments() {
         "function example() {\n return __FUNCTION__;\n }\n return [__FILE__, __NAMESPACE__, example()];",
         "foreach ([1, 2] as $key => $item) { echo $key, $item; }",
         "do { $balance = $balance - 1; } while ($balance > 0);",
+        "for ($i = 0; $j = $i, $i < 3; $i++) { echo $j; }",
     ] {
         let program = parse_fragment(source.as_bytes()).unwrap_or_else(|error| panic!("{source}: {error:?}"));
         assert!(!program.statements().is_empty(), "{source}");

@@ -973,17 +973,18 @@ fn test_error_include_is_only_an_expression_in_an_assignment_rhs() {
     );
 }
 
-/// Issue #476 review follow-up: PHP allows a comma list in the `for` CONDITION as well, but
-/// elephc has no sequence expression to hold one and the condition re-runs every iteration,
-/// so the leading expressions cannot be hoisted into the init clause.
-///
-/// The diagnostic says so rather than letting the comma fall through to a bare `Expected ';'`
-/// that names neither the construct nor the limitation.
+/// Issue #838: every member of a `for` condition list must be an expression, and the leading
+/// ones are held to the rules of the init and update lists.
 #[test]
-fn test_error_for_condition_comma_list_is_named() {
+fn test_error_for_condition_list_members() {
+    for source in ["<?php for (; , 1; ) {}", "<?php for (; 1, , 2; ) {}"] {
+        expect_error(source, "Expected an expression between ',' in the for clause");
+    }
+    expect_error("<?php for (; 1, ; ) {}", "Unexpected token: Semicolon");
+    expect_error("<?php for (; echo 1, 2; ) {}", "Only expressions are allowed in a for clause");
     expect_error(
-        "<?php for ($i = 0; $i++, $i < 3; $i++) {}",
-        "not supported in a for CONDITION",
+        "<?php for (; include \"f.php\", false; ) {}",
+        "include/require is not supported in a for clause",
     );
 }
 
