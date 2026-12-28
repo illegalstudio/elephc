@@ -2,7 +2,7 @@
 //! Emits temporary word-vector allocation and retirement through libc.
 //!
 //! Called from:
-//! - Merge sorting, float sorting and native regex capture emitters.
+//! - Merge sorting, float sorting native regex captures and user identity lookup.
 //!
 //! Key details:
 //! - The vector's element count uses the caller's existing bounds.
@@ -80,7 +80,15 @@ pub fn emit_allocate_frame_vector(
     emitter.emit_jump("__rt_heap_allocation_failed");
 }
 
-/// Frees the native word vector saved in a fixed local frame slot.
+/// Allocates a byte buffer using the size in a frame slot. A null result is
+/// stored for callers that must handle a failed lookup without raising an error.
+pub fn emit_try_allocate_frame_bytes(emitter: &mut impl Emitter, size: usize, slot: usize) {
+    emitter.load_at_offset(emitter.int_arg_reg_name(0), size);
+    emitter.bl_c("malloc");
+    emitter.store_at_offset(emitter.int_result_reg(), slot);
+}
+
+/// Frees the native buffer saved in a fixed local frame slot.
 pub fn emit_release_frame_vector(emitter: &mut impl Emitter, slot: usize) {
     emitter.load_at_offset(emitter.int_arg_reg_name(0), slot);
     emitter.bl_c("free");

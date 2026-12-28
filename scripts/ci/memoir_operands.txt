@@ -450,6 +450,11 @@ src/codegen_support/runtime/system/ini_parse/actions.rs
 src/codegen_support/runtime/system/json_decode_mixed/objects.rs
     emit_aarch64 |  | emitter.instruction("ldr x0, [sp, #40]"); reference_count::release(emitter)
     emit_x86_64 |  | emitter.instruction("mov rax, QWORD PTR [rbp - 48]"); reference_count::release(emitter)
+src/codegen_support/runtime/system/process_info.rs
+    emit_get_current_user |  | native_words::emit_try_allocate_frame_bytes(a.e, U_SIZE, U_BUFFER)
+    emit_get_current_user |  | native_words::emit_release_frame_vector(a.e, U_BUFFER)
+    emit_get_current_user |  | native_words::emit_release_frame_vector(a.e, U_BUFFER)
+    emit_get_current_user |  | native_words::emit_release_frame_vector(a.e, U_BUFFER)
 src/codegen_support/runtime/system/serialize/custom.rs
     emit |  | abi::load_at_offset(emitter, result, 72); reference_count::release(emitter)
 src/codegen_support/runtime/system/serialize/sleep_result.rs

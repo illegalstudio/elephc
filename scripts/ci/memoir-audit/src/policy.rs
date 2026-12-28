@@ -183,7 +183,7 @@ pub const OWNER_OPERATION: &str = concat!(
     r"|replace|take)_fd_word|persistent_text::(?:replace_highlight|clear_highlights|load_highlight",
     r"|highlight_bytes)|TAG_OWNER\.(?:guard|allocate|release|unwind)|(?:Native\w*Owner|frame_owners",
     r"|incref|packed_slots|owned_bytes|native_words)::emit_(?:adopt_at|close_at|transfer_at",
-    r"|retire_runtime_slot|retain_staged_pointer|release_frame_vector|release_safe|release",
+    r"|retire_runtime_slot|retain_staged_pointer|try_allocate_frame_bytes|release_frame_vector|release_safe|release",
     r"|retire_spill|reader_guard|reader_unwind|detach_reader|reader_result)|highlight_owners::",
     r"(?:begin_body|end_body|unwind_body|unwind_bytes|dead_slot)|owner\.emit_(?:descriptor|close_at",
     r"|transfer_at|cleanup)|output::emit_hold_process_exception|EvalResultWords::emit_(?:borrow",
