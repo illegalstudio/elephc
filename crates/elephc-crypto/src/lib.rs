@@ -3,7 +3,7 @@
 //! Exposes C ABIs of raw-digest and AES cipher functions keyed by algorithm
 //! name, consumed by compiled PHP binaries via function-pointer slots.
 //! Also exposes an incremental streaming ABI: `init`/`init_spec`/`init_hmac`/`update`/`final`/`clone`/`free`,
-//! and the key-derivation and mhash entry points of `prelude_abi`.
+//! and the key-derivation and mhash entry points of `prelude_abi`, and `crypt()` (`crypt`).
 //!
 //! Called from:
 //! - Compiled PHP program assembly through the `_elephc_crypto_*_fn` slots.
@@ -33,6 +33,7 @@
 
 mod algos;
 mod cipher;
+pub mod crypt;
 mod hmac;
 mod incremental;
 pub mod kdf;

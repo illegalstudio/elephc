@@ -68,7 +68,7 @@ pub(crate) use compression::{
     lower_gzcompress, lower_gzdeflate, lower_gzinflate, lower_gzuncompress,
 };
 pub(crate) use hash::{
-    lower_crc32, lower_hash, lower_hash_algos, lower_hash_copy, lower_hash_equals,
+    lower_crc32, lower_crypt, lower_hash, lower_hash_algos, lower_hash_copy, lower_hash_equals,
     lower_hash_final, lower_hash_hmac, lower_hash_init, lower_hash_update,
     lower_md5, lower_sha1,
 };

@@ -884,6 +884,8 @@ pub enum RuntimeFnId {
     /// Allocation-free `strlen(mb_regex_set_options(...))` for the previous option string.
     MbRegexSetOptionsLen,
     Md5,
+    /// `crypt()`: the hash its salt names, computed by the crypto bridge.
+    Crypt,
     NumberFormat,
     Ord,
     ParseUrl,
@@ -2052,6 +2054,7 @@ impl RuntimeFnId {
             RuntimeFnId::Log2 |
             RuntimeFnId::Long2ip |
             RuntimeFnId::Md5 |
+            RuntimeFnId::Crypt |
             RuntimeFnId::NumberFormat |
             RuntimeFnId::Octdec |
             RuntimeFnId::Ord |
@@ -3110,6 +3113,7 @@ impl RuntimeFnId {
             | RuntimeFnId::MbCheckEncoding
             | RuntimeFnId::MbPreferredMimeName
             | RuntimeFnId::Md5
+            | RuntimeFnId::Crypt
             | RuntimeFnId::Sha1
             | RuntimeFnId::StreamSocketEnableCrypto => MonitoringPolicy::GenericTiming,
             _ => MonitoringPolicy::Unspecified,
@@ -3303,6 +3307,7 @@ impl RuntimeFnId {
             | RuntimeFnId::MbCheckEncoding
             | RuntimeFnId::MbPreferredMimeName => &[BuiltinRequirement::Bridge("elephc_mbstring")],
             RuntimeFnId::Md5 => &[BuiltinRequirement::Bridge("elephc_crypto")],
+            RuntimeFnId::Crypt => &[BuiltinRequirement::Bridge("elephc_crypto")],
             RuntimeFnId::Sha1 => &[BuiltinRequirement::Bridge("elephc_crypto")],
             RuntimeFnId::StreamSocketEnableCrypto => &[BuiltinRequirement::Bridge("elephc_tls")],
             _ => &[],
@@ -3391,6 +3396,7 @@ impl RuntimeFnId {
     /// `Flush` likewise takes nothing and returns null.
     /// The escapers take one string and throw only `ValueError`s their wrapper already raises,
     /// so `foreach (['escapeshellarg', 'escapeshellcmd'] as $f) { $f($s); }` reaches them too.
+    /// `Crypt` takes two strings and returns a string, which its wrapper passes through.
     pub const fn runtime_callable_supported(self) -> bool {
         if matches!(self, Self::MbEreg | Self::MbEregi | Self::MbParseStr | Self::ParseStr) { return false; }
         if self.uses_mbstring_runtime() { return true; }
@@ -3461,6 +3467,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::Addcslashes
                 | RuntimeFnId::EscapeShellArg
                 | RuntimeFnId::EscapeShellCmd
+                | RuntimeFnId::Crypt
         )
     }
 
@@ -3527,6 +3534,7 @@ impl RuntimeFnId {
             | RuntimeFnId::Dl
             | RuntimeFnId::GetCfgVar
             | RuntimeFnId::IniParseQuantity
+            | RuntimeFnId::Crypt
             | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
             // These wrappers take their arguments as `mixed` and bind them by php's parameter
             // rules (`set_time_limit()`'s `int`, the `string`, `bool` and `int` of
@@ -4411,6 +4419,8 @@ impl RuntimeFnId {
                 // 70 KB subject on every call.
                 | RuntimeFnId::Md5
                 | RuntimeFnId::Sha1
+                // `crypt()` copies the bridge's answer into a new string.
+                | RuntimeFnId::Crypt
                 // The formatters write into concat storage, and the literal `"%s"` shortcut
                 // copies its string operand, so no result aliases the format or a value. The
                 // default `MayAliasArguments` bucket suppressed the release of owned operands:
@@ -5087,6 +5097,7 @@ impl RuntimeFnId {
             RuntimeFnId::MbRegexSetOptions => "mb_regex_set_options",
             RuntimeFnId::MbRegexSetOptionsLen => "mb_regex_set_options_len",
             RuntimeFnId::Md5 => "md5",
+            RuntimeFnId::Crypt => "crypt",
             RuntimeFnId::NumberFormat => "number_format",
             RuntimeFnId::Octdec => "octdec",
             RuntimeFnId::Ord => "ord",

@@ -67,6 +67,24 @@ pub(crate) fn publish_elephc_crypto_function_pointers(emitter: &mut Emitter) {
     }
 }
 
+/// Publishes `elephc_crypto_crypt` into `_elephc_crypto_crypt_fn` for `__rt_crypt`, so only a
+/// program that calls `crypt()` references it. Clobbers `x9`/`x10` on AArch64 and `r9` (plus
+/// `r11` for a PIC store) on x86_64.
+pub(crate) fn publish_elephc_crypto_crypt_function_pointer(emitter: &mut Emitter) {
+    let extern_sym = emitter.target.extern_symbol("elephc_crypto_crypt");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_extern_symbol_address(emitter, "x9", &extern_sym);
+            abi::emit_symbol_address(emitter, "x10", "_elephc_crypto_crypt_fn");
+            emitter.instruction("str x9, [x10]");                               // publish the elephc-crypto crypt entry into its runtime slot
+        }
+        Arch::X86_64 => {
+            abi::emit_extern_symbol_address(emitter, "r9", &extern_sym);
+            abi::emit_store_reg_to_symbol(emitter, "r9", "_elephc_crypto_crypt_fn", 0); // publish the elephc-crypto crypt entry into its runtime slot
+        }
+    }
+}
+
 /// Publishes the libcrypto-backed cipher entries used by the OpenSSL runtime helpers.
 ///
 /// Keeping these entries separate from the hash publisher prevents ordinary hash calls

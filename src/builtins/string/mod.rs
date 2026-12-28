@@ -33,6 +33,7 @@ pub mod convert_uudecode;
 pub mod convert_uuencode;
 pub mod count_chars;
 pub mod crc32;
+pub mod crypt;
 pub mod ctype_alnum;
 pub mod ctype_alpha;
 pub mod ctype_cntrl;
