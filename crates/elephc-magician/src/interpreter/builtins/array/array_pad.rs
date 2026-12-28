@@ -82,26 +82,52 @@ pub(in crate::interpreter) fn eval_array_pad_result(
         .and_then(|value| usize::try_from(value).map_err(|_| EvalStatus::RuntimeFatal))?;
     let result_len = usize::max(len, target_len);
     let pad_count = result_len.saturating_sub(len);
-    let mut result = values.array_new(result_len)?;
+    // PHP keeps every key when the array is already long enough, and keeps string keys even
+    // when padding: only integer keys are renumbered from zero, and only when padding is added.
+    let renumber_int_keys = pad_count > 0;
+
+    let mut keys = Vec::with_capacity(len);
+    let mut has_string_key = false;
+    let mut dense_int_keys = true;
+    for position in 0..len {
+        let key = values.array_iter_key(array, position)?;
+        has_string_key |= values.type_tag(key)? == EVAL_TAG_STRING;
+        if values.type_tag(key)? == EVAL_TAG_INT {
+            let key_int = eval_int_value(key, values)?;
+            dense_int_keys &= key_int == i64::try_from(position).unwrap_or(i64::MAX);
+        } else {
+            dense_int_keys = false;
+        }
+        keys.push(key);
+    }
+
+    let mut result = if has_string_key || (!renumber_int_keys && !dense_int_keys) {
+        values.assoc_new(result_len)?
+    } else {
+        values.array_new(result_len)?
+    };
     let mut output_index = 0usize;
 
-    if target < 0 {
+    if target < 0 && pad_count > 0 {
         let (padded, next_index) =
             eval_array_pad_append_repeated(result, output_index, pad_count, value, values)?;
         result = padded;
         output_index = next_index;
     }
 
-    for position in 0..len {
-        let source_key = values.array_iter_key(array, position)?;
+    for source_key in keys {
         let source_value = values.array_get(array, source_key)?;
-        let target_key = i64::try_from(output_index).map_err(|_| EvalStatus::RuntimeFatal)?;
-        let target_key = values.int(target_key)?;
+        let target_key = if renumber_int_keys && values.type_tag(source_key)? != EVAL_TAG_STRING {
+            let target_key = i64::try_from(output_index).map_err(|_| EvalStatus::RuntimeFatal)?;
+            output_index += 1;
+            values.int(target_key)?
+        } else {
+            source_key
+        };
         result = values.array_set(result, target_key, source_value)?;
-        output_index += 1;
     }
 
-    if target > 0 {
+    if target > 0 && pad_count > 0 {
         result = eval_array_pad_append_repeated(result, output_index, pad_count, value, values)?.0;
     }
 
