@@ -169,9 +169,9 @@ src/codegen/eval_reflection_owner_helpers.rs
     emit_publish_retained_owner_aarch64 emit_publish_retained_owner_property
     emit_publish_retained_owner_x86_64 emit_publish_retained_owner_property
 src/codegen/frame.rs
-    emit_main_static_property_cleanup abi::emit_drain_static_owner
-    emit_main_static_local_cleanup abi::emit_drain_static_owner
-    emit_main_persistent_root_stabilization abi::emit_drain_static_owner
+    emit_main_static_property_cleanup abi::emit_drain_static_owner_with_cleanup_proof
+    emit_main_static_local_cleanup abi::emit_drain_static_owner_with_cleanup_proof
+    emit_main_persistent_root_stabilization abi::emit_drain_static_owner_with_cleanup_proof
 src/codegen/lower_inst/arrays.rs
     lower_array_len packed_slots::emit_load_length
     lower_array_sum_int_cached packed_slots::emit_load_length packed_slots::emit_load_length
@@ -492,6 +492,7 @@ src/codegen_support/runtime/callables/named_parameter_errors.rs
     emit_named_parameter_error_x86_64 concat_owners::emit_append_static
 src/codegen_support/runtime/data/user.rs
     emit_runtime_data_user object_declared_slot_offset
+    emit_eval_reflection_method_lookup_data append_member_index
     emit_one_ffi_dump_name object_declared_slot_offset
     var_dump_descriptor_rows object_declared_slot_offset object_declared_slot_offset
     enum_case_property_offset object_declared_slot_offset
@@ -500,7 +501,7 @@ src/codegen_support/runtime/eval_bridge/aarch64_arrays.rs
 src/codegen_support/runtime/eval_bridge/aarch64_output.rs
     emit_aarch64_output output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field
 src/codegen_support/runtime/eval_bridge/aarch64_reflection_members.rs
-    emit_aarch64_eval_reflection_method_flags emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
+    emit_aarch64_eval_reflection_method_flags emit_select_member_bucket emit_load_indexed_member emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_index
     emit_aarch64_eval_reflection_method_declaring_class emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
     emit_aarch64_eval_reflection_property_declaring_class emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
     emit_aarch64_eval_reflection_property_flags emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
@@ -525,7 +526,7 @@ src/codegen_support/runtime/eval_bridge/x86_64_arrays.rs
 src/codegen_support/runtime/eval_bridge/x86_64_output.rs
     emit_x86_64_output output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field output::emit_load_slot_field
 src/codegen_support/runtime/eval_bridge/x86_64_reflection_members.rs
-    emit_x86_64_eval_reflection_method_flags emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
+    emit_x86_64_eval_reflection_method_flags emit_select_member_bucket emit_load_indexed_member emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_index
     emit_x86_64_eval_reflection_method_declaring_class emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
     emit_x86_64_eval_reflection_property_declaring_class emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
     emit_x86_64_eval_reflection_property_flags emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_load_member_field emit_advance_member_row
@@ -1015,3 +1016,7 @@ src/codegen_support/runtime/system/highlight/entry.rs
     results mixed_boxing::emit_prepared owned_bytes::emit_release_safe_result mixed_boxing::emit_prepared
 src/codegen_support/runtime/exceptions/uncaught_report/eval_class_name.rs
     emit EvalResultWords::emit_initialize_stack EvalResultWords::emit_borrow_stack_cell EvalResultWords::emit_release_stack_cell EvalResultWords::emit_initialize_stack EvalResultWords::emit_borrow_stack_cell EvalResultWords::emit_release_stack_cell
+
+src/codegen_support/abi/symbols.rs
+    emit_drain_static_owner emit_drain_static_owner_with_cleanup_proof
+    emit_drain_static_owner_with_cleanup_proof emit_drain_symbol_owner

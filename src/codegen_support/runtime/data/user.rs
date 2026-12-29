@@ -2504,6 +2504,7 @@ fn emit_eval_reflection_method_lookup_data(
         }
     }
 
+    let class_lengths = entries.iter().map(|entry| entry.1).collect::<Vec<_>>();
     out.push_str(".p2align 3\n");
     out.push_str(".globl _eval_reflection_method_count\n_eval_reflection_method_count:\n");
     out.push_str(&format!("    .quad {}\n", entries.len()));
@@ -2524,6 +2525,9 @@ fn emit_eval_reflection_method_lookup_data(
             out.push_str(&format!("    .quad {word}\n"));
         }
     }
+    elephc_memoir::values::reflection_metadata::append_member_index(
+        out, "_eval_reflection_method_index", "_eval_reflection_methods", &class_lengths,
+    );
 }
 
 /// The method's DECLARED spelling for one eval-visible AOT row, or the key when none is known.

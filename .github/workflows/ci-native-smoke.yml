@@ -109,15 +109,20 @@ jobs:
             python3 scripts/ci/memoir-audit/semantic/benchmark.py \
               --compiler target/memoir-baseline/elephc --output target/memoir-baseline/report.json
             python3 scripts/ci/memoir-audit/semantic/benchmark.py --baseline target/memoir-baseline/report.json
+            python3 scripts/ci/memoir-audit/semantic/throughput.py \
+              --baseline-compiler target/memoir-baseline/elephc
           else
             python3 scripts/ci/memoir-audit/semantic/benchmark.py
+            python3 scripts/ci/memoir-audit/semantic/throughput.py
           fi
 
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: memoir-benchmark-${{ inputs.target }}
           path: |
             target/memoir-benchmark.json
+            target/memoir-throughput.json
             target/memoir-baseline/report.json
             target/memoir-baseline/build-manifest.json
           if-no-files-found: error

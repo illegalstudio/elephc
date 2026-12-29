@@ -14,6 +14,9 @@ use std::mem::{offset_of, size_of};
 
 use crate::{Arch, Emitter};
 
+mod index;
+pub use index::{append_member_index, emit_advance_member_index, emit_load_indexed_member, emit_select_member_bucket};
+
 /// One generated method or property reflection metadata row.
 #[repr(C)]
 pub struct MemberRow<T> {
@@ -253,7 +256,7 @@ pub fn emit_advance_name_row(
 /// Advances a generated metadata cursor by one fixed-size row.
 fn emit_advance_row(emitter: &mut impl Emitter, row: &str, row_bytes: usize) {
     match emitter.arch() {
-        Arch::AArch64 => emitter.instruction(&format!("add {row}, {row}, #{row_bytes}")),
-        Arch::X86_64 => emitter.instruction(&format!("add {row}, {row_bytes}")),
+        Arch::AArch64 => emitter.instruction(&format!("add {row}, {row}, #{row_bytes}")), // advance by the selected physical metadata row size
+        Arch::X86_64 => emitter.instruction(&format!("add {row}, {row_bytes}")), // advance by the selected physical metadata row size
     }
 }

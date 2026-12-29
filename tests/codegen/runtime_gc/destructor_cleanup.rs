@@ -10,6 +10,201 @@
 
 use crate::support::*;
 
+/// A throwing displaced destructor retires both the newly published local and its source lease.
+#[test]
+fn test_core_fresh_object_store_source_guard_survives_throwing_retirement() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class FreshStoreLease {
+    public function __construct(public string $name) {}
+    public function __destruct() {
+        echo $this->name, '|';
+        if ($this->name === 'old') throw new Exception('old');
+    }
+}
+function replaceFreshStoreLease(): void {
+    $value = new FreshStoreLease('old');
+    $value = new FreshStoreLease('new');
+    echo 'unreached|';
+}
+try { replaceFreshStoreLease(); }
+catch (Exception $error) { echo 'caught:', $error->getMessage(), '|'; }
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "old|new|caught:old|", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Metadata scans survive class-name and method-name mismatches before finding the right flags.
+#[test]
+fn test_core_eval_reflection_cursor_preserves_member_identity() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class CursorMethodsA {
+    public function target() {}
+}
+class CursorMethodsB {
+    public function before() {}
+    protected function target() {}
+    public static function last() {}
+}
+class CursorMethodsLongLongLongLongLongLongLongLongLongLongLongLongLongLongLongLongB { public function target() {} }
+$code = $argc > 0 ? '$method = new ReflectionMethod("cursormethodsb", "TaRgEt"); echo $method->isProtected() ? "protected:" : "wrong:"; echo $method->isStatic() ? "wrong:" : "instance:"; $last = new ReflectionMethod("CursorMethodsB", "last"); echo $last->isStatic() ? "static:" : "wrong:"; echo method_exists("CursorMethodsB", "missing") ? "wrong" : "missing"; $collision = new ReflectionMethod("CursorMethodsLongLongLongLongLongLongLongLongLongLongLongLongLongLongLongLongB", "TARGET"); echo $collision->isPublic() ? ":long" : ":wrong";' : '';
+eval($code);
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "protected:instance:static:missing:long", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Inc/dec source retirement preserves string, overflow and by-reference result ownership.
+#[test]
+fn test_core_scalar_incdec_source_retirement_preserves_owned_results() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function scalarOwnerIncrement(mixed $value): mixed { $value++; return $value; }
+function scalarOwnerDecrement(mixed $value): mixed { $value--; return $value; }
+function scalarOwnerReference(mixed &$value): void { $value++; }
+$value = 5;
+scalarOwnerReference($value);
+echo scalarOwnerIncrement(4), ':', scalarOwnerIncrement('az'), ':';
+echo scalarOwnerDecrement('10'), ':';
+echo is_float(scalarOwnerIncrement(PHP_INT_MAX)) ? 'float' : 'wrong', ':', $value;
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "5:ba:9:float:6", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Numeric destructor temporaries retire without a protected call while owned objects still clean up.
+#[test]
+fn test_core_destructor_scalar_cleanup_uses_typed_steps() {
+    let (out, asm) = compile_and_run_with_heap_debug_and_asm(r#"<?php
+class ScalarCleanupCounter {
+    public static int $released = 0;
+    public function __destruct() { self::$released++; }
+}
+for ($i = 0; $i < 32; $i++) {
+    $owner = new ScalarCleanupCounter();
+    unset($owner);
+}
+echo ScalarCleanupCounter::$released;
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "32", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    let entry = asm.lines().find(|line| line.ends_with("destruct:")
+        && line.to_ascii_lowercase().contains("scalarcleanupcounter")).unwrap().trim_end_matches(':');
+    let callback = format!("{entry}__cdylib_exception_cleanup");
+    let normal = asm.split_once(&format!("{entry}:")).unwrap().1
+        .split_once(&format!("{callback}:")).unwrap().0;
+    assert!(!normal.lines().any(|line| {
+        let line = line.trim_start();
+        (line.starts_with("call ") || line.starts_with("bl ")) && line.contains(&callback)
+    }), "proven numeric owners need no normal-return walker");
+    assert!(asm.contains(&format!("{callback}:")), "exceptional cleanup must remain available");
+}
+
+/// Shared shutdown keeps PHP callbacks and rescans globals populated by a destructor.
+#[test]
+fn test_core_shared_main_cleanup_retires_destructor_published_roots() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class SharedShutdownLeaf {
+    public function __destruct() { echo 'child|'; }
+}
+class SharedShutdownParent {
+    public function __destruct() {
+        global $published;
+        echo 'parent|';
+        $published[] = new SharedShutdownLeaf();
+    }
+}
+$published = [];
+$parent = new SharedShutdownParent();
+echo 'body|';
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "body|parent|child|", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A provisional concrete receiver keeps its independent lease when an argument replaces it.
+#[test]
+fn test_core_provisional_owner_keeps_replaced_call_receivers_alive() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ProvisionalReceiver {
+    public function __construct(public string $name) {}
+    public function read(ProvisionalReceiver $next): string { return $this->name; }
+}
+function replaceProvisionalReceiver(): void {
+    $value = new ProvisionalReceiver('old');
+    echo $value->read($value = new ProvisionalReceiver('new')), ':', $value->name;
+}
+replaceProvisionalReceiver();
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "old:new", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Closed native cleanup skips jump buffers while explicit throws and COW ownership stay correct.
+#[test]
+fn test_core_closed_program_cleanup_preserves_cow_objects_and_explicit_exceptions() {
+    let (out, asm) = compile_and_run_with_heap_debug_and_asm(r#"<?php
+class CleanupLeaf { public function __construct(public string $value) {} }
+$a = ['a' => 1, 'b' => 2, 'c' => 'xxx'];
+function observeCleanupState(): int { global $a; return $a['a']; }
+$sum = 0;
+for ($i = 0; $i < 32; $i++) {
+    $b = $a;
+    $b['a'] = $i;
+    $object = new CleanupLeaf(str_repeat('x', 10));
+    $sum += count($b) + strlen($object->value);
+}
+function closedCleanupThrow(): void {
+    $inside = [new CleanupLeaf(str_repeat('y', 16))];
+    throw new Exception('explicit');
+}
+try { closedCleanupThrow(); }
+catch (Exception $error) { echo $error->getMessage(), ':'; }
+echo $sum, ':', observeCleanupState();
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "explicit:416:1", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert!(asm.contains("_memoir_release_callbacks:\n    .quad 0\n"));
+    assert!(!asm.contains("static_root_empty"), "closed cleanup needs no callback rescan");
+    assert!(asm.lines().any(|line| {
+        let line = line.trim_start();
+        (line.starts_with("call ") || line.starts_with("bl "))
+            && line.contains("main__cdylib_exception_cleanup")
+    }), "normal and exceptional main exits share the same owner cleanup body");
+}
+
+/// Inherited PHP destructors keep the protected path and propagate their throw to the same frame.
+#[test]
+fn test_core_closed_program_cleanup_declines_inherited_throwing_destructors() {
+    let (out, asm) = compile_and_run_with_heap_debug_and_asm(r#"<?php
+class CleanupThrowingBase {
+    public function __destruct() {
+        global $cleanupRoot;
+        $cleanupRoot[] = 1;
+        echo 'destroy|';
+        throw new Exception('destructor');
+    }
+}
+class CleanupThrowingChild extends CleanupThrowingBase {}
+$cleanupRoot = [];
+for ($i = 0; $i < 2; $i++) {
+    try { $a = [new CleanupThrowingChild()]; unset($a); }
+    catch (Exception $error) { echo $error->getMessage(), '|'; }
+}
+echo count($cleanupRoot);
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "destroy|destructor|destroy|destructor|2", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert!(asm.contains("_memoir_release_callbacks:\n    .quad 1\n"));
+    assert!(asm.contains("static_root_empty"), "callback cleanup must retain its root rescan");
+}
+
 /// Captured assignment values leave independent property owners and retire on function exit.
 #[test]
 fn test_core_dynamic_assignment_captures_retire_after_property_publication() {

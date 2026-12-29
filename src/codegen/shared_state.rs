@@ -36,6 +36,8 @@ pub(crate) struct GeneratedRuntimeFeatures {
 /// Module-wide artifacts emitted once and reused by every function lowering context.
 #[derive(Default)]
 pub(crate) struct SharedCodegenState {
+    /// Oversized range guards share one owned diagnostic-string formatter.
+    pub(super) range_size_message: bool,
     /// Immutable source-body facts shared with literal-only wrapper snapshots.
     module_runtime_facts: std::cell::OnceCell<module_runtime::ModuleRuntimeFacts>,
     /// Immutable function, extern and public include-group names shared by all contexts.

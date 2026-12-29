@@ -119,6 +119,7 @@ pub struct RuntimeOwnerInOut {
 
 impl RuntimeOwnerInOut {
     /// Moves an optional owner into the slot without retaining it.
+    #[inline]
     pub fn new(owner: Option<RuntimeCellHandle>) -> Self {
         assert!(owner.is_none_or(|cell| !cell.is_null() && !cell.is_borrowed()),
                 "an in/out slot requires a non-null owned cell");
@@ -126,16 +127,19 @@ impl RuntimeOwnerInOut {
     }
 
     /// Exposes the cell slot for a native call that consumes and replaces its owner.
+    #[inline]
     pub fn as_mut_ptr(&mut self) -> *mut *mut RuntimeCell {
         &mut self.owner
     }
 
     /// Records a newly caught exception independently of the already pending owner.
+    #[inline]
     pub fn record_caught(&mut self, caught: bool) {
         self.caught |= caught;
     }
 
     /// Transfers the surviving owner and reports whether any call caught an exception.
+    #[inline]
     pub fn finish(self) -> (Option<RuntimeCellHandle>, bool) {
         ((!self.owner.is_null()).then(|| RuntimeCellHandle::from_raw(self.owner)), self.caught)
     }

@@ -107,6 +107,8 @@ pub fn emit_hash_free_deep(emitter: &mut impl Emitter) {
     emitter.instruction("mov x12, #64");                                        // entry size = 64 bytes with per-entry tags and insertion-order links
     hash_layout::emit_entry_address(emitter, "x13", "x9", "x11");
     emitter.instruction("ldr x14, [x13, #40]");                                 // reload this entry's runtime value_tag
+    crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::INT);
+    emitter.instruction("b.eq __rt_hash_free_deep_next");                       // integer payloads own no heap storage and bypass the heap-tag dispatch
     crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::STRING);   // is the entry value heap-backed at all?
     emitter.instruction("b.eq __rt_hash_free_deep_value_any");                  // strings release through the uniform dispatch helper
     crate::emit_compare_value_tag(emitter, "x14", crate::ValueTag::INDEXED_ARRAY); // is this a nested indexed array?
@@ -219,6 +221,8 @@ fn emit_hash_free_deep_linux_x86_64(emitter: &mut impl Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // reload the hash-table pointer after the optional key-release helper call
     hash_layout::emit_entry_address(emitter, "rcx", "r11", "r10");
     emitter.instruction("mov r8, QWORD PTR [rcx + 40]");                        // load the runtime value tag to decide whether the entry payload owns heap storage
+    crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::INT);
+    emitter.instruction("je __rt_hash_free_deep_next");                         // integer payloads own no heap storage and bypass the heap-tag dispatch
     crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::STRING);    // detect string entry payloads that may now be shared across multiple hash owners
     emitter.instruction("je __rt_hash_free_deep_value_string");                 // release persisted string values through refcount-aware teardown rather than raw free
     crate::emit_compare_value_tag(emitter, "r8", crate::ValueTag::INDEXED_ARRAY); // detect nested indexed-array payloads copied into associative-array entries

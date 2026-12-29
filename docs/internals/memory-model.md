@@ -486,6 +486,88 @@ checksum, revision and target, and generate both reports on the same runner.
 The main branch saves its own report without a comparison. These samples do not establish
 performance for every PHP workload.
 
+`semantic/throughput.py` adds separate scalar, string, packed/associative COW,
+object, destructor callback, reference, exception, cycle, literal/dynamic eval and reflection workloads, including
+object/string/COW storage inside Magician. Both IR modes
+run without heap debugging. With `--baseline-compiler`, the runner calibrates
+one iteration count, warms both binaries, checks their output checksums and
+alternates 25 execution pairs calibrated toward 200 milliseconds. Both binaries
+receive the same `argv[0]`, so their paths cannot change PHP argument allocations.
+It records every sample and a bootstrap interval
+for the median paired ratio in `target/memoir-throughput.json`. A workload fails
+when the lower 95% confidence limit exceeds `--max-ratio` (default 1.03).
+One workload's improvement never offsets another workload's slowdown. Each
+compiler uses its own runtime cache and bridge archives. Timing failures retain
+the partial report. Shared-runner noise and synthetic workloads still limit what
+a passing result establishes.
+
+For standalone closed programs, the compiler can prove that managed owner
+retirement cannot invoke PHP. Eval, callable dispatch, coroutines, FFI, external
+declarations, user stream wrappers, resource values, signal callbacks and class
+destructors decline this proof. Memoir uses the program's policy only for exact
+managed-owner release entry points. Other cleanup callbacks retain their handler.
+Shared and static libraries always retain protection because their host can
+supply owners outside the compiler's closed program. The original release
+dispatcher still owns refcounts, deferred deep release and GC bookkeeping.
+The same proof lets persistent global/static drains omit PHP destructor discovery
+and the final callback-driven root rescan. They still clear each published owner,
+run its original release dispatcher and perform terminal cycle collection.
+
+Destructor cleanup walkers also carry a proof for each owner step. Frame-only numeric
+slots are cleared inline, statically numeric owners and raw string storage use direct
+steps, and ordinary Mixed slots inspect their current tag before choosing a direct
+scalar step or a protected step. Reference-bearing locals are excluded from that
+inspection because the preceding reference cleanup can invalidate their mirrored
+pointer. Boxed strings, objects, containers, references and eval owners retain their
+protected cleanup. Direct steps leave the walker's accumulated exception status intact.
+
+Executables reuse the abandoned-main-frame cleanup body for normal shutdown,
+including when retirement can invoke PHP. Both paths borrow the same PHP frame and
+retire owners in the same order; the normal caller performs the pending-exception
+check afterwards. Host libraries and web handlers keep their existing shutdown emission.
+This sharing changes code placement, independently of the closed-program release proof.
+
+Cold diagnostic formatters can share their owned string-building sequence too.
+The oversized-range formatter retires intermediate strings through Memoir and
+returns the final message; the original PHP caller still constructs and throws
+the exception. Static method-metadata scans keep the current row in a register
+on a mismatch, parking and restoring it only across actual string comparisons.
+Memoir continues to supply the row stride and field offsets on every target.
+An immutable 64-bucket class-name-length index narrows method-flag lookups to
+candidate row pointers. It adds 1024 bytes plus eight bytes per method row,
+preserves the original table and relative row order, and stores no runtime string
+pointers. Colliding lengths still undergo the original length and case-insensitive
+name checks; empty buckets return without dereferencing their row list.
+
+Associative-array construction clears occupied markers in batches of eight entries,
+then handles the exact remainder. Arbitrary nonnegative capacities remain valid;
+unused key/value payload bytes stay untouched until insertion.
+
+Associative-array deep release skips heap-tag dispatch for unboxed integer values.
+Keys still retire first, and every managed value tag retains its original release path.
+
+Private cleanup temporaries whose every writer is proven numeric also use direct
+steps. Reference, iterator and escaping-slot accesses decline that proof. When every
+destructor owner is statically nonthrowing, normal return emits the same retirements
+inline; the abandoned-frame callback remains available for exceptional exits.
+
+Weak native-cell observers keep per-shard occupancy counts alongside their locked
+address map. A free whose shard has no registered address avoids the map lock;
+collisions still use the full address lookup. Expired tokens count until removal,
+and re-registering the same address does not increment occupancy twice. Retirement
+queues publish a nonempty flag under their own mutex; drains clear it under that
+same mutex, allowing empty polls to avoid locking without losing notifications.
+
+Final frame types can also prove that a provisional local-read owner only guards
+a borrowed value. The builder removes its complete retain/store/activation/release
+protocol together and excludes the empty slot from owning frame cleanup. Static
+locals, references, owning conversions, observable parked results and leases that
+must survive replacement of their lending local keep their original protocol.
+For a freshly allocated object, a retained store's source guard takes the
+allocation's original lease directly. Its unwind record stays live throughout
+retirement of the displaced local owner; only the redundant retain/release pair
+disappears. Other producers keep the existing acquisition protocol.
+
 The PHP pipeline retains successful byte inputs in `target/memoir-pipeline-corpus`.
 CI restores that corpus and rotates a bounded set of historical inputs on each
 commit. `semantic/minimize.py SOURCE OUTPUT` reduces a heap leak by deleting PHP source lines, requiring each

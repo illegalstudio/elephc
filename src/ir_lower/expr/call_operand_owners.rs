@@ -949,6 +949,9 @@ pub(crate) fn root_value_for_later_use(
     ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span,
 ) -> (LoweredValue, Option<crate::ir::LocalSlotId>) {
     let (value, owner) = root_owned_call_operand(ctx, value, span);
+    if let Some(slot) = owner {
+        ctx.builder.preserve_operand_owner(slot);
+    }
     let ty = ctx.builder.value_php_type(value.value);
     if owner.is_some() || !Ownership::php_type_needs_lifetime_tracking(&ty)
         || matches!(ty.codegen_repr(), PhpType::Buffer(_))
@@ -964,6 +967,24 @@ pub(crate) fn root_value_for_later_use(
     let slot = ctx.local_slots[&name];
     register_owned_call_operand(ctx, slot, span);
     (pinned, Some(slot))
+}
+
+/// Moves a fresh allocation's source lease into its store guard without changing its lifetime.
+/// Other producers keep the normal retain/release protocol, including provisional local loads.
+pub(crate) fn root_owned_store_source(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span,
+) -> Option<crate::ir::LocalSlotId> {
+    if ctx.builder.value_defining_op(value.value) != Some(Op::ObjectNew)
+        || !ctx.value_is_owning_temporary(value)
+    {
+        return root_owned_call_operand(ctx, value, span).1;
+    }
+    let ty = ctx.builder.value_php_type(value.value);
+    let name = ctx.declare_hidden_temp(ty.clone());
+    ctx.store_local(&name, value, ty, Some(span));
+    let slot = ctx.local_slots[&name];
+    register_owned_call_operand(ctx, slot, span);
+    Some(slot)
 }
 
 /// Publishes a temporary owner in a frame slot and returns its stable invocation operand.
@@ -991,6 +1012,9 @@ pub(crate) fn root_owned_call_operand(
     let rooted = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
     ctx.store_local(&name, rooted, ty, Some(span));
     let slot = ctx.local_slots[&name];
+    if !explicit_lifetime_pin {
+        ctx.builder.record_provisional_operand_owner(value.value, rooted.value, slot);
+    }
     register_owned_call_operand(ctx, slot, span);
     crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     (rooted, Some(slot))

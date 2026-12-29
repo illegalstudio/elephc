@@ -121,6 +121,8 @@ fn atomic_numeric_seed_assembly(target: Target) -> String {
 fn merged_increment_assembly(target: Target) -> String {
     let mixed = IrType::Heap(IrHeapKind::Mixed);
     let mut module = Module::new(target);
+    // The incoming reference is opaque, as at an eval boundary, so exercise bounded retirement.
+    module.required_runtime_features.eval_bridge = true;
     let mut function = Function::new("reference_increment_merge_fixture".to_string(),
         IrType::Void, PhpType::Void);
     function.params = vec![

@@ -44,6 +44,135 @@ fn memoir_values_and_memory_data_preserve_assembly() {
         "value helpers or fixed runtime data changed against the reviewed baseline");
 }
 
+/// Plain integers bypass heap dispatch while strings, containers and managed cells retain it.
+#[test]
+fn memoir_hash_integer_retirement_bypasses_heap_dispatch_on_all_targets() {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        let mut emitter = Emitter::new(target);
+        arrays::emit_hash_free_deep(&mut emitter);
+        let asm = emitter.output();
+        let arm = target.arch == crate::codegen_support::platform::Arch::AArch64;
+        let entry = if arm { "__rt_hash_free_deep_after_key:" } else { "__rt_hash_free_deep_value:" };
+        let dispatch = asm.split_once(entry).unwrap().1;
+        let integer = if arm { "cmp x14, #0" } else { "cmp r8, 0" };
+        let skip = if arm { "b.eq __rt_hash_free_deep_next" } else { "je __rt_hash_free_deep_next" };
+        let string = if arm { "cmp x14, #1" } else { "cmp r8, 1" };
+        assert!(dispatch.find(integer).unwrap() < dispatch.find(skip).unwrap(), "{name}");
+        assert!(dispatch.find(skip).unwrap() < dispatch.find(string).unwrap(), "{name}");
+        for tag in [4, 5, 6, 7, 10, 11] {
+            let comparison = if arm { format!("cmp x14, #{tag}") } else { format!("cmp r8, {tag}") };
+            assert!(dispatch.contains(&comparison), "{name}: retain heap tag {tag} dispatch");
+        }
+    }
+}
+
+/// Full batches clear eight markers and leave capacities below eight to the original tail.
+#[test]
+fn memoir_hash_new_bulk_has_a_bounded_remainder_on_all_targets() {
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        let mut emitter = Emitter::new(target);
+        arrays::emit_hash_new(&mut emitter);
+        let asm = emitter.output();
+        let arm = target.arch == crate::codegen_support::platform::Arch::AArch64;
+        let (before, bulk) = asm.split_once("__rt_hash_new_bulk:\n").unwrap();
+        assert!(before.contains(if arm { "cmp x9, #8" } else { "cmp r11, 8" }), "{name}");
+        assert!(before.contains(if arm { "b.lo __rt_hash_new_zero" } else { "jb __rt_hash_new_zero" }), "{name}");
+        let (batch, tail) = bulk.split_once("__rt_hash_new_zero:\n").unwrap();
+        for index in 0..8 {
+            let store = if arm { format!("str xzr, [x11, #{}]", index * 64) }
+                else { format!("mov QWORD PTR [r10 + {}], 0", index * 64) };
+            assert!(batch.contains(&store), "{name}: marker {index}");
+        }
+        assert!(batch.contains(if arm { "sub x9, x9, #8" } else { "sub r11, 8" }), "{name}");
+        assert!(batch.contains(if arm { "b.hs __rt_hash_new_bulk" } else { "jae __rt_hash_new_bulk" }), "{name}");
+        assert!(tail.contains(if arm { "sub x9, x9, #1" } else { "sub r11, 1" }), "{name}");
+    }
+}
+
+/// The native constructor clears exactly the requested markers, including short and partial batches.
+#[test]
+#[cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn memoir_hash_new_bulk_preserves_capacity_guards_and_payload_bytes() {
+    use std::{fs, path::PathBuf, process::Command, time::{SystemTime, UNIX_EPOCH}};
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        /// Removes this test's native sources, object files and executable on every exit path.
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let scratch = Scratch(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")
+        .join(format!("memoir-hash-capacity-{}-{nonce}", std::process::id())));
+    fs::create_dir(&scratch.0).unwrap();
+    let arm = cfg!(target_arch = "aarch64");
+    let target = Target::parse(if arm { "linux-aarch64" } else { "linux-x86_64" }).unwrap();
+    let mut emitter = Emitter::new(target);
+    arrays::emit_hash_new(&mut emitter);
+    let syntax = if arm { "" } else { ".intel_syntax noprefix\n" };
+    let allocator = if arm { "b test_allocate\n" }
+        else { "push rbp\nmov rbp, rsp\nmov rdi, rax\ncall test_allocate\npop rbp\nret\n" };
+    let assembly = scratch.0.join("constructor.s");
+    fs::write(&assembly, format!("{syntax}.text\n{}\n.globl __rt_heap_alloc\n__rt_heap_alloc:\n{allocator}\n.data\n_arr_cap_err_msg:\n.zero 256\n.section .note.GNU-stack,\"\",@progbits\n", emitter.output())).unwrap();
+    let source = scratch.0.join("capacity.c");
+    fs::write(&source, r#"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+static unsigned char *blocks[2], *payloads[2];
+static size_t sizes[2], allocations;
+extern uint64_t *__rt_hash_new(int64_t capacity, uint64_t type);
+/* Poison every byte so a skipped marker or an excessive store remains observable. */
+void *test_allocate(size_t size) {
+    if (allocations >= 2) abort();
+    unsigned char *block = malloc(size + 32);
+    if (!block) abort();
+    memset(block, 0xa5, size + 32);
+    blocks[allocations] = block;
+    sizes[allocations] = size;
+    payloads[allocations] = block + 16;
+    return payloads[allocations++];
+}
+#define CHECK(condition) do { if (!(condition)) { fprintf(stderr, "%s at line %d\n", #condition, __LINE__); return 1; } } while (0)
+/* Check every remainder and both sides of successive complete-batch boundaries. */
+int main(void) {
+    const int64_t capacities[] = {INT64_MIN, -100, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 23, 24, 25, 31, 32, 33, 63, 64, 65, 129};
+    for (size_t sample = 0; sample < sizeof(capacities) / sizeof(capacities[0]); sample++) {
+        allocations = 0;
+        size_t count = capacities[sample] > 0 ? (size_t)capacities[sample] : 0;
+        uint64_t *header = __rt_hash_new(capacities[sample], 7);
+        CHECK(allocations == 2 && sizes[0] == count * 64 && sizes[1] == 64);
+        CHECK(header == (uint64_t *)payloads[1]);
+        CHECK(header[0] == 0 && header[1] == count && header[2] == 7);
+        CHECK(header[3] == UINT64_MAX && header[4] == UINT64_MAX);
+        CHECK(header[5] == (uintptr_t)payloads[0] && header[6] == 0);
+        CHECK(header[7] == (UINT64_C(1) << 63));
+        for (size_t entry = 0; entry < count; entry++) {
+            CHECK(*(uint64_t *)(payloads[0] + entry * 64) == 0);
+            for (size_t byte = 8; byte < 64; byte++) CHECK(payloads[0][entry * 64 + byte] == 0xa5);
+        }
+        for (size_t byte = 0; byte < 16; byte++) {
+            CHECK(blocks[0][byte] == 0xa5);
+            CHECK(payloads[0][count * 64 + byte] == 0xa5);
+            CHECK(payloads[1][64 + byte] == 0xa5);
+        }
+        free(blocks[0]);
+        free(blocks[1]);
+    }
+    puts("ok");
+    return 0;
+}
+"#).unwrap();
+    let binary = scratch.0.join("capacity");
+    let build = Command::new("cc").args(["-O1", "-std=c11"]).arg(&source).arg(&assembly)
+        .arg("-o").arg(&binary).output().unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let result = Command::new(&binary).output().unwrap();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert_eq!(String::from_utf8_lossy(&result.stdout), "ok\n");
+}
+
 /// Emits the complete moved value-helper inventory through the real compiler adapter.
 fn emit_value_helpers(target: Target, mode: u8, expanded: bool, heap: usize) -> Emitter {
     let mut emitter = Emitter::new(target);

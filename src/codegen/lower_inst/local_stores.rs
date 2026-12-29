@@ -555,6 +555,11 @@ pub(in crate::codegen) fn retire_displaced_local_owner(
 fn emit_loaded_local_owner_retirement(
     ctx: &mut FunctionContext<'_>, slot: LocalSlotId, ty: &PhpType, done: &str,
 ) -> Result<()> {
+    if ctx.cleanup_cannot_call_php {
+        abi::emit_decref_if_refcounted(ctx.emitter, ty);
+        ctx.emitter.label(done);
+        return Ok(());
+    }
     if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
         if mixed_local_slot_is_statically_destructor_free(ctx, slot)? {
             abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);

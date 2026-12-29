@@ -17,10 +17,14 @@ use crate::ir::value::{Ownership, Value, ValueDef, ValueId};
 use crate::span::Span;
 use crate::types::PhpType;
 
+mod operand_owners;
+
 /// Mutator API for constructing one EIR function.
 pub struct Builder<'f> {
     func: &'f mut Function,
     current: Option<BlockId>,
+    /// Guard-only leases for local reads whose final representation may remain borrowed.
+    provisional_operand_owners: std::collections::HashMap<LocalSlotId, (ValueId, ValueId)>,
 }
 
 impl<'f> Builder<'f> {
@@ -29,6 +33,7 @@ impl<'f> Builder<'f> {
         Self {
             func,
             current: None,
+            provisional_operand_owners: std::collections::HashMap::new(),
         }
     }
 
@@ -339,6 +344,7 @@ impl<'f> Builder<'f> {
     /// unwind guard would consume the frame's reference. Guard-chain anchors are rewired before
     /// the matching guard and unguard operations are erased.
     pub fn prune_borrowed_local_load_guard_ops(&mut self) {
+        self.prune_provisional_operand_owners();
         let mut prune = Vec::new();
         for (index, inst) in self.func.instructions.iter().enumerate() {
             if inst.immediate

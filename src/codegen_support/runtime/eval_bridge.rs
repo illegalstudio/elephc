@@ -256,6 +256,93 @@ mod tests {
         emitter.output()
     }
 
+    /// Unmatched metadata rows keep their cursor live; comparisons restore it before branching.
+    #[test]
+    fn reflection_method_scan_keeps_cursor_across_comparisons_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            for pic in [false, true] {
+                let mut emitter = Emitter::new(target);
+                emitter.pic_data_refs = pic;
+                let arm = target.arch == Arch::AArch64;
+                if arm { emit_aarch64_eval_reflection_method_flags(&mut emitter); }
+                else { emit_x86_64_eval_reflection_method_flags(&mut emitter); }
+                let asm = emitter.output();
+                let suffix = if arm { "" } else { "_x86" };
+                let prefix = "__elephc_eval_reflection_method_flags";
+                let skip = asm.split_once(&format!("{prefix}_skip{suffix}:\n")).unwrap().1
+                    .split_once(&format!("{prefix}_miss{suffix}:\n")).unwrap().0;
+                assert!(!skip.contains("[sp") && !skip.contains("[rbp"),
+                    "{name}, pic={pic}: a row mismatch needs no spill traffic");
+                let call = if arm { "bl __rt_strcasecmp" } else { "call __rt_strcasecmp" };
+                let restore = if arm { "ldr x10, [sp, #40]" }
+                    else { "mov r10, QWORD PTR [rbp - 48]" };
+                let branch = format!("{} {prefix}_skip{suffix}", if arm { "b.ne" } else { "jne" });
+                let comparisons = asm.split(call).skip(1).collect::<Vec<_>>();
+                assert_eq!(comparisons.len(), 2, "{name}, pic={pic}");
+                let before_compare = asm.split_once(call).unwrap().0;
+                assert!(before_compare.contains(if arm { "ldr x2, [sp, #24]" }
+                    else { "cmp rcx, QWORD PTR [rbp - 32]" }),
+                    "{name}, pic={pic}: reject both unequal lengths before comparing class bytes");
+                assert!(asm.contains("_eval_reflection_method_index"), "{name}, pic={pic}");
+                let restore_candidates = if arm { "ldr x8, [sp, #56]" }
+                    else { "mov r8, QWORD PTR [rbp - 64]" };
+                for comparison in comparisons {
+                    assert!(comparison.find(restore_candidates).unwrap() < comparison.find(&branch).unwrap(),
+                        "{name}, pic={pic}: a failed comparison resumes the candidate pointer list");
+                    assert!(comparison.find(restore).unwrap() < comparison.find(&branch).unwrap(),
+                        "{name}, pic={pic}: both mismatch paths retain the original table cursor");
+                }
+                if !arm {
+                    let scan = asm.split_once(&format!("{prefix}_loop_x86:\n")).unwrap().1
+                        .split_once("call __rt_strcasecmp").unwrap().0;
+                    assert!(scan.contains("cmp r11, r9") && !scan.contains("cmp r11, r10"),
+                        "{name}: the row-count reload must not overwrite the cursor");
+                }
+            }
+        }
+    }
+
+    /// Candidate indexes and both native lookup implementations assemble on every supported target.
+    #[test]
+    #[ignore = "requires clang with ELF and Apple AArch64 assembler support"]
+    fn reflection_method_index_assembles_on_all_supported_targets() {
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            /// Removes this test's assembly and object files on success or failure.
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let scratch = Scratch(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")
+            .join(format!("memoir-member-index-{}-{nonce}", std::process::id())));
+        std::fs::create_dir(&scratch.0).unwrap();
+        for (name, triple) in [
+            ("linux-x86_64", "x86_64-unknown-linux-gnu"),
+            ("linux-aarch64", "aarch64-unknown-linux-gnu"),
+            ("macos-aarch64", "arm64-apple-macos11"),
+            ("ios-arm64", "arm64-apple-ios14"),
+            ("ios-sim-arm64", "arm64-apple-ios14-simulator"),
+        ] {
+            for pic in [false, true] {
+                let target = Target::parse(name).unwrap();
+                let mut emitter = Emitter::new(target);
+                emitter.pic_data_refs = pic;
+                if target.arch == Arch::AArch64 { emit_aarch64_eval_reflection_method_flags(&mut emitter); }
+                else { emit_x86_64_eval_reflection_method_flags(&mut emitter); }
+                let syntax = if target.arch == Arch::X86_64 { ".intel_syntax noprefix\n" } else { "" };
+                let mut asm = format!("{syntax}.text\n{}\n.data\n.p2align 3\n_eval_reflection_methods:\n.zero 168\n", emitter.output());
+                elephc_memoir::values::reflection_metadata::append_member_index(
+                    &mut asm, "_eval_reflection_method_index", "_eval_reflection_methods", &[0, 64, 7],
+                );
+                let source = scratch.0.join(format!("{name}-{pic}.s"));
+                std::fs::write(&source, asm).unwrap();
+                let result = std::process::Command::new("clang").args(["-target", triple, "-c"])
+                    .arg(&source).arg("-o").arg(source.with_extension("o")).output().unwrap();
+                assert!(result.status.success(), "{name}, pic={pic}: {}", String::from_utf8_lossy(&result.stderr));
+            }
+        }
+    }
+
     /// The native clone body is emitted exactly once when native clone or the eval bridge can
     /// reach it, while the C ABI export remains exclusive to the full eval bridge.
     ///

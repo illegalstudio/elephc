@@ -7,27 +7,57 @@
 //! Key details:
 //! - The registry retains neither native cells nor the observer queues.
 //! - Retiring a cell invalidates its token before the allocator can reuse its address.
+//! - Shard occupancy counts map entries, including expired tokens, until exact-address removal.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-static CELL_OBSERVERS: OnceLock<Mutex<HashMap<usize, CellObservers>>> = OnceLock::new();
+static CELL_OBSERVERS: OnceLock<CellRegistry> = OnceLock::new();
+const RETIREMENT_SHARDS: usize = 256;
+
+/// Counts observed addresses per shard so unrelated frees need no registry lock.
+struct CellRegistry {
+    cells: Mutex<HashMap<usize, CellObservers>>,
+    occupied: [AtomicUsize; RETIREMENT_SHARDS],
+}
+
+impl Default for CellRegistry {
+    /// Creates an empty registry with no observable address in any shard.
+    fn default() -> Self {
+        Self { cells: Mutex::default(), occupied: std::array::from_fn(|_| AtomicUsize::new(0)) }
+    }
+}
+
+/// Shares a cheap occupancy test without interpreting the native cell's storage.
+fn retirement_shard(cell: usize) -> usize { (cell >> 4) & (RETIREMENT_SHARDS - 1) }
 
 /// Weak observers for one allocation; neither the runtime cell nor an eval context is retained.
 struct CellObservers {
     lifetime: Weak<AtomicBool>,
-    retirements: Vec<Weak<Mutex<Vec<usize>>>>,
+    retirements: Vec<Weak<RetirementQueue>>,
+}
+
+/// Publishes queued work under its mutex before exposing the nonempty fast-path flag.
+#[derive(Default)]
+struct RetirementQueue {
+    cells: Mutex<Vec<usize>>,
+    pending: AtomicBool,
 }
 
 /// Deferred metadata removals drained by the owning context outside native release callbacks.
 #[derive(Default)]
-pub struct CellRetirements(Arc<Mutex<Vec<usize>>>);
+pub struct CellRetirements(Arc<RetirementQueue>);
 
 impl CellRetirements {
     /// Takes the retired addresses without scanning unrelated live metadata.
+    #[inline]
     pub fn take(&self) -> Vec<usize> {
-        std::mem::take(&mut *self.0.lock().unwrap_or_else(|error| error.into_inner()))
+        if !self.0.pending.load(Ordering::Acquire) { return Vec::new(); }
+        let mut cells = self.0.cells.lock().unwrap_or_else(|error| error.into_inner());
+        let retired = std::mem::take(&mut *cells);
+        self.0.pending.store(false, Ordering::Release);
+        retired
     }
 }
 
@@ -37,6 +67,7 @@ pub struct CellLifetime(Arc<AtomicBool>);
 
 impl CellLifetime {
     /// Reports whether the exact registered allocation still exists at its original address.
+    #[inline]
     pub fn is_live(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
@@ -93,6 +124,7 @@ impl<T> WeakCellMetadata<T> {
 
 impl<T: Copy> WeakCellMetadata<T> {
     /// Returns metadata only while the exact observed allocation remains live.
+    #[inline]
     pub fn get(&self, address: usize) -> Option<T> {
         self.entries.get(&address)
             .filter(|entry| entry.lifetime.is_live())
@@ -111,8 +143,8 @@ impl<T: Copy> WeakCellMetadata<T> {
 }
 
 /// Returns the weak registry without retaining runtime allocations or their eval contexts.
-fn cell_observers() -> &'static Mutex<HashMap<usize, CellObservers>> {
-    CELL_OBSERVERS.get_or_init(|| Mutex::new(HashMap::new()))
+fn cell_observers() -> &'static CellRegistry {
+    CELL_OBSERVERS.get_or_init(CellRegistry::default)
 }
 
 /// Shares the live allocation token, creating a distinct token after a freed address is reused.
@@ -120,41 +152,155 @@ pub fn observe(
     cell: usize,
     retirements: &CellRetirements,
 ) -> CellLifetime {
-    let mut cells = cell_observers().lock().unwrap_or_else(|error| error.into_inner());
-    let existing = cells.get(&cell).and_then(|entry| entry.lifetime.upgrade())
-        .filter(|lifetime| lifetime.load(Ordering::Acquire));
-    let lifetime = existing.unwrap_or_else(|| {
-        let lifetime = Arc::new(AtomicBool::new(true));
-        cells.insert(cell, CellObservers {
-            lifetime: Arc::downgrade(&lifetime), retirements: Vec::new(),
+    cell_observers().observe(cell, retirements)
+}
+
+impl CellRegistry {
+    /// Registers under the map lock and publishes occupancy before returning the token.
+    fn observe(&self, cell: usize, retirements: &CellRetirements) -> CellLifetime {
+        let mut cells = self.cells.lock().unwrap_or_else(|error| error.into_inner());
+        let existing = cells.get(&cell).and_then(|entry| entry.lifetime.upgrade())
+            .filter(|lifetime| lifetime.load(Ordering::Acquire));
+        let lifetime = existing.unwrap_or_else(|| {
+            let lifetime = Arc::new(AtomicBool::new(true));
+            let replaced = cells.insert(cell, CellObservers {
+                lifetime: Arc::downgrade(&lifetime), retirements: Vec::new(),
+            });
+            if replaced.is_none() {
+                self.occupied[retirement_shard(cell)].fetch_add(1, Ordering::Release);
+            }
+            lifetime
         });
-        lifetime
-    });
-    let observers = &mut cells.get_mut(&cell).unwrap().retirements;
-    let observer = Arc::downgrade(&retirements.0);
-    if !observers.iter().any(|existing| existing.ptr_eq(&observer)) {
-        observers.retain(|observer| observer.strong_count() != 0);
-        observers.push(observer);
+        let observers = &mut cells.get_mut(&cell).unwrap().retirements;
+        let observer = Arc::downgrade(&retirements.0);
+        if !observers.iter().any(|existing| existing.ptr_eq(&observer)) {
+            observers.retain(|observer| observer.strong_count() != 0);
+            observers.push(observer);
+        }
+        CellLifetime(lifetime)
     }
-    CellLifetime(lifetime)
+
+    /// Removes an observed address under the same lock used to publish its occupancy.
+    fn retire_observed(&self, cell: usize) {
+        let entry = {
+            let mut cells = self.cells.lock().unwrap_or_else(|error| error.into_inner());
+            let entry = cells.remove(&cell);
+            if entry.is_some() {
+                self.occupied[retirement_shard(cell)].fetch_sub(1, Ordering::Release);
+            }
+            entry
+        };
+        if let Some(entry) = entry {
+            let Some(lifetime) = entry.lifetime.upgrade() else { return; };
+            lifetime.store(false, Ordering::Release);
+            for retirements in entry.retirements.into_iter().filter_map(|queue| queue.upgrade()) {
+                let mut cells = retirements.cells.lock().unwrap_or_else(|error| error.into_inner());
+                cells.push(cell);
+                retirements.pending.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    /// A fast miss may precede an overlapping registration; completed registrations publish occupancy.
+    #[inline]
+    fn retire(&self, cell: usize) {
+        if self.occupied[retirement_shard(cell)].load(Ordering::Acquire) != 0 {
+            self.retire_observed(cell);
+        }
+    }
 }
 
 /// Invalidates every observer's metadata for a cell before the native allocator can reuse it.
+#[inline]
 pub fn retire(cell: usize) {
     let Some(cells) = CELL_OBSERVERS.get() else { return; };
-    let entry = cells.lock().unwrap_or_else(|error| error.into_inner()).remove(&cell);
-    if let Some(entry) = entry {
-        let Some(lifetime) = entry.lifetime.upgrade() else { return; };
-        lifetime.store(false, Ordering::Release);
-        for retirements in entry.retirements.into_iter().filter_map(|queue| queue.upgrade()) {
-            retirements.lock().unwrap_or_else(|error| error.into_inner()).push(cell);
-        }
-    }
+    cells.retire(cell);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Colliding shards preserve both registrations and become empty after retirement and reuse.
+    #[test]
+    fn retirement_shards_preserve_collisions_and_reused_addresses() {
+        let registry = CellRegistry::default();
+        let queue = CellRetirements::default();
+        let first = 0x1000;
+        let second = first + (RETIREMENT_SHARDS << 4);
+        let unobserved = second + (RETIREMENT_SHARDS << 4);
+        let shard = retirement_shard(first);
+        assert_eq!(shard, retirement_shard(second));
+        let left = registry.observe(first, &queue);
+        let right = registry.observe(second, &queue);
+        let alias_queue = CellRetirements::default();
+        let alias = registry.observe(first, &alias_queue);
+        assert_eq!(registry.occupied[shard].load(Ordering::Acquire), 2);
+        registry.retire(unobserved);
+        assert!(queue.take().is_empty());
+        assert!(left.is_live() && right.is_live());
+        registry.retire(first);
+        assert_eq!(queue.take(), vec![first]);
+        assert_eq!(alias_queue.take(), vec![first]);
+        assert!(!alias.is_live());
+        assert!(!left.is_live() && right.is_live());
+        assert_eq!(registry.occupied[shard].load(Ordering::Acquire), 1);
+        registry.retire(second);
+        assert_eq!(queue.take(), vec![second]);
+        assert_eq!(registry.occupied[shard].load(Ordering::Acquire), 0);
+        let reused = registry.observe(first, &queue);
+        assert!(reused.is_live() && !left.is_live());
+        registry.retire(first);
+        assert_eq!(queue.take(), vec![first]);
+        assert!(!reused.is_live());
+        assert!(!queue.0.pending.load(Ordering::Acquire));
+    }
+
+    /// Replacing an expired token at a still-registered address must not increment occupancy twice.
+    #[test]
+    fn expired_observer_replacement_preserves_exact_shard_occupancy() {
+        let registry = CellRegistry::default();
+        let queue = CellRetirements::default();
+        let address = 0x4320;
+        drop(registry.observe(address, &queue));
+        let replacement = registry.observe(address, &queue);
+        assert_eq!(registry.occupied[retirement_shard(address)].load(Ordering::Acquire), 1);
+        registry.retire(address);
+        assert!(!replacement.is_live());
+        assert_eq!(queue.take(), vec![address]);
+        assert_eq!(registry.occupied[retirement_shard(address)].load(Ordering::Acquire), 0);
+    }
+
+    /// Concurrent publishers and drains cannot lose a retirement or leave stale shard occupancy.
+    #[test]
+    fn retirement_queue_fast_paths_preserve_concurrent_notifications() {
+        let registry = CellRegistry::default();
+        let queue = CellRetirements::default();
+        let done = AtomicUsize::new(0);
+        let mut retired = std::collections::HashSet::new();
+        std::thread::scope(|threads| {
+            for worker in 0..4 {
+                let (registry, queue, done) = (&registry, &queue, &done);
+                threads.spawn(move || {
+                    for index in 0..1000 {
+                        let address = 0x10000 + worker * 0x10000 + index * 16;
+                        let lifetime = registry.observe(address, queue);
+                        registry.retire(address);
+                        assert!(!lifetime.is_live());
+                    }
+                    done.fetch_add(1, Ordering::Release);
+                });
+            }
+            while done.load(Ordering::Acquire) != 4 {
+                retired.extend(queue.take());
+                std::thread::yield_now();
+            }
+        });
+        retired.extend(queue.take());
+        assert_eq!(retired.len(), 4000);
+        assert!(queue.take().is_empty());
+        assert!(registry.occupied.iter().all(|count| count.load(Ordering::Acquire) == 0));
+    }
 
     /// Address reuse receives a fresh lifetime and cannot inherit retired metadata.
     #[test]

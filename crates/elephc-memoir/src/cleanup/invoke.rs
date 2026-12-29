@@ -31,6 +31,7 @@ pub fn emit_cleanup_invoke(emitter: &mut impl Emitter, scalar_tags: &[ValueTag])
     let scratch = abi::secondary_scratch_reg(emitter);
     emitter.blank();
     emitter.label_global("__rt_cleanup_invoke");
+    crate::cleanup_fast_paths::program::emit_gate(emitter, "__rt_cleanup_invoke_program");
     let stack_pointer = match emitter.arch() { Arch::AArch64 => "sp", Arch::X86_64 => "rsp" };
     abi::emit_cmp_reg_to_symbol(emitter, stack_pointer, crate::stacks::STACK_LIMIT_SYMBOL);
     match emitter.arch() {
@@ -90,6 +91,7 @@ pub fn emit_cleanup_invoke(emitter: &mut impl Emitter, scalar_tags: &[ValueTag])
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
     empty_array::emit_candidate(emitter, scalar_mixed::PROTECTED, scalar_mixed::DIRECT);
+    crate::cleanup_fast_paths::program::emit_direct_entry(emitter);
 }
 
 /// Passes one unary cleanup through the bounded helper, accumulating throws in a caller frame slot.

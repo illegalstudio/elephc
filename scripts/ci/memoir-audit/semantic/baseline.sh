@@ -34,6 +34,19 @@ with archive.open("rb") as stream:
 PY
 archives=("$work"/*.tar.gz)
 tar -xzf "${archives[0]}" -C "$work" elephc build-manifest.json
+python3 - "${archives[0]}" "$work" <<'PY'
+from pathlib import Path
+import re
+import shutil
+import sys
+import tarfile
+with tarfile.open(sys.argv[1]) as archive:
+    for member in archive:
+        if member.isfile() and re.fullmatch(r"libelephc_[a-z0-9_]+\.a", member.name):
+            with archive.extractfile(member) as source, (Path(sys.argv[2]) / member.name).open("wb") as output:
+                shutil.copyfileobj(source, output)
+assert (Path(sys.argv[2]) / "libelephc_magician.a").is_file(), "main Magician bridge missing"
+PY
 python3 - "$work/build-manifest.json" "$selected" "$target" <<'PY'
 import json
 from pathlib import Path
@@ -45,4 +58,5 @@ assert manifest["profile"] == "debug", "main compiler profile"
 PY
 mkdir -p target/memoir-baseline
 cp "$work/elephc" "$work/build-manifest.json" target/memoir-baseline/
+cp "$work"/libelephc_*.a target/memoir-baseline/
 chmod +x target/memoir-baseline/elephc

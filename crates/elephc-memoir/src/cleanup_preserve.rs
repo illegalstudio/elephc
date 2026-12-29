@@ -37,6 +37,7 @@ pub fn emit_cleanup_preserve_exception(emitter: &mut impl Emitter) {
     let result = abi::int_result_reg(emitter);
     emitter.blank();
     emitter.label_global("__rt_cleanup_preserve_exception");
+    crate::cleanup_fast_paths::program::emit_gate(emitter, "__rt_cleanup_preserve_program");
     abi::emit_frame_prologue(emitter, FRAME);
     for (index, offset) in [ENTRY, PAYLOAD].into_iter().enumerate() {
         abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter, index), offset);

@@ -822,7 +822,7 @@ fn emit_abandoned_activation_cleanup(ctx: &mut FunctionContext<'_>) {
         emit_function_local_epilogue_cleanup(ctx, None, None);
         return;
     }
-    emit_main_terminal_cleanup_body(ctx);
+    emit_main_terminal_cleanup_body_inline(ctx);
 }
 
 /// Retains a mutable by-value parameter so its frame slot has one callee-owned reference.
@@ -887,8 +887,26 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     ctx.epilogue_emitted = true;
 }
 
-/// Emits the cleanup body shared by normal main return and activation unwinding from `exit`.
+/// Reuses the terminal cleanup body while retaining the caller's final exception check.
 fn emit_main_terminal_cleanup_body(ctx: &mut FunctionContext<'_>) {
+    if ctx.is_main && ctx.exception_cleanup_activation && !ctx.web
+        && !ctx.emitter.cdylib_boundary && !ctx.emitter.phpext_output
+    {
+        let callback = format!("{}__cdylib_exception_cleanup", ctx.emitter.entry_symbol());
+        ctx.emitter.instruction(if ctx.emitter.target.arch == Arch::AArch64 {
+            "mov x0, x29"
+        } else { "mov rdi, rbp" });                                             // borrow the same frame used by exceptional cleanup
+        abi::emit_call_label(ctx.emitter, &callback);
+        if !ctx.unwinding_cleanup {
+            emit_pending_shutdown_exception(ctx.emitter);
+        }
+        return;
+    }
+    emit_main_terminal_cleanup_body_inline(ctx);
+}
+
+/// Emits terminal owner retirement for a normal frame or its borrowed exceptional callback.
+fn emit_main_terminal_cleanup_body_inline(ctx: &mut FunctionContext<'_>) {
     let inherited_unwinding = ctx.unwinding_cleanup;
     ctx.unwinding_cleanup = true;
     // Drain still-active output buffers before any teardown so user output
@@ -1044,8 +1062,8 @@ fn emit_main_static_property_cleanup(ctx: &mut FunctionContext<'_>, properties: 
             }
         }
         let drain = ctx.next_label("drain_static_property");
-        abi::emit_drain_static_owner(ctx.emitter, symbol, &ty, &drain,
-            Some(crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL));
+        abi::emit_drain_static_owner_with_cleanup_proof(ctx.emitter, symbol, &ty, &drain,
+            Some(crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL), ctx.cleanup_cannot_call_php);
         ctx.emitter.label(&done);
     }
 }
@@ -1075,7 +1093,9 @@ fn emit_main_static_local_cleanup(ctx: &mut FunctionContext<'_>) {
         );
         abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
         let drain = ctx.next_label("drain_static_local");
-        abi::emit_drain_static_owner(ctx.emitter, &record.symbol, &ty, &drain, Some(0));
+        abi::emit_drain_static_owner_with_cleanup_proof(
+            ctx.emitter, &record.symbol, &ty, &drain, Some(0), ctx.cleanup_cannot_call_php,
+        );
         abi::emit_store_zero_to_symbol(ctx.emitter, &record.init_symbol, 0);
         ctx.emitter.label(&done);
     }
@@ -1122,12 +1142,13 @@ fn emit_main_persistent_root_stabilization(
             emit_main_static_local_cleanup(ctx);
             for (symbol, ty) in &globals {
                 let drain = ctx.next_label("drain_global");
-                abi::emit_drain_static_owner(
+                abi::emit_drain_static_owner_with_cleanup_proof(
                     ctx.emitter,
                     symbol,
                     ty,
                     &drain,
                     (*ty == PhpType::Str).then_some(0),
+                    ctx.cleanup_cannot_call_php,
                 );
             }
             emit_main_static_property_cleanup(ctx, properties);
@@ -1140,6 +1161,10 @@ fn emit_main_persistent_root_stabilization(
         },
         |ctx| emit_shutdown_cycle_collection(ctx.emitter),
         |ctx, restart| {
+            // Closed cleanup cannot republish a root during retirement or collection.
+            if ctx.cleanup_cannot_call_php {
+                return;
+            }
             for (symbol, _) in globals.iter().chain(properties) {
                 let empty = ctx.next_label("static_root_empty");
                 elephc_memoir::symbol_owners::emit_branch_if_published_owner(
@@ -2204,7 +2229,7 @@ pub(super) fn emit_main_refcounted_cleanup(ctx: &mut FunctionContext<'_>, offset
         }
     }
     abi::emit_store_zero_to_local_slot(ctx.emitter, offset);
-    if ctx.unwinding_cleanup {
+    if ctx.unwinding_cleanup && !ctx.cleanup_cannot_call_php {
         abi::emit_decref_preserving_exception(ctx.emitter, ty);
     } else {
         abi::emit_decref_if_refcounted(ctx.emitter, ty);

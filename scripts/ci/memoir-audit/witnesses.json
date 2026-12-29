@@ -85,7 +85,7 @@
     ["crates/elephc-magician/src/interpreter/statements/reference_writeback.rs", "required", "replace_pointer_at(slot, retained.as_ptr())"]
   ],
   "owner_publication_and_shutdown_consumers_are_guarded": [
-    ["src/codegen/frame.rs", "required", "abi::emit_drain_static_owner("],
+    ["src/codegen/frame.rs", "required", "abi::emit_drain_static_owner_with_cleanup_proof("],
     ["src/codegen/web.rs", "required", "abi::emit_drain_static_owner("],
     ["src/codegen/web/application/shutdown.rs", "required", "abi::emit_drain_static_owner("],
     ["src/codegen/lower_inst/objects/property_stores.rs", "required", "symbol_owners::emit_publish_address_owner("],

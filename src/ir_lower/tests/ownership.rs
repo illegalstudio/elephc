@@ -8,7 +8,76 @@
 //! - Verifies explicit acquire/release markers and exception-safe frame cleanup
 //!   for refcounted locals across every supported native target.
 
-use crate::ir::{print_module, Op, Ownership, ValueDef};
+use crate::ir::{print_module, Immediate, Op, Ownership, ValueDef};
+
+/// Scalar inc/dec results need one retained store lease, while ref-bound updates keep a guard.
+#[test]
+fn scalar_incdec_assignment_reuses_the_retained_store_lease_on_all_targets() {
+    let source = r#"<?php
+function advance_scalar_owner(mixed $value): mixed { $value++; return $value; }
+function advance_reference_owner(mixed &$value): void { $value++; }
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source, std::path::Path::new("main.php"), std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        for (name, reference) in [("advance_scalar_owner", false), ("advance_reference_owner", true)] {
+            let function = module.functions.iter().find(|f| f.name == name).unwrap();
+            let steps = function.instructions.iter().filter(|inst| inst.op == Op::StrIncDec)
+                .collect::<Vec<_>>();
+            assert_eq!(steps.len(), 1, "{target}, {name}");
+            let result = steps[0].result.unwrap();
+            let acquisitions = function.instructions.iter().filter(|inst|
+                inst.op == Op::Acquire && inst.operands == [result]).count();
+            if reference {
+                assert!(acquisitions >= 2, "{target}: ref-bound publication retains its source guard");
+            } else {
+                assert_eq!(acquisitions, 1, "{target}: the local store already owns the scalar result");
+            }
+        }
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    }
+}
+
+/// A fresh object's original lease moves into the guard while the destination retains its own.
+#[test]
+fn fresh_object_store_moves_the_source_lease_into_its_guard_on_all_targets() {
+    let source = r#"<?php
+class StoreLeaseOwner { public function __destruct() {} }
+function move_store_lease(): void {
+    $value = new StoreLeaseOwner();
+    $value = new StoreLeaseOwner();
+}
+move_store_lease();
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source, std::path::Path::new("main.php"), std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        let function = module.functions.iter().find(|f| f.name == "move_store_lease").unwrap();
+        let objects = function.instructions.iter().filter(|inst| inst.op == Op::ObjectNew)
+            .filter_map(|inst| inst.result).collect::<Vec<_>>();
+        assert_eq!(objects.len(), 2, "{target}");
+        let value = objects[1];
+        let acquired = function.instructions.iter().enumerate()
+            .filter(|(_, inst)| inst.op == Op::Acquire && inst.operands == [value])
+            .map(|(index, _)| index).collect::<Vec<_>>();
+        assert_eq!(acquired.len(), 1, "{target}: only the destination needs a new lease");
+        let guard = function.instructions.iter().enumerate().find_map(|(index, inst)| {
+            if index <= acquired[0] || inst.op != Op::StoreLocal || inst.operands != [value] { return None; }
+            let Some(Immediate::LocalSlot(slot)) = inst.immediate else { return None; };
+            (function.locals[slot.as_raw() as usize].kind == crate::ir::LocalKind::HiddenTemp)
+                .then_some(slot)
+        }).expect("the original allocation must stay in an explicit guard");
+        for op in [Op::PushCallOperandOwner, Op::PopCallOperandOwner, Op::ReleaseLocalSlot] {
+            assert!(function.instructions.iter().any(|inst|
+                inst.op == op && inst.immediate == Some(Immediate::LocalSlot(guard))), "{target}, {op:?}");
+        }
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    }
+}
 
 /// A descriptor spread borrows a by-reference parameter's pointee before pinning the source.
 #[test]

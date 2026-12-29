@@ -101,32 +101,38 @@ impl RuntimeOwnerBatch {
     }
 
     /// Collects detached owners in their semantic acquisition order.
+    #[inline]
     pub fn new(cells: impl IntoIterator<Item = RuntimeCellHandle>) -> Self {
         Self::from_slots(cells.into_iter().map(RuntimeOwnerSlot::new))
     }
 
     /// Holds the common single-slot retirement inline and preserves full batch order.
+    #[inline]
     fn from_slots(slots: impl IntoIterator<Item = RuntimeOwnerSlot>) -> Self {
         let mut slots = slots.into_iter();
         Self { first: slots.next(), rest: slots.collect() }
     }
 
     /// Walks the immutable topology while individual owner fields are taken.
+    #[inline]
     fn slots(&self) -> impl DoubleEndedIterator<Item = &RuntimeOwnerSlot> {
         self.first.iter().chain(&self.rest)
     }
 
     /// Reports whether the batch carries no cleanup obligations.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.first.is_none()
     }
 
     /// Returns the number of detached cleanup obligations.
+    #[inline]
     pub fn len(&self) -> usize {
         usize::from(self.first.is_some()) + self.rest.len()
     }
 
     /// Borrows the detached owners without transferring the batch obligation.
+    #[inline]
     pub fn iter(&self) -> impl DoubleEndedIterator<Item = RuntimeCellHandle> + '_ {
         self.slots()
             .map(RuntimeOwnerSlot::borrowed)
@@ -184,6 +190,7 @@ impl RuntimeOwnerBatch {
     }
 
     /// Detaches one indexed owner while preserving the batch's stable inventory shape.
+    #[inline]
     pub fn take_at(&self, index: usize) -> Option<RuntimeCellHandle> {
         match index {
             0 => self.first.as_ref(),
@@ -286,6 +293,7 @@ impl From<Option<RuntimeCellHandle>> for RuntimeOwnerBatch {
 
 impl FromIterator<RuntimeCellHandle> for RuntimeOwnerBatch {
     /// Collects an iterator directly into an explicit detached-owner batch.
+    #[inline]
     fn from_iter<T: IntoIterator<Item = RuntimeCellHandle>>(iter: T) -> Self {
         Self::new(iter)
     }
@@ -336,27 +344,32 @@ impl RuntimeCellHandle {
     /// Accepts ownership transferred through a raw runtime-cell pointer.
     ///
     /// Storage lookup paths must explicitly mark their returned view as borrowed.
+    #[inline]
     pub const fn from_raw(ptr: *mut RuntimeCell) -> Self {
         Self { ptr, borrowed: false }
     }
 
     /// Returns the raw runtime-cell pointer for ABI calls back into elephc.
+    #[inline]
     pub const fn as_ptr(self) -> *mut RuntimeCell {
         self.ptr
     }
 
     /// Borrows the actual pointer field for a pure collector owner-slot callback.
     /// The enclosing owner must stay immobile and unchanged through the callback.
+    #[inline]
     pub fn owner_slot(&self) -> *const *mut RuntimeCell {
         &self.ptr
     }
 
     /// Returns true when this handle does not reference a runtime cell.
+    #[inline]
     pub const fn is_null(self) -> bool {
         self.ptr.is_null()
     }
 
     /// Marks a storage read as borrowed without changing the runtime reference count.
+    #[inline]
     pub const fn borrowed(self) -> Self {
         Self { borrowed: true, ..self }
     }
@@ -365,6 +378,7 @@ impl RuntimeCellHandle {
     ///
     /// Callers selecting `Owned` must already hold the cleanup obligation represented by the
     /// handle. This changes only publication metadata and never acquires a runtime reference.
+    #[inline]
     pub const fn for_ownership(self, ownership: RuntimeCellOwnership) -> Self {
         match ownership {
             RuntimeCellOwnership::Borrowed => self.borrowed(),
@@ -376,6 +390,7 @@ impl RuntimeCellHandle {
     }
 
     /// Returns whether the expression must retain this cell before consuming it.
+    #[inline]
     pub const fn is_borrowed(self) -> bool {
         self.borrowed
     }
@@ -383,6 +398,7 @@ impl RuntimeCellHandle {
 
 impl PartialEq for RuntimeCellHandle {
     /// Compares cell identity independently of how the current expression obtained its handle.
+    #[inline]
     fn eq(&self, other: &Self) -> bool {
         self.ptr == other.ptr
     }
@@ -501,11 +517,13 @@ impl<T: RuntimeOwners> RuntimeOwners for Option<T> {
 
 impl RuntimeOwnerSlot {
     /// Returns the borrowed null sentinel used for a slot without an owner.
+    #[inline]
     fn vacant() -> RuntimeCellHandle {
         RuntimeCellHandle::from_raw(std::ptr::null_mut()).borrowed()
     }
 
     /// Creates an owner slot that currently publishes no cleanup obligation.
+    #[inline]
     pub fn empty() -> Self {
         Self::new(Self::vacant())
     }
@@ -515,6 +533,7 @@ impl RuntimeOwnerSlot {
     pub fn new(value: RuntimeCellHandle) -> Self { Self(Cell::new(value)) }
 
     /// Classifies one persistent record as an owner or observer without exposing handle flags.
+    #[inline]
     pub fn for_ownership(value: RuntimeCellHandle, ownership: RuntimeCellOwnership) -> Self {
         Self::new(value.for_ownership(ownership))
     }
@@ -524,6 +543,7 @@ impl RuntimeOwnerSlot {
     pub fn borrowed(&self) -> RuntimeCellHandle { self.0.get().borrowed() }
 
     /// Reports the stored cleanup obligation without acquiring another runtime reference.
+    #[inline]
     pub fn ownership(&self) -> RuntimeCellOwnership {
         if self.0.get().is_borrowed() {
             RuntimeCellOwnership::Borrowed
@@ -558,6 +578,7 @@ impl RuntimeOwnerSlot {
     }
 
     /// Publishes an optional replacement before returning the detached previous obligation.
+    #[inline]
     pub fn replace(&self, value: Option<RuntimeCellHandle>) -> Option<RuntimeCellHandle> {
         let value = value.unwrap_or_else(Self::vacant);
         let previous = self.0.replace(value);
@@ -565,12 +586,14 @@ impl RuntimeOwnerSlot {
     }
 
     /// Publishes a cell in a vacant slot before subsequent operations can reenter.
+    #[inline]
     pub fn publish(&self, value: RuntimeCellHandle) {
         debug_assert!(self.is_empty(), "a live owner must be detached before publication");
         self.0.set(value);
     }
 
     /// Updates an existing owner after a mutation returned its receiver without a new lease.
+    #[inline]
     pub fn update_receiver(&self, receiver: RuntimeCellHandle) {
         debug_assert!(!self.is_empty() && !self.0.get().is_borrowed());
         self.0.set(receiver.for_ownership(RuntimeCellOwnership::Owned));
@@ -610,6 +633,7 @@ impl RuntimeOwnerSlot {
     }
 
     /// Reports whether this slot has already relinquished its lease.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.0.get().is_null()
     }
@@ -1107,6 +1131,7 @@ pub struct StagedRuntimeOwners(RefCell<Vec<RuntimeOwnerSlot>>);
 
 impl StagedRuntimeOwners {
     /// Returns the number of stable capture slots, including slots already detached for cleanup.
+    #[inline]
     pub fn len(&self) -> usize {
         self.0.borrow().len()
     }
@@ -1117,6 +1142,7 @@ impl StagedRuntimeOwners {
     }
 
     /// Records an owned temporary for later cleanup and returns the cell for borrowing.
+    #[inline]
     pub fn stage(&self, cell: RuntimeCellHandle) -> RuntimeCellHandle {
         if !cell.is_borrowed() && !cell.is_null() {
             self.0.borrow_mut().push(RuntimeOwnerSlot::new(cell));
@@ -1125,6 +1151,7 @@ impl StagedRuntimeOwners {
     }
 
     /// Borrows one staged cell without transferring its cleanup obligation.
+    #[inline]
     pub fn get(&self, index: usize) -> Option<RuntimeCellHandle> {
         self.0.borrow().get(index).and_then(|slot| {
             let cell = slot.borrowed();
@@ -1154,19 +1181,20 @@ impl StagedRuntimeOwners {
 
     /// Detaches the first live capture with the same runtime-cell identity.
     pub fn take_first(&self, cell: RuntimeCellHandle) -> Option<RuntimeCellHandle> {
-        let index = self.0.borrow().iter().position(|slot| {
+        self.0.borrow().iter().find(|slot| {
             let candidate = slot.borrowed();
             !candidate.is_null() && candidate == cell
-        })?;
-        self.take_at(index)
+        }).and_then(RuntimeOwnerSlot::take_optional)
     }
 
     /// Detaches one indexed capture while preserving every other capture index.
+    #[inline]
     pub fn take_at(&self, index: usize) -> Option<RuntimeCellHandle> {
         self.0.borrow().get(index).and_then(RuntimeOwnerSlot::take_optional)
     }
 
     /// Detaches the last allocated capture while preserving its now-vacant slot.
+    #[inline]
     pub fn take_last(&self) -> Option<RuntimeCellHandle> {
         self.0.borrow().last().and_then(RuntimeOwnerSlot::take_optional)
     }
@@ -1184,11 +1212,10 @@ impl StagedRuntimeOwners {
     }
 
     /// Transfers every outstanding lease in acquisition order without releasing it.
+    /// Batch construction invokes no guest code, so one borrow can cover all slot detaches.
     pub fn take_all(&self) -> RuntimeOwnerBatch {
-        let count = self.0.borrow().len();
-        RuntimeOwnerBatch::new(
-            (0..count).filter_map(|index| self.0.borrow()[index].take_optional()),
-        )
+        let slots = self.0.borrow();
+        RuntimeOwnerBatch::new(slots.iter().filter_map(RuntimeOwnerSlot::take_optional))
     }
 
     /// Detaches one lease per requested identity, then the remaining leases in acquisition order.

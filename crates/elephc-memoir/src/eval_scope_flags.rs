@@ -38,15 +38,19 @@ impl EvalScopeFlags {
     pub const NATIVE_RETIRED: Self = Self(1 << 7);
 
     /// Returns the flag word at the Rust/C ABI boundary.
+    #[inline]
     pub const fn abi_u32(self) -> u32 { self.0 }
 
     /// Returns the flag word widened for emitted integer operands.
+    #[inline]
     pub const fn abi_i64(self) -> i64 { self.0 as i64 }
 
     /// Returns whether every selected flag is present in this word.
+    #[inline]
     pub const fn contains(self, selected: Self) -> bool { self.0 & selected.0 == selected.0 }
 
     /// Clears the selected flags while preserving the other ABI bits.
+    #[inline]
     pub const fn without(self, selected: Self) -> Self { Self(self.0 & !selected.0) }
 }
 
@@ -54,6 +58,7 @@ impl BitOr for EvalScopeFlags {
     type Output = Self;
 
     /// Combines independent physical entry flags.
+    #[inline]
     fn bitor(self, rhs: Self) -> Self::Output { Self(self.0 | rhs.0) }
 }
 

@@ -29,6 +29,7 @@ use super::super::{expect_operand, resolve_int_operand_to_result, store_if_resul
 
 mod internal_pointer;
 mod range_size;
+pub(in crate::codegen) use range_size::emit_range_size_message_helper;
 mod column;
 mod key_exists;
 mod keys;

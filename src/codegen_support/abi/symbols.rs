@@ -26,7 +26,16 @@ use super::values::{emit_decref_if_refcounted, emit_load_int_immediate, refcount
 pub(crate) fn emit_drain_static_owner(
     emitter: &mut Emitter, symbol: &str, ty: &PhpType, label: &str, high_word: Option<i64>,
 ) {
+    emit_drain_static_owner_with_cleanup_proof(emitter, symbol, ty, label, high_word, false);
+}
+
+/// Omits callback discovery only when the compiler proves this executable's cleanup cannot call PHP.
+pub(crate) fn emit_drain_static_owner_with_cleanup_proof(
+    emitter: &mut Emitter, symbol: &str, ty: &PhpType, label: &str, high_word: Option<i64>,
+    cannot_call_php: bool,
+) {
     use elephc_memoir::symbol_owners::{PublishedDestructor, emit_drain_symbol_owner};
+    let cannot_call_php = cannot_call_php && !emitter.cdylib_boundary && !emitter.phpext_output;
     let release = if *ty == PhpType::Str {
         elephc_memoir::cleanup::NativeOwnerRelease::String.entry()
     } else if let Some(entry) = refcount_release_helper(ty) {
@@ -34,7 +43,7 @@ pub(crate) fn emit_drain_static_owner(
     } else {
         return;
     };
-    let destructor = if *ty == PhpType::Str {
+    let destructor = if *ty == PhpType::Str || cannot_call_php {
         PublishedDestructor::None
     } else {
         PublishedDestructor::Graph
@@ -49,10 +58,46 @@ pub(crate) fn emit_drain_static_owner(
                 emit_store_reg_to_symbol(emitter, scratch, symbol, 8);
             }
         },
-        |emitter| super::emit_unary_cleanup_preserving_exception(
-            emitter, release, int_result_reg(emitter),
-        ),
+        |emitter| {
+            if cannot_call_php {
+                super::emit_call_label(emitter, release);
+            } else {
+                super::emit_unary_cleanup_preserving_exception(
+                    emitter, release, int_result_reg(emitter),
+                );
+            }
+        },
     );
+}
+
+#[cfg(test)]
+mod cleanup_policy_tests {
+    use super::*;
+    use crate::codegen_support::platform::Target;
+
+    /// Persistent roots skip callback discovery only in a proven standalone executable.
+    #[test]
+    fn closed_program_persistent_cleanup_preserves_open_and_host_paths() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            for mode in 0..4 {
+                for proof in [false, true] {
+                    let mut emitter = Emitter::new(Target::parse(name).unwrap());
+                    emitter.cdylib_boundary = mode & 1 != 0;
+                    emitter.phpext_output = mode & 2 != 0;
+                    emit_drain_static_owner_with_cleanup_proof(
+                        &mut emitter, "_test_owner", &PhpType::Mixed, "drain_test", None, proof,
+                    );
+                    let direct = proof && mode == 0;
+                    let assembly = emitter.output();
+                    assert_eq!(assembly.contains("__rt_shutdown_destruct_graph"), !direct,
+                        "{name}, mode {mode}, proof {proof}");
+                    assert_eq!(assembly.contains("__rt_cleanup_preserve_exception"), !direct,
+                        "{name}, mode {mode}, proof {proof}");
+                    assert!(assembly.contains("__rt_decref_mixed"));
+                }
+            }
+        }
+    }
 }
 
 /// Stores a local variable from its frame slot into a static/global symbol.

@@ -997,7 +997,7 @@
   }],
   ["src/codegen/frame.rs", {
     "production_forbidden": ["emit_symbol_address(ctx.emitter, \"x11\", \"_web_exit_handler\"", "emit_symbol_address(ctx.emitter, \"r11\", \"_web_exit_handler\""],
-    "required": ["activation_records::emit_push_static_handler(", "activation_records::emit_rearm_static_handler(", "activation_records::emit_pop_static_handler(", "exception_state::emit_discard_exit_error(", "abi::emit_drain_static_owner(", "LocalState::new(offset)", "state.emit_mark_borrowed(", "terminal_cleanup::emit_fixed_point_pass(", ".extern_symbol(\"__elephc_eval_context_drain_owners_v1\")", ".extern_symbol(\"__elephc_eval_context_has_owners_v1\")"],
+    "required": ["activation_records::emit_push_static_handler(", "activation_records::emit_rearm_static_handler(", "activation_records::emit_pop_static_handler(", "exception_state::emit_discard_exit_error(", "abi::emit_drain_static_owner_with_cleanup_proof(", "LocalState::new(offset)", "state.emit_mark_borrowed(", "terminal_cleanup::emit_fixed_point_pass(", ".extern_symbol(\"__elephc_eval_context_drain_owners_v1\")", ".extern_symbol(\"__elephc_eval_context_has_owners_v1\")"],
     "forbidden": ["emit_static_symbol_value_cleanup("]
   }],
   ["src/codegen/lower_inst/arrays.rs", {
@@ -1682,7 +1682,7 @@
     "required": ["InstanceofTargetRow", "row.into_words()"]
   }],
   ["src/codegen_support/runtime/data/user.rs", {
-    "required": ["JsonClassDescriptor", "JsonPropertyDescriptor", "PropertyDescriptor", "SerializedPropertyDescriptor", "HydrationDiagnostic", "UserFilterVtable", "MethodNameRow", "StaticMethodNameRow", "FunctionNameRow", "MemberRow", "NameRow", "ClassRow", "ClassLookupRow", "ClassNameRow", "ClassNameTable::Identity", "table.append_rows(", "StreamClassTable::WrapperMethods.append_rows(", "StreamClassTable::WrapperContext.append_rows(", "StreamClassTable::FilterMethods.append_rows(", "append_native_xml_class_flags(", "UserWrapperMethod::ALL", "let vtable = UserWrapperVtable", "USER_WRAPPER_VTABLE_WORDS", "DynamicStorage::VALUE_PAIR", "DynamicStorage::STATIC_BINDING", "DynamicStorage::WORD", "object_declared_slot_offset("],
+    "required": ["append_member_index(", "JsonClassDescriptor", "JsonPropertyDescriptor", "PropertyDescriptor", "SerializedPropertyDescriptor", "HydrationDiagnostic", "UserFilterVtable", "MethodNameRow", "StaticMethodNameRow", "FunctionNameRow", "MemberRow", "NameRow", "ClassRow", "ClassLookupRow", "ClassNameRow", "ClassNameTable::Identity", "table.append_rows(", "StreamClassTable::WrapperMethods.append_rows(", "StreamClassTable::WrapperContext.append_rows(", "StreamClassTable::FilterMethods.append_rows(", "append_native_xml_class_flags(", "UserWrapperMethod::ALL", "let vtable = UserWrapperVtable", "USER_WRAPPER_VTABLE_WORDS", "DynamicStorage::VALUE_PAIR", "DynamicStorage::STATIC_BINDING", "DynamicStorage::WORD", "object_declared_slot_offset("],
     "forbidden": ["const USER_WRAPPER_METHOD_NAMES", "pub(crate) const USER_WRAPPER_VTABLE_SLOTS", "USER_WRAPPER_STRING_RESULT_SLOTS", "USER_WRAPPER_SCALAR_RESULT_SLOTS", "comm_directive("],
     "forbidden_regex": ["\\b8\\s*\\+\\s*\\w+\\s*\\*\\s*16\\b"]
   }],
@@ -1723,7 +1723,7 @@
     "forbidden": ["output::emit_slot_field_address(", "__elephc_eval_value_string_bytes_store"]
   }],
   ["src/codegen_support/runtime/eval_bridge/aarch64_reflection_members.rs", {
-    "required": ["emit_load_member_field(", "emit_advance_member_row("],
+    "required": ["emit_select_member_bucket(", "emit_load_indexed_member(", "emit_advance_member_index(", "emit_load_member_field(", "emit_advance_member_row("],
     "forbidden": ["add x10, x10, #56"]
   }],
   ["src/codegen_support/runtime/eval_bridge/aarch64_reflection_names.rs", {
@@ -1773,7 +1773,7 @@
     "forbidden": ["output::emit_slot_field_address(", "__elephc_eval_value_string_bytes_store"]
   }],
   ["src/codegen_support/runtime/eval_bridge/x86_64_reflection_members.rs", {
-    "required": ["emit_load_member_field(", "emit_advance_member_row("],
+    "required": ["emit_select_member_bucket(", "emit_load_indexed_member(", "emit_advance_member_index(", "emit_load_member_field(", "emit_advance_member_row("],
     "forbidden": ["add r10, 56"]
   }],
   ["src/codegen_support/runtime/eval_bridge/x86_64_reflection_names.rs", {

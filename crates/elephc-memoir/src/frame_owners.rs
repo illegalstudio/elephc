@@ -291,19 +291,75 @@ pub fn emit_raw_ref_payload_callback<E: Emitter>(
     emitter.instruction("ret");                                                 // transfer any exceptional exit to the enclosing protected caller
 }
 
-/// Invokes the caller's protected cleanup steps while the borrowed PHP frame remains readable.
-pub fn emit_cleanup_steps(emitter: &mut impl Emitter, callback: &str, count: usize) {
+/// The host's proof for one frame owner, independent of its release implementation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CleanupStep {
+    /// A release that can invoke PHP or has no stronger proof.
+    Protected,
+    /// A release statically proven unable to invoke PHP.
+    Direct,
+    /// A non-reference Mixed owner whose current scalar tag can prove direct release.
+    ScalarMixed(FrameOffset),
+    /// Frame-only numeric storage needs no release call.
+    Clear(FrameOffset),
+}
+
+/// Invokes owner steps with exception protection only where their current value requires it.
+pub fn emit_cleanup_steps(emitter: &mut impl Emitter, callback: &str, steps: &[CleanupStep]) {
     let arm = emitter.arch() == Arch::AArch64;
     emitter.instruction(if arm { "str xzr, [sp]" } else { "mov QWORD PTR [rsp], 0" }); // accumulate child failures while continuing the cleanup walk
-    for index in 0..count {
+    for (index, proof) in steps.iter().enumerate() {
         let step = format!("{callback}_owner_{index}");
-        abi::emit_symbol_address(emitter, if arm { "x0" } else { "rdi" }, &step);
-        emitter.instruction(if arm { "mov x1, x29" } else { "mov rsi, rbp" });  // pass the still-readable original frame to this cleanup step
-        emitter.instruction(if arm { "mov x2, sp" } else { "mov rdx, rsp" });   // retain pending status in this walker's own stack storage
-        abi::emit_call_label(emitter, "__rt_cleanup_call");
+        match proof {
+            CleanupStep::Protected => emit_protected_cleanup_step(emitter, &step),
+            CleanupStep::Clear(offset) => emit_clear(emitter, *offset),
+            CleanupStep::Direct => emit_direct_cleanup_step(emitter, &step),
+            CleanupStep::ScalarMixed(offset) => {
+                let direct = format!("{step}_scalar_direct");
+                let protected = format!("{step}_scalar_protected");
+                let done = format!("{step}_scalar_done");
+                let value = abi::int_result_reg(emitter);
+                let tag = abi::secondary_scratch_reg(emitter);
+                emitter.load_at_offset(value, offset.bytes());
+                crate::cleanup_fast_paths::scalar_mixed::emit_local_retirement_gate(
+                    emitter, value, tag, &direct, &protected, &done,
+                );
+                emitter.label(&direct);
+                emit_direct_cleanup_step(emitter, &step);
+                abi::emit_jump(emitter, &done);
+                emitter.label(&protected);
+                emit_protected_cleanup_step(emitter, &step);
+                emitter.label(&done);
+            }
+        }
     }
     emitter.instruction(if arm { "ldr x0, [sp]" } else { "mov rax, QWORD PTR [rsp]" }); // report whether any owner cleanup produced a throwable
     emitter.instruction(if arm { "lsl x0, x0, #1" } else { "shl eax, 1" });     // convert the cleanup flag to the shared pending status
+}
+
+/// Borrows the PHP frame for a release proven unable to replace the pending exception.
+fn emit_direct_cleanup_step(emitter: &mut impl Emitter, step: &str) {
+    let arm = emitter.arch() == Arch::AArch64;
+    abi::emit_cmp_reg_to_symbol(emitter, if arm { "sp" } else { "rsp" }, crate::stacks::STACK_LIMIT_SYMBOL);
+    if arm {
+        let ready = format!("{step}_direct_stack_ok");
+        emitter.instruction(&format!("b.hs {ready}"));                          // retain the protected step's stack-floor check
+        abi::emit_jump(emitter, "__rt_stack_overflow");
+        emitter.label(&ready);
+    } else {
+        emitter.instruction("jb __rt_stack_overflow");                          // direct retirement still rejects an exhausted native stack
+    }
+    emitter.instruction(if emitter.arch() == Arch::AArch64 { "mov x0, x29" } else { "mov rdi, rbp" }); // retain the original frame convention without a jump buffer
+    abi::emit_call_label(emitter, step);
+}
+
+/// Contains one potentially throwing release without abandoning later owners.
+fn emit_protected_cleanup_step(emitter: &mut impl Emitter, step: &str) {
+    let arm = emitter.arch() == Arch::AArch64;
+    abi::emit_symbol_address(emitter, if arm { "x0" } else { "rdi" }, step);
+    emitter.instruction(if arm { "mov x1, x29" } else { "mov rsi, rbp" });      // pass the still-readable original frame to this cleanup step
+    emitter.instruction(if arm { "mov x2, sp" } else { "mov rdx, rsp" });       // retain pending status in this walker's own stack storage
+    abi::emit_call_label(emitter, "__rt_cleanup_call");
 }
 
 /// Saves the suspended-frame visitor's independent native context on its private stack.

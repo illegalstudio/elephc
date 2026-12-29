@@ -50,6 +50,16 @@ pub fn emit_hash_new(emitter: &mut impl Emitter) {
     emitter.instruction(&format!("str xzr, [x0, #{}]", hash_layout::PINS_OFFSET)); // new arrays have no internal lifetime pins
     abi::emit_load_int_immediate(emitter, "x10", i64::MIN);
     emitter.instruction(&format!("str x10, [x0, #{}]", hash_layout::NEXT_INDEX_OFFSET)); // no integer key has advanced the append counter
+    emitter.instruction("cmp x9, #8");                                          // keep short capacities on the exact remainder path
+    emitter.instruction("b.lo __rt_hash_new_zero");                             // fewer than eight slots cannot use a complete marker batch
+    emitter.label("__rt_hash_new_bulk");
+    for index in 0..8 {
+        emitter.instruction(&format!("str xzr, [x11, #{}]", index * hash_layout::ENTRY_SIZE)); // initialize one occupied marker without touching unused payloads
+    }
+    emitter.instruction(&format!("add x11, x11, #{}", 8 * hash_layout::ENTRY_SIZE)); // advance past exactly eight initialized entries
+    emitter.instruction("sub x9, x9, #8");                                      // consume only the complete marker batch
+    emitter.instruction("cmp x9, #8");                                          // test whether another complete batch fits
+    emitter.instruction("b.hs __rt_hash_new_bulk");                             // continue batching while at least eight entries remain
     emitter.label("__rt_hash_new_zero");
     emitter.instruction("cbz x9, __rt_hash_new_done");                          // finish after clearing every occupied marker
     emitter.instruction("str xzr, [x11]");                                      // initialize an empty entry
@@ -105,6 +115,16 @@ fn emit_x86_64(emitter: &mut impl Emitter) {
     abi::emit_load_int_immediate(emitter, "r11", i64::MIN);
     emitter.instruction(&format!("mov QWORD PTR [rax + {}], r11", hash_layout::NEXT_INDEX_OFFSET)); // no integer key has advanced the append counter
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // recover the number of occupied markers to clear
+    emitter.instruction("cmp r11, 8");                                          // keep short capacities on the exact remainder path
+    emitter.instruction("jb __rt_hash_new_zero");                               // fewer than eight slots cannot use a complete marker batch
+    emitter.label("__rt_hash_new_bulk");
+    for index in 0..8 {
+        emitter.instruction(&format!("mov QWORD PTR [r10 + {}], 0", index * hash_layout::ENTRY_SIZE)); // initialize one occupied marker without touching unused payloads
+    }
+    emitter.instruction(&format!("add r10, {}", 8 * hash_layout::ENTRY_SIZE));  // advance past exactly eight initialized entries
+    emitter.instruction("sub r11, 8");                                          // consume only the complete marker batch
+    emitter.instruction("cmp r11, 8");                                          // test whether another complete batch fits
+    emitter.instruction("jae __rt_hash_new_bulk");                              // continue batching while at least eight entries remain
     emitter.label("__rt_hash_new_zero");
     emitter.instruction("test r11, r11");                                       // check the remaining entry count
     emitter.instruction("jz __rt_hash_new_done");                               // finish after clearing every occupied marker

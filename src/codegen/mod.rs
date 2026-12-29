@@ -577,11 +577,14 @@ fn finalize_user_asm(
             );
         }
     }
+    lower_inst::builtins::arrays::emit_range_size_message_helper(
+        module, &mut emitter, &mut data, &mut shared, regalloc_linear,
+    )?;
     let property_initializer_ids = module.functions.iter()
         .filter(|function| function.flags.is_synthetic)
         .filter_map(|function| function.name.strip_prefix("_class_propinit_")?.parse::<u64>().ok())
         .collect();
-    let user_data = runtime::emit_runtime_data_user(
+    let mut user_data = runtime::emit_runtime_data_user(
         &empty_globals,
         &empty_static_vars,
         &user_functions,
@@ -606,6 +609,11 @@ fn finalize_user_asm(
         module.target,
     )
     .map_err(CodegenIrError::invalid_module)?;
+
+    elephc_memoir::cleanup_fast_paths::program::append_policy(
+        &mut user_data,
+        emit == Emit::Executable && shared.module_runtime_facts(module).cleanup_cannot_call_php,
+    );
 
     let data_output = data.emit(module.target);
     let mut user_asm = emitter.output();

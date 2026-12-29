@@ -18,6 +18,46 @@ pub(in crate::codegen) struct ModuleRuntimeFacts {
     pub(in crate::codegen) pcntl_async_signals: bool,
     pub(in crate::codegen) pcntl_signal_handlers: bool,
     pub(in crate::codegen) backtrace: bool,
+    pub(in crate::codegen) cleanup_cannot_call_php: bool,
+}
+
+/// Proves a closed native program has no PHP-capable owner-retirement route.
+/// Open eval, native code, coroutines, callback resources and user destructors decline the proof.
+fn cleanup_cannot_call_php(module: &Module) -> bool {
+    let features = &module.required_runtime_features;
+    if features.eval_bridge || features.descriptor_invoker || features.fiber || features.generator
+        || features.ffi || features.web || features.user_stream_wrapper
+        || features.popen_resource || features.directory_resource || module.web
+        || !module.extern_decls.is_empty() || !module.extern_class_infos.is_empty()
+        || module.uses_pcntl_runtime(PcntlRuntime::Signal)
+        || module.uses_pcntl_runtime(PcntlRuntime::AsyncSignals)
+    {
+        return false;
+    }
+    if module.class_infos.values().any(|class| {
+        class.methods.keys().chain(class.method_impl_classes.keys())
+            .any(|name| name.eq_ignore_ascii_case("__destruct"))
+    }) {
+        return false;
+    }
+    module.functions.iter().chain(&module.class_methods).chain(&module.closures)
+        .chain(&module.fiber_wrappers).chain(&module.callback_wrappers)
+        .chain(&module.extern_callback_trampolines).chain(&module.runtime_callable_invokers)
+        .all(|function| function.values.iter().all(|value| {
+            !contains_resource(&value.php_type)
+        }))
+}
+
+/// Keeps semantic resource ownership visible before representation lowering erases it to an int.
+fn contains_resource(ty: &crate::types::PhpType) -> bool {
+    use crate::types::PhpType;
+    match ty {
+        PhpType::Resource(_) => true,
+        PhpType::Array(inner) | PhpType::Buffer(inner) => contains_resource(inner),
+        PhpType::AssocArray { key, value } => contains_resource(key) || contains_resource(value),
+        PhpType::Union(members) => members.iter().any(contains_resource),
+        _ => false,
+    }
 }
 
 impl SharedCodegenState {
@@ -42,6 +82,7 @@ impl SharedCodegenState {
             pcntl_async_signals: module.uses_pcntl_runtime(PcntlRuntime::AsyncSignals),
             pcntl_signal_handlers: module.uses_pcntl_runtime(PcntlRuntime::Signal),
             backtrace: crate::codegen::frame::module_uses_backtrace(module),
+            cleanup_cannot_call_php: cleanup_cannot_call_php(module),
         })
     }
 }
@@ -52,6 +93,54 @@ mod tests {
     use crate::codegen::platform::Target;
     use crate::ir::{Builder, Function, Immediate, IrType, Op, Ownership, RuntimeCallTarget, Terminator};
     use crate::types::PhpType;
+
+    /// Opaque execution capabilities always decline the closed-owner cleanup proof on all targets.
+    #[test]
+    fn closed_program_cleanup_declines_open_execution_and_resources() {
+        for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let plain = Module::new(Target::parse(target).unwrap());
+            assert!(cleanup_cannot_call_php(&plain), "{target}");
+            for kind in 0..10 {
+                let mut module = plain.clone();
+                match kind {
+                    0 => module.required_runtime_features.eval_bridge = true,
+                    1 => module.required_runtime_features.descriptor_invoker = true,
+                    2 => module.required_runtime_features.fiber = true,
+                    3 => module.required_runtime_features.generator = true,
+                    4 => module.required_runtime_features.ffi = true,
+                    5 => module.required_runtime_features.web = true,
+                    6 => module.required_runtime_features.user_stream_wrapper = true,
+                    7 => module.required_runtime_features.popen_resource = true,
+                    8 => module.required_runtime_features.directory_resource = true,
+                    _ => module.functions.push(signal_body()),
+                }
+                assert!(!cleanup_cannot_call_php(&module), "{target}, capability {kind}");
+            }
+            for table in 0..7 {
+                let mut module = plain.clone();
+                let mut function = Function::new("resource".into(), IrType::Void, PhpType::Void);
+                {
+                    let mut builder = Builder::new(&mut function);
+                    let entry = builder.create_named_block("entry", Vec::new());
+                    builder.set_entry(entry);
+                    builder.position_at_end(entry);
+                    builder.emit_const_i64(0);
+                    builder.terminate(Terminator::Return { value: None });
+                }
+                function.values[0].php_type = PhpType::Resource(Some("opaque".into()));
+                match table {
+                    0 => module.functions.push(function),
+                    1 => module.class_methods.push(function),
+                    2 => module.closures.push(function),
+                    3 => module.fiber_wrappers.push(function),
+                    4 => module.callback_wrappers.push(function),
+                    5 => module.extern_callback_trampolines.push(function),
+                    _ => module.runtime_callable_invokers.push(function),
+                }
+                assert!(!cleanup_cannot_call_php(&module), "{target}, resource table {table}");
+            }
+        }
+    }
 
     /// Creates a metadata-only function with both typed signal operations.
     fn signal_body() -> Function {
@@ -124,6 +213,7 @@ mod tests {
         let plain_shared = SharedCodegenState::default();
         assert_eq!(plain_shared.module_runtime_facts(&plain), ModuleRuntimeFacts {
             pcntl_async_signals: false, pcntl_signal_handlers: false, backtrace: false,
+            cleanup_cannot_call_php: true,
         });
         let mut signal = plain.clone();
         signal.functions.push(signal_body());

@@ -53,6 +53,7 @@ struct NativeOwnerFrameGuard<'a> {
 
 impl Drop for NativeOwnerFrameGuard<'_> {
     /// Splices out this record, including when the Rust closure panics.
+    #[inline]
     fn drop(&mut self) { unsafe { (self.leave)(self.record); } }
 }
 
@@ -62,6 +63,7 @@ impl Drop for NativeOwnerFrameGuard<'_> {
 /// Hooks must use the shared activation layout, unlink the exact record in `leave`, and
 /// traverse only while the inventory is live and unchanged. They cannot unwind through FFI
 /// or keep any borrowed data or slot addresses after traversal.
+#[inline]
 pub unsafe fn with_owner_frame<T: RuntimeOwners, R>(
     owners: &T,
     hooks: OwnerFrameHooks,
@@ -304,6 +306,7 @@ pub unsafe fn replace_runtime_cell<E, S>(
 /// Hooks must satisfy `with_owner_frame` and invoke the visitor only while `consume` is
 /// suspended, never concurrently with a mutation. The inventory object itself must remain at
 /// the same address until `leave` returns. Traversal cannot retain references or slot addresses.
+#[inline]
 pub unsafe fn with_mutable_owner_frame<T: RuntimeOwners, R>(
     owners: &mut T,
     hooks: OwnerFrameHooks,
@@ -332,6 +335,7 @@ pub unsafe fn with_mutable_owner_frame<T: RuntimeOwners, R>(
 
 impl<'a> NativeOwnerFrameGuard<'a> {
     /// Ties the lifetime of the frame and inventory to the native link.
+    #[inline]
     fn link<T: RuntimeOwners>(
         frame: Pin<&'a mut NativeOwnerFrame>,
         inventory: &'a Inventory<'_, T>, hooks: OwnerFrameHooks,

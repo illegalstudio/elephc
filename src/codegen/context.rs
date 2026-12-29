@@ -43,6 +43,93 @@ pub(super) mod operand_owners;
 mod ref_cell_state;
 mod eval_reference_snapshots;
 
+#[cfg(test)]
+mod cleanup_policy_tests {
+    use super::*;
+    use crate::codegen::{frame, platform::Target, shared_helper::helper_function};
+
+    /// Scalar dispatch leaves throwing owners protected and preserves the accumulated failure word.
+    #[test]
+    fn typed_cleanup_steps_preserve_protected_fallback_on_every_target() {
+        use elephc_memoir::{FrameOffset, frame_owners::{CleanupStep, emit_cleanup_steps}};
+        struct AssemblyScratch(std::path::PathBuf);
+        impl Drop for AssemblyScratch {
+            /// Removes only the assembly fixture directory created by this test.
+            fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+        }
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target")
+            .join(format!("memoir-typed-cleanup-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(directory.parent().unwrap()).unwrap();
+        std::fs::create_dir(&directory).unwrap();
+        let scratch = AssemblyScratch(directory);
+        let clang_available = std::process::Command::new("clang").arg("--version").output().is_ok();
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            for pic in [false, true] {
+                let mut emitter = Emitter::new(target);
+                emitter.pic_data_refs = pic;
+                emit_cleanup_steps(&mut emitter, "typed_cleanup", &[
+                    CleanupStep::Clear(FrameOffset::new(16)), CleanupStep::Direct,
+                    CleanupStep::ScalarMixed(FrameOffset::new(24)), CleanupStep::Protected,
+                ]);
+                let asm = emitter.output();
+                assert_eq!(asm.matches("__rt_stack_overflow").count(), 2,
+                    "{name}: both direct steps retain stack-floor protection");
+                assert!(!asm.contains("typed_cleanup_owner_0"), "{name}: frame-only storage needs no call");
+                assert!(asm.contains("typed_cleanup_owner_1"), "{name}: known scalar cleanup remains callable");
+                let direct = asm.find("typed_cleanup_owner_2_scalar_direct:").unwrap();
+                let protected = asm.find("typed_cleanup_owner_2_scalar_protected:").unwrap();
+                assert!(direct < protected, "{name}");
+                assert!(!asm[direct..protected].contains("__rt_cleanup_call"), "{name}");
+                assert_eq!(asm.matches("__rt_cleanup_call").count(), 2, "{name}: dynamic and unknown owners keep handlers");
+                assert!(asm.contains(if target.arch == Arch::AArch64 { "lsl x0, x0, #1" } else { "shl eax, 1" }), "{name}");
+                if clang_available {
+                    let triple = match name {
+                        "macos-aarch64" => "arm64-apple-macos11",
+                        "ios-arm64" => "arm64-apple-ios13",
+                        "ios-sim-arm64" => "arm64-apple-ios13-simulator",
+                        "linux-aarch64" => "aarch64-linux-gnu",
+                        _ => "x86_64-linux-gnu",
+                    };
+                    let syntax = if target.arch == Arch::X86_64 { ".intel_syntax noprefix\n" } else { "" };
+                    let source = scratch.0.join(format!("{name}-{pic}.s"));
+                    std::fs::write(&source, format!("{syntax}.text\n{asm}")).unwrap();
+                    let output = std::process::Command::new("clang").args(["-target", triple, "-c"])
+                        .arg(&source).arg("-o").arg(source.with_extension("o")).output().unwrap();
+                    assert!(output.status.success(), "{name}: {}", String::from_utf8_lossy(&output.stderr));
+                }
+            }
+        }
+    }
+
+    /// Host libraries cannot inherit the executable-only proof, even with separate extension flags.
+    #[test]
+    fn closed_program_local_cleanup_refuses_all_host_library_modes() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            for mode in 0..4 {
+                let module = Module::new(target);
+                let function = helper_function("cleanup_policy", PhpType::Void);
+                let layout = frame::layout_for_function(&function, target, false, false, false);
+                let mut emitter = Emitter::new(target);
+                emitter.cdylib_boundary = mode & 1 != 0;
+                emitter.phpext_output = mode & 2 != 0;
+                let mut data = DataSection::new();
+                let mut shared = SharedCodegenState::default();
+                let mut context = FunctionContext::new(&module, &function, &mut emitter, &mut data,
+                    &mut shared, layout, false, false, false, None);
+                assert_eq!(context.cleanup_cannot_call_php, mode == 0, "{name}, mode {mode}");
+                context.unwinding_cleanup = true;
+                frame::emit_main_refcounted_cleanup(&mut context, 16, &PhpType::Mixed);
+                drop(context);
+                assert_eq!(emitter.output().contains("__rt_cleanup_preserve_exception"), mode != 0,
+                    "{name}, mode {mode}: local owner retirement must respect the same boundary");
+            }
+        }
+    }
+}
+
 pub(crate) use machine_layout::MachineLayoutState;
 
 /// Runtime representation known for one local slot at the current EIR instruction.
@@ -103,6 +190,8 @@ pub(crate) struct FunctionContext<'a> {
     pub(super) exception_cleanup_activation: bool,
     /// Exceptional callbacks accumulate destructor throws instead of abandoning sibling cleanup.
     pub(super) unwinding_cleanup: bool,
+    /// Closed executable owner retirement cannot invoke PHP or introduce a destructor throw.
+    pub(super) cleanup_cannot_call_php: bool,
     pub(super) backtrace_activation: bool,
     pub(super) backtrace_enabled: bool,
     /// Source line last published as the diagnostic site by an allocating non-call instruction of
@@ -223,6 +312,8 @@ impl<'a> FunctionContext<'a> {
     ) -> Self {
         let callable_reachability = CallableReachabilityAnalysis::new(module, function);
         let module_runtime = shared.module_runtime_facts(module);
+        let cleanup_cannot_call_php = module_runtime.cleanup_cannot_call_php
+            && !emitter.cdylib_boundary && !emitter.phpext_output;
         let function_fragment = label_fragment(&function.name);
         // Indexed by raw block id, matching `Function::block()`'s positional lookup.
         // The platform-local prefix keeps every intra-function label out of the object's
@@ -279,6 +370,7 @@ impl<'a> FunctionContext<'a> {
             exception_activation_offset: layout.exception_activation_offset,
             exception_cleanup_activation: layout.exception_cleanup_activation,
             unwinding_cleanup: false,
+            cleanup_cannot_call_php,
             backtrace_activation: layout.backtrace_activation
                 && !super::frame::is_compiler_helper(module, function),
             backtrace_enabled: module_runtime.backtrace,

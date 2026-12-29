@@ -3431,12 +3431,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             && !ref_cell_narrowed_mixed_to_int
             && !retire_scalar_source_before_store
         {
-            let (_, owner) = crate::ir_lower::expr::root_owned_call_operand(
+            crate::ir_lower::expr::root_owned_store_source(
                 self,
                 source,
                 span.unwrap_or_else(Span::dummy),
-            );
-            owner
+            )
         } else {
             None
         };
@@ -3491,7 +3490,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .and_then(|&operand| self.builder.value_defining_op(operand)),
             _ => definition.map(|inst| inst.op),
         };
-        if matches!(producer, Some(Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul | Op::MixedNumericBinop)) {
+        // The inc/dec intrinsic returns a scalar; overloaded object operators lower separately.
+        if matches!(producer, Some(Op::ICheckedAdd | Op::ICheckedSub | Op::ICheckedMul | Op::MixedNumericBinop | Op::StrIncDec)) {
             return true;
         }
         let ty = self.builder.value_php_type(source.value);

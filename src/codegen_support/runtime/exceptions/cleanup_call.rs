@@ -24,6 +24,47 @@ mod tests {
     use crate::codegen_support::platform::{Arch, Target};
     use elephc_memoir::cleanup_fast_paths::{empty_array, scalar_mixed};
 
+    /// The closed-program gate authenticates callbacks and preserves the protected fallback in every ABI.
+    #[test]
+    fn closed_program_cleanup_authenticates_entries_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            for pic in [false, true] {
+                let target = Target::parse(name).unwrap();
+                let mut emitter = Emitter::new(target);
+                emitter.pic_data_refs = pic;
+                emit_cleanup_invoke(&mut emitter);
+                let asm = emitter.output();
+                let gate = asm.split_once("__rt_cleanup_invoke_program_protected:").unwrap().0;
+                assert!(gate.contains("_memoir_release_callbacks"), "{name}, pic={pic}");
+                for entry in ["__rt_decref_any", "__rt_decref_mixed", "__rt_decref_hash",
+                    "__rt_decref_object", "__rt_decref_array", "__rt_callable_descriptor_release",
+                    "__rt_reference_cell_release"] {
+                    assert!(gate.contains(entry), "{name}, pic={pic}: {entry}");
+                }
+                assert!(!gate.contains("setjmp"), "{name}, pic={pic}");
+                let direct = asm.split_once("__rt_cleanup_release_direct:").unwrap().1;
+                assert!(direct.contains("_stack_limit"), "{name}, pic={pic}");
+                assert!(!direct.contains("_exc_value") && !direct.contains("setjmp"), "{name}, pic={pic}");
+                assert!(direct.contains(if target.arch == Arch::AArch64 { "blr x9" } else { "call r11" }),
+                    "{name}, pic={pic}");
+            }
+        }
+    }
+
+    /// Host libraries cannot inherit an executable's closed-world release policy.
+    #[test]
+    fn closed_program_cleanup_never_gates_host_library_boundaries() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            for mut emitter in [Emitter::new_cdylib(target), Emitter::new_staticlib(target)] {
+                emit_cleanup_invoke(&mut emitter);
+                let asm = emitter.output();
+                assert!(!asm.contains("_memoir_release_callbacks"), "{name}");
+                assert!(asm.contains(&target.extern_symbol("_setjmp")), "{name}");
+            }
+        }
+    }
+
     /// Cleanup boundaries and throws use the same mask-free libc jump family on every target.
     #[test]
     fn cleanup_jump_boundaries_do_not_save_or_restore_signal_masks() {
