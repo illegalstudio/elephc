@@ -224,7 +224,11 @@ pub(crate) fn run_live(
                     // a different question, and the answer decides whether it
                     // gets stopped: this tool's own plumbing failing is not a
                     // reason to end work the operator is in the middle of.
-                    if child.as_deref_mut().is_some_and(|c| c.try_wait().ok().flatten().is_none()) {
+                    // An exiting program closes the socket before it can be reaped, so
+                    // a child that is not waitable yet gets the grace first.
+                    if child.as_deref_mut().is_some_and(|c| {
+                        !settles_within(EXIT_GRACE, || c.try_wait().ok().flatten().is_some())
+                    }) {
                         lost_channel = true;
                         failed = true;
                         eprintln!(
@@ -232,7 +236,7 @@ pub(crate) fn run_live(
                              as pid {root} and is left alone. Reporting what was collected."
                         );
                     } else {
-                        target_finished = target_has_exited(root);
+                        target_finished = settles_within(EXIT_GRACE, || target_has_exited(root));
                         failed = !target_finished;
                     }
                     break;
@@ -266,7 +270,9 @@ pub(crate) fn run_live(
                 // An empty window alone cannot establish target termination;
                 // attach mode has no child handle, so check the process itself.
                 Ok(None) => {
-                    target_finished = target_has_exited(root);
+                    // The kernel refuses a tracer as soon as a process starts exiting,
+                    // before `/proc` reports it as a zombie.
+                    target_finished = settles_within(EXIT_GRACE, || target_has_exited(root));
                     if !target_finished {
                         failed = true;
                         eprintln!("elephc monitor: no samples captured; the target has not exited");
@@ -324,6 +330,27 @@ pub(crate) fn run_live(
         );
     }
     LiveOutcome { code: i32::from(failed), leave_target_running: lost_channel }
+}
+
+/// How long a target that stopped answering gets to finish exiting.
+///
+/// A process leaves in steps: it drops its tracer and its sockets first and becomes a zombie
+/// after. A look taken in between finds it neither readable nor gone. The wait is paid only
+/// where the view is about to end anyway.
+const EXIT_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Polls `settled` until it holds or `grace` has passed, and returns whether it held.
+fn settles_within(grace: std::time::Duration, mut settled: impl FnMut() -> bool) -> bool {
+    let deadline = std::time::Instant::now() + grace;
+    loop {
+        if settled() {
+            return true;
+        }
+        if std::time::Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// Confirms target termination independently of an empty profile or broken socket.
