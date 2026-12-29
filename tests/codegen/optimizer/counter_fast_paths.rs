@@ -179,7 +179,7 @@ echo targetCounter($argc + 2), targetIndex($argc, 31, 7), targetSeed($argc + 2);
 "#).unwrap();
     for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
         let mut command = elephc_cli_command(&fixture.0);
-        command.args(["--emit-asm", "--target", target]);
+        command.args(["--emit-asm", "--source-map", "--target", target]);
         if target.starts_with("ios-") { command.args(["--emit", "staticlib"]); }
         let output = command.arg(&path).output().unwrap();
         assert!(output.status.success(), "{target}: {}", String::from_utf8_lossy(&output.stderr));

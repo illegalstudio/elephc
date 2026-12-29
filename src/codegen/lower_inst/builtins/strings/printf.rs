@@ -395,8 +395,19 @@ pub(in crate::codegen::lower_inst::builtins) fn pack_sprintf_like_arg(
             pack_sprintf_float_arg(ctx)
         }
         Some(SprintfSpecCat::Str) => {
-            load_sprintf_arg_as_string(ctx, value, owner)?;
-            pack_sprintf_string_arg(ctx)
+            // A statically typed float keeps its double payload in a FLOAT record so the
+            // runtime `%s` conversion coerces it per USE: php-src warns on every NAN
+            // coercion, so `sprintf('%1$s %1$s', $nan)` must warn twice, not once when the
+            // argument is packed. The runtime branch formats through `__rt_ftoa_into` and
+            // applies the specifier's width/precision to the resulting text, so the rendered
+            // bytes are identical to the pack-time string record this replaces.
+            if matches!(raw_ty.codegen_repr(), PhpType::Float) {
+                load_sprintf_arg_as_float(ctx, value, owner)?;
+                pack_sprintf_float_arg(ctx)
+            } else {
+                load_sprintf_arg_as_string(ctx, value, owner)?;
+                pack_sprintf_string_arg(ctx)
+            }
         }
         None => pack_static_sprintf_arg(ctx, value, owner),
     }

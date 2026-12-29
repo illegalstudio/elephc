@@ -519,7 +519,7 @@ fn test_array_sum_loop_emits_on_all_supported_targets() {
         let path = dir.join("main.php");
         fs::write(&path, BOUNDED_SUM).unwrap();
         let mut command = elephc_cli_command(&dir);
-        command.args(["--emit-asm", "--target", target]);
+        command.args(["--emit-asm", "--source-map", "--target", target]);
         if target.starts_with("ios-") {
             command.args(["--emit", "staticlib"]);
         }
@@ -613,7 +613,7 @@ echo fill($argc), "\n";
         let path = dir.join("main.php");
         fs::write(&path, source).unwrap();
         let mut command = elephc_cli_command(&dir);
-        command.args(["--emit-asm", "--target", target]);
+        command.args(["--emit-asm", "--source-map", "--target", target]);
         if target.starts_with("ios-") {
             command.args(["--emit", "staticlib"]);
         }
@@ -649,7 +649,7 @@ fn test_array_get_bounds_emits_on_all_supported_targets() {
         let path = dir.join("main.php");
         fs::write(&path, BOUNDED_READ_SUM).unwrap();
         let mut command = elephc_cli_command(&dir);
-        command.args(["--emit-asm", "--target", target]);
+        command.args(["--emit-asm", "--source-map", "--target", target]);
         if target.starts_with("ios-") {
             command.args(["--emit", "staticlib"]);
         }
@@ -722,7 +722,7 @@ fn test_checked_bound_counters_emit_on_all_supported_targets() {
             let path = dir.join("main.php");
             fs::write(&path, source).unwrap();
             let mut command = elephc_cli_command(&dir);
-            command.args(["--emit-asm", "--target", target]);
+            command.args(["--emit-asm", "--source-map", "--target", target]);
             if target.starts_with("ios-") {
                 command.args(["--emit", "staticlib"]);
             }

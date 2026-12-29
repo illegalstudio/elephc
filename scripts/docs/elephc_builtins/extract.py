@@ -585,13 +585,13 @@ def contract_catalog_file(repo: Path, read, sig_file: str, canonical: str) -> st
 # by exactly one of them.
 
 PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
-    "sysvmsg": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
-    "sysvsem": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
-    "sysvshm": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "sysvmsg": ("sysv_prelude/build.rs", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "sysvsem": ("sysv_prelude/build.rs", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "sysvshm": ("sysv_prelude/build.rs", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
     "io": ("fileinfo_prelude/build.rs", "fileinfo", "crates/elephc-builtin-contract/src/catalog_surfaces.rs"),
-    "tokenizer": ("tokenizer_prelude.rs", "tokenizer", "crates/elephc-builtin-contract/src/catalog_data.rs"),
+    "tokenizer": ("tokenizer_prelude/build.rs", "tokenizer", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "curl": (
-        "curl_prelude.rs",
+        "curl_prelude/build.rs",
         "curl",
         "crates/elephc-builtin-contract/src/catalog_curl.rs",
     ),
@@ -619,8 +619,8 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     ),
     "pgsql": (
         (
-            "pgsql_prelude/advanced_async.php", "pgsql_prelude/advanced_copy.php",
-            "pgsql_prelude/advanced_lob.php", "pgsql_prelude/fetch_object.php",
+            "pgsql_prelude/advanced_async.rs", "pgsql_prelude/advanced_copy.rs",
+            "pgsql_prelude/advanced_lob.rs", "pgsql_prelude/fetch_object.rs",
             "pgsql_prelude/build.rs", "pgsql_prelude/relational.rs",
             "pgsql_prelude/relational_dml.rs", "pgsql_prelude/metadata.rs",
         ),
@@ -769,21 +769,14 @@ PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
 
 
 def find_prelude_declaration(source: str, canonical: str):
-    """Locate where an injected prelude declares ``canonical``, in either prelude form.
+    """Locate where an injected prelude declares ``canonical``.
 
-    A prelude declares a PHP function in ONE OF TWO WAYS, and the generated page has to
-    link to whichever one this prelude actually uses:
+    Every prelude is built in Rust: ``function("hash_copy")`` opens the ``synthetic_class``
+    builder chain of a PHP function.
 
-    * BUILT IN RUST — ``function("hash_copy")`` opening a ``synthetic_class`` builder
-      chain. This is every stdlib prelude now, and it is why matching only the PHP form
-      silently produced a line-1 anchor for all four ``hash_*`` pages.
-    * PHP SOURCE TEXT — ``function hash_copy(...)`` at the start of a line inside the
-      prelude's embedded source. ``curl_prelude.rs`` is the last one shaped this way
-      (see its injector for why, and the ROADMAP entry for the conversion).
-
-    Both patterns reject a longer identifier ending in the name, so
+    The patterns reject a longer identifier ending in the name, so
     ``__elephc_curl_easy_body`` cannot answer for ``curl_easy_body``. Returns the match, or
-    ``None`` when neither form declares it — which the caller turns into a loud failure
+    ``None`` when nothing declares it — which the caller turns into a loud failure
     rather than an anchor pointing at an unrelated place in the file.
     """
     built = re.search(
@@ -793,15 +786,9 @@ def find_prelude_declaration(source: str, canonical: str):
         return built
     # Intl lists one `IntlFunction { name: "...", ... }` spec per procedural
     # function; the injector turns each spec into a synthetic PHP declaration.
-    intl = re.search(
+    return re.search(
         rf"(?<![A-Za-z0-9_])IntlFunction\s*\{{\s*name:\s*\"{re.escape(canonical)}\"",
         source,
-    )
-    if intl is not None:
-        return intl
-    # A PHP-source prelude can also expose a libc function through an `extern` declaration.
-    return re.search(
-        rf"^(?:extern\s+)?function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE
     )
 
 

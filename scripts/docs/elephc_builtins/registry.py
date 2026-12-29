@@ -465,7 +465,7 @@ PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
     'crc32': ['string'],
     # ext/curl. The shared contract types every handle as `Mixed` (the catalog has
     # no object vocabulary); the precise class names below are transcribed from the
-    # injected prelude's own PHP declarations in `src/curl_prelude.rs`, which are
+    # injected prelude's own declarations in `src/curl_prelude/build.rs`, which are
     # what compiled code really enforces. Where the prelude deliberately declares
     # `mixed` (`curl_multi_add_handle()`'s `$handle`, every `$value`) it stays mixed.
     'curl_close': ['CurlHandle'],
@@ -1001,7 +1001,7 @@ RETURN_TYPE_OVERRIDES: Dict[str, str] = {
     "vsprintf": "string",
     "iterator_apply": "int",
     # The AOT curl prelude returns PHP 8 handle objects and php-src's own unions;
-    # transcribed from `src/curl_prelude.rs`'s declarations. `curl_version()` and
+    # transcribed from `src/curl_prelude/build.rs`'s declarations. `curl_version()` and
     # `curl_multi_info_read()` are deliberately left `mixed`: the prelude declares no
     # return type for either (see the comment above `curl_version()` for why a
     # declared `array|false` would reinterpret the payload), and inventing one here

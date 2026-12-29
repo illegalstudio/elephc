@@ -143,11 +143,49 @@ pub(super) fn lower_global(
 
 /// Lowers a static local variable initialization.
 ///
+/// A static the body uses as a reference keeps its value in a managed reference cell
+/// (`static_local_references`); any other one is stored inline in its symbol.
+pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, init: &Expr, span: Span) {
+    if ctx.static_local_needs_ref_cell(name) {
+        ctx.bind_static_local_ref_cell(name, init, span);
+        return;
+    }
+    let slot = lower_static_initializer_once(ctx, span, |ctx| {
+        let value = lower_expr(ctx, init);
+        // The initializer runs once; subsequent calls may enter with an object or another value.
+        // A null initializer therefore requires boxed persistent storage and no null-only flow fact.
+        let initialized_type = ctx.builder.value_php_type(value.value);
+        // An empty `[]` initializer names no element type, so `array<never>` holds only on the
+        // first call: a later call reads the elements an earlier one stored. The static is kept
+        // boxed, like a null one, so those reads see what was actually written (#2761).
+        let empty_array = matches!(
+            &initialized_type,
+            PhpType::Array(element) if matches!(**element, PhpType::Never)
+        );
+        let value = if empty_array { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
+        let storage_type = if initialized_type == PhpType::Void || empty_array {
+            PhpType::Mixed
+        } else {
+            initialized_type
+        };
+        (ctx.declare_local_with_kind(name, storage_type, LocalKind::StaticLocal), value)
+    });
+    ctx.set_local_type(name, ctx.builder.local_php_type(slot));
+    ctx.clear_static_callable_locals();
+}
+
+/// Lowers a static's initializer so that it runs only until the static holds a value, and
+/// returns the storage slot `init` declared. Lowering continues after the guarded block.
+///
 /// PHP evaluates the initializer only until the static holds a value, so it is lowered in
 /// its own block behind a `static_local_uninitialized` branch: `static $c = new C();` runs
 /// the constructor once, not on every call. The initializer is lowered first, out of line,
 /// because its type is what declares the slot the guard then names.
-pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, init: &Expr, span: Span) {
+pub(in crate::ir_lower) fn lower_static_initializer_once<'m, 'f>(
+    ctx: &mut LoweringContext<'m, 'f>,
+    span: Span,
+    init: impl FnOnce(&mut LoweringContext<'m, 'f>) -> (LocalSlotId, LoweredValue),
+) -> LocalSlotId {
     let entry_block = ctx
         .builder
         .insertion_block()
@@ -156,24 +194,7 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
     let after_block = ctx.builder.create_named_block("static_local_after", Vec::new());
 
     ctx.builder.position_at_end(init_block);
-    let value = lower_expr(ctx, init);
-    // The initializer runs once; subsequent calls may enter with an object or another value.
-    // A null initializer therefore requires boxed persistent storage and no null-only flow fact.
-    let initialized_type = ctx.builder.value_php_type(value.value);
-    // An empty `[]` initializer names no element type, so `array<never>` holds only on the
-    // first call: a later call reads the elements an earlier one stored. The static is kept
-    // boxed, like a null one, so those reads see what was actually written (#2761).
-    let empty_array = matches!(
-        &initialized_type,
-        PhpType::Array(element) if matches!(**element, PhpType::Never)
-    );
-    let value = if empty_array { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
-    let storage_type = if initialized_type == PhpType::Void || empty_array {
-        PhpType::Mixed
-    } else {
-        initialized_type
-    };
-    let slot = ctx.declare_local_with_kind(name, storage_type.clone(), LocalKind::StaticLocal);
+    let (slot, value) = init(ctx);
     ctx.builder.emit_with_effects(
         Op::InitStaticLocal,
         vec![value.value],
@@ -208,6 +229,5 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
         else_args: Vec::new(),
     });
     ctx.builder.position_at_end(after_block);
-    ctx.set_local_type(name, storage_type);
-    ctx.clear_static_callable_locals();
+    slot
 }

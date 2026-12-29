@@ -10,7 +10,13 @@
 
 use super::*;
 
-/// Rejects reference adopters whose operand no longer names the direct producing call.
+/// Returns whether an instruction transfers a managed cell created over existing storage.
+fn produces_shared_cell(inst: &Instruction) -> bool {
+    inst.op == Op::RuntimeCall && inst.immediate == Some(Immediate::RuntimeCall(
+        crate::ir::RuntimeCallTarget::ReferenceCellShareStorage))
+}
+
+/// Rejects reference adopters whose operand no longer names its direct producer.
 pub(super) fn validate_transfers(function: &Function) -> Result<(), ValidationError> {
     for block in &function.blocks {
         for id in &block.instructions {
@@ -18,7 +24,8 @@ pub(super) fn validate_transfers(function: &Function) -> Result<(), ValidationEr
             if inst.op != Op::AdoptRefCellPtr { continue; }
             let operand = inst.operands[0];
             let valid = match function.values[operand.as_raw() as usize].def {
-                ValueDef::Instruction { inst, .. } => matches!(function.instructions[inst.as_raw() as usize].op,
+                ValueDef::Instruction { inst, .. } => produces_shared_cell(&function.instructions[inst.as_raw() as usize])
+                    || matches!(function.instructions[inst.as_raw() as usize].op,
                     Op::Call | Op::FunctionVariantCall | Op::MethodCall | Op::NullsafeMethodCall
                     | Op::StaticMethodCall | Op::EvalStaticMethodCall | Op::EvalFunctionCall
                     | Op::ClosureCall | Op::ExprCall | Op::PipeCall),

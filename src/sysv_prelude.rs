@@ -2,6 +2,8 @@
 //! Called from: the pipeline, Composer prelude probe and codegen harness.
 //! Key details: all three PHP modules share one optional bridge.
 
+mod build;
+
 use crate::optimize::reachability::PreludeInventory;
 use crate::parser::ast::{Program, Stmt};
 use elephc_builtin_contract::BuiltinRequirement;
@@ -42,10 +44,7 @@ pub fn program_uses_surface(program: &[Stmt]) -> bool {
 pub(crate) fn declarations(basedir: &str, init_mem: i64) -> Program {
     use crate::parser::ast::TypeExpr;
     use crate::synthetic_class::{e_int, e_str, function, internal_declarations, s_return};
-    let tokens = crate::lexer::tokenize(include_str!("sysv_prelude/surface.php"))
-        .expect("System V prelude tokens");
-    let mut surface =
-        crate::parser::parse_internal(&tokens).expect("System V prelude declarations");
+    let mut surface = build::declarations();
     surface.extend(internal_declarations(|| {
         vec![
             function("__elephc_sysv_basedir")

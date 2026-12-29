@@ -103,7 +103,7 @@ fn publish_span_site(ctx: &mut FunctionContext<'_>, span: Option<crate::span::Sp
         abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_script_source_file_len", 0);
         abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_file_len", 0);
     }
-    abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(span.map_or(0, |span| span.line)));
+    abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(span.map_or(0, |span| span.reported_line())));
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_line", 0);
 }
 
@@ -174,7 +174,7 @@ fn publish_call_site(
     if !ctx.backtrace_enabled || !instruction_may_enter_php_frame(ctx, inst) {
         return Ok(());
     }
-    let line = i64::from(inst.span.map_or(0, |span| span.line));
+    let line = i64::from(inst.span.map_or(0, |span| span.reported_line()));
     let scratch = abi::int_result_reg(ctx.emitter);
     abi::emit_load_int_immediate(ctx.emitter, scratch, line);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_backtrace_next_line", 0);

@@ -85,6 +85,23 @@ pub struct StaticLocalRecord {
     pub init_symbol: String,
     /// Codegen representation of the static's PHP type (drives release shape).
     pub php_type: PhpType,
+    /// Whether the value symbol owns a managed reference cell holding the value, instead of
+    /// the value itself. The cell records its own payload shape.
+    pub is_ref_cell: bool,
+}
+
+impl StaticLocalRecord {
+    /// Returns the unary runtime helper that retires what the value symbol owns, or `None`
+    /// when the static holds a plain word.
+    pub fn release_helper(&self) -> Option<&'static str> {
+        if self.is_ref_cell {
+            return Some("__rt_reference_cell_release");
+        }
+        match self.php_type.codegen_repr() {
+            PhpType::Str => Some("__rt_heap_free_safe"),
+            ty => crate::codegen_support::abi::refcount_release_helper(&ty),
+        }
+    }
 }
 
 /// Tracks constants and common symbols for the assembly `.data` section.
