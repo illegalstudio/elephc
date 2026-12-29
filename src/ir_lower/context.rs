@@ -148,6 +148,8 @@ pub(crate) enum StaticCallableBinding {
     },
     InstanceMethod {
         object: Box<Expr>,
+        /// Static class of `object` when the callable was created; the local may change later.
+        class_name: String,
         method: String,
         signature: FunctionSig,
         direct_call: bool,
@@ -6604,6 +6606,10 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::Getrusage
                         | crate::ir::RuntimeFnId::TimeNanosleep
                         | crate::ir::RuntimeFnId::TimeSleepUntil
+                        | crate::ir::RuntimeFnId::Chroot
+                        | crate::ir::RuntimeFnId::CliSetProcessTitle
+                        | crate::ir::RuntimeFnId::Openlog
+                        | crate::ir::RuntimeFnId::Syslog
                         | crate::ir::RuntimeFnId::ParseIniString
                         | crate::ir::RuntimeFnId::ParseIniFile
                         | crate::ir::RuntimeFnId::HighlightString

@@ -64,8 +64,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     }
     // Allow final cycle collection once no persistent owner points at an incomplete object.
     scope.finish(emitter);
-    let end = emitter.target.extern_symbol("elephc_web_application_request_end");
-    scope.call(emitter, &end, false);
+    scope.call(emitter, REQUEST_CLEANUP, false);
     if module.required_runtime_features.mbstring || module.required_runtime_features.eval_bridge {
         scope.call(emitter, "__rt_mbstring_release_catalog", false);
     }
@@ -85,12 +84,10 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         scope.call(emitter, "__rt_gc_collect_cycles_explicit", false);
         scope.call(emitter, "__rt_web_inventory_prune", false);
     }
+    // The log closes last: the destructors of the cycles a callback held may still use it.
+    scope.call(emitter, "__rt_syslog_release", false);
     // -- preserve a pending Throwable until the generated PHP catch can log it --
-    scope.finish(emitter);
-    abi::emit_branch_if_int_result_zero(emitter, "__rt_web_app_shutdown_clean");
-    abi::emit_frame_restore(emitter, 64);
-    abi::emit_jump(emitter, "__rt_throw_current");
-    emitter.label("__rt_web_app_shutdown_clean");
+    finish_or_throw(emitter, scope, "__rt_web_app_shutdown_clean");
     abi::emit_frame_restore(emitter, 64);
     abi::emit_return(emitter);
 }

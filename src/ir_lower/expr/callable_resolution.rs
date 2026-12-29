@@ -763,6 +763,7 @@ pub(super) fn resolve_instance_method_callable(
     let signature = class_method_signature(ctx, &class_name, &method_key)?.clone();
     Some(StaticCallableBinding::InstanceMethod {
         object: Box::new(object.clone()),
+        class_name,
         method,
         signature,
         direct_call,
