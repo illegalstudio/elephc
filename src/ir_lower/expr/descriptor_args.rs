@@ -311,6 +311,12 @@ fn lower_invoker_ref_arg_marker_at(
     storage: RefArgStorage,
     span: Span,
 ) -> LoweredValue {
+    // A program global has no frame slot to point at; the marker names a scoped alias instead.
+    let global_alias = ctx.stage_global_reference_alias(var_name, Some(span));
+    if let Some(alias) = &global_alias {
+        publish_scoped_ref_receiver_alias(ctx, alias, span);
+    }
+    let var_name = global_alias.as_deref().unwrap_or(var_name);
     if storage == RefArgStorage::WidenedToMixed {
         ctx.promote_local_mixed_ref_cell(var_name, Some(span));
     }

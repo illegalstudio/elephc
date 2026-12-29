@@ -108,6 +108,9 @@ fn lower_signature_argument(
         let variable = Expr::new(ExprKind::Variable(alias), arg.span);
         return lower_arg_with_signature(ctx, sig, index, &variable);
     }
+    if let Some(alias) = stage_global_reference_argument(ctx, sig, index, arg) {
+        return lower_arg_with_signature(ctx, sig, index, &alias);
+    }
     if sig.ref_params.get(index).copied().unwrap_or(false)
         && is_native_selection_reference_argument(ctx, arg)
     {
@@ -386,6 +389,37 @@ fn lower_signature_argument(
     });
     record_pointer_reference_argument(ctx, sig, index, arg);
     coerce_scalar_arg_to_param_storage(ctx, sig, index, lowered, arg).value
+}
+
+/// Binds a program global passed to a boxed by-reference parameter through a scoped alias.
+///
+/// The global's value lives in its symbol, which has no frame slot for the callee to write. The
+/// alias shares the symbol's reference storage and joins the call's unwind ledger, like the alias
+/// of a live property argument. Only calls of compiled user functions, methods and closures take
+/// part; builtins write a global back through its symbol.
+fn stage_global_reference_argument(
+    ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, arg: &Expr,
+) -> Option<Expr> {
+    let ExprKind::Variable(name) = &ref_argument_place(arg).0.kind else { return None; };
+    if !sig.ref_params.get(index).copied().unwrap_or(false)
+        || index >= crate::types::call_args::regular_param_count(sig)
+        || !sig.params.get(index).is_some_and(|(_, ty)| ty.codegen_repr() == PhpType::Mixed)
+    {
+        return None;
+    }
+    let scope = ctx.call_argument_evaluation_scopes.last()
+        .filter(|scope| scope.expression_depth == ctx.expression_depth)?;
+    // Only a direct native call can hand its argument owner over to the parameter.
+    let direct = scope.live_property_reference_arguments;
+    if !direct && !scope.callable_value_arguments {
+        return None;
+    }
+    let alias = ctx.stage_global_reference_alias(name, Some(arg.span))?;
+    if let Some(owner) = ctx.ref_cell_owner_slot(&alias).filter(|_| direct) {
+        ctx.builder.mark_reference_argument_owner(owner);
+    }
+    publish_scoped_ref_receiver_alias(ctx, &alias, arg.span);
+    Some(Expr::new(ExprKind::Variable(alias), arg.span))
 }
 
 /// Shares the checker's XML selection classification before any argument is evaluated.

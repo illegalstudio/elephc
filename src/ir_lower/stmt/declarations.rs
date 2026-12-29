@@ -133,8 +133,10 @@ pub(super) fn lower_global(
     span: crate::span::Span,
 ) {
     for var in vars {
-        let php_type = ctx.global_alias_type(var);
-        ctx.declare_local_with_kind(var, php_type, LocalKind::GlobalAlias);
+        if !(ctx.global_reference_names.is_rebound(var) && ctx.declare_rebindable_global(var, span)) {
+            let php_type = ctx.global_alias_type(var);
+            ctx.declare_local_with_kind(var, php_type, LocalKind::GlobalAlias);
+        }
         // `global $x` creates the symbol-table entry (with a null payload) even when no
         // assignment follows, so `$GLOBALS` lists it and a direct read does not warn.
         ctx.mark_global_written(var, Some(span));

@@ -158,7 +158,8 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
             // Only real global storage instructions make a name a program
             // global; eval scope ops reference names through the same data
             // pool without any global storage behind them.
-            if !matches!(inst.op, Op::LoadGlobal | Op::LoadGlobalRefCell | Op::StoreGlobal) {
+            if !matches!(inst.op, Op::LoadGlobal | Op::LoadGlobalRefCell
+                | Op::BindGlobalRefCell | Op::StoreGlobal) {
                 continue;
             }
             if !is_typed_superglobal {
@@ -201,7 +202,7 @@ pub(super) fn global_instruction_name<'a>(
 /// Returns the value type carried by a global load or store instruction.
 pub(super) fn global_instruction_value_type(function: &Function, inst: &Instruction) -> Option<PhpType> {
     match inst.op {
-        Op::LoadGlobalRefCell => Some(PhpType::Mixed),
+        Op::LoadGlobalRefCell | Op::BindGlobalRefCell => Some(PhpType::Mixed),
         Op::LoadGlobal => {
             let result = inst.result?;
             function.value(result).map(|value| value.php_type.clone())
@@ -399,11 +400,25 @@ fn main_eval_local_supplies_global(ctx: &FunctionContext<'_>, name: &str) -> boo
         })
 }
 
+/// Reserves a program global's storage, returning whether it can hold a shared reference.
+///
+/// The first declaration fixes a common symbol's size, so a global that some body binds by
+/// reference must reserve the second word its publisher clears, whichever site comes first.
+pub(super) fn declare_eval_global_storage(ctx: &mut FunctionContext<'_>, global: &EvalSyncGlobal) -> bool {
+    let ty = global.ty.codegen_repr();
+    let referenced = ty == PhpType::Mixed && ctx.shared.global_has_reference(ctx.module, &global.name);
+    ctx.data.add_comm(
+        ir_global_symbol(&global.name),
+        if referenced { 16 } else { ty.stack_size().max(8) },
+    );
+    referenced
+}
+
 /// Loads a program-global symbol into result registers using its inferred type.
 pub(super) fn load_global_to_result(ctx: &mut FunctionContext<'_>, global: &EvalSyncGlobal) {
     let symbol = ir_global_symbol(&global.name);
     let ty = global.ty.codegen_repr();
-    ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
+    declare_eval_global_storage(ctx, global);
     abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
 }
 

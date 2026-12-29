@@ -431,6 +431,16 @@ pub(super) fn local_has_loop_storage_contract(
 /// - `$a = &call()` binds the local to the cell returned by a by-reference callee.
 /// - `$a = &$arr[idx]` binds the local to the indexed-array element's inline storage.
 pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, target: &str, source: &Expr, span: Span) {
+    if !matches!(source.kind, ExprKind::Variable(_)) && ctx.local_uses_global_storage(target) {
+        // A global has no frame binding to replace: bind a hidden local, then move its
+        // reference into the symbol. The hidden name is declared by that binding, so its
+        // storage type tells a `mixed` cell from a typed one.
+        let staged = ctx.next_synthetic_place_local_name();
+        lower_ref_assign(ctx, &staged, source, span);
+        ctx.alias_local_ref_cell(target, &staged, Some(span));
+        ctx.release_ref_cell_owner(&staged, Some(span));
+        return;
+    }
     match &source.kind {
         ExprKind::Variable(source_name) => {
             let fiber_start_sig = ctx.fiber_start_sig_for_local(source_name);

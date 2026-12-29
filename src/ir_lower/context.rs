@@ -224,6 +224,9 @@ pub(crate) struct CallArgumentEvaluationScope {
     pub rooted_reference_value_views: HashSet<ValueId>,
     /// Direct native source functions can adopt the call's live property argument owners.
     pub live_property_reference_arguments: bool,
+    /// The callee is a compiled closure or callable value, whose by-reference parameters bind a
+    /// program global through a scoped alias of its shared reference.
+    pub callable_value_arguments: bool,
     /// Property by-reference parameter checks read at their source position but raised only
     /// after every argument has evaluated, matching PHP's entry-boundary `TypeError`.
     pub pending_property_type_guards: Vec<PendingPropertyTypeGuard>,
@@ -660,6 +663,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Per-local mutation generations used to distinguish a control-flow fact clear from an
     /// actual reassignment while lowering a try/catch region.
     static_callable_local_epochs: HashMap<String, u64>,
+    /// Names of this body whose `=&` bindings can reach a program global.
+    pub(crate) global_reference_names: crate::ir_lower::global_references::GlobalReferenceNames,
     /// Program-global names directly reachable from each statically declared function.
     function_global_names: HashMap<String, Option<HashSet<String>>>,
     reflection_class_locals: HashMap<String, String>,
@@ -917,6 +922,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             exit_cleaned_loops: Vec::new(),
             static_callable_locals: HashMap::new(),
             static_callable_local_epochs: HashMap::new(),
+            global_reference_names: Default::default(),
             function_global_names: HashMap::new(),
             reflection_class_locals: HashMap::new(),
             reflection_function_locals: HashMap::new(),
@@ -3864,7 +3870,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     .get(&span)
                     .is_some_and(|killed| killed.contains(name))
         }) && self.local_binding_slot_is_abandonable(name);
-        if !self.is_ref_bound_local(name) {
+        // Binding facts of a program global's name describe its unused frame slot, not the symbol.
+        if !self.is_ref_bound_local(name) || self.local_uses_global_storage(name) {
             if abandons_binding {
                 self.release_and_abandon_local_binding(name, span);
                 return null;
@@ -3895,13 +3902,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             && !self.extern_globals.contains_key(name)
             && !self.eval_barrier_active
             && self.eval_scope_read_param.is_none();
-        self.clear_static_callable_local(name);
-        self.clear_reflection_class_local(name);
-        self.clear_reflection_function_local(name);
-        self.clear_reflection_property_local(name);
-        self.clear_reflection_method_local(name);
-        self.clear_reflection_arg_array_local(name);
-        self.clear_fiber_start_sig(name);
+        self.forget_local_binding_facts(name);
         let slot = self.declare_local(name, PhpType::Void);
         // A conditional capture may leave the current path owning the unpromoted raw value.
         // Keep that destructor boundary explicit before either reference ownership or state ends.
@@ -4439,19 +4440,25 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if target == source {
             return;
         }
-        // A global declaration has no initialized local payload to promote. Its symbol owns
-        // the boxed value, so a function-local alias borrows that stable writable address.
-        if !self.in_main && self.local_uses_global_storage(source)
-            && !self.local_uses_global_storage(target)
-            && self.global_alias_type(source) == PhpType::Mixed
-            && !self.should_load_from_eval_scope(source)
+        if self.local_uses_global_storage(target) {
+            self.bind_global_reference(target, source, span);
+            return;
+        }
+        // A global's value lives in its symbol, never in a frame slot, so there is no local
+        // payload to promote. The target takes a share of the symbol's reference instead.
+        if self.local_uses_global_storage(source) && !self.should_load_from_eval_scope(source) {
+            let Some(staged) = self.stage_global_reference_alias(source, span) else {
+                crate::ir_lower::global_references::refuse_unboxed_global(source, span);
+                return;
+            };
+            self.alias_adopted_ref_cell(target, &staged, span);
+            self.release_ref_cell_owner(&staged, span);
+            return;
+        }
+        if (self.global_reference_names.is_linked(target)
+            || self.global_reference_names.is_linked(source))
+            && !self.require_mixed_ref_cell(source, target, span)
         {
-            let global = self.intern_global_name(source);
-            let address = self.emit_value(
-                Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
-                PhpType::Pointer(None), Op::LoadGlobalRefCell.default_effects(), span,
-            );
-            self.bind_local_ref_cell_ptr(target, address, PhpType::Mixed, span);
             return;
         }
         // An existing reference can point into an object property whose payload remains raw.
@@ -4470,13 +4477,30 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // be raw on another runtime path. An idempotent promotion here gives
         // every alias operation a cell on all incoming paths.
         self.promote_local_ref_cell(source, span);
-        self.clear_static_callable_local(target);
-        self.clear_reflection_class_local(target);
-        self.clear_reflection_function_local(target);
-        self.clear_reflection_property_local(target);
-        self.clear_reflection_method_local(target);
-        self.clear_reflection_arg_array_local(target);
-        self.clear_fiber_start_sig(target);
+        self.alias_ref_cell_as(target, source, source_ty, span);
+    }
+
+    /// Binds one local name to a staged local that already owns a `mixed` reference cell.
+    pub(crate) fn alias_adopted_ref_cell(&mut self, target: &str, staged: &str, span: Option<Span>) {
+        self.alias_ref_cell_as(target, staged, PhpType::Mixed, span);
+    }
+
+    /// Drops the compile-time facts tied to a name's previous binding.
+    pub(crate) fn forget_local_binding_facts(&mut self, name: &str) {
+        self.clear_static_callable_local(name);
+        self.clear_reflection_class_local(name);
+        self.clear_reflection_function_local(name);
+        self.clear_reflection_property_local(name);
+        self.clear_reflection_method_local(name);
+        self.clear_reflection_arg_array_local(name);
+        self.clear_fiber_start_sig(name);
+    }
+
+    /// Shares the cell `source` holds on every incoming path, whose payload is `source_ty`.
+    fn alias_ref_cell_as(
+        &mut self, target: &str, source: &str, source_ty: PhpType, span: Option<Span>,
+    ) {
+        self.forget_local_binding_facts(target);
         // Declare the owner before retirement so the first syntactic binding also
         // releases an alias left by a previous execution of this loop body.
         let owner_pair = self.ref_cell_owner_slot(source).map(|source_owner| {
@@ -4532,6 +4556,19 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         value_type: PhpType,
         span: Option<Span>,
     ) {
+        let global = self.local_uses_global_storage(target);
+        if (global || self.global_reference_names.is_linked(target))
+            && value_type.codegen_repr() != PhpType::Mixed
+        {
+            crate::ir_lower::global_references::refuse_typed_cell(target, &value_type, span);
+            return;
+        }
+        if global {
+            if self.global_symbol_is_rebindable(target, span) {
+                self.publish_global_reference(target, cell_ptr.value, span);
+            }
+            return;
+        }
         self.bind_ref_cell_ptr_impl(target, cell_ptr, value_type, false, false, span);
     }
 
@@ -5985,6 +6022,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // PHP creates an undefined variable when a reference binds it, so later reads of the name
         // must not take the undefined-variable path.
         self.declare_local(name, PhpType::Mixed);
+        Some(self.share_global_reference(name, span))
+    }
+
+    /// Stages an owned share of a boxed global symbol, whatever `name` means in this frame.
+    pub(crate) fn share_global_reference(&mut self, name: &str, span: Option<Span>) -> String {
         let (alias, _owner) = self.predeclare_returned_ref_cell_staging();
         let global = self.intern_global_name(name);
         let address = self.emit_value(
@@ -5997,7 +6039,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             PhpType::Pointer(None), crate::ir_lower::effects_lookup::runtime_effects(), span,
         );
         self.adopt_returned_ref_cell_into(&alias, cell, PhpType::Mixed, span);
-        Some(alias)
+        alias
     }
 
     /// Reads a program-global symbol as a PHP `mixed` value.

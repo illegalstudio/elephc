@@ -132,3 +132,17 @@ class SharedRequestState
 $sharedStatus = &SharedRequestState::$status;
 eval('function updateSharedStatus(&$status) { $status = "published"; } updateSharedStatus(SharedRequestState::$status);');
 echo $sharedStatus, "\n"; // published
+
+// --- Aliasing a variable that a function reaches through `global` ---
+$requests = 1;
+$counterAlias = &$requests;
+function countRequest(): void
+{
+    global $requests;
+    $requests++;
+}
+countRequest();
+echo $counterAlias, "\n"; // 2
+$counterAlias = 10;
+countRequest();
+echo $requests, "\n"; // 11

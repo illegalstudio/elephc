@@ -29,6 +29,10 @@ pub(super) fn bind_current(
     ctx: &mut LoweringContext<'_, '_>, iterator: LoweredValue, source: &PhpType,
     key_name: Option<&str>, value_name: &str, by_ref: bool, array_source: bool, span: Span,
 ) {
+    if by_ref && ctx.local_uses_global_storage(value_name) {
+        bind_current_global_reference(ctx, iterator, source, key_name, value_name, span);
+        return;
+    }
     let value_type = foreach_value_type(source);
     let value = (!by_ref).then(|| {
         let value = lower_foreach_current_value(ctx, iterator, source, &value_type, span);
@@ -43,11 +47,7 @@ pub(super) fn bind_current(
         .filter(|name| ctx.reusable_foreach_key_slot(name).is_some());
     // By-reference sources are arrays, whose current reference needs no user callback.
     // Capture the key before replacing the value, since its destructor can mutate the array.
-    let key = key_name.filter(|_| deferred_key.is_none()).map(|_| {
-        let value = ctx.emit_value(Op::IterCurrentKey, vec![iterator.value], None,
-            PhpType::Mixed, Op::IterCurrentKey.default_effects(), Some(span));
-        root_value_for_later_use(ctx, value, span)
-    });
+    let key = key_name.filter(|_| deferred_key.is_none()).map(|_| fetch_key(ctx, iterator, span));
     let key_owner = key.as_ref().and_then(|(_, owner)| *owner);
     if by_ref {
         // The backedge already carries a cell, while the first iteration can still be raw.
@@ -73,11 +73,54 @@ pub(super) fn bind_current(
     if let Some(owner) = previous { retire_owned_call_operand(ctx, owner, span); }
     let key = key.or_else(|| deferred_key.map(|name| fetch_reused_key(ctx, iterator, name, span)));
     if let (Some(name), Some((key, owner))) = (key_name, key) {
-        let previous = root_displaced_binding(ctx, name, span);
-        let stored = crate::ir_lower::ownership::acquire_lifetime_pin_if_refcounted(ctx, key, Some(span));
-        ctx.store_local(name, stored, PhpType::Mixed, Some(span));
-        retire_fetched(ctx, owner, &[previous], span);
-        if let Some(owner) = previous { retire_owned_call_operand(ctx, owner, span); }
+        publish_key(ctx, name, key, owner, span);
+    }
+}
+
+/// Stores a fetched key in its PHP variable, then retires the fetched root and the old key.
+fn publish_key(
+    ctx: &mut LoweringContext<'_, '_>, name: &str, key: LoweredValue,
+    owner: Option<LocalSlotId>, span: Span,
+) {
+    let previous = root_displaced_binding(ctx, name, span);
+    let stored = crate::ir_lower::ownership::acquire_lifetime_pin_if_refcounted(ctx, key, Some(span));
+    ctx.store_local(name, stored, PhpType::Mixed, Some(span));
+    retire_fetched(ctx, owner, &[previous], span);
+    if let Some(owner) = previous { retire_owned_call_operand(ctx, owner, span); }
+}
+
+/// Reads the current key and roots it until its variable takes it.
+fn fetch_key(
+    ctx: &mut LoweringContext<'_, '_>, iterator: LoweredValue, span: Span,
+) -> (LoweredValue, Option<LocalSlotId>) {
+    let value = ctx.emit_value(Op::IterCurrentKey, vec![iterator.value], None,
+        PhpType::Mixed, Op::IterCurrentKey.default_effects(), Some(span));
+    root_value_for_later_use(ctx, value, span)
+}
+
+/// Binds a by-reference value variable that is a program global, then its key.
+///
+/// The global's symbol has no frame slot for the iterator to bind. A hidden variable takes the
+/// element's cell, the symbol joins the same reference set, and the hidden alias ends at once
+/// so the element is not kept in a reference set after PHP would have ended it.
+fn bind_current_global_reference(
+    ctx: &mut LoweringContext<'_, '_>, iterator: LoweredValue, source: &PhpType,
+    key_name: Option<&str>, value_name: &str, span: Span,
+) {
+    // The key is captured first, since binding the value can run the old value's destructor.
+    let key = key_name.map(|_| fetch_key(ctx, iterator, span));
+    let staged = ctx.next_synthetic_place_local_name();
+    let slot = ctx.declare_local(&staged, foreach_ref_value_type(source));
+    ctx.emit_void(Op::IterCurrentValueRef, vec![iterator.value],
+        Some(Immediate::LocalSlot(slot)), Op::IterCurrentValueRef.default_effects(), Some(span));
+    ctx.mark_ref_bound_local(&staged);
+    ctx.mark_local_initialized(&staged);
+    ctx.alias_local_ref_cell(value_name, &staged, Some(span));
+    let null = ctx.emit_value(Op::ConstNull, Vec::new(), None, PhpType::Void,
+        Op::ConstNull.default_effects(), Some(span));
+    ctx.unset_local(&staged, null, Some(span));
+    if let (Some(name), Some((key, owner))) = (key_name, key) {
+        publish_key(ctx, name, key, owner, span);
     }
 }
 

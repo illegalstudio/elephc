@@ -462,6 +462,22 @@ $b = 2;
 echo $a; // 2
 ```
 
+A variable that a function reaches through `global` can take part in a reference on either side,
+and every name keeps seeing the others' writes, including writes of another type:
+
+```php
+<?php
+$total = 1;
+$alias = &$total;
+function reset_total(): void { global $total; $total = 0; }
+reset_total();
+echo $alias; // 0
+```
+
+A global can hold any type, so the other side must be stored as `mixed`: binding a global to an
+`int` property, for example, is rejected at compile time. Inside a function, `global $x;
+$x = &$y;` rebinds only the function's own `$x`, as in PHP.
+
 A parameter with a scalar, `?int` or written `array<...>` type addresses the variable's raw
 storage, so the variable must keep that storage in the whole function. Passing a variable that
 another statement of the same scope boxes is rejected at compile time
@@ -558,8 +574,8 @@ union when the callee starts, after every argument was evaluated, and anything e
 
 Known gaps against PHP for these nullable by-reference parameters:
 
-- A `global` variable passed by reference to an `array`, `mixed` or nullable parameter does
-  not receive the callee's write: the variable keeps its previous value.
+- A `global` variable passed to a by-reference parameter declared as a nullable scalar
+  (`?int &$v`) is rejected at compile time, because a global is always stored boxed.
 - A `static` local passed to `?float &$f` or `?array &$a` is rejected at compile time
   ("requires a variable with mixed/union/nullable storage when passed by reference").
 - A `?Item` property passed to `?Item &$item` is rejected at compile time with the same

@@ -399,7 +399,12 @@ fn lower_foreach_selected(
     if let Some(key_var) = key_var {
         initialize_foreach_mixed_local_if_needed(ctx, key_var, key_needs_null_init, array.span);
     }
-    if value_by_ref {
+    // The symbol already holds the value and joins each element's reference set directly. Its
+    // unused frame slot is never initialized, so nothing here may prepare or release it.
+    let value_is_global_reference = value_by_ref && ctx.local_uses_global_storage(value_var);
+    if value_is_global_reference {
+        // `bind_current` binds the symbol on every iteration.
+    } else if value_by_ref {
         let value_ty = foreach_ref_value_type(&source_ty);
         // A name the body already bound keeps its earlier storage unless it is retyped here.
         // `$value = "held"; foreach ($items as &$value)` then read the boxed entry cell through
@@ -442,6 +447,7 @@ fn lower_foreach_selected(
     let joins = LoopJumpJoins::begin(ctx, body, exit, header, false);
     let exit_target = LoopJumpJoins::exit_target(&joins, exit);
     let first_nonempty = (value_by_ref
+        && !value_is_global_reference
         && value_needs_null_init
         && foreach_ref_value_type(&source_ty) == PhpType::Mixed)
         .then(|| {

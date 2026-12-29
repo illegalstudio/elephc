@@ -236,13 +236,17 @@ pub(super) fn store_mixed_scope_cell_to_global(
 ) -> Result<()> {
     let symbol = ir_global_symbol(&global.name);
     let ty = global.ty.codegen_repr();
-    ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
+    let referenced = declare_eval_global_storage(ctx, global);
     let rejected = ctx.next_label("eval_global_reload_rejected");
     scope_reload_checks::guard_heap_replacement(ctx, &ty, &global.name, pending_throw, &rejected);
     match &ty {
         PhpType::Mixed | PhpType::Union(_) => {
             abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
-            replace_owned_eval_global(ctx.emitter, &symbol, &ty, pending_throw);
+            if referenced {
+                replace_shared_eval_mixed(ctx, SharedMixedSlot::Symbol(&symbol), pending_throw);
+            } else {
+                replace_owned_eval_global(ctx.emitter, &symbol, &ty, pending_throw);
+            }
         }
         PhpType::Int => {
             abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
@@ -283,6 +287,51 @@ pub(super) fn store_mixed_scope_cell_to_global(
     }
     ctx.emitter.label(&rejected);
     Ok(())
+}
+
+/// Boxed storage that can hold a persistent reference wrapper shared with other names.
+enum SharedMixedSlot<'a> {
+    /// The word of a program-global symbol.
+    Symbol(&'a str),
+    /// The payload of the reference cell whose pointer is stored at this frame offset.
+    Cell(usize),
+}
+
+/// Publishes an acquired `mixed` replacement where every alias of the storage reads it.
+///
+/// An ordinary value goes into the persistent wrapper when the storage holds one, so the other
+/// names of a global keep seeing the variable. A replacement that is itself a persistent
+/// reference is a binding the fragment made with `=&`: it takes over the storage instead.
+fn replace_shared_eval_mixed(
+    ctx: &mut FunctionContext<'_>, storage: SharedMixedSlot<'_>, pending_throw: Option<usize>,
+) {
+    let result = abi::int_result_reg(ctx.emitter);
+    let address = abi::symbol_scratch_reg(ctx.emitter);
+    let value = abi::secondary_scratch_reg(ctx.emitter);
+    let marker = abi::tertiary_scratch_reg(ctx.emitter);
+    let rebind = ctx.next_label("eval_shared_mixed_rebind");
+    let payload = ctx.next_label("eval_shared_mixed_payload");
+    let publish = ctx.next_label("eval_shared_mixed_publish");
+    let load_address = |ctx: &mut FunctionContext<'_>| match &storage {
+        SharedMixedSlot::Symbol(symbol) => abi::emit_symbol_address(ctx.emitter, address, symbol),
+        SharedMixedSlot::Cell(offset) => abi::load_at_offset(ctx.emitter, address, *offset),
+    };
+    ctx.emitter.comment("publish eval replacement through its shared reference before retiring the previous owner");
+    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_call_label(ctx.emitter, "__rt_reference_is");
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &rebind);
+    load_address(ctx);
+    crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
+        ctx.emitter, address, value, marker, &payload,
+    );
+    abi::emit_jump(ctx.emitter, &publish);
+    ctx.emitter.label(&rebind);
+    load_address(ctx);
+    ctx.emitter.label(&publish);
+    abi::emit_pop_reg(ctx.emitter, value);
+    abi::emit_load_from_address(ctx.emitter, result, address, 0);
+    abi::emit_store_to_address(ctx.emitter, value, address, 0);
+    retire_eval_replacement_owner(ctx.emitter, &PhpType::Mixed, pending_throw);
 }
 
 /// Publishes an acquired global owner before retiring its old payload, including identical pointers.
@@ -343,6 +392,11 @@ fn replace_owned_eval_ref_cell(
     pending_throw: Option<usize>,
 ) -> Result<()> {
     let ty = payload_ty.codegen_repr();
+    if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
+        let offset = ctx.local_offset(local.slot)?;
+        replace_shared_eval_mixed(ctx, SharedMixedSlot::Cell(offset), pending_throw);
+        return Ok(());
+    }
     ctx.emitter.comment("publish eval reference-cell replacement before retiring its previous payload");
     abi::emit_push_result_value(ctx.emitter, &ty);
     ctx.load_ref_cell_payload_to_result(local.slot, &ty)?;
@@ -476,7 +530,7 @@ pub(super) fn store_missing_scope_entry_to_global(
 ) -> Result<()> {
     let symbol = ir_global_symbol(&global.name);
     let ty = global.ty.codegen_repr();
-    ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
+    declare_eval_global_storage(ctx, global);
     match &ty {
         PhpType::Mixed | PhpType::Union(_) => {
             let symbol_name = ctx.emitter.target.extern_symbol("__elephc_eval_value_null");
