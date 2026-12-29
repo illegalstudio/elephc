@@ -10,9 +10,10 @@
 
 use super::*;
 use super::ifs::dce_if_stmt;
-use super::state::{GuardState, TailSinkTarget};
+use super::state::GuardState;
 use super::switches::dce_switch_stmt_with_tail;
 use super::tries::dce_try_stmt_with_tail;
+use crate::termination::block_may_break_current_loop;
 
 /// Appends `tail` statements to `body` only when `body` can reach the following statement
 /// (i.e., when it falls through). If `body` terminates (break/return/throw/exit), the tail is
@@ -112,139 +113,64 @@ pub(super) fn dce_stmt_with_tail(stmt: Stmt, tail: Vec<Stmt>, guards: &GuardStat
     }
 }
 
-/// Returns true when `body`'s terminal effect matches `target`: FallsThrough to FallsThrough,
-/// or Breaks to Breaks. Used to decide whether a branch can absorb tail statements.
-fn block_matches_tail_target(body: &[Stmt], target: TailSinkTarget) -> bool {
-    matches!(
-        (block_terminal_effect(body), target),
-        (TerminalEffect::FallsThrough, TailSinkTarget::FallsThrough)
-            | (TerminalEffect::Breaks, TailSinkTarget::Breaks)
-    )
-}
-
-/// Sinks `tail` statements into the terminal path of `body`, rewriting the last statement
-/// in place when its terminal effect matches `target`. If `body` is empty, returns `tail`
-/// unchanged. The target is typically FallsThrough (for normal flow) or Breaks (for loops).
-pub(super) fn sink_tail_into_terminal_path(
-    mut body: Vec<Stmt>,
-    tail: Vec<Stmt>,
-    target: TailSinkTarget,
-) -> Vec<Stmt> {
-    let Some(stmt) = body.pop() else {
-        return tail;
+/// Returns whether [`sink_tail_into_breaks`] would copy the tail before every `break` in `body`
+/// that leaves the enclosing `switch`.
+///
+/// It only rewrites a `break` that ends the body, or that ends a branch of an `if` / `ifdef`
+/// ending the body. One anywhere else (`if ($c) { break; } echo 1; break;`) leaves the switch
+/// without running the sunk tail. A `break` inside a `try` is not rewritten either: there the tail
+/// would run before the `finally` body, and its exceptions would reach the wrong `catch`.
+pub(super) fn every_break_can_take_tail(body: &[Stmt]) -> bool {
+    let Some((last, before)) = body.split_last() else {
+        return true;
     };
-
-    let rewritten = sink_tail_into_terminal_stmt(stmt, tail, target);
-    body.extend(rewritten);
-    body
+    if block_may_break_current_loop(before) {
+        return false;
+    }
+    match &last.kind {
+        StmtKind::Break(1) => true,
+        StmtKind::If { then_body, elseif_clauses, else_body, .. } => {
+            every_break_can_take_tail(then_body)
+                && elseif_clauses.iter().all(|(_, body)| every_break_can_take_tail(body))
+                && else_body.as_deref().is_none_or(every_break_can_take_tail)
+        }
+        StmtKind::IfDef { then_body, else_body, .. } => {
+            every_break_can_take_tail(then_body)
+                && else_body.as_deref().is_none_or(every_break_can_take_tail)
+        }
+        _ => !block_may_break_current_loop(std::slice::from_ref(last)),
+    }
 }
 
-/// Rewrites the terminal statement `stmt` by splicing `tail` into its branching paths
-/// when those paths can reach the tail sink (matched via `block_matches_tail_target`).
-/// For If/IfDef/Try, recurses into each branch; for statements that fall through or break
-/// at the target level, appends the tail directly.
-fn sink_tail_into_terminal_stmt(stmt: Stmt, tail: Vec<Stmt>, target: TailSinkTarget) -> Vec<Stmt> {
-    let span = stmt.span;
-    match stmt.kind {
-        StmtKind::If {
-            condition,
-            then_body,
-            elseif_clauses,
-            else_body,
-        } => {
-            let rewrite_branch = |body: Vec<Stmt>, target: TailSinkTarget, tail: &Vec<Stmt>| {
-                if block_matches_tail_target(&body, target) {
-                    sink_tail_into_terminal_path(body, tail.clone(), target)
-                } else {
-                    body
-                }
-            };
-            let then_body = rewrite_branch(then_body, target, &tail);
-            let elseif_clauses: Vec<_> = elseif_clauses
-                .into_iter()
-                .map(|(condition, body)| (condition, rewrite_branch(body, target, &tail)))
-                .collect();
-            let else_body = else_body.map(|body| rewrite_branch(body, target, &tail));
-            vec![Stmt::new(
-                StmtKind::If {
-                    condition,
-                    then_body,
-                    elseif_clauses,
-                    else_body,
-                },
-                span,
-            )]
-        }
-        StmtKind::IfDef {
-            symbol,
-            then_body,
-            else_body,
-        } => {
-            let then_body = if block_matches_tail_target(&then_body, target) {
-                sink_tail_into_terminal_path(then_body, tail.clone(), target)
-            } else {
-                then_body
-            };
-            let else_body = else_body.map(|body| {
-                if block_matches_tail_target(&body, target) {
-                    sink_tail_into_terminal_path(body, tail.clone(), target)
-                } else {
-                    body
-                }
-            });
-            vec![Stmt::new(
-                StmtKind::IfDef {
-                    symbol,
-                    then_body,
-                    else_body,
-                },
-                span,
-            )]
-        }
-        StmtKind::Try {
-            try_body,
-            catches,
-            finally_body,
-        } => {
-            let try_body = if block_matches_tail_target(&try_body, target) {
-                sink_tail_into_terminal_path(try_body, tail.clone(), target)
-            } else {
-                try_body
-            };
-            let catches = catches
-                .into_iter()
-                .map(|catch| crate::parser::ast::CatchClause {
-                    body: if block_matches_tail_target(&catch.body, target) {
-                        sink_tail_into_terminal_path(catch.body, tail.clone(), target)
-                    } else {
-                        catch.body
-                    },
-                    ..catch
-                })
-                .collect();
-            vec![Stmt::new(
-                StmtKind::Try {
-                    try_body,
-                    catches,
-                    finally_body,
-                },
-                span,
-            )]
-        }
-        _ if matches!(target, TailSinkTarget::FallsThrough)
-            && matches!(stmt_terminal_effect(&stmt), TerminalEffect::FallsThrough) =>
-        {
-            let mut stmts = vec![stmt];
-            stmts.extend(tail);
-            stmts
-        }
-        StmtKind::Break(1) if matches!(target, TailSinkTarget::Breaks) => {
-            let mut stmts = tail;
-            if block_reaches_following_stmt(&stmts) {
-                stmts.push(Stmt::new(StmtKind::Break(1), span));
+/// Copies `tail` before each `break` that ends `body` or a branch of an `if` / `ifdef` ending it.
+///
+/// The caller checks [`every_break_can_take_tail`] first. The `break` is kept unless the tail
+/// itself never reaches it.
+pub(super) fn sink_tail_into_breaks(mut body: Vec<Stmt>, tail: &[Stmt]) -> Vec<Stmt> {
+    let Some(mut last) = body.pop() else {
+        return body;
+    };
+    let sink = |branch: &mut Vec<Stmt>| {
+        *branch = sink_tail_into_breaks(std::mem::take(branch), tail);
+    };
+    match &mut last.kind {
+        StmtKind::Break(1) => {
+            body.extend_from_slice(tail);
+            if !block_reaches_following_stmt(tail) {
+                return body;
             }
-            stmts
         }
-        _ => vec![stmt],
+        StmtKind::If { then_body, elseif_clauses, else_body, .. } => {
+            sink(then_body);
+            elseif_clauses.iter_mut().for_each(|(_, body)| sink(body));
+            else_body.iter_mut().for_each(sink);
+        }
+        StmtKind::IfDef { then_body, else_body, .. } => {
+            sink(then_body);
+            else_body.iter_mut().for_each(sink);
+        }
+        _ => {}
     }
+    body.push(last);
+    body
 }

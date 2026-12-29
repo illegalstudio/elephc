@@ -42,6 +42,7 @@ mod inference;
 pub(crate) mod constant_cycles;
 pub(crate) mod loop_storage;
 mod loop_flow;
+mod loop_mixed_entries;
 mod finally_flow;
 mod function_names;
 mod loop_backedges;
@@ -912,6 +913,9 @@ pub(crate) struct Checker {
     /// that walk made them promotable. It only grows, so re-walking a body until it stops growing
     /// terminates, and the last walk gives the view exactly to the locals it promotes.
     pub promotable_view_denied: HashSet<(String, String)>,
+    /// Loop heads to type `mixed`, because a walk of the body saw a later iteration read a boxed
+    /// value where a raw scalar entered. See `loop_mixed_entries`.
+    pub loop_mixed: loop_mixed_entries::LoopMixedEntries,
     /// AST address of the expression that forms the ENTIRE expression-statement currently being
     /// checked, or `None` outside one.
     ///

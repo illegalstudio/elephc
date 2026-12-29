@@ -19,8 +19,8 @@ use super::guards::{
     known_condition_value,
     scalar_guard_value,
 };
-use super::state::{GuardLiteral, GuardState, TailSinkTarget};
-use super::tail::sink_tail_into_terminal_path;
+use super::state::{GuardLiteral, GuardState};
+use super::tail::{every_break_can_take_tail, sink_tail_into_breaks};
 
 /// Classifies switch pattern matching against a known scalar subject value.
 ///
@@ -422,7 +422,8 @@ pub(super) fn dce_switch_stmt(
         return expr_to_effect_stmt(subject);
     }
 
-    if cases.is_empty() {
+    // A `break` left in the default body targets this switch, so the body cannot stand alone.
+    if cases.is_empty() && !default.as_deref().is_some_and(crate::termination::block_may_break_current_loop) {
         let mut stmts = expr_to_effect_stmt(subject);
         if let Some(default_body) = default {
             stmts.extend(default_body);
@@ -479,14 +480,26 @@ fn dce_switch_bodies_only(
     )]
 }
 
+/// Returns whether sinking a tail reaches every `break` of one case or default body.
+///
+/// Only a body that always ends in `break` is rewritten. In any other body a `break` that some
+/// path takes (`case 0: if ($c) { break; }`) would skip the copies the later bodies hold.
+fn switch_body_can_take_tail(body: &[Stmt]) -> bool {
+    match block_terminal_effect(body) {
+        TerminalEffect::Breaks => every_break_can_take_tail(body),
+        _ => !crate::termination::block_may_break_current_loop(body),
+    }
+}
+
 /// Applies DCE to a switch statement with a tail of statements to execute after the switch.
 ///
 /// The tail is first processed with DCE. If the switch has level-sensitive loop exits, has no
 /// `default` (the no-match path would need a copy of its own), or the tail carries a loop exit,
 /// the tail is appended after the full switch statement. If the switch has unknown
 /// reachability paths, the tail is appended to the switch result without further
-/// optimization. Otherwise, the tail is sunk into case and default bodies that
-/// terminate with `break` or `falls through`, using `sink_tail_into_terminal_path`.
+/// optimization. The same applies when some `break` could not take a copy of the tail
+/// (`every_break_can_take_tail`). Otherwise, the tail is sunk into case and default bodies that
+/// terminate with `break`, and appended to a default that falls off the switch.
 /// Returns the result of `dce_switch_stmt` on the processed switch.
 pub(super) fn dce_switch_stmt_with_tail(
     subject: Expr,
@@ -549,41 +562,21 @@ pub(super) fn dce_switch_stmt_with_tail(
         .copied()
         .chain(reachability.default_tail_path)
         .any(|path| matches!(path, TailPathKind::Unknown))
+        || !cases.iter().map(|(_, body)| body).chain(&default).all(|body| switch_body_can_take_tail(body))
     {
         let mut stmts = dce_switch_stmt(subject, cases, default, span, guards);
         stmts.extend(tail);
         return stmts;
     }
 
-    if let Some(body) = default.as_mut() {
-        match block_terminal_effect(body) {
-            TerminalEffect::Breaks => {
-                *body = sink_tail_into_terminal_path(
-                    std::mem::take(body),
-                    tail.clone(),
-                    TailSinkTarget::Breaks,
-                );
-            }
-            TerminalEffect::FallsThrough
-                if matches!(reachability.default_tail_path, Some(TailPathKind::FallsThrough)) =>
-            {
-                *body = sink_tail_into_terminal_path(
-                    std::mem::take(body),
-                    tail.clone(),
-                    TailSinkTarget::FallsThrough,
-                );
-            }
-            _ => {}
+    for body in cases.iter_mut().map(|(_, body)| body).chain(&mut default) {
+        if matches!(block_terminal_effect(body), TerminalEffect::Breaks) {
+            *body = sink_tail_into_breaks(std::mem::take(body), &tail);
         }
     }
-
-    for (_, body) in cases.iter_mut() {
-        if matches!(block_terminal_effect(body), TerminalEffect::Breaks) {
-            *body = sink_tail_into_terminal_path(
-                std::mem::take(body),
-                tail.clone(),
-                TailSinkTarget::Breaks,
-            );
+    if let Some(body) = default.as_mut() {
+        if matches!(reachability.default_tail_path, Some(TailPathKind::FallsThrough)) {
+            body.extend(tail);
         }
     }
 
