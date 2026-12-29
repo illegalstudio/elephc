@@ -472,6 +472,9 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
         ExprKind::BufferNew { element_type, .. } => {
             PhpType::Buffer(Box::new(ctx.type_expr_to_php_type_for_value(element_type)))
         }
+        // A read through a receiver with no statically known class or slot (an untyped parameter,
+        // a magic getter) lowers to a boxed result. The syntactic `int` cast a string, float,
+        // array or object payload into an integer merge slot, or failed in the backend.
         ExprKind::PropertyAccess { object, property } => {
             nullable_pointer_property_type(ctx, object, property)
                 .or_else(|| property_access_expr_type_for_ir(ctx, object, property))

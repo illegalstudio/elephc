@@ -79,6 +79,7 @@ mod string_offset_writes;
 mod arrays;
 mod object_literal_storage;
 mod unset_collection;
+mod untyped_property_merges;
 mod typed_element_refs;
 mod list_hash_param_binding;
 mod array_edge_guards;
