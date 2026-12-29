@@ -18,6 +18,7 @@ use crate::types::traits::FlattenedClass;
 use crate::types::{PhpType, PropertyHookContract};
 
 use super::super::super::Checker;
+use super::super::repeated_interfaces::reject_repeated_interface;
 use super::super::validation::{
     declaration_is_source, declared_return_type_compatible,
     is_pdo_exception_get_code_contract, late_static_return_compatible,
@@ -27,7 +28,7 @@ use super::state::ClassBuildState;
 
 /// Collects all interfaces (including transitive parents) that `class` implements.
 ///
-/// Validates that each interface exists, that `Throwable` is only implementable by
+/// Validates that each interface exists and is listed once, that `Throwable` is only implementable by
 /// `Error`/`Exception`, that non-interfaces are not being implemented as interfaces, and
 /// that only enums implement `UnitEnum`/`BackedEnum`. Pushes collected interface names
 /// onto `state.interfaces` in breadth-first order.
@@ -39,6 +40,15 @@ pub(super) fn collect_interfaces(
 ) -> Result<(), CompileError> {
     let mut seen_interfaces: HashSet<String> = state.interfaces.iter().cloned().collect();
     let mut queue = Vec::new();
+    // PHP rejects a repeated name before any interface handler (`Throwable`, `UnitEnum`) runs.
+    reject_repeated_interface(
+        "Class",
+        &class.name,
+        &class.implements.iter().map(String::as_str).collect::<Vec<_>>(),
+        &state.interfaces,
+        |name| checker.interfaces.contains_key(name),
+        class.span,
+    )?;
     for interface_name in class.implements.iter().rev() {
         if interface_is_throwable_contract(checker, interface_name)
             && !class_can_implement_throwable_contract(state, class)

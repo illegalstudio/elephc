@@ -109,6 +109,12 @@ pub(super) fn lower(
         RuntimeFnId::ElephcPharGzipArchive => Some({
             crate::codegen::lower_inst::builtins::io::lower_elephc_phar_gzip_archive(ctx, inst)
         }),
+        RuntimeFnId::ElephcPharEntryOp => Some({
+            crate::codegen::lower_inst::builtins::io::lower_elephc_phar_entry_op(ctx, inst)
+        }),
+        RuntimeFnId::ElephcPharHasEntry => Some({
+            crate::codegen::lower_inst::builtins::io::lower_elephc_phar_has_entry(ctx, inst)
+        }),
         RuntimeFnId::ElephcPharListEntries => Some({
             crate::codegen::lower_inst::builtins::io::lower_elephc_phar_list_entries(ctx, inst)
         }),
@@ -156,6 +162,9 @@ pub(super) fn lower(
         }),
         RuntimeFnId::Copy => Some({
             crate::codegen::lower_inst::builtins::io::lower_copy(ctx, inst)
+        }),
+        RuntimeFnId::Dir => Some({
+            crate::codegen::lower_inst::builtins::io::lower_dir(ctx, inst)
         }),
         RuntimeFnId::Dirname => Some({
             crate::codegen::lower_inst::builtins::io::lower_dirname(ctx, inst)

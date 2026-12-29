@@ -25,6 +25,8 @@
 //!   `sprintf("%.{p}e", ...)` until `(float)` of the result equals the input, then
 //!   rebuilds the digit string per PHP's exponent thresholds — independent of the
 //!   default `(string)`/`echo` precision used elsewhere.
+//! - `PHP_INT_MIN` renders as `-9223372036854775807-1`, like PHP, because the plain literal
+//!   would parse back as a float.
 //! - Objects use `\Class::__set_state(...)`; native XML objects export their
 //!   property projection instead of the prelude's private storage.
 //! - The `$return` flag is FLAG-AWARE at the call site, mirroring `print_r`: `name_resolver`
@@ -220,6 +222,14 @@ fn decl_fn_elephc_var_export_str() -> Stmt {
             s_if(
                 e_call("is_int", vec![e_var("value")]),
                 vec![
+                    // PHP prints PHP_INT_MIN as an expression: the plain literal would parse
+                    // back as a float.
+                    s_if(
+                        e_binop(e_var("value"), BinOp::StrictEq, e_int(i64::MIN)),
+                        vec![s_return(e_str("-9223372036854775807-1"))],
+                        vec![],
+                        None,
+                    ),
                     s_return(e_cast(CastType::String, e_var("value"))),
                 ],
                 vec![],

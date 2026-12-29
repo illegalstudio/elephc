@@ -17,9 +17,10 @@ use crate::types::{InterfaceInfo, PhpType, PropertyHookContract};
 
 use super::super::Checker;
 use super::super::InterfaceDeclInfo;
+use super::repeated_interfaces::reject_repeated_interface;
 use super::validation::{
     appends_optional_parameters, build_method_sig, declaration_is_source,
-    late_static_return_compatible, method_parameter_widening, validate_signature_compatibility, ParameterWidening,
+    late_static_return_compatible, makes_inherited_parameters_optional, method_parameter_widening, validate_signature_compatibility, ParameterWidening,
 };
 use crate::types::traits::FlattenedClass;
 
@@ -104,6 +105,14 @@ fn build_listed_interface_info(
     let mut properties = HashMap::new();
     let mut property_order = Vec::new();
 
+    reject_repeated_interface(
+        "Interface",
+        &interface.name,
+        &interface.extends.iter().map(String::as_str).collect::<Vec<_>>(),
+        &[],
+        |name| interface_map.contains_key(name),
+        interface.span,
+    )?;
     for parent_name in &interface.extends {
         if class_map.contains_key(parent_name) {
             return Err(CompileError::new(
@@ -163,12 +172,15 @@ fn build_listed_interface_info(
                                 || declaration_is_source(checker, parent_name),
                                 |owner| declaration_is_source(checker, owner),
                             ),
-                    // Like PHP, an earlier parent's declaration may append optional parameters
-                    // to a later parent's (`K extends J, I` where `J` widens `I::f`); the wider
+                    // Like PHP, an earlier parent's declaration may add optional parameters to
+                    // a later parent's, or make its required ones optional (`K extends J, I`
+                    // where `J` widens `I::f`); the wider
                     // declaration is kept below. The reverse order stays rejected, as in PHP.
                     method_parameter_widening(method_name, false),
                 )?;
-                if appends_optional_parameters(existing_sig, parent_sig) {
+                if appends_optional_parameters(existing_sig, parent_sig)
+                    || makes_inherited_parameters_optional(existing_sig, parent_sig)
+                {
                     continue;
                 }
                 if let Some(return_type) = parent_info.late_static_method_returns.get(method_name) {
@@ -230,6 +242,9 @@ fn build_listed_interface_info(
                             ),
                     ParameterWidening::Exact,
                 )?;
+                if makes_inherited_parameters_optional(existing_sig, parent_sig) {
+                    continue;
+                }
                 if let Some(return_type) = parent_info
                     .late_static_static_method_returns
                     .get(method_name)

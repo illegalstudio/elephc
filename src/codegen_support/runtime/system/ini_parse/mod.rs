@@ -6,7 +6,8 @@
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via
 //!   `crate::codegen_support::runtime::system`.
-//! - The lowering of `parse_ini_string()` (`crate::codegen::lower_inst::builtins::parse_ini`).
+//! - The lowering of `parse_ini_string()` (`crate::codegen::lower_inst::builtins::parse_ini`),
+//!   and `__rt_parse_ini_file` (`file`), the reader behind `parse_ini_file()`.
 //!
 //! Key details:
 //! - Arguments: the input's pointer and length, the scanner mode, a flags word, the program's
@@ -28,6 +29,7 @@
 //!   `syntax error, unexpected X, expecting Y in Unknown on line N`.
 
 mod actions;
+mod file;
 mod layout;
 mod memory;
 mod ops;
@@ -35,6 +37,7 @@ mod parser;
 mod scanner;
 mod tables;
 
+pub(crate) use file::FILE;
 pub(crate) use layout::{K_ARRAY, K_BINARY, K_FLOAT, K_STRING};
 pub(crate) use tables::emit_ini_parse_data;
 
@@ -85,6 +88,7 @@ const DIGITS_BYTES: usize = 32;
 pub(crate) fn emit_parse_ini(emitter: &mut Emitter) {
     emit_core(emitter);
     emit_unwind(emitter);
+    file::emit_parse_ini_file(emitter);
     scanner::emit_ini_lex(emitter);
     parser::emit_ini_parse(emitter);
     actions::emit_ini_actions(emitter);

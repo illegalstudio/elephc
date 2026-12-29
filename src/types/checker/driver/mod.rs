@@ -20,9 +20,10 @@ use crate::types::{
 };
 
 use super::builtin_class_gate::{
-    program_may_reference_fiber, program_may_reference_generator, program_may_reference_user_filter,
-    throwables_to_register,
+    program_may_reference_directory, program_may_reference_fiber, program_may_reference_generator,
+    program_may_reference_user_filter, throwables_to_register,
 };
+use super::builtin_directory::inject_builtin_directory;
 use super::builtin_types::{
     inject_builtin_date_period, inject_builtin_datetime, inject_builtin_reflection,
     program_may_reference_datetime, program_may_reference_reflection,
@@ -46,7 +47,7 @@ use super::schema::{
     collect_global_constants, declaration_positions, declaration_statement_positions,
     drop_unresolvable_attribute_arg_refs, position_of, validate_deferred_class_constants,
     validate_deferred_declaration_defaults, validate_trait_requirements,
-    expand_enum_interfaces, validate_enum_interface_contracts,
+    expand_enum_interfaces, reject_forbidden_magic_methods, validate_enum_interface_contracts,
     validate_trait_property_defaults, EnumBuildError, LinkOrder,
 };
 use super::yield_validation::validate_yield_contexts;
@@ -96,11 +97,28 @@ use declaration_metadata::{
 /// recorded set only grows, so this terminates. A program without such arguments, or without
 /// any `try`, is checked once: a top-level guarded call is in no callee summary, and a `try`
 /// sees its own guarded calls through the sites recorded so far in the same pass.
+///
+/// A program with variadic closures that some call may hand string keys is checked again with
+/// those closures' collectors typed as an exact `array`; see `callables::keyed_closure_tail`.
 pub(super) fn check_types_impl(
     program: &Program,
     target: Target,
     options: CheckOptions,
     generics: &crate::generics::GenericContext,
+) -> Result<(Checker, TypeEnv), CompileError> {
+    super::callables::keyed_closure_tail::check_with_keyed_closures(|keyed_closures| {
+        check_types_to_guard_fixpoint(program, target, options, generics, keyed_closures)
+    })
+}
+
+/// Runs checker passes for one choice of `keyed_closures` until the runtime scalar-parameter
+/// checks its callee summaries were built with stop growing (see [`check_types_impl`]).
+fn check_types_to_guard_fixpoint(
+    program: &Program,
+    target: Target,
+    options: CheckOptions,
+    generics: &crate::generics::GenericContext,
+    keyed_closures: &HashSet<crate::span::Span>,
 ) -> Result<(Checker, TypeEnv), CompileError> {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
     loop {
@@ -108,6 +126,7 @@ pub(super) fn check_types_impl(
         // evaluates directly invoked closure bodies through it while it walks a `try`.
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
+        checker.keyed_variadic_closures = keyed_closures.clone();
         let result = check_types_pass(&mut checker, program, options, generics);
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)
@@ -336,6 +355,13 @@ fn check_types_pass(
     {
         errors.extend(error.flatten());
     }
+    // `dir()` is the only way to get a Directory, and a program that names the class (a type,
+    // `instanceof`, `new`) must see PHP's declaration and its refusals.
+    if let Err(error) =
+        inject_builtin_directory(&mut class_map, program_may_reference_directory(program))
+    {
+        errors.extend(error.flatten());
+    }
     // Pay-for-use, on the same reasoning and with the same loud failure mode as the SPL gate
     // above: a program that never names a Reflection type should not pay for the checker to
     // flatten, patch and validate fourteen of them. `program_may_reference_reflection` carries
@@ -557,7 +583,9 @@ fn check_types_pass(
         }
     }
     for enum_unit in &expanded {
-        if let Err(error) = validate_enum_interface_contracts(&mut checker, enum_unit) {
+        if let Err(error) = validate_enum_interface_contracts(&mut checker, enum_unit)
+            .and_then(|()| reject_forbidden_magic_methods(&enum_unit.name, &enum_unit.methods))
+        {
             let link_order = enum_link_order(&enum_unit.name);
             linked.extend(error.flatten().into_iter().map(|error| (link_order, error)));
         }
@@ -578,6 +606,9 @@ fn check_types_pass(
     errors.extend(case_value_errors);
     checker.box_untyped_interface_method_params();
     report_class_id_inventory(&checker);
+    // A method default (`Stringable $s = new Text()`) is validated here, before the builtin
+    // signatures below are patched.
+    apply_implicit_stringable_interfaces(&mut checker.classes);
     errors.extend(validate_deferred_declaration_defaults(
         &mut checker,
         &flattened_classes,
@@ -603,6 +634,10 @@ fn check_types_pass(
     patch_builtin_generator_signatures(&mut checker);
     patch_builtin_spl_storage_signatures(&mut checker);
     patch_magic_method_signatures(&mut checker);
+    // Again before any body is checked, now with the patched builtin and magic signatures: an
+    // object passed or returned as `Stringable` must already satisfy it, or the first pass
+    // reports an error the final pass cannot withdraw.
+    apply_implicit_stringable_interfaces(&mut checker.classes);
 
     // Every class, interface and enum is registered, and no body has been checked: a violated
     // bound is reported now, alone, instead of as whatever the instantiated body trips over.

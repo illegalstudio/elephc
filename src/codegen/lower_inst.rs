@@ -257,6 +257,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::GlobalWritten => lower_global_written(ctx, &inst),
         Op::MarkGlobalWritten => lower_mark_global_written(ctx, &inst),
         Op::ClearGlobalWritten => lower_clear_global_written(ctx, &inst),
+        Op::DetachGlobalReference => lower_detach_global_reference(ctx, &inst),
         Op::ExternGlobalLoad => lower_extern_global_load(ctx, &inst),
         Op::ExternGlobalStore => lower_extern_global_store(ctx, &inst),
         Op::IAdd => arithmetic::lower_int_binop(ctx, &inst, "add", "add"),
@@ -327,6 +328,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::MixedBox => lower_mixed_box(ctx, &inst),
         Op::MixedClone => lower_mixed_clone(ctx, &inst),
         Op::MixedUnbox => lower_mixed_unbox(ctx, &inst),
+        Op::MixedTagOf => lower_mixed_tag_of(ctx, &inst),
         Op::InvokerRefArg => lower_invoker_ref_arg(ctx, &inst),
         Op::ArrayToMixed => arrays::lower_array_to_mixed(ctx, &inst),
         Op::ArrayToPointerWords => arrays::lower_array_to_pointer_words(ctx, &inst),
@@ -397,6 +399,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
             objects::lower_dynamic_object_new_without_constructor_mixed(ctx, &inst)
         }
         Op::CallablePtr => builtins::pointers::lower_elephc_callable_ptr(ctx, &inst),
+        Op::CallableReceiver => callables::lower_callable_receiver(ctx, &inst),
         Op::NormalizeCallable => builtins::pointers::lower_elephc_normalize_callable(ctx, &inst),
         Op::PdoAdapterAddr => builtins::pointers::lower_elephc_pdo_adapter_addr(ctx, &inst),
         Op::DynamicClassIsAbstract => objects::lower_dynamic_class_is_abstract(ctx, &inst),
@@ -440,6 +443,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::LoadStaticLocal => static_locals::lower_load_static_local(ctx, &inst),
         Op::StoreStaticLocal => static_locals::lower_store_static_local(ctx, &inst),
         Op::InitStaticLocal => static_locals::lower_init_static_local(ctx, &inst),
+        Op::LoadStaticLocalRefCell => static_locals::lower_load_static_local_ref_cell(ctx, &inst),
         Op::StaticLocalUninitialized => {
             static_locals::lower_static_local_uninitialized(ctx, &inst)
         }

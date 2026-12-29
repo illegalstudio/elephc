@@ -31,7 +31,7 @@ pub(super) fn lower_builtin_throwable_new(
     // exception synthesized by an optimizer pass, say) degrades to zero rather than to a guess.
     // Injected prelude code has a synthetic span; php attributes those throws to the user call
     // site published in `_php_diagnostic_line` before entering the prelude helper.
-    let creation_line = inst.span.map_or(0, |span| span.line);
+    let creation_line = inst.span.map_or(0, |span| span.reported_line());
     let runtime_line = inst.span.is_some_and(|span| !span.is_from_source());
     emit_throwable_allocation(ctx, class_id, creation_line, runtime_line);
     preserve_throwable_for_init(ctx);
@@ -39,6 +39,8 @@ pub(super) fn lower_builtin_throwable_new(
     emit_throwable_code_field(ctx, inst.operands.get(1).copied())?;
     emit_throwable_previous_field(ctx, inst.operands.get(2).copied())?;
     restore_throwable_after_init(ctx);
+    // The object is complete here, so a heap walk during the capture never meets an unset field.
+    abi::emit_call_label(ctx.emitter, "__rt_throwable_capture_trace");
     store_if_result(ctx, inst)
 }
 
@@ -113,7 +115,8 @@ fn throwable_inherits_only_builtin_storage_and_constructor(class_info: &ClassInf
 /// Compact Throwable payload bytes: class_id + message(16) + code(16) + previous(16).
 const THROWABLE_COMPACT_PAYLOAD_SIZE: u64 = 56;
 
-/// Stamps ordinary Throwable metadata outside every PHP-visible property slot.
+/// Stamps ordinary Throwable metadata outside every PHP-visible property slot and records the
+/// stack trace, before a user constructor can add its own frame. `object_reg` survives.
 pub(super) fn emit_regular_throwable_creation_line(
     ctx: &mut FunctionContext<'_>,
     source: ValueId,
@@ -126,7 +129,7 @@ pub(super) fn emit_regular_throwable_creation_line(
     let creation_line = ctx.function.value(source).and_then(|value| {
         let ValueDef::Instruction { inst, .. } = value.def else { return None };
         ctx.function.instruction(inst)?.span
-    }).map_or(0, |span| span.line);
+    }).map_or(0, |span| span.reported_line());
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x9", i64::from(creation_line));
@@ -138,6 +141,10 @@ pub(super) fn emit_regular_throwable_creation_line(
             ));                                                                 // preserve construction metadata across property writes
         }
     }
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_reg_move(ctx.emitter, result_reg, object_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_throwable_capture_trace");
+    abi::emit_reg_move(ctx.emitter, object_reg, result_reg);
 }
 
 /// Allocates a compact Throwable payload and stamps its heap kind, class id and creation line.

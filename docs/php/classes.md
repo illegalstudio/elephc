@@ -108,7 +108,13 @@ The compiler injects the following interfaces, available without any
 | `Throwable` | `getMessage(): string`, `getCode(): int`, `getFile(): string`, `getLine(): int`, `getTrace(): array`, `getTraceAsString(): string`, `getPrevious(): ?Throwable`, `__toString(): string` |
 
 `count($obj)` automatically dispatches to `Countable::count()` when
-`$obj` is an instance of a class implementing `Countable`.
+`$obj` is an instance of a class implementing `Countable`. The runtime class
+decides for an `object`, any interface-typed value (`Countable $c`, an
+interface extending it, or an `Iterator $it` holding an `ArrayIterator`), and a
+non-final class-typed value that is not statically `Countable` (a base-class
+parameter holding a `Countable` subclass): it is counted when its runtime class
+implements `Countable`, and throws PHP's `TypeError` naming that runtime class
+otherwise.
 
 User classes cannot implement `Throwable` directly, matching PHP. Extend
 `Exception` or `Error` instead; user interfaces may extend `Throwable`, and
@@ -125,7 +131,11 @@ or property holding it. This holds for variables, `$this`, instance and static
 properties declared with an `ArrayAccess` class type, and call results; a nullable
 receiver holding `null` is empty without either call. A nullable static
 property (`static ?Box $box`) is read as a plain value, so `empty()` on it goes
-straight to `offsetGet()`.
+straight to `offsetGet()`. `$obj[$key] ?? $default`, `$obj[$key] ??= $value` and
+the inner subscripts of an `isset()`, `empty()` or `??` chain
+(`$obj['a']['b'] ?? $default`) read the offset the same way: `offsetExists()`
+first, and `offsetGet()` only when it answers `true`, so a missing `WeakMap` key
+gives the default instead of throwing.
 
 `Serializable` supports legacy opaque `C:` serialization payloads. Modern
 `__serialize` / `__unserialize` hooks take precedence when present. See
@@ -606,7 +616,7 @@ $counter->value = 3;
 echo $value;           // 3
 ```
 
-By-reference promoted parameters may also have defaults. If no argument is passed, elephc creates a private reference cell for the default value; if a variable is passed, the promoted property aliases that variable. Exact `mixed` promoted references own their shared storage, so the object can outlive the caller's local scope. Native and eval aliases of these Mixed properties preserve writes across inherited constructors, clone and unset. `readonly` by-reference promoted properties are rejected at compile time because construction would have to bind an indirect mutable alias to a readonly slot.
+By-reference promoted parameters may also have defaults. If no argument is passed, elephc creates a private reference cell for the default value; if a variable is passed, the promoted property aliases that variable. Exact `mixed` promoted references own their shared storage, so the object can outlive the caller's local scope. Native and eval aliases of these Mixed properties preserve writes across inherited constructors, clone and unset. A `readonly` by-reference promoted property (declared `readonly` or in a `readonly` class) compiles as in PHP, and constructing the object throws a catchable `Error: Cannot indirectly modify readonly property C::$p` when the constructor reaches that parameter's binding, before the constructor body runs.
 
 ## Instance methods and $this
 Virtual dispatch for overrides.
@@ -844,6 +854,7 @@ $class = "Calculator";
 echo $class::version();           // 1.0 — dynamic static call
 $static = "version";
 echo $class::$static();           // 1.0 — both class and method dynamic
+echo $calc::version();            // 1.0 — static call on an object's runtime class
 ```
 
 `$obj->$name(...)` and `$class::$name(...)` are equivalent to `call_user_func([$obj, $name], ...)` / `call_user_func([$class, $name], ...)`. A dynamic method name on a literal class also works (`ClassName::$name(...)`). Arguments are forwarded positionally. Nullsafe dynamic method calls (`$obj?->$name(...)` and `$obj?->{$expr}(...)`) short-circuit like other `?->` chains: if the receiver is `null`, the method-name expression and arguments are not evaluated and the result is `null`. **Named arguments are rejected** in dynamic calls because the target method — and therefore its parameter names — is not known at compile time.
@@ -879,7 +890,7 @@ Rules:
 - `new readonly class { ... }` is supported.
 
 ## Override rules
-An override, an interface implementation, or an interface redeclaring a parent interface's method keeps every inherited parameter position: same pass-by-reference positions, same default layout, same variadic shape. As in PHP, an instance method may append trailing optional parameters:
+An override, an interface implementation, or an interface redeclaring a parent interface's method keeps every inherited parameter position: same pass-by-reference positions and same variadic shape. An inherited optional parameter must stay optional. As in PHP, a required parameter may become optional, and an instance method may append trailing optional parameters:
 
 ```php
 <?php
@@ -889,9 +900,15 @@ class Container implements PsrContainer {
 }
 function fetch(PsrContainer $c) { return $c->get("svc"); }
 echo fetch(new Container()); // svc:1
+
+interface Scaler { public function scale(int $by): int; }
+class Doubler implements Scaler {
+    public function scale(int $by = 2): int { return 10 * $by; }
+}
+echo (new Doubler())->scale(); // 20
 ```
 
-An interface extending both the widening interface and the narrower one keeps the wider declaration when the widening parent is listed first (`interface K extends J, I`); PHP rejects the reverse order, and so does elephc. A call through the narrower parent or interface gets the override's defaults, and `func_num_args()` counts only the arguments the caller passed. Not yet supported: a widened override that calls `func_num_args()`/`func_get_args()` when an inherited parameter is optional and the parent method or interface does not count its own arguments, appending optional parameters to a static method, appending a variadic parameter, making an inherited required parameter optional, and calling a widened method on a `mixed`/untyped receiver whose candidate classes disagree on the parameter count (the call reports a member call on `null`).
+An interface extending both the widening interface and the narrower one keeps the wider declaration when the widening parent is listed first (`interface K extends J, I`); PHP rejects the reverse order, and so does elephc. A call through the narrower parent or interface gets the override's defaults, and `func_num_args()` counts only the arguments the caller passed. Not yet supported: a widened override that calls `func_num_args()`/`func_get_args()` when an inherited parameter is optional and the parent method or interface does not count its own arguments, appending optional parameters to a static method, appending a variadic parameter, making a required parameter of a static or magic method optional when it is untyped or changes storage type (`int $a` to `?int $a = null`) or when the program uses `eval()`, a backtrace, or `func_get_args()` in that method, and calling a widened method on a `mixed`/untyped receiver whose candidate classes disagree on the parameter count (the call reports a member call on `null`).
 
 ## Traits
 Flattened at compile time. Support: `use Trait;`, multiple traits, `insteadof`, `as`, trait properties, static trait methods.
@@ -977,7 +994,7 @@ Pure and backed enums. Every case exposes the read-only `->name` property (the c
 
 As in PHP 8.2+, a backed case value may be a constant expression rather than a literal: a global `const` (also one declared later in the file or in a `require_once`d file), a class or interface constant (including one inherited from a parent class or implemented interface), and concatenation, arithmetic, bitwise shifts, or a constant ternary over them, for example `case Orders = API_PREFIX . "orders";` or `case NotFound = HttpCodes::BASE_ERROR + 4;`. The value is folded at compile time and must produce the backing type: an `int` constant cannot back a `string` enum (`Enum case type int does not match enum backing type string`, as in PHP), and folded duplicates are rejected like literal duplicates (`Duplicate value in enum E for cases A and B`). Not yet folded, and reported as `Enum case value E::A cannot be evaluated at compile time`: the enum's own constants (`self::X`), constants of an enum declared later in the file, runtime `define()` constants, float operands in a concatenation, and enum-case property reads such as `Other::Case->value`.
 
-Like PHP, an `int`-backed enum's `::from()` / `::tryFrom()` accept a numeric string and coerce it to the integer backing value (`Color::from("2")` returns `Color::Green`). A numeric string with no matching case throws `ValueError`; a non-numeric string (e.g. `"x"`, `"1abc"`, `"0x1"`, `"INF"`, or `"NAN"`) throws `TypeError`, matching PHP's coercive typing.
+Like PHP, an `int`-backed enum's `::from()` / `::tryFrom()` accept a numeric string and coerce it to the integer backing value (`Color::from("2")` returns `Color::Green`). A numeric string with no matching case throws `ValueError`; a non-numeric string (e.g. `"x"`, `"1abc"`, `"0x1"`, `"INF"`, or `"NAN"`) throws `TypeError`, matching PHP's coercive typing, and so does a numeric string outside the `int` range (`"9223372036854775808"`, `"1e999"`).
 
 A dynamically-typed (`mixed`) argument — such as a `foreach` value or an untyped parameter — is also accepted and coerced on its runtime type: an integer or numeric string resolves (or throws `ValueError`), a float truncates, a bool/null coerces, and an array/object/resource/closure throws `TypeError` naming the given type (objects report `object` rather than the class name).
 
@@ -1024,6 +1041,8 @@ Rules:
 - Instance methods may use `$this` (the case), `match ($this)`, the case `$this->name`, the backing `$this->value`, and `self::CONST`.
 - Static methods dispatch like class static methods and can act as factories.
 - An enum can `implements` one or more interfaces and be used through them.
+- Magic methods other than `__call()`, `__callStatic()` and `__invoke()` are rejected in an
+  enum, also when a trait provides them, as in PHP.
 - Calls through an enum interface bind runtime array unpacks against the selected
   implementation's parameter names and defaults. Supplied values are type-checked
   before later missing arguments, including static unpacks with numeric or named
@@ -1373,6 +1392,8 @@ Rules and notes:
   allowed (PHP calls it regardless), so it may be `public`, `protected`, or
   `private`.
 - A subclass without its own `__destruct` inherits its parent's.
+- Calling `$obj->__destruct()` explicitly runs it like any other method and
+  returns what it returns. When the runtime calls it, that result is discarded.
 - Taking a temporary copy of `$this` inside the destructor is safe; the object
   is not freed twice.
 - Objects that form a reference cycle (e.g. `$a->next = $b; $b->next = $a;`) are
@@ -1932,6 +1953,7 @@ Constants are inherited from parents and implemented interfaces (transitively). 
 ## Limitations
 - A missing instance method on a `final` class is a compile-time `Undefined method` error, where PHP raises a runtime `Error`. A non-final class accepts the call and raises at run time.
 - A call to an instance method that the static ancestor does not declare, when descendants declare it only privately or protectedly, raises PHP's catchable `Error` naming one such descendant instead of the runtime class. A public descendant method, or a descendant `__call()`, still dispatches on the runtime class.
+- Runtime dispatch on a boxed or ancestor-typed receiver does not check visibility: when one class declares the method publicly and the runtime class declares it private or protected, or when the receiver is `mixed`, the hidden method runs where PHP raises `Error: Call to private method X::m() from global scope`.
 - `readonly static` properties are rejected to match PHP. Static properties in a `readonly class` are still mutable.
 - Backed property hooks may read and write their own backing slot.
 - `unset()` is supported on typed declared properties, including object-owned reference cells (the property becomes uninitialized and surviving aliases keep their detached value), untyped fixed properties selected by reachable removal paths (the slot carries an internal removed marker), and dynamic properties (`stdClass`, undeclared names on `#[AllowDynamicProperties]` classes, where the entry is removed). It is rejected on borrowed or untyped reference-property slots, packed fields, and dynamic names of a class that also declares `__unset()`. See "`unset()` limitations" above.

@@ -60,11 +60,9 @@ echo $s[0][5], $s[1][9], "|", $m[0][3], $m[0]["k"], $m[1][7];
     assert_eq!(out, "12|xyz");
 }
 
-/// String VALUES work, which is what the indexed helpers cannot do.
-///
-/// An indexed `array<string>` still reports unsupported here (issue #675): its 16-byte
-/// `{pointer, length}` slots do not fit the pointer-sized chunk helpers. Building hash chunks
-/// sidesteps that, so the associative path carries string values in both modes.
+/// String VALUES work on the associative path in both modes. An indexed `array<string>` stays
+/// refused at AOT lowering (its 16-byte `{pointer, length}` slots do not fit the pointer-sized
+/// chunk helpers), so building hash chunks is what carries string values here.
 #[test]
 fn test_assoc_chunk_carries_string_values() {
     let out = compile_and_run(

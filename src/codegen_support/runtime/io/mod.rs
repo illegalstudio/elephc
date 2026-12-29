@@ -20,6 +20,7 @@ pub(crate) const MIN_WRAPPER_SCHEME_LEN: usize = 2;
 
 mod basename;
 mod backtrace_arg;
+mod backtrace_variadic;
 mod cstr;
 mod csv_controls;
 mod csv_parse;
@@ -50,6 +51,7 @@ mod http_response;
 mod response_metadata;
 mod php_input;
 mod stdout_write;
+mod stream_write_notice;
 mod ob_buffer;
 mod ob_pop;
 mod ob_process;
@@ -97,6 +99,10 @@ mod stream_decode_buffer;
 mod stream_filter;
 mod stream_inflate;
 mod stream_inner_sources;
+pub(crate) mod include_open;
+pub(crate) mod include_read;
+pub(crate) mod url_password;
+pub(crate) mod ob_handler_fatal;
 mod stream_php_filter;
 mod stream_url_contents;
 mod fsockopen;
@@ -125,6 +131,7 @@ mod stream_socket_client;
 mod pclose;
 mod popen;
 mod opendir;
+mod directory_object;
 mod readdir;
 mod closedir;
 mod rewinddir;
@@ -166,6 +173,9 @@ mod var_dump_walk;
 
 pub(crate) use basename::emit_basename;
 pub(crate) use backtrace_arg::emit_backtrace_print_arg;
+pub(crate) use backtrace_variadic::{
+    emit_backtrace_print_variadic, VARIADIC_BOXED, VARIADIC_NAMED_ONLY, VARIADIC_SENSITIVE,
+};
 pub(crate) use cstr::emit_cstr;
 pub(crate) use disk_space::emit_disk_space;
 pub(crate) use dirname::emit_dirname;
@@ -192,6 +202,7 @@ pub(crate) use fwrite::emit_fwrite;
 pub(crate) use http_response::{emit_flush, emit_header, emit_http_response_code};
 pub(crate) use php_input::emit_php_input;
 pub(crate) use stdout_write::emit_stdout_write;
+pub(crate) use stream_write_notice::emit_stream_write_notice;
 pub(crate) use phar_read::emit_phar_read;
 pub(crate) use fopen_php_url::emit_fopen_php_url;
 pub(crate) use phar_write::emit_phar_write;
@@ -235,8 +246,12 @@ pub(crate) use stream_decode_buffer::emit_stream_decode_buffer;
 pub(crate) use stream_filter::emit_apply_stream_filter;
 pub(crate) use stream_inflate::emit_stream_inflate;
 pub(crate) use stream_inner_sources::emit_stream_inner_sources;
+pub(crate) use include_open::emit_include_open;
+pub(crate) use include_read::emit_include_read;
+pub(crate) use url_password::emit_url_password;
+pub(crate) use ob_handler_fatal::emit_ob_handler_fatal;
 pub(crate) use stream_php_filter::emit_stream_php_filter;
-pub(crate) use stream_url_contents::{emit_stream_url_contents, emit_stream_url_data};
+pub(crate) use stream_url_contents::{emit_stream_url_contents, emit_stream_url_data, FLAG_INCLUDE};
 pub(crate) use fsockopen::emit_fsockopen;
 pub(crate) use ftp::emit_ftp;
 pub(crate) use http::emit_http;
@@ -264,6 +279,7 @@ pub(crate) use stream_socket_client::emit_stream_socket_client;
 pub(crate) use pclose::emit_pclose;
 pub(crate) use popen::emit_popen;
 pub(crate) use opendir::emit_opendir;
+pub(crate) use directory_object::{emit_directory_object, emit_directory_object_data};
 pub(crate) use readdir::emit_readdir;
 pub(crate) use closedir::emit_closedir;
 pub(crate) use rewinddir::emit_rewinddir;
@@ -321,7 +337,7 @@ pub(crate) use print_r_buffer::{
 };
 pub(crate) use ob_buffer::{
     emit_ob_append, emit_ob_contents, emit_ob_flush_all, emit_ob_gated_ops, emit_ob_get_pop_ops,
-    emit_ob_pop_free, emit_ob_process_and_write, emit_ob_queries, emit_ob_start,
+    emit_ob_pop_free, emit_ob_process_and_write, emit_ob_queries, emit_ob_start, OB_MAX_LEVELS,
 };
 pub(crate) use ob_handler::{
     emit_ob_apply_handler, emit_ob_eval_trampoline, emit_ob_invoke_descriptor,

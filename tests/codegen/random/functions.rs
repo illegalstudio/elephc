@@ -483,6 +483,30 @@ array_rand(): Argument #2 ($num) must be between 1 and the number of elements in
     );
 }
 
+/// A runtime-selected `array_rand` name reports a bool argument as `true`/`false`, like
+/// PHP 8.3+'s `zend_zval_value_name()`.
+#[test]
+fn test_random_array_rand_runtime_selected_bool_argument() {
+    let out = compile_and_run(
+        r#"<?php
+$f = 'array_' . 'rand';
+foreach ([true, false] as $v) {
+    try {
+        $f($v);
+    } catch (TypeError $e) {
+        echo $e->getMessage(), "
+";
+    }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "array_rand(): Argument #1 ($array) must be of type array, true given\n\
+array_rand(): Argument #1 ($array) must be of type array, false given\n"
+    );
+}
+
 /// Generated `array_rand` calls clean up their hidden collector in capture mode.
 #[test]
 fn test_random_array_rand_generated_calls_release_collector() {

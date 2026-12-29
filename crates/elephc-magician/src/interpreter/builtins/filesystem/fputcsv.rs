@@ -80,8 +80,6 @@ pub(in crate::interpreter) fn eval_fputcsv_result(
         None => b"\n".to_vec(),
     };
     let output = super::csv::eval_format_csv_record(fields, controls, &eol, values)?;
-    match context.stream_resources_mut().write(id, &output) {
-        Some(written) => values.int(i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?),
-        None => values.bool_value(false),
-    }
+    let outcome = context.stream_resources_mut().write_reporting_errno(id, &output);
+    eval_stream_write_outcome("fputcsv", id, output.len(), outcome, None, context, values)
 }

@@ -14,8 +14,10 @@ sidebar:
 | `time()` | `time(): int` | Unix timestamp |
 | `microtime()` | `microtime($as_float = false): string\|float` | Current time with microsecond precision. Returns the `"0.NNNNNNNN SSSSSSSSSS"` string (fractional microseconds as 8 digits, a space, then Unix seconds) by default or when `$as_float` is `false`; returns seconds as a `float` when `$as_float` is `true`. A non-literal flag yields `string\|float` (boxed `Mixed`), resolved at runtime. |
 | `hrtime()` | `hrtime($as_number = false): array\|int` | High-resolution monotonic time (`CLOCK_MONOTONIC`). Returns `[seconds, nanoseconds]`, or the total nanoseconds as an int when `$as_number` is true — for benchmarking elapsed time. |
-| `sleep()` | `sleep($seconds): int` | Sleep for seconds |
-| `usleep()` | `usleep($microseconds): void` | Sleep for microseconds |
+| `sleep()` | `sleep($seconds): int` | Sleep for seconds; a negative value throws `ValueError` (`must be greater than or equal to 0`), as in PHP |
+| `usleep()` | `usleep($microseconds): void` | Sleep for microseconds; a negative value throws the same `ValueError` |
+| `time_nanosleep()` | `time_nanosleep(int $seconds, int $nanoseconds): array\|bool` | Sleep for seconds and nanoseconds and answer `true`; a signal handler that interrupts the sleep makes it answer the time left as `["seconds" => ..., "nanoseconds" => ...]`. A negative value throws `ValueError` (`must be greater than or equal to 0`), and a nanosecond count past 999999999 throws php-src's `Nanoseconds was not in the range 0 to 999 999 999 or seconds was negative` |
+| `time_sleep_until()` | `time_sleep_until(float $timestamp): bool` | Sleep until a Unix timestamp with a fraction of a second and answer `true`, sleeping on after a signal handler interrupts it; a time already past warns (`must be greater than or equal to the current time`) and answers `false`, and NaN, an infinity, a negative value or one past `18446744073` throws `ValueError`. Both bind their arguments by PHP's `int` and `float` rules, `TypeError`, deprecations and `declare(strict_types=1)` included |
 | `getenv()` | `getenv($name = null, $local_only = false): string\|array\|false` | Get one environment variable, or — with no argument — the whole environment as a string-keyed array. Answers `false` for a name that is not set, and `""` for one set to the empty string. `$local_only` is accepted and has no effect: there is no environment here separate from the process's |
 | `getopt()` | `getopt(string $short_options, array $long_options = [], &$rest_index = null): array\|false` | Parse the program's command-line options the way php-src does: `a` is a flag, `a:` takes a value, `a::` an optional one that must be attached. Answers the options found and sets `$rest_index` to the index of the first argument left unparsed; see [`getopt()`](#getopt) |
 | `putenv()` | `putenv($assignment): bool` | Set an environment variable (`KEY=VALUE`), or remove it when the argument has no `=`. Answers the platform's own status, so `false` when libc refuses the change |
@@ -24,6 +26,19 @@ sidebar:
 | `constant()` | `constant($name): mixed` | Value of a global constant named by a string literal. AOT has no runtime constant table, so a dynamic name, a `Foo::BAR` class constant, and an unknown name are compile errors |
 | `php_uname()` | `php_uname($mode = "a"): string` | Get system information from the target runtime |
 | `getmypid()` | `getmypid(): int` | The current process ID, read from `getpid()` on every call, so a `pcntl_fork()` child reports its own id |
+| `getmyuid()` | `getmyuid(): int\|false` | The owner of the script. php-src describes the script file it runs; a compiled program's script is its executable, the file `PHP_BINARY` names, which is stat'ed once, on the first call to any of these five functions. When that fails, the process's real user id, as in php-src |
+| `getmygid()` | `getmygid(): int\|false` | The group of the script (the executable), with the process's real group id when it cannot be stat'ed |
+| `getmyinode()` | `getmyinode(): int\|false` | The inode of the script (the executable), or `false` when it cannot be stat'ed |
+| `getlastmod()` | `getlastmod(): int\|false` | The modification time of the script (the executable) as a Unix timestamp, or `false` when it cannot be stat'ed or the time is before 1970, as in php-src |
+| `get_current_user()` | `get_current_user(): string` | The name of the script's owner from the user database (`getpwuid_r()`), or `""` when the executable cannot be stat'ed or its owner has no entry. |
+| `getrusage()` | `getrusage(int $mode = 0): array\|false` | The resource usage of the process, or of its waited-for children when `$mode` is `1`, as php-src's seventeen `ru_*` integer entries in its order. `$mode` binds by PHP's `int` rules, `TypeError`, deprecations and `declare(strict_types=1)` included |
+| `sys_getloadavg()` | `sys_getloadavg(): array\|false` | The system load averages over 1, 5 and 15 minutes as a list of three floats, or `false` when `getloadavg()` fails |
+| `chroot()` | `chroot(string $directory): bool` | Change the root directory of the process to `$directory`, then move into it with `chdir("/")`, and answer `true`. When either step fails it warns `chroot(): <reason> (errno <n>)` with the system's error text and answers `false`; only a privileged process may change its root. A NUL byte in the path throws `ValueError`. PHP's CLI offers this function, while its web SAPIs do not |
+| `cli_set_process_title()` | `cli_set_process_title(string $title): bool` | Set the process title that `ps` and `top` show, as PHP's CLI does on Linux and macOS: the title overwrites the area of the program's argument and environment strings, and NUL bytes pad the rest. A title that does not fit warns `cli_set_process_title had an error: Too long` and answers `false`; with `--php-version` 8.4 or lower it is shortened to fit, and it ends at a NUL byte, as in those versions. The arguments and the environment move to copies first, so `$argv`, `getopt()` and `getenv()` keep their values. PHP prepares the area at startup; elephc prepares it at the first title call, so a variable that `putenv()` replaced earlier can leave a shorter area |
+| `cli_get_process_title()` | `cli_get_process_title(): ?string` | The title set last, or `""` before any. When the program has no argument area (a library build), it warns `cli_get_process_title had an error: Not initialized correctly` and answers `null` |
+| `openlog()` | `openlog(string $prefix, int $flags, int $facility): true` | Open the connection to the system logger: `$prefix` starts every entry, `$flags` combines the `LOG_*` options (`LOG_PID`, `LOG_PERROR`, `LOG_NDELAY`, ...), and `$facility` is a `LOG_*` facility (`LOG_USER`, `LOG_LOCAL0`, ...). The C library reads the prefix up to a NUL byte; with `--php-version 8.6` a NUL byte throws `ValueError` |
+| `syslog()` | `syslog(int $priority, string $message): true` | Send `$message` to the system logger at a `LOG_*` priority (`LOG_ERR`, `LOG_WARNING`, ...). Each line of the message is one entry, and the other control bytes are written as `\xNN`, as PHP's default `syslog.filter=no-ctrl` does. When no `openlog()` opened the log, the first `syslog()` opens it with the prefix `php` and the facility `LOG_USER`, as PHP 8.5.13 and later do; with `--php-version` 8.1 to 8.3 the C library opens it under the name of the program, with the options and facility of the last `openlog()`, and with 8.0 the message ends at a NUL byte, as in those versions |
+| `closelog()` | `closelog(): true` | Close the connection to the system logger; the next `syslog()` opens it again as described above. A program, or a `--web` request, that opened the log closes it when it ends; with `--php-version 8.0` the log stays open for the next request of the worker, as in that version |
 | `phpcredits()` | `phpcredits(int $flags = CREDITS_ALL): bool` | Print PHP 8.5's credits as the PHP CLI does, and return `true`. The `CREDITS_*` flags select the sections (bit 128 selects the websites team, which has no constant), and `CREDITS_FULLPAGE` adds nothing in text form. The text form is printed under `--web` too, as `phpinfo()` prints its table. Not available inside `eval()` |
 | `phpversion()` | `phpversion(?string $extension = null): string\|false` | Get the targeted PHP language version, or one extension's version (`false` if it is not loaded) |
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
@@ -33,8 +48,13 @@ sidebar:
 | `ini_alter()` | `ini_alter(string $option, string\|int\|float\|bool\|null $value): string\|false` | php-src's alias of `ini_set()`: the injected `ini_set()` answers it |
 | `ini_parse_quantity()` | `ini_parse_quantity(string $shorthand): int` | Parse an INI byte quantity (`128M`, `0x10K`, `-1`) exactly as php-src's `zend_ini_parse_quantity()` does: prefixes, signs, whitespace, `k`/`m`/`g` multipliers and the overflow result, with php-src's `Invalid quantity …` warnings for what it reads leniently |
 | `parse_ini_string()` | `parse_ini_string(string $ini_string, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array\|false` | Parse ini text with php-src's scanner and grammar: sections, `name[]` and `name[key]` arrays, quoted strings, constants, `${NAME}` references, `\|` `&` `^` `~` `!` expressions, and the `INI_SCANNER_NORMAL`, `INI_SCANNER_RAW` and `INI_SCANNER_TYPED` modes. A syntax error warns with php-src's text and line and answers `false`. `$process_sections` and `$scanner_mode` bind by PHP's parameter rules, also for a value known only at run time: an array, an object or a resource (under `declare(strict_types=1)`, anything but a bool or an int) throws `TypeError`, and a coercive `null` binds after PHP's "Passing null" deprecation; see [`parse_ini_string()`](#parse_ini_string) |
+| `parse_ini_file()` | `parse_ini_file(string $filename, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array\|false` | Parse an ini file with the same scanner and grammar as `parse_ini_string()`, after opening it as PHP's `include` opens a file: through `include_path`, then beside the running script, and through the `php://`, `compress.zlib://`, `compress.bzip2://`, `php://filter/` and `phar://` wrappers, while URL wrappers are refused as under `allow_url_include=0`; see [`parse_ini_file()`](#parse_ini_file) |
+| `highlight_string()` | `highlight_string(string $string, bool $return = false): string\|true` | Print PHP source as HTML coloured by the `highlight.*` directives, as PHP's `zend_highlight()` writes it, and answer `true`; with `$return`, answer that HTML instead. See [Source highlighting](#source-highlighting) |
+| `highlight_file()` | `highlight_file(string $filename, bool $return = false): string\|bool` | `highlight_string()` for a file opened as PHP's `include` opens it, past a leading `#!` line; `false` and a `Failed opening '…' for highlighting` warning when it cannot be opened |
+| `show_source()` | `show_source(string $filename, bool $return = false): string\|bool` | Alias of `highlight_file()`, whose diagnostics name `show_source()` |
+| `php_strip_whitespace()` | `php_strip_whitespace(string $filename): string` | The file's source without comments, each run of whitespace folded into one space, as PHP's `zend_strip()` writes it; `""` when the file cannot be opened |
 | `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
-| `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
+| `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive changes only where `parse_ini_file()`, `highlight_file()`, `show_source()` and `php_strip_whitespace()` look for a file |
 | `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
 | `assert()` | `assert(mixed $assertion, Throwable\|string\|null $description = null): bool` | Check an assertion while `zend.assertions` is above 0: `true` when it holds; otherwise a Throwable description is thrown as it is, and the call throws `AssertionError` (the description, or the source of the assertion), warns `assert(): … failed` and returns `false`, or ends the program, as `assert.exception`, `assert.warning` and `assert.bail` say. The description binds first, so an array, a resource, a Closure or an object without `__toString()` (under `strict_types`, anything but a string, a Throwable or null) throws `TypeError` even when the assertion holds. See the assertion directives below |
 | `assert_options()` | `assert_options(int $option, mixed $value = null): mixed` | Deprecated since PHP 8.3. Read an `ASSERT_*` directive as an int (the callback as itself) and, with `$value`, store the new value as the directive's text, without the `ini_set()` deprecation. Any other option throws `ValueError` |
@@ -71,6 +91,43 @@ flags to print only some sections:
 <?php
 // "PHP Credits", then the PHP Group and the Quality Assurance team.
 phpcredits(CREDITS_GROUP | CREDITS_QA);
+```
+
+`time_nanosleep()` sleeps once and answers the time left when a signal handler cuts the
+sleep short; `time_sleep_until()` sleeps on to its target:
+
+```php
+<?php
+// A quarter of a second, then true: no signal arrived.
+var_dump(time_nanosleep(0, 250000000));
+// Wakes half a second from now; a time already past warns and answers false.
+var_dump(time_sleep_until(microtime(true) + 0.5));
+```
+
+`cli_set_process_title()` renames the process for `ps` and `top`, and `chroot()` confines
+it to a directory tree when it runs with the privilege to do so:
+
+```php
+<?php
+// ps now lists this process as "worker: idle".
+if (cli_set_process_title("worker: idle")) {
+    echo cli_get_process_title(), "\n"; // worker: idle
+}
+// Without the privilege, or without the directory, chroot() warns with the system's
+// reason (silenced here by @) and answers false.
+var_dump(@chroot("/srv/jail"));
+```
+
+`openlog()` names the entries `syslog()` sends to the system logger; `LOG_PERROR` also
+copies them to stderr:
+
+```php
+<?php
+openlog("billing", LOG_PID | LOG_PERROR, LOG_LOCAL0);
+syslog(LOG_WARNING, "invoice 42 is overdue");
+// Two entries: "retrying" and "attempt 2\x09of 3", the tab written as \x09.
+syslog(LOG_INFO, "retrying\nattempt 2\tof 3");
+closelog();
 ```
 
 ## The environment and the CLI superglobals
@@ -176,24 +233,11 @@ global variable $name`; `isset()` and `??` remain silent. `unset($GLOBALS['name'
 removes the binding, and `global $name` creates it with a `null` payload.
 
 A fully dynamic key (`$GLOBALS[$name]`) is rejected at compile time because the
-program-global symbols are selected by compile-time name. Nested element writes
-such as `$GLOBALS['a'][0] = ...` still use the projected snapshot and do not
-write back. `$GLOBALS` is not listed by `get_defined_vars()`, matching its special
-engine role rather than a normal variable.
-
-#### Known limitation
-
-Reading an **element** of the nested `$_SERVER['argv']` does not work: the index
-returns a raw pointer as an `int` and `foreach` over it iterates zero times, while
-`count($_SERVER['argv'])` is correct. This is a general limitation of a typed
-array held inside a `mixed` value rather than anything specific to `argv`, and it
-predates the CLI superglobals. Read `$argv` directly, which is unaffected:
-
-```php
-foreach ($argv as $i => $arg) {   // correct
-    echo $i, ": ", $arg, "\n";
-}
-```
+program-global symbols are selected by compile-time name. Nested element writes,
+appends, compound assignments and `unset()` through a literal key
+(`$GLOBALS['a'][0] = ...`) update the global array in place. `$GLOBALS` is not
+listed by `get_defined_vars()`, matching its special engine role rather than a
+normal variable.
 
 ### `getopt()`
 
@@ -266,6 +310,138 @@ $config = parse_ini_string($ini, true, INI_SCANNER_TYPED);
 **Known incompatibility:** the constants are the ones the compilation knows, so a constant
 `define()` gives a value only at run time reads as its name, and a constant defined after the
 call is already known before it.
+
+### `parse_ini_file()`
+
+`parse_ini_file()` parses a file with `parse_ini_string()`'s scanner and grammar, so the
+sections flag, the scanner modes, constants and `${NAME}` references behave the same. It opens
+the file the way PHP's `include` opens one, so a relative name does not depend on the working
+directory alone:
+
+```php
+// config/app.ini sits beside this script; profiles/ is on the include_path.
+$settings = parse_ini_file("config/app.ini", true, INI_SCANNER_TYPED);
+set_include_path(__DIR__ . "/profiles" . PATH_SEPARATOR . get_include_path());
+$profile = parse_ini_file("staging.ini", true);
+```
+
+- A plain name is looked up under each `include_path` entry, then beside the running script
+  (inside `eval()`, beside the script that runs it). A `phar://archive.phar` entry serves the
+  names inside that archive, as in PHP; a name that is a directory there (or an entry that
+  cannot be read) stops the search with a failed open, as PHP's `url_stat` makes it the
+  candidate, while an archive PHP's loader refuses is passed over. `./`, `../` and absolute names, and any
+  name while `include_path` is empty, resolve against the working directory only. A name that
+  resolves nowhere is tried against the working directory and warns `Failed to open stream:
+  No such file or directory`, naming the path as PHP does.
+- `php://memory` and `php://temp` read as an empty file, `php://stdout` and `php://stderr`
+  read the descriptor, and `php://output` answers `false`. `php://stdin`, `php://input`,
+  `php://fd/N` and a name PHP does not know warn and answer `false`, as for an include.
+- `compress.zlib://`, `compress.bzip2://` and `php://filter/` read their inner resource the
+  same way, through `include_path` and with the same refusals (an inner resource found in a
+  `phar://` `include_path` entry is a phar stream, which the compress wrappers cannot cast, as
+  in PHP); `phar://`, in any letter case, reads an entry of a phar, tar or zip archive.
+- `data:`, `http://`, `https://`, `ftp://` and `ftps://` warn `... wrapper is disabled in the
+  server configuration by allow_url_include=0`, `glob://` warns that it cannot open streams,
+  a `file://` URL with a host warns `Remote host file access not supported`, and an unknown
+  scheme warns `Unable to find the wrapper` twice before the name is tried as a path.
+- A directory or another file that is not a regular file warns `Failed to open stream` and
+  answers `false`. A read that fails raises PHP's `E_NOTICE` (`Read of N bytes failed with
+  errno=...`) and answers `false`.
+- An empty name or one holding a NUL byte throws `ValueError`, and so does a negative
+  `php://temp/maxmemory:` size.
+
+**Known incompatibilities:** a scheme registered with `stream_wrapper_register()` warns
+`Failed to open stream: operation failed` without calling the wrapper
+([#2943](https://github.com/illegalstudio/elephc/issues/2943)), a `phar://` entry that
+does not open warns `operation failed` instead of PHP's `phar error: ...` text
+([#2942](https://github.com/illegalstudio/elephc/issues/2942)), and the root of an archive
+(`phar://conf.phar`, or a path that folds to it) does not open, where PHP reads the archive's
+stub ([#2978](https://github.com/illegalstudio/elephc/issues/2978)). A call through a name
+known only at run time (`$f = $name; $f($file)`, `array_map($name, ...)`, code that
+`eval()` runs) reads the `phar://`, `compress.zlib://` and `compress.bzip2://` names only
+when the program links their readers, as it does once it calls `parse_ini_file()` with a
+name that can reach them; in any other program such a name fails to open. Like
+`file_get_contents()`, `fopen()` and `include`, `parse_ini_file()` does not apply a
+compile-time `open_basedir`, where PHP refuses a file outside it
+([#2567](https://github.com/illegalstudio/elephc/issues/2567)).
+
+### Source highlighting
+
+`highlight_string()`, `highlight_file()` and `show_source()` write PHP source as HTML the way
+PHP's `zend_highlight()` does, and `php_strip_whitespace()` writes it the way `zend_strip()`
+does. Both read the source with PHP's own scanner, so every token gets the class PHP gives it:
+
+```php
+highlight_string('<?php echo "Hi"; // greet');
+// <pre><code style="color: #000000"><span style="color: #0000BB">&lt;?php </span>
+// <span style="color: #007700">echo </span><span style="color: #DD0000">"Hi"</span>
+// <span style="color: #007700">; </span><span style="color: #FF8000">// greet</span></code></pre>
+// (one line in the real output)
+ini_set("highlight.keyword", "purple");
+$html = highlight_file(__DIR__ . "/example.php", true);
+echo php_strip_whitespace(__DIR__ . "/example.php");
+```
+
+- The colours are the `highlight.comment`, `highlight.default`, `highlight.html`,
+  `highlight.keyword` and `highlight.string` directives: PHP's defaults, or the startup values
+  `--ini` / `elephc.toml` give. `ini_set()` stores any text and answers the previous one,
+  `ini_get_all()` lists them under Core with access `7`, and, as in PHP, `ini_restore()` does
+  not change them at run time; they return to their startup values at the end of every `--web`
+  request.
+- `<`, `>`, `&` and a tab (four spaces) are escaped, and the output is written as PHP writes
+  it, one byte at a time, so a chunked output buffer sees the same writes.
+- `$return` makes the call answer the HTML instead of printing it, through an output buffer of
+  its own above the caller's; a flag known only at run time works too. `highlight_string()`
+  runs with `error_reporting()` at `E_ERROR`, as in PHP, and puts the mask back afterwards.
+- The arguments bind by PHP's parameter rules, left to right, in direct calls, through
+  callables and inside `eval()`: `$string` / `$filename` takes a `Stringable` object through
+  its `__toString()` and refuses an array or another object with a `TypeError`, a name with a
+  NUL byte is refused before `$return` binds, and `$return` converts a scalar (`null` after
+  PHP's deprecation). Under `strict_types=1` only a string and a `bool` bind.
+- A file opens as `parse_ini_file()` opens one (see [`parse_ini_file()`](#parse_ini_file)):
+  through `include_path`, beside the running script and through the same wrappers. A leading
+  `#!` line is skipped through its newline, or the whole file when it has none.
+  `highlight_string()` never skips one.
+- A file that cannot be opened warns as the open does, then `highlight_file()` and
+  `show_source()` warn `Failed opening '…' for highlighting` and answer `false`, and
+  `php_strip_whitespace()` answers `""`. Those warnings reach the caller's output even in return
+  mode, and like every stream warning they show a URL without its password
+  (`http://...@host/x`), as in PHP. An empty name or a negative `php://temp/maxmemory:` size
+  throws `ValueError` after the
+  "Failed opening" warning, which a user error handler then does not see, as in PHP; a name with
+  a NUL byte throws before any open.
+- An output callback that throws while the HTML is written does not stop it: as in PHP, the
+  call writes the rest and answers its usual result, that buffer and any user handler below it
+  pass the bytes through unchanged from then on, and the exception is discarded. In return
+  mode and in `php_strip_whitespace()` the text goes to the call's own buffer, which runs no
+  callback.
+- Return mode and `php_strip_whitespace()` inside a running output handler stop the program
+  with PHP's fatal error `highlight_string(): Cannot use output buffering in output buffering
+  display handlers` (naming the builtin called), with its location and `Stack trace:`: the open
+  buffers are dropped, the shutdown functions run and the exit status is 255. Echo mode works
+  there, its output discarded with the rest of the handler's.
+- The scanner's one warning in this mode, `Octal escape sequence overflow \400 is greater than
+  \377`, is an `E_COMPILE_WARNING`: it goes out between the tokens around it, names the calling
+  line, never reaches a user error handler, and is recorded by `error_get_last()`.
+- The four builtins work inside `eval()` and through a name known only at run time.
+
+**Known incompatibilities:** PHP opens a new `<span>` whenever a token's colour is a different
+string in memory, so two classes set to the same text by `ini_set()` with a value built at run
+time get a span each; elephc compares the colours' text and gives them one. The open shares
+`parse_ini_file()`'s limits: a scheme registered with `stream_wrapper_register()` is not called
+([#2943](https://github.com/illegalstudio/elephc/issues/2943)) and `open_basedir` is not applied
+([#2567](https://github.com/illegalstudio/elephc/issues/2567)). A diagnostic raised inside
+`eval()` names the line that runs `eval()` rather than PHP's `eval()'d code` location.
+Return mode and `php_strip_whitespace()` need an output buffer of their own, so with 64
+buffers already open (elephc's `ob_start()` limit, which PHP does not have) they throw `Error`
+`Unable to start output handler` instead of answering. The `Stack trace:` of the fatal inside
+an output handler lists the frames elephc's traces list: not the builtin's own frame nor the
+handler's `[internal function]` frame, and none at all in a program that neither throws nor
+reads a backtrace. The source is scanned into a list of four 64-bit words per token before it
+is written, charged against `memory_limit` together with the scanner's own list while it is
+built (up to 64 bytes per token at the peak). PHP writes each token as it scans it, so a source
+of many short tokens can stop with the `Allowed memory size` fatal under a limit PHP stays
+within.
 
 ## PHP version surface
 
@@ -369,6 +545,10 @@ and the reported string changes only after that restore succeeds.
 `ini_get_all()` reports it in the Core rows with access `7`. As in php-src, `ini_set()` stores
 a value that holds a NUL byte, which `set_include_path()` refuses with a `ValueError`. The
 directive returns to its startup value at the end of every `--web` request.
+
+The `highlight.*` colours are runtime-mutable through `ini_set()` and `ini_alter()`, but, as in
+php-src, `ini_restore()` leaves them as they are: php registers them without a handler, which a
+run-time restore refuses. See [Source highlighting](#source-highlighting).
 
 `max_execution_time` is runtime-mutable as well, through `set_time_limit()`, `ini_set()` and
 `ini_alter()`, and `ini_restore()` reinstalls the startup value (`0` unless `--ini
@@ -639,7 +819,7 @@ flag raises `JsonException` with code 11.
 
 Encoding rules for objects:
 
-- Classes that **implement `JsonSerializable`** dispatch to `$this->jsonSerialize()` and the returned value is encoded recursively.
+- Classes that **implement `JsonSerializable`** dispatch to `$this->jsonSerialize()` and the returned value is encoded recursively. If the serializer returns its own receiver (`$this`), the receiver's **public** properties are walked once instead of re-entering the serializer; enum self-returns expose `name` and `value` as described above.
 - Classes that **do not** implement `JsonSerializable` are encoded as a JSON object whose keys are the **public** properties (private and protected properties are skipped), in declaration order, including inherited public properties.
 
 ### Current limitations
@@ -746,17 +926,31 @@ wrappers are documented in [Streams](streams.md).
 | `readdir()` | `readdir($dir_handle): string\|false` | Read the next entry name from a directory handle (including `.` and `..`); returns `false` once every entry has been read |
 | `closedir()` | `closedir($dir_handle): void` | Close a directory handle opened by `opendir()` |
 | `rewinddir()` | `rewinddir($dir_handle): void` | Rewind a directory handle back to its first entry |
+| `dir()` | `dir($directory, $context = null): Directory\|false` | Open a directory like `opendir()` and return a `Directory` object: its readonly `path` holds the path as given and `handle` the directory stream, and `read()`, `rewind()` and `close()` act like `readdir()`, `rewinddir()` and `closedir()` on that handle. A failed open warns `dir(<path>): Failed to open directory: <reason>` (`dir()` without the path with `--php-version 8.6`) at the call's line and returns `false`; an empty path returns `false` without a warning, as in PHP. The reason is always the system's error message: the stream wrapper's own reasons that PHP gives (a failed or missing `dir_opendir()`, `php://`, an unknown scheme) are not reproduced yet ([#3229](https://github.com/illegalstudio/elephc/issues/3229)). `$directory` binds as a `string` by PHP's rules (a `Stringable` object converts), and `$context` must be a stream context or `null` (another resource, such as a file or a directory handle, throws `TypeError` as in PHP, except that any resource made inside `eval()` is still accepted ([#3234](https://github.com/illegalstudio/elephc/issues/3234))); an accepted context is not used, as for `opendir()`. A method called after the handle was closed (by `close()` or `closedir($d->handle)`) throws `TypeError`, and one called on a `Directory` made without `dir()` throws `Error`. `Directory` is final and cannot be built with `new`, cloned or serialized, as in PHP 8.5; these rules hold with an older `--php-version` too, although PHP 8.4 and earlier allow all four |
 | `glob()` | `glob($pattern): array` | Find matching files |
 | `getcwd()` | `getcwd(): string` | Current working directory |
 | `chdir()` | `chdir($directory): bool` | Change directory |
 | `tempnam()` | `tempnam($dir, $prefix): string` | Create a temporary file and return its absolute, resolved path. If creation in the supplied directory fails, emit a notice and retry in the system temporary directory. |
 | `sys_get_temp_dir()` | `sys_get_temp_dir(): string` | System temp directory |
 
+`dir()` reads a directory through an object:
+
+```php
+<?php
+$listing = dir("/etc");
+if ($listing !== false) {
+    while (($entry = $listing->read()) !== false) {
+        echo $listing->path, "/", $entry, "\n";
+    }
+    $listing->close();
+}
+```
+
 ### Null bytes in paths and commands
 
 A PHP string handed to the operating system as a C string would be silently cut at its first NUL byte, so `is_file("/etc/hosts\0.png")` would test `/etc/hosts`. elephc refuses it the way PHP does, before the string reaches libc:
 
-- **`\ValueError`** (`<fn>(): Argument #N ($param) must not contain any null bytes`, with the argument's own position and name): `file_get_contents`, `file_put_contents`, `fopen`, `file`, `readfile`, `unlink`, `mkdir`, `rmdir`, `rename`, `copy` (both arguments, checked in order), `touch`, `chmod`, `chown`, `chgrp`, `lchown`, `lchgrp`, `realpath`, `scandir`, `opendir`, `glob`, `tempnam`, `symlink`, `link`, `readlink`, `linkinfo`, `chdir`, `disk_free_space`, `disk_total_space`, `fnmatch`, `clearstatcache` (`$filename`), `stream_resolve_include_path`, `hash_file`, `exec`, `shell_exec`, `system`, `passthru`, `popen`, `gethostbyname`, `gethostbyaddr`, `getprotobyname`, `getservbyname`, `getservbyport`.
+- **`\ValueError`** (`<fn>(): Argument #N ($param) must not contain any null bytes`, with the argument's own position and name): `file_get_contents`, `file_put_contents`, `fopen`, `file`, `readfile`, `unlink`, `mkdir`, `rmdir`, `rename`, `copy` (both arguments, checked in order), `touch`, `chmod`, `chown`, `chgrp`, `lchown`, `lchgrp`, `realpath`, `scandir`, `opendir`, `dir`, `glob`, `tempnam`, `symlink`, `link`, `readlink`, `linkinfo`, `chdir`, `disk_free_space`, `disk_total_space`, `fnmatch`, `clearstatcache` (`$filename`), `stream_resolve_include_path`, `hash_file`, `exec`, `shell_exec`, `system`, `passthru`, `popen`, `gethostbyname`, `gethostbyaddr`, `getprotobyname`, `getservbyname`, `getservbyport`.
 - **`false`, no exception**: `file_exists`, `is_file`, `is_dir`, `is_readable`, `is_writable`, `is_writeable`, `is_executable`, `is_link`, `filesize`, `filemtime`, `fileatime`, `filectime`, `fileperms`, `fileowner`, `filegroup`, `fileinode`, `filetype`, `stat`, `lstat`, and the socket openers `fsockopen`, `pfsockopen`, `stream_socket_client`, `stream_socket_server` (for a NUL byte in their host or address). PHP also raises a warning for the metadata readers (`Warning: <fn>(): Filename contains null byte`; everything above except the `file_exists`/`is_*` predicates) and for the socket openers (`Unable to connect to ... (The hostname must not contain null bytes)`); elephc returns the `false` without it, like its other stat and connect failures.
 - **Unchanged**: `basename`, `dirname`, `pathinfo` (they return strings), `getenv` (`false`), `putenv`, and a `fopen()` `$mode`, which PHP truncates too.
 
@@ -896,7 +1090,7 @@ matching PHP.
 | `ob_get_status()` | `ob_get_status(bool $full_status = false): array` | Status of the active buffer (or an empty array without one): `name`, `type`, `flags`, `level`, `chunk_size`, `buffer_size`, `buffer_used`. With `$full_status = true`, one entry per nesting level |
 | `flush()` | `flush(): void` | Writes are already unbuffered, so `flush()` does nothing in a CLI program, where a later `header()` is still accepted as in PHP. Under `--web`'s `pool` and `request` models it sends the status and headers to the client before any body, as PHP's built-in server does, and a later `header()` reports headers already sent (the default `worker` model buffers the whole response). Like PHP's, it leaves the `ob_*` buffers alone |
 | `ob_implicit_flush()` | `ob_implicit_flush(bool $enable = true): bool` | Stores the flag and returns `true`. Semantically inert: elephc terminal writes are unbuffered syscalls, so implicit flushing is always effectively on |
-| `ob_list_handlers()` | `ob_list_handlers(): array` | One `"default output handler"` entry per active buffer level |
+| `ob_list_handlers()` | `ob_list_handlers(): array` | One entry per active buffer level: the handler's name as `ob_get_status()` reports it (`C::m` for a method-backed closure such as `(new C)->m(...)`), or `"default output handler"` for a buffer started without a callback |
 
 ```php
 <?php
@@ -917,9 +1111,40 @@ Output buffering state is shared between statically compiled code and
 `eval()`'d code: a buffer started inside `eval()` captures static echoes and
 vice versa, and handlers registered inside `eval()` run on flushes triggered
 from static code or at script end. Output produced inside a handler is
-discarded and calling `ob_start()` from inside a handler is a fatal error,
-matching PHP. `fwrite(STDOUT, ...)` writes to the real file descriptor and
+discarded and calling `ob_start()` from inside a handler is PHP's fatal error
+`ob_start(): Cannot use output buffering in output buffering display handlers`, with its
+location and `Stack trace:` (the open buffers are dropped, the shutdown functions run and the
+exit status is 255), matching PHP; its trace lacks PHP's `ob_start()` and
+`[internal function]` frames, as elephc's traces do. `fwrite(STDOUT, ...)` writes to the real file descriptor and
 bypasses output buffers, matching PHP. Known divergences: the first-class
 callable of a named function reports that function's name (PHP reports
 `Closure::__invoke`), and `ob_get_status()` omits PHP's internal 0x2000
 disabled bit.
+
+## Broken pipes
+
+A compiled executable ignores `SIGPIPE` at startup, as the PHP CLI does, so a
+write to a pipe or socket whose reader has gone away fails with `EPIPE` instead
+of killing the program:
+
+- `echo`, `print`, and every other write to the program's standard output that
+  fails aborts the script with exit status 255, like php-cli's aborted
+  connection. Partial writes are completed, `EINTR` is retried, and a full
+  non-blocking stdout is waited on first. `print_r()` output behaves the same.
+- `fwrite()` and `fputcsv()` return `false`, `fprintf()`/`vfprintf()` return the
+  formatted length, and `stream_copy_to_stream()` stops and returns `false`,
+  each after PHP's notice, for example
+  `Notice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe`
+  (`Send of` for sockets); the script keeps running. Code run through `eval()`
+  reports the same notices for streams it opened itself.
+- A write to a full non-blocking stream returns `0` without a notice, as in PHP.
+- Commands started with `popen()`, `proc_open()`, `exec()`, and friends
+  inherit the ignored disposition, so a `yes | head -1` style pipeline ends
+  with `EPIPE` in the writer, exactly as under PHP.
+
+`pcntl_signal(SIGPIPE, SIG_DFL)` restores the default disposition. Libraries
+built with `--emit cdylib`, `--emit staticlib`, or `--emit phpext` leave the
+host's disposition unchanged, and `--web` servers ignore `SIGPIPE` in the
+server bridge. Known divergence: on the aborted-output exit, PHP still runs
+`__destruct()` methods of live objects; elephc exits without running them, like
+its `exit()` path.

@@ -158,7 +158,7 @@ fn eval_class_string_is_a(
 }
 
 /// Returns eval class interfaces plus generated/AOT inherited interface names.
-fn eval_class_runtime_interface_names(
+pub(in crate::interpreter) fn eval_class_runtime_interface_names(
     class_name: &str,
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
@@ -201,7 +201,7 @@ fn eval_interface_runtime_parent_names(
 }
 
 /// Returns generated/AOT interface names visible for one class-like symbol.
-fn eval_runtime_class_interface_names(
+pub(in crate::interpreter) fn eval_runtime_class_interface_names(
     class_name: &str,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<String>, EvalStatus> {

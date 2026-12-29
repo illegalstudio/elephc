@@ -43,6 +43,13 @@ Directories return `directory`.
 Wrapper names may be built at runtime. File queries support `data://`, local
 `file://` URLs, Phar URLs, read-only `zip://archive#entry` URLs, standard-input
 and temporary `php://` streams, and `php://filter` read chains.
+A `zip://archive#dir/` URL answers `directory` only when the zip's central directory records
+`dir/`, as PHP's zip wrapper (libzip) finds it, and not when libzip finds that directory
+inconsistent (a record or the directory running past where the end record says it ends). A
+`zip://` file entry is read through the
+Phar reader, which, unlike PHP's zip wrapper, also opens tar and native Phar archives, applies
+`phar.require_hash`, and refuses a zip holding an entry in a method other than stored,
+deflate or bzip2 ([#2988](https://github.com/illegalstudio/elephc/issues/2988)).
 Read filters inspect the transformed bytes, including nested wrapper resources.
 Like PHP 8.5, file queries identify a wrapper only after stream stat succeeds.
 Direct network URLs still perform their request with the stream context, then
@@ -125,18 +132,9 @@ a particular PHP release.
   compile errors where PHP's weak argument handling coerces the value to `""`;
   pass an explicit string. `$flags` and `$context` slots are widened and follow
   PHP's coercions.
-- `finfo` declares `__clone`, `__serialize`, `__unserialize` and `__debugInfo` to
-  reproduce PHP's clone/serialization errors and `var_dump()` output, so
-  `get_class_methods('finfo')` returns those four names in addition to PHP's
-  `__construct`, `file`, `buffer` and `set_flags`. The internal `__elephc_*`
-  helpers are excluded from introspection.
 - `finfo::file("")` names `Argument #1 ($filename) must not be empty`; PHP
   8.5.10's own check mislabels that argument as `$flags`. The elephc message is
   the one its declared signature implies.
-- `pack()` reports each format's diagnostics while it encodes, whereas php-src
-  parses the whole format first. When one call produces both an encoding
-  diagnostic and trailing unused values, PHP prints `arguments unused` first and
-  elephc prints it last. The returned bytes and every warning text match.
 
 ## Compliance
 

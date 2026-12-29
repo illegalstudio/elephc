@@ -22,7 +22,8 @@
 //!   records the method's class in `Function::inlined_scopes` so scope-sensitive
 //!   codegen still resolves properties as the method would. Method bodies are
 //!   limited to frame-independent ops (see `methods`), and modules that can observe
-//!   PHP frames through backtraces keep every method call.
+//!   PHP frames through backtraces keep every method call. Modules that can read a
+//!   Throwable's trace text keep every callee that can raise one (see `crate::ir::throwable_traces`).
 //! - Recursion (direct or mutual, across functions and methods) is excluded up
 //!   front via a call-graph cycle analysis, and a per-function fuel cap
 //!   backstops termination. Call-site name
@@ -1359,6 +1360,8 @@ struct Callees<'a> {
     methods: &'a methods::MethodTargets,
     /// Names of recursive callees, which are never inlined.
     recursive: &'a HashSet<String>,
+    /// Whether a callee that can raise a Throwable must keep the frame its trace lists.
+    keep_raising_frames: bool,
 }
 
 /// One resolved inline candidate: a free function or a statically bound method body.
@@ -1421,6 +1424,7 @@ fn inline_into_function(host: &mut Function, callees: &Callees<'_>, data: &mut D
                     && inst.result.is_some_and(|value| value_uses.contains_key(&value));
                 let receiver = matches!(target, CalleeRef::Method(_));
                 if is_eligible_callee(callee, callees.recursive, receiver)
+                    && !(callees.keep_raising_frames && callee.can_raise_throwable())
                     && (loops.loop_depth(block.id) == 0
                         || !callee_stores_a_refcounted_local(callee))
                     && site_is_inlinable(callee, has_result, inst.result_ownership)
@@ -1476,6 +1480,7 @@ pub(crate) fn inline_small_functions(module: &mut Module) -> bool {
         resolver: &resolver,
         methods: &methods,
         recursive: &recursive,
+        keep_raising_frames: module.reads_throwable_traces(),
     };
 
     // Every body table can host call sites to small helpers. They are distinct module

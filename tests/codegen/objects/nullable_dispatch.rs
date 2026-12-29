@@ -337,6 +337,28 @@ read(null);
     );
 }
 
+/// The property-on-null warning names the line of the read, not the caller's line (#2958).
+#[test]
+fn test_nullable_property_on_null_warning_reports_read_line() {
+    let out = compile_and_run_capture(
+        r#"<?php
+class C { public int $n = 1; }
+function parameter(?C $c): void { var_dump($c->n); }
+parameter(null);
+parameter(new C());
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "NULL\nint(1)\n");
+    assert!(
+        out.stderr.contains("Attempt to read property \"n\" on null in ")
+            && out.stderr.contains(" on line 3"),
+        "{}",
+        out.stderr
+    );
+    assert!(!out.stderr.contains(" on line 4"), "{}", out.stderr);
+}
+
 /// Tests that the error-control @ operator on a null property access
 /// suppresses the warning. Verifies that `@$h->msg` on a null receiver
 /// produces no warning and falls through to the ?? fallback.

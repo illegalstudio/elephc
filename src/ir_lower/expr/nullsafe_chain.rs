@@ -446,6 +446,11 @@ fn lower_nullsafe_postfix_segment(
             ))
         }
         PostfixSegment::Array { expr, index } => {
+            if !warn_on_missing && super::array_access::value_probes_offset_exists(ctx, current) {
+                return Some(super::array_access::lower_array_access_object_probe_from_value(
+                    ctx, current, index, expr,
+                ));
+            }
             Some(lower_array_access_from_value(
                 ctx,
                 current,

@@ -112,3 +112,27 @@ echo "Viewport: " . $viewport->width . "x" . $viewport->height . "\n";
 $viewport->shrink_to_minimum();
 echo "Shrunk to: " . $viewport->width . "x" . $viewport->height . "\n";
 echo "Tally: " . Viewport::tally() . "\n";
+
+// Unpacking an array known only at run time into methods and constructors
+class Point
+{
+    public function __construct(public int $x, public int $y = 0) {}
+
+    public function moved(int $dx, int $dy = 0): Point
+    {
+        return new Point($this->x + $dx, $this->y + $dy);
+    }
+}
+
+function point_from(array $args): Point
+{
+    return new Point(...$args);
+}
+
+function move_by(Point $point, array $delta): Point
+{
+    return $point->moved(...$delta);
+}
+
+$point = move_by(point_from(['y' => 2, 'x' => 1]), [10]);
+echo "point: " . $point->x . "," . $point->y . "\n";

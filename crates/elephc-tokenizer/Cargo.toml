@@ -12,3 +12,4 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 elephc-chopper = { path = "../elephc-chopper" }
 elephc-builtin-contract = { path = "../elephc-builtin-contract" }
+elephc-memory-contract = { path = "../elephc-memory-contract" }

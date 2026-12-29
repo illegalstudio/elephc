@@ -9,7 +9,8 @@
 //!   run-time `php://filter` reader searches.
 //!
 //! Key details:
-//! - Ids 1-9 are the in-place transforms of `__rt_apply_stream_filter`.
+//! - Ids 1-3 and 5-9 are the in-place transforms of `__rt_apply_stream_filter`; id 4 was
+//!   `string.strip_tags`, which PHP 8.0 removed.
 //! - php registers `string.*`, `dechunk` and `consumed` under their exact names, but creates the
 //!   `convert.*`, `zlib.*` and `bzip2.*` filters through wildcard factories that compare the rest of
 //!   the name without regard to case; `FACTORY_FILTERS` records where that case-blind part starts.
@@ -19,7 +20,6 @@ pub(crate) const BUILTIN_STREAM_FILTERS: &[(&str, u8)] = &[
     ("string.toupper", 1),
     ("string.tolower", 2),
     ("string.rot13", 3),
-    ("string.strip_tags", 4),
     ("dechunk", 5),
     ("convert.base64-encode", 6),
     ("convert.base64-decode", 7),

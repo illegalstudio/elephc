@@ -6,6 +6,8 @@
 //!
 //! Key details:
 //! - Runtime behavior stays delegated to the non-mutating array hook.
+//! - Arrays of different lengths raise PHP's catchable `ValueError`, matching the compiled
+//!   helper (#2631).
 
 use super::super::super::*;
 
@@ -28,11 +30,11 @@ pub(in crate::interpreter) fn eval_array_combine_declared_call(
 /// Dispatches evaluated-argument eval calls for the `array_combine` array builtin.
 pub(in crate::interpreter) fn eval_array_combine_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    _context: &mut ElephcEvalContext,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let [keys, values_array] = evaluated_args else { return Err(EvalStatus::RuntimeFatal); };
-    eval_array_combine_result(*keys, *values_array, values)
+    eval_array_combine_result(*keys, *values_array, context, values)
 }
 
 /// Evaluates PHP `array_combine()` over key and value array expressions.
@@ -47,18 +49,25 @@ pub(in crate::interpreter) fn eval_builtin_array_combine(
     };
     let keys = eval_expr(keys, context, scope, values)?;
     let values_array = eval_expr(values_array, context, scope, values)?;
-    eval_array_combine_result(keys, values_array, values)
+    eval_array_combine_result(keys, values_array, context, values)
 }
 
 /// Builds the associative result for `array_combine()` from two eval arrays.
+///
+/// Arrays of different lengths raise PHP's catchable `ValueError` before any pair is built.
 pub(in crate::interpreter) fn eval_array_combine_result(
     keys: RuntimeCellHandle,
     values_array: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let len = values.array_len(keys)?;
     if len != values.array_len(values_array)? {
-        return Err(EvalStatus::RuntimeFatal);
+        return eval_throw_builtin_value_error(
+            "array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements",
+            context,
+            values,
+        );
     }
 
     let mut result = values.assoc_new(len)?;

@@ -5,7 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
-//! - `check` validates the `stream` argument is a stream resource and returns `Int`.
+//! - `check` validates the `stream` argument is a stream resource and returns `int|false`.
 //! - Arguments are pre-inferred by the registry before the hook runs.
 //! - `PreserveOmitted` argument lowering keeps omitted trailing defaults absent, also for
 //!   named and literal-spread calls, so an omitted `$escape` (operand 4) stays absent: the
@@ -28,7 +28,8 @@ builtin! {
 
 eir_runtime_lowering!(lower, crate::ir::RuntimeFnId::Fputcsv);
 
-/// Validates the stream argument is a stream resource and returns `Int`.
+/// Validates the stream argument is a stream resource and returns PHP's `int|false`
+/// (false after a failed descriptor write).
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     crate::types::checker::builtins::io::common::ensure_stream_resource(
         cx.checker,
@@ -44,5 +45,5 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
                 PhpType::Str | PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Void
             )
     })?;
-    Ok(PhpType::Int)
+    Ok(cx.checker.normalize_union_type(vec![PhpType::Int, PhpType::False]))
 }

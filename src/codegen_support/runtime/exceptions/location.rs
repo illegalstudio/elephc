@@ -158,7 +158,9 @@ fn emit_borrowed_x86_64(emitter: &mut Emitter) {
     super::matches::emit_absent_metadata_fatal(emitter);
 }
 
-/// Loads compact or ordinary creation metadata without calls or ownership changes.
+/// Loads the creation line and its scanned-buffer flag without calls or ownership changes.
+/// The trace reference sharing the word (`super::throwable_trace`) is masked out: it owns a heap
+/// cell, so a reader or a clone must never copy it.
 /// The receiver, result, and scratch registers must be distinct; `stem` scopes branch labels.
 pub(crate) fn emit_creation_line_load(
     emitter: &mut Emitter,
@@ -200,4 +202,17 @@ pub(crate) fn emit_creation_line_load(
         }
     }
     emitter.label(&done);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("and {result}, {result}, #0x80000000ffffffff")); // drop the trace reference stored between the line and the flag
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("mov {scratch}, {result}"));           // keep the scanned-buffer flag while the line is isolated
+            emitter.instruction(&format!("shr {scratch}, 63"));                 // reduce the word to its flag
+            emitter.instruction(&format!("shl {scratch}, 63"));                 // and return the flag to its position
+            emitter.instruction(&format!("shl {result}, 32"));                  // drop the trace reference above the line
+            emitter.instruction(&format!("shr {result}, 32"));                  // leave the zero-extended line
+            emitter.instruction(&format!("or {result}, {scratch}"));            // rejoin the line with its flag
+        }
+    }
 }
