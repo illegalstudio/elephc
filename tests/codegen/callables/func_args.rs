@@ -591,3 +591,79 @@ echo implode('', $instance);
     );
     assert_eq!(out, "123|321|123");
 }
+
+/// A local holding an introspection construct name throws PHP's `Error` when called
+/// dynamically instead of aborting code generation (issue #2830).
+///
+/// Callable lowering folds the local's known string into a builtin binding; the arguments are
+/// still evaluated first, as in PHP.
+#[test]
+fn test_func_args_name_held_in_local_throws_when_called_dynamically() {
+    let out = compile_and_run(
+        r#"<?php
+function side() { echo "side|"; return 0; }
+function dynamicIntrospection($x) {
+    try {
+        $cb = 'func_num_args';
+        var_dump(call_user_func($cb));
+    } catch (Throwable $e) {
+        echo get_class($e), ": ", $e->getMessage(), "|";
+    }
+    try {
+        $f = 'FUNC_GET_ARGS';
+        var_dump($f(side()));
+    } catch (Throwable $e) {
+        echo get_class($e), ": ", $e->getMessage(), "|";
+    }
+    try {
+        $f = 'func_get_arg';
+        var_dump(call_user_func_array($f, [0]));
+    } catch (Throwable $e) {
+        echo get_class($e), ": ", $e->getMessage(), "|";
+    }
+    return $x;
+}
+echo dynamicIntrospection(5);
+"#,
+    );
+    assert_eq!(
+        out,
+        "Error: Cannot call func_num_args() dynamically|side|Error: Cannot call func_get_args() dynamically|Error: Cannot call func_get_arg() dynamically|5"
+    );
+}
+
+/// The dynamic-call `Error` is raised after normal argument building: a temporary argument
+/// outlives the later arguments, a spread generator runs, and an argument's own exception wins.
+#[test]
+fn test_func_args_dynamic_call_builds_arguments_before_throwing() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Marker { public function __destruct() { echo "destroyed|"; } }
+function side() { echo "side|"; return 0; }
+function values() { echo "iterated|"; yield 0; echo "finished|"; }
+function failing() { echo "started|"; yield 0; throw new LogicException("from generator"); }
+function attempt(int $case) {
+    try {
+        if ($case === 0) { $f = 'func_get_args'; $f(new Marker(), side()); }
+        if ($case === 1) { $f = 'func_get_arg'; $f(...values()); }
+        if ($case === 2) { $f = 'func_get_args'; $f(new Marker(), ...failing()); }
+        if ($case === 3) { $f = 'func_get_args'; $f(new Marker(), throw new LogicException("argument")); }
+    } catch (Throwable $e) {
+        echo get_class($e), ": ", $e->getMessage(), "\n";
+    }
+}
+for ($i = 0; $i < 4; $i++) { attempt($i); }
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "side|destroyed|Error: Cannot call func_get_args() dynamically\n",
+            "iterated|finished|Error: Cannot call func_get_arg() dynamically\n",
+            "started|destroyed|LogicException: from generator\n",
+            "destroyed|LogicException: argument\n",
+        )
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
