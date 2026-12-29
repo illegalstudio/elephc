@@ -1262,6 +1262,7 @@ Builtin calls use the checker's result recorded for their call span.
 | `ClosureCall` | descriptor/local callable, args | return type | target effect summary or conservative |
 | `ExprCall` | runtime callee expression, args | return type | conservative dynamic callable effects |
 | `FirstClassCallableNew` | target metadata, optional object receiver | `I64` callable descriptor | `alloc_heap`, `refcount_op` |
+| `CallableReceiver` | bound instance-method descriptor | borrowed `Object` the descriptor captured | `reads_heap` |
 | `CallableArrayNew` | target metadata, optional object receiver | `I64` callable descriptor flagged as an array callable | `alloc_heap`, `refcount_op` |
 | `CallableDescriptorInvoke` | descriptor, normalized mixed args | `Heap(Mixed)` or typed value | descriptor effect summary |
 | `PipeCall` | value, callable | callable return | evaluates value before callable invocation |
@@ -1380,9 +1381,13 @@ pieces must stay in agreement:
    class's redeclaration (`private_late_static_calls.rs`): the call dispatched
    among same-signature redeclarations walks them like any `static::` call, and
    the branch that runs the scope's own method is `Exact`. A bound method
-   callable (`$x->m(...)`) whose receiver's runtime class can select an override
-   is invoked through its descriptor, whose invoker checks the selected method's
-   own parameters.
+   callable (`$f = $o->m(...); $f($v)`) of a method no subclass overrides
+   checks its arguments the same way. An overridden one goes through the
+   invoker of the descriptor bound to the receiver's runtime class. A method
+   with by-reference parameters needs the caller's storage instead, so
+   `bound_reference_calls.rs` reads the receiver back from the descriptor
+   (`CallableReceiver`) and lowers a typed method call, with one branch per
+   override that declares other parameters or defaults.
    `new $class($v)` and `new static($v)` dispatch on the class name: when the
    checker records a runtime-typed positional argument (`new $class` records
    every `mixed`/union one, since its constructor is unknown), each class whose

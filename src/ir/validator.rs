@@ -471,11 +471,7 @@ fn validate_instruction_effects_with_operand(
     let object_string_refinement = inst.op == Op::Cast
         && inst.immediate == Some(Immediate::CastTarget(IrType::Str))
         && operand_type.is_some_and(|ty| inst.effects == Op::string_cast_effects(ty));
-    let runtime_class_callable = matches!(inst.op, Op::FirstClassCallableNew | Op::CallableArrayNew)
-        && operand_type.is_some()
-        && inst.effects == inst.op.runtime_class_callable_effects();
     if !inst.op.allows_effect_refinement()
-        && !runtime_class_callable
         && !immutable_local_refinement
         && !packed_field_store_refinement
         && !array_operator_refinement
@@ -1364,6 +1360,7 @@ fn validate_opcode_rules(
         // between the two, and the count is what pins it.
         DynamicPropUnset => check_count(inst_id, inst, 2, "2"),
         CallablePtr
+        | CallableReceiver
         | NormalizeCallable
         | PdoAdapterAddr
         | DynamicClassHasConstructor

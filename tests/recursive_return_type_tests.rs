@@ -404,8 +404,8 @@ echo fwd_a("z"), "\n";
 /// A recursive function with NO return hint infers its type from the base case.
 ///
 /// elephc does NOT require a hint here, and the placeholder is not observable: the unhinted
-/// return type is the `wider_type` merge of every `return`, and the base case's real type
-/// absorbs the recursive call's placeholder. The four probes below are the ones most likely to
+/// return type is the `wider_type` join of every `return`, whose storage carries the base
+/// case's real type beside the recursive call's placeholder. The four probes below are the ones most likely to
 /// expose a leak, because a surviving `Int` would change what `var_dump` prints — `int(1)`
 /// instead of `bool(true)`, `int(1)` instead of `float(1.5)`, `int(0)` instead of `NULL`.
 ///

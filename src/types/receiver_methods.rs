@@ -3,14 +3,13 @@
 //! class is known, and whether a statically typed receiver leaves that choice open.
 //!
 //! Called from:
-//! - `crate::ir_lower::expr::callable_resolution` when a bound method callable is invoked.
-//! - `crate::codegen::lower_inst::callables::receiver_targets` when one is created.
-//! - `crate::types::checker::callables::first_class` for descriptor container promotion.
+//! - `crate::types::checker::callables::first_class` for result types and container promotion.
+//! - `crate::ir_lower::expr::bound_reference_calls` and
+//!   `crate::codegen::lower_inst::callable_descriptors` for interface-typed receivers.
 //!
 //! Key details:
 //! - A private method of the calling scope wins over a same-named method of the runtime class.
-//! - Lowering and codegen share these answers, so a call is routed through the descriptor
-//!   exactly when its creation dispatches on the runtime class.
+//! - An interface names no body, so it always leaves the choice to the runtime class.
 
 use std::collections::{HashMap, HashSet};
 

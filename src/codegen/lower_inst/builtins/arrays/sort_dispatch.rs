@@ -439,7 +439,7 @@ pub(super) fn lower_user_sort_static_callback(
             store_if_result(ctx, inst)?;
             return Ok(());
         }
-        _ if callable_array_method_is_open(ctx, callback, &callback_owner)? => {
+        _ if callable_array_needs_receiver_descriptor(ctx, callback, &callback_owner)? => {
             lower_callable_array_callback_runtime(
                 ctx,
                 callback,

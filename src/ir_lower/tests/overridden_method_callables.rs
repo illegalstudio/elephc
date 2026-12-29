@@ -22,7 +22,8 @@ fn target_asm(source: &str, target: &str) -> String {
 fn override_branches(asm: &str) -> usize {
     asm.lines()
         .filter(|line| line.trim_end().ends_with(':'))
-        .filter(|line| line.contains("receiver_callable_case"))
+        .filter(|line| line.contains("callable_override"))
+        .filter(|line| !line.contains("override_none") && !line.contains("override_selected"))
         .count()
 }
 

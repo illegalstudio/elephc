@@ -97,7 +97,7 @@ pub(crate) fn lower_array_walk(ctx: &mut FunctionContext<'_>, inst: &Instruction
             store_true_builtin_result(ctx, inst)?;
             return Ok(());
         }
-        _ if callable_array_method_is_open(ctx, callback, "array_walk callback")? => {
+        _ if callable_array_needs_receiver_descriptor(ctx, callback, "array_walk callback")? => {
             lower_callable_array_callback_runtime(
                 ctx,
                 callback,
@@ -160,7 +160,7 @@ fn array_walk_passes_key(ctx: &FunctionContext<'_>, callback: ValueId) -> Result
     let Some(callback) = recovered else {
         return Ok(true);
     };
-    if super::callback_method_is_open(ctx, &callback)? {
+    if super::callback_needs_receiver_descriptor(ctx, &callback)? {
         return Ok(true);
     }
     if let Some(callee) = ctx.callable_function_by_name(&callback.name) {

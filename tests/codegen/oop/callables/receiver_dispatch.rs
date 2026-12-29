@@ -47,6 +47,36 @@ foreach ([new A, new B, new C] as $o) { echo f($o), " ", mapped($o), "|"; }
     assert_eq!(out, "a1 a1,a2|a1 a1,a2|c1! c1!,c2!|");
 }
 
+/// Verifies an interface-typed callable takes the implementation's own defaults, reference
+/// parameters and renamed variadic, including one whose parent does not implement the interface.
+#[test]
+fn test_interface_method_callable_uses_implementation_signature() {
+    let out = compile_and_run(
+        r#"<?php
+interface I { function s(int $by = 1): string; function r(int &$x, int $n = 1): void; function v(string ...$x): string; }
+class A implements I { function s(int $by = 2): string { return "A$by"; } function r(int &$x, int $n = 3): void { $x += $n; } function v(string ...$x): string { return "A" . json_encode($x); } }
+class B extends A { function s(int $by = 5, string $t = "t"): string { return "B$by$t"; } function r(int &$x, int $n = 7): void { $x += $n; } }
+class Base { function s(int $by = 8): string { return "Base$by"; } }
+class D extends Base implements I { function r(int &$x, int $n = 100): void { $x += $n; } function v(string ...$z): string { return "D" . json_encode($z); } }
+function f(I $i): string { $c = $i->s(...); $r = $i->r(...); $v = $i->v(...); $x = 0; $r($x); $r($x, 1); $r(x: $x);
+  return $c() . $c(9) . $x . $v("a", k: "b") . ($i->s(...))(4) . call_user_func($i->s(...), 6) . implode(",", array_map($i->s(...), [1, 2])); }
+foreach ([new A, new B, new D] as $o) echo f($o), "|";
+"#,
+    );
+    assert_eq!(out, r#"A2A97A{"0":"a","k":"b"}A4A6A1,A2|B5tB9t15A{"0":"a","k":"b"}B4tB6tB1t,B2t|Base8Base9201D{"0":"a","k":"b"}Base4Base6Base1,Base2|"#);
+}
+
+/// Verifies native callback helpers accept both callable forms of an interface-typed receiver.
+#[test]
+fn test_interface_method_callable_in_array_callbacks() {
+    let out = compile_and_run(
+        r#"<?php interface C { function c(int $a, int $b): int; function w(int $v): void; } class U implements C { function c(int $a, int $b): int { return $a <=> $b; } function w(int $v): void { echo $v, ";"; } } class V implements C { function c(int $a, int $b): int { return $b <=> $a; } function w(int $v): void { echo -$v, ";"; } }
+function f(C $x) { $a = [2, 3, 1]; usort($a, $x->c(...)); echo implode(",", $a); $b = [2, 3, 1]; usort($b, [$x, 'c']); echo implode(",", $b); array_walk($a, $x->w(...)); array_walk($a, [$x, 'w']); } f(new U); f(new V);
+"#,
+    );
+    assert_eq!(out, r#"1,2,31,2,31;2;3;1;2;3;3,2,13,2,1-3;-2;-1;-3;-2;-1;"#);
+}
+
 /// Verifies an abstract parent's method, which has no body of its own, resolves to the
 /// concrete child, from outside the class and from the parent's own `$this`.
 #[test]
