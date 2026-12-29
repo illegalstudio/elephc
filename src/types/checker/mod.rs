@@ -56,6 +56,7 @@ mod promotable_arrays;
 mod array_layout_changes;
 pub(crate) mod null_probe;
 mod schema;
+mod static_locals;
 mod stmt_check;
 mod type_compat;
 /// yield_validation
@@ -815,6 +816,13 @@ pub(crate) struct Checker {
     /// Names declared `static` in the current body. Their storage outlives the call, so the
     /// binding is never killable.
     pub static_local_names: HashSet<String>,
+    /// The declaration behind each name of `static_local_names`, for the current body.
+    pub(crate) static_local_decls: HashMap<String, static_locals::StaticLocalDecl>,
+    /// Statics whose stores do not fit their initializer's type, with the type they can hold.
+    /// Kept across walks, and only ever widened: see `static_locals`.
+    pub(crate) static_local_types: HashMap<static_locals::StaticLocalKey, PhpType>,
+    /// One body scope per widening of `static_local_types`, each asking for another walk.
+    pub(crate) static_local_recheck_scopes: Vec<String>,
     /// Every parameter name of the current body (empty at top level). The storage-only numeric
     /// re-bind skips these: backtrace frames read a parameter's argument value from the FIRST
     /// slot of that name, so splitting a parameter's binding would report a stale argument.
@@ -1070,6 +1078,7 @@ pub(crate) struct SavedLocalBindingScope {
     boxed_ref_aliased: HashSet<String>,
     boxed_ref_invalidations: Vec<HashSet<String>>,
     statics: HashSet<String>,
+    static_decls: HashMap<String, static_locals::StaticLocalDecl>,
     parameters: HashSet<String>,
     boxed_parameters: HashSet<String>,
     typed: HashMap<String, PhpType>,
@@ -1301,6 +1310,7 @@ impl Checker {
                 &mut self.conditional_boxed_ref_invalidations,
             ),
             statics: std::mem::take(&mut self.static_local_names),
+            static_decls: std::mem::take(&mut self.static_local_decls),
             parameters: std::mem::take(&mut self.local_parameter_names),
             boxed_parameters: std::mem::take(&mut self.boxed_parameter_locals),
             typed: std::mem::take(&mut self.typed_local_names),
@@ -1352,6 +1362,7 @@ impl Checker {
         self.boxed_ref_aliased_locals = saved.boxed_ref_aliased;
         self.conditional_boxed_ref_invalidations = saved.boxed_ref_invalidations;
         self.static_local_names = saved.statics;
+        self.static_local_decls = saved.static_decls;
         self.local_parameter_names = saved.parameters;
         self.boxed_parameter_locals = saved.boxed_parameters;
         self.typed_local_names = saved.typed;

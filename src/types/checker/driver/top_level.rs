@@ -26,16 +26,17 @@ impl Checker {
     /// vectors (one per statement) for structured diagnostics.
     ///
     /// The pass is repeated while it denies a top-level local the promotable `?int` read view
-    /// (`Checker::end_promotable_walk`), so its environment and errors come from the walk whose
-    /// views match its promotions. Denials only grow, which bounds the repetition.
+    /// (`Checker::end_promotable_walk`) or widens a `static` (`static_locals`), so its environment
+    /// and errors come from the walk whose views match its promotions and stores. Denials and
+    /// widenings only grow, which bounds the repetition.
     pub(super) fn check_top_level_program(
         &mut self,
         program: &Program,
     ) -> (TypeEnv, Vec<Vec<CompileError>>) {
         loop {
-            let denials = self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE);
+            let denials = self.body_recheck_requests_within(crate::types::TOP_LEVEL_SCOPE);
             let result = self.check_top_level_program_walk(program);
-            if self.promotable_view_denials_within(crate::types::TOP_LEVEL_SCOPE) == denials {
+            if self.body_recheck_requests_within(crate::types::TOP_LEVEL_SCOPE) == denials {
                 return result;
             }
         }

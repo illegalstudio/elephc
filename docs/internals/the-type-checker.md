@@ -1035,6 +1035,19 @@ Silent classification resolves instance and static property receiver types from 
 
 Static write chains fetch their receiver after evaluating the RHS and runtime name. Those effects can replace the object after an `instanceof` guard, so delayed interface receivers use a temporary boxed runtime view instead of applying the earlier concrete-class fact. The static slot keeps its declared interface type. Each selected child transfers the receiver lease to the next view, preserving cleanup on both normal and exceptional paths.
 
+#### Static locals
+
+A `static` keeps its value between calls, so on entry to the body it holds the initializer
+or anything a previous call stored. `types/checker/static_locals.rs` joins every stored type
+into the static's type. A store that does not fit asks for another walk of the body, which
+then declares the static with the joined type; joins only move towards `mixed`, so the walks
+are bounded. The final type is recorded under the declaration's span in `loop_storage_types`,
+where EIR lowering finds that the static needs boxed storage.
+
+A static whose other values share one type reads as `T|null`. Null tests, truthiness,
+`empty()` and `is_object()` narrow it, and an `if` that leaves it non-null on every path
+publishes `T`, which keeps `if (!$c) { $c = f(); } return $c;` typed.
+
 #### Stores that narrow a union, and the joins that keep them
 
 A plain `=` into a union-typed local records the stored member as the read view (`store_narrowing::narrow_local_to_stored_value`, called from `check_assign_value_type`), exactly as a coalescing store does: `function z(DateTimeZone|string $tz): DateTimeZone { $tz = new DateTimeZone('UTC'); return $tz; }` returns the object. The union stays the slot's contract in `Checker::guarded_union_types`, so codegen keeps the boxed slot and a later store of another member is still measured against the union. The store qualifies only when it is proved non-null (a checker type alone is not a proof: `$x = $a[99]` reads null under a `string` type), strictly narrower than the union, and made to a local that passes `local_flow_read_is_stable`. The arithmetic `int|float` union is left alone: it is the checker's model of integer overflow rather than a choice of members, and the loop-storage analysis reads a counter reset by `$i = 0` with that type.

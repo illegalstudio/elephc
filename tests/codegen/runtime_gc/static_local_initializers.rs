@@ -1,6 +1,7 @@
 //! Purpose:
 //! Heap-debug regressions for function static locals: array values, initializers with
-//! observable side effects, and concrete values stored into a boxed static.
+//! observable side effects, concrete values stored into a boxed static, and reads of what
+//! an earlier call stored.
 //!
 //! Called from:
 //! - `tests/codegen/runtime_gc.rs` in the codegen integration test suite.
@@ -206,4 +207,96 @@ echo $total, "\n";
     };
     check("default");
     without_ir_opt(|| check("off"));
+}
+
+/// Compiles `source` with the EIR optimizer on and off and expects `expected` with a clean heap.
+fn assert_static_program(source: &str, expected: &str) {
+    let check = |mode: &str| {
+        let out = compile_and_run_with_heap_debug(source);
+        assert_eq!(out.stdout, expected, "ir-opt {mode}, stderr: {}", out.stderr);
+        assert!(
+            out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+            "ir-opt {mode}: static locals leaked: {}",
+            out.stderr
+        );
+    };
+    check("default");
+    without_ir_opt(|| check("off"));
+}
+
+/// A static read before it is reassigned yields what an earlier call stored, whatever its type.
+///
+/// Such reads used the initializer's type, so they printed `0`, `NULL` or a raw pointer, or the
+/// program was refused. Covers scalar, null, string, array and object initializers, stores from
+/// assignments, `foreach`, `list()` and assignment expressions, methods and closures.
+#[test]
+fn test_static_reads_before_reassignment_see_the_stored_type() {
+    assert_static_program(
+        r#"<?php
+class Item { public int $v = 1; }
+function fromInt(mixed $z) { static $s = 0; $o = $s; $s = $z; return $o; }
+function fromNull(mixed $z) { static $s; $o = $s; $s = $z; return $o; }
+function fromText(mixed $z) { static $s = "seed"; $o = $s; $s = $z; return $o; }
+function fromArray(mixed $z) { static $s = [1, 2]; $o = $s; $s = $z; return $o; }
+function toFloat(int $n) { static $s = 0; $o = $s; $s = $n + 0.5; return $o; }
+function toNull(bool $b) { static $s = 5; $o = $s; $s = $b ? null : 6; return $o; }
+function toObject(bool $b): string { static $s = null; $o = $s === null ? "none" : "v" . $s->v; if ($b) { $s = new Item(); $s->v = 7; } else { $s = null; } return $o; }
+function byLoop(array $a) { static $s = 0; $o = $s; foreach ($a as $s) { } return $o; }
+function byList(array $a) { static $s = 0; $o = $s; [$s, $t] = $a; return $o; }
+function byExpr(string $z) { static $s = 0; $o = $s; if (($s = $z) !== "") { } return $o; }
+class Holder { function step(mixed $z) { static $s = 1; $o = $s; $s = $z; return $o; } }
+$closure = function (mixed $z) { static $s = 1; $o = $s; $s = $z; return $o; };
+$holder = new Holder();
+foreach (["a", 2.5, null, 7] as $z) {
+    echo json_encode([fromInt($z), fromNull($z), fromText($z), fromArray($z), $holder->step($z), $closure($z)]), "\n";
+}
+var_dump(toFloat(1), toFloat(2), toNull(true), toNull(false), toNull(false));
+echo toObject(true), toObject(false), toObject(true), "\n";
+var_dump(byLoop(["x", "y"]), byLoop(["z"]), byList(["p", "q"]), byList(["r", "s"]), byExpr("m"), byExpr("n"));
+"#,
+        "[0,null,\"seed\",[1,2],1,1]\n[\"a\",\"a\",\"a\",\"a\",\"a\",\"a\"]\n[2.5,2.5,2.5,2.5,2.5,2.5]\n[null,null,null,null,null,null]\n\
+         int(0)\nfloat(1.5)\nint(5)\nNULL\nint(6)\nnonev7none\n\
+         int(0)\nstring(1) \"y\"\nint(0)\nstring(1) \"p\"\nint(0)\nstring(1) \"m\"\n",
+    );
+}
+
+/// The memo idiom keeps its non-null type after every guard that proves the static was filled.
+#[test]
+fn test_static_memo_guards_keep_the_stored_type() {
+    assert_static_program(
+        r#"<?php
+class Item { public int $v = 1; function n(): string { return "I" . $this->v; } }
+function strict(): Item { static $s = null; if ($s === null) { $s = new Item(); } $s->v++; return $s; }
+function falsy(): Item { static $s; if (!$s) { $s = new Item(); } $s->v++; return $s; }
+function vacant(): array { static $s = null; if (empty($s)) { $s = [1, 2]; } return $s; }
+function loose(): string { static $s = null; if ($s == null) { $s = "x"; } else { $s .= "y"; } return $s; }
+function early(int $n): array { static $s = null; if ($s !== null) { return $s; } $s = [$n]; return $s; }
+function coalesced(): int { static $n = null; $n ??= 5; $n++; return $n; }
+echo strict()->n(), strict()->n(), falsy()->n(), falsy()->n(), "\n";
+echo count(vacant()), count(vacant()), loose(), loose(), loose(), early(4)[0], early(9)[0], "\n";
+echo coalesced(), coalesced(), "\n";
+"#,
+        "I2I3I2I3\n22xxyxyy44\n67\n",
+    );
+}
+
+/// `static $s = $param;` keeps its own copy: the caller's value is freed or reused afterwards.
+#[test]
+fn test_static_initialized_from_a_borrowed_value_owns_it() {
+    assert_static_program(
+        r##"<?php
+class Item { public int $v = 1; function __destruct() { echo "d"; } }
+function text(string $x): string { static $s = $x; return $s; }
+function items(array $x): string { static $s = $x; return implode(",", $s); }
+function boxed(mixed $x) { static $s = $x; return $s; }
+function item(Item $x): int { static $s = $x; return $s->v; }
+for ($i = 1; $i < 4; $i++) {
+    $o = new Item();
+    $o->v = $i;
+    echo text("val" . $i), items([$i, $i + 1]), boxed("b" . $i), item($o), "\n";
+    $noise = str_repeat("#", 3 + $i);
+}
+"##,
+        "val11,2b11\nval11,2b11\ndval11,2b11\ndd",
+    );
 }

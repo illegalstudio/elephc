@@ -131,7 +131,7 @@ impl Checker {
             _ => (condition, false),
         };
         let Some((receiver, target, comparison_negated)) = guard_receiver_and_target(cond) else {
-            return Ok(None);
+            return Ok(self.nullable_static_guard(cond, prefix_negated, env));
         };
         let negated = prefix_negated ^ comparison_negated;
         // `instanceof Coll` where `Coll` is a generic template tests its member-less MARKER

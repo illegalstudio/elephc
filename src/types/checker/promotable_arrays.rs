@@ -192,6 +192,12 @@ impl Checker {
             .count()
     }
 
+    /// Counts everything that asked for another walk of `scope`: its view denials and the
+    /// widenings of its `static` locals. A walk that raises the count is not the kept one.
+    pub(crate) fn body_recheck_requests_within(&self, scope: &str) -> usize {
+        self.promotable_view_denials_within(scope) + self.static_local_rechecks_within(scope)
+    }
+
     /// Returns the type a whole-value read of `name` has: a promotable `array<int>` local may be
     /// hash storage at run time, so outside its element ops it reads as the boxed `array<mixed>`
     /// every consumer accepts in either storage kind, and the read is recorded for lowering. A

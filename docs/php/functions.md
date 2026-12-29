@@ -445,6 +445,23 @@ counter(); // 2
 The initializer is optional: `static $x;` declares the variable with an
 implicit `null` initial value, exactly like `static $x = null;`.
 
+A static may hold a value of another type than its initializer. The next call reads
+what the previous one stored:
+
+```php
+<?php
+function previous(mixed $value) {
+    static $last = 0;
+    $old = $last;
+    $last = $value;
+    return $old;
+}
+var_dump(previous("a")); // int(0)
+var_dump(previous("b")); // string(1) "a"
+```
+
+With `--strict-locals`, storing an incompatible type is still an error.
+
 ## Pass by reference
 
 ```php

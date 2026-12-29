@@ -147,6 +147,9 @@ fn check_unset_arg(checker: &mut Checker, arg: &Expr, env: &TypeEnv) -> Result<(
             "Can't use nullsafe operator in write context",
         ));
     }
+    if let ExprKind::Variable(name) = &arg.kind {
+        checker.reject_widened_static_unset(name, arg.span)?;
+    }
     let probed = null_probe_env(checker, arg, env);
     let env = probed.as_ref().unwrap_or(env);
     if let ExprKind::PropertyAccess { object, property }

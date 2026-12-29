@@ -2148,10 +2148,11 @@ fn test_ref_aliased_local_can_detach_and_rebind() {
     expect_no_error("<?php $a = 1; $r =& $a; unset($a); $a = \"x\";");
 }
 
-/// Static locals are never killable.
+/// Static locals are never killable: the later store widens the static, and clearing it would
+/// lose the value PHP keeps for the next call.
 #[test]
 fn test_static_local_not_killable() {
-    expect_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();", "cannot reassign");
+    expect_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();", "Cannot unset static local $a");
 }
 
 /// Global-bound locals are never killable.
@@ -2635,6 +2636,14 @@ fn test_implicit_retype_warns_by_default() {
 #[test]
 fn test_implicit_retype_errors_under_strict_locals() {
     expect_error_strict("<?php $a = 0; $a = \"ciao\"; echo $a;", "cannot reassign $a");
+}
+
+/// A `static` takes any stored type by default, and stays an error under `--strict-locals`.
+#[test]
+fn test_static_retype_is_accepted_and_errors_under_strict_locals() {
+    let source = "<?php function f(string $x) { static $s = 0; $o = $s; $s = $x; return $o; } f('a');";
+    expect_no_error(source);
+    expect_error_strict(source, "cannot reassign $s from int to string");
 }
 
 /// The `unset()` kill is MODE-INDEPENDENT: `--strict-locals` only tightens the two permissive

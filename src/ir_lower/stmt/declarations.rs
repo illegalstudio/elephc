@@ -167,8 +167,31 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
         &initialized_type,
         PhpType::Array(element) if matches!(**element, PhpType::Never)
     );
-    let value = if empty_array { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
-    let storage_type = if initialized_type == PhpType::Void || empty_array {
+    // The checker records a contract here when a store does not fit the initializer's type.
+    let widened = ctx
+        .loop_storage_types
+        .get(&(ctx.loop_storage_scope.clone(), span))
+        .is_some_and(|contract| contract.types.contains_key(name));
+    let boxed = initialized_type != PhpType::Void && (empty_array || widened);
+    // The static outlives this call, so a value something else owns (`static $s = $param;`)
+    // needs its own reference or copy. A string literal is never freed, and boxing copies.
+    let source_op = ctx.builder.value_defining_op(value.value);
+    let value = if boxed {
+        ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span))
+    } else if matches!(source_op, Some(Op::LoadLocal | Op::LoadStaticLocal)) {
+        // A load can own its value once a later store widens the slot, so it is released
+        // like the source of any other retaining store.
+        let owned = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
+        if owned.value != value.value && ctx.value_is_owning_temporary(value) {
+            crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+        }
+        owned
+    } else if source_op == Some(Op::ConstStr) || ctx.value_is_owning_temporary(value) {
+        value
+    } else {
+        crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span))
+    };
+    let storage_type = if initialized_type == PhpType::Void || boxed {
         PhpType::Mixed
     } else {
         initialized_type

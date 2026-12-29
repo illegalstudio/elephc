@@ -24,6 +24,7 @@ use crate::parser::ast::{
 };
 use crate::types::{PhpType, TypeEnv};
 
+use super::super::static_locals::StaticNullJoin;
 use super::super::{Checker, SavedNarrowingOrigin};
 use super::loop_entry::stabilize_loop_storage;
 
@@ -645,6 +646,7 @@ impl Checker {
                     self, !single_clause && else_body.is_none(),
                     clauses.iter().map(|(cond, _)| *cond), env,
                 );
+                let mut static_join = StaticNullJoin::begin(self, env);
                 let mut callable_target_exits = Vec::new();
                 let mut callable_target_version_exits = Vec::new();
                 // The proofs each arm that falls through ended with, joined after an `else`.
@@ -684,6 +686,7 @@ impl Checker {
                         } else {
                             self.observe_conditional_flow_exit(&mut flow, env);
                             chain_join.exit_clause(env);
+                            static_join.exit(env);
                         }
                     }
                     // Preserve lazy-property joins and nullable locals initialized on their null arm.
@@ -765,6 +768,7 @@ impl Checker {
                     self.observe_conditional_binding_exit(&mut flow);
                 }
                 if else_falls_through {
+                    static_join.exit(env);
                     callable_target_exits.push(self.callable_array_targets.clone());
                     callable_target_version_exits
                         .push(self.callable_array_target_versions.clone());
@@ -871,6 +875,8 @@ impl Checker {
                 }
                 self.keep_conditional_views(&mut flow, env,
                     chain_joins.iter().map(|join| join.name.clone()));
+                let static_names = static_join.publish(env);
+                self.keep_conditional_views(&mut flow, env, static_names.into_iter());
                 self.finish_statement_conditional_flow(flow, env);
                 // The joined view reads narrower than the slot, which keeps the union contract.
                 for join in union_join.into_iter().chain(chain_joins) {

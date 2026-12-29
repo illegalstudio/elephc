@@ -16,7 +16,7 @@ mod foreach_bindings;
 mod loop_entry;
 mod loop_catches;
 mod switch_storage;
-mod narrowing;
+pub(super) mod narrowing;
 pub(super) use narrowing::type_is_definitely_non_null;
 
 pub(super) use assignments::expr_is_string_offset_target;
@@ -65,6 +65,10 @@ impl Checker {
         let result = crate::strict_php::with_source_mode(stmt.source_mode, || {
             self.check_stmt_in_current_source_mode(stmt, env)
         });
+        if result.is_ok() {
+            self.record_static_local_flow_types(env);
+            self.publish_static_append(stmt, env);
+        }
         // Global bindings record retirement separately before each source-order alias change.
         if result.is_ok() && !matches!(stmt.kind, StmtKind::Foreach { .. } | StmtKind::Global { .. }) {
             self.record_statement_exception_flow(stmt, env, retirement.as_ref(), before_write);

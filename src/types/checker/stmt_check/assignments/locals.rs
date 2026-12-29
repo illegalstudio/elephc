@@ -310,6 +310,12 @@ fn check_assign_value_type(
         checker.bind_declared_scalar_local(name, &declared, &ty, value, span, false)?;
         ty = declared;
     }
+    // Under `--strict-locals` a store the binding cannot merge stays an error.
+    if !checker.strict_locals
+        || env.get(name).is_none_or(|existing| checker.merged_assignment_type(existing, &ty).is_some())
+    {
+        checker.record_static_local_store(name, &ty);
+    }
     let merged = merge_local_assignment_type(checker, name, &ty, value, span, env, stmt_form);
     if merged.is_ok() {
         // A completed non-null store ends the missing-binding alternative. Keep the physical
@@ -394,6 +400,9 @@ fn check_assign_value_type(
             } else {
                 checker.boxed_parameter_locals.remove(name);
             }
+        }
+        if let Some(view) = checker.static_local_type_after_store(name, &ty) {
+            env.insert(name.to_string(), view);
         }
         // Whatever the environment holds for `name` from here on was put there by this store,
         // so a guard that narrowed the name no longer speaks for it. `merge_local_assignment_type`
@@ -1949,12 +1958,14 @@ pub(super) fn check_global(
 /// Type-checks a `static` variable declaration and registers it in the checker.
 ///
 /// Infers the type of the initializer expression, marks the variable as static in
-/// `checker.active_statics`, and inserts the inferred type into the local environment.
-/// Static variables retain their values across function calls.
+/// `checker.active_statics`, and inserts the type it has on entry into the local environment.
+/// Static variables retain their values across function calls, so that type also covers what
+/// the body stores (see `static_locals`).
 pub(super) fn check_static_var(
     checker: &mut Checker,
     name: &str,
     init: &Expr,
+    span: Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
     // A `static` local's storage outlives the call, so its binding is never killable — record
@@ -1971,6 +1982,7 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
+    let ty = checker.declare_static_local(name, span, ty);
     env.insert(name.to_string(), ty);
     Ok(())
 }

@@ -270,9 +270,9 @@ fn ensure_static_local_value_supported(
 /// Returns true when a static local is boxed from its initializer on (`static $s;`, `= null`,
 /// `= []`), rather than widened to Mixed by a later store.
 ///
-/// Reads of a static initialized with a concrete value are still typed after that initializer,
-/// so `static $n = 0;` would read a string stored by an earlier call as an int. Such a store
-/// stays a compile error instead of becoming a wrong value.
+/// The checker boxes a static from the start when a store does not fit its initializer. A store
+/// it did not see coming would leave reads typed after the initializer, so it stays a compile
+/// error instead of becoming a wrong value.
 fn static_local_starts_boxed(ctx: &FunctionContext<'_>, slot: LocalSlotId) -> Result<bool> {
     for inst in &ctx.function.instructions {
         if inst.op != Op::InitStaticLocal || inst.immediate != Some(Immediate::LocalSlot(slot)) {
@@ -303,6 +303,7 @@ fn static_local_value_type_matches(value_ty: &PhpType, slot_ty: &PhpType) -> boo
                 | PhpType::Bool
                 | PhpType::Void
                 | PhpType::Float
+                | PhpType::TaggedScalar
                 | PhpType::Pointer(_)
                 | PhpType::Object(_)
                 | PhpType::Array(_)

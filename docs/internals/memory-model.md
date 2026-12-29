@@ -2132,7 +2132,7 @@ Static variables persist their value across calls to the same function. Each sta
 .comm _static_counter_count_init, 8, 3 ; 8-byte init flag (0 = uninitialized)
 ```
 
-The naming pattern is `_static_FUNCNAME_VARNAME`. The init flag ensures the initial value expression is evaluated only on the first call. At function epilogue, variables marked as static are saved back to their BSS storage.
+The naming pattern is `_static_FUNCNAME_VARNAME`. The init flag ensures the initial value expression is evaluated only on the first call. When the body stores a type the initializer's representation cannot hold, or the initializer is `null` or `[]`, the persisted value is a boxed `Mixed` cell. An initializer that something else owns, such as a parameter, is copied or retained so the static owns its value. At function epilogue, variables marked as static are saved back to their BSS storage.
 
 ### Static properties (`ClassName::$prop`)
 
