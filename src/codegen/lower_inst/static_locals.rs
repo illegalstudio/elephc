@@ -297,3 +297,29 @@ fn clear_static_local_high_word_if_needed(ctx: &mut FunctionContext<'_>, slot: &
         abi::emit_store_zero_to_symbol(ctx.emitter, &slot.symbol, 8);
     }
 }
+
+/// Resolves the `.comm` symbol backing a static local from its slot id, for lowerings that
+/// reach a static local without a Load/StoreStaticLocal instruction. Ref-cell promotion is
+/// the case: it must read the payload from the symbol (the frame word only ever holds the
+/// cell pointer once the slot is promoted) and register the symbol so the data section
+/// emits it and `--web` resets it between requests.
+pub(super) fn static_local_symbol_for_slot(
+    ctx: &mut FunctionContext<'_>,
+    slot: LocalSlotId,
+) -> Result<String> {
+    let local = local_slot(ctx, slot)?;
+    let name = local.name.clone().ok_or_else(|| {
+        CodegenIrError::invalid_module("static local is missing a source name")
+    })?;
+    let php_type = local.php_type.codegen_repr();
+    let symbol = crate::names::static_local_symbol(&ctx.function.name, &name);
+    let init_symbol = crate::names::static_local_init_symbol(&ctx.function.name, &name);
+    ctx.data.add_comm(symbol.clone(), 16);
+    ctx.data.add_comm(init_symbol.clone(), 8);
+    ctx.data.record_static_local(crate::codegen::data_section::StaticLocalRecord {
+        symbol: symbol.clone(),
+        init_symbol,
+        php_type,
+    });
+    Ok(symbol)
+}

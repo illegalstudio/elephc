@@ -272,6 +272,7 @@ fn lower_native_xml_property_reference(
 fn bind_independent_property_reference(
     ctx: &mut LoweringContext<'_, '_>, target: &str, value: LoweredValue, span: Span,
 ) {
+    ctx.detach_ref_alias_group(target);
     store_value_into_temp(ctx, target, PhpType::Mixed, value, span);
     ctx.promote_local_ref_cell(target, Some(span));
 }
@@ -337,6 +338,8 @@ fn bind_property_reference_cell(
             temp
         })
     };
+    // The receiver and cell pointer have been evaluated; now replace the target's old group.
+    ctx.detach_ref_alias_group(target);
     if owns_cell {
         ctx.bind_owned_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span));
         release_owning_receiver_temporary(ctx, object, span);
@@ -385,6 +388,7 @@ pub(crate) fn lower_ref_assign_static_property(
         Op::LoadStaticPropertyRefCell.default_effects(),
         Some(span),
     );
+    ctx.detach_ref_alias_group(target);
     ctx.bind_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span));
 }
 
@@ -409,6 +413,7 @@ pub(crate) fn lower_ref_assign_program_global(
         Op::LoadGlobalRefCell.default_effects(),
         Some(span),
     );
+    ctx.detach_ref_alias_group(target);
     ctx.bind_local_ref_cell_ptr(target, cell, PhpType::Mixed, Some(span));
 }
 
@@ -452,6 +457,8 @@ pub(crate) fn lower_ref_assign_call(
         .take()
         .is_some_and(|context| context.adopted);
     ctx.reference_call_context = previous;
+    // The call and its arguments have been lowered; only now detach the target's previous group.
+    ctx.detach_ref_alias_group(target);
     if !adopted {
         // The staging slot stayed zero, so detaching its record releases nothing.
         unregister_owned_call_operand(ctx, owner, span);
@@ -563,6 +570,7 @@ pub(crate) fn lower_ref_assign_array_elem(
         Op::LoadArrayElemRefCell.default_effects(),
         Some(span),
     );
+    ctx.detach_ref_alias_group(target);
     ctx.bind_owned_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span));
     // A property read that is not addressable storage (a `mixed` property, so no synthetic
     // alias was reified above) arrives as an OWNING temporary -- `PropGet` acquires -- and

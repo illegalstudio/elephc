@@ -69,7 +69,10 @@ impl Checker {
     /// declaration while the binding still holds that type in ordinary storage, or `None`.
     pub(crate) fn declared_scalar_binding(&self, name: &str, env: &TypeEnv) -> Option<PhpType> {
         let declared = self.typed_local_names.get(name)?;
-        if !binds_like_scalar_param(declared) || self.mixed_storage_locals.contains(name) {
+        if !binds_like_scalar_param(declared)
+            || self.mixed_storage_locals.contains(name)
+            || self.ref_alias_boxed_locals.contains(name)
+        {
             return None;
         }
         (env.get(name)?.codegen_repr() == *declared).then(|| declared.clone())

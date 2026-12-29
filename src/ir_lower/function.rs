@@ -135,6 +135,8 @@ pub(crate) fn lower_main(
         &check_result.local_ref_detach_sites,
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
+        &check_result.ref_alias_mixed_storage_store_sites,
+        &check_result.ref_alias_group_decisions,
         &check_result.sparse_key_write_sites,
         &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
@@ -320,6 +322,8 @@ pub(crate) fn lower_user_function(
         &check_result.local_ref_detach_sites,
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
+        &check_result.ref_alias_mixed_storage_store_sites,
+        &check_result.ref_alias_group_decisions,
         &check_result.sparse_key_write_sites,
         &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
@@ -467,6 +471,8 @@ pub(crate) fn lower_class_method(
         &check_result.local_ref_detach_sites,
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
+        &check_result.ref_alias_mixed_storage_store_sites,
+        &check_result.ref_alias_group_decisions,
         &check_result.sparse_key_write_sites,
         &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
@@ -507,6 +513,8 @@ fn eval_aot_decision_maps() -> (
     std::collections::HashMap<Span, std::collections::HashSet<String>>,
     std::collections::HashMap<Span, std::collections::HashSet<String>>,
     std::collections::HashMap<Span, std::collections::HashSet<String>>,
+    crate::types::RefAliasMixedStorageStoreSites,
+    crate::types::RefAliasGroupDecisions,
     std::collections::HashMap<Span, std::collections::HashSet<String>>,
     std::collections::HashMap<(String, Span), std::collections::HashSet<String>>,
 ) {
@@ -515,6 +523,8 @@ fn eval_aot_decision_maps() -> (
         std::collections::HashMap::new(),
         std::collections::HashMap::new(),
         std::collections::HashMap::new(),
+        std::collections::HashSet::new(),
+        crate::types::RefAliasGroupDecisions::default(),
         std::collections::HashMap::new(),
         std::collections::HashMap::new(),
     )
@@ -556,6 +566,8 @@ pub(crate) fn lower_eval_aot_function(
         ref_detach_sites,
         retype_sites,
         mixed_storage_store_sites,
+        ref_alias_mixed_storage_store_sites,
+        ref_alias_group_decisions,
         sparse_key_write_sites,
         boxed_reference_promotion_sites,
     ) = eval_aot_decision_maps();
@@ -604,6 +616,8 @@ pub(crate) fn lower_eval_aot_function(
         &ref_detach_sites,
         &retype_sites,
         &mixed_storage_store_sites,
+        &ref_alias_mixed_storage_store_sites,
+        &ref_alias_group_decisions,
         &sparse_key_write_sites,
         &array_layout_change_sites,
         &promotable_arrays,
@@ -702,6 +716,8 @@ pub(crate) fn lower_eval_aot_scope_function(
         ref_detach_sites,
         retype_sites,
         mixed_storage_store_sites,
+        ref_alias_mixed_storage_store_sites,
+        ref_alias_group_decisions,
         sparse_key_write_sites,
         boxed_reference_promotion_sites,
     ) = eval_aot_decision_maps();
@@ -750,6 +766,8 @@ pub(crate) fn lower_eval_aot_scope_function(
         &ref_detach_sites,
         &retype_sites,
         &mixed_storage_store_sites,
+        &ref_alias_mixed_storage_store_sites,
+        &ref_alias_group_decisions,
         &sparse_key_write_sites,
         &array_layout_change_sites,
         &promotable_arrays,
@@ -881,6 +899,8 @@ pub(crate) fn lower_property_init_thunk(
         &check_result.local_ref_detach_sites,
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
+        &check_result.ref_alias_mixed_storage_store_sites,
+        &check_result.ref_alias_group_decisions,
         &check_result.sparse_key_write_sites,
         &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
@@ -1275,6 +1295,8 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         &check_result.local_ref_detach_sites,
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
+        &check_result.ref_alias_mixed_storage_store_sites,
+        &check_result.ref_alias_group_decisions,
         &check_result.sparse_key_write_sites,
         &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
@@ -1409,6 +1431,8 @@ pub(crate) fn lower_clone_override_function(
         &check_result.local_ref_detach_sites,
         &check_result.local_retype_sites,
         &check_result.mixed_storage_store_sites,
+        &check_result.ref_alias_mixed_storage_store_sites,
+        &check_result.ref_alias_group_decisions,
         &check_result.sparse_key_write_sites,
         &check_result.array_layout_change_sites,
         &check_result.promotable_arrays,
@@ -1644,6 +1668,8 @@ pub(crate) fn lower_eval_native_default_helpers(
             &check_result.local_ref_detach_sites,
             &check_result.local_retype_sites,
             &check_result.mixed_storage_store_sites,
+            &check_result.ref_alias_mixed_storage_store_sites,
+            &check_result.ref_alias_group_decisions,
             &check_result.sparse_key_write_sites,
             &check_result.array_layout_change_sites,
             &check_result.promotable_arrays,
@@ -1936,6 +1962,8 @@ fn lower_closure_function_with_signature(
         parent.ref_detach_sites,
         parent.retype_sites,
         parent.mixed_storage_store_sites,
+        parent.ref_alias_mixed_storage_store_sites,
+        parent.ref_alias_group_decisions,
         parent.sparse_key_write_sites,
         parent.array_layout_change_sites,
         parent.promotable_arrays,
@@ -2012,6 +2040,8 @@ fn lower_body_into_function(
         Span,
         std::collections::HashSet<String>,
     >,
+    ref_alias_mixed_storage_store_sites: &crate::types::RefAliasMixedStorageStoreSites,
+    ref_alias_group_decisions: &crate::types::RefAliasGroupDecisions,
     sparse_key_write_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
     array_layout_change_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
     promotable_arrays: &crate::types::PromotableArrays,
@@ -2083,7 +2113,9 @@ fn lower_body_into_function(
             boxed_reference_promotion_sites, first_class_builtin_call_types, generic_call_sites,
             loop_storage_types, string_incdec_locals, typed_scalar_store_sites, bind_kill_sites,
             ref_detach_sites,
-            retype_sites, mixed_storage_store_sites, sparse_key_write_sites, array_layout_change_sites,
+            retype_sites, mixed_storage_store_sites, ref_alias_mixed_storage_store_sites,
+            ref_alias_group_decisions,
+            sparse_key_write_sites, array_layout_change_sites,
             promotable_arrays,
             loop_storage_scope.clone(), constants,
             current_class.clone(), validator_return, false, params, None, false,
@@ -2221,6 +2253,8 @@ fn lower_body_into_function(
         ref_detach_sites,
         retype_sites,
         mixed_storage_store_sites,
+        ref_alias_mixed_storage_store_sites,
+        ref_alias_group_decisions,
         sparse_key_write_sites,
         array_layout_change_sites,
         promotable_arrays,
@@ -2265,6 +2299,16 @@ fn lower_body_into_function(
             .is_some_and(|parameter| parameter.by_ref && !parameter.variadic);
         if incoming_cell { ctx.retain_incoming_ref_cell(name); }
     }
+    // Locals participating in a conditional-depth rebind must hold a boxed cell on every
+    // path: hoist their promotion to function entry so the whole-frame slot metadata and
+    // the runtime cell agree on both sides of the branch. By-reference parameters are
+    // excluded — their cell belongs to the caller and must keep its representation.
+    for (index, (name, _)) in params.iter().enumerate() {
+        let by_ref = by_ref_params.get(index).copied().unwrap_or(false);
+        if name != "this" && !by_ref {
+            ctx.force_boxed_ref_cell(name, None);
+        }
+    }
     if let Some(name) = reference_variadic {
         ctx.mark_reference_marker_array_local(&name);
     }
@@ -2284,6 +2328,17 @@ fn lower_body_into_function(
     // `$this` is excluded because it is an object, never a container.
     for (index, (name, php_type)) in params.iter().enumerate() {
         if name == "this" {
+            continue;
+        }
+        // A parameter the conditional-rebind entry hoist above already promoted owns a
+        // boxed cell; privatizing it again would clone the payload into a SECOND cell
+        // that the frame cleanup never releases. Measured heap leak on the taken path of
+        // a conditional rebind onto such a parameter: 3 live blocks per call (payload,
+        // tag and cell) for string, array and object payloads where clean main is
+        // heap-clean and the untaken path stays clean (review R9 GLM F-1, reproduced
+        // with --heap-debug on the exact head; int payloads were already clean because
+        // their cell payload lives inline).
+        if ctx.ref_cell_owner_slot(name).is_some() {
             continue;
         }
         if !FunctionSig::parameter_needs_owned_shadow(

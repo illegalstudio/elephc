@@ -16,11 +16,13 @@
 //!   ambiguity that remains within one parsed source instance is a hard compile error.
 //! - The scan counts MATCHING NODES, not decisions. One decision matching two nodes is the hazard;
 //!   one node visited by several checker walks is not (the walks re-decide one AST node).
-//! - The scan covers `program` ONLY. An `eval` fragment is parsed from a string literal into its
-//!   own span space (line 1 of that string), which no walk here reaches, so a fragment node can
-//!   neither raise a collision nor be protected by one. Nothing is missing: the eval-AOT lowerers
-//!   receive EMPTY decision maps (`ir_lower::function::eval_aot_decision_maps`), so a fragment
-//!   never consults a decision this pass could have been asked to arbitrate.
+//! - Span-keyed decisions are counted on the original `program`, once per node. Scope-keyed
+//!   alias decisions also walk the checker's actual flattened method-body inventory, because a
+//!   trait import is checked as `C::m`, not `T::m`, and generic clones can share one span.
+//!   An `eval` fragment is parsed from a string literal into its own span space, which neither
+//!   walk reaches. Nothing is missing: the eval-AOT lowerers receive EMPTY decision maps
+//!   (`ir_lower::function::eval_aot_decision_maps`), so a fragment never consults a decision this
+//!   pass could have been asked to arbitrate.
 //! - RETIRED mixed-storage keys are checked alongside the live ones. A re-decision REMOVES the
 //!   decisions filed against the sites it is about to re-decide, and the removal matches by
 //!   `(span, name)` — so one body's scan can strip another body's decision and leave this pass
@@ -41,9 +43,9 @@ use super::is_unset_call;
 
 /// Rejects every recorded decision whose key matches more than one node OF ITS OWN ROLE.
 ///
-/// All decision maps are keyed the same way and are walked in one pass, but each is checked against
-/// the tally for the node kind it names, never against another kind's. That matches how lowering
-/// consults them and is not a weakening: `lower_assign` reads the retype decisions and fires only
+/// Each decision map is checked against the tally for its node role and key shape, never against
+/// another role's. That matches how lowering consults them and is not a weakening: `lower_assign`
+/// reads the retype decisions and fires only
 /// at a `StmtKind::Assign`, `unset_local` reads the kill decisions and fires only at an `unset`
 /// argument, as do reference detaches. A retype and a kill filed under one span could never make
 /// either site re-bind for the other's reason, so cross-role coincidence is not a hazard to detect.
@@ -58,8 +60,8 @@ use super::is_unset_call;
 ///
 /// `retired_mixed_storage_store_sites` carries the mixed-storage keys a later scan REMOVED. They
 /// are checked against the assignment tally like the live ones, because a removal matched by
-/// `(span, name)` cannot tell "this walk re-decided its own site" from "another body's site
-/// happens to sit at the same line and column with the same local name". The first names one node
+/// `(span, name)` cannot tell "this walk re-decided its own site" from "another body's generic
+/// clone or synthetic node carries the same span and local name". The first names one node
 /// and passes; the second names two and is the hazard — measured, before this was checked, as a
 /// compiler PANIC (`strlen cannot lower checked operand type Int`) on valid PHP, because
 /// `CheckResult::mixed_storage_local_names` is derived from the map that had just been emptied.
@@ -71,14 +73,22 @@ use super::is_unset_call;
 /// believes about a local the checker still types `Mixed`. Rejecting the safe case for uniformity
 /// would turn working programs into compile errors
 /// (`test_stripped_retype_decision_still_compiles_and_runs` pins one).
+///
+/// Ref-alias decisions additionally carry a body scope. Their tally follows function, method and
+/// closure boundaries so generic monomorphizations that keep one template span do not collide
+/// merely because several instantiated bodies contain the same source node.
 pub(super) fn reject_ambiguous_local_binding_decisions(
     program: &Program,
+    method_bodies: &[crate::types::traits::FlattenedClass],
     kill_sites: &HashMap<Span, HashSet<String>>,
     ref_detach_sites: &HashMap<Span, HashSet<String>>,
     retired_ref_detach_sites: &HashSet<(Span, String)>,
     retype_sites: &HashMap<Span, HashSet<String>>,
     mixed_storage_store_sites: &HashMap<Span, HashSet<String>>,
     retired_mixed_storage_store_sites: &HashSet<(Span, String)>,
+    ref_alias_mixed_storage_store_sites: &crate::types::RefAliasMixedStorageStoreSites,
+    retired_ref_alias_mixed_storage_store_sites: &crate::types::RefAliasMixedStorageStoreSites,
+    ref_alias_group_decisions: &crate::types::RefAliasGroupDecisions,
 ) -> Result<(), CompileError> {
     if kill_sites.is_empty()
         && ref_detach_sites.is_empty()
@@ -86,38 +96,66 @@ pub(super) fn reject_ambiguous_local_binding_decisions(
         && retype_sites.is_empty()
         && mixed_storage_store_sites.is_empty()
         && retired_mixed_storage_store_sites.is_empty()
+        && ref_alias_mixed_storage_store_sites.is_empty()
+        && retired_ref_alias_mixed_storage_store_sites.is_empty()
+        && ref_alias_group_decisions.decisions.is_empty()
     {
         return Ok(());
     }
     // Only spans a decision was filed against are worth counting, and there are a handful of them
     // in a whole program. Everything else short-circuits on this set lookup.
-    let mut tally = Tally {
-        watched: kill_sites
-            .keys()
-            .chain(ref_detach_sites.keys())
-            .chain(retired_ref_detach_sites.iter().map(|(span, _)| span))
-            .chain(retype_sites.keys())
-            .chain(mixed_storage_store_sites.keys())
-            .chain(
-                retired_mixed_storage_store_sites
-                    .iter()
-                    .map(|(span, _)| span),
-            )
-            .copied()
-            .collect(),
-        assigns: HashMap::new(),
-        unset_args: HashMap::new(),
-    };
-    count_block(program, &mut tally);
+    let watched: HashSet<Span> = kill_sites
+        .keys()
+        .chain(ref_detach_sites.keys())
+        .chain(retired_ref_detach_sites.iter().map(|(span, _)| span))
+        .chain(retype_sites.keys())
+        .chain(mixed_storage_store_sites.keys())
+        .chain(
+            retired_mixed_storage_store_sites
+                .iter()
+                .map(|(span, _)| span),
+        )
+        .chain(
+            ref_alias_mixed_storage_store_sites
+                .iter()
+                .chain(retired_ref_alias_mixed_storage_store_sites.iter())
+                .map(|(_, span, _)| span),
+        )
+        .chain(ref_alias_group_decisions.decisions.keys().map(|(_, span, _, _)| span))
+        .copied()
+        .collect();
+    // Span-keyed decisions name ONE program node, even when a trait body is checked once per
+    // using class. Scope-keyed alias decisions instead name one node PER CHECKED BODY, so they
+    // need the flattened inventory. Keeping two tallies prevents the inventory walk from
+    // multiplying the span-keyed counts and rejecting a valid shared trait method.
+    let mut span_tally = new_tally(watched.clone(), true);
+    let mut scope_tally = new_tally(watched, false);
+    count_block(program, &mut span_tally);
+    count_block(program, &mut scope_tally);
+    // Method bodies are counted from the actual flattened inventory, not from their original
+    // declarations. This counts a trait import once per concrete using class and keeps generic
+    // templates/clones independent even when every body preserves the same span.
+    for class in method_bodies {
+        for method in &class.methods {
+            // Mirror `type_check_methods_until_stable`: abstract methods and generic templates
+            // are not checked in this round; their instantiations are ordinary methods later.
+            if method.is_abstract || !method.type_params.is_empty() {
+                continue;
+            }
+            scope_tally.scope = format!("{}::{}", class.name, method.name);
+            count_block(&method.body, &mut scope_tally);
+        }
+    }
+    scope_tally.scope = crate::types::TOP_LEVEL_SCOPE.to_string();
     // Counted BY ROLE, matching how lowering consults each map: `lower_assign` reads the retype
     // and mixed-storage decisions at a statement-form assignment, `unset_local` reads the kill
     // decisions at an `unset` argument. Lumping the roles together is wrong rather than merely
     // imprecise — the parser gives `$x .= "a"` a synthesized `$x` READ at the very span of the
     // assignment statement, so one ordinary compound assignment would look like two colliding
     // sites.
-    // EVERY decision map carries a SET of names per span (two different locals can be killed,
-    // re-bound or marked at the same line and column in two different files), and each name is its
-    // own decision to check against the tally.
+    // EVERY decision map carries a SET of names per span: parser-synthesized nodes and clones can
+    // give different locals one span within a parsed source. Each name is its own decision to
+    // check against the tally; source identity already separates distinct physical files.
     let decisions = retype_sites
         .iter()
         .flat_map(|(span, names)| names.iter().map(move |name| (span, name)))
@@ -134,14 +172,14 @@ pub(super) fn reject_ambiguous_local_binding_decisions(
                 .iter()
                 .map(|(span, name)| (span, name)),
         )
-        .map(|(span, name)| (span, name, &tally.assigns))
+        .map(|(span, name)| (span, name, &span_tally.assigns))
         .chain(
             kill_sites
                 .iter()
                 .chain(ref_detach_sites.iter())
                 .flat_map(|(span, names)| names.iter().map(move |name| (span, name)))
                 .chain(retired_ref_detach_sites.iter().map(|(span, name)| (span, name)))
-                .map(|(span, name)| (span, name, &tally.unset_args)),
+                .map(|(span, name)| (span, name, &span_tally.unset_args)),
         );
     for (span, name, sites) in decisions {
         // Parser-generated incdec captures are statement-local temporaries. The same
@@ -152,25 +190,21 @@ pub(super) fn reject_ambiguous_local_binding_decisions(
         }
         let count = sites.get(&(*span, name.clone())).copied().unwrap_or(0);
         if count > 1 {
-            // ONE message for both shapes, deliberately. Structural equality of the sites would
-            // hint at "same file included twice", but it does not PROVE it — two different files
-            // can hold identical code at identical positions — so a message that guessed would be
-            // wrong exactly where it sounded most confident. Naming both causes is accurate in
-            // every case and tells the reader what to look for.
+            // Distinct physical files have distinct source identities. This refusal therefore
+            // names the remaining hazard precisely: multiple AST nodes of one role sharing a key
+            // within a parsed source instance, including synthetic nodes and generic clones.
             return Err(CompileError::new(
                 *span,
                 &format!(
-                    "Cannot re-bind ${} here: {} statements in this program sit at line {} \
-                     column {} and name ${}. elephc identifies a local binding decision (an \
-                     `unset`, an incompatible reassignment, or a branch-divergent assignment \
-                     compiled as boxed mixed storage) by source position, and a position carries \
-                     no file, so it cannot tell them apart. Either two files have a statement at the \
-                     same line and column, or the same file is included more than once (every \
-                     `require`/`include` splices its statements in again). Keep the two \
-                     assignments type-compatible, or move one statement to a different line or \
-                     column.",
+                    "Cannot re-bind ${} here: {} statements of this role have source identity {}, \
+                     line {} column {} and name ${}. A local binding decision (an `unset`, an \
+                     incompatible reassignment, or a branch-divergent assignment compiled as boxed \
+                     mixed storage) is keyed by source identity, position and local name. Multiple \
+                     AST nodes sharing that key are ambiguous; elephc refuses the re-bind instead \
+                     of guessing which site to update.",
                     name,
                     count,
+                    span.source_id(),
                     span.line,
                     span.col,
                     name,
@@ -178,7 +212,58 @@ pub(super) fn reject_ambiguous_local_binding_decisions(
             ));
         }
     }
+    for (scope, span, name) in ref_alias_mixed_storage_store_sites
+        .iter()
+        .chain(retired_ref_alias_mixed_storage_store_sites.iter())
+    {
+        let count = scope_tally
+            .scoped_assigns
+            .get(&(scope.clone(), *span, name.clone()))
+            .copied()
+            .unwrap_or(0);
+        if count > 1 {
+            return Err(CompileError::new(
+                *span,
+                &format!(
+                    "Cannot box ${} here: {} assignments in body scope `{}` share source identity {}, line {} column {} and the same local name. Conditional reference-alias store decisions are keyed by body scope, source identity, position and local name; duplicated AST nodes within one scope are ambiguous.",
+                    name, count, scope, span.source_id(), span.line, span.col,
+                ),
+            ));
+        }
+    }
+    for ((scope, span, target, source), _) in &ref_alias_group_decisions.decisions {
+        let count = scope_tally
+            .ref_aliases
+            .get(&(scope.clone(), *span, target.clone(), source.clone()))
+            .copied()
+            .unwrap_or(0);
+        if count > 1 {
+            return Err(CompileError::new(
+                *span,
+                &format!(
+                    "Cannot publish reference alias ${} =& ${} here: {} statements in body scope `{}` have source identity {}, line {} column {} and the same target and source. Alias-publication decisions are keyed by body scope, source identity and position. A duplicated AST node within one scope is ambiguous; elephc refuses it instead of guessing which site to publish.",
+                    target, source, count, scope, span.source_id(), span.line, span.col,
+                ),
+            ));
+        }
+    }
     Ok(())
+}
+
+/// Builds an empty tally, optionally including original class-like method bodies in its walk.
+///
+/// The span tally includes those bodies once; the scope tally skips them because the flattened
+/// inventory supplies every checked `Class::method` body separately.
+fn new_tally(watched: HashSet<Span>, count_method_bodies: bool) -> Tally {
+    Tally {
+        scope: crate::types::TOP_LEVEL_SCOPE.to_string(),
+        watched,
+        count_method_bodies,
+        assigns: HashMap::new(),
+        scoped_assigns: HashMap::new(),
+        unset_args: HashMap::new(),
+        ref_aliases: HashMap::new(),
+    }
 }
 
 /// Counts, for each watched key, how many nodes in the block carry it.
@@ -196,6 +281,11 @@ fn count_stmt(stmt: &Stmt, tally: &mut Tally) {
     // A RETYPE decision is filed against the statement-form assignment's own span.
     if let StmtKind::Assign { name, .. } = &stmt.kind {
         bump_assign(tally, stmt.span, name);
+    }
+    if let StmtKind::RefAssign { target, source } = &stmt.kind {
+        if let ExprKind::Variable(source) = &source.kind {
+            bump_ref_alias(tally, stmt.span, target, source);
+        }
     }
     match &stmt.kind {
         StmtKind::Echo(expr) | StmtKind::Throw(expr) | StmtKind::ExprStmt(expr) => {
@@ -304,29 +394,28 @@ fn count_stmt(stmt: &Stmt, tally: &mut Tally) {
                 count_block(finally_body, tally);
             }
         }
-        // EVERY declaration that can hold statements is walked. A trait's methods are checked and
-        // lowered exactly like a class's, so a decision recorded inside one is consulted inside one:
-        // skipping traits (and enums, and interface default bodies) let a `trait T` in an included
-        // file share a key with a retype in the main file and print `|5` for `a1|5`. The list below
-        // is derived from the `StmtKind` definition rather than from memory, and the match stays
-        // exhaustive so a new declaration variant has to be classified here rather than defaulting
-        // to "contains nothing".
-        StmtKind::FunctionDecl { params, body, .. } => {
+        // Every declaration that can hold statements is classified explicitly. The span tally
+        // walks original method bodies once; the scope tally delegates them to the flattened
+        // inventory so imported traits and generic clones use the producer's exact body scope.
+        // The match stays exhaustive so a new declaration variant must be classified here.
+        StmtKind::FunctionDecl { name, params, body, .. } => {
             count_param_defaults(params, tally);
+            let parent_scope = std::mem::replace(&mut tally.scope, name.clone());
             count_block(body, tally);
+            tally.scope = parent_scope;
         }
-        StmtKind::ClassDecl { properties, methods, constants, .. }
-        | StmtKind::InterfaceDecl { properties, methods, constants, .. }
-        | StmtKind::TraitDecl { properties, methods, constants, .. } => {
-            count_class_members(properties, methods, constants, tally);
+        StmtKind::ClassDecl { name, properties, methods, constants, .. }
+        | StmtKind::InterfaceDecl { name, properties, methods, constants, .. }
+        | StmtKind::TraitDecl { name, properties, methods, constants, .. } => {
+            count_class_members(name, properties, methods, constants, tally);
         }
-        StmtKind::EnumDecl { cases, methods, constants, .. } => {
+        StmtKind::EnumDecl { name, cases, methods, constants, .. } => {
             for case in cases {
                 if let Some(value) = &case.value {
                     count_expr(value, tally);
                 }
             }
-            count_class_members(&[], methods, constants, tally);
+            count_class_members(name, &[], methods, constants, tally);
         }
         // A packed class declares typed FIELDS only — no defaults, no bodies, no expressions.
         StmtKind::PackedClassDecl { name: _, fields: _ }
@@ -351,6 +440,7 @@ fn count_stmt(stmt: &Stmt, tally: &mut Tally) {
 
 /// Counts the statement- and expression-bearing members shared by every class-like declaration.
 fn count_class_members(
+    class_name: &str,
     properties: &[ClassProperty],
     methods: &[ClassMethod],
     constants: &[ClassConst],
@@ -362,8 +452,19 @@ fn count_class_members(
         }
     }
     for method in methods {
+        // Defaults retain their original enclosing-scope counting in both walks. Only bodies are
+        // partitioned: once in the original program for span keys, then per flattened body for
+        // scope keys.
         count_param_defaults(&method.params, tally);
+        if !tally.count_method_bodies {
+            continue;
+        }
+        let parent_scope = std::mem::replace(
+            &mut tally.scope,
+            format!("{}::{}", class_name, method.name),
+        );
         count_block(&method.body, tally);
+        tally.scope = parent_scope;
     }
     for constant in constants {
         count_expr(&constant.value, tally);
@@ -462,7 +563,10 @@ fn count_expr(expr: &Expr, tally: &mut Tally) {
                     count_expr(default, tally);
                 }
             }
+            let closure_scope = crate::types::nested_loop_storage_scope(&tally.scope, expr.span);
+            let parent_scope = std::mem::replace(&mut tally.scope, closure_scope);
             count_block(body, tally);
+            tally.scope = parent_scope;
         }
         ExprKind::BinaryOp { left, op: _, right } => {
             count_expr(left, tally);
@@ -569,6 +673,26 @@ fn bump_assign(tally: &mut Tally, span: Span, name: &str) {
         return;
     }
     *tally.assigns.entry((span, name.to_string())).or_insert(0) += 1;
+    *tally
+        .scoped_assigns
+        .entry((tally.scope.clone(), span, name.to_string()))
+        .or_insert(0) += 1;
+}
+
+/// Records one more plain-local reference assignment at `span`.
+fn bump_ref_alias(tally: &mut Tally, span: Span, target: &str, source: &str) {
+    if !tally.watched.contains(&span) {
+        return;
+    }
+    *tally
+        .ref_aliases
+        .entry((
+            tally.scope.clone(),
+            span,
+            target.to_string(),
+            source.to_string(),
+        ))
+        .or_insert(0) += 1;
 }
 
 /// Records one more `unset` argument naming `name` at `span`.
@@ -581,10 +705,189 @@ fn bump_unset_arg(tally: &mut Tally, span: Span, name: &str) {
 
 /// The watched spans plus the per-ROLE `(span, name)` node counts collected for them.
 struct Tally {
+    /// Body scope of the nodes currently being counted, spelled like the decision-map key.
+    scope: String,
     /// Spans a decision was filed against; every other node short-circuits here.
     watched: HashSet<Span>,
+    /// Whether original class-like method bodies are walked instead of supplied by the inventory.
+    count_method_bodies: bool,
     /// Statement-form assignments, the only nodes a RETYPE decision can name.
     assigns: HashMap<(Span, String), usize>,
+    /// The same assignments keyed with their body scope for derived conditional-alias stores.
+    scoped_assigns: HashMap<(String, Span, String), usize>,
     /// `unset` arguments, the only nodes a KILL decision can name.
     unset_args: HashMap<(Span, String), usize>,
+    /// Plain-local reference assignments, keyed exactly like their publication decisions.
+    ref_aliases: HashMap<(String, Span, String, String), usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the ambiguity gate with only live/retired derived-store maps populated.
+    fn reject_derived(
+        program: &Program,
+        live: &crate::types::RefAliasMixedStorageStoreSites,
+        retired: &crate::types::RefAliasMixedStorageStoreSites,
+    ) -> Result<(), CompileError> {
+        reject_ambiguous_local_binding_decisions(
+            program,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+            live,
+            retired,
+            &Default::default(),
+        )
+    }
+
+    /// Parses one synthetic ambiguity fixture.
+    fn parse_program(source: &str) -> Program {
+        crate::parser::parse(&crate::lexer::tokenize(source).expect("tokenize ambiguity fixture"))
+            .expect("parse ambiguity fixture")
+    }
+
+    /// A retired key still names an assignment role. Two nodes in that scope must fail even
+    /// when no live map entry remains to trigger the check.
+    #[test]
+    fn retired_derived_store_rejects_a_duplicate_within_its_scope() {
+        let source = "<?php function f($flag) { $r = 0; if ($flag) { $r = 1; } else { $r = \"s\"; } }";
+        let mut program = parse_program(source);
+        let StmtKind::FunctionDecl { body, .. } = &mut program[0].kind else {
+            panic!("function declaration");
+        };
+        let StmtKind::If { then_body, else_body, .. } = &mut body[1].kind else {
+            panic!("if statement");
+        };
+        let span = then_body[0].span;
+        else_body.as_mut().unwrap()[0].span = span;
+        let retired = HashSet::from([("f".to_string(), span, "r".to_string())]);
+        let error = reject_derived(&program, &HashSet::new(), &retired)
+            .expect_err("retired duplicate store must be refused");
+        assert!(error.message.contains("Cannot box $r"), "{}", error.message);
+        assert!(error.message.contains("body scope `f`"), "{}", error.message);
+    }
+
+    /// The same span/name in another body is independent, and a key that is both live and
+    /// retired after a legitimate rewalk still names only one node.
+    #[test]
+    fn derived_store_scopes_and_live_retired_rewalk_are_not_duplicates() {
+        let source = "<?php function f() { $r = 0; } function g() { $r = 0; }";
+        let mut program = parse_program(source);
+        let StmtKind::FunctionDecl { body: first, .. } = &program[0].kind else {
+            panic!("first function");
+        };
+        let span = first[0].span;
+        let StmtKind::FunctionDecl { body: second, .. } = &mut program[1].kind else {
+            panic!("second function");
+        };
+        second[0].span = span;
+        let live = HashSet::from([("f".to_string(), span, "r".to_string())]);
+        let retired = HashSet::from([
+            ("f".to_string(), span, "r".to_string()),
+            ("g".to_string(), span, "r".to_string()),
+        ]);
+        reject_derived(&program, &live, &retired)
+            .expect("same-span stores in distinct scopes and a live/retired rewalk must pass");
+        assert_eq!(live.len(), 1);
+        assert_eq!(retired.len(), 2);
+    }
+
+    /// The producer spells a flattened trait method `C::m`, not the original `T::m`. The tally
+    /// must use that same inventory or a duplicate alias key incorrectly looks like zero matches.
+    #[test]
+    fn trait_alias_duplicates_use_the_flattened_method_scope() {
+        let source = "<?php trait T { function m($flag) { $c = null; $r =& $c; $r =& $c; if ($flag) { $r = 1; } } } class C { use T; }";
+        let mut program = parse_program(source);
+        let StmtKind::TraitDecl { methods, .. } = &mut program[0].kind else {
+            panic!("trait declaration");
+        };
+        let alias_span = methods[0].body[1].span;
+        methods[0].body[2].span = alias_span;
+        let (classes, _, _, _) = crate::types::traits::flatten_classes(&program, &HashSet::new());
+        let decisions = crate::types::RefAliasGroupDecisions {
+            decisions: HashMap::from([(
+                (
+                    "C::m".to_string(),
+                    alias_span,
+                    "r".to_string(),
+                    "c".to_string(),
+                ),
+                crate::types::RefAliasGroupDecision::PublishConditional,
+            )]),
+            ..Default::default()
+        };
+        let error = reject_ambiguous_local_binding_decisions(
+            &program,
+            &classes,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &decisions,
+        )
+        .expect_err("duplicate trait alias must be visible under the flattened scope");
+        assert!(
+            error.message.contains("Cannot publish reference alias $r =& $c")
+                && error.message.contains("body scope `C::m`"),
+            "unexpected diagnostic: {}",
+            error.message
+        );
+
+        // An early round with no flattened inventory must not turn a zero lookup into a new
+        // false refusal; production monomorphization rechecks after splicing the declaration.
+        reject_ambiguous_local_binding_decisions(
+            &program,
+            &[],
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &decisions,
+        )
+        .expect("zero inventory is rechecked later, not rejected blindly");
+    }
+
+    /// One trait node checked as two concrete methods is not two span-keyed assignment sites.
+    #[test]
+    fn shared_trait_method_does_not_duplicate_span_keyed_decisions() {
+        let source = "<?php trait T { function m($flag) { $x = 1; if ($flag) { $x = \"s\"; } } } class C { use T; } class D { use T; }";
+        let program = parse_program(source);
+        let StmtKind::TraitDecl { methods, .. } = &program[0].kind else {
+            panic!("trait declaration");
+        };
+        let StmtKind::If { then_body, .. } = &methods[0].body[1].kind else {
+            panic!("conditional assignment");
+        };
+        let span = then_body[0].span;
+        let (classes, _, _, _) = crate::types::traits::flatten_classes(&program, &HashSet::new());
+        let mixed = HashMap::from([(span, HashSet::from(["x".to_string()]))]);
+        reject_ambiguous_local_binding_decisions(
+            &program,
+            &classes,
+            &HashMap::new(),
+            &HashMap::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+            &mixed,
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &Default::default(),
+        )
+        .expect("C::m and D::m are two checker walks over one span-keyed program node");
+    }
 }

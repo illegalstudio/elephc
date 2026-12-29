@@ -302,6 +302,29 @@ impl Checker {
         stmt: &crate::parser::ast::Stmt,
         env: &mut TypeEnv,
     ) -> Result<(), CompileError> {
+        let alias_members_before = self.ref_alias_group_members();
+        let result = self.check_control_flow_stmt_inner(stmt, env);
+        if matches!(
+            stmt.kind,
+            StmtKind::If { .. }
+                | StmtKind::Switch { .. }
+                | StmtKind::Try { .. }
+                | StmtKind::While { .. }
+                | StmtKind::DoWhile { .. }
+                | StmtKind::For { .. }
+                | StmtKind::Foreach { .. }
+        ) {
+            self.widen_ref_alias_groups_for_control_flow(&alias_members_before, env);
+        }
+        result
+    }
+
+    /// Dispatches one control-flow statement to its specific handler.
+    fn check_control_flow_stmt_inner(
+        &mut self,
+        stmt: &crate::parser::ast::Stmt,
+        env: &mut TypeEnv,
+    ) -> Result<(), CompileError> {
         match &stmt.kind {
             StmtKind::Foreach {
                 array,

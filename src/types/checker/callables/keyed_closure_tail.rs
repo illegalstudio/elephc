@@ -21,12 +21,12 @@ use crate::errors::CompileError;
 use crate::names::php_symbol_key;
 use crate::parser::ast::{Expr, ExprKind};
 use crate::span::Span;
-use crate::types::{PhpType, TypeEnv};
+use crate::types::{traits::FlattenedClass, PhpType, TypeEnv};
 
 use super::super::Checker;
 
 /// The outcome of one whole-program check.
-type Checked = Result<(Checker, TypeEnv), CompileError>;
+type Checked = Result<(Checker, TypeEnv, Vec<FlattenedClass>), CompileError>;
 
 /// Checks a program, then checks it again with the exact-`array` body view installed for the
 /// closures that may receive string keys.

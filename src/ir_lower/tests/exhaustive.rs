@@ -179,6 +179,8 @@ fn dummy_check_result() -> CheckResult {
         local_ref_detach_sites: Default::default(),
         local_retype_sites: Default::default(),
         mixed_storage_store_sites: Default::default(),
+        ref_alias_mixed_storage_store_sites: Default::default(),
+        ref_alias_group_decisions: Default::default(),
         sparse_key_write_sites: Default::default(),
         array_layout_change_sites: Default::default(),
         promotable_arrays: Default::default(),
@@ -650,4 +652,321 @@ fn lowers_a_mixed_array_literal_through_set_spread_and_append() {
             "{op} does not write into the literal's own hash {hash}: {text}"
         );
     }
+}
+
+/// Decision-map assertions alone do not prove the physical alias layout. Lower real checked
+/// sources and inspect the owner slots and read opcodes for conditional Mixed and concrete Int
+/// publication (#2700 review).
+#[test]
+fn reference_alias_publication_has_the_checked_physical_layout() {
+    /// Checks and lowers one real alias fixture, then validates its EIR.
+    fn lower(source: &str) -> (CheckResult, crate::ir::Module) {
+        let tokens = crate::lexer::tokenize(source).expect("tokenize alias fixture");
+        let program = crate::parser::parse(&tokens).expect("parse alias fixture");
+        let check = crate::types::check(&program).expect("check alias fixture");
+        let module = crate::ir_lower::lower_program(
+            &program,
+            &check,
+            Target::detect_host(),
+            false,
+        )
+        .expect("lower alias fixture");
+        crate::ir::validate_module(&module).expect("validate alias fixture");
+        (check, module)
+    }
+
+    /// Returns the hidden ref-cell owner attached to the named PHP local.
+    fn owner<'a>(function: &'a crate::ir::Function, name: &str) -> &'a crate::ir::LocalSlot {
+        let local = function
+            .locals
+            .iter()
+            .find(|local| local.name.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("missing local {name} in {function:?}", function = function.name));
+        let owner = local.ref_cell_owner.unwrap_or_else(|| panic!("{name} has no ref-cell owner"));
+        &function.locals[owner.as_raw() as usize]
+    }
+
+    let (conditional_check, conditional) = lower(
+        r#"<?php
+function conditionalLayout($flag): void {
+    $c = null;
+    $r =& $c;
+    if ($flag) { $r = 1; } else { $r = "s"; }
+    var_dump($c, $r);
+}
+"#,
+    );
+    assert!(
+        conditional_check
+            .ref_alias_group_decisions
+            .decisions
+            .values()
+            .any(|decision| *decision == crate::types::RefAliasGroupDecision::PublishConditional)
+    );
+    let function = conditional
+        .functions
+        .iter()
+        .find(|function| function.name == "conditionalLayout")
+        .expect("conditional function");
+    for name in ["c", "r"] {
+        let owner = owner(function, name);
+        assert_eq!(owner.kind, crate::ir::LocalKind::RefCell, "{name}");
+        assert_eq!(owner.php_type.codegen_repr(), PhpType::Mixed, "{name}");
+        assert_eq!(
+            owner.ir_type,
+            crate::ir::IrType::Heap(crate::ir::IrHeapKind::Mixed),
+            "{name}"
+        );
+    }
+    assert!(function
+        .instructions
+        .iter()
+        .any(|instruction| instruction.op == crate::ir::Op::AliasLocalRefCell));
+    assert!(function.instructions.iter().any(|instruction| {
+        instruction.op == crate::ir::Op::LoadRefCell
+            && instruction.result_php_type.codegen_repr() == PhpType::Mixed
+    }));
+
+    let (straight_check, straight) = lower(
+        r#"<?php
+function straightLayout(): void {
+    $a = 1;
+    $r =& $a;
+    $r = 2;
+    var_dump($a, $r);
+}
+"#,
+    );
+    assert!(
+        straight_check
+            .ref_alias_group_decisions
+            .decisions
+            .values()
+            .any(|decision| *decision == crate::types::RefAliasGroupDecision::Publish)
+    );
+    let function = straight
+        .functions
+        .iter()
+        .find(|function| function.name == "straightLayout")
+        .expect("straight function");
+    for name in ["a", "r"] {
+        let owner = owner(function, name);
+        assert_eq!(owner.kind, crate::ir::LocalKind::RefCell, "{name}");
+        assert_eq!(owner.php_type.codegen_repr(), PhpType::Int, "{name}");
+        assert_eq!(owner.ir_type, crate::ir::IrType::I64, "{name}");
+    }
+
+}
+
+/// A conditional rebind onto a NON-variable source (array element, property,
+/// call) is staged through a synthetic local at lowering time, so it records
+/// no per-site publication decision; the scan files it in the conditional-site
+/// inventory instead, keyed without the source name, and lowering consults
+/// that inventory to skip the whole-frame payload-metadata retype inside the
+/// conditional arm (#2700 review R5, finding P1). The unconditional control
+/// files nothing.
+#[test]
+fn conditional_non_variable_rebind_files_the_conditional_site_inventory() {
+    /// Checks one real alias fixture and returns its check result.
+    fn check(source: &str) -> CheckResult {
+        let tokens = crate::lexer::tokenize(source).expect("tokenize alias fixture");
+        let program = crate::parser::parse(&tokens).expect("parse alias fixture");
+        crate::types::check(&program).expect("check alias fixture")
+    }
+
+    let conditional_check = check(
+        r#"<?php
+function conditionalArrayRebind(array &$arr, bool $flag): void {
+    $a = 1;
+    $r =& $a;
+    if ($flag) { $r =& $arr[0]; }
+    var_dump($a, $r);
+}
+"#,
+    );
+    assert!(
+        !conditional_check
+            .ref_alias_group_decisions
+            .conditional_sites
+            .is_empty(),
+        "the conditional array-element rebind files a conditional site",
+    );
+    assert!(
+        conditional_check
+            .ref_alias_group_decisions
+            .conditional_sites
+            .iter()
+            .any(|(_, _, target)| target == "r"),
+        "the site is keyed by its target name",
+    );
+    let straight_check = check(
+        r#"<?php
+function straightArrayRebind(array &$arr): void {
+    $a = 1;
+    $r =& $a;
+    $r =& $arr[0];
+    var_dump($a, $r);
+}
+"#,
+    );
+    assert!(
+        straight_check
+            .ref_alias_group_decisions
+            .conditional_sites
+            .is_empty(),
+        "an unconditional rebind files no conditional site",
+    );
+}
+
+/// A FIRST-TIME alias formed inside a conditional arm is not a true rebind: the
+/// `conditional_rebind_locals` seed requires the target on >= 2 alias sites, so a
+/// first-time conditional formation is not force-boxed — no entry or first-store
+/// hoist promotes the target ahead of the branch and its first store stays a raw
+/// int store (review R10 deepseek F-2: the >= 2 seed gate had no discriminating
+/// fixture; dropping it would hoist a promotion into the entry block while the
+/// decision-map suites stayed green). The two-site positive case is pinned by
+/// `reference_alias_publication_has_the_checked_physical_layout`.
+#[test]
+fn first_time_conditional_formation_is_not_force_boxed() {
+    /// Checks and lowers one real alias fixture, then validates its EIR.
+    fn lower(source: &str) -> crate::ir::Module {
+        let tokens = crate::lexer::tokenize(source).expect("tokenize alias fixture");
+        let program = crate::parser::parse(&tokens).expect("parse alias fixture");
+        let check = crate::types::check(&program).expect("check alias fixture");
+        let module =
+            crate::ir_lower::lower_program(&program, &check, Target::detect_host(), false)
+                .expect("lower alias fixture");
+        crate::ir::validate_module(&module).expect("validate alias fixture");
+        module
+    }
+
+    /// Resolves one block's instruction ids to their ops through the function table.
+    fn block_ops<'a>(
+        function: &'a crate::ir::Function,
+        block: &crate::ir::BasicBlock,
+    ) -> Vec<&'a crate::ir::Op> {
+        block
+            .instructions
+            .iter()
+            .map(|id| &function.instructions[id.as_raw() as usize].op)
+            .collect()
+    }
+
+    let module = lower(
+        r#"<?php
+function firstTimeFormation($flag): void {
+    $c = null;
+    $r = 1;
+    if ($flag) { $r =& $c; }
+    var_dump($c, $r);
+}
+"#,
+    );
+    let function = module
+        .functions
+        .iter()
+        .find(|function| function.name == "firstTimeFormation")
+        .expect("first-time function");
+
+    // Exactly one promotion in the whole function: the in-arm source promotion at
+    // the alias site. A seeded target would add an entry or first-store hoist.
+    let promotions = function
+        .instructions
+        .iter()
+        .filter(|instruction| instruction.op == crate::ir::Op::PromoteLocalRefCell)
+        .count();
+    assert_eq!(
+        promotions, 1,
+        "a first-time conditional formation must lower exactly one promotion"
+    );
+
+    // No promotion before the branch: the entry block carries none, and the single
+    // promotion lives in the arm the branch jumps to, not on the untaken path.
+    let entry = &function.blocks[function.entry.as_raw() as usize];
+    assert!(
+        block_ops(function, entry)
+            .iter()
+            .all(|op| **op != crate::ir::Op::PromoteLocalRefCell),
+        "a first-time conditional formation must not be force-boxed before the branch"
+    );
+    let (then_target, else_target) = match &entry.terminator {
+        Some(crate::ir::Terminator::CondBr {
+            then_target,
+            else_target,
+            ..
+        }) => (*then_target, *else_target),
+        other => panic!("entry block must end in a conditional branch, got {other:?}"),
+    };
+    let then_block = &function.blocks[then_target.as_raw() as usize];
+    assert!(
+        block_ops(function, then_block)
+            .iter()
+            .any(|op| **op == crate::ir::Op::PromoteLocalRefCell),
+        "the single promotion belongs to the alias arm"
+    );
+    let else_block = &function.blocks[else_target.as_raw() as usize];
+    assert!(
+        block_ops(function, else_block)
+            .iter()
+            .all(|op| **op != crate::ir::Op::PromoteLocalRefCell),
+        "the untaken arm carries no promotion"
+    );
+}
+
+/// A conditional rebind involving a STATIC local keeps the static's declared type on every
+/// arm (review R12 GLM F-1): the component-Legacy planner rule keeps every generation
+/// Legacy and the lowering force-box filter keeps the component out of the marked set, so
+/// no arm reads the static's raw slot as a Mixed box. Pre-fix the taken arm's
+/// `load_static_local` was typed Heap(Mixed) while `init_static_local` still stored the raw
+/// I64, and the read dereferenced the payload word as a box pointer (measured segfault
+/// exit 139 where PHP and clean main exit 0). The legacy alias promotions at the alias
+/// sites (promote_local_ref_cell) are pre-existing main behavior and are NOT what gated
+/// the crash — the load type uniformity is the invariant. Runtime behavior is pinned by
+/// test_reference_alias_static_local_in_conditional_rebind_runs_main_identical.
+#[test]
+fn static_component_conditional_rebind_keeps_one_static_load_type_on_every_arm() {
+    /// Checks and lowers one real alias fixture, then validates its EIR.
+    fn lower(source: &str) -> crate::ir::Module {
+        let tokens = crate::lexer::tokenize(source).expect("tokenize alias fixture");
+        let program = crate::parser::parse(&tokens).expect("parse alias fixture");
+        let check = crate::types::check(&program).expect("check alias fixture");
+        let module =
+            crate::ir_lower::lower_program(&program, &check, Target::detect_host(), false)
+                .expect("lower alias fixture");
+        crate::ir::validate_module(&module).expect("validate alias fixture");
+        module
+    }
+
+    let module = lower(
+        r#"<?php
+function staticRebind($flag): void {
+    static $s = 1;
+    $c = null;
+    $r =& $c;
+    if ($flag) { $r =& $s; }
+    var_dump($s, $c, $r);
+}
+"#,
+    );
+    let function = module
+        .functions
+        .iter()
+        .find(|function| function.name == "staticRebind")
+        .expect("static rebind function");
+    let static_loads: Vec<&crate::ir::Instruction> = function
+        .instructions
+        .iter()
+        .filter(|instruction| instruction.op == crate::ir::Op::LoadStaticLocal)
+        .collect();
+    assert!(
+        !static_loads.is_empty(),
+        "the fixture must load the static local"
+    );
+    let first = &static_loads[0].result_php_type;
+    assert!(
+        static_loads
+            .iter()
+            .all(|instruction| &instruction.result_php_type == first),
+        "load_static_local must keep one PHP type in every arm"
+    );
 }

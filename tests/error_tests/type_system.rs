@@ -2264,11 +2264,23 @@ fn test_by_ref_param_retype_follows_declared_storage() {
     );
 }
 
-/// The `$r` side of `$r =& $a` is just as excluded as the `$a` side: a direct retype of the alias
-/// TARGET, with no preceding `unset`, is the hard error too.
+/// A direct retype of the alias TARGET (`$r =& $a; $r = "s"`) boxes the generation
+/// whole-frame (PublishConditional) exactly like the class-mix case in
+/// `test_reference_alias_exact_store_class_mix_boxes_the_generation`: the scan detects
+/// the int→string representation mix and routes the generation through the boxed-layout
+/// decision, so the type checker absorbs the store instead of raising `cannot reassign`.
+/// PHP itself allows this (the alias cell simply takes the new value); clean main refused
+/// the program outright. Updated in PR #2706 to match the intentional behavior change
+/// (CI caught the stale expectation: test was passing on clean main but the PR
+/// intentionally changed the semantics).
 #[test]
-fn test_ref_alias_target_retype_not_permitted() {
-    expect_error("<?php $a = 1; $r = &$a; $r = \"s\";", "cannot reassign $r from int to string");
+fn test_ref_alias_target_retype_uses_boxed_storage() {
+    let result = check_source_full("<?php $a = 1; $r = &$a; $r = \"s\";")
+        .expect("the supported alias component must type-check");
+    assert_eq!(
+        result.ref_alias_group_decisions.decisions.values().next(),
+        Some(&types::RefAliasGroupDecision::PublishConditional)
+    );
 }
 
 /// A local handed to an unresolved callable is promoted to rebindable boxed Mixed storage.
@@ -2684,10 +2696,19 @@ fn test_retype_after_conditional_unset_warns() {
     expect_warning("<?php $a = 1; if ($argc > 1) { unset($a); } $a = \"x\"; echo $a;", "changes type");
 }
 
-/// A ref-aliased local stays an error even in permissive mode.
+/// A retype through the alias SOURCE (`$a =& $r` then `$a = "x"`) boxes the generation
+/// whole-frame (PublishConditional) exactly like the target-side retype: the scan detects
+/// the int→string representation mix and routes the generation through the boxed-layout
+/// decision. Updated in PR #2706 to match the intentional behavior change (CI caught the
+/// stale expectation).
 #[test]
-fn test_ref_aliased_retype_still_errors() {
-    expect_error("<?php $a = 0; $r =& $a; $a = \"x\";", "cannot reassign");
+fn test_ref_aliased_retype_uses_boxed_storage() {
+    let result = check_source_full("<?php $a = 0; $r =& $a; $a = \"x\";")
+        .expect("the supported alias component must type-check");
+    assert_eq!(
+        result.ref_alias_group_decisions.decisions.values().next(),
+        Some(&types::RefAliasGroupDecision::PublishConditional)
+    );
 }
 
 /// A name used as the VALUE variable of a by-reference `foreach` is reference-aliased, so a
@@ -3154,10 +3175,19 @@ fn test_typed_local_never_mixed() {
     expect_error("<?php int $a = 0; if ($argc > 1) { $a = \"x\"; }", "cannot reassign");
 }
 
-/// Ref-aliased locals are never marked.
+/// An unconditionally formed alias boxes both members for conditional writes (#2700).
 #[test]
-fn test_ref_aliased_never_mixed() {
-    expect_error("<?php $a = 0; $r =& $a; if ($argc > 1) { $a = 1; } else { $a = \"x\"; }", "cannot reassign");
+fn test_ref_aliased_conditional_writes_use_mixed_storage() {
+    let result = check_source_full(
+        "<?php $a = 0; $r =& $a; if ($argc > 1) { $a = 1; } else { $a = \"x\"; }",
+    )
+    .expect("the supported conditional alias component must type-check");
+    assert_eq!(
+        result.ref_alias_group_decisions.decisions.values().next(),
+        Some(&types::RefAliasGroupDecision::PublishConditional)
+    );
+    let names = result.mixed_storage_local_names();
+    assert!(names.contains("a") && names.contains("r"), "{names:?}");
 }
 
 /// A non-Assign write (++) blocks marking: the divergent assignment stays an error.

@@ -104,7 +104,7 @@ pub(super) fn check_types_impl(
     target: Target,
     options: CheckOptions,
     generics: &crate::generics::GenericContext,
-) -> Result<(Checker, TypeEnv), CompileError> {
+) -> Result<(Checker, TypeEnv, Vec<FlattenedClass>), CompileError> {
     super::callables::keyed_closure_tail::check_with_keyed_closures(|keyed_closures| {
         check_types_to_guard_fixpoint(program, target, options, generics, keyed_closures)
     })
@@ -118,7 +118,7 @@ fn check_types_to_guard_fixpoint(
     options: CheckOptions,
     generics: &crate::generics::GenericContext,
     keyed_closures: &HashSet<crate::span::Span>,
-) -> Result<(Checker, TypeEnv), CompileError> {
+) -> Result<(Checker, TypeEnv, Vec<FlattenedClass>), CompileError> {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
     loop {
         // Held across the pass: the summaries are built under it, and the checker also
@@ -133,7 +133,7 @@ fn check_types_to_guard_fixpoint(
             seed.extend(checker.summary_scalar_guard_arg_sites.iter().copied());
             continue;
         }
-        return result.map(|global_env| (checker, global_env));
+        return result.map(|(global_env, method_bodies)| (checker, global_env, method_bodies));
     }
 }
 
@@ -143,7 +143,7 @@ fn check_types_pass(
     program: &Program,
     options: CheckOptions,
     generics: &crate::generics::GenericContext,
-) -> Result<TypeEnv, CompileError> {
+) -> Result<(TypeEnv, Vec<FlattenedClass>), CompileError> {
     let mut checker = checker;
     checker.strict_locals = options.strict_locals;
     // Installed BEFORE any body is walked, because `new Box(5)` is resolved while walking one.
@@ -696,7 +696,7 @@ fn check_types_pass(
         return Err(CompileError::from_many(errors));
     }
 
-    Ok(final_global_env)
+    Ok((final_global_env, methods_to_check))
 }
 
 /// Prints every class the checker registered, with its id, when `ELEPHC_CLASS_INVENTORY=1`.

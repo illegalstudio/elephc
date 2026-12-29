@@ -113,6 +113,9 @@ pub use checker::CheckOptions;
 #[allow(unused_imports)]
 pub use result::{check_with_options_and_bounds, check_with_target, check_with_target_and_bounds};
 pub use result::{check_with_target_and_options, ArrayPushPropertyPlan, CheckResult, ThrowAccessInfo, ThrowAccessKind};
+pub use result::{
+    RefAliasGroupDecision, RefAliasGroupDecisions, RefAliasMixedStorageStoreSites,
+};
 pub use schema::{constructor_owner, visible_class_name};
 pub use schema::{
     class_declares_private_property, class_inherits_from,
@@ -162,8 +165,20 @@ pub fn check_with_options(
 pub(crate) const TOP_LEVEL_SCOPE: &str = "#main";
 
 /// Returns the stable checker/EIR scope key for a closure nested at `span`.
+///
+/// The key carries the span's source identity next to its line and column: two closures sitting
+/// at the same coordinates in two different included files are distinct bodies. Sharing one key
+/// made the second file's pre-scan retire the first file's derived-store decisions, so the
+/// lowering found no key and compiled a raw cell where the checker had typed a boxed one
+/// (measured: wrong output, then segfault, on a program main refuses to compile).
 pub(crate) fn nested_loop_storage_scope(parent: &str, span: crate::span::Span) -> String {
-    format!("{}{CLOSURE_SCOPE_SEPARATOR}{}:{}", parent, span.line, span.col)
+    format!(
+        "{}{CLOSURE_SCOPE_SEPARATOR}{}:{}:{}",
+        parent,
+        span.source_id(),
+        span.line,
+        span.col
+    )
 }
 
 /// Reserved boundary between a body scope and one of its lexical closure scopes.

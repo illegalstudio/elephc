@@ -180,6 +180,7 @@ fn numeric_expression(checker: &super::Checker, expr: &Expr, env: &crate::types:
         ExprKind::Variable(name) => env.get(name).is_some_and(|ty| {
             matches!(ty, PhpType::Int | PhpType::Float) || ty.is_int_float_union()
                 || (*ty == PhpType::Mixed && !checker.mixed_storage_locals.contains(name)
+                    && !checker.ref_alias_boxed_locals.contains(name)
                     && checker.numeric_region_sites.values().any(|names| names.contains(name)))
         }),
         ExprKind::Cast { target: CastType::Int | CastType::Float, .. } => true,

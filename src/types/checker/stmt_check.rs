@@ -109,6 +109,7 @@ impl Checker {
             StmtKind::IncludeOnceGuard { body, .. } => {
                 // The guard lowers to a real runtime branch (`Op::IncludeOnceGuard`), so its
                 // body is conditional exactly like an `if` body.
+                let alias_members = self.ref_alias_group_members();
                 let entry = self.definitely_bound_locals.clone();
                 let entry_storage = self.guarded_union_types.clone();
                 let result = self.in_conditional_scope(env, |checker, env| {
@@ -121,6 +122,7 @@ impl Checker {
                 self.definitely_bound_locals.retain(|name| entry.contains(name));
                 self.retain_raw_entry_proofs(&entry_storage);
                 self.publish_binding_read_views(env);
+                self.widen_ref_alias_groups_for_control_flow(&alias_members, env);
                 result
             }
             StmtKind::IfDef { .. } => {

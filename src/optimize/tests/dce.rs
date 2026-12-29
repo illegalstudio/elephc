@@ -10,6 +10,7 @@
 
 use super::*;
 
+mod alias_decisions;
 mod basics;
 mod tries;
 mod switches;

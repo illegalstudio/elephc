@@ -70,6 +70,70 @@ fn materialize_boxed_array_splice_replacement(
     if !replacement_ty.is_php_array() && replacement_ty != PhpType::Mixed {
         return;
     }
+    // A Mixed-typed ref-cell value load whose snapshot holds a concrete non-array payload
+    // must not be unpacked either: PHP inserts the scalar itself, while the unpack helper
+    // raises `Only arrays and Traversables can be unpacked`. Measured on
+    // `array_splice($a, 1, 1, $b)` with `$b` rebound from `$a`'s array cell to `$x`'s int
+    // cell: the ref-cell value load types the operand Mixed whatever the cell holds.
+    // The snapshot is unboxed with the payload type the cell held WHEN THE LOAD RAN, and
+    // the box is released here. Named arguments evaluate in source order, so a later
+    // argument can write the same cell before the call materializes: re-loading the cell
+    // here would insert that later value instead of the one PHP evaluated for
+    // `$replacement` (and would leak the abandoned box).
+    if replacement_ty == PhpType::Mixed {
+        if let Some(cell_ty) = ctx.ref_cell_value_load_payload_type(replacement) {
+            if !cell_ty.is_php_array() && cell_ty.codegen_repr() != PhpType::Mixed {
+                let span = ctx
+                    .builder
+                    .value_defining_instruction(replacement)
+                    .and_then(|inst| inst.span)
+                    .or_else(|| args.first().map(|arg| arg.span))
+                    .unwrap_or_else(Span::dummy);
+                // Type-aware extraction from the snapshot. `Op::MixedUnbox`'s backend only
+                // moves the payload into the INTEGER result register: a Float result is
+                // stored from d0/xmm0, which it never fills (a later argument's float
+                // operation clobbers the register and the splice inserts that stale
+                // value), and a Str result only borrows the box's bytes, which the
+                // snapshot release below would free before the splice reads them. The
+                // Cast paths answer in the right result registers and persist string
+                // payloads into an independent allocation, so releasing the snapshot
+                // here is safe for every payload type.
+                let unboxed = match cell_ty.codegen_repr() {
+                    PhpType::Float => ctx.emit_value(
+                        Op::Cast,
+                        vec![replacement],
+                        Some(Immediate::CastTarget(IrType::F64)),
+                        PhpType::Float,
+                        Op::Cast.default_effects(),
+                        Some(span),
+                    ),
+                    PhpType::Str => ctx.emit_value(
+                        Op::Cast,
+                        vec![replacement],
+                        Some(Immediate::CastTarget(IrType::Str)),
+                        PhpType::Str,
+                        Op::Cast.default_effects(),
+                        Some(span),
+                    ),
+                    _ => ctx.emit_value(
+                        Op::MixedUnbox,
+                        vec![replacement],
+                        None,
+                        cell_ty.clone(),
+                        Op::mixed_unbox_effects(&cell_ty),
+                        Some(span),
+                    ),
+                };
+                let boxed = LoweredValue {
+                    value: replacement,
+                    ir_type: IrType::Heap(IrHeapKind::Mixed),
+                };
+                crate::ir_lower::ownership::release_if_owned(ctx, boxed, Some(span));
+                operands[3] = unboxed.value;
+                return;
+            }
+        }
+    }
     let span = ctx
         .builder
         .value_defining_instruction(replacement)

@@ -828,6 +828,12 @@ fn widened_local_storage_type(current: &PhpType, incoming: &PhpType) -> PhpType 
     }
 }
 
+/// Public wrapper over `widened_local_storage_type` for era-sequential type tracking outside
+/// the builder (the ir_lower reference-binding proof widens exactly like slot storage does).
+pub(crate) fn widened_local_storage_type_pub(current: &PhpType, incoming: &PhpType) -> PhpType {
+    widened_local_storage_type(current, incoming)
+}
+
 /// Returns whether a local load borrows the same physical storage without a coercion.
 ///
 /// Indexed arrays and associative hashes are both one-word container pointers. A flow-local
