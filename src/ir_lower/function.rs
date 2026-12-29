@@ -2239,6 +2239,9 @@ fn lower_body_into_function(
     if let Some(function_global_names) = function_global_names {
         ctx.set_function_global_names(function_global_names);
     }
+    ctx.global_reference_names = super::global_references::GlobalReferenceNames::collect(
+        body, in_main.then_some(&ctx.all_global_var_names),
+    );
     ctx.this_storage_stays_concrete = {
         let flags = &ctx.builder.function().flags;
         flags.is_method && !flags.is_static && !flags.is_closure

@@ -82,8 +82,19 @@ follows PHP's accessor order. `isset()` and `empty()` consult `__isset`, while
 reusing the boxed receiver's accessor arm and retiring its owned cell after the
 concrete result cast.
 
-Function-local references to named globals borrow the process symbol address through
-`LoadGlobalRefCell`, rather than promoting an uninitialized GlobalAlias frame slot.
+References to a program global share the global's boxed symbol, never the frame slot declared
+under the same name. `LoadGlobalRefCell` borrows the symbol's address and
+`reference.cell_share_storage` turns its value into a persistent reference (a wrapper box),
+returning a managed cell that owns a share. The alias, at the top level or inside a function,
+adopts that cell. When the global is the *target* of `=&`, or the value variable of a
+by-reference `foreach`, `BindGlobalRefCell` promotes the source's `mixed` cell the same way and
+stores a share of its wrapper in the symbol, dropping the previous share last. Another body can
+write any type through the symbol, so every name linked to a global by `=&`
+(`src/ir_lower/global_references.rs`) uses a `mixed` cell; an existing cell with a typed payload
+is refused at compile time. `global $x` followed by `$x = &$y` rebinds only the function's name,
+so such a name is lowered as an ordinary local that starts out as an alias of the global. A
+global passed to a boxed by-reference parameter of a user function binds through a scoped alias.
+
 The boxed symbol owns its payload. A per-emission inventory over all function tables
 selects the existing persistent Mixed publisher for ordinary writes to referenced
 globals, keeping captured wrapper identity and publishing before payload retirement.
@@ -93,7 +104,10 @@ The `$GLOBALS` view is a literal-name projection backed by per-global written ma
 element writes through a literal key still do not write back.
 
 Reads of a referenced global look through the wrapper, so a by-value copy never becomes
-another alias.
+another alias. Every other direct user of the symbol follows it too: container write-backs of
+mutating builtins (`ReceiverPlace::Global`), `ptr()`, and eval scope reloads. A literal `eval`
+fragment that names a linked variable runs in the interpreter, because a compiled fragment works
+on snapshots.
 
 A `&$x` array literal element whose variable is a program global cannot rebind the name,
 because the value lives in the symbol rather than a frame slot. Lowering stages a hidden

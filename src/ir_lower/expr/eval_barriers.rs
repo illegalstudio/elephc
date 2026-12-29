@@ -266,7 +266,13 @@ pub(super) fn eval_literal_scope_read_float_predicate_param_type_supported(ty: &
 }
 
 /// Returns the literal eval fragment when the call is a simple `eval('...')`.
-pub(super) fn eval_literal_fragment<'a>(name: &str, args: &'a [Expr]) -> Option<&'a str> {
+///
+/// A compiled fragment works on snapshots of the variables it names. One that names a variable
+/// linked to a program global by `=&` is left to the interpreter, whose scope shares the
+/// reference itself, so a write is visible through the other names at once.
+pub(super) fn eval_literal_fragment<'a>(
+    ctx: &LoweringContext<'_, '_>, name: &str, args: &'a [Expr],
+) -> Option<&'a str> {
     if php_symbol_key(name.trim_start_matches('\\')) != "eval"
         || args.len() != 1
         || crate::types::call_args::has_named_args(args)
@@ -275,7 +281,8 @@ pub(super) fn eval_literal_fragment<'a>(name: &str, args: &'a [Expr]) -> Option<
         return None;
     }
     match &args[0].kind {
-        ExprKind::StringLiteral(fragment) => Some(fragment.as_str()),
+        ExprKind::StringLiteral(fragment) => Some(fragment.as_str())
+            .filter(|fragment| !ctx.global_reference_names.linked_name_occurs_in(fragment)),
         _ => None,
     }
 }

@@ -579,7 +579,7 @@ pub(super) fn lower_static_callable_call(
             );
             let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut operands);
             // Keep literal eval demand instead of requesting the full runtime catalog.
-            let eval_literal = eval_literal_fragment(&function_name, callback_args);
+            let eval_literal = eval_literal_fragment(ctx, &function_name, callback_args);
             let call = emit_builtin_call_value(
                 ctx,
                 &function_name,
@@ -1341,6 +1341,9 @@ fn lower_callable_value_args(
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
     ctx.scalar_guards_unrecorded = true;
+    if let Some(scope) = ctx.call_argument_evaluation_scopes.last_mut() {
+        scope.callable_value_arguments = !args.iter().any(is_spread_arg);
+    }
     let operands = lower_args_with_signature(ctx, sig, args);
     ctx.scalar_guards_unrecorded = false;
     operands

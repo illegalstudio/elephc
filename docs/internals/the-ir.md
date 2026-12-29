@@ -773,6 +773,7 @@ Each instruction has:
 | `StoreRefCell(slot, value)` | value | `Void` | `writes_local`, maybe `writes_heap`, `refcount_op` |
 | `LoadGlobal(name)` | none | declared type | `reads_global` |
 | `LoadGlobalRefCell(name)` | none | `Pointer` to the boxed global symbol | `reads_global` |
+| `BindGlobalRefCell(name)` | `Pointer` to a `mixed` reference cell | none | all effects |
 | `StoreGlobal(name, value)` | value | `Void` | `writes_global`, maybe `refcount_op` |
 | `DetachGlobalReference(name)` | none | `Void` | all; drops the global's share of a reference set before `unset` stores null |
 | `LoadStaticLocal(slot)` | none | slot type | `reads_global` |

@@ -396,7 +396,7 @@ pub(super) fn converting_typed_locals(body: &[Stmt]) -> HashSet<String> {
 /// Calls `visit` on every statement of `body` and on every statement nested in it, `for`
 /// headers included. Function, class and closure bodies are not entered: they are checked as
 /// bodies of their own.
-fn visit_nested_stmts<'a>(body: &'a [Stmt], visit: &mut dyn FnMut(&'a Stmt)) {
+pub(crate) fn visit_nested_stmts<'a>(body: &'a [Stmt], visit: &mut dyn FnMut(&'a Stmt)) {
     for stmt in body {
         visit(stmt);
         match &stmt.kind {

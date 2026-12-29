@@ -169,6 +169,8 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
     );
     let reference_property_guard_mark = ctx.reference_property_guards.len();
     begin_call_argument_evaluation(ctx);
+    ctx.call_argument_evaluation_scopes.last_mut().expect("call argument scope")
+        .callable_value_arguments = !args.iter().any(is_spread_arg);
     let mut arg_values = lower_bound_method_args(
         ctx, instance_signature.as_ref(), args, instance_guard_description, expr.span,
     );

@@ -423,7 +423,7 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
         retire_call_argument_intermediates(ctx, &evaluation_intermediates);
         return call;
     }
-    let eval_literal = eval_literal_fragment(canonical, args);
+    let eval_literal = eval_literal_fragment(ctx, canonical, args);
     let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut operands);
     // Zend's direct positional implode fast path treats the operand as the array;
     // named, unpacked and callable invocations use the ordinary separator overload.

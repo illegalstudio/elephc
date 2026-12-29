@@ -107,3 +107,36 @@ echo readShared();
         }
     }
 }
+
+/// A global that is the target of `=&` or a by-reference `foreach` joins the source's reference.
+#[test]
+fn global_reference_targets_bind_the_symbol_on_all_targets() {
+    let source = r#"<?php
+function readShared(): mixed { global $shared; return $shared; }
+function readList(): mixed { global $list; return $list; }
+$local = json_decode('1');
+$shared = &$local;
+$alias = &$shared;
+echo readShared();
+$rows = json_decode('[1,2]', true);
+foreach ($rows as &$shared) { echo readShared(); }
+$list = [3, 1];
+$listAlias = &$list;
+sort($list);
+echo count(readList());
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source, std::path::Path::new("main.php"), std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
+        let count = |op: Op| main.instructions.iter().filter(|inst| inst.op == op).count();
+        assert_eq!(count(Op::BindGlobalRefCell), 2, "{target}: the assignment and the loop each bind the symbol");
+        assert_eq!(count(Op::LoadGlobalRefCell), 2, "{target}: each alias shares its symbol");
+        let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+        for expected in ["__rt_reference_cell_promote_mixed", "global_receiver_publish"] {
+            assert!(assembly.contains(expected), "{target}: missing {expected}");
+        }
+    }
+}

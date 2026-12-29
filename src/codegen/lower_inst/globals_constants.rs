@@ -409,3 +409,34 @@ pub(super) fn lower_detach_global_reference(
     ctx.emitter.label(&done);
     Ok(())
 }
+
+/// Moves a program global into the reference set of the `mixed` cell its operand addresses.
+///
+/// The cell's value becomes a persistent wrapper if it is not one yet, and the symbol takes its
+/// own share, so the global outlives the frame, array or object that provided the cell. The
+/// previous share is dropped last, because its last owner can run a destructor that reads the
+/// global.
+pub(super) fn lower_bind_global_ref_cell(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let data = expect_global_name(inst)?;
+    let name = ctx.global_name_data(data)?.to_string();
+    let cell = expect_operand(inst, 0)?;
+    let symbol = ir_global_symbol(&name);
+    ctx.data.add_comm(symbol.clone(), 16);
+    let result = abi::int_result_reg(ctx.emitter);
+    let previous = abi::secondary_scratch_reg(ctx.emitter);
+    ctx.load_value_to_reg(cell, result)?;
+    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_promote_mixed");
+    abi::emit_load_from_address(ctx.emitter, result, result, 0);
+    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    abi::emit_load_symbol_to_reg(ctx.emitter, previous, &symbol, 0);
+    abi::emit_push_reg(ctx.emitter, previous);
+    abi::emit_store_reg_to_symbol(ctx.emitter, result, &symbol, 0);
+    abi::emit_store_zero_to_symbol(ctx.emitter, &symbol, 8);
+    emit_global_written_marker(ctx, &name, 1);
+    abi::emit_pop_reg(ctx.emitter, result);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+    Ok(())
+}

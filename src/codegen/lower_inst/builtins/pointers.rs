@@ -31,9 +31,19 @@ pub(crate) fn lower_ptr(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
         PointerSource::Local { slot } => {
             ctx.materialize_local_storage_address(slot, abi::int_result_reg(ctx.emitter))?;
         }
-        PointerSource::Global { symbol, bytes } => {
+        PointerSource::Global { symbol, bytes, referenced } => {
             ctx.data.add_comm(symbol.clone(), bytes);
-            abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
+            let result = abi::int_result_reg(ctx.emitter);
+            abi::emit_symbol_address(ctx.emitter, result, &symbol);
+            if referenced {
+                // An aliased global keeps its value in the wrapper it shares with the aliases.
+                let value = abi::secondary_scratch_reg(ctx.emitter);
+                let marker = abi::tertiary_scratch_reg(ctx.emitter);
+                let done = ctx.next_label("global_pointer_payload");
+                crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
+                    ctx.emitter, result, value, marker, &done,
+                );
+            }
         }
         PointerSource::Null => {
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
@@ -596,7 +606,7 @@ fn const_i64_operand(ctx: &FunctionContext<'_>, value: ValueId) -> Result<i64> {
 /// Addressable storage source accepted by the `ptr()` builtin.
 enum PointerSource {
     Local { slot: LocalSlotId },
-    Global { symbol: String, bytes: usize },
+    Global { symbol: String, bytes: usize, referenced: bool },
     Null,
 }
 
@@ -629,8 +639,10 @@ fn pointer_source(ctx: &FunctionContext<'_>, value: ValueId) -> Result<PointerSo
             };
             let name = ctx.global_name_data(data)?;
             let symbol = ir_global_symbol(name);
-            let bytes = ctx.value_php_type(value)?.codegen_repr().stack_size().max(8);
-            Ok(PointerSource::Global { symbol, bytes })
+            let ty = ctx.value_php_type(value)?.codegen_repr();
+            let referenced = ty == PhpType::Mixed && ctx.shared.global_has_reference(ctx.module, name);
+            let bytes = if referenced { 16 } else { ty.stack_size().max(8) };
+            Ok(PointerSource::Global { symbol, bytes, referenced })
         }
         _ => Ok(PointerSource::Null),
     }

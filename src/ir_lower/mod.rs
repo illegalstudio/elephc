@@ -26,6 +26,7 @@ mod entry_locals;
 mod expr;
 mod fibers;
 mod function;
+mod global_references;
 mod initializer_evaluation;
 mod initializer_reads;
 pub(crate) use initializer_reads::visit_constant_reads;
