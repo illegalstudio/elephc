@@ -74,12 +74,12 @@ class ContractPipelineTests(unittest.TestCase):
         for name, file in {
             "pg_query": "build.rs",
             "pg_field_type_oid": "metadata.rs",
-            "pg_copy_from": "advanced_copy.php",
-            "pg_lo_read": "advanced_lob.php",
-            "pg_socket_poll": "advanced_async.php",
+            "pg_copy_from": "advanced_copy.rs",
+            "pg_lo_read": "advanced_lob.rs",
+            "pg_socket_poll": "advanced_async.rs",
             "pg_escape_literal": "relational.rs",
             "pg_delete": "relational_dml.rs",
-            "pg_fetch_object": "fetch_object.php",
+            "pg_fetch_object": "fetch_object.rs",
         }.items():
             entry = self.render_by_name[name]
             self.assertEqual(entry["area"], "Database")

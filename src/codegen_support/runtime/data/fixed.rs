@@ -558,6 +558,8 @@ pub(crate) fn emit_runtime_data_fixed(
     crate::codegen_support::runtime::system::emit_time_sleep_data(&mut out, target);
     // -- the process title state and the chroot()/title warning texts --
     crate::codegen_support::runtime::system::emit_process_title_data(&mut out, target);
+    // -- the system logger's state, php-src's default prefix and the entry format --
+    crate::codegen_support::runtime::system::emit_syslog_data(&mut out, target);
     // -- the live include_path and the ini_parse_quantity() diagnostic texts --
     crate::codegen_support::runtime::system::emit_ini_config_data(&mut out, target);
     // -- the ini parser's scanner classes, bison tables and diagnostic texts --

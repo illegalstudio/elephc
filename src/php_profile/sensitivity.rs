@@ -54,6 +54,11 @@ use crate::span::Span;
 /// STDOUT rather than assembly precisely so the claim is measured. Its
 /// `nan_bool_diagnostic_only` case is a program whose assembly differs across profiles while
 /// its output does not, and the table calling it independent is the correct answer.
+///
+/// `syslog()` is excluded for the first of those reasons: before 8.4 the C library opens a
+/// closed log, so an entry can carry another name or reach stderr through `LOG_PERROR`, but the
+/// call answers `true` and the program computes the same under every maintained profile. The
+/// `syslog_changes_only_the_log` case measures it.
 #[derive(Clone, Debug)]
 pub struct Sensitivity {
     /// The watched symbol that was referenced, spelled as PHP spells it.

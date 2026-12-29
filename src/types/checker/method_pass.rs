@@ -455,15 +455,7 @@ impl Checker {
                 &mut callable_array_return_sigs,
             );
         }
-        let raw_inferred = if return_infos.is_empty() {
-            None
-        } else {
-            let mut widest = return_infos[0].ty.clone();
-            for return_info in &return_infos[1..] {
-                widest = Self::wider_type(&widest, &return_info.ty);
-            }
-            Some(widest)
-        };
+        let raw_inferred = Self::fold_inferred_returns(&return_infos);
         let inferred_return = raw_inferred.clone().unwrap_or(PhpType::Void);
         let inferred_php_array = return_infos
             .iter()
@@ -581,6 +573,16 @@ impl Checker {
             self.widen_untyped_override_family(&class.name, &method_key, method.is_static);
             PhpType::Mixed
         } else {
+            if method.return_type.is_some()
+                && self.declared_return_disagrees_with_abstract(
+                    &class.name,
+                    &method_key,
+                    method.is_static,
+                    &effective_return,
+                )
+            {
+                self.widen_untyped_override_family(&class.name, &method_key, method.is_static);
+            }
             effective_return
         };
         // A subclass copies the method signature before body inference runs. Calls through

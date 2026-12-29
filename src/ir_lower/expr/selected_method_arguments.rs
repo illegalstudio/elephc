@@ -40,7 +40,7 @@ fn reject_invalid_binding(
     signature: &FunctionSig, args: &[Expr], span: Span, call_site: bool,
 ) -> bool {
     let passed_in = call_site.then(|| format!(
-        " in {} on line {}", ctx.source_path().unwrap_or("unknown"), span.line,
+        " in {} on line {}", ctx.source_path().unwrap_or("unknown"), span.reported_line(),
     )).unwrap_or_default();
     // PHP treats defaults before a later required parameter as required,
     // including named omissions. Keep declaration metadata unchanged.

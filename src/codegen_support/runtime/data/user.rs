@@ -1983,7 +1983,7 @@ pub(crate) fn emit_runtime_data_user(
             out.push_str("    .quad 0\n");
         } else {
             for method_name in &class_info.vtable_methods {
-                if let Some(entry) = narrowed_vtable_entry(class_info, method_name, false, classes) {
+                if let Some(entry) = narrowed_vtable_entry(class_info, method_name, false, false, classes) {
                     out.push_str(&format!("    .quad {}\n", entry));
                 } else if let Some(impl_class) = class_info.method_impl_classes.get(method_name) {
                     out.push_str(&format!("    .quad {}\n", method_symbol(impl_class, method_name)));
@@ -2015,7 +2015,9 @@ pub(crate) fn emit_runtime_data_user(
             out.push_str("    .quad 0\n");
         } else {
             for method_name in &class_info.static_vtable_methods {
-                if let Some(impl_class) = class_info.static_method_impl_classes.get(method_name) {
+                if let Some(entry) = narrowed_vtable_entry(class_info, method_name, false, true, classes) {
+                    out.push_str(&format!("    .quad {entry}\n"));
+                } else if let Some(impl_class) = class_info.static_method_impl_classes.get(method_name) {
                     out.push_str(&format!("    .quad {}\n", static_method_symbol(impl_class, method_name)));
                 } else {
                     out.push_str("    .quad 0\n");
@@ -4222,7 +4224,7 @@ fn source_instance_vtable_entry(
     method_name: &str,
     classes: &HashMap<String, ClassInfo>,
 ) -> Result<String, String> {
-    if let Some(entry) = narrowed_vtable_entry(class_info, method_name, true, classes) {
+    if let Some(entry) = narrowed_vtable_entry(class_info, method_name, true, false, classes) {
         return Ok(entry);
     }
     let Some(impl_class) = class_info.method_impl_classes.get(method_name) else {
@@ -4255,11 +4257,17 @@ fn narrowed_vtable_entry(
     class_info: &ClassInfo,
     slot_key: &str,
     source_abi: bool,
+    is_static: bool,
     classes: &HashMap<String, ClassInfo>,
 ) -> Option<String> {
-    let slot = class_info.narrowed_vtable_slots.get(slot_key)?;
-    let caller = class_info.narrowed_slot_signature(slot_key, classes)?;
-    let Some(owner) = class_info.method_impl_classes.get(&slot.method) else {
+    let slot = class_info.narrowed_slots(is_static).get(slot_key)?;
+    let caller = class_info.narrowed_slot_signature(slot_key, is_static, classes)?;
+    let owners = if is_static {
+        &class_info.static_method_impl_classes
+    } else {
+        &class_info.method_impl_classes
+    };
+    let Some(owner) = owners.get(&slot.method) else {
         return Some("0".to_string());
     };
     // A source variadic keeps its physical adapter, as `source_vtable_entry_symbol` keeps its
@@ -4267,7 +4275,11 @@ fn narrowed_vtable_entry(
     let source_abi = source_abi
         && source_method_adapters::uses_physical_func_args_abi(caller)
         && source_method_adapters::source_visible_signature(caller).is_ok();
-    let adapter = crate::names::narrowed_vtable_adapter_name(owner, slot_key, source_abi);
+    let adapter = if is_static {
+        crate::names::narrowed_static_vtable_adapter_name(owner, slot_key, source_abi)
+    } else {
+        crate::names::narrowed_vtable_adapter_name(owner, slot_key, source_abi)
+    };
     Some(crate::names::function_symbol(&adapter))
 }
 
@@ -4277,6 +4289,9 @@ fn source_static_vtable_entry(
     method_name: &str,
     classes: &HashMap<String, ClassInfo>,
 ) -> Result<String, String> {
+    if let Some(entry) = narrowed_vtable_entry(class_info, method_name, true, true, classes) {
+        return Ok(entry);
+    }
     let Some(impl_class) = class_info.static_method_impl_classes.get(method_name) else {
         return Ok("0".to_string());
     };
@@ -5499,6 +5514,7 @@ mod tests {
             abstract_static_methods: HashSet::new(),
             static_vtable_methods: Vec::new(),
             static_vtable_slots: HashMap::new(),
+            narrowed_static_vtable_slots: HashMap::new(),
             declared_interfaces: Vec::new(),
             interfaces: Vec::new(),
             constructor_param_to_prop: Vec::new(),

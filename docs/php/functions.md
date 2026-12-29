@@ -38,6 +38,7 @@ function repeat(string $label, int $count): string {
 - A `callable` parameter keeps the value it receives (a function or `"Class::method"` name, a callable array, an invokable object or a Closure) and checks on entry that it is callable; see [Types → Callable strings](./types.md#callable-strings)
 - Variadic parameters may carry a type hint (`function f(int ...$xs)`), including on methods, closures, and arrow functions; every argument collected into the variadic is checked against the declared element type, just like a regular typed parameter. An untyped variadic accepts heterogeneous arguments.
 - A declared non-`void` return type whose body reaches its end raises PHP's catchable `TypeError` at that point (`f(): Return value must be of type T, none returned`); a `never` body uses `f(): never-returning function must not implicitly return`. `throw`, `exit()`/`die()`, and infinite loops never reach that implicit end. An inferred (undeclared) return that falls through returns `null`, as in PHP.
+- A function, method or closure without a declared return type returns every value unchanged, even when its `return` statements disagree: with `if ($n > 1) { return 3; } return "none";` the caller gets `int(3)` or `string(4) "none"`. Declaring one scalar return type keeps the result unboxed.
 - Bare `return;` is valid only for `void` returns; use `return null;` for nullable return types. A bare `return;` in a value-returning function remains a compile-time fatal diagnostic.
 - Named arguments are supported for known-signature calls: user-defined functions, methods, closures, built-ins, and extern functions
 - Callable variables and `callable` parameters whose concrete target is known only through a runtime descriptor can also use named arguments, named-after-spread calls, and positional prefixes before indexed spreads; descriptor metadata applies parameter names, defaults, variadics, and by-reference flags at invocation time
@@ -497,13 +498,14 @@ $b = 2;
 echo $a; // 2
 ```
 
-A parameter with a scalar, `?int` or written `array<...>` type addresses the variable's raw
+A parameter with a scalar, `?int`, `iterable` or written `array<...>` type addresses the variable's raw
 storage, so the variable must keep that storage in the whole function. Passing a variable that
 another statement of the same scope boxes is rejected at compile time
 (``$x cannot bind to the `int` by-reference parameter $a``), whichever statement comes first.
 A variable is boxed when an array element (`[&$x]`, `$a[0] = &$x`), a closure (`use (&$x)`) or a
-`global` statement references it, or when it can change type (`$x++` can overflow to a float; for
-`string` and `float` variables, also `$x = null` and an `unset($x)` in a loop or branch).
+`global` statement references it, or when it can change type (`$x++` can overflow to a float, a
+loop or branch can run `$x = null`; for `string` and `float` variables, also any other `$x = null`
+and an `unset($x)` in a loop or branch).
 A direct call to a function that only reads its `string` parameter, before running any other code,
 still accepts such a variable as its last argument.
 Declare the parameter `mixed &$a`, declare a written array type as plain `array`, or pass a

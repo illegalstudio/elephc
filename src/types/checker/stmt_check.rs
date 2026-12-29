@@ -15,6 +15,7 @@ mod control_flow;
 mod foreach_bindings;
 mod loop_entry;
 mod loop_catches;
+mod loop_null_stores;
 mod switch_storage;
 pub(super) mod narrowing;
 pub(super) use narrowing::type_is_definitely_non_null;
