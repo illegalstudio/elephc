@@ -1314,6 +1314,54 @@ Worker::register(new LogApplication());
     assert!(!logged.contains("entry of /next"), "the first request's log stayed open: {logged:?}");
 }
 
+/// Verifies the log a worker's `shutdown()` opens stays open for every destructor that runs after
+/// it: those of a plain cycle, and those of a cycle only a native callback holds, which the
+/// worker collects last.
+#[test]
+fn web_application_shutdown_keeps_syslog_open_for_the_last_destructors() {
+    let dir = make_test_dir("web_application_syslog_shutdown");
+    let src = r#"<?php
+use Elephc\Web\Request;
+use Elephc\Web\Worker;
+use Elephc\Web\WorkerApplication;
+extern function signal(int $n, callable $handler): ptr;
+class Node {
+    public ?Node $other = null;
+    public string $kind = "";
+    public function __destruct() { syslog(LOG_ERR, "destructor of a " . $this->kind); }
+}
+function cycle(string $kind): Node {
+    $a = new Node();
+    $b = new Node();
+    $a->kind = $kind;
+    $b->kind = $kind;
+    $a->other = $b;
+    $b->other = $a;
+    return $a;
+}
+class LogApplication implements WorkerApplication {
+    public function handle(Request $request): void { echo "logged"; }
+    public function shutdown(): void {
+        openlog("web-app-shutdown", LOG_PERROR, LOG_USER);
+        cycle("plain cycle");
+        $held = cycle("callback cycle");
+        signal(SIGUSR2, function (int $n) use ($held): void { echo $held->kind; });
+    }
+}
+Worker::register(new LogApplication());
+"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--web-lifecycle=application"]);
+    let logged = syslog_of_two_requests(&dir, &bin);
+    for kind in ["plain cycle", "callback cycle"] {
+        let entry = format!("destructor of a {kind}");
+        assert_eq!(logged.matches(&entry).count(), 2, "{kind}: {logged:?}");
+        if cfg!(target_os = "linux") {
+            let named = format!("web-app-shutdown: {entry}");
+            assert_eq!(logged.matches(&named).count(), 2, "{kind}: {logged:?}");
+        }
+    }
+}
+
 /// Verifies state created by a destructor during the request reset cannot survive into
 /// the next handler. Static-property release runs PHP destructors inside `__rt_web_reset`;
 /// this destructor re-opens an output buffer and publishes a fresh stream context after

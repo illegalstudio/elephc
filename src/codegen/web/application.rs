@@ -17,6 +17,19 @@ mod ambient;
 mod shutdown;
 mod roots;
 
+/// Routine that releases a request's state but leaves the system logger it opened to the caller.
+const REQUEST_CLEANUP: &str = "__rt_web_application_request_cleanup";
+
+/// Ends `scope` and throws the exception it kept, if any; otherwise execution goes on at `clean`
+/// with the 64-byte frame still in place.
+fn finish_or_throw(emitter: &mut Emitter, scope: Scope, clean: &str) {
+    scope.finish(emitter);
+    abi::emit_branch_if_int_result_zero(emitter, clean);
+    abi::emit_frame_restore(emitter, 64);
+    abi::emit_jump(emitter, "__rt_throw_current");
+    emitter.label(clean);
+}
+
 /// Emits the adapter's three native no-argument boundary functions.
 pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     roots::emit(emitter, module, data);
@@ -80,10 +93,22 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     abi::emit_frame_restore(emitter, RESET_FRAME_SIZE);
     abi::emit_return(emitter);
 
+    let cleanup = Scope { arm: 0, x86: 16 };
     let end = emitter.target.extern_symbol("elephc_web_application_request_end");
     emitter.label_global(&end);
     abi::emit_frame_prologue(emitter, 64);
-    let cleanup = Scope { arm: 0, x86: 16 };
+    cleanup.begin(emitter);
+    cleanup.call(emitter, REQUEST_CLEANUP, false);
+    // The system logger a request opened closes with that request, as php-src's request
+    // shutdown does since GH-24308, after the destructors that may still have logged.
+    cleanup.call(emitter, "__rt_syslog_release", false);
+    finish_or_throw(emitter, cleanup, "__rt_web_application_request_ended");
+    abi::emit_frame_restore(emitter, 64);
+    abi::emit_return(emitter);
+
+    // -- the worker shutdown calls this one directly: more destructors log after it --
+    emitter.label_global(REQUEST_CLEANUP);
+    abi::emit_frame_prologue(emitter, 64);
     cleanup.begin(emitter);
     cleanup.call(emitter, "__rt_ob_flush_all", false);
     cleanup.call(emitter, "__rt_web_ambient_reset", false);
@@ -122,15 +147,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         let intl_reset = emitter.target.extern_symbol("elephc_intl_request_reset");
         cleanup.call(emitter, &intl_reset, false);
     }
-    // The system logger a request opened closes with that request, as php-src's request
-    // shutdown does since GH-24308, after the destructors that may still have logged.
-    cleanup.call(emitter, "__rt_syslog_release", false);
-    cleanup.finish(emitter);
-    let done = "__rt_web_application_request_clean";
-    abi::emit_branch_if_int_result_zero(emitter, done);
-    abi::emit_frame_restore(emitter, 64);
-    abi::emit_jump(emitter, "__rt_throw_current");
-    emitter.label(done);
+    finish_or_throw(emitter, cleanup, "__rt_web_application_request_clean");
     emit_concat_offset_reset(emitter);
     abi::emit_frame_restore(emitter, 64);
     abi::emit_return(emitter);
@@ -176,6 +193,9 @@ mod tests {
             let collect = released.find("__rt_gc_collect_cycles_explicit").unwrap();
             let prune = released.find("__rt_web_inventory_prune").unwrap();
             assert!(collect < prune, "{name}: {released}");
+            // The destructors of the cycles a callback held may still log.
+            let log = shutdown.find("__rt_syslog_release").unwrap();
+            assert!(release + prune < log, "{name}: {shutdown}");
         }
     }
 
