@@ -462,6 +462,24 @@ var_dump(previous("b")); // string(1) "a"
 
 With `--strict-locals`, storing an incompatible type is still an error.
 
+A reference to a static reaches the stored value, so the next call sees what was written
+through it. This covers `$r = &$s`, by-reference arguments, captures and `foreach`, and a
+function that returns the static by reference:
+
+```php
+<?php
+function &setting(): int {
+    static $level = 1;
+    return $level;
+}
+$level = &setting();
+$level = 5;
+echo setting(); // 5
+```
+
+As in PHP, `$s = &$other` only rebinds the name for the current call, and declaring the same
+static twice in one function is a compile-time error.
+
 ## Pass by reference
 
 ```php
@@ -577,10 +595,8 @@ Known gaps against PHP for these nullable by-reference parameters:
 
 - A `global` variable passed by reference to an `array`, `mixed` or nullable parameter does
   not receive the callee's write: the variable keeps its previous value.
-- A `static` local passed to `?float &$f` or `?array &$a` is rejected at compile time
-  ("requires a variable with mixed/union/nullable storage when passed by reference").
-- A `?Item` property passed to `?Item &$item` is rejected at compile time with the same
-  message. An `array`-typed property given `null` raises PHP's `TypeError`, as in PHP.
+- A `?Item` property passed to `?Item &$item` is rejected at compile time ("requires a
+  variable with mixed/union/nullable storage when passed by reference"). An `array`-typed property given `null` raises PHP's `TypeError`, as in PHP.
 - Passing the same property twice to two by-reference parameters (`f($box->n, $box->n)`)
   shares one live cell when the property storage can be addressed that way, as in PHP. For a
   declared property that needs the copy-in/copy-out temporary, each argument gets its own

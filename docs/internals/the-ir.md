@@ -364,6 +364,7 @@ pub enum LocalKind {
     PhpLocal,
     GlobalAlias,
     StaticLocal,
+    StaticRefCell,
     RefCell,
     HiddenTemp,
     BorrowedTemp,

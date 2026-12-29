@@ -33,6 +33,7 @@ fn record_reference_element_source(checker: &mut Checker, value: &Expr) {
         return;
     };
     checker.record_reference_alias_root(inner);
+    checker.record_static_local_alias(name);
     checker.record_ref_assign_alias_root(inner);
     checker.active_ref_params.insert(name.clone());
 }

@@ -260,6 +260,7 @@ impl Checker {
                     self.current_method = Some(method_key.clone());
                     self.current_method_is_static = method.is_static;
                     self.current_by_ref_return = method.by_ref_return;
+                    self.current_by_ref_return_type = method.return_type.clone();
                     self.current_return_declares_callable = method
                         .return_type
                         .as_ref()
@@ -330,6 +331,7 @@ impl Checker {
                     self.current_method = None;
                     self.current_method_is_static = false;
                     self.current_by_ref_return = false;
+                    self.current_by_ref_return_type = None;
                     self.current_return_declares_callable = false;
                     self.current_loop_storage_scope = previous_loop_storage_scope;
                 }

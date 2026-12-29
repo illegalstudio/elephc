@@ -4535,6 +4535,16 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.bind_ref_cell_ptr_impl(target, cell_ptr, value_type, false, false, span);
     }
 
+    /// Binds `name` to the cell its `static` storage owns, retaining it for this call.
+    pub(crate) fn bind_static_ref_cell_ptr(
+        &mut self, name: &str, cell_ptr: LoweredValue, value_type: PhpType, span: Option<Span>,
+    ) {
+        // A `static` inside a loop runs again with the name still bound, so the owner must exist
+        // for that binding to be released. It starts at zero on the first run.
+        self.declare_ref_cell_owner(name, value_type.clone());
+        self.bind_ref_cell_ptr_impl(name, cell_ptr, value_type, true, false, span);
+    }
+
     /// Retains a property cell before replacing the target, which may own the source object.
     pub(crate) fn bind_owned_local_ref_cell_ptr(
         &mut self,

@@ -33,6 +33,8 @@ struct StaticLocalSlot {
     php_type: PhpType,
     symbol: String,
     init_symbol: String,
+    /// Whether the symbol owns a reference cell holding the value, not the value itself.
+    ref_cell: bool,
 }
 
 /// Lowers a static-local read into the current result register(s).
@@ -42,6 +44,10 @@ pub(super) fn lower_load_static_local(ctx: &mut FunctionContext<'_>, inst: &Inst
     let result = inst.result.ok_or_else(|| {
         CodegenIrError::invalid_module("load_static_local missing result value")
     })?;
+    if slot.ref_cell {
+        abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), &slot.symbol, 0);
+        return ctx.store_int_result_value(result);
+    }
     abi::emit_load_symbol_to_result(ctx.emitter, &slot.symbol, &slot.php_type);
     let result_ty = ctx.value_php_type(result)?;
     coerce_loaded_local_to_result_type(ctx, &slot.php_type, &result_ty)?;
@@ -127,6 +133,9 @@ pub(super) fn lower_init_static_local(ctx: &mut FunctionContext<'_>, inst: &Inst
     let value = expect_operand(inst, 0)?;
     let slot = resolve_static_local_slot(ctx, inst)?;
     ensure_static_local_type_supported(&slot, inst)?;
+    if slot.ref_cell {
+        return init_static_ref_cell(ctx, value, &slot);
+    }
     ensure_static_local_value_supported(ctx, &slot, value, inst)?;
     let initialized_label = ctx.next_label("static_local_initialized");
     let done_label = ctx.next_label("static_local_init_done");
@@ -179,6 +188,26 @@ pub(super) fn lower_init_static_local(ctx: &mut FunctionContext<'_>, inst: &Inst
     Ok(())
 }
 
+/// Retains a freshly promoted reference cell in its static symbol. A recursive initializer may
+/// have published a cell first; PHP keeps that one, and the frame still owns this one.
+fn init_static_ref_cell(
+    ctx: &mut FunctionContext<'_>,
+    cell: ValueId,
+    slot: &StaticLocalSlot,
+) -> Result<()> {
+    let done = ctx.next_label("static_ref_cell_init_done");
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_symbol_to_reg(ctx.emitter, result, &slot.init_symbol, 0);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &done);
+    abi::emit_load_int_immediate(ctx.emitter, result, 1);
+    abi::emit_store_reg_to_symbol(ctx.emitter, result, &slot.init_symbol, 0);
+    ctx.load_value_to_reg(cell, result)?;
+    abi::emit_store_reg_to_symbol(ctx.emitter, result, &slot.symbol, 0);
+    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
 /// Resolves a local-slot immediate into static-local symbol metadata.
 fn resolve_static_local_slot(
     ctx: &mut FunctionContext<'_>,
@@ -190,6 +219,7 @@ fn resolve_static_local_slot(
         CodegenIrError::invalid_module(format!("{} static local is missing a source name", inst.op.name()))
     })?;
     let php_type = local.php_type.codegen_repr();
+    let ref_cell = local.kind == crate::ir::LocalKind::StaticRefCell;
     let symbol = crate::names::static_local_symbol(&ctx.function.name, &name);
     let init_symbol = crate::names::static_local_init_symbol(&ctx.function.name, &name);
     ctx.data.add_comm(symbol.clone(), 16);
@@ -201,12 +231,14 @@ fn resolve_static_local_slot(
         symbol: symbol.clone(),
         init_symbol: init_symbol.clone(),
         php_type: php_type.clone(),
+        ref_cell,
     });
     Ok(StaticLocalSlot {
         name,
         php_type,
         symbol,
         init_symbol,
+        ref_cell,
     })
 }
 

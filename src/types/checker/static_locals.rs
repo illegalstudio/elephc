@@ -15,6 +15,8 @@
 //!   contract recorded here under the declaration's span, in the loop-contract map.
 //! - `T|null` keeps `T` as the flow type after a store of `T`, so the memo idiom
 //!   (`if ($c === null) { $c = f(); } return $c;`) stays typed. Any other mixture is `mixed`.
+//! - A static the body takes by reference lives in a managed reference cell, which every call
+//!   binds the name to. It is `mixed` when the other name can store any type.
 //! - An `int` static keeps its type when integer arithmetic could overflow to `float`.
 
 use crate::errors::CompileError;
@@ -47,22 +49,24 @@ impl Checker {
             StaticLocalDecl { span, initializer: initializer.clone() },
         );
         let scope = self.current_loop_storage_scope.clone();
-        let Some(widened) = self.static_local_types.get(&(scope.clone(), span, name.to_string())).cloned()
+        let Some(widened) = self.static_local_types.get(&(scope, span, name.to_string())).cloned()
         else {
             return initializer;
         };
         // The initializer can itself be typed wider on a later walk.
         let entry = self.join_static_types(&widened, &initializer);
-        let spans = self.loop_storage_scope_spans.entry(scope.clone()).or_default();
-        if !spans.contains(&span) {
-            spans.push(span);
-        }
-        self.loop_storage_types
-            .entry((scope, span))
-            .or_default()
-            .types
-            .insert(name.to_string(), entry.clone());
+        self.static_local_contract(span).types.insert(name.to_string(), entry.clone());
         entry
+    }
+
+    /// Rejects a second `static` declaration of one name in a function body, as PHP does. Top-level
+    /// code is exempt: included files are merged into it, and each may declare its own.
+    pub(crate) fn reject_duplicate_static_local(&self, name: &str, span: Span) -> Result<(), CompileError> {
+        let in_body = self.current_function.is_some() || self.current_method.is_some() || self.closure_depth > 0;
+        if in_body && self.static_local_decls.get(name).is_some_and(|decl| decl.span != span) {
+            return Err(CompileError::new(span, &format!("Duplicate declaration of static variable ${name}")));
+        }
+        Ok(())
     }
 
     /// Widens the static `name` when `stored` does not fit its type, requesting another walk.
@@ -77,8 +81,13 @@ impl Checker {
         {
             return;
         }
-        let widened = self.join_static_types(&current, stored);
-        if widened != current {
+        self.widen_static_local(key, &current, stored);
+    }
+
+    /// Joins `stored` into a static's type, asking for another walk when that changes it.
+    fn widen_static_local(&mut self, key: StaticLocalKey, current: &PhpType, stored: &PhpType) {
+        let widened = self.join_static_types(current, stored);
+        if widened != *current {
             self.static_local_recheck_scopes.push(key.0.clone());
             self.static_local_types.insert(key, widened);
         }
@@ -96,6 +105,76 @@ impl Checker {
                 self.record_static_local_store(&name, &ty);
             }
         }
+    }
+
+    /// Records that the body takes the static `name` by reference, so lowering keeps its value
+    /// in a reference cell that outlives the call.
+    pub(crate) fn record_static_local_reference(&mut self, name: &str) {
+        let Some(decl) = self.static_local_decls.get(name) else { return; };
+        let span = decl.span;
+        let scope = self.current_loop_storage_scope.clone();
+        self.referenced_static_locals.insert((scope, span, name.to_string()));
+        self.static_local_contract(span).referenced_statics.insert(name.to_string());
+    }
+
+    /// Records a reference that can store any type through another name: `$r = &$s`, a
+    /// by-reference capture or array element, or a by-reference parameter without a concrete
+    /// type. The static is then `mixed` on entry.
+    pub(crate) fn record_static_local_alias(&mut self, name: &str) {
+        self.record_static_local_reference(name);
+        self.record_static_local_store(name, &PhpType::Mixed);
+    }
+
+    /// Records a static passed to a by-reference parameter of type `expected`, `None` when the
+    /// parameter or the callee is not known.
+    pub(crate) fn record_static_local_argument(&mut self, arg: &Expr, expected: Option<&PhpType>) {
+        let mut value = arg;
+        while let ExprKind::NamedArg { value: inner, .. } | ExprKind::ErrorSuppress(inner) = &value.kind {
+            value = inner;
+        }
+        let ExprKind::Variable(name) = &value.kind else { return; };
+        match expected {
+            None => self.record_static_local_alias(name),
+            // A declared `array` promises an array of any shape, also to a static starting empty.
+            Some(ty) if ty.is_php_array() => {
+                let Some(decl) = self.static_local_decls.get(name).cloned() else { return; };
+                let key = (self.current_loop_storage_scope.clone(), decl.span, name.to_string());
+                let current = self.static_local_types.get(&key).unwrap_or(&decl.initializer).clone();
+                self.widen_static_local(key, &current, ty);
+            }
+            // `?int &$x` needs a nullable-integer cell, which a boxed static cannot give it.
+            Some(ty) if ty.codegen_repr() == PhpType::TaggedScalar => {}
+            Some(ty) => self.record_static_local_store(name, ty),
+        }
+    }
+
+    /// Records a static returned by reference from the current body. Its cell must hold what the
+    /// declared return type promises the caller, and anything when there is none.
+    pub(crate) fn record_static_local_return(&mut self, value: &Expr) -> Result<(), CompileError> {
+        let ExprKind::Variable(name) = &value.kind else { return Ok(()); };
+        if !self.static_local_decls.contains_key(name) {
+            return Ok(());
+        }
+        let declared = match self.current_by_ref_return_type.clone() {
+            Some(declared) => {
+                Some(self.resolve_declared_return_type_hint(&declared, value.span, "Return type")?)
+            }
+            None => None,
+        };
+        self.record_static_local_reference(name);
+        self.record_static_local_argument(value, declared.as_ref());
+        Ok(())
+    }
+
+    /// Returns the storage contract filed under a declaration of the current body, tracked so
+    /// that the next walk of the body starts without it.
+    fn static_local_contract(&mut self, span: Span) -> &mut crate::types::result::LoopStorageContract {
+        let scope = self.current_loop_storage_scope.clone();
+        let spans = self.loop_storage_scope_spans.entry(scope.clone()).or_default();
+        if !spans.contains(&span) {
+            spans.push(span);
+        }
+        self.loop_storage_types.entry((scope, span)).or_default()
     }
 
     /// Returns the flow type of a widened static after a successful store of `stored`, or `None`
@@ -159,6 +238,8 @@ impl Checker {
             (PhpType::Object(_), PhpType::Object(_)) if self.type_accepts(stored, current) => stored.clone(),
             (PhpType::Array(_) | PhpType::AssocArray { .. }, empty) if is_empty_array(empty) => current.clone(),
             (empty, PhpType::Array(_) | PhpType::AssocArray { .. }) if boxed && is_empty_array(empty) => stored.clone(),
+            (PhpType::Array(_) | PhpType::AssocArray { .. }, array)
+                | (array, PhpType::Array(_) | PhpType::AssocArray { .. }) if array.is_php_array() => array.clone(),
             (PhpType::Union(_), _) if self.type_contains_values(current, stored) => current.clone(),
             _ if current.codegen_repr() == stored.codegen_repr()
                 && !matches!(current.codegen_repr(), PhpType::Mixed) => current.clone(),
@@ -187,7 +268,10 @@ impl Checker {
         let key = (self.current_loop_storage_scope.clone(), decl.span, name.to_string());
         let starts_boxed = is_empty_array(&decl.initializer)
             || matches!(decl.initializer.codegen_repr(), PhpType::Void | PhpType::Mixed);
-        if starts_boxed || !self.static_local_types.contains_key(&key) {
+        // A referenced static is bound to its cell, so `unset()` only drops that binding.
+        if starts_boxed || self.referenced_static_locals.contains(&key)
+            || !self.static_local_types.contains_key(&key)
+        {
             return Ok(());
         }
         Err(CompileError::new(span, &format!(

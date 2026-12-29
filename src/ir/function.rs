@@ -297,6 +297,9 @@ pub enum LocalKind {
     PhpLocal,
     GlobalAlias,
     StaticLocal,
+    /// Persistent owner of the reference cell behind a `static` the body takes by reference.
+    /// The slot's PHP type is the cell's payload; loads and the initializer move the pointer.
+    StaticRefCell,
     RefCell,
     /// A reference-return lease transferred on normal exit and retired if frame cleanup throws.
     ReturnRefCell,

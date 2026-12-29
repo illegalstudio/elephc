@@ -1100,6 +1100,26 @@ fn web_reset_clears_function_static() {
     assert!(r2.ends_with("1"), "second response body: {:?}", r2);
 }
 
+/// Verifies per-request reset of a function static held in a reference cell: a write through
+/// the reference must reach the static, and the next request must see the initializer again.
+#[test]
+fn web_reset_clears_referenced_function_static() {
+    let dir = make_test_dir("web_reset_referenced_static");
+    let src = r#"<?php
+function c(string $v) { static $n = "s"; $r = &$n; $r .= $v; return $n; }
+c("a"); echo c("b");
+"#;
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = spawn_server(&bin, &addr, "1");
+    let r1 = http_get(&addr, "/");
+    let r2 = http_get(&addr, "/");
+    let _ = child.kill();
+    let _ = child.wait();
+    assert_eq!(raw_response_body(&r1), "sab", "first response: {r1:?}");
+    assert_eq!(raw_response_body(&r2), "sab", "second response: {r2:?}");
+}
+
 /// Verifies per-request reset of a static class property: each request must see
 /// the property re-initialized to 0, so each response ends with "1".
 #[test]

@@ -187,6 +187,8 @@ impl Checker {
             .collect();
         let prev_by_ref_return = self.current_by_ref_return;
         self.current_by_ref_return = decl.by_ref_return;
+        let prev_by_ref_return_type =
+            std::mem::replace(&mut self.current_by_ref_return_type, decl.return_type.clone());
         let prev_return_declares_callable = std::mem::replace(
             &mut self.current_return_declares_callable,
             decl.return_type.as_ref().is_some_and(crate::types::checker::type_expr_declares_callable),
@@ -241,6 +243,7 @@ impl Checker {
         self.resolving_functions.remove(&function_key);
         self.current_loop_storage_scope = previous_loop_storage_scope;
         self.current_by_ref_return = prev_by_ref_return;
+        self.current_by_ref_return_type = prev_by_ref_return_type;
         self.current_return_declares_callable = prev_return_declares_callable;
         self.callable_param_names = saved_callable_param_names;
         self.callable_array_targets = saved_callable_array_targets;

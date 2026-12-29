@@ -1060,7 +1060,7 @@ fn emit_main_static_local_cleanup(ctx: &mut FunctionContext<'_>) {
     let static_locals = ctx.data.static_locals().to_vec();
     for record in static_locals {
         let ty = record.php_type.codegen_repr();
-        if !(matches!(ty, PhpType::Str | PhpType::Callable) || ty.is_refcounted()) {
+        if !(record.ref_cell || matches!(ty, PhpType::Str | PhpType::Callable) || ty.is_refcounted()) {
             continue;
         }
         let done = ctx.next_label("static_local_cleanup_done");
@@ -1073,7 +1073,13 @@ fn emit_main_static_local_cleanup(ctx: &mut FunctionContext<'_>) {
             0,
         );
         abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
-        emit_static_symbol_value_cleanup(ctx, &record.symbol, &ty);
+        if record.ref_cell {
+            let cell = abi::int_result_reg(ctx.emitter);
+            abi::emit_load_symbol_to_reg(ctx.emitter, cell, &record.symbol, 0);
+            abi::emit_release_local_ref_cell(ctx.emitter, cell, &ty);
+        } else {
+            emit_static_symbol_value_cleanup(ctx, &record.symbol, &ty);
+        }
         abi::emit_store_zero_to_symbol(ctx.emitter, &record.symbol, 0);
         abi::emit_store_zero_to_symbol(ctx.emitter, &record.symbol, 8);
         abi::emit_store_zero_to_symbol(ctx.emitter, &record.init_symbol, 0);

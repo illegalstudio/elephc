@@ -387,6 +387,8 @@ pub(crate) struct Checker {
     /// reference (`function &f()`). A `return $obj->prop` in such a body promotes the
     /// property to a reference property (see `reference_property_promotions`).
     pub current_by_ref_return: bool,
+    /// The return type a by-reference body declares, `None` when it declares none.
+    pub(crate) current_by_ref_return_type: Option<TypeExpr>,
     /// Whether the body currently being checked declares a `callable` return type. A string
     /// literal it returns names a function the runtime callable dispatch must know, like a
     /// literal bound to a declared `callable` parameter (see `declared_callable_names`).
@@ -821,6 +823,8 @@ pub(crate) struct Checker {
     /// Statics whose stores do not fit their initializer's type, with the type they can hold.
     /// Kept across walks, and only ever widened: see `static_locals`.
     pub(crate) static_local_types: HashMap<static_locals::StaticLocalKey, PhpType>,
+    /// Statics some reference in their body reaches, kept across walks.
+    pub(crate) referenced_static_locals: HashSet<static_locals::StaticLocalKey>,
     /// One body scope per widening of `static_local_types`, each asking for another walk.
     pub(crate) static_local_recheck_scopes: Vec<String>,
     /// Every parameter name of the current body (empty at top level). The storage-only numeric
@@ -1613,6 +1617,7 @@ impl Checker {
             current = base;
         }
         if let ExprKind::Variable(name) = &current.kind {
+            self.record_static_local_alias(name);
             self.reference_element_locals.insert(name.clone());
         }
     }
@@ -1679,6 +1684,7 @@ impl Checker {
             match &current.kind {
                 ExprKind::Variable(name) => {
                     self.ref_aliased_locals.insert(name.clone());
+                    self.record_static_local_reference(name);
                     if non_builtin {
                         self.non_builtin_ref_aliased_locals.insert(name.clone());
                     }
@@ -1715,6 +1721,7 @@ impl Checker {
     pub(crate) fn record_unresolved_callee_argument_aliases(&mut self, args: &[Expr]) {
         for arg in args {
             self.record_reference_alias_root(arg);
+            self.record_static_local_argument(arg, None);
             let mut value = arg;
             while let ExprKind::NamedArg { value: inner, .. }
                 | ExprKind::ErrorSuppress(inner) = &value.kind

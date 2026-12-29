@@ -168,16 +168,18 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
         PhpType::Array(element) if matches!(**element, PhpType::Never)
     );
     // The checker records a contract here when a store does not fit the initializer's type.
-    let widened = ctx
-        .loop_storage_types
-        .get(&(ctx.loop_storage_scope.clone(), span))
-        .is_some_and(|contract| contract.types.contains_key(name));
+    let contract = ctx.loop_storage_types.get(&(ctx.loop_storage_scope.clone(), span));
+    let widened = contract.is_some_and(|contract| contract.types.contains_key(name));
+    let referenced = contract.is_some_and(|contract| contract.referenced_statics.contains(name));
     let boxed = initialized_type != PhpType::Void && (empty_array || widened);
     // The static outlives this call, so a value something else owns (`static $s = $param;`)
     // needs its own reference or copy. A string literal is never freed, and boxing copies.
     let source_op = ctx.builder.value_defining_op(value.value);
     let value = if boxed {
         ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span))
+    } else if referenced {
+        // The cell's staging local takes its own reference, like any other local.
+        value
     } else if matches!(source_op, Some(Op::LoadLocal | Op::LoadStaticLocal)) {
         // A load can own its value once a later store widens the slot, so it is released
         // like the source of any other retaining store.
@@ -196,7 +198,29 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
     } else {
         initialized_type
     };
-    let slot = ctx.declare_local_with_kind(name, storage_type.clone(), LocalKind::StaticLocal);
+    let mut staged_cell = None;
+    // The static owns a reference cell under a hidden name, and `$name` is bound to it below.
+    let (slot, value) = if referenced {
+        let staged = ctx.declare_synthetic_php_local(storage_type.clone());
+        ctx.store_local(&staged, value, storage_type.clone(), Some(span));
+        ctx.promote_local_ref_cell(&staged, Some(span));
+        // `#` cannot occur in a PHP variable name, so this never names another static.
+        let hidden = format!("{name}#cell");
+        let slot = ctx.declare_local_with_kind(&hidden, storage_type.clone(), LocalKind::StaticRefCell);
+        let owner = ctx.ref_cell_owner_slot(&staged).expect("a promoted local has a cell owner");
+        let cell = ctx.emit_value(
+            Op::LoadLocalRefCellPtr,
+            Vec::new(),
+            Some(Immediate::LocalSlot(owner)),
+            PhpType::Pointer(None),
+            Op::LoadLocalRefCellPtr.default_effects(),
+            Some(span),
+        );
+        staged_cell = Some(staged);
+        (slot, cell)
+    } else {
+        (ctx.declare_local_with_kind(name, storage_type.clone(), LocalKind::StaticLocal), value)
+    };
     ctx.builder.emit_with_effects(
         Op::InitStaticLocal,
         vec![value.value],
@@ -207,6 +231,9 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
         Op::InitStaticLocal.default_effects(),
         Some(span),
     );
+    if let Some(staged) = staged_cell {
+        ctx.release_ref_cell_owner(&staged, Some(span));
+    }
     branch_to(ctx, after_block);
 
     ctx.builder.position_at_end(entry_block);
@@ -231,6 +258,18 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
         else_args: Vec::new(),
     });
     ctx.builder.position_at_end(after_block);
-    ctx.set_local_type(name, storage_type);
+    if referenced {
+        let cell = ctx.emit_value(
+            Op::LoadStaticLocal,
+            Vec::new(),
+            Some(Immediate::LocalSlot(slot)),
+            PhpType::Pointer(None),
+            Op::LoadStaticLocal.default_effects(),
+            Some(span),
+        );
+        ctx.bind_static_ref_cell_ptr(name, cell, storage_type, Some(span));
+    } else {
+        ctx.set_local_type(name, storage_type);
+    }
     ctx.clear_static_callable_locals();
 }

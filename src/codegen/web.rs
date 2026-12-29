@@ -742,7 +742,11 @@ fn emit_static_local_reset(
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), &record.init_symbol, 0);
     abi::emit_branch_if_int_result_zero(emitter, &skip_label);
 
-    if !forget {
+    if !forget && record.ref_cell {
+        let cell = abi::int_result_reg(emitter);
+        abi::emit_load_symbol_to_reg(emitter, cell, &record.symbol, 0);
+        abi::emit_release_local_ref_cell(emitter, cell, &ty);
+    } else if !forget {
         emit_release_symbol_value(emitter, &record.symbol, &ty);
     }
     // Zero the 16-byte value slot and the init marker so the initializer re-runs.

@@ -293,6 +293,9 @@ impl Checker {
                 let can_widen_local = self.by_ref_argument_can_widen_local_to_mixed(arg)
                     || self.boxed_reference_promotion_pending(arg, span);
                 self.record_builtin_reference_alias_root(arg);
+                if builtin_key == "settype" {
+                    self.record_static_local_argument(arg, None);
+                }
                 if matches!(arg.kind, ExprKind::Spread(_)) {
                     continue;
                 }

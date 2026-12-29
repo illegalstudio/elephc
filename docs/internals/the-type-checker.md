@@ -1044,6 +1044,11 @@ then declares the static with the joined type; joins only move towards `mixed`, 
 are bounded. The final type is recorded under the declaration's span in `loop_storage_types`,
 where EIR lowering finds that the static needs boxed storage.
 
+A static that the body takes by reference is listed in the same contract
+(`referenced_statics`), and lowering keeps its value in a reference cell. An alias without a
+type (`$r = &$s`, a by-reference capture or an untyped by-reference parameter) can store
+anything, so it makes the static `mixed`; a typed parameter contributes its declared type.
+
 A static whose other values share one type reads as `T|null`. Null tests, truthiness,
 `empty()` and `is_object()` narrow it, and an `if` that leaves it non-null on every path
 publishes `T`, which keeps `if (!$c) { $c = f(); } return $c;` typed.

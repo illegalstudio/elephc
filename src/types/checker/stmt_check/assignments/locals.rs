@@ -470,6 +470,11 @@ pub(super) fn check_ref_assign(
     checker.ref_assign_aliased_locals.insert(target.to_string());
     checker.record_reference_alias_root(source);
     checker.record_ref_assign_alias_root(source);
+    // Rebinding a static's name leaves the static itself in its cell for the next call.
+    checker.record_static_local_reference(target);
+    if let ExprKind::Variable(source_name) = &source.kind {
+        checker.record_static_local_alias(source_name);
+    }
     let result = match &source.kind {
         ExprKind::Variable(source_name) => {
             check_ref_assign_variable(checker, target, source_name, span, env)
@@ -1982,6 +1987,7 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
+    checker.reject_duplicate_static_local(name, span)?;
     let ty = checker.declare_static_local(name, span, ty);
     env.insert(name.to_string(), ty);
     Ok(())

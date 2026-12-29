@@ -191,6 +191,10 @@ impl Checker {
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
                     self.record_reference_alias_root(arg);
+                    let declared = effective_sig.declared_params.get(param_idx).copied().unwrap_or(false);
+                    let declared_ty = effective_sig.params.get(param_idx).filter(|_| declared)
+                        .map(|(_, ty)| ty.clone());
+                    self.record_static_local_argument(arg, declared_ty.as_ref());
                     let lvalue = self.is_by_ref_argument_lvalue(arg, caller_env)?;
                     let expected_ty = if effective_sig
                         .declared_params

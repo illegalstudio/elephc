@@ -568,6 +568,7 @@ impl Checker {
             }
             self.pending_ref_capture_invalidations.insert(capture.clone());
             self.ref_aliased_locals.insert(capture.clone());
+            self.record_static_local_alias(capture);
             self.by_ref_captured_locals.insert(capture.clone());
             self.non_builtin_ref_aliased_locals.insert(capture.clone());
             if expr.span.identifies_a_node() {
@@ -592,6 +593,8 @@ impl Checker {
         let prev_by_ref_return = self.current_by_ref_return;
         self.current_by_ref_return =
             matches!(&expr.kind, ExprKind::Closure { by_ref_return: true, .. });
+        let prev_by_ref_return_type =
+            std::mem::replace(&mut self.current_by_ref_return_type, return_type.clone());
         let prev_return_declares_callable = std::mem::replace(
             &mut self.current_return_declares_callable,
             matches!(&expr.kind, ExprKind::Closure { return_type: Some(declared), .. }
@@ -641,6 +644,7 @@ impl Checker {
         self.end_promotable_walk(&closure_scope);
         self.current_loop_storage_scope = previous_loop_storage_scope;
         self.current_by_ref_return = prev_by_ref_return;
+        self.current_by_ref_return_type = prev_by_ref_return_type;
         self.current_return_declares_callable = prev_return_declares_callable;
         self.closure_depth -= 1;
         body_result?;

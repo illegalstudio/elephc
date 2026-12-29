@@ -210,7 +210,7 @@ echo $total, "\n";
 }
 
 /// Compiles `source` with the EIR optimizer on and off and expects `expected` with a clean heap.
-fn assert_static_program(source: &str, expected: &str) {
+pub(super) fn assert_static_program(source: &str, expected: &str) {
     let check = |mode: &str| {
         let out = compile_and_run_with_heap_debug(source);
         assert_eq!(out.stdout, expected, "ir-opt {mode}, stderr: {}", out.stderr);

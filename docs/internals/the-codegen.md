@@ -1089,7 +1089,10 @@ the runtime-selected callable paths.
 Function `static` locals are `.comm` symbols (`_static_<fn>_<name>`, 16 bytes)
 paired with a one-time init-marker symbol (`<symbol>_init`); the `--web` reset
 generator walks these records to release and re-arm persistent statics between
-requests. Static properties live behind per-class user-data symbols
+requests. When the body takes a static by reference, the symbol instead owns a managed
+reference cell (`LocalKind::StaticRefCell`): the initializer promotes a staging local and
+publishes its cell once, and every run of the declaration binds the variable to that cell
+like any other `=&` local. Process exit and the web reset then release the cell. Static properties live behind per-class user-data symbols
 (`crate::names::static_property_symbol`), reserving 24 bytes for the value,
 initialization marker and optional reference-layout word. Late-bound `static::` receivers are
 resolved through native class-id branches. `global` variables load and store

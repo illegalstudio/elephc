@@ -2155,6 +2155,15 @@ fn test_static_local_not_killable() {
     expect_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();", "Cannot unset static local $a");
 }
 
+/// PHP rejects a second `static` declaration of one name in a function body.
+#[test]
+fn test_duplicate_static_local_declaration() {
+    expect_error(
+        "<?php function f() { static $a = 1; $r = &$a; static $a; return $r; } f();",
+        "Duplicate declaration of static variable $a",
+    );
+}
+
 /// Global-bound locals are never killable.
 #[test]
 fn test_global_local_not_killable() {

@@ -53,6 +53,9 @@ pub struct LoopStorageContract {
     /// `mixed` value, the literal), judged by the stored value's type where it is checked, so
     /// a value a guard proved non-null does not count.
     pub null_stores: HashSet<String>,
+    /// Under a `static` declaration's span: the variables something in the body takes by
+    /// reference, whose value lives in a managed reference cell the static owns.
+    pub referenced_statics: HashSet<String>,
 }
 
 /// Loop storage contracts keyed by `(function-like scope, loop span)`.

@@ -246,6 +246,7 @@ impl Checker {
                     // `function &f() { return $obj->prop; }` returns a reference to the
                     // property, so promote it to a reference property program-wide.
                     if self.current_by_ref_return {
+                        self.record_static_local_return(e)?;
                         if let ExprKind::PropertyAccess { object, property } = &e.kind {
                             let object_ty = self.infer_type(object, env)?;
                             // A CLOSURE's `$this` is never settled by the scope it was written

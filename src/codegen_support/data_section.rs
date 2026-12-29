@@ -85,6 +85,8 @@ pub struct StaticLocalRecord {
     pub init_symbol: String,
     /// Codegen representation of the static's PHP type (drives release shape).
     pub php_type: PhpType,
+    /// Whether the symbol owns a managed reference cell whose payload has `php_type`.
+    pub ref_cell: bool,
 }
 
 /// Tracks constants and common symbols for the assembly `.data` section.

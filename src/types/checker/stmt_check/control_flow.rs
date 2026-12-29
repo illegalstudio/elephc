@@ -350,6 +350,7 @@ impl Checker {
                 if *value_by_ref {
                     // Retain the permanent alias even when source inference reports an error.
                     self.ref_aliased_locals.insert(value_var.clone());
+                    self.record_static_local_reference(value_var);
                     self.non_builtin_ref_aliased_locals
                         .insert(value_var.clone());
                 }
