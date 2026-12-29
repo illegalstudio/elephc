@@ -1509,14 +1509,6 @@ appendWarningPushValue(1e309, 9000000000000000000);
 fn test_error_array_push_native_place_rejects_effectful_values() {
     for source in [
         r#"<?php
-$rows = [["a" => 1, "s" => "s"]];
-$alias =& $rows;
-array_push($rows[0], (function () use (&$rows) {
-    $rows = [["b" => 9, "s" => "s"]];
-    return 2;
-})());
-"#,
-        r#"<?php
 class FallbackMixedBox { public $items = ["a" => 1, "s" => "s"]; }
 $box = new FallbackMixedBox();
 $held = $box;
@@ -1534,6 +1526,15 @@ array_push($rows[$key], (function () use (&$key) { $key = 1; return 2; })());
     ] {
         expect_error(source, "array_push() native receiver places require literal or local values");
     }
+    // Replacing the shared rows can change their type, so they are boxed.
+    expect_error(r#"<?php
+$rows = [["a" => 1, "s" => "s"]];
+$alias =& $rows;
+array_push($rows[0], (function () use (&$rows) {
+    $rows = [["b" => 9, "s" => "s"]];
+    return 2;
+})());
+"#, "array_push() first argument must be array");
     expect_error(r#"<?php
 $rows = [["a" => 1, "s" => "s"]];
 $alias =& $rows;
@@ -1541,6 +1542,12 @@ array_push($rows[(function () use (&$rows) {
     $rows = [["b" => 9, "s" => "s"]];
     return 0;
 })()], 2);
+"#, "array_push() first argument must be array");
+    expect_error(r#"<?php
+$rows = [["a" => 1, "s" => "s"]];
+$alias =& $rows;
+$hits = 0;
+array_push($rows[(function () use (&$hits) { $hits = 1; return 0; })()], 2);
 "#, "array_push() native receiver places require literal or local indexes");
 }
 
@@ -1599,34 +1606,6 @@ pushGlobalTail();
 #[test]
 fn test_error_array_push_runtime_spread_rejects_unstable_receivers() {
     for source in [
-        r#"<?php
-function generatedAliasValues(): Generator { yield 5; yield 7; }
-$values = ["s"];
-$alias =& $values;
-array_push($alias, ...generatedAliasValues());
-"#,
-        r#"<?php
-$values = [1];
-$alias =& $values;
-$tail = [$argc + 1];
-array_push($values, ...$tail);
-"#,
-        r#"<?php
-$values = [1, "s"];
-$alias =& $values;
-$tail = [$argc + 1];
-array_push($values, ...$tail);
-"#,
-        r#"<?php
-$values = [1];
-$tail = [$argc + 4];
-$iteration = 0;
-while ($iteration < 2) {
-    if ($iteration === 1) { $alias =& $values; }
-    array_push($values, ...$tail);
-    $iteration++;
-}
-"#,
         r#"<?php
 class RuntimePushBox { public $items = [1]; }
 function runtimePropertyTail(int $value) { return [$value]; }
@@ -1753,7 +1732,7 @@ $pusher = new ParameterPusher(); echo json_encode($pusher->push([[1]]));
     }
 }
 
-/// Reference-aliased indexed receivers reject a plain value that would retype one alias slot.
+/// A push into an element of a shared array rejects a value that would retype the element.
 #[test]
 fn test_error_array_push_reference_alias_rejects_incompatible_plain_value() {
     for source in [
@@ -1767,24 +1746,63 @@ $rows = [[[1]]];
 $push = function () use (&$rows) { array_push($rows[0][0], "x"); };
 $push(); echo $rows[0][0][1];
 "#,
+    ] {
+        expect_error(source, "array_push() cannot widen a reference-aliased indexed receiver");
+    }
+}
+
+/// A shared receiver that a push retypes has boxed storage, so every name sees the new layout.
+///
+/// `runtime_gc::local_reference_storage` compares the results with PHP.
+#[test]
+fn test_array_push_retypes_a_shared_receiver() {
+    for source in [
         r#"<?php
 $values = [1];
 $alias =& $values;
-array_push($alias, "wrong");
+array_push($alias, "s");
 "#,
         r#"<?php
 $values = [1];
 $show = function () use (&$values) { return json_encode($values); };
-array_push($values, "wrong");
+array_push($values, "s");
 echo $show();
 "#,
         r#"<?php
 $values = [1];
 $alias =& $values;
-$push = function () use (&$values) { array_push($values, "wrong"); };
+$push = function () use (&$values) { array_push($values, "s"); };
 $push();
 "#,
+        r#"<?php
+function generatedAliasValues(): Generator { yield 5; yield 7; }
+$values = ["s"];
+$alias =& $values;
+array_push($alias, ...generatedAliasValues());
+"#,
+        r#"<?php
+$values = [1];
+$alias =& $values;
+$tail = [$argc + 1];
+array_push($values, ...$tail);
+"#,
+        r#"<?php
+$values = [1, "s"];
+$alias =& $values;
+$tail = [$argc + 1];
+array_push($values, ...$tail);
+"#,
+        r#"<?php
+$values = [1];
+$tail = [$argc + 4];
+$iteration = 0;
+while ($iteration < 2) {
+    if ($iteration === 1) { $alias =& $values; }
+    array_push($values, ...$tail);
+    $iteration++;
+}
+"#,
     ] {
-        expect_error(source, "array_push() cannot widen a reference-aliased indexed receiver");
+        expect_no_error(source);
     }
 }

@@ -55,7 +55,7 @@ fn test_error_shared_list_storage_cannot_bind_hash_reference() {
     );
     expect_error(
         &hashes("function run(): void { $ids = [4, 5]; $alias = &$ids; put($ids); echo count($alias); } run();"),
-        BY_REFERENCE,
+        "declare the parameter as mixed",
     );
     expect_error(
         &hashes("$g = [4, 5]; function run(): void { global $g; put($g); } run();"),

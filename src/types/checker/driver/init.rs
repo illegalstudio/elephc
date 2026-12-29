@@ -248,6 +248,7 @@ impl Checker {
             null_written_properties: HashSet::new(),
             native_defined_constants: HashSet::new(),
             mixed_storage_locals: HashSet::new(),
+            boxed_reference_locals: HashMap::new(),
             guarded_union_types: HashMap::new(),
             pending_ref_capture_invalidations: HashSet::new(),
             mixed_storage_store_sites: HashMap::new(),

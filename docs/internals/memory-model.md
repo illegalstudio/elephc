@@ -653,7 +653,9 @@ releasing the payload, contain any payload exception, and free the cell before
 propagating. This applies both to explicit retirement and function epilogues.
 
 A frame slot, and the reference cell promoted from it, has one representation for the whole
-body. A by-reference parameter with a raw layout (`int`, `float`, `bool`, `string`, `?int`, a
+body. Locals that share a reference whose value can change type hold a boxed `Mixed` payload from
+their first store (`src/types/reference_groups.rs` selects them for both the type checker and EIR
+lowering). A by-reference parameter with a raw layout (`int`, `float`, `bool`, `string`, `?int`, a
 written `array<...>`) receives the address of that storage, so it must not be a boxed `Mixed`
 payload. A later statement can still box the slot (`[&$x]`, `use (&$x)`, `$x++`), so
 `src/ir_lower/reference_storage.rs` records each such argument and refuses the conflicting ones

@@ -50,6 +50,8 @@ mod return_boundary;
 pub(crate) use return_boundary::declared_int_return_requires_validation;
 /// Type checker result types and the `check` entry point.
 mod result;
+/// Locals that share a reference and so need boxed storage, for the checker and EIR lowering.
+pub(crate) mod reference_groups;
 /// Shared builtin Reflection ancestry for public metadata property write handlers.
 pub(crate) mod reflection_properties;
 pub(crate) mod method_order;

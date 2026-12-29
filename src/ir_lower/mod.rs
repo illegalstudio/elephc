@@ -51,6 +51,7 @@ mod property_initializers;
 mod property_default_errors;
 mod reflection_deprecations;
 mod reflection;
+mod reference_groups;
 mod stmt;
 mod scoped_writes;
 mod throwable_constructors;

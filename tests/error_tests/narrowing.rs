@@ -321,13 +321,14 @@ final class Box { public function __construct(public readonly Plugin $plugin) {}
 fn test_readonly_property_narrowing_drops_for_a_rebindable_root() {
     for body in [
         "function f(Box $box): string { if ($box->plugin instanceof Sold) { $box->plugin->name(); return (string) $box->plugin->count(); } return ''; }",
-        "function f(Box $box): void { $alias = &$box; if ($box->plugin instanceof Sold) { $swap = function () use (&$alias): void { $alias = new Box(new Other()); }; $swap(); echo $box->plugin->count(); } }",
         "$box = new Box(new Sold());
 function swap(): void { global $box; $box = new Box(new Other()); }
 function g(): void { global $box; if ($box->plugin instanceof Sold) { swap(); echo $box->plugin->count(); } }",
     ] {
         expect_error(&format!("{READONLY_PLUGIN_CLASSES}{body}"), "Undefined method: Plugin::count");
     }
+    // A replaced alias is boxed instead, so the call is dispatched on the object it holds.
+    expect_no_error(&format!("{READONLY_PLUGIN_CLASSES}function f(Box $box): void {{ $alias = &$box; if ($box->plugin instanceof Sold) {{ $swap = function () use (&$alias): void {{ $alias = new Box(new Other()); }}; $swap(); echo $box->plugin->count(); }} }}"));
 }
 
 /// Verifies a call drops a `$this` readonly narrowing when the hierarchy declares `__clone`
@@ -485,11 +486,9 @@ fn test_nullable_lazy_local_elseif_join_rejects_nullable_exits() {
         "if ($service === null) { } elseif ($flag) { $service->poke(); }",
         // The null guard sits on a later clause: the first clause's exit keeps null.
         "if ($flag) { echo 1; } elseif ($service === null) { $service = new Service(); }",
-        "if ($service === null) { $service = new Service(); } elseif ($flag) { $r = &$service; $r = null; }",
         "if ($service === null) { $service = new Service(); } elseif ($flag) { wipe($service); }",
         "if ($service === null) { $service = new Service(); } elseif (wipe($service) === null) { echo 1; }",
         "if ($service === null) { $service = new Service(); } elseif ($flag) { unset($service); }",
-        "if ($service === null) { $service = new Service(); } elseif ($flag) { $f = function () use (&$service) { $service = null; }; $f(); }",
         "if ($service === null) { $service = new Service(); } elseif ($flag) { $service->poke(); } $service = null;",
     ] {
         let source = format!("<?php class Service {{ public function poke(): void {{}} }}
@@ -497,6 +496,14 @@ function wipe(?Service &$x): void {{ $x = null; }}
 function get(?Service $service, ?Service $replacement, bool $flag, bool $other): Service {{ {branch} return $service; }}");
         let error = check_source(&source).expect_err(branch);
         assert!(error.contains("return type expects Service, got Service|null"), "{branch}: {error}");
+    }
+    // A shared local is boxed, and its return is checked at run time instead.
+    for branch in [
+        "if ($service === null) { $service = new Service(); } elseif ($flag) { $r = &$service; $r = null; }",
+        "if ($service === null) { $service = new Service(); } elseif ($flag) { $f = function () use (&$service) { $service = null; }; $f(); }",
+    ] {
+        expect_no_error(&format!("<?php class Service {{}}
+function get(?Service $service, bool $flag): Service {{ {branch} return $service; }}"));
     }
 }
 
@@ -540,11 +547,14 @@ fn test_compound_guard_is_dropped_when_the_operand_can_write_the_place() {
         "<?php declare(strict_types=1); function maybe(): ?string { return null; } function g(?string $x): string { if ($x === null || !is_string($x = maybe())) { return ''; } return $x; }",
         "<?php declare(strict_types=1); function maybe(): ?string { return null; } function ok(?string $s): bool { return true; } function g(?string $x): string { if ($x === null || !ok($x = maybe())) { return ''; } return $x; }",
         "<?php declare(strict_types=1); function g(?string $x): string { $alias = &$x; if ($x === null || !is_dir($x)) { return ''; } return $x; }",
-        "<?php declare(strict_types=1); function g(?string $x): string { $f = function () use (&$x): bool { $x = null; return true; }; if ($x === null || !$f()) { return ''; } return $x; }",
         "<?php declare(strict_types=1); final class Box { public ?string $v = null; } function poke(Box $b): bool { $b->v = null; return true; } function g(Box $b): string { if ($b->v === null || !poke($b)) { return ''; } return $b->v; }",
     ] {
         expect_error(source, "return type expects string, got string|null");
     }
+    // A capture that writes another type boxes the local; its return is checked at run time.
+    expect_no_error(
+        "<?php declare(strict_types=1); function g(?string $x): string { $f = function () use (&$x): bool { $x = null; return true; }; if ($x === null || !$f()) { return ''; } return $x; }",
+    );
 }
 
 /// `unset` is a language construct whose signature has no by-reference parameter, yet it ends
@@ -618,7 +628,9 @@ fn test_compound_guard_is_dropped_for_a_local_aliased_by_a_reference_element() {
         let source = format!(
             "<?php declare(strict_types=1); {poke} function g(?string $x): string {{ {alias} if ($x === null || !poke($bucket)) {{ return ''; }} return $x; }}"
         );
-        expect_error(&source, "return type expects string, got string|null");
+        // The element can store another type, so the local is boxed and its return is checked at
+        // run time: `runtime_gc::local_reference_storage` covers the `TypeError`.
+        expect_no_error(&source);
     }
     expect_no_error(
         "<?php declare(strict_types=1); function poke(array $b): bool { return count($b) > 0; } function g(?string $x): string { $bucket = [$x]; if ($x === null || !poke($bucket)) { return ''; } return $x; }",

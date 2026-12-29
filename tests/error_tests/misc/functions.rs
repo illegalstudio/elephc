@@ -659,49 +659,23 @@ fn test_error_declared_array_split_across_nullable_whole_and_element_by_ref_para
     }
 }
 
-/// Mixed-local widening does not relabel an existing concrete reference set.
+/// A scalar shared by `=&` is boxed when a by-reference callee can store any value, so the callee
+/// binds the shared cell itself. `runtime_gc::local_reference_storage` runs these programs.
 #[test]
-fn test_error_mixed_by_ref_shared_scalar_cell_still_requires_boxed_storage() {
-    for call in ["replaceScalar($value);", "replaceScalar(slot: $value);"] {
-        expect_error(
-            &format!("<?php function replaceScalar(mixed &$slot): void {{ $slot = 'changed'; }} $value = 1; $alias =& $value; {call}"),
-            "requires a variable with mixed/union/nullable storage when passed by reference",
-        );
-    }
-}
-
-/// An untyped reference parameter also uses canonical Mixed storage and cannot relabel aliases.
-#[test]
-fn test_error_untyped_by_ref_shared_scalar_cell_still_requires_boxed_storage() {
-    for call in ["replaceScalar($value);", "replaceScalar(slot: $value);"] {
-        expect_error(
-            &format!("<?php function replaceScalar(&$slot): void {{ $slot = 'changed'; }} $value = 1; $alias =& $value; {call}"),
-            "requires a variable with mixed/union/nullable storage when passed by reference",
-        );
-    }
-}
-
-/// Rebinding a managed-entry alias to a concrete scalar cell clears the old boxed provenance.
-#[test]
-fn test_error_mixed_by_ref_rebound_scalar_alias_still_requires_boxed_storage() {
-    expect_error(
-        "<?php function replaceScalar(mixed &$slot): void { $slot = 'changed'; } $items = ['k' => new stdClass()]; $alias =& $items['k']; $scalar = 1; $alias =& $scalar; replaceScalar($alias);",
-        "requires a variable with mixed/union/nullable storage when passed by reference",
-    );
-}
-
-/// Managed provenance created on only one control-flow path cannot authorize the join binding.
-#[test]
-fn test_error_conditional_managed_alias_does_not_relabel_scalar_reference_cell() {
-    for source in [
-        "<?php function replaceScalar(mixed &$slot): void { $slot = 'changed'; } $scalar = 1; $alias =& $scalar; if ($argc > 1) { $items = ['k' => new stdClass()]; $alias =& $items['k']; } replaceScalar($alias);",
-        "<?php function replaceScalar(mixed &$slot): void { $slot = 'changed'; } $items = ['k' => new stdClass()]; $alias =& $items['k']; if ($argc > 1) { $scalar = 1; $alias =& $scalar; } replaceScalar($alias);",
-        "<?php function replaceScalar(mixed &$slot): void { $slot = 'changed'; } $items = ['k' => new stdClass()]; $alias =& $items['k']; for ($i = 0; $i < 2; $i++) { replaceScalar($alias); $scalar = 1; $alias =& $scalar; }",
-    ] {
-        expect_error(
-            source,
-            "requires a variable with mixed/union/nullable storage when passed by reference",
-        );
+fn test_shared_scalar_cell_binds_to_an_untyped_reference_parameter() {
+    for parameter in ["mixed &$slot", "&$slot"] {
+        for body in [
+            "$value = 1; $alias =& $value; replaceScalar($value);",
+            "$value = 1; $alias =& $value; replaceScalar(slot: $value);",
+            "$items = ['k' => new stdClass()]; $alias =& $items['k']; $scalar = 1; $alias =& $scalar; replaceScalar($alias);",
+            "$scalar = 1; $alias =& $scalar; if ($argc > 1) { $items = ['k' => new stdClass()]; $alias =& $items['k']; } replaceScalar($alias);",
+            "$items = ['k' => new stdClass()]; $alias =& $items['k']; if ($argc > 1) { $scalar = 1; $alias =& $scalar; } replaceScalar($alias);",
+            "$items = ['k' => new stdClass()]; $alias =& $items['k']; for ($i = 0; $i < 2; $i++) { replaceScalar($alias); $scalar = 1; $alias =& $scalar; }",
+        ] {
+            expect_no_error(&format!(
+                "<?php function replaceScalar({parameter}): void {{ $slot = 'changed'; }} {body}"
+            ));
+        }
     }
 }
 

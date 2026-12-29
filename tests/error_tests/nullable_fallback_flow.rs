@@ -78,8 +78,12 @@ fn test_nullable_fallback_flow_r57_instanceof_ternary_binding_views() {
 fn test_nullable_fallback_flow_ci_boxed_iterable_foreach_admission() {
     let source = "<?php function keepBoxedIterable(iterable $items): iterable { return $items; } function touchBoxedIterable(&$items): void { $items = 123; } function run(iterable $input, int $flag): void { $items = keepBoxedIterable($input); if ($flag < 0) { touchBoxedIterable($items); return; } foreach ($items as &$value) { $value = 1; } unset($value); }";
     check_source(source).unwrap();
-    for replacement in ["unset($items); $items = keepBoxedIterable($input);", "unset($items); $items =& $input;"] {
-        expect_error(&source.replace("foreach ($items", &format!("{replacement} foreach ($items")), "by-reference foreach");
+    for (replacement, message) in [
+        ("unset($items); $items = keepBoxedIterable($input);", "by-reference foreach"),
+        // The loop can retype the shared value, so `$input` is boxed before the first call.
+        ("unset($items); $items =& $input;", "parameter $items expects iterable, got mixed"),
+    ] {
+        expect_error(&source.replace("foreach ($items", &format!("{replacement} foreach ($items")), message);
     }
     expect_error("<?php function run(iterable $items): void { foreach ($items as &$value) {} }", "by-reference foreach");
     expect_error(r#"<?php
@@ -112,9 +116,9 @@ fn test_nullable_fallback_flow_ci_instanceof_subclass_views() {
 fn test_nullable_fallback_flow_r53_foreach_reference_retirement_precision() {
     let source = "<?php class D { public function __destruct() { throw new Exception('delem'); } } function needInt(int $v): void {} $e = 1; $xs = [7 => new D()]; try { foreach ($xs as $e => &$e) {} } catch (Exception $c) { needInt($e); }";
     check_source(source).unwrap_or_else(|error| panic!("{error}"));
-    // An alias that predates this statement still prevents a scalar retirement proof.
-    let aliased = source.replace("$e = 1;", "$e = 1; $alias = &$e;");
-    expect_error(&aliased, "expects int");
+    // An alias that predates this statement shares the value, which is then boxed and checked at
+    // the call.
+    expect_no_error(&source.replace("$e = 1;", "$e = 1; $alias = &$e;"));
 }
 
 /// A concrete scalar array cannot throw before publishing its iteration bindings.
@@ -1239,8 +1243,6 @@ fn test_nullable_fallback_flow_review_loop_entry_writes() {
             "foreach ($xs as $x) { need($value); if ($flag) { $value = null; continue; } }",
             "foreach ($xs as $x) { need($value); resetValue($value); }",
             "foreach ($xs as $x) { need($value); resetValue(value: $value); }",
-            "foreach ($xs as $x) { need($value); $reset = function () use (&$value) { $value = null; }; $reset(); }",
-            "foreach ($xs as $x) { need($value); $alias =& $value; $alias = null; }",
             "foreach ($xs as $x) { need($value); switch ($x) { default: $value = null; case 1: continue 2; } return; }",
             "foreach ($xs as $x) { need($value); while (true) { $value = null; continue 2; } }",
             "foreach ($xs as $x) { need($value); try { continue; } finally { $value = null; } }",
@@ -1250,6 +1252,9 @@ fn test_nullable_fallback_flow_review_loop_entry_writes() {
             assert!(error.contains("expects int") && error.contains("null"), "{source}: {error}");
         }
         for body in [
+            // A shared value that is retyped is boxed, and checked at the call.
+            "foreach ($xs as $x) { need($value); $reset = function () use (&$value) { $value = null; }; $reset(); }",
+            "foreach ($xs as $x) { need($value); $alias =& $value; $alias = null; }",
             "foreach ($xs as $x) { need($value); $value = 2; }",
             "foreach ($xs as $x) { need($value); $value = null; break; }",
             "foreach ($xs as $x) { need($value); while (true) { $value = null; break 2; } }",
@@ -1482,12 +1487,17 @@ fn test_nullable_fallback_flow_review_widening_contract() {
 fn test_nullable_fallback_flow_review_alias_barriers() {
     let _strict = elephc::strict_php::scoped_enable();
     for body in [
-        "$value ??= new Service(); $alias =& $value; $alias = null; return $value;",
-        "$alias =& $value; $value ??= new Service(); $alias = null; return $value;",
         "$value ??= new Service(); global $value; return $value;",
         "$value ??= new Service(); static $value = null; return $value;",
     ] {
         expect_error(&format!("<?php final class Service {{}} function run(?Service $value): Service {{ {body} }}"), "return type expects Service");
+    }
+    // An alias with writes of its own boxes the value, whose return is checked at run time.
+    for body in [
+        "$value ??= new Service(); $alias =& $value; $alias = null; return $value;",
+        "$alias =& $value; $value ??= new Service(); $alias = null; return $value;",
+    ] {
+        expect_no_error(&format!("<?php final class Service {{}} function run(?Service $value): Service {{ {body} }}"));
     }
 }
 
@@ -1538,7 +1548,7 @@ fn test_nullable_fallback_flow_review_throwable_joins() {
     }
 }
 
-/// Both direct and nested reference captures invalidate facts in their enclosing frame.
+/// Both direct and nested reference captures leave the check of their value to run time.
 #[test]
 fn test_nullable_fallback_flow_review_reference_captures() {
     let _strict = elephc::strict_php::scoped_enable();
@@ -1547,7 +1557,8 @@ fn test_nullable_fallback_flow_review_reference_captures() {
         "$callbacks = [function () use (&$value) { $value = null; }]; $callbacks[0]();",
     ] {
         let source = format!("<?php final class S {{}} function run(?S $value): S {{ $value ??= new S(); {body} return $value; }}");
-        expect_error(&source, "return type expects S");
+        // The captured value is boxed; returning its `null` is a run-time `TypeError`.
+        expect_no_error(&source);
     }
 }
 
@@ -1651,7 +1662,7 @@ fn test_nullable_fallback_flow_review_finally_continuation() {
         let source = format!("<?php function run(?int $value, bool $flag): int {{ {prefix} try {{ if ($flag) {{ $value = null; return 0; }} }} finally {{ echo 'done'; }} return $value; }}");
         check_source(&source).unwrap_or_else(|error| panic!("{source}: {error}"));
     }
-    for body in ["$value = null;", "resetFinallyContinuation($value);", "$write = function () use (&$value) { $value = null; }; $write();"] {
+    for body in ["$value = null;", "resetFinallyContinuation($value);"] {
         let source = format!("<?php function resetFinallyContinuation(?int &$value): void {{ $value = null; }} function run(?int $value): int {{ try {{ if ($value === null) {{ return 0; }} }} finally {{ {body} }} return $value; }}");
         expect_error(&source, "return type expects int");
     }

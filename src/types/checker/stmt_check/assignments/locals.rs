@@ -737,6 +737,7 @@ fn check_ref_assign_variable(
     if target == source {
         return Ok(());
     }
+    let source_ty = checker.share_boxed_reference_local(source, env).unwrap_or(source_ty);
     env.insert(target.to_string(), source_ty.clone());
     checker.active_ref_params.insert(target.to_string());
     if source_ty.is_callable_like() || is_callable_array_type(&source_ty) {
@@ -1321,6 +1322,7 @@ fn merge_local_assignment_type(
     if checker.mixed_storage_locals.contains(name)
         || checker.boxed_ref_aliased_locals.contains(name)
     {
+        let stored = checker.store_boxed_reference_local(name, ty, env).unwrap_or(PhpType::Mixed);
         // A marked name still needs its binding depth on its FIRST store, for the same reason the
         // fresh-insert branch below records one: it is the name's single authority on whether a
         // later decision is judged against a binding this body definitely created.
@@ -1328,7 +1330,7 @@ fn merge_local_assignment_type(
             .local_binding_depth
             .entry(name.to_string())
             .or_insert(checker.local_conditional_depth);
-        env.insert(name.to_string(), PhpType::Mixed);
+        env.insert(name.to_string(), stored);
         return Ok(());
     }
     if let Some(existing) = env.get(name) {

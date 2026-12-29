@@ -124,6 +124,7 @@ pub(crate) fn lower_body(
 ) {
     ctx.conditional_local_declarations =
         super::integer_local_contracts::conditional_declarations(body);
+    ctx.box_reference_locals(body);
     let checkpoint = ctx.snapshot();
     lower_stmts(ctx, body);
     let scalar_force = loop_carried(ctx);

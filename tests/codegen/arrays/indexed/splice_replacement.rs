@@ -455,3 +455,19 @@ $e = [1,2,3]; $f = &$e; $spare = [0]; $f = &$spare; $f = &$e; array_splice($e, 1
         )
     );
 }
+
+/// A `mixed` replacement holding a scalar is inserted as one element, and `null` inserts nothing.
+#[test]
+fn test_array_splice_mixed_replacement_follows_the_array_cast() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function put(array $list, mixed $new) { array_splice($list, 1, 1, $new); return $list; }
+foreach ([9, "s" . $argc, null, [7, "x"], ["k" => 8]] as $new) {
+    echo json_encode(put([1, 2, 3], $new)), "\n";
+}
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "[1,9,3]\n[1,\"s1\",3]\n[1,3]\n[1,7,\"x\",3]\n[1,8,3]\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

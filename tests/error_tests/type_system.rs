@@ -2264,11 +2264,18 @@ fn test_by_ref_param_retype_follows_declared_storage() {
     );
 }
 
-/// The `$r` side of `$r =& $a` is just as excluded as the `$a` side: a direct retype of the alias
-/// TARGET, with no preceding `unset`, is the hard error too.
+/// A retype through either name of `$r =& $a` is accepted in both modes: the shared variable is
+/// boxed, so both names read the new value. `runtime_gc::local_reference_storage` runs the shapes.
 #[test]
-fn test_ref_alias_target_retype_not_permitted() {
-    expect_error("<?php $a = 1; $r = &$a; $r = \"s\";", "cannot reassign $r from int to string");
+fn test_ref_aliased_locals_can_be_retyped() {
+    for source in [
+        "<?php $a = 1; $r = &$a; $r = \"s\";",
+        "<?php $a = 0; $r =& $a; $a = \"x\";",
+        "<?php $a = 0; $r =& $a; if ($argc > 1) { $a = 1; } else { $a = \"x\"; }",
+    ] {
+        expect_no_error(source);
+        expect_no_error_strict(source);
+    }
 }
 
 /// A local handed to an unresolved callable is promoted to rebindable boxed Mixed storage.
@@ -2682,12 +2689,6 @@ fn test_conditional_retype_still_errors() {
 #[test]
 fn test_retype_after_conditional_unset_warns() {
     expect_warning("<?php $a = 1; if ($argc > 1) { unset($a); } $a = \"x\"; echo $a;", "changes type");
-}
-
-/// A ref-aliased local stays an error even in permissive mode.
-#[test]
-fn test_ref_aliased_retype_still_errors() {
-    expect_error("<?php $a = 0; $r =& $a; $a = \"x\";", "cannot reassign");
 }
 
 /// A name used as the VALUE variable of a by-reference `foreach` is reference-aliased, so a
@@ -3154,12 +3155,6 @@ fn test_typed_local_never_mixed() {
     expect_error("<?php int $a = 0; if ($argc > 1) { $a = \"x\"; }", "cannot reassign");
 }
 
-/// Ref-aliased locals are never marked.
-#[test]
-fn test_ref_aliased_never_mixed() {
-    expect_error("<?php $a = 0; $r =& $a; if ($argc > 1) { $a = 1; } else { $a = \"x\"; }", "cannot reassign");
-}
-
 /// A non-Assign write (++) blocks marking: the divergent assignment stays an error.
 #[test]
 fn test_incdec_write_blocks_marking() {
@@ -3401,23 +3396,20 @@ fn test_a_capture_whose_incoming_type_rejects_warns() {
     expect_error_strict(source, "cannot reassign $m");
 }
 
-/// A by-REFERENCE capture is never marked. The mark gives the local one boxed `Mixed` slot, and a
-/// `use (&$m)` capture's slot IS the caller's storage — so the boxed pointer would be written
-/// straight through the alias into the enclosing frame.
+/// A by-REFERENCE capture is never marked on its own: its slot IS the caller's storage, so boxing
+/// only the closure's side would write a boxed pointer through the alias into the enclosing frame.
+/// The caller's variable is boxed together with it instead, and both modes accept the body.
 ///
-/// Measured before the exclusion: this body was marked, and the caller's `var_dump($m)` printed
-/// `int(4378264920)` — a raw heap pointer — where PHP prints `string(1) "s"`. The design has said
-/// from the start that a reference-aliased name is never markable; the scan simply was not
-/// consulting the set that knows. `active_ref_params` carries the closure's by-ref captures and is
-/// installed before the scan runs, so it is the set that cannot drift from
-/// `local_binding_is_killable`'s own view.
-///
-/// Reverting to "not marked" restores the pre-feature behaviour, which is the hard error.
+/// A variable whose storage the caller cannot choose, such as a typed one, keeps the hard error.
 #[test]
-fn test_a_by_ref_capture_is_never_marked() {
-    let source = "<?php\n$m = 1;\n$f = function (int $n) use (&$m) { $m = 1; if ($n > 1) { $m = \"s\"; } return $m; };\nvar_dump($f(2));\nvar_dump($m);";
-    expect_error(source, "cannot reassign $m");
-    expect_error_strict(source, "cannot reassign $m");
+fn test_a_by_ref_capture_is_boxed_only_with_its_variable() {
+    let body = "$f = function (int $n) use (&$m) { $m = 1; if ($n > 1) { $m = \"s\"; } return $m; };\nvar_dump($f(2));\nvar_dump($m);";
+    let shared = format!("<?php\n$m = 1;\n{body}");
+    expect_no_error(&shared);
+    expect_no_error_strict(&shared);
+    let typed = format!("<?php\nint $m = 1;\n{body}");
+    expect_error(&typed, "cannot reassign $m");
+    expect_error_strict(&typed, "cannot reassign $m");
 }
 
 /// Control for the test above: the same body with a by-VALUE capture is markable, and warns because

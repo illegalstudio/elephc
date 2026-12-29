@@ -308,6 +308,7 @@ impl Checker {
                                 .filter(|(_, annotation, _, _)| annotation.is_none())
                                 .map(|(name, _, _, _)| name.clone()));
                             checker.seed_parameter_value_proofs(&method_env);
+                            checker.widen_boxed_reference_entries(&mut method_env);
                             for s in &method.body {
                                 if let Err(error) = checker.check_stmt(s, &mut method_env) {
                                     method_errors.extend(error.flatten());

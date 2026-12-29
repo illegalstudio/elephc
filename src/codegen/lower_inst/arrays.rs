@@ -749,6 +749,9 @@ pub(super) fn lower_load_array_elem_ref_cell(
     if matches!(array_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
         let receiver = ReceiverPlace::resolve(ctx, array)?;
         receiver.reload_local_value(ctx, array)?;
+        if create_missing {
+            autovivify_null_mixed_receiver(ctx, &receiver, array)?;
+        }
         separate_shared_mixed_array_receiver(ctx, &receiver, array)?;
         return match ctx.emitter.target.arch {
             Arch::AArch64 => lower_load_mixed_array_elem_ref_cell_aarch64(
@@ -891,6 +894,49 @@ fn lower_hash_elem_ref_cell_x86_64(
     ctx.emitter.instruction("lea rdi, [r8 + 24]");                              // address the entry's low value word for reference promotion
     abi::emit_call_label(ctx.emitter, "__rt_hash_entry_make_reference");
     ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// Gives a null Mixed receiver a fresh empty array before an element reference is taken.
+///
+/// PHP creates the array: after `$x = null; $r = &$x["k"]; $r = 1;`, `$x` is `["k" => 1]`. The
+/// null cell may be shared with a by-value alias, which must stay null, so the receiver is
+/// published a new cell instead of having its old one rewritten. An opaque receiver has no place
+/// to publish to and keeps reading as null, as does a scalar.
+fn autovivify_null_mixed_receiver(
+    ctx: &mut FunctionContext<'_>,
+    receiver: &ReceiverPlace,
+    array: ValueId,
+) -> Result<()> {
+    if matches!(receiver, ReceiverPlace::Opaque) {
+        return Ok(());
+    }
+    let skip = ctx.next_label("mixed_array_elem_ref_cell_not_null");
+    ctx.load_value_to_result(array)?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz x0, {skip}"));                // a missing cell cannot be replaced in its owner
+            ctx.emitter.instruction("ldr x10, [x0]");                           // read the runtime tag of the receiver
+            ctx.emitter.instruction("cmp x10, #8");                             // runtime tag 8 identifies null
+            ctx.emitter.instruction(&format!("b.ne {skip}"));                   // every other value keeps its cell
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rax, rax");                           // a missing cell cannot be replaced in its owner
+            ctx.emitter.instruction(&format!("jz {skip}"));                     // leave it to the missing-element answer
+            ctx.emitter.instruction("cmp QWORD PTR [rax], 8");                  // runtime tag 8 identifies null
+            ctx.emitter.instruction(&format!("jne {skip}"));                    // every other value keeps its cell
+        }
+    }
+    receiver.prepare_consuming_storeback(ctx, array)?;
+    ctx.load_value_to_result(array)?;
+    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    crate::codegen::literal_defaults::emit_boxed_null_literal_to_result(ctx);
+    let result = abi::int_result_reg(ctx.emitter);
+    ctx.store_result_value(array)?;
+    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), result);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_cell_autovivify_array");
+    receiver.store_back_after_consuming_split(ctx, array)?;
+    ctx.emitter.label(&skip);
     Ok(())
 }
 

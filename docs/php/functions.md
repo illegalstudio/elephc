@@ -462,6 +462,27 @@ $b = 2;
 echo $a; // 2
 ```
 
+Every name of a reference reads the last value written, whatever its type and whichever name
+wrote it:
+
+```php
+<?php
+$list = [1];
+$alias = &$list;
+$alias[] = "s";
+echo json_encode($list); // [1,"s"]
+```
+
+Local variables that share a reference (`$b = &$a`, `use (&$a)`, `[&$a]`) are stored as boxed
+`mixed` values when a write through one of them can change the type of the value, and keep their
+typed storage otherwise. A boxed variable cannot share a reference with raw typed storage, so
+these uses are rejected at compile time:
+
+- rebinding the name to a typed property or a typed by-reference parameter
+  (`$r = &$a; $r = "x"; $r = &$object->intProperty;`), or a typed by-reference parameter to it;
+  use another variable name for that reference;
+- passing the variable to a by-reference parameter with a raw scalar type, as described below.
+
 A parameter with a scalar, `?int` or written `array<...>` type addresses the variable's raw
 storage, so the variable must keep that storage in the whole function. Passing a variable that
 another statement of the same scope boxes is rejected at compile time

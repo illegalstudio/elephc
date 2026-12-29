@@ -756,6 +756,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Ordinals keep an unset/rebound variable independent from its old storage.
     /// This map fixes storage only; fast arithmetic needs its own numeric-domain proof.
     pub(crate) final_mixed_locals: HashMap<String, HashSet<usize>>,
+    /// Locals of this body boxed from their first store because a reference shares them and can
+    /// change their storage type. Found by `types::reference_groups` before the body is lowered
+    /// and fixed for every replay of it.
+    pub(crate) boxed_reference_locals: HashSet<String>,
     /// Explicit integer local declarations whose arithmetic writes are integer sinks.
     pub(crate) integer_local_declarations: HashSet<String>,
     /// Names whose conditional declarations prevent a path-independent integer write contract.
@@ -977,6 +981,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             numeric_closure_sites: HashSet::new(),
             numeric_tracked_locals: HashSet::new(),
             final_mixed_locals: HashMap::new(),
+            boxed_reference_locals: HashSet::new(),
             integer_local_declarations: HashSet::new(),
             conditional_local_declarations: HashSet::new(),
             numeric_proof_sealed: false,
@@ -1659,7 +1664,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// slot back to `I64` wherever no access can observe the float, which is what keeps an
     /// ordinary counter loop as fast as it was.
     fn boxed_incdec_storage_type(&self, name: &str, php_type: PhpType) -> PhpType {
-        if self.is_final_mixed_local(name) {
+        if self.is_final_mixed_local(name) || self.boxed_reference_locals.contains(name) {
             return PhpType::Mixed;
         }
         if !matches!(php_type.codegen_repr(), PhpType::Str) {
@@ -4463,6 +4468,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.promote_local_mixed_ref_cell(source, span);
         }
         let source_ty = self.local_type(source);
+        self.refuse_typed_cell_for_boxed_reference(target, &source_ty, span);
+        self.refuse_boxed_cell_for_typed_local(target, source, span);
         // `is_ref_bound_local` is intentionally conservative across lowered
         // branches, so a source marked by a conditional predecessor may still
         // be raw on another runtime path. An idempotent promotion here gives
@@ -4580,6 +4587,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         adopts_cell: bool,
         span: Option<Span>,
     ) {
+        self.refuse_typed_cell_for_boxed_reference(target, &value_type, span);
         self.clear_static_callable_local(target);
         self.clear_fiber_start_sig(target);
         self.release_replaced_local_before_ref_alias(target, span);

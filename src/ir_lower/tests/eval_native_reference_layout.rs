@@ -61,7 +61,7 @@ function &nativeEvalReferenceReturnView(int &$value, string $code): int {
 fn ordinary_array_aliases_keep_typed_reference_payloads_on_every_target() {
     let source = r#"<?php
 function ordinaryArrayAliasLayout(bool $run): void {
-    $items = [1, 2]; $alias =& $items; $alias[0] = 4;
+    $items = [1, 2]; $alias =& $items; $alias[] = 4;
     $mapping = ['key' => 1]; $named =& $mapping; $named['key'] = 5;
     $maybe = $run ? 1 : null; $number =& $maybe;
     echo $items[0], $mapping['key'], $number;

@@ -132,3 +132,25 @@ class SharedRequestState
 $sharedStatus = &SharedRequestState::$status;
 eval('function updateSharedStatus(&$status) { $status = "published"; } updateSharedStatus(SharedRequestState::$status);');
 echo $sharedStatus, "\n"; // published
+
+// --- An alias may store a value of another type; every name reads it ---
+$settings = null;
+$current = &$settings;
+$current = "defaults";
+echo $settings, "\n";            // defaults
+$mixedList = [1];
+$listAlias = &$mixedList;
+$listAlias[] = "two";
+echo implode(", ", $mixedList), "\n"; // 1, two
+
+// --- Walking a path by reference builds the nested arrays ---
+$tree = [];
+foreach (["db.host" => "localhost", "db.port" => 5432] as $path => $value) {
+    $node = &$tree;
+    foreach (explode(".", $path) as $key) {
+        $node = &$node[$key];
+    }
+    $node = $value;
+    unset($node);
+}
+echo json_encode($tree), "\n";   // {"db":{"host":"localhost","port":5432}}

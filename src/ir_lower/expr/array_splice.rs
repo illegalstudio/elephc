@@ -62,10 +62,9 @@ fn materialize_boxed_array_splice_replacement(
         return;
     };
     // A declared `array` value, or a plain `mixed` one such as a static `array` property (which
-    // is typed `mixed` rather than as the array union). A `mixed` box that turns out to hold a
-    // scalar raises the unpack helper's `Only arrays and Traversables can be unpacked` Error
-    // rather than PHP's `(array)` cast: a loud stop where the backend used to refuse the call
-    // at compile time. Unions (`?array`) keep that refusal, since `null` inserts nothing in PHP.
+    // is typed `mixed` rather than as the array union). A `mixed` box can hold a scalar, which
+    // PHP inserts as one element, so it goes through the `(array)` cast. Unions (`?array`) are
+    // refused by the backend.
     let replacement_ty = ctx.builder.value_php_type(replacement);
     if !replacement_ty.is_php_array() && replacement_ty != PhpType::Mixed {
         return;
@@ -79,6 +78,11 @@ fn materialize_boxed_array_splice_replacement(
     let boxed = LoweredValue {
         value: replacement,
         ir_type: IrType::Heap(IrHeapKind::Mixed),
+    };
+    let boxed = if replacement_ty == PhpType::Mixed {
+        ternary_cast::cast_value_to_array(ctx, boxed, span, span)
+    } else {
+        boxed
     };
     let unpacked = indexed_array_literals::lower_boxed_array_spread_source(ctx, boxed, span);
     let values = function_calls::emit_builtin_call_value(

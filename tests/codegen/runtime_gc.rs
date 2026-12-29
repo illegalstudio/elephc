@@ -74,6 +74,8 @@ mod receiver_parameter_owners;
 mod guarded_interface_mutations;
 #[path = "runtime_gc/large_unary_string_results.rs"]
 mod large_unary_string_results;
+#[path = "runtime_gc/local_reference_storage.rs"]
+mod local_reference_storage;
 #[path = "runtime_gc/static_local_initializers.rs"]
 mod static_local_initializers;
 #[path = "runtime_gc/ini_lookup_arguments.rs"]

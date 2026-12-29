@@ -470,6 +470,18 @@ pub(super) fn lower_reflection_builtin_function_call(
     args: &[Expr],
     expr: &Expr,
 ) -> LoweredValue {
+    // A boxed receiver needs the same in-place lowering as the direct call, which names the
+    // receiver without `&`.
+    let places: Vec<Expr> = args
+        .iter()
+        .map(|arg| match &arg.kind {
+            ExprKind::Reference(place) => (**place).clone(),
+            _ => arg.clone(),
+        })
+        .collect();
+    if let Some(value) = super::boxed_user_sort::lower_boxed_usort(ctx, function_name, &places, expr) {
+        return value;
+    }
     let operands = lower_builtin_call_args(ctx, function_name, Some(signature), args);
     let php_type = registry_builtin_result_type(ctx, function_name, args, &operands, expr.span)
         .unwrap_or_else(|| call_return_type(ctx, function_name, &operands));

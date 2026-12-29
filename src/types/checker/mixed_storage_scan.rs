@@ -219,6 +219,9 @@ impl Checker {
             }
         }
 
+        // Not a choice `--strict-locals` could make: every name of the reference reads the value.
+        self.mark_boxed_reference_locals(body, pre_bound_own_storage);
+
         if self.strict_locals {
             return;
         }

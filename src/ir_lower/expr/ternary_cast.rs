@@ -342,6 +342,16 @@ fn php_string_local_load_name(ctx: &LoweringContext<'_, '_>, value: LoweredValue
 /// `__rt_mixed_cast_array`, which applies the same four rules.
 fn lower_array_cast(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, expr: &Expr) -> LoweredValue {
     let value = lower_expr(ctx, inner);
+    cast_value_to_array(ctx, value, inner.span, expr.span)
+}
+
+/// Applies the `(array)` cast to a lowered value, consuming it when it is an owned temporary.
+pub(super) fn cast_value_to_array(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    inner_span: crate::span::Span,
+    span: crate::span::Span,
+) -> LoweredValue {
     let source_type = ctx.builder.value_php_type(value.value);
     let cast = crate::types::ArrayCast::for_source(&source_type);
     let result_type = cast.result_type(&source_type);
@@ -353,7 +363,7 @@ fn lower_array_cast(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, expr: &Expr
             Some(Immediate::Capacity(0)),
             result_type,
             Op::ArrayNew.default_effects(),
-            Some(expr.span),
+            Some(span),
         ),
         crate::types::ArrayCast::WrapScalar(element_type) => {
             let array = ctx.emit_value(
@@ -362,20 +372,20 @@ fn lower_array_cast(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, expr: &Expr
                 Some(Immediate::Capacity(1)),
                 result_type,
                 Op::ArrayNew.default_effects(),
-                Some(expr.span),
+                Some(span),
             );
             ctx.emit_void(
                 Op::ArrayPush,
                 vec![array.value, value.value],
                 None,
                 Op::ArrayPush.default_effects(),
-                Some(inner.span),
+                Some(inner_span),
             );
             crate::ir_lower::stmt::release_indexed_array_write_operand(
                 ctx,
                 Some(&element_type),
                 value,
-                inner.span,
+                inner_span,
             );
             array
         }
@@ -383,7 +393,7 @@ fn lower_array_cast(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, expr: &Expr
             let source = if matches!(cast, crate::types::ArrayCast::Dynamic)
                 && !matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union))
             {
-                ctx.box_value_as_mixed(value, PhpType::Mixed, Some(inner.span))
+                ctx.box_value_as_mixed(value, PhpType::Mixed, Some(inner_span))
             } else {
                 value
             };
@@ -393,10 +403,10 @@ fn lower_array_cast(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, expr: &Expr
                 Some(Immediate::CastTarget(value_ir_type(&result_type))),
                 result_type,
                 Op::Cast.default_effects(),
-                Some(expr.span),
+                Some(span),
             );
             if ctx.value_is_owning_temporary(source) {
-                crate::ir_lower::ownership::release_if_owned(ctx, source, Some(expr.span));
+                crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));
             }
             result
         }

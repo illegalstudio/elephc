@@ -30,13 +30,20 @@ function &same(int &$a) { return $a; }
 function keep(int &$a): callable { return function () use (&$a) { return ++$a; }; }
 "#;
 
-/// Asserts that every body is refused, naming the variable and the parameter type.
+/// Asserts that every body is refused, naming the parameter.
+///
+/// Lowering also names the variable and its type. The checker refuses first when the scan of shared
+/// references has already boxed the variable.
 fn assert_refused(cases: &[(&str, &str)]) {
     for (body, ty) in cases {
         let source = format!("{CALLEES}function go() {{ {body} }}\nvar_dump(go());\n");
         let error = compile_cli_file_with_flags_expect_failure(&source, &[]);
         let expected = format!("$x cannot bind to the `{ty}` by-reference parameter $a");
-        assert!(error.contains(&expected), "expected `{expected}` for: {body}\n{error}");
+        let boxed = "parameter $a cannot bind typed by-reference storage from a mixed";
+        assert!(
+            error.contains(&expected) || error.contains(boxed),
+            "expected `{expected}` for: {body}\n{error}"
+        );
     }
 }
 

@@ -39,7 +39,8 @@ mod generic_new;
 mod generic_variance;
 mod inference;
 pub(crate) mod constant_cycles;
-mod loop_storage;
+mod boxed_references;
+pub(crate) mod loop_storage;
 mod loop_flow;
 mod finally_flow;
 mod function_names;
@@ -974,6 +975,10 @@ pub(crate) struct Checker {
     /// be authoritative rather than merely initial. Per-body, like every other field in
     /// [`SavedLocalBindingScope`].
     pub mixed_storage_locals: HashSet<String>,
+    /// The locals of the body being checked whose reference another name shares and whose value
+    /// can change storage type (`types::reference_groups`). Each is in `mixed_storage_locals`
+    /// too; `boxed_references` keeps their types.
+    pub boxed_reference_locals: HashMap<String, crate::types::reference_groups::BoxedReferenceLocal>,
     /// Union storage contracts retained while guards narrow reads of a local in the current body.
     pub guarded_union_types: HashMap<String, GuardedLocalStorage>,
     /// Reference captures discovered during immutable inference and awaiting the caller's effects walk.
@@ -1074,6 +1079,7 @@ pub(crate) struct SavedLocalBindingScope {
     boxed_parameters: HashSet<String>,
     typed: HashMap<String, PhpType>,
     mixed_storage: HashSet<String>,
+    boxed_references: HashMap<String, crate::types::reference_groups::BoxedReferenceLocal>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
@@ -1308,6 +1314,7 @@ impl Checker {
             // nothing about a same-named local in the callee, and leaking the set inward would
             // box a callee local the pre-scan never marked.
             mixed_storage: std::mem::take(&mut self.mixed_storage_locals),
+            boxed_references: std::mem::take(&mut self.boxed_reference_locals),
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
@@ -1356,6 +1363,7 @@ impl Checker {
         self.boxed_parameter_locals = saved.boxed_parameters;
         self.typed_local_names = saved.typed;
         self.mixed_storage_locals = saved.mixed_storage;
+        self.boxed_reference_locals = saved.boxed_references;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;

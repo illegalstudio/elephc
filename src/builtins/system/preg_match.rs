@@ -164,6 +164,7 @@ pub(super) fn check_capture_output_storage(cx: &BuiltinCheckCtx) -> Result<(), C
     let ExprKind::Variable(name) = &argument.kind else { return Ok(()); };
     if cx.checker.active_ref_params.contains(name)
         && !cx.checker.boxed_ref_aliased_locals.contains(name)
+        && !cx.checker.boxed_reference_locals.contains_key(name)
         && cx.env.get(name).is_some_and(|ty| matches!(ty.codegen_repr(),
             PhpType::Int | PhpType::Bool | PhpType::Float | PhpType::Str))
     {
