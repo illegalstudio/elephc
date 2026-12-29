@@ -2091,6 +2091,7 @@ borrowed pointers rather than a second copy of the runtime heap.
 | `_time_limit_ptr`, `_time_limit_len`, `_time_limit_seconds`, `_time_limit_mode` | 8 bytes each | Owned `max_execution_time` text once the program changed it, the armed seconds the fatal error reports, and the timer selection (0 none, 1 `ITIMER_PROF`, 2 `ITIMER_VIRTUAL`) |
 | `_include_path_ptr`, `_include_path_len` | 8 bytes each | Owned copy of `include_path` once the program changed it; a zero pointer means the startup value is live |
 | `_rt_getopt_optind` | 8 bytes | The argument index `getopt()` stopped at, read by the lowering for `$rest_index` |
+| `_rt_getopt_deferred_throw`, `_rt_getopt_long_options` | 8 bytes each | What `__rt_getopt` hands its caller, which takes and clears both words right after the call: the first throwable of a long option conversion, and the runtime's own reference to the long options (0 for none) |
 | `_rt_stdout_aborted` | 8 bytes | Set once a stdout write fails for good; the checked write then drops every later byte |
 | `_vd_zval`, `_vd_zref` | 8 bytes each | 1 while `debug_zval_dump()` renders a value, and the owner count of the reference cell holding the next value |
 | `_web_exit_handler`, `_web_shutdown_phase` | one exception-handler record, 8 bytes | `--web` builds only: the handler record the request prologue pushes so a late `exit()` has a handler to land in, and the flag set while the epilogue runs the shutdown functions |
