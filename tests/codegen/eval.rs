@@ -30301,9 +30301,8 @@ try {
 /// `throw Exception: nested boom in /path…;` — a syntax error. Neither `bad` nor `caught:` is ever
 /// printed. That the fragment is REFUSED is the behaviour worth pinning.
 ///
-/// The failure MODE still differs and is a pre-existing divergence, not one this change
-/// introduced: reference PHP reports a recoverable parse error and continues, while elephc treats
-/// an unparseable eval fragment as fatal. Only WHICH fragments are invalid moved here.
+/// Both end the program with that uncaught parse error: `catch (Exception)` does not match a
+/// `ParseError`. Only the message text after `Parse error:` differs.
 ///
 /// The scalar case is the positive half and is verified separately: `eval('eval("echo $v + 1;");')`
 /// with `$v = 41` prints `42` in both, so interpolation reaches nested fragments correctly.

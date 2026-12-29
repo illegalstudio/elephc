@@ -15,6 +15,8 @@
 //!   it reads a null slot as a passed `null`, so an omitted optional parameter takes its default.
 //! - Each argument is evaluated and bound before the next one, as PHP does; bound values stay in
 //!   rooted slots across later evaluation and throws.
+//! - A variadic builtin collects its surplus values like a hidden collector, but reports unknown
+//!   names and missing arguments with PHP's internal-function errors.
 //! - Logical read nullability does not make a native unpack source use this boxed binder.
 
 use super::*;
@@ -30,7 +32,20 @@ struct SpreadBindings {
     /// Surplus positional values: a user callee ignores them and holds them until it returns, a
     /// builtin refuses them once every argument is evaluated.
     surplus: Option<String>,
+    /// Set while binding a variadic builtin: whether an unpacked name matched no parameter.
+    builtin_unknown: Option<String>,
     span: Span,
+}
+
+/// Selects whose binding rules and error messages apply to an unpacked call.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SpreadCallee {
+    /// A user function, method or constructor.
+    User,
+    /// A builtin with a fixed signature, or a user function's hidden surplus collector.
+    Builtin,
+    /// A builtin that takes any number of by-value arguments.
+    VariadicBuiltin,
 }
 
 /// Lowers the arguments of a call to a user function, method, static method or constructor.
@@ -48,7 +63,7 @@ pub(super) fn lower_user_call_args(
     // The binder decides its checks from the values; calls nested in the arguments must not
     // consume this call's request.
     let unrecorded = std::mem::take(&mut ctx.scalar_guards_unrecorded);
-    if let Some(operands) = sig.and_then(|sig| bind_boxed_spread_args(ctx, sig, args, name, false, true)) {
+    if let Some(operands) = sig.and_then(|sig| bind_boxed_spread_args(ctx, sig, args, name, false, SpreadCallee::User)) {
         return operands;
     }
     ctx.scalar_guards_unrecorded = unrecorded;
@@ -63,7 +78,27 @@ pub(super) fn lower_boxed_spread_args(
     builtin: &str,
     preserve_values: bool,
 ) -> Option<Vec<ValueId>> {
-    bind_boxed_spread_args(ctx, sig, args, builtin, preserve_values, false)
+    bind_boxed_spread_args(ctx, sig, args, builtin, preserve_values, SpreadCallee::Builtin)
+}
+
+/// Binds a by-value variadic builtin's arguments at run time.
+///
+/// Returns one operand per fixed parameter, then the surplus values as one `array<mixed>`.
+/// PHP's arity and unknown-name errors for internal functions are raised once every argument
+/// has been evaluated and bound.
+pub(super) fn lower_variadic_builtin_args(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    args: &[Expr],
+    builtin: &str,
+) -> Option<Vec<ValueId>> {
+    let mut sig = sig.clone();
+    sig.variadic.as_ref()?;
+    let collector = crate::func_args::HIDDEN_ARGS_PARAM.to_string();
+    let last = sig.params.last_mut()?;
+    *last = (collector.clone(), PhpType::Array(Box::new(PhpType::Mixed)));
+    sig.variadic = Some(collector);
+    bind_boxed_spread_args(ctx, &sig, args, builtin, false, SpreadCallee::VariadicBuiltin)
 }
 
 /// Returns true when this binder handles the call: every parameter is by value, the surplus has
@@ -100,15 +135,17 @@ pub(super) fn binds_user_call_at_run_time(
         && crate::types::call_args::plan_call_args(sig, args, args[0].span, false, false).is_ok()
 }
 
-/// Binds unpack sources at run time; `user_callee` selects PHP's rules for a user signature.
+/// Binds unpack sources at run time; `callee` selects PHP's rules for the called signature.
 fn bind_boxed_spread_args(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
     args: &[Expr],
     builtin: &str,
     preserve_values: bool,
-    user_callee: bool,
+    callee: SpreadCallee,
 ) -> Option<Vec<ValueId>> {
+    let user_callee = callee == SpreadCallee::User;
+    let variadic_builtin = callee == SpreadCallee::VariadicBuiltin;
     if !unpacks_at_run_time(ctx, sig, args, preserve_values, user_callee) {
         return None;
     }
@@ -132,6 +169,9 @@ fn bind_boxed_spread_args(
                 vec![Expr::new(ExprKind::IntLiteral(0), span)]
             } else { Vec::new() }), span))),
         surplus,
+        builtin_unknown: variadic_builtin.then(|| {
+            initialize_slot(ctx, PhpType::Bool, &Expr::new(ExprKind::BoolLiteral(false), span))
+        }),
         span,
     };
     for _ in 0..crate::types::call_args::regular_param_count(sig) {
@@ -190,6 +230,9 @@ fn bind_boxed_spread_args(
                 &format!("{builtin}(): Too many arguments for unpacked call"), span),
         }
     }
+    if variadic_builtin {
+        emit_builtin_arity_checks(ctx, sig, &state, builtin);
+    }
     // A fixed user signature binds its parameters in PHP's order: a parameter skipped before a
     // bound one fails first ("not passed"), then each parameter is either missing (too few
     // arguments) or checked against its declared scalar type, so a `TypeError` for an earlier
@@ -225,7 +268,7 @@ fn bind_boxed_spread_args(
                 defaulted = true;
             }
         }
-        if preserve_values && sig.defaults.get(index).is_some_and(Option::is_some) {
+        if variadic_builtin || preserve_values && sig.defaults.get(index).is_some_and(Option::is_some) {
             continue;
         }
         let ready = ctx.load_local(filled, Some(span));
@@ -336,13 +379,16 @@ fn bind_boxed_spread_args(
         let owned = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
         ctx.builder.set_value_ownership(owned.value, Ownership::Owned);
         operands.push(owned.value);
-        retire_slot(ctx, collector, span);
     }
+    // Owner records form a stack, so retire them in reverse order of their publication.
     for slot in string_slots.into_iter().flatten().rev() {
         retire_slot(ctx, &slot, span);
     }
     for slot in &state.slots {
         retire_slot(ctx, slot, span);
+    }
+    if let Some(collector) = &state.collector {
+        retire_slot(ctx, collector, span);
     }
     match &state.surplus {
         Some(surplus) if user_callee => retire_slot_after_call(ctx, surplus, span),
@@ -359,6 +405,45 @@ fn bind_boxed_spread_args(
         let sources = vec![source; operands.len()];
         coerce_boxed_operands_to_params(ctx, sig, operands, span, &sources, &object_checked)
     } })
+}
+
+/// Throws PHP's internal-function `ArgumentCountError`s once every argument is bound.
+///
+/// A parameter skipped before a bound one is "not passed", a missing trailing one is an arity
+/// error, and only then is an unknown name refused.
+fn emit_builtin_arity_checks(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    state: &SpreadBindings,
+    builtin: &str,
+) {
+    let span = state.span;
+    let required = state.filled.len();
+    let plural = if required == 1 { "" } else { "s" };
+    for (index, filled) in state.filled.iter().enumerate() {
+        let filled = ctx.load_local(filled, Some(span));
+        let ok = ctx.builder.create_named_block("spread.builtin.passed", Vec::new());
+        let missing = ctx.builder.create_named_block("spread.builtin.missing", Vec::new());
+        conditional(ctx, filled.value, ok, missing);
+        ctx.builder.position_at_end(missing);
+        let position = emit_i64_at_span(ctx, index as i64, span);
+        let extent = ctx.load_local(&state.actual, Some(span));
+        let trailing = compare_ints(ctx, position.value, extent.value, CmpPredicate::Sge, span);
+        let skipped =
+            format!("{builtin}(): Argument #{} (${}) not passed", index + 1, sig.params[index].0);
+        require(ctx, trailing, "ArgumentCountError", &skipped, span);
+        let arity =
+            format!("{builtin}() expects at least {required} argument{plural}, {index} given");
+        throw_expression(ctx, "ArgumentCountError", Expr::string_lit(&arity), span);
+        ctx.builder.position_at_end(ok);
+    }
+    if let Some(unknown) = &state.builtin_unknown {
+        let unknown = ctx.load_local(unknown, Some(span));
+        let zero = emit_i64_at_span(ctx, 0, span);
+        let known = compare_ints(ctx, unknown.value, zero.value, CmpPredicate::Eq, span);
+        let message = format!("{builtin}() does not accept unknown named parameters");
+        require(ctx, known, "ArgumentCountError", &message, span);
+    }
 }
 
 /// Throws PHP's "not passed" `ArgumentCountError` for a parameter the unpacked arguments
@@ -618,11 +703,18 @@ fn lower_source(ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, state: &Sp
         branch(ctx, done);
         ctx.builder.position_at_end(other);
     }
-    let message = Expr::new(ExprKind::BinaryOp {
-        left: Box::new(Expr::new(ExprKind::StringLiteral("Unknown named parameter $".to_string()), state.span)),
-        op: BinOp::Concat, right: Box::new(key),
-    }, state.span);
-    throw_expression(ctx, "Error", message, state.span);
+    if let Some(unknown) = &state.builtin_unknown {
+        // Reported after binding: a missing parameter takes precedence.
+        set_flag(ctx, unknown, state.span);
+        set_flag(ctx, &state.named, state.span);
+        branch(ctx, done);
+    } else {
+        let message = Expr::new(ExprKind::BinaryOp {
+            left: Box::new(Expr::new(ExprKind::StringLiteral("Unknown named parameter $".to_string()), state.span)),
+            op: BinOp::Concat, right: Box::new(key),
+        }, state.span);
+        throw_expression(ctx, "Error", message, state.span);
+    }
     ctx.builder.position_at_end(done);
     // Keep the slot layouts stable across the loop backedge. The next iteration's
     // stores release these values, and the exit path retires the final pair.

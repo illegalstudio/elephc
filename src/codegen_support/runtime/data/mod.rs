@@ -110,9 +110,14 @@ pub(crate) const OB_WARN_BAD_CALLBACK_GENERIC: &str =
     "Warning: ob_start(): no array or string given\n";
 /// ob_start() failed-create notice line.
 pub(crate) const OB_NTC_CREATE_FAIL: &str = "Notice: ob_start(): Failed to create buffer\n";
-/// ob_start()-inside-a-handler fatal line.
+/// The text after the builtin's name in php's fatal for an output buffer started inside a
+/// running output handler (`ob_start()`, `highlight_string(..., true)` and the like).
 pub(crate) const OB_FATAL_IN_HANDLER: &str =
-    "Fatal error: ob_start(): Cannot use output buffering in output buffering display handlers\n";
+    "(): Cannot use output buffering in output buffering display handlers";
+/// The start of that fatal's first line, after the report's leading newline.
+pub(crate) const OB_FATAL_PREFIX: &str = "Fatal error: ";
+/// `ob_start()`'s name in that fatal.
+pub(crate) const OB_START_NAME: &str = "ob_start";
 /// PHP's default output-handler display name.
 pub(crate) const OB_DEFAULT_HANDLER_NAME: &str = "default output handler";
 /// PHP's closure / first-class-callable handler display name.

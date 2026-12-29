@@ -508,6 +508,10 @@ pub enum RuntimeFnId {
     ElephcAssertionsEnabled,
     ElephcIniAssertGet,
     ElephcIniAssertSet,
+    /// `__elephc_ini_highlight_get()`: a copy of a `highlight.*` directive's live text.
+    ElephcIniHighlightGet,
+    /// `__elephc_ini_highlight_set()`: stores a `highlight.*` text, answering the one it replaced.
+    ElephcIniHighlightSet,
     ElephcPtrGet,
     ElephcPtrIsNull,
     ElephcPtrReadString,
@@ -1010,6 +1014,14 @@ pub enum RuntimeFnId {
     /// `parse_ini_file()`: opens a file as php's include does and parses it like
     /// `parse_ini_string()`, boxing the array or `false`.
     ParseIniFile,
+    /// `highlight_string()`: writes or returns the source coloured as `zend_highlight()` does.
+    HighlightString,
+    /// `highlight_file()`: reads a file as php's include does and highlights it.
+    HighlightFile,
+    /// `show_source()`: `highlight_file()` under its alias, which its diagnostics name.
+    ShowSource,
+    /// `php_strip_whitespace()`: the file's source without comments and with folded whitespace.
+    PhpStripWhitespace,
     /// `parse_ini_string()`: parses ini text with php-src's scanner and grammar and boxes the
     /// array it builds, or `false`.
     ParseIniString,
@@ -1024,6 +1036,27 @@ pub enum RuntimeFnId {
     Getdate,
     Getenv,
     Getmypid,
+    /// `getmyuid()`: the owner of the running executable, from the stat taken once per process.
+    Getmyuid,
+    /// `getmygid()`: the group of the running executable.
+    Getmygid,
+    /// `getmyinode()`: the inode of the running executable, or `false`.
+    Getmyinode,
+    /// `getlastmod()`: the modification time of the running executable, or `false`.
+    Getlastmod,
+    /// `get_current_user()`: the name of the running executable's owner, or `""`.
+    GetCurrentUser,
+    /// `getrusage()`: the resource usage of the process or of its terminated children, boxed
+    /// as php-src's seventeen-entry array, or `false`.
+    Getrusage,
+    /// `sys_getloadavg()`: the three load averages as a boxed list of floats, or `false`.
+    SysGetloadavg,
+    /// `time_nanosleep()`: sleeps, boxing `true`, `false` or the time left after a signal
+    /// handler interrupted it; the lowering throws the `EINVAL` `ValueError`.
+    TimeNanosleep,
+    /// `time_sleep_until()`: sleeps until a Unix timestamp; the lowering throws for a target
+    /// outside php-src's range and warns for one already past.
+    TimeSleepUntil,
     Gmdate,
     Gmmktime,
     Header,
@@ -1567,6 +1600,26 @@ impl RuntimeFnId {
                 truncate_callable_params(sig, 2);
                 sig.return_type = PhpType::Mixed;
             }
+            // The highlighters answer `true`, their text or `false` by the run-time `$return`, so
+            // a wrapper boxes the answer. Their wrappers, and `php_strip_whitespace()`'s, bind the
+            // arguments themselves, left to right and by the caller's `strict_types`, as
+            // `parse_ini_string()`'s do below: a `string` or `bool` slot would let the invoker
+            // cast what php refuses (an array, an object) before the lowering could throw.
+            RuntimeFnId::HighlightString | RuntimeFnId::HighlightFile | RuntimeFnId::ShowSource => {
+                sig.return_type = PhpType::Mixed;
+                for index in [0, 1] {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
+            RuntimeFnId::PhpStripWhitespace => {
+                set_callable_param_type(sig, 0, PhpType::Mixed);
+                if let Some(type_expr) = sig.param_type_exprs.get_mut(0) {
+                    *type_expr = None;
+                }
+            }
             // `parse_ini_string()` and `parse_ini_file()` box their `array|false`, and their
             // wrappers bind the three arguments themselves, left to right and by the caller's
             // `strict_types`, as `set_time_limit()`'s does below.
@@ -1606,6 +1659,29 @@ impl RuntimeFnId {
                     *type_expr = None;
                 }
             }
+            // `getrusage()` binds `$mode` the same way, and it and `sys_getloadavg()` box their
+            // `array|false`.
+            RuntimeFnId::Getrusage => {
+                sig.return_type = PhpType::Mixed;
+                set_callable_param_type(sig, 0, PhpType::Mixed);
+                if let Some(type_expr) = sig.param_type_exprs.get_mut(0) {
+                    *type_expr = None;
+                }
+            }
+            RuntimeFnId::SysGetloadavg => sig.return_type = PhpType::Mixed,
+            // `time_nanosleep()` binds both `int`s and `time_sleep_until()` its `float` the same
+            // way; `time_nanosleep()` boxes its `array|bool`.
+            RuntimeFnId::TimeNanosleep | RuntimeFnId::TimeSleepUntil => {
+                if self == RuntimeFnId::TimeNanosleep {
+                    sig.return_type = PhpType::Mixed;
+                }
+                for index in 0..sig.params.len() {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1620,13 +1696,23 @@ impl RuntimeFnId {
     pub const fn callable_wrapper_reads_caller_strict_types(self) -> bool {
         matches!(
             self,
-            RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString | RuntimeFnId::ParseIniFile
+            RuntimeFnId::SetTimeLimit
+                | RuntimeFnId::Getrusage
+                | RuntimeFnId::TimeNanosleep
+                | RuntimeFnId::TimeSleepUntil
+                | RuntimeFnId::ParseIniString
+                | RuntimeFnId::ParseIniFile
+                | RuntimeFnId::HighlightString
+                | RuntimeFnId::HighlightFile
+                | RuntimeFnId::ShowSource
+                | RuntimeFnId::PhpStripWhitespace
         )
     }
 
     /// Returns whether this target's lowering binds every argument itself, left to right by
     /// PHP's parameter rules at run time, from the caller's values
-    /// (`BuiltinArgumentLowering::PreserveValues`).
+    /// (`BuiltinArgumentLowering::PreserveValues`, or the shared scalar guards that
+    /// `time_nanosleep()` binds its two operands with).
     ///
     /// A static callable's compile-time type guard leaves such a call to that binding, so the
     /// first argument PHP refuses is the one named, after the conversions before it ran. That
@@ -1634,7 +1720,17 @@ impl RuntimeFnId {
     /// from a boxed value, so an object argument reaches it boxed even when its class is known
     /// statically.
     pub const fn binds_arguments_at_runtime(self) -> bool {
-        matches!(self, RuntimeFnId::ParseIniString | RuntimeFnId::ParseIniFile)
+        matches!(
+            self,
+            RuntimeFnId::ParseIniString
+                | RuntimeFnId::ParseIniFile
+                | RuntimeFnId::HighlightString
+                | RuntimeFnId::HighlightFile
+                | RuntimeFnId::ShowSource
+                | RuntimeFnId::PhpStripWhitespace
+                | RuntimeFnId::TimeNanosleep
+                | RuntimeFnId::TimeSleepUntil
+        )
     }
 
     /// Returns the conservative observable effects for this typed backend operation.
@@ -2055,6 +2151,21 @@ impl RuntimeFnId {
                     | crate::ir::Effects::ALLOC_HEAP.bits()
                     | crate::ir::Effects::WRITES_HEAP.bits(),
             ),
+            // The highlight directive reader copies the runtime's text of one directive.
+            RuntimeFnId::ElephcIniHighlightGet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits(),
+            ),
+            // The writer stores an owned copy of the new text and frees the old one; php-src
+            // registers the directives with no handler, so it never warns.
+            RuntimeFnId::ElephcIniHighlightSet => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits(),
+            ),
             // The writer replaces that text and the parsed value, and warns: the assert.*
             // deprecations, the refused zend.assertions change and its quantity diagnostic.
             // A user error handler may throw from those warnings.
@@ -2257,6 +2368,55 @@ impl RuntimeFnId {
             ),
             // `getmypid()` is not a constant: a `pcntl_fork()` child reads its own id.
             RuntimeFnId::Time | RuntimeFnId::Getmypid => crate::ir::Effects::READS_PROCESS,
+            // The script identity readers stat the executable once and keep the answer in
+            // runtime words; they box their answer, and `get_current_user()` reads the user
+            // database and copies the name.
+            RuntimeFnId::Getmyuid
+            | RuntimeFnId::Getmygid
+            | RuntimeFnId::Getmyinode
+            | RuntimeFnId::Getlastmod
+            | RuntimeFnId::GetCurrentUser => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_PROCESS.bits()
+                    | crate::ir::Effects::READS_FS.bits()
+                    | crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits(),
+            ),
+            // `getrusage()` reads counters that move on every call and binds `$mode` by PHP's
+            // `int` rules: a value PHP refuses throws `TypeError`, a null or a fractional float
+            // is deprecated first. `sys_getloadavg()` reads the kernel's averages.
+            RuntimeFnId::Getrusage => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_HEAP.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::READS_PROCESS.bits()
+                    | crate::ir::Effects::MAY_WARN.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
+            ),
+            RuntimeFnId::SysGetloadavg => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_PROCESS.bits()
+                    | crate::ir::Effects::READS_FS.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits(),
+            ),
+            // The sleepers block the process, bind their arguments by PHP's rules (a refused
+            // value throws `TypeError`, a null or a fractional value is deprecated first), throw
+            // php-src's `ValueError`s, and `time_sleep_until()` warns for a past target.
+            // `time_nanosleep()` boxes a new array when a signal handler interrupts it.
+            RuntimeFnId::TimeNanosleep | RuntimeFnId::TimeSleepUntil => {
+                crate::ir::Effects::from_bits_retain(
+                    crate::ir::Effects::READS_GLOBAL.bits()
+                        | crate::ir::Effects::WRITES_GLOBAL.bits()
+                        | crate::ir::Effects::READS_HEAP.bits()
+                        | crate::ir::Effects::WRITES_HEAP.bits()
+                        | crate::ir::Effects::ALLOC_HEAP.bits()
+                        | crate::ir::Effects::READS_PROCESS.bits()
+                        | crate::ir::Effects::WRITES_PROCESS.bits()
+                        | crate::ir::Effects::MAY_WARN.bits()
+                        | crate::ir::Effects::MAY_THROW.bits(),
+                )
+            }
             RuntimeFnId::Microtime | RuntimeFnId::Hrtime => {
                 crate::ir::Effects::from_bits_retain(
                     crate::ir::Effects::READS_PROCESS.bits()
@@ -2400,10 +2560,17 @@ impl RuntimeFnId {
             // `parse_ini_file()` also reads a file, which the process-state bits cover as they
             // do `file_get_contents()`'s: an include-style open never reaches the network, and
             // `BLOCKING_IO` is the monitored wait of the network and database operations.
+            // The highlighters write output, through output callbacks that may throw, read a
+            // file the same way, and warn; `highlight_string()` moves `error_reporting` while
+            // it runs.
             RuntimeFnId::Tempnam
             | RuntimeFnId::IniParseQuantity
             | RuntimeFnId::ParseIniString
-            | RuntimeFnId::ParseIniFile => crate::ir::Effects::from_bits_retain(
+            | RuntimeFnId::ParseIniFile
+            | RuntimeFnId::HighlightString
+            | RuntimeFnId::HighlightFile
+            | RuntimeFnId::ShowSource
+            | RuntimeFnId::PhpStripWhitespace => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -2591,6 +2758,11 @@ impl RuntimeFnId {
             | RuntimeFnId::Rand
             | RuntimeFnId::Shuffle
             | RuntimeFnId::StrShuffle => MonitoringPolicy::GenericTiming,
+            // The tokenizer bridge only scans the source in memory.
+            RuntimeFnId::HighlightString
+            | RuntimeFnId::HighlightFile
+            | RuntimeFnId::ShowSource
+            | RuntimeFnId::PhpStripWhitespace => MonitoringPolicy::GenericTiming,
             RuntimeFnId::MbSendMail => MonitoringPolicy::Io {
                 kind: IoKind::Network,
                 wait: WaitPolicy::Measured,
@@ -2808,6 +2980,12 @@ impl RuntimeFnId {
             | RuntimeFnId::Rand
             | RuntimeFnId::Shuffle
             | RuntimeFnId::StrShuffle => &[BuiltinRequirement::Bridge("elephc_random")],
+            // The highlighters scan the source with the tokenizer bridge, whose two exports a
+            // call site publishes into the runtime's scan slots.
+            RuntimeFnId::HighlightString
+            | RuntimeFnId::HighlightFile
+            | RuntimeFnId::ShowSource
+            | RuntimeFnId::PhpStripWhitespace => &[BuiltinRequirement::Bridge("elephc_tokenizer")],
             RuntimeFnId::ElephcPharBzip2Archive => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharDecompressArchive => &[BuiltinRequirement::Bridge("elephc_phar")],
             RuntimeFnId::ElephcPharEntryOp => &[BuiltinRequirement::Bridge("elephc_phar")],
@@ -3074,6 +3252,10 @@ impl RuntimeFnId {
                 | RuntimeFnId::IniParseQuantity
                 | RuntimeFnId::ParseIniFile
                 | RuntimeFnId::ParseIniString
+                | RuntimeFnId::HighlightString
+                | RuntimeFnId::HighlightFile
+                | RuntimeFnId::ShowSource
+                | RuntimeFnId::PhpStripWhitespace
                 | RuntimeFnId::PhpIniLoadedFile
                 | RuntimeFnId::PhpIniScannedFiles
                 | RuntimeFnId::SetIncludePath
@@ -3082,6 +3264,15 @@ impl RuntimeFnId {
                 | RuntimeFnId::AssertOptions
                 | RuntimeFnId::Flush
                 | RuntimeFnId::Getmypid
+                | RuntimeFnId::Getmyuid
+                | RuntimeFnId::Getmygid
+                | RuntimeFnId::Getmyinode
+                | RuntimeFnId::Getlastmod
+                | RuntimeFnId::GetCurrentUser
+                | RuntimeFnId::Getrusage
+                | RuntimeFnId::SysGetloadavg
+                | RuntimeFnId::TimeNanosleep
+                | RuntimeFnId::TimeSleepUntil
                 | RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
                 | RuntimeFnId::MemoryGetPeakUsage
@@ -3137,6 +3328,8 @@ impl RuntimeFnId {
                 )
             }),
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Flush | RuntimeFnId::Getmypid
+            | RuntimeFnId::Getmyuid | RuntimeFnId::Getmygid | RuntimeFnId::Getmyinode
+            | RuntimeFnId::Getlastmod | RuntimeFnId::GetCurrentUser | RuntimeFnId::SysGetloadavg
             | RuntimeFnId::ErrorClearLast | RuntimeFnId::ErrorGetLast
             | RuntimeFnId::GetIncludePath
             | RuntimeFnId::PhpIniLoadedFile | RuntimeFnId::PhpIniScannedFiles
@@ -3157,9 +3350,19 @@ impl RuntimeFnId {
             | RuntimeFnId::SetIncludePath => source.is_none_or(|ty| matches!(ty, PhpType::Str)),
             // These wrappers take their arguments as `mixed` and bind them by php's parameter
             // rules (`set_time_limit()`'s `int`, the `string`, `bool` and `int` of
-            // `parse_ini_string()` and `parse_ini_file()`), so a dynamically selected source of
-            // any type fits.
-            RuntimeFnId::SetTimeLimit | RuntimeFnId::ParseIniString | RuntimeFnId::ParseIniFile => true,
+            // `parse_ini_string()` and `parse_ini_file()`, the `string` and `bool` of the
+            // highlighters, `getrusage()`'s `int`, `time_nanosleep()`'s two `int`s and
+            // `time_sleep_until()`'s `float`), so a dynamically selected source of any type fits.
+            RuntimeFnId::SetTimeLimit
+            | RuntimeFnId::Getrusage
+            | RuntimeFnId::TimeNanosleep
+            | RuntimeFnId::TimeSleepUntil
+            | RuntimeFnId::ParseIniString
+            | RuntimeFnId::ParseIniFile
+            | RuntimeFnId::HighlightString
+            | RuntimeFnId::HighlightFile
+            | RuntimeFnId::ShowSource
+            | RuntimeFnId::PhpStripWhitespace => true,
             // `assert()` takes any assertion and checks its description itself, and
             // `assert_options()` takes any value.
             RuntimeFnId::Assert | RuntimeFnId::AssertOptions => true,
@@ -3449,9 +3652,11 @@ impl RuntimeFnId {
                 // `error_clear_last()` answers nothing and `dl()` a bare `false`.
                 | RuntimeFnId::ErrorClearLast
                 | RuntimeFnId::Dl
-                // `ini_parse_quantity()` answers a bare integer, `set_time_limit()` `true`.
+                // `ini_parse_quantity()` answers a bare integer, `set_time_limit()` `true`,
+                // `time_sleep_until()` a bare boolean.
                 | RuntimeFnId::IniParseQuantity
                 | RuntimeFnId::SetTimeLimit
+                | RuntimeFnId::TimeSleepUntil
                 // `assert()` and the zend.assertions guard answer a bare boolean.
                 | RuntimeFnId::Assert
                 | RuntimeFnId::ElephcAssertionsEnabled
@@ -3764,6 +3969,18 @@ impl RuntimeFnId {
                 | RuntimeFnId::Hrtime
                 // `error_get_last()` boxes null or a newly built hash of copied strings.
                 | RuntimeFnId::ErrorGetLast
+                // The script identity readers box an integer or `false`, `get_current_user()`
+                // persists a copy of the user name, and `getrusage()` and `sys_getloadavg()`
+                // box a newly built hash or `false`.
+                | RuntimeFnId::Getmyuid
+                | RuntimeFnId::Getmygid
+                | RuntimeFnId::Getmyinode
+                | RuntimeFnId::Getlastmod
+                | RuntimeFnId::GetCurrentUser
+                | RuntimeFnId::Getrusage
+                | RuntimeFnId::SysGetloadavg
+                // `time_nanosleep()` boxes `true`, `false` or a newly built array.
+                | RuntimeFnId::TimeNanosleep
                 // `getopt()` boxes a newly built hash of copied strings, or `false`.
                 | RuntimeFnId::Getopt
                 // `parse_ini_string()` and `parse_ini_file()` box a newly built hash of persisted
@@ -3786,6 +4003,14 @@ impl RuntimeFnId {
                 | RuntimeFnId::ElephcIniAssertGet
                 | RuntimeFnId::ElephcIniAssertSet
                 | RuntimeFnId::AssertOptions
+                // The highlight directive accessors answer a copy of the runtime's text, and the
+                // highlighters a boolean, a copy of their internal output buffer or a box of it.
+                | RuntimeFnId::ElephcIniHighlightGet
+                | RuntimeFnId::ElephcIniHighlightSet
+                | RuntimeFnId::HighlightString
+                | RuntimeFnId::HighlightFile
+                | RuntimeFnId::ShowSource
+                | RuntimeFnId::PhpStripWhitespace
                 // `getcwd()` takes NO arguments, so its result cannot alias one by
                 // construction; `__rt_getcwd` copies the kernel's buffer out through
                 // `__rt_str_persist`. The default `MayAliasArguments` bucket made
@@ -3991,6 +4216,10 @@ impl RuntimeFnId {
                 // on every call, including through `DateTime::format()` and `__debugInfo()`.
                 | RuntimeFnId::Date
                 | RuntimeFnId::Gmdate
+                // The grouped number is assembled in concat storage from a float, an integer
+                // and two separator bytes. The default bucket suppressed the release of boxed
+                // numbers and owned separators, so `number_format($mixed[0], 1)` leaked a cell.
+                | RuntimeFnId::NumberFormat
         ) {
             BuiltinResultOwnership::Independent
         } else {
@@ -4393,6 +4622,8 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcAssertionsEnabled => "__elephc_assertions_enabled",
             RuntimeFnId::ElephcIniAssertGet => "__elephc_ini_assert_get",
             RuntimeFnId::ElephcIniAssertSet => "__elephc_ini_assert_set",
+            RuntimeFnId::ElephcIniHighlightGet => "__elephc_ini_highlight_get",
+            RuntimeFnId::ElephcIniHighlightSet => "__elephc_ini_highlight_set",
             RuntimeFnId::ElephcPtrGet => "__elephc_ptr_get",
             RuntimeFnId::ElephcPtrIsNull => "__elephc_ptr_is_null",
             RuntimeFnId::ElephcPtrReadString => "__elephc_ptr_read_string",
@@ -4750,6 +4981,10 @@ impl RuntimeFnId {
             RuntimeFnId::GetIncludePath => "get_include_path",
             RuntimeFnId::IniParseQuantity => "ini_parse_quantity",
             RuntimeFnId::ParseIniFile => "parse_ini_file",
+            RuntimeFnId::HighlightString => "highlight_string",
+            RuntimeFnId::HighlightFile => "highlight_file",
+            RuntimeFnId::ShowSource => "show_source",
+            RuntimeFnId::PhpStripWhitespace => "php_strip_whitespace",
             RuntimeFnId::ParseIniString => "parse_ini_string",
             RuntimeFnId::PhpIniLoadedFile => "php_ini_loaded_file",
             RuntimeFnId::PhpIniScannedFiles => "php_ini_scanned_files",
@@ -4762,6 +4997,15 @@ impl RuntimeFnId {
             RuntimeFnId::Getdate => "getdate",
             RuntimeFnId::Getenv => "getenv",
             RuntimeFnId::Getmypid => "getmypid",
+            RuntimeFnId::Getmyuid => "getmyuid",
+            RuntimeFnId::Getmygid => "getmygid",
+            RuntimeFnId::Getmyinode => "getmyinode",
+            RuntimeFnId::Getlastmod => "getlastmod",
+            RuntimeFnId::GetCurrentUser => "get_current_user",
+            RuntimeFnId::Getrusage => "getrusage",
+            RuntimeFnId::SysGetloadavg => "sys_getloadavg",
+            RuntimeFnId::TimeNanosleep => "time_nanosleep",
+            RuntimeFnId::TimeSleepUntil => "time_sleep_until",
             RuntimeFnId::Gmdate => "gmdate",
             RuntimeFnId::Gmmktime => "gmmktime",
             RuntimeFnId::Header => "header",
@@ -4893,6 +5137,7 @@ mod tests {
             RuntimeFnId::Vsprintf,
             RuntimeFnId::Date,
             RuntimeFnId::Gmdate,
+            RuntimeFnId::NumberFormat,
         ] {
             assert_eq!(
                 target.result_ownership(),

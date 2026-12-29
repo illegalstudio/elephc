@@ -1,0 +1,4 @@
+interface:
+  display_name: "Elephc Release"
+  short_description: "Verify, audit merged work and prepare a release"
+  default_prompt: "Use $doc-update first, then $elephc-release to verify the candidate, review .plans, audit every PR and direct commit since the latest release and draft the changelog."

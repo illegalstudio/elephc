@@ -381,6 +381,7 @@ pub(crate) struct LoweringSnapshot {
     conditional_local_declarations: HashSet<String>,
     numeric_proof_sealed: bool,
     pointer_reference_bindings: usize,
+    typed_reference_bindings: usize,
 }
 
 /// Lengths of append-only intern pools captured for speculative rollback.
@@ -775,6 +776,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Locals bound to a pointer by-reference parameter, checked against their final frame
     /// storage once the body is lowered (`refuse_pointer_reference_bindings`).
     pointer_reference_bindings: Vec<PointerReferenceBinding>,
+    /// Locals bound to a typed by-reference parameter, checked the same way
+    /// (`refuse_boxed_typed_reference_bindings`).
+    pub(crate) typed_reference_bindings: Vec<super::reference_storage::TypedReferenceBinding>,
     source_path: Option<String>,
     /// PHP-visible labels of closures lowered from this body, keyed by their EIR symbol name.
     closure_display_names: HashMap<String, String>,
@@ -982,6 +986,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             numeric_proof_sealed: false,
             int_seed_bindings: HashMap::new(),
             pointer_reference_bindings: Vec::new(),
+            typed_reference_bindings: Vec::new(),
             call_description: None,
             call_guard_dispatch: None,
             reflected_invoke_call_span: None,
@@ -1069,6 +1074,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             conditional_local_declarations: self.conditional_local_declarations.clone(),
             numeric_proof_sealed: self.numeric_proof_sealed,
             pointer_reference_bindings: self.pointer_reference_bindings.len(),
+            typed_reference_bindings: self.typed_reference_bindings.len(),
         }
     }
 
@@ -1163,6 +1169,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.reference_call_context = snapshot.reference_call_context;
         crate::ir_lower::diagnostics::rollback_to(snapshot.refusals);
         self.pointer_reference_bindings.truncate(snapshot.pointer_reference_bindings);
+        self.typed_reference_bindings.truncate(snapshot.typed_reference_bindings);
         self.scoped_write_scopes = snapshot.scoped_write_scopes;
         self.taken_owned_temp_values = snapshot.taken_owned_temp_values;
         self.call_argument_evaluation_scopes = snapshot.call_argument_evaluation_scopes;
@@ -3870,10 +3877,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .get(name)
                 .copied()
                 .unwrap_or(LocalKind::PhpLocal);
-            let clears_global = self.uses_global_storage(name, kind)
-                && !crate::superglobals::is_superglobal(name);
+            let uses_global = self.uses_global_storage(name, kind);
+            if uses_global {
+                self.detach_global_reference(name, span);
+            }
             let value = self.store_local(name, null, PhpType::Void, span);
-            if clears_global {
+            // Superglobals have no written marker to clear.
+            if uses_global && !crate::superglobals::is_superglobal(name) {
                 self.clear_global_written(name, span);
             }
             return value;
@@ -5462,6 +5472,20 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.fiber_return_sigs.get(name).cloned()
     }
 
+    /// Returns a user function's signature with the parameter storage its compiled body reads.
+    ///
+    /// Argument lowering must use this instead of `functions`, whose untyped parameters carry
+    /// the type the checker specialized from the calls it saw.
+    pub(crate) fn user_function_call_signature(&self, name: &str) -> Option<FunctionSig> {
+        self.functions.get(name).map(|signature| {
+            crate::ir_lower::function::user_function_call_signature(
+                name,
+                signature,
+                self.callable_param_sigs,
+            )
+        })
+    }
+
     /// Returns the specialized signature inferred for a callable parameter in this scope.
     ///
     /// A record the checker degraded because the callbacks that reach the parameter disagree
@@ -5932,6 +5956,53 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         );
     }
 
+    /// Drops a program global's share of its reference set before `unset` stores null in it.
+    pub(crate) fn detach_global_reference(&mut self, name: &str, span: Option<Span>) {
+        let data = self.intern_global_name(name);
+        self.emit_void(
+            Op::DetachGlobalReference,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            Op::DetachGlobalReference.default_effects(),
+            span,
+        );
+    }
+
+    /// Creates a hidden reference variable that shares the storage of a program global.
+    ///
+    /// The value of a program global lives in its symbol, never in the frame slot declared
+    /// under the same name, so binding or promoting `name` itself would leave the global out
+    /// of the new reference set. The alias owns a managed cell holding a share of the global's
+    /// persistent wrapper; the caller retires it with `release_ref_cell_owner`. Returns `None`
+    /// for a name without boxed global storage.
+    pub(crate) fn stage_global_reference_alias(
+        &mut self, name: &str, span: Option<Span>,
+    ) -> Option<String> {
+        if !self.local_uses_global_storage(name)
+            || self.extern_global_type(name).is_some()
+            || self.should_load_from_eval_scope(name)
+            || self.global_alias_type(name) != PhpType::Mixed
+        {
+            return None;
+        }
+        // PHP creates an undefined variable when a reference binds it, so later reads of the name
+        // must not take the undefined-variable path.
+        self.declare_local(name, PhpType::Mixed);
+        let (alias, _owner) = self.predeclare_returned_ref_cell_staging();
+        let global = self.intern_global_name(name);
+        let address = self.emit_value(
+            Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
+            PhpType::Pointer(None), Op::LoadGlobalRefCell.default_effects(), span,
+        );
+        let cell = self.emit_value(
+            Op::RuntimeCall, vec![address.value],
+            Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::ReferenceCellShareStorage)),
+            PhpType::Pointer(None), crate::ir_lower::effects_lookup::runtime_effects(), span,
+        );
+        self.adopt_returned_ref_cell_into(&alias, cell, PhpType::Mixed, span);
+        Some(alias)
+    }
+
     /// Reads a program-global symbol as a PHP `mixed` value.
     pub(crate) fn load_program_global(&mut self, name: &str, span: Span) -> LoweredValue {
         let data = self.intern_global_name(name);
@@ -6059,6 +6130,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Reports whether construction already registered exceptional ownership for this call operand.
     pub(crate) fn has_call_argument_guard(&self, value: ValueId) -> bool {
         self.argument_guards.contains_key(&value)
+    }
+
+    /// Lists an operand's existing guard as parameter `parameter` of the current capture group,
+    /// so a guard the group registers later for a later parameter goes after it in unwind order.
+    /// An operand without a guard lists nothing.
+    pub(crate) fn order_after_call_argument_guard(&mut self, value: ValueId, parameter: usize) {
+        if let Some(&token) = self.argument_guards.get(&value) {
+            self.argument_guard_scopes.last_mut().expect("active call capture scope").push((parameter, token));
+        }
     }
 
 
@@ -6526,8 +6606,15 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::ObStart
                         | crate::ir::RuntimeFnId::StripTags
                         | crate::ir::RuntimeFnId::SetTimeLimit
+                        | crate::ir::RuntimeFnId::Getrusage
+                        | crate::ir::RuntimeFnId::TimeNanosleep
+                        | crate::ir::RuntimeFnId::TimeSleepUntil
                         | crate::ir::RuntimeFnId::ParseIniString
                         | crate::ir::RuntimeFnId::ParseIniFile
+                        | crate::ir::RuntimeFnId::HighlightString
+                        | crate::ir::RuntimeFnId::HighlightFile
+                        | crate::ir::RuntimeFnId::ShowSource
+                        | crate::ir::RuntimeFnId::PhpStripWhitespace
                         | crate::ir::RuntimeFnId::Assert
                         | crate::ir::RuntimeFnId::AssertOptions
                         | crate::ir::RuntimeFnId::Implode

@@ -213,6 +213,24 @@ impl CallArgPlan {
         }
     }
 
+    /// Returns the values the variadic collector receives, or may receive, in source order.
+    ///
+    /// The length of a dynamic spread is unknown here, so the spread and every positional value
+    /// after it count even when the spread starts at a regular parameter. An entry collected
+    /// under a string key keeps its `NamedArg` wrapper.
+    pub(crate) fn possible_variadic_args(&self) -> Vec<Expr> {
+        if let Some(args) = &self.passthrough_args {
+            let first_collected = args
+                .iter()
+                .position(|arg| matches!(arg.kind, ExprKind::Spread(_)))
+                .unwrap_or(args.len())
+                .min(self.regular_param_count);
+            return args.iter().skip(first_collected).cloned().collect();
+        }
+        let regular_count = self.normalized_regular_arg_count();
+        self.normalized_args().split_off(regular_count)
+    }
+
     /// Returns `true` if any source argument used the spread (`...`) operator.
     pub(crate) fn has_spread_args(&self) -> bool {
         self.source_args
@@ -634,6 +652,30 @@ mod tests {
         .expect("positional spread should remain a passthrough source");
 
         assert_eq!(plan.descriptor_projection_mask(), vec![false, true, true]);
+    }
+
+    /// The collector sees the values past the regular slots, and a dynamic spread wherever it
+    /// starts.
+    #[test]
+    fn possible_variadic_args_start_at_the_tail_or_at_a_dynamic_spread() {
+        let mut sig = sig_with_defaults(vec![None, None, None]);
+        sig.variadic = Some("c".to_string());
+        let spread = Expr::new(ExprKind::Spread(Box::new(Expr::var("args"))), Span::dummy());
+        let named = Expr::new(
+            ExprKind::NamedArg { name: "extra".into(), value: Box::new(Expr::int_lit(9)) },
+            Span::dummy(),
+        );
+        let ints = |count: i64| (1..=count).map(Expr::int_lit).collect::<Vec<_>>();
+        let collected = |args: &[Expr]| {
+            super::super::planner::plan_call_args(&sig, args, Span::dummy(), false, true)
+                .expect("valid arguments")
+                .possible_variadic_args()
+        };
+        assert!(collected(&ints(2)).is_empty());
+        assert_eq!(collected(&ints(4)), vec![Expr::int_lit(3), Expr::int_lit(4)]);
+        assert_eq!(collected(&[Expr::int_lit(1), spread.clone()]), vec![spread]);
+        let keyed = collected(&[Expr::int_lit(1), Expr::int_lit(2), named]);
+        assert!(matches!(keyed.as_slice(), [Expr { kind: ExprKind::NamedArg { .. }, .. }]));
     }
 
     /// A direct unknown value never inherits descriptor-spread provenance.

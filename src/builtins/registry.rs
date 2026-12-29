@@ -213,7 +213,15 @@ pub(crate) fn active_deprecation_message(
 /// the program links them (`LinkedStreamReaders`), so the wrapper links nothing of its own: a
 /// call through it fails to open what an unlinked reader serves, the documented limit of a
 /// name known only at run time. Their libraries stay out of the eval host's link.
-const LINKED_ONLY_WRAPPER_LIBRARIES: &[&str] = &["parse_ini_file"];
+const LINKED_ONLY_WRAPPER_LIBRARIES: &[&str] = &[
+    "parse_ini_file",
+    // The highlighters' wrappers publish the tokenizer bridge's scan only when the program links
+    // it; an eval host takes Magician's scan instead (`__elephc_eval_install_highlight_scan_hook_v1`).
+    "highlight_file",
+    "highlight_string",
+    "php_strip_whitespace",
+    "show_source",
+];
 
 /// Returns the link libraries the eval runtime bridge needs, sorted and without duplicates.
 ///

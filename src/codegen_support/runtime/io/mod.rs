@@ -100,6 +100,9 @@ mod stream_filter;
 mod stream_inflate;
 mod stream_inner_sources;
 pub(crate) mod include_open;
+pub(crate) mod include_read;
+pub(crate) mod url_password;
+pub(crate) mod ob_handler_fatal;
 mod stream_php_filter;
 mod stream_url_contents;
 mod fsockopen;
@@ -243,6 +246,9 @@ pub(crate) use stream_filter::emit_apply_stream_filter;
 pub(crate) use stream_inflate::emit_stream_inflate;
 pub(crate) use stream_inner_sources::emit_stream_inner_sources;
 pub(crate) use include_open::emit_include_open;
+pub(crate) use include_read::emit_include_read;
+pub(crate) use url_password::emit_url_password;
+pub(crate) use ob_handler_fatal::emit_ob_handler_fatal;
 pub(crate) use stream_php_filter::emit_stream_php_filter;
 pub(crate) use stream_url_contents::{emit_stream_url_contents, emit_stream_url_data, FLAG_INCLUDE};
 pub(crate) use fsockopen::emit_fsockopen;
@@ -329,7 +335,7 @@ pub(crate) use print_r_buffer::{
 };
 pub(crate) use ob_buffer::{
     emit_ob_append, emit_ob_contents, emit_ob_flush_all, emit_ob_gated_ops, emit_ob_get_pop_ops,
-    emit_ob_pop_free, emit_ob_process_and_write, emit_ob_queries, emit_ob_start,
+    emit_ob_pop_free, emit_ob_process_and_write, emit_ob_queries, emit_ob_start, OB_MAX_LEVELS,
 };
 pub(crate) use ob_handler::{
     emit_ob_apply_handler, emit_ob_eval_trampoline, emit_ob_invoke_descriptor,

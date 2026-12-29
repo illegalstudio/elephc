@@ -28,6 +28,7 @@ unset($map, $key);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+mod array_access_coalesce;
 mod review;
 mod throwable_state;
 mod weak_map_places;

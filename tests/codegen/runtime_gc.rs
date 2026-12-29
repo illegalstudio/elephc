@@ -23,11 +23,14 @@ mod borrowed_numeric;
 mod print_r_capture;
 #[path = "runtime_gc/owned_tostring.rs"]
 mod owned_tostring;
+#[path = "runtime_gc/invoker_stringable_arguments.rs"]
+mod invoker_stringable_arguments;
 #[path = "runtime_gc/borrowed_string_reads.rs"]
 mod borrowed_string_reads;
 mod shared_property_reads;
 mod foreach_hash_scalars;
 mod global_return_owners;
+mod global_array_references;
 mod xml_mixed_append;
 mod shared_property_writes;
 mod native_raw_property_guards;
@@ -137,6 +140,8 @@ mod putenv;
 mod regressions;
 #[path = "runtime_gc/assoc_rebind_release.rs"]
 mod assoc_rebind_release;
+#[path = "runtime_gc/hash_value_widening.rs"]
+mod hash_value_widening;
 #[path = "runtime_gc/branch_join_boxing.rs"]
 mod branch_join_boxing;
 #[path = "runtime_gc/by_ref_foreach_reference_cells.rs"]
@@ -169,6 +174,8 @@ mod by_ref_place_args;
 mod nullable_ref_writeback;
 #[path = "runtime_gc/by_ref_variadic_writeback.rs"]
 mod by_ref_variadic_writeback;
+#[path = "runtime_gc/heterogeneous_variadics.rs"]
+mod heterogeneous_variadics;
 #[path = "runtime_gc/variadic_key_writes.rs"]
 mod variadic_key_writes;
 #[path = "runtime_gc/omitted_by_ref_default_args.rs"]
@@ -239,6 +246,8 @@ mod first_class_callable_condition_owners;
 mod mixed_string_offset_write_owners;
 mod capture_view_owners;
 mod descriptor_reference_args;
+#[path = "runtime_gc/typed_reference_storage.rs"]
+mod typed_reference_storage;
 mod descriptor_callable_owners;
 mod descriptor_unpack_keys;
 mod descriptor_variadic_container;
@@ -369,3 +378,5 @@ mod property_receiver_arguments;
 mod consuming_reference_cow;
 #[path = "runtime_gc/magic_call_argument_owners.rs"]
 mod magic_call_argument_owners;
+#[path = "runtime_gc/formatter_argument_owners.rs"]
+mod formatter_argument_owners;

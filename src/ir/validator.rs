@@ -1065,6 +1065,7 @@ fn validate_opcode_rules(
         | GlobalWritten
         | MarkGlobalWritten
         | ClearGlobalWritten
+        | DetachGlobalReference
         | LoadStaticLocal
         | StaticLocalUninitialized
         | LoadStaticProperty

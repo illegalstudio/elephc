@@ -61,7 +61,7 @@ mod type_compat;
 /// yield_validation
 pub(crate) mod yield_validation;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::codegen::platform::Target;
 use crate::errors::CompileError;
@@ -76,6 +76,7 @@ use crate::types::{
 };
 
 pub use inference::{infer_expr_type_syntactic, infer_return_type_syntactic};
+pub(crate) use loop_flow::type_may_be_null;
 pub(crate) use loop_storage::{loop_assigned_local_names, loop_null_assigned_local_names};
 pub(crate) use inference::closure_body_uses_this;
 pub(crate) use builtin_types::InterfaceDeclInfo;
@@ -130,8 +131,11 @@ pub(crate) struct Checker {
     /// Functions whose body is currently being checked.
     ///
     /// Recursive calls may use their provisional signature, but must not re-specialize the same
-    /// declaration while it is in flight.
+    /// declaration while it is in flight; `in_flight_param_types` records what they pass.
     pub resolving_functions: HashSet<String>,
+    /// Parameter types of an in-flight function joined with the arguments of recursive calls that
+    /// disagree with them. `resolve_function_signature` takes the entry and walks the body again.
+    pub in_flight_param_types: HashMap<String, Vec<(String, PhpType)>>,
     /// Functions a real call site invoked with an argument list.
     ///
     /// Membership in `functions` cannot answer this: a first-class callable reference (`h(...)`)
@@ -203,6 +207,14 @@ pub(crate) struct Checker {
     /// widen the parameter to `Mixed` (so e.g. a parameter called with both an int
     /// and a string is `Mixed`, not collapsed to one type).
     pub param_specialization_seen: HashSet<(String, usize)>,
+    /// Widest untyped variadic container required by calls that reached a function while its own
+    /// body was being walked, keyed by function name. `resolve_function_signature` joins it.
+    pub in_flight_variadic_tails: HashMap<String, PhpType>,
+    /// Functions whose bodies call each function, keyed by callee. A re-specialization that
+    /// changes the callee's return walks them again.
+    pub function_return_readers: HashMap<String, BTreeSet<String>>,
+    /// Functions that read a return which changed while their own body was being walked.
+    pub stale_in_flight_return_readers: HashSet<String>,
     /// Direct subclasses of every class, keyed by parent name, plus the `classes.len()` it was
     /// built for. Rebuilt whenever a class is registered, so it never answers for a stale table.
     ///

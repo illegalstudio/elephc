@@ -80,7 +80,7 @@ fn type_predicates(function: &Function, predicate: PhpTypePredicate) -> usize {
 }
 
 /// Checks owner-stack agreement at joins and LIFO retirement on every reachable normal path.
-fn assert_published_owners_are_retired(function: &Function, target: &str) {
+pub(super) fn assert_published_owners_are_retired(function: &Function, target: &str) {
     let mut arrivals = HashMap::new();
     let mut pending = vec![(function.entry, Vec::<LocalSlotId>::new())];
     while let Some((id, mut owners)) = pending.pop() {

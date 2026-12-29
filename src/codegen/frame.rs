@@ -923,6 +923,7 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_include_path_release");
     abi::emit_call_label(ctx.emitter, "__rt_time_limit_release");
     abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
+    abi::emit_call_label(ctx.emitter, "__rt_highlight_release");
     // The startup `assert.callback` binding `{main}` made lives until the program ends; an
     // application lifecycle keeps it for its requests.
     if !ctx.module.web_application {
@@ -1448,6 +1449,61 @@ fn emit_opcache_configuration(ctx: &mut FunctionContext<'_>) {
     crate::codegen::lower_inst::builtins::configure_eval_opcache(ctx);
 }
 
+/// Starts the hosted PHP extensions the program uses (MINIT) ONCE, here in the master.
+///
+/// php-src runs every module's MINIT before php-fpm forks, and shared-memory extensions depend on
+/// it: APCu maps its cache in MINIT, so an extension first started inside a worker would give each
+/// worker a private cache. Runs before the preload, which may call an extension. php-src preloads
+/// inside a request, so the extensions then get a request startup (RINIT) here too; each worker's
+/// first `__rt_web_reset` ends that inherited request.
+fn emit_hosted_extension_startup(ctx: &mut FunctionContext<'_>) {
+    let accessors: Vec<String> = super::block_emit::hosted_module_accessors(ctx.module)
+        .into_iter()
+        .map(|name| ctx.emitter.target.extern_symbol(name))
+        .collect();
+    if accessors.is_empty() {
+        return;
+    }
+    ctx.emitter
+        .comment("start hosted PHP extensions once, before the server forks its workers");
+    // The SAPI name and `[extension.ini]` must reach the engine before any MINIT reads them.
+    abi::emit_call_label(
+        ctx.emitter,
+        &crate::names::function_symbol(crate::php_ext::prelude::SETUP_FN),
+    );
+    let start = ctx.emitter.target.extern_symbol(super::block_emit::HOSTED_MODULE_START);
+    let argument = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    for accessor in accessors {
+        abi::emit_call_label(ctx.emitter, &accessor);
+        abi::emit_reg_move(ctx.emitter, argument, abi::int_result_reg(ctx.emitter));
+        abi::emit_call_label(ctx.emitter, &start);
+    }
+    // `--max-execution-time` and PHP's own `max_execution_time` kill the process: let both wait
+    // while an extension holds a lock in the memory the workers now share.
+    let hook = ctx.emitter.target.extern_symbol(super::block_emit::HOSTED_DEFER_TIMEOUT);
+    abi::emit_symbol_address(ctx.emitter, argument, &hook);
+    abi::emit_store_reg_to_symbol(
+        ctx.emitter,
+        argument,
+        crate::codegen_support::runtime::TIME_LIMIT_DEFER_HOOK,
+        0,
+    );
+    let set_hook = ctx.emitter.target.extern_symbol(super::block_emit::WEB_SET_TIMEOUT_HOOK);
+    abi::emit_call_label(ctx.emitter, &set_hook);
+    if declares_web_preload(ctx.module) {
+        let request_startup = ctx.emitter.target.extern_symbol(super::block_emit::HOSTED_REQUEST_STARTUP);
+        abi::emit_call_label(ctx.emitter, &request_startup);
+    }
+}
+
+/// Returns whether the program has a hoisted `opcache.preload` body to run in the master.
+fn declares_web_preload(module: &Module) -> bool {
+    module
+        .functions
+        .iter()
+        .any(|function| function.name == crate::web_prelude::PRELOAD_STARTUP_FN)
+}
+
 /// Runs `opcache.preload`'s top-level code ONCE, here in the master, before serving starts.
 ///
 /// php-src runs preload during startup, before any request exists. elephc's `--web` top-level
@@ -1467,12 +1523,7 @@ fn emit_opcache_configuration(ctx: &mut FunctionContext<'_>) {
 /// takes its plain `write(1, …)` path and the output reaches the server's stdout instead of a
 /// response body.
 fn emit_web_preload_startup(ctx: &mut FunctionContext<'_>) -> crate::codegen::Result<()> {
-    let declared = ctx
-        .module
-        .functions
-        .iter()
-        .any(|function| function.name == crate::web_prelude::PRELOAD_STARTUP_FN);
-    if !declared {
+    if !declares_web_preload(ctx.module) {
         return Ok(());
     }
     // STATIC PROPERTY DEFAULTS FIRST. They are written by a runtime store into a
@@ -1592,6 +1643,7 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
         // startup callback binding this request's `{main}` made goes too: the next request
         // binds it again in a reset heap arena.
         abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
+        abi::emit_call_label(ctx.emitter, "__rt_highlight_release");
         abi::emit_call_label(ctx.emitter, "__rt_assert_callback_release_startup");
     }
     // The Intl bridge keeps a default locale and a last-error text per worker thread; clear
@@ -1706,6 +1758,7 @@ pub(super) fn emit_web_entry_stub(
     // what a RECYCLED worker relies on. The call is a setter over compile-time constants, so
     // installing twice costs two stores.
     emit_opcache_configuration(ctx);
+    emit_hosted_extension_startup(ctx);
     emit_web_preload_startup(ctx)?;
     let argc_reg = abi::int_arg_reg_name(target, 0);
     let argv_reg = abi::int_arg_reg_name(target, 1);

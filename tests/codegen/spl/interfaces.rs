@@ -612,7 +612,8 @@ echo Holder::$staticBox["k"];
 }
 
 /// Verifies subscript assignment expressions (`$b["k"] = 5`), compound assignment
-/// (`+=`), and null-coalescing assignment (`??=`) return the computed value.
+/// (`+=`), and null-coalescing assignment (`??=`) return the computed value. `??=` reads the
+/// offset in PHP's silent mode, so `offsetExists` answering false skips `offsetGet`.
 #[test]
 fn test_array_access_assignment_expression_returns_computed_value() {
     let out = compile_and_run(
@@ -649,7 +650,7 @@ $c = new MaybeBox();
 echo ($c["k"] ??= 3);
 "#,
     );
-    assert_eq!(out, "=S5|GS17|GS3");
+    assert_eq!(out, "=S5|GS17|S3");
 }
 
 /// Verifies subscript read on a union type (`LeftBox|RightBox`) dispatches to the

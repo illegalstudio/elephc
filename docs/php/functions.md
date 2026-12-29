@@ -462,6 +462,30 @@ $b = 2;
 echo $a; // 2
 ```
 
+A parameter with a scalar, `?int` or written `array<...>` type addresses the variable's raw
+storage, so the variable must keep that storage in the whole function. Passing a variable that
+another statement of the same scope boxes is rejected at compile time
+(``$x cannot bind to the `int` by-reference parameter $a``), whichever statement comes first.
+A variable is boxed when an array element (`[&$x]`, `$a[0] = &$x`), a closure (`use (&$x)`) or a
+`global` statement references it, or when it can change type (`$x++` can overflow to a float; for
+`string` and `float` variables, also `$x = null` and an `unset($x)` in a loop or branch).
+A direct call to a function that only reads its `string` parameter, before running any other code,
+still accepts such a variable as its last argument.
+Declare the parameter `mixed &$a`, declare a written array type as plain `array`, or pass a
+converted copy:
+
+```php
+<?php
+function increment(int &$n): void { $n++; }
+
+$x = 5;
+$row = [&$x];
+$copy = (int) $x;
+increment($copy);
+$x = $copy;
+echo $row[0]; // 6
+```
+
 An **object property** can also be passed directly to a by-reference parameter of a user
 method or constructor when the parameter and the property are both object-typed:
 
@@ -508,6 +532,13 @@ A local passed to a **nullable typed** by-reference parameter (`?array &$items`,
 `?Item &$item`, `?float &$f`) takes the parameter's boxed storage, like PHP: the callee may
 store `null`, an array of any shape, or any object the parameter admits, and the local holds it
 after the call. A local that only ever holds `null` gets the same boxed storage.
+
+An `int` local binds to a `?int &$v` parameter too: the callee reads its value and may write
+an `int` or `null` back, and the local reads as `?int` after the call. A local holding an
+array or an object is rejected at compile time, where PHP throws `TypeError`. Four shapes PHP
+accepts are rejected at compile time as well: a `bool` local (PHP converts it at the bind), a
+`foreach` key, a local read earlier in the same loop as the call, and
+`call_user_func_array('f', [&$a])`.
 
 A local declared with an explicit type (`array<Item> $items = ...`, `Item $item = ...`,
 `float $f = ...`) keeps its declared storage instead: the parameter's boxed cell is written
@@ -966,7 +997,18 @@ echo join_with("-", "a", "b", "c"); // a-b-c
 A type hint on the variadic constrains its elements: `function sum(int ...$nums)`
 collects integers into `$nums`, and every argument passed to the variadic is checked
 against the declared element type, so passing an argument of the wrong type is
-rejected. An untyped variadic (`...$nums`) accepts heterogeneous arguments.
+rejected. An untyped variadic (`...$nums`) accepts heterogeneous arguments, and each one
+keeps its own type:
+
+```php
+<?php
+function describe(...$values) {
+    foreach ($values as $value) {
+        echo gettype($value), " ";
+    }
+}
+describe("two", 1.5, null); // string double NULL
+```
 
 A closure or arrow function converts the elements of an `int`, `float`, `string` or `bool`
 variadic (nullable or not) on entry, whatever route the call took: `function (float ...$r)`
@@ -1080,6 +1122,17 @@ function point(array $args): Point {
 }
 
 echo point(["y" => 2, "x" => "1"])->x;    // 1
+```
+
+Variadic builtins that take one value per argument, such as `var_dump()`,
+`debug_zval_dump()`, `sprintf()`, `printf()` and `fprintf()`, receive each unpacked
+element separately:
+
+```php
+<?php
+$row = ["Ada", 36];
+printf("%s is %d\n", ...$row);    // Ada is 36
+var_dump(...$row);                // string(3) "Ada", then int(36)
 ```
 
 The same mapping applies when the call TARGET is only known at run time — a class

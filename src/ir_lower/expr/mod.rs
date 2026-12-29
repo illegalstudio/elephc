@@ -122,6 +122,7 @@ use dynamic_constructors::*;
 mod named_args;
 mod named_spreads;
 mod variadic_args;
+mod variadic_builtin_spread;
 pub(crate) use variadic_args::expand_static_call_spread_args;
 mod call_return_types;
 mod indexed_array_literals;
@@ -299,6 +300,7 @@ pub(crate) use enum_argument_guards::{
     reference_parameter_needs_entry_guard,
 };
 pub(crate) use property_access::class_extends_class;
+pub(crate) use reflection_new_instance::constructor_signature_for_class_name;
 pub(crate) use property_access::packed_receiver_class;
 pub(crate) use property_access::extern_receiver_class;
 pub(crate) use callable_tracking::{

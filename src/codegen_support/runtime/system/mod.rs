@@ -16,7 +16,10 @@ mod date_default_timezone;
 mod getdate;
 mod getopt;
 mod last_error;
+mod process_info;
+mod time_sleep;
 mod assertions;
+mod highlight;
 mod ini_config;
 mod ini_parse;
 mod time_limit;
@@ -88,6 +91,16 @@ pub(crate) use checkdate::emit_checkdate;
 pub(crate) use getdate::emit_getdate;
 pub(crate) use getopt::{emit_getopt, GETOPT_REST_INDEX};
 pub(crate) use last_error::{emit_last_error, LAST_ERROR_TEXTS, LAST_ERROR_WORDS};
+pub(crate) use time_sleep::{
+    emit_time_sleep, emit_time_sleep_data, SLEEP_UNTIL_CEILING, SLEEP_UNTIL_PAST, SLEEP_UNTIL_RANGE,
+};
+pub(crate) use process_info::{
+    emit_process_info, emit_process_info_data, SCRIPT_GID, SCRIPT_INODE, SCRIPT_MTIME, SCRIPT_UID,
+};
+pub(crate) use highlight::{
+    emit_highlight, emit_highlight_data, FLAG_BOX, FLAG_RETURN, HIGHLIGHT, KIND_FILE, KIND_SHOW,
+    KIND_SOURCE, KIND_STRIP, RELEASE_FN as HIGHLIGHT_RELEASE_FN, SCAN_FN as HIGHLIGHT_SCAN_FN,
+};
 pub(crate) use assertions::{
     emit_assertions, emit_assertions_data, BINDING_CURRENT, BINDING_STARTUP, DESCRIPTION_STRICT,
 };
@@ -98,7 +111,7 @@ pub(crate) mod ini_parse_env {
     pub(crate) use super::ini_parse::{K_ARRAY, K_BINARY, K_FLOAT, K_STRING};
 }
 pub(crate) use time_limit::{
-    emit_time_limit, emit_time_limit_data, MAX_TIMEOUT_SECONDS, MODE_PROF, MODE_VIRTUAL, TIME_LIMIT_WORDS,
+    emit_time_limit, emit_time_limit_data, MAX_TIMEOUT_SECONDS, MODE_PROF, MODE_VIRTUAL, TIME_LIMIT_DEFER_HOOK, TIME_LIMIT_WORDS,
 };
 pub(crate) use shutdown_functions::{emit_shutdown_functions, SHUTDOWN_WORDS};
 pub(crate) use tick_functions::{emit_tick_functions, TICK_WORDS};

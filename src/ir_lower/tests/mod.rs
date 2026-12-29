@@ -93,6 +93,7 @@ mod call_coercion_owners;
 mod integer_destinations;
 mod callable_flow_safety;
 mod loop_closures;
+mod loop_null_stores;
 mod method_loop_counters;
 mod nullable_fallback_flow;
 mod reused_loop_counters;
@@ -194,6 +195,8 @@ mod simplexml_target_corpora;
 mod instance_dimension_incdec;
 mod native_property_child_probes;
 mod shared_property_reads;
+mod variadic_builtin_spread_owners;
+mod untyped_param_calls;
 
 /// Runs frontend, type checking, optimization, and EIR lowering for a source string.
 fn lower_source(source: &str) -> crate::ir::Module {

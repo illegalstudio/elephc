@@ -46,7 +46,16 @@ pub(super) fn lower_runtime_call(ctx: &mut FunctionContext<'_>, inst: &Instructi
             emit_missing_tostring_fatal(ctx, normalized);
             return Ok(());
         }
+        let eval_label = super::conversions::emit_eval_declared_value_string(
+            ctx,
+            value,
+            normalized,
+            super::conversions::MixedStringContextMode::Result,
+        )?;
         emit_object_tostring_call(ctx, value, normalized)?;
+        if let Some(label) = eval_label {
+            ctx.emitter.label(&label);
+        }
         return store_if_result(ctx, inst);
     }
     if inst.result_php_type.codegen_repr() == PhpType::Iterable
