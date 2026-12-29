@@ -4483,9 +4483,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             let target_owner = self.declare_ref_cell_owner(target, source_ty.clone());
             (source_owner, target_owner)
         });
-        self.release_replaced_local_before_ref_alias(target, span);
         let source_slot = self.declare_local(source, source_ty.clone());
         let target_slot = self.declare_local(target, source_ty.clone());
+        self.release_replaced_local_before_ref_alias(target, span);
         self.set_local_type(target, source_ty.clone());
         self.builder.emit_with_effects(
             Op::AliasLocalRefCell,
@@ -4584,8 +4584,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     ) {
         self.clear_static_callable_local(target);
         self.clear_fiber_start_sig(target);
-        self.release_replaced_local_before_ref_alias(target, span);
         let target_slot = self.declare_local(target, value_type.clone());
+        self.release_replaced_local_before_ref_alias(target, span);
         self.set_local_type(target, value_type.clone());
         let immediate = if owns_cell {
             let owner = self.declare_ref_cell_owner(target, value_type.clone());
@@ -4617,7 +4617,25 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         // Hidden owners start at zero but may hold a cell after a loop back-edge,
         // even before this name has been marked ref-bound during AST lowering.
         self.release_ref_cell_owner(name, span);
-        if self.is_ref_bound_local(name) {
+        let kind = self.local_kinds.get(name).copied().unwrap_or(LocalKind::PhpLocal);
+        if self.is_ref_bound_local(name)
+            || (kind == LocalKind::PhpLocal
+                && (!self.loop_stack.is_empty() || self.eval_barrier_active))
+        {
+            // Which representation the slot holds is a runtime fact here. A conditional `unset()`
+            // or a previous iteration may have left a raw value the frame owns, and a previous
+            // iteration may equally have left an alias whose shared payload must stay alive. The
+            // raw release consults the slot's representation flag, so it retires only the former.
+            // Callers declare the slot first, even when no lowered statement has named it yet.
+            if let Some(slot) = self.local_slots.get(name).copied() {
+                self.emit_void(
+                    Op::ReleaseRawLocalSlot,
+                    Vec::new(),
+                    Some(Immediate::LocalSlot(slot)),
+                    Op::ReleaseRawLocalSlot.default_effects(),
+                    span,
+                );
+            }
             return;
         }
         let Some(slot) = self.local_slots.get(name).copied() else {

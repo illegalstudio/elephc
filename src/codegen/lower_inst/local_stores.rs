@@ -576,13 +576,23 @@ pub(super) fn lower_release_local_slot(
         }
         return Ok(());
     }
+    emit_raw_local_slot_retirement(ctx, slot, offset, &ty)
+}
+
+/// Retires the value a slot owns in raw representation, whatever refcounted shape it has.
+fn emit_raw_local_slot_retirement(
+    ctx: &mut FunctionContext<'_>,
+    slot: LocalSlotId,
+    offset: usize,
+    ty: &PhpType,
+) -> Result<()> {
     match ty {
         // Owned strings are freed through the validating helper, which skips
         // null/uninitialized slots and non-heap (.rodata) literal pointers.
         PhpType::Str => super::super::frame::emit_main_string_cleanup(ctx, offset),
-        PhpType::Callable => emit_refcounted_local_slot_retirement(ctx, slot, offset, &ty)?,
+        PhpType::Callable => emit_refcounted_local_slot_retirement(ctx, slot, offset, ty)?,
         other if other.is_refcounted() => {
-            emit_refcounted_local_slot_retirement(ctx, slot, offset, &other)?
+            emit_refcounted_local_slot_retirement(ctx, slot, offset, other)?
         }
         // The slot never widened to refcounted storage: nothing can be owned.
         // Lowering normally prunes these, so this arm is only a safety net.
@@ -736,11 +746,29 @@ pub(super) fn lower_release_raw_local_slot(
     inst: &Instruction,
 ) -> Result<()> {
     let slot = expect_local_slot(inst)?;
-    if ctx.local_kind(slot)? == LocalKind::PhpLocal && ctx.has_dynamic_ref_cell_state(slot) {
-        let offset = ctx.local_offset(slot)?;
-        let ty = ctx.local_php_type(slot)?;
-        crate::codegen::frame::emit_owned_local_cleanup(ctx, slot, offset, &ty);
+    if ctx.local_kind(slot)? != LocalKind::PhpLocal || !ctx.has_dynamic_ref_cell_state(slot) {
+        return Ok(());
     }
+    // A slot without an epilogue owner never receives a raw value, and the prologue leaves it
+    // uninitialized: before its first binding the flag says raw while the word is garbage.
+    if !crate::codegen::frame::local_slot_has_epilogue_owner(ctx, slot) {
+        return Ok(());
+    }
+    let offset = ctx.local_offset(slot)?;
+    let ty = ctx.local_php_type(slot)?.codegen_repr();
+    if ctx.numeric_local_slots.contains(&slot) {
+        crate::codegen::frame::emit_owned_local_cleanup(ctx, slot, offset, &ty);
+        return Ok(());
+    }
+    let done = ctx.next_label("raw_local_cleanup_done");
+    if let Some(state_offset) = ctx.ref_cell_state_offset(slot) {
+        // -- keep the shared payload when the slot currently holds a cell pointer --
+        let state_reg = abi::int_result_reg(ctx.emitter);
+        abi::load_at_offset(ctx.emitter, state_reg, state_offset);
+        abi::emit_branch_if_int_result_nonzero(ctx.emitter, &done);
+    }
+    emit_raw_local_slot_retirement(ctx, slot, offset, &ty)?;
+    ctx.emitter.label(&done);
     Ok(())
 }
 

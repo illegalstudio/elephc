@@ -241,6 +241,7 @@ mod boxed_array_slice;
 mod boxed_array_key_sort;
 mod boxed_array_usort;
 mod reference_cell_owners;
+mod reference_rebind_after_unset;
 mod callable_operand_owners;
 mod first_class_callable_condition_owners;
 mod mixed_string_offset_write_owners;
