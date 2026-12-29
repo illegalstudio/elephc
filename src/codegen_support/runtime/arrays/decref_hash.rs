@@ -8,6 +8,9 @@
 //! Key details:
 //! - Decrement helpers are release paths for refcounted values; cycle collection
 //!   runs only from explicit safe points after PHP-visible roots are updated.
+//! - A local whose frame slot is typed as a hash holds a packed list once `usort`, `array_splice`
+//!   or `array_unshift` renumbered it. `__rt_decref_array` owns that block's release, mirroring
+//!   the forwarding it does for a packed slot promoted to a hash.
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -19,6 +22,7 @@ use crate::codegen_support::platform::Arch;
 /// Input: hash pointer in `x0` (ARM64) or `rax` (x86_64).
 /// Behavior:
 /// - Skips null, non-heap, and sentinel pointers immediately.
+/// - Forwards packed indexed-array storage (heap kind 2) to `__rt_decref_array`.
 /// - Decrements refcount; if zero, tail-calls `__rt_hash_free_deep` for deep release.
 /// - If refcount remains non-zero, returns without invoking cycle collection.
 /// - On x86_64, additionally validates the heap magic marker before any operation.
@@ -49,6 +53,14 @@ pub fn emit_decref_hash(emitter: &mut Emitter) {
     emitter.instruction("add x10, x9, x10");                                    // x10 = heap_buf + heap_off = heap end
     emitter.instruction("cmp x0, x10");                                         // is pointer at or beyond heap end?
     emitter.instruction("b.hs __rt_decref_hash_skip");                          // yes — not a valid heap pointer, skip
+
+    // -- a statically associative slot may hold the packed list a renumbering builtin published --
+    emitter.instruction("ldr x10, [x0, #-8]");                                  // load the uniform heap kind word before choosing the deep-free contract
+    emitter.instruction("and x10, x10, #0xff");                                 // isolate the low-byte runtime storage kind
+    emitter.instruction("cmp x10, #2");                                         // kind 2 is packed indexed-array storage
+    emitter.instruction("b.ne __rt_decref_hash_kind_checked");                  // ordinary hash storage keeps the hash release path
+    emitter.instruction("b __rt_decref_array");                                 // release packed storage with the indexed-array walker
+    emitter.label("__rt_decref_hash_kind_checked");
 
     // -- debug mode: reject decref on freed storage --
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_heap_debug_enabled");
@@ -103,9 +115,13 @@ fn emit_decref_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp rax, r11");                                        // is the candidate hash pointer outside the live heap window?
     emitter.instruction("jae __rt_decref_hash_skip");                           // pointers above the live heap end are not refcounted hashes
     emitter.instruction("mov r10, QWORD PTR [rax - 8]");                        // load the stamped x86_64 heap kind word from the uniform header
+    emitter.instruction("mov r11, r10");                                        // preserve the low-byte runtime kind before checking the high-word marker
     emitter.instruction("shr r10, 32");                                         // isolate the high-word heap marker used by the x86_64 heap wrapper
     emitter.instruction(&format!("cmp r10d, 0x{:x}", crate::codegen_support::sentinels::X86_64_HEAP_MAGIC_HI32)); // ignore foreign pointers that do not carry the elephc x86_64 heap marker
     emitter.instruction("jne __rt_decref_hash_skip");                           // only elephc-owned hash tables participate in x86_64 decref bookkeeping
+    emitter.instruction("and r11, 0xff");                                       // isolate the runtime storage kind from the preserved header word
+    emitter.instruction("cmp r11, 2");                                          // kind 2 is packed indexed-array storage behind a static hash type
+    emitter.instruction("je __rt_decref_array");                                // release packed storage with the indexed-array walker
     emitter.instruction("mov r10d, DWORD PTR [rax - 12]");                      // load the 32-bit hash refcount from the uniform heap header
     emitter.instruction("sub r10d, 1");                                         // decrement the hash refcount for the releasing x86_64 owner
     emitter.instruction("mov DWORD PTR [rax - 12], r10d");                      // store the decremented hash refcount back into the uniform heap header

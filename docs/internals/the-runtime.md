@@ -1276,8 +1276,8 @@ See [Memory Model](memory-model.md) for the hash table memory layout.
 |---|---|---|---|
 | `__rt_incref` | Increment reference count (safe with null/non-heap pointers) | `x0` = user pointer | — |
 | `__rt_decref_any` | Release any heap-backed value by inspecting the uniform heap-kind tag | `x0` = pointer | — |
-| `__rt_decref_array` | Decrement refcount, deep-free indexed array if zero | `x0` = array pointer | — |
-| `__rt_decref_hash` | Decrement refcount, free hash table if zero | `x0` = hash pointer | — |
+| `__rt_decref_array` | Decrement refcount, deep-free indexed array if zero; hash storage is forwarded to `__rt_decref_hash` | `x0` = array pointer | — |
+| `__rt_decref_hash` | Decrement refcount, free hash table if zero; packed storage is forwarded to `__rt_decref_array` | `x0` = hash pointer | — |
 | `__rt_decref_mixed` | Decrement refcount, deep-free mixed cell if zero | `x0` = mixed pointer | — |
 | `__rt_decref_object` | Decrement refcount, free object if zero | `x0` = object pointer | — |
 | `__rt_gc_note_child_ref` | Add one transient incoming edge to a heap child during cycle counting | `x0` = child pointer | — |

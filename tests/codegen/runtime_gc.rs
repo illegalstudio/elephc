@@ -382,3 +382,5 @@ mod consuming_reference_cow;
 mod magic_call_argument_owners;
 #[path = "runtime_gc/formatter_argument_owners.rs"]
 mod formatter_argument_owners;
+#[path = "runtime_gc/renumbered_hash_slot_owners.rs"]
+mod renumbered_hash_slot_owners;
