@@ -69,6 +69,8 @@ pub(super) fn stabilize_loop_storage(
             .filter(|name| checker.local_storage_is_boxed_volatile(name)).cloned().collect(),
         // Integer arithmetic the body check converts to a declared `array<int>` element.
         integer_appends: super::super::integer_locals::loop_integer_appends(checker, body, update, &snapshot),
+        static_locals: snapshot.keys()
+            .filter(|name| checker.static_local_names.contains(name.as_str())).cloned().collect(),
     };
     let entry_storage = checker.guarded_union_types.clone();
     let entry_origins = checker.narrowed_local_origins.clone();

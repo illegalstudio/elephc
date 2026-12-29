@@ -129,6 +129,8 @@ pub(super) struct ElementStorageFacts {
     /// local's integer element (`integer_locals::loop_integer_appends`). They contribute `int`,
     /// so integer arithmetic appended in a loop keeps the declared storage.
     pub integer_appends: HashSet<*const Expr>,
+    /// `static` locals, whose persistent slot EIR lowering does not box for a loop's `null` store.
+    pub static_locals: HashSet<String>,
 }
 
 /// Stable physical contracts and the evidence used to reason about iteration entry reads.
@@ -206,16 +208,26 @@ pub(super) fn analyze_loop_storage<'a>(
     }
 
     // Locals some stored value may set to `null` (the join above can widen `int|null` to a
-    // plain `mixed`, which no longer shows the null). A literal `null` store is left to EIR
-    // lowering (`apply_null_store_boxing`), which boxes after the loop's closure calls are
-    // judged against the raw entry scalar, so those calls keep their direct form.
+    // plain `mixed`, which no longer shows the null). A literal `null` store, and a nullable
+    // value of the local's own kind, are left to EIR lowering (`apply_null_store_boxing`): it
+    // follows the guards this fixed point does not see, and boxes after the loop's closure calls
+    // are judged against the raw entry scalar, so those calls keep their direct form. It does not
+    // box a `static` slot, which therefore gets the contract for its own kind too.
+    let admits_null = |name: &str, ty: &PhpType| {
+        entry.get(name).is_some_and(|entry| {
+            admits_null_and_other_kind(ty, entry)
+                || element_storage.static_locals.contains(name) && type_admits_null(ty)
+        })
+    };
     let null_stored: HashSet<&str> = assignments
         .values
         .iter()
-        .filter(|(_, value)| match value {
+        .filter(|(name, value)| match value {
             AssignedValue::Expr(expr) if matches!(expr.kind, ExprKind::Null) => false,
-            AssignedValue::Expr(expr) => infer_value(expr, &fixed).is_some_and(|ty| type_admits_null(&ty)),
-            AssignedValue::Known(ty) => ty.codegen_repr() != PhpType::Void && type_admits_null(ty),
+            AssignedValue::Expr(expr) => {
+                infer_value(expr, &fixed).is_some_and(|ty| admits_null(name, &ty))
+            }
+            AssignedValue::Known(ty) => ty.codegen_repr() != PhpType::Void && admits_null(name, ty),
             AssignedValue::Opaque | AssignedValue::Increment(_) => false,
         })
         .map(|(name, _)| *name)
@@ -844,13 +856,13 @@ fn null_entry_contract(entry_ty: &PhpType, fixed_ty: &PhpType) -> Option<PhpType
     Some(PhpType::Mixed)
 }
 
-/// Returns the boxed `Mixed` contract of a local that enters a loop holding a raw scalar the
-/// body may set to `null` through any value (`$t = $c ? null : 1`, a `?int` call, `$x ?? null`).
+/// Returns the boxed `Mixed` contract of a local that enters a loop holding a raw scalar and that
+/// lowering does not box for the body's `null` stores (`stores_null`, see [`analyze_loop_storage`]).
 ///
 /// An `int`, `float`, `bool` or `string` slot has no `null` of its own, so the null a later
-/// iteration reads back would be `int(0)`; the literal-`null` store is the same shape, boxed by
-/// `ir_lower::stmt::conditionals::apply_null_store_boxing`. A local whose stores never admit
-/// `null` gets no contract, so numeric widening (`int` to `float`) is not boxed here.
+/// iteration reads back would be `int(0)`. A nullable store of the local's own kind is the same
+/// shape, boxed by `ir_lower::stmt::conditionals::apply_null_store_boxing`. A local without such a
+/// store gets no contract, so numeric widening (`int` to `float`) is not boxed here.
 fn scalar_null_store_contract(entry_ty: &PhpType, stores_null: bool) -> Option<PhpType> {
     let raw_scalar = matches!(
         entry_ty.codegen_repr(),
@@ -859,15 +871,26 @@ fn scalar_null_store_contract(entry_ty: &PhpType, stores_null: bool) -> Option<P
     (raw_scalar && stores_null).then_some(PhpType::Mixed)
 }
 
-/// Returns whether a value of `ty` is typed to admit PHP `null`: `null` itself or a union
-/// with it. `mixed` is not counted: an untyped closure or array element is `mixed`, and boxing
-/// every local stored one measured 3x slower on loops whose values are never `null`.
+/// Returns whether a value of `ty` is typed to admit PHP `null`: `null` itself or a union with it.
 fn type_admits_null(ty: &PhpType) -> bool {
     match ty {
         PhpType::Void => true,
         PhpType::Union(members) => members.iter().any(type_admits_null),
         _ => false,
     }
+}
+
+/// Returns whether a value of `ty` may be `null` and may also be of another kind than `entry`
+/// (`?int` stored into a `string`). `mixed` is not counted: an untyped closure result or array
+/// element is `mixed`, and EIR lowering boxes the local when such a value may be `null`.
+fn admits_null_and_other_kind(ty: &PhpType, entry: &PhpType) -> bool {
+    let PhpType::Union(members) = ty else { return false };
+    let entry = entry.codegen_repr();
+    type_admits_null(ty)
+        && members.iter().any(|member| {
+            let kind = member.codegen_repr();
+            kind != PhpType::Void && kind != entry
+        })
 }
 
 /// Returns a self-evident scalar type when semantic inference is unavailable.
