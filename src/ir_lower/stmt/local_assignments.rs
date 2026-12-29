@@ -418,6 +418,7 @@ pub(super) fn local_has_loop_storage_contract(
     ctx.loop_storage_types.iter().any(|((scope, _), contracts)| {
         scope == &ctx.loop_storage_scope
             && contracts
+                .types
                 .get(name)
                 .is_some_and(|contract| contract.codegen_repr() == target.codegen_repr())
     })

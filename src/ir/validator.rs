@@ -785,6 +785,7 @@ fn validate_instruction_immediate(
         | ReleaseLocalRefCell | AcquireRefCell
         | ReleaseLocalSlot | ReleaseRawLocalSlot | PushCallOperandOwner | PopCallOperandOwner
         | LoadStaticLocal | StoreStaticLocal | InitStaticLocal | StaticLocalUninitialized
+        | LoadStaticLocalRefCell
         | InvokerRefArg => require_immediate(inst_id, inst, "local slot", |imm| {
             matches!(imm, Imm::LocalSlot(_))
         }),
@@ -1061,8 +1062,10 @@ fn validate_opcode_rules(
         | GlobalWritten
         | MarkGlobalWritten
         | ClearGlobalWritten
+        | DetachGlobalReference
         | LoadStaticLocal
         | StaticLocalUninitialized
+        | LoadStaticLocalRefCell
         | LoadStaticProperty
         | LoadStaticPropertyRefCell
         | LoadReflectionStaticProperty
@@ -1360,6 +1363,7 @@ fn validate_opcode_rules(
         // between the two, and the count is what pins it.
         DynamicPropUnset => check_count(inst_id, inst, 2, "2"),
         CallablePtr
+        | CallableReceiver
         | NormalizeCallable
         | PdoAdapterAddr
         | DynamicClassHasConstructor

@@ -19,7 +19,7 @@
 //! - Compile options after the path are the ordinary ones; output-mode and target flags are
 //!   refused up front because the runner always builds and runs a host executable.
 //! - Isolation, timeout, filter and the JUnit path are not compiler options: they are baked
-//!   into the synthesized driver's `Runner` constructor call by `discover::driver_source`.
+//!   into the synthesized driver's `Runner` constructor call by `discover::driver`.
 //! - The child inherits stdio and the caller's working directory; its exit code is the
 //!   command's, and a signal death becomes `128 + signal` with one diagnostic line.
 

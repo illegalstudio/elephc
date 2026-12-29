@@ -17,6 +17,8 @@ mod getdate;
 mod getopt;
 mod last_error;
 mod process_info;
+mod process_title;
+mod syslog;
 mod time_sleep;
 mod assertions;
 mod highlight;
@@ -91,6 +93,8 @@ pub(crate) use checkdate::emit_checkdate;
 pub(crate) use getdate::emit_getdate;
 pub(crate) use getopt::{emit_getopt, GETOPT_REST_INDEX};
 pub(crate) use last_error::{emit_last_error, LAST_ERROR_TEXTS, LAST_ERROR_WORDS};
+pub(crate) use process_title::{emit_process_title, emit_process_title_data};
+pub(crate) use syslog::{emit_syslog, emit_syslog_data};
 pub(crate) use time_sleep::{
     emit_time_sleep, emit_time_sleep_data, SLEEP_UNTIL_CEILING, SLEEP_UNTIL_PAST, SLEEP_UNTIL_RANGE,
 };

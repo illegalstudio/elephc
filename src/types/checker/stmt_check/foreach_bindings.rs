@@ -44,6 +44,9 @@ impl Checker {
             ExprKind::ArrayLiteralMixed(values) => !values.is_empty(),
             _ => true,
         };
+        if crate::types::checker::type_may_be_null(&value_type) {
+            self.record_null_store(value_name);
+        }
         env.insert(value_name.to_string(), value_type);
         self.definitely_bound_locals.insert(value_name.to_string());
         if can_iterate { self.record_binding_retirement_exception_flow(&retired, env); }
