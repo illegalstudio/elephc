@@ -28,13 +28,20 @@ Today the AST optimizer is split into six passes:
 5. `eliminate_dead_code(program, binding_decision_spans, branch_boxed_store_sites, nullable_property_read_sites)` runs after normalization and removes leftover unreachable or non-observable statements from the already-normalized AST
 6. `prune_unreachable_declarations(program, check_result, options)` runs after DCE and removes unreachable functions, classes, and methods while reconciling checker metadata
 
-Passes 2 to 5 run together through `optimize_checked_program(program, &check_result, observe)`.
+Passes 2 to 5 run together through `optimize_checked_program(program, &mut check_result, observe)`.
 It builds one `PostTypecheckOptimizer` with the checker's functions, classes, interfaces and
 scalar-guard argument sites from the program entering pass 2, then runs the four phases with the
 checker facts listed below. The compiler pipeline and the test drivers past the checker (the
 codegen harnesses and the EIR lowering tests) all call it, so a checker fact a phase needs is
 wired in one place. The free functions of the same names remain for tests that drive a single
 phase by hand.
+
+EIR lowers class and enum methods from the bodies retained in `ClassInfo::method_decls`, not from
+the optimized AST, and those copies are normally left unoptimized. The exception is a retained body
+with a computed `$GLOBALS` key (`src/optimize/retained_methods.rs`): it runs through the same four
+phases, so `$n = "fl" . "ag"; $GLOBALS[$n]` names the same global symbol in a method as it does in a
+function. EIR lowering refuses a key that is still computed, in the program AST or in the retained
+metadata.
 
 The extra arguments from the third pass on are the checker's local-binding decisions
 (`CheckResult::local_binding_decision_spans()`). Those decisions are keyed BY SPAN and a cloned AST

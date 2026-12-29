@@ -1342,7 +1342,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     // The post-typecheck optimizer runs through the same entry the test drivers use, so a checker
     // fact one of its phases needs is wired once (`optimize::optimize_checked_program`).
     let mut phase_started = Instant::now();
-    let ast = optimize::optimize_checked_program(ast, &check_result, |phase, starting| {
+    let ast = optimize::optimize_checked_program(ast, &mut check_result, |phase, starting| {
         if starting {
             crate::progress::phase(phase.label());
             phase_started = Instant::now();

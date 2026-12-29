@@ -233,7 +233,9 @@ global variable $name`; `isset()` and `??` remain silent. `unset($GLOBALS['name'
 removes the binding, and `global $name` creates it with a `null` payload.
 
 A fully dynamic key (`$GLOBALS[$name]`) is rejected at compile time because the
-program-global symbols are selected by compile-time name. Nested element writes,
+program-global symbols are selected by compile-time name. A read or an assignment
+whose key constant propagation resolves (`$name = "fl" . "ag"; $GLOBALS[$name] = 1;`)
+is accepted, in functions and in methods alike. Nested element writes,
 appends, compound assignments and `unset()` through a literal key
 (`$GLOBALS['a'][0] = ...`) update the global array in place. `$GLOBALS` is not
 listed by `get_defined_vars()`, matching its special engine role rather than a

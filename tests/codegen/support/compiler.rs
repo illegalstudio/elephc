@@ -665,7 +665,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     }
     set_fixture_linked_extensions(&check_result.required_libraries);
     // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
-    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
+    let optimized = elephc::optimize::optimize_checked_program(resolved, &mut check_result, |_, _| {});
     let mut forced_groups = HashSet::new();
     if intl_used {
         forced_groups.insert("intl".to_string());

@@ -392,7 +392,7 @@ fn try_lower_source_at_for_target_with_reachability(
     })
     .expect("type check failed");
     // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
-    let ast = crate::optimize::optimize_checked_program(ast, &check_result, |_, _| {});
+    let ast = crate::optimize::optimize_checked_program(ast, &mut check_result, |_, _| {});
     let ast = if prune {
         let roots = crate::generics::instantiation_roots(&check_result.requested_instantiations)
             .into_iter().collect();

@@ -553,10 +553,10 @@ pub(crate) fn compile_and_run_files_expect_failure(
     // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
     let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants(resolved);
-    let check_result =
+    let mut check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
     // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
-    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
+    let optimized = elephc::optimize::optimize_checked_program(resolved, &mut check_result, |_, _| {});
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
@@ -666,10 +666,10 @@ fn compile_and_run_files_with_defines_per_argv(
     // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
     let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants_for_target(resolved, target());
-    let check_result =
+    let mut check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
     // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
-    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
+    let optimized = elephc::optimize::optimize_checked_program(resolved, &mut check_result, |_, _| {});
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
@@ -935,10 +935,10 @@ pub(crate) fn compile_and_run_with_stdin(source: &str, stdin_data: &str) -> Stri
     // Mirrors `pipeline::compile`: guard the direct `assert()` calls with `zend.assertions`.
     let resolved = elephc::assertions::apply(resolved);
     let resolved = elephc::optimize::fold_constants(resolved);
-    let check_result =
+    let mut check_result =
         elephc::types::check_with_target(&resolved, target()).expect("type check failed");
     // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
-    let optimized = elephc::optimize::optimize_checked_program(resolved, &check_result, |_, _| {});
+    let optimized = elephc::optimize::optimize_checked_program(resolved, &mut check_result, |_, _| {});
     let requires_elephc_tls = check_result
         .required_libraries
         .iter()
