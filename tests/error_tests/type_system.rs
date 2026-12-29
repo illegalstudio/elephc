@@ -2143,10 +2143,12 @@ fn test_ref_aliased_local_can_detach_and_rebind() {
     expect_no_error("<?php $a = 1; $r =& $a; unset($a); $a = \"x\";");
 }
 
-/// Static locals are never killable.
+/// `unset` detaches a static's name from its storage, so the name can then hold another type.
+/// Without a reference use, the static itself keeps the type of its initializer.
 #[test]
-fn test_static_local_not_killable() {
-    expect_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();", "cannot reassign");
+fn test_static_local_can_detach_and_rebind() {
+    expect_no_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();");
+    expect_error("<?php function f() { static $a = 1; $a = \"x\"; } f();", "cannot reassign");
 }
 
 /// Global-bound locals are never killable.
@@ -3540,6 +3542,55 @@ fn test_a_pre_bound_names_replay_starts_from_its_incoming_type() {
     expect_no_error(source);
     expect_warning(source, "boxed mixed storage");
     expect_error_strict(source, "cannot reassign $m");
+}
+
+/// A `null` store makes a scalar local `null` or `mixed`; `--strict-locals` still measures a later
+/// store against the scalar, on every path shape, and keeps accepting that scalar.
+#[test]
+fn test_strict_locals_still_reports_a_retype_after_null() {
+    for body in [
+        "$x = 1; $x = null; $x = \"s\";",
+        "$x = 1; if ($n > 1) { $x = null; } $x = \"s\";",
+        "$x = 1; for ($i = 0; $i < $n; $i++) { $x = $i > 0 ? 1 : null; } $x = \"s\";",
+    ] {
+        let source = format!("<?php\nfunction f(int $n) {{ {body} return $x; }}\nvar_dump(f(2));");
+        expect_no_error(&source);
+        expect_error_strict(&source, "cannot reassign $x from int to string");
+    }
+    expect_no_error_strict(
+        "<?php\nfunction g(int $n) { $x = 1; if ($n > 1) { $x = null; } $x = $n > 2 ? 4 : null; return $x; }\nvar_dump(g(2));",
+    );
+    expect_no_error_strict(
+        "<?php\nfunction f(int $n) { $x = 1; if ($n > 1) { $x = null; } $x = 2; $x = null; $x = 3; return $x; }\nvar_dump(f(2));",
+    );
+}
+
+/// A type guard narrows the view of a nulled scalar local, not its binding: `--strict-locals` still
+/// measures a store against the scalar inside the guard and after it, and a store the guard's own
+/// view accepts stays accepted.
+#[test]
+fn test_strict_locals_measures_a_guarded_store_after_null() {
+    let source = |body: &str| format!(
+        "<?php\nfunction f(int $n) {{ $x = 1; if ($n > 1) {{ $x = null; }} {body} return $x; }}\nvar_dump(f(2));");
+    for body in [
+        "if (is_int($x)) { $x = \"s\"; }",
+        "if ($x !== null) { $x = \"s\"; }",
+        "if ($x === null) { echo 1; } else { $x = \"s\"; }",
+        "if (is_int($x)) { $x = 2; $x = \"s\"; }",
+        "if (is_int($x)) { $x = 2; $x = 3; } $x = \"s\";",
+        "if ($x !== null) { if (is_int($x)) { $x = \"s\"; } }",
+        "while (is_int($x)) { $x = \"s\"; }",
+    ] {
+        expect_no_error(&source(body));
+        expect_error_strict(&source(body), "cannot reassign $x from int to string");
+    }
+    for body in [
+        "if (is_int($x)) { $x = $x + 1; $x = 7; } $x = 5;",
+        "if (is_int($x)) { $x = null; } $x = 5;",
+        "if ($x === null) { $x = \"s\"; }",
+    ] {
+        expect_no_error_strict(&source(body));
+    }
 }
 
 /// A FRESH closure local is never silenced, however the enclosing scope happens to name its own

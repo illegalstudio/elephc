@@ -297,6 +297,9 @@ pub enum LocalKind {
     PhpLocal,
     GlobalAlias,
     StaticLocal,
+    /// Persistent storage of a `static` local that owns a managed reference cell, which the
+    /// PHP name binds like any other reference. Never the slot of the PHP name itself.
+    StaticLocalCell,
     RefCell,
     /// A reference-return lease transferred on normal exit and retired if frame cleanup throws.
     ReturnRefCell,

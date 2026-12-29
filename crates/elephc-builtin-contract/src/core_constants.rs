@@ -22,7 +22,9 @@ pub fn core_environment_constant(name: &str, apple: bool) -> Option<ConstValue> 
         | "PHP_LOCALSTATEDIR" | "PHP_MANDIR" | "PHP_PREFIX" | "PHP_SBINDIR" | "PHP_SYSCONFDIR" => ConstValue::Str(""),
         "PHP_BUILD_DATE" => ConstValue::Str(env!("ELEPHC_CORE_BUILD_DATE")),
         "PHP_BUILD_PROVIDER" => ConstValue::Str("elephc"),
-        "PHP_CLI_PROCESS_TITLE" => ConstValue::Bool(!apple),
+        // PHP's CLI clobbers argv for its title on Linux and Darwin alike (`PS_USE_CLOBBER_ARGV`),
+        // and every supported target emits the title helpers.
+        "PHP_CLI_PROCESS_TITLE" => ConstValue::Bool(true),
         "PHP_FD_SETSIZE" => ConstValue::Int(1024),
         "PHP_MAXPATHLEN" => ConstValue::Int(if apple { 1024 } else { 4096 }),
         "PHP_SHLIB_SUFFIX" => ConstValue::Str(if apple { "dylib" } else { "so" }),

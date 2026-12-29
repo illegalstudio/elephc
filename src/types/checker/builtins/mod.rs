@@ -20,7 +20,8 @@ mod language_constructs;
 pub(crate) mod spl;
 
 pub(crate) use arg_type_checks::{
-    is_non_numeric_string_literal, reject_hooked_arg_type, reject_numeric_param_literals, reject_hooked_array_args_at_string_params,
+    is_non_numeric_string_literal, reject_hooked_arg_type, reject_numeric_param_literals,
+    reject_numeric_param_literals_at, reject_hooked_array_args_at_string_params,
 };
 
 use crate::errors::CompileError;

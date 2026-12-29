@@ -218,7 +218,7 @@ fn callable_user_function_arity_message(
         "Too few arguments to function {}(), {given} passed in {} on line {} and {bound} {required} expected",
         function_name.trim_start_matches('\\'),
         ctx.source_path().unwrap_or("unknown"),
-        span.line,
+        span.reported_line(),
     )
 }
 
@@ -763,6 +763,7 @@ pub(super) fn resolve_instance_method_callable(
     let signature = class_method_signature(ctx, &class_name, &method_key)?.clone();
     Some(StaticCallableBinding::InstanceMethod {
         object: Box::new(object.clone()),
+        class_name,
         method,
         signature,
         direct_call,
