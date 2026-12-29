@@ -257,8 +257,12 @@ pub(super) fn lower_array_literal_without_spread(
         Op::ArrayNew.default_effects(),
         Some(expr.span),
     );
-    let owner = crate::ir_lower::function::contains_deferred_error(expr)
-        .then(|| publish_constructed_container(ctx, array, expr.span));
+    // A throwing element must also retire the prefix already stored in the array.
+    // Keep literal-only construction on the direct path.
+    let needs_owner = crate::ir_lower::function::contains_deferred_error(expr)
+        || items.iter().any(|item| !super::call_arg_coercion::default_is_inert(item)
+            && !matches!(item.kind, ExprKind::Variable(_)));
+    let owner = needs_owner.then(|| publish_constructed_container(ctx, array, expr.span));
     for item in items {
         let value = lower_expr(ctx, item);
         let value = coerce_array_literal_element_to_storage_type(ctx, value, elem_ty.as_ref(), item);

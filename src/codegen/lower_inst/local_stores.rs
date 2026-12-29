@@ -932,7 +932,15 @@ pub(super) fn coerce_ref_cell_store_value(
         return Ok(());
     }
     if target_ty == PhpType::TaggedScalar {
+        // A tagged scalar copies the payload and cannot retain the incoming box.
+        if source_ty == PhpType::Mixed {
+            abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+        }
         coerce_loaded_value_to_tagged_scalar(ctx, &source_ty)?;
+        if source_ty == PhpType::Mixed {
+            let shape = native_reference_payload_shape(ctx.emitter, &target_ty);
+            mixed_transfer::emit_retire_stacked_owned_box_preserving_result(ctx.emitter, shape);
+        }
         return Ok(());
     }
     // Raw scalar ref cells keep the declared payload shape, so a numeric representation change

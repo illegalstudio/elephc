@@ -935,6 +935,12 @@ fn emit_main_terminal_cleanup_body(ctx: &mut FunctionContext<'_>) {
     let mut final_properties = static_properties;
     final_properties.extend(hosting_tables);
     emit_main_persistent_root_stabilization(ctx, &final_properties);
+    // Release eval-backed handlers while their context can still retire the callable.
+    let features = &ctx.module.required_runtime_features;
+    if features.handler_state || features.eval_bridge {
+        let again = ctx.next_label("drain_core_handlers");
+        elephc_memoir::handler_owners::emit_drain(ctx.emitter, &again, &again, emit_terminal_cleanup_call);
+    }
     emit_eval_context_epilogue_cleanup(ctx);
     emit_main_persistent_root_stabilization(ctx, &final_properties);
     // Retire the string retained by strtok after the last callback can replace it.

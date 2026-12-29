@@ -341,6 +341,12 @@ fn promote_local_slot_for_ref_cell(
     };
 
     let local_ty = ctx.local_php_type(slot)?;
+    // A later unset in an eval-visible scope can leave the final slot metadata void.
+    // Preserve the scalar occupying the slot at promotion, before that detach.
+    let local_ty = match (&local_ty, capture_ty.codegen_repr()) {
+        (PhpType::Void | PhpType::Never, ty @ (PhpType::Int | PhpType::Bool | PhpType::Float)) => ty,
+        _ => local_ty,
+    };
     let offset = ctx.local_offset(slot)?;
     let owner_offset = owner_slot.map(|slot| ctx.local_offset(slot)).transpose()?;
     let repr = local_ty.codegen_repr();
@@ -359,6 +365,12 @@ fn promote_local_slot_for_ref_cell(
     } else {
         abi::refcount_release_storage(&repr)
     };
+    if property_metadata.is_some() {
+        let done = ctx.next_label("property_temporary_ready");
+        frame_cells::emit_reset_property_temporary(
+            ctx.emitter, PromotionSlots { local: offset, owner: owner_offset }, release, &done,
+        );
+    }
     abi::emit_load(ctx.emitter, &local_ty, offset);
     frame_cells::emit_promote_local(
         ctx.emitter, PromotionSlots { local: offset, owner: owner_offset }, payload,

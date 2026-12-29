@@ -422,27 +422,9 @@ fn emit_cstr_buffer_reset(emitter: &mut Emitter) {
 
 /// Drains both handler stacks and their eval owners while the request heap is still valid.
 fn emit_core_handler_reset(emitter: &mut Emitter) {
-    let again = "__rt_web_reset_core_handlers";
-    emitter.label(again);
-    for kind in ["error", "exception"] {
-        let next = format!("__rt_web_reset_{kind}_handler");
-        emitter.label(&next);
-        abi::emit_call_label(emitter, &format!("__rt_core_{kind}_handler_pop"));
-        abi::emit_load_symbol_to_reg(
-            emitter, abi::int_result_reg(emitter), &format!("_php_{kind}_handler_stack"), 0,
-        );
-        abi::emit_branch_if_int_result_nonzero(emitter, &next);
-    }
-    // The final pop can restore a bottom registration. Destructors can also
-    // register a handler of either kind, so drain again until all owners are gone.
-    for kind in ["error", "exception"] {
-        for suffix in ["stack", "value", "callable", "context", "context_release"] {
-            abi::emit_load_symbol_to_reg(
-                emitter, abi::int_result_reg(emitter), &format!("_php_{kind}_handler_{suffix}"), 0,
-            );
-            abi::emit_branch_if_int_result_nonzero(emitter, again);
-        }
-    }
+    elephc_memoir::handler_owners::emit_drain(
+        emitter, "__rt_web_reset_core_handlers", "__rt_web_reset", abi::emit_call_label,
+    );
     abi::emit_store_zero_to_symbol(emitter, "_php_error_handler_mask", 0);
     abi::emit_load_int_immediate(
         emitter, abi::int_result_reg(emitter),

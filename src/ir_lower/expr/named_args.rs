@@ -183,7 +183,22 @@ pub(super) fn lower_named_args_with_signature_options(
                 });
             }
             crate::types::call_args::PlannedRegularArg::Default(default) => {
-                operands.push(lower_arg_with_signature(ctx, sig, param_index, default));
+                let value = lower_arg_with_signature(ctx, sig, param_index, default);
+                // Even an inert array literal owns a block. Until later defaults finish
+                // the call has not yet installed its by-reference argument owner.
+                if throwing_default && sig.ref_params.get(param_index).copied().unwrap_or(false)
+                    && plan.regular_args[param_index + 1..].iter().any(|arg| matches!(arg,
+                        crate::types::call_args::PlannedRegularArg::Default(later)
+                            if !super::call_arg_coercion::default_is_inert(later)))
+                {
+                    let ledger_mark = current_ledger_owner_slots(ctx).len();
+                    let pins = super::call_operand_owners::pin_in_flight_owners(ctx, &[value], Span::dummy());
+                    if !pins.is_empty() {
+                        // Append in publication order, after the earlier guard pass.
+                        leading_defaults.push(Some(LeadingDefault::Pinned { value, pins, ledger_mark }));
+                    }
+                }
+                operands.push(value);
             }
             crate::types::call_args::PlannedRegularArg::SpreadElement { .. } => unreachable!(),
         }

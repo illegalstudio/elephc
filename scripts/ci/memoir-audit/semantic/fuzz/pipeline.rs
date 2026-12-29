@@ -50,11 +50,88 @@ fn program(bytes: &[u8]) -> (String, String) {
     (php, expected)
 }
 
+/// Exercise distinct PHP lifetimes with a shared state and a numeric output oracle.
+fn lifetimes(bytes: &[u8]) -> (String, String) {
+    let mut php = String::from(r#"<?php
+class TraceBox { public function __construct(public int $n) {} }
+function traceValues(int $n): Generator { yield $n; yield $n + 1; }
+$obj = new TraceBox(1);
+$alias = $obj;
+$x = 2;
+$ref =& $x;
+"#);
+    let mut expected = String::new();
+    let (mut object, mut scalar) = (1u32, 2u32);
+    for &byte in bytes.iter().take(16) {
+        let n = 1 + u32::from(byte >> 3);
+        match byte % 6 {
+            0 => {
+                writeln!(php, "$alias->n += {n};").unwrap();
+                object += n;
+            }
+            1 => {
+                writeln!(php, "$ref += {n};").unwrap();
+                scalar += n;
+            }
+            2 => {
+                writeln!(php, "$f = function() use ($obj): int {{ return $obj->n + {n}; }}; echo $f(), '|'; unset($f);").unwrap();
+                write!(expected, "{}|", object + n).unwrap();
+            }
+            3 => {
+                writeln!(php, "try {{ throw new Exception('e{n}'); }} catch (Exception $e) {{ echo $e->getMessage(), '|'; }} unset($e);").unwrap();
+                write!(expected, "e{n}|").unwrap();
+            }
+            4 => {
+                writeln!(php, "foreach (traceValues({n}) as $v) {{ echo $v, '|'; }}").unwrap();
+                write!(expected, "{n}|{}|", n + 1).unwrap();
+            }
+            _ => {
+                writeln!(php, "echo eval('return {n} + 1;'), '|';").unwrap();
+                write!(expected, "{}|", n + 1).unwrap();
+            }
+        }
+        php.push_str("echo $obj->n, ',', $x, '|';\n");
+        write!(expected, "{object},{scalar}|").unwrap();
+    }
+    php.push_str("unset($alias, $obj, $ref, $x);\n");
+    (php, expected)
+}
+
+/// Fixed regressions use their issue names as replayable corpus entries.
+const REGRESSIONS: &[(&str, &str, &str)] = &[
+    ("issue_1063", include_str!("issue_1063.php"), "done\n"),
+    ("issue_1071", include_str!("issue_1071.php"), "55555e"),
+    ("issue_1114", include_str!("issue_1114.php"), "1000\n"),
+    ("issue_1115", include_str!("issue_1115.php"), "200\n"),
+    ("issue_1208", include_str!("issue_1208.php"), "abcdeabcdeabcdeabcdeabcdeabcdeabcdeabcde"),
+    ("issue_1553", include_str!("issue_1553.php"), "50\n"),
+    ("issue_2001", include_str!("issue_2001.php"), "3:9,1,s|e"),
+    ("issue_2464", include_str!("issue_2464.php"), "9\n9\n"),
+    ("issue_2514", include_str!("issue_2514.php"), "caughtcaughtcaught"),
+    ("issue_2783", include_str!("issue_2783.php"), "file|file|file|file|file|file|file|file|file|file|file|file|file|file|file|file|"),
+    ("issue_2808", include_str!("issue_2808.php"), "registered"),
+    ("issue_2836", include_str!("issue_2836.php"), "drop|caught"),
+    ("issue_2899", include_str!("issue_2899.php"), "refused\n"),
+    ("issue_2923", include_str!("issue_2923.php"), "72040\n"),
+    ("issue_2977", include_str!("issue_2977.php"), "67"),
+    ("issue_3217", include_str!("issue_3217.php"), "line"),
+];
+
 /// Compare the real compiler, assembler, linker and runtime with the reference state.
 fn check(compiler: &str, dir: &Path, input: &[u8]) {
+    if let Some(&(_, source, expected)) = REGRESSIONS.iter().find(|(name, _, _)| name.as_bytes() == input) {
+        return run_case(compiler, dir, input, source, expected);
+    }
     let (source, expected) = program(input);
+    run_case(compiler, dir, input, &source, &expected);
+    let (source, expected) = lifetimes(input);
+    run_case(compiler, dir, input, &source, &expected);
+}
+
+/// Check a complete PHP fixture against its output and heap contract in both IR modes.
+fn run_case(compiler: &str, dir: &Path, input: &[u8], source: &str, expected: &str) {
     let path = dir.join("trace.php");
-    fs::write(&path, &source).unwrap();
+    fs::write(&path, source).unwrap();
     fs::write(dir.join("input"), input).unwrap();
     for opt in ["on", "off"] {
         let binary = dir.join(format!("trace-{opt}"));
@@ -92,6 +169,9 @@ fn main() {
     let dir = Path::new(&dir);
     let inputs = args.collect::<Vec<_>>();
     if inputs.is_empty() {
+        for &(name, source, expected) in REGRESSIONS {
+            run_case(&compiler, dir, name.as_bytes(), source, expected);
+        }
         let mut seed = u64::from_str_radix(
             &env::var("GITHUB_SHA").unwrap_or_else(|_| "123456789abcdef0".into())[..16],
             16,

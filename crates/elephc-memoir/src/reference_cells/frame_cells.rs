@@ -140,6 +140,28 @@ pub fn emit_retain_local(
     emitter.store_at_offset(result, target);
 }
 
+/// A repeated property promotion must not reinterpret the previous cell pointer as a payload.
+pub fn emit_reset_property_temporary(
+    emitter: &mut impl Emitter, slots: PromotionSlots, release: Option<NativeOwnerRelease>, done: &str,
+) {
+    let owner = slots.owner.expect("property promotion requires an owner slot");
+    let result = emitter.int_result_reg();
+    emitter.load_at_offset_scratch(result, owner, emitter.secondary_scratch_reg());
+    match emitter.arch() {
+        crate::Arch::AArch64 => {
+            emitter.instruction(&format!("cbz x0, {done}"));                    // preserve the first raw value
+        }
+        crate::Arch::X86_64 => {
+            emitter.instruction("test rax, rax");                               // was this slot already promoted?
+            emitter.instruction(&format!("je {done}"));                         // preserve the first raw value
+        }
+    }
+    emitter.emit_store_zero_to_local_slot(slots.local);
+    emitter.emit_store_zero_to_local_slot(owner);
+    super::local_release::emit_call(emitter, result, release.map(NativeOwnerRelease::entry), false);
+    emitter.label(done);
+}
+
 /// Clears the hidden frame slot before retiring the reference cell and its payload.
 pub fn emit_release_local(
     emitter: &mut impl Emitter, owner_slot: usize, release: Option<NativeOwnerRelease>, done: &str,

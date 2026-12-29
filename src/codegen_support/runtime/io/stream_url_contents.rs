@@ -1711,6 +1711,24 @@ pub(crate) fn emit_fgc_url_hook(emitter: &mut Emitter) {
         emitter.label("__rt_fgc_url_hook_skip_x86");
         emitter.instruction("pop rbp");                                         // restore the caller frame pointer for the dispatch below
     }
+    // Dispatch dynamic data URLs before the filesystem path can allocate a C string.
+    // The inner decoder returns an owned result even when concat scratch is exhausted.
+    let next = "__rt_fgc_url_not_data";
+    if emitter.target.arch == Arch::AArch64 {
+        emit_ci_prefix_test(emitter, "x1", "x2", 0, "data:", next);
+        emitter.instruction("stp x29, x30, [sp, #-16]!");                       // save caller link across the registration probe
+        emitter.instruction("bl __rt_stream_builtin_scheme");                   // a user wrapper takes priority
+        emitter.instruction("ldp x29, x30, [sp], #16");                         // restore the caller frame
+        emitter.instruction("cbnz x0, __rt_stream_data_url");                   // return owned bytes directly
+    } else {
+        emit_ci_prefix_test(emitter, "rax", "rdx", 0, "data:", next);
+        emitter.instruction("push rbp");                                        // align the registration probe
+        emitter.instruction("call __rt_stream_builtin_scheme");                 // a user wrapper takes priority
+        emitter.instruction("pop rbp");                                         // restore the caller stack
+        emitter.instruction("test r8, r8");                                     // builtin scheme?
+        emitter.instruction("jnz __rt_stream_data_url");                        // return owned bytes directly
+    }
+    emitter.label(next);
 }
 
 /// Emits the hook at the top of `__rt_fopen_maybe_phar`: a URL this layer reads goes to

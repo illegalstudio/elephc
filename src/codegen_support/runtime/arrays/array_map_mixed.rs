@@ -46,18 +46,23 @@ pub fn emit_array_map_mixed(emitter: &mut Emitter) {
     emit_array_value_type_stamp(emitter, "x0", &PhpType::Mixed);
     emitter.instruction("mov x20, x0");                                         // keep destination array pointer across callback calls
 
+    // Keep an unwind owner for exactly the initialized prefix during callbacks.
+    emitter.instruction("str x20, [sp, #32]");                                  // root the partial destination
+    emitter.instruction("add x0, sp, #32");                                     // pass the stable owner address
+    elephc_memoir::owner_records::push_call_operand(emitter, "x0", false);
+
     // -- set up loop counter --
     emitter.instruction("mov x0, #0");                                          // initialize logical loop index to zero
-    emitter.instruction("str x0, [sp, #0]");                                    // save loop index in the local frame
+    emitter.instruction("str x0, [x29, #-64]");                                 // save loop index in the local frame
 
     // -- loop: apply callback to each source element --
     emitter.label("__rt_array_map_mixed_loop");
-    emitter.instruction("ldr x0, [sp, #0]");                                    // load current logical loop index
-    emitter.instruction("ldr x9, [sp, #16]");                                   // load saved source array length
+    emitter.instruction("ldr x0, [x29, #-64]");                                 // load current logical loop index
+    emitter.instruction("ldr x9, [x29, #-48]");                                 // load saved source array length
     emitter.instruction("cmp x0, x9");                                          // check whether every source element has been mapped
     emitter.instruction("b.ge __rt_array_map_mixed_done");                      // exit once the loop index reaches the source length
-    emitter.instruction("ldr x1, [sp, #8]");                                    // reload source array pointer
-    emitter.instruction("ldr x10, [sp, #24]");                                  // reload source element width
+    emitter.instruction("ldr x1, [x29, #-56]");                                 // reload source array pointer
+    emitter.instruction("ldr x10, [x29, #-40]");                                // reload source element width
     emitter.instruction("cmp x10, #16");                                        // does the source array hold string ptr/len pairs?
     emitter.instruction("b.eq __rt_array_map_mixed_load_str");                  // branch to the string-input callback ABI
 
@@ -78,16 +83,18 @@ pub fn emit_array_map_mixed(emitter: &mut Emitter) {
     // -- call callback and store its owned boxed Mixed result directly --
     emitter.label("__rt_array_map_mixed_call");
     emitter.instruction("blr x19");                                             // call callback and receive owned boxed Mixed in x0
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload loop index after callback clobbers caller-saved registers
+    emitter.instruction("ldr x9, [x29, #-64]");                                 // reload loop index after callback clobbers caller-saved registers
     elephc_memoir::values::packed_slots::emit_store_indexed_word(
         emitter, "x20", "x9", "x0", "x10",
     );
     emitter.instruction("add x9, x9, #1");                                      // advance to the next source element
-    emitter.instruction("str x9, [sp, #0]");                                    // save updated loop index
+    emitter.instruction("str x9, [x29, #-64]");                                 // save updated loop index
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x20", "x9");
     emitter.instruction("b __rt_array_map_mixed_loop");                         // continue mapping boxed Mixed results
 
     // -- publish destination length and return --
     emitter.label("__rt_array_map_mixed_done");
+    elephc_memoir::owner_records::pop_call_operand(emitter);
     emitter.instruction("mov x0, x20");                                         // return destination array pointer
     emitter.instruction("ldr x9, [sp, #16]");                                   // load source length for destination length publication
     elephc_memoir::values::packed_slots::emit_publish_length(emitter, "x0", "x9");
@@ -121,6 +128,8 @@ fn emit_array_map_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_array_new");                                 // allocate destination array storage
     emit_array_value_type_stamp(emitter, "rax", &PhpType::Mixed);
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save destination array pointer for direct slot stores
+    emitter.instruction("lea rax, [rbp - 40]");                                 // pass the stable partial result slot
+    elephc_memoir::owner_records::push_call_operand(emitter, "rax", false);
     emitter.instruction("xor r13d, r13d");                                      // initialize loop index to zero
 
     emitter.label("__rt_array_map_mixed_loop");
@@ -151,9 +160,12 @@ fn emit_array_map_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload destination array pointer after callback clobbers caller-saved regs
     elephc_memoir::values::packed_slots::emit_store_indexed_word(emitter, "r10", "r13", "rax", "r11");
     emitter.instruction("add r13, 1");                                          // advance loop index after storing the mapped Mixed value
+    emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload the partial destination
+    elephc_memoir::values::packed_slots::emit_publish_length(emitter, "r10", "r13");
     emitter.instruction("jmp __rt_array_map_mixed_loop");                       // continue mapping boxed Mixed results
 
     emitter.label("__rt_array_map_mixed_done");
+    elephc_memoir::owner_records::pop_call_operand(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload destination array pointer for return
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload source length for destination length publication
     elephc_memoir::values::packed_slots::emit_publish_length(emitter, "rax", "r10"); // publish destination array length

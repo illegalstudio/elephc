@@ -455,3 +455,27 @@ fn emit_frame_leave(emitter: &mut impl Emitter, size: usize) {
     }
     emitter.instruction("ret");                                                 // return the callback result or finish unwind cleanup
 }
+
+/// Drain active callbacks and saved nodes, including registrations made by destructors.
+pub fn emit_drain<E: Emitter>(emitter: &mut E, again: &str, prefix: &str, pop: fn(&mut E, &str)) {
+    emitter.label(again);
+    for kind in ["error", "exception"] {
+        let next = format!("{prefix}_{kind}_handler");
+        emitter.label(&next);
+        pop(emitter, &format!("__rt_core_{kind}_handler_pop"));
+        abi::emit_load_symbol_to_reg(
+            emitter, abi::int_result_reg(emitter), &format!("_php_{kind}_handler_stack"), 0,
+        );
+        abi::emit_branch_if_int_result_nonzero(emitter, &next);
+    }
+    // The final pop can restore a bottom registration. Destructors can also
+    // register a handler of either kind, so drain again until all owners are gone.
+    for kind in ["error", "exception"] {
+        for suffix in ["stack", "value", "callable", "context", "context_release"] {
+            abi::emit_load_symbol_to_reg(
+                emitter, abi::int_result_reg(emitter), &format!("_php_{kind}_handler_{suffix}"), 0,
+            );
+            abi::emit_branch_if_int_result_nonzero(emitter, again);
+        }
+    }
+}

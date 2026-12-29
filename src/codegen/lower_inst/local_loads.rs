@@ -56,36 +56,50 @@ pub(super) fn lower_load_local(ctx: &mut FunctionContext<'_>, inst: &Instruction
         elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result_reg);
         return ctx.store_result_value(result);
     }
-    // An immediate Acquire already retains the projected child. Creating an
-    // additional unboxed owner here would leave a lease absent from EIR.
-    if source_ty.codegen_repr() != PhpType::Mixed
-        || !matches!(result_ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable)
+    if source_ty.codegen_repr() == PhpType::Mixed
+        && projection_can_borrow(ctx, result, &result_ty.codegen_repr())
     {
-        coerce_loaded_local_to_result_type(ctx, &source_ty, &result_ty)?;
-        return ctx.store_result_value(result);
-    }
-    let mut after_load = false;
-    let mut immediate = false;
-    let mut uses = 0;
-    let mut only_acquires = true;
-    for instruction in &ctx.function.instructions {
-        if instruction.result == Some(result) { after_load = true; continue; }
-        if after_load && uses == 0 && instruction.op != crate::ir::Op::Nop {
-            immediate = instruction.op == crate::ir::Op::Acquire
-                && instruction.operands.contains(&result);
-            after_load = false;
-        }
-        if instruction.operands.contains(&result) {
-            uses += 1;
-            only_acquires &= instruction.op == crate::ir::Op::Acquire;
-        }
-    }
-    if immediate && uses > 0 && only_acquires && matches!(result_ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable) {
         coerce_borrowed_ref_cell_local(ctx, &source_ty, &result_ty)?;
     } else {
         coerce_loaded_local_to_result_type(ctx, &source_ty, &result_ty)?;
     }
     ctx.store_result_value(result)
+}
+
+/// A short-lived projection can borrow when the consumer retains it, only compares it,
+/// or replaces it with a fresh projection from the receiver place. Never extend that
+/// borrow past a branch or an operation that can replace the source slot.
+fn projection_can_borrow(ctx: &FunctionContext<'_>, result: ValueId, ty: &PhpType) -> bool {
+    use crate::ir::{Op, RuntimeCallTarget, RuntimeFnId};
+    if !matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Object(_)) {
+        return false;
+    }
+    let function = ctx.function;
+    let Some(mut tail) = function.blocks.iter().find_map(|block| {
+        let mut instructions = block.instructions.iter().filter_map(|id| function.instruction(*id));
+        instructions.find(|inst| inst.result == Some(result))?;
+        Some(instructions)
+    }) else { return false; };
+    let Some(first) = tail.find(|inst| !matches!(inst.op, Op::Nop | Op::ConstI64 | Op::ConstStr)) else {
+        return false;
+    };
+    if !first.operands.contains(&result) { return false; }
+    let reload = matches!(ty, PhpType::AssocArray { .. })
+        && first.operands.first() == Some(&result)
+        && (first.op == Op::LoadArrayElemRefCell || matches!(first.immediate,
+            Some(Immediate::RuntimeCall(
+                RuntimeCallTarget::Function(RuntimeFnId::ArrayUnshift)
+                | RuntimeCallTarget::ProfiledFunction { target: RuntimeFnId::ArrayUnshift, .. }
+            ))
+        ));
+    let compare = matches!(ty, PhpType::Object(_)) && matches!(first.op, Op::StrictEq | Op::StrictNotEq);
+    let acquire = !matches!(ty, PhpType::Object(_)) && first.op == Op::Acquire;
+    if !(reload || compare || acquire) { return false; }
+    if function.blocks.iter().any(|block| block.terminator.as_ref()
+        .is_some_and(|term| term.used_values().contains(&result))) { return false; }
+    function.instructions.iter().filter(|inst| inst.operands.contains(&result)).all(|inst| {
+        std::ptr::eq(inst, first) || (acquire && inst.op == Op::Acquire) || (reload && inst.op == Op::Release)
+    })
 }
 
 /// Lowers `LoadLocalRefCellPtr`: reads the raw managed-cell pointer from a ref-cell owner slot.

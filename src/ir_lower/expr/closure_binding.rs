@@ -146,11 +146,25 @@ pub(super) fn lower_static_closure_bind(
         ctx.builder.value_php_type(closure.value).codegen_repr(),
         PhpType::Mixed | PhpType::Union(_)
     ) {
-        let mut operands = vec![closure.value];
-        operands.extend(args.iter().skip(1).map(|arg| lower_expr(ctx, arg).value));
+        // Magician borrows the argument pack. Keep each temporary alive across
+        // subsequent arguments and the bridge, including exceptional exits.
+        let result = prepublish_call_result(ctx, &PhpType::Mixed, expr.span);
+        let mut operands = Vec::with_capacity(args.len());
+        let mut owners = Vec::new();
+        for (index, arg) in args.iter().enumerate() {
+            let value = if index == 0 { closure } else { lower_expr(ctx, arg) };
+            let (value, owner) = root_owned_call_operand(ctx, value, arg.span);
+            operands.push(value.value);
+            if let Some(owner) = owner { owners.push(owner); }
+        }
         let data = ctx.intern_string("Closure::bind");
-        return ctx.emit_value(Op::EvalStaticMethodCall, operands, Some(Immediate::Data(data)),
+        let bound = ctx.emit_value(Op::EvalStaticMethodCall, operands, Some(Immediate::Data(data)),
             PhpType::Mixed, Op::EvalStaticMethodCall.default_effects(), Some(expr.span));
+        stage_call_result(ctx, result.as_ref(), bound, expr.span);
+        for owner in owners.into_iter().rev() {
+            retire_owned_call_operand(ctx, owner, expr.span);
+        }
+        return take_prepublished_call_result(ctx, result, bound, expr.span);
     }
     lower_native_closure_rebinding(ctx, &args[0], closure, args.get(1), args.get(2), true, expr)
 }
