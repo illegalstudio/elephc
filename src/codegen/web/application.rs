@@ -98,6 +98,8 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     emitter.label_global(&end);
     abi::emit_frame_prologue(emitter, 64);
     cleanup.begin(emitter);
+    // An open scope suspends the collector, and the routine below collects the request's cycles.
+    cleanup.finish(emitter);
     cleanup.call(emitter, REQUEST_CLEANUP, false);
     // The system logger a request opened closes with that request, as php-src's request
     // shutdown does since GH-24308, after the destructors that may still have logged.
