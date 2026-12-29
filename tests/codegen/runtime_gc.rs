@@ -223,6 +223,7 @@ mod boxed_array_membership;
 mod boxed_array_spread;
 mod boxed_array_map;
 mod boxed_array_reduce;
+mod array_walk_writes;
 mod boxed_array_walk;
 mod boxed_array_aggregates;
 mod boxed_array_multisort;

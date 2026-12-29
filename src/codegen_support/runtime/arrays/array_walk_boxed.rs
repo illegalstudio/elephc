@@ -7,6 +7,7 @@
 //! Key details:
 //! - The helper consumes one callback descriptor and roots the caller's separated source cell.
 //! - Every visited entry is detached before exposing its storage through an invoker ref marker.
+//! - An entry shared with a PHP reference is visited through its managed reference cell.
 //! - Recursive mode descends through actual runtime array tags and preserves each logical key.
 //! - Partially built callback arguments remain owned by the outer exception boundary.
 //! - Active entry borrows are registered across visible native callbacks and restored on unwind.
@@ -197,6 +198,7 @@ fn emit_visitor(emitter: &mut Emitter) {
     abi::store_at_offset(emitter, key_lo, VISIT_KEY_LO);
     abi::store_at_offset(emitter, key_hi, VISIT_KEY_HI);
     abi::store_at_offset(emitter, entry, VISIT_ENTRY);
+    follow_reference_entry(emitter, entry);
 
     let scratch = scratch_reg(emitter);
     abi::load_at_offset(emitter, scratch, VISIT_ENTRY);
@@ -270,6 +272,29 @@ fn emit_visitor(emitter: &mut Emitter) {
     emitter.label("__rt_array_walk_boxed_visit_return");
     abi::emit_frame_restore(emitter, VISIT_FRAME);
     abi::emit_return(emitter);
+}
+
+/// Points the visit at the shared cell of an entry that belongs to a PHP reference set.
+///
+/// Such an entry holds a managed reference cell, and the cell's first word owns the boxed value.
+/// Visiting the cell lets the callback write through the reference, as PHP does; treating the
+/// cell itself as the boxed value corrupted the entry.
+fn follow_reference_entry(emitter: &mut Emitter, entry: &str) {
+    let result = abi::int_result_reg(emitter);
+    load_indirect_at(emitter, result, entry, 16);
+    ins(
+        emitter,
+        &format!("cmp x0, #{INVOKER_ARG_REF_CELL_TAG}"),
+        &format!("cmp rax, {INVOKER_ARG_REF_CELL_TAG}"),
+    );
+    ins(
+        emitter,
+        "b.ne __rt_array_walk_boxed_visit_entry_ready",
+        "jne __rt_array_walk_boxed_visit_entry_ready",
+    );
+    load_indirect(emitter, result, entry);
+    abi::store_at_offset(emitter, result, VISIT_ENTRY);
+    emitter.label("__rt_array_walk_boxed_visit_entry_ready");
 }
 
 /// Rejects descriptor kinds whose callback body is not visible to native escape guards.
@@ -589,6 +614,8 @@ mod tests {
                 format!("mov x0, #{INVOKER_ARG_REF_CELL_TAG}")
             };
             assert!(asm.contains(&marker), "{name}");
+            let entry_ready = asm.find("__rt_array_walk_boxed_visit_entry_ready:").unwrap();
+            assert!(promote < entry_ready && entry_ready < detach, "{name}: reference entries resolve first");
             assert!(asm.contains("__rt_callable_descriptor_release"), "{name}");
             assert!(asm.contains("__rt_decref_any"), "{name}");
             assert!(asm.contains("__rt_exception_chain"), "{name}");

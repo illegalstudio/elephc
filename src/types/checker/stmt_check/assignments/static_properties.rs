@@ -27,7 +27,7 @@ struct StaticPropertyAssignmentTarget {
 
 /// Gives an inferred static array a boxed PHP contract before nested write-context traversal.
 /// Concrete child reads otherwise detach boxes, and homogeneous children reject legal writes.
-pub(super) fn promote_static_nested_write_root(
+pub(crate) fn promote_static_nested_write_root(
     checker: &mut Checker, target: &Expr, span: Span,
 ) -> Result<(), CompileError> {
     let mut root = target;

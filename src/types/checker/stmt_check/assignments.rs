@@ -17,6 +17,8 @@ mod store_narrowing;
 
 pub(in crate::types::checker) use arrays::expr_is_string_offset_target;
 
+pub(in crate::types::checker) use static_properties::promote_static_nested_write_root;
+
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind, NESTED_APPEND_TEMP_PREFIX};
 use crate::types::{normalized_array_key_type, PhpType, TypeEnv};

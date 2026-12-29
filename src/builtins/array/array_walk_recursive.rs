@@ -25,11 +25,18 @@ builtin! {
 
 /// Validates the array and callback arguments for an `array_walk_recursive` call.
 ///
-/// Infers the array and checks the callback contextually against its element type, adding the
+/// Infers the array and checks the callback contextually against its element type, or against
+/// any value when the elements are arrays: the callback then receives their leaves. Adds the
 /// array's key type as a second parameter when the callback is known to accept it.
 /// Arity (exactly 2) is pre-validated by the registry. Returns `Ok(PhpType::Bool)`.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let arr_ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
+    let arr_ty =
+        crate::types::checker::builtins::array_walk_source_type(cx.checker, cx.args, arr_ty, cx.env);
+    let arr_ty = match crate::types::checker::builtins::array_element_type(&arr_ty) {
+        PhpType::Array(_) | PhpType::AssocArray { .. } => PhpType::php_array(),
+        _ => arr_ty,
+    };
     crate::types::checker::builtins::check_array_walk_callback_builtin_call(
         cx.checker,
         &cx.args[1],

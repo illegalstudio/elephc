@@ -595,8 +595,8 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `array_map()` | `array_map($callback, $arr): array` | Apply callback to each element |
 | `array_filter()` | `array_filter($arr, $callback = null, $mode = 0): array` | Preserve keys and values accepted by the callback; omitted/null callbacks remove empty values |
 | `array_reduce()` | `array_reduce($arr, $callback, $init): int` | Reduce to single value |
-| `array_walk()` | `array_walk($arr, $callback): bool` | Call a callback on each element. Boxed PHP arrays support writable value references and keys, subject to the reference-escape restrictions below. |
-| `array_walk_recursive()` | `array_walk_recursive($arr, $callback): bool` | Apply a callback to non-array leaves. The concrete-array path requires homogeneous scalar leaves and passes values without keys. The boxed PHP-array path supports writable leaf references and keys, subject to the restrictions below. |
+| `array_walk()` | `array_walk($arr, $callback): bool` | Call a callback on each element. A callback can take the value by reference to change the array, subject to the restrictions below. |
+| `array_walk_recursive()` | `array_walk_recursive($arr, $callback): bool` | Apply a callback to non-array leaves. A callback can take the leaf by reference to change the array, subject to the restrictions below. |
 | `array_find()` | `array_find($arr, $callback): mixed` | (PHP 8.4) Returns the first element for which `$callback($value)` is truthy, or `null` if none match. |
 | `array_find_key()` | `array_find_key($arr, $callback): int\|string\|null` | (PHP 8.4) Returns the key of the first element for which `$callback($value, $key)` is truthy, or `null` if none match. |
 | `array_any()` | `array_any($arr, $callback): bool` | (PHP 8.4) `true` if `$callback($value)` is truthy for at least one element. |
@@ -798,9 +798,18 @@ renumber it back into a list, as PHP does. Unpacking it (`f(...$a)`), `vprintf()
 `array_diff()` and `array_intersect()` still renumber the keys they keep.
 
 `array_walk()` passes each key to a callback that declares a second parameter, on a packed list
-and on an int-keyed hash alike. On a concrete local array, a callback that assigns through its
-first parameter (`function (&$value, $key)`) still does not write the value back into the array;
-a boxed PHP array (an `array` parameter, for example) does.
+and on an int-keyed hash alike. A callback that takes its value by reference
+(`function (&$value, $key)`) changes the array, whether it is a local, `static` or global variable,
+a property, or an element of another array. The array can hold any element type afterwards, so from
+that call on the variable is stored like a declared `array`. Three cases differ from PHP:
+
+- A variable that already shares a typed list with another reference (`$r = &$a;`) cannot be walked
+  by a callback that takes its value by reference. This is a compile error. Walk the array before
+  taking the reference, or use `foreach ($a as &$value)`.
+- If the compiler cannot tell which function such a shared variable is walked with, the call
+  compiles, and changes made by the callback are lost.
+- When the array is a property or an element and the callback throws, the changes made before the
+  exception are lost. A walked variable keeps them.
 
 `usort()` and `uasort()` sort arrays of **objects** as well as scalars. The comparator receives each element as its object handle, so an unannotated comparator's parameters are typed from the array element automatically — `usort($items, fn($a, $b) => $a->weight <=> $b->weight)` works without writing `($a, $b)` type hints, and `usort($dates, fn($a, $b) => $a <=> $b)` over `DateTime`/`DateTimeImmutable` compares by instant. Explicit hints (`function (Item $a, Item $b)`) are equally accepted. `usort()` also sorts arrays of **strings**: `usort($words, fn($a, $b) => strlen($a) <=> strlen($b))` reorders the string array in place, keeps elements the comparator reports equal in their original relative order, and renumbers the keys from zero like PHP. `uasort()` and `uksort()` over a string array still report a clear unsupported-feature error, because they must preserve the original key association.
 

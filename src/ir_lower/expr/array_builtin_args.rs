@@ -717,8 +717,14 @@ fn lower_planned_builtin_call_args(
             }
             operands
         }
-        _ if canonical == "array_walk" => {
-            lower_array_walk_args(ctx, sig, args)
+        _ if matches!(canonical.as_str(), "array_walk" | "array_walk_recursive")
+            && written_array_walk_local(ctx, args).is_some() =>
+        {
+            let local = written_array_walk_local(ctx, args).expect("checked by the guard");
+            lower_writing_array_walk_args(ctx, &canonical, sig, args, local)
+        }
+        _ if matches!(canonical.as_str(), "array_walk" | "array_walk_recursive") => {
+            lower_array_walk_args(ctx, &canonical, sig, args)
         }
         _ if matches!(canonical.as_str(), "array_slice" | "array_pad") => {
             let mut operands = if args.iter().any(is_spread_arg) {

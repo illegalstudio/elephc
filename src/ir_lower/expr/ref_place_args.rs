@@ -859,6 +859,7 @@ pub(super) fn lower_builtin_ref_place_call(
             } else {
                 ref_param_binding(&sig, *index, arg).is_some_and(|(param_index, place)| {
                     is_array_place(ctx, place, &sig.params[param_index].1)
+                        || is_boxed_walk_element(ctx, canonical, place)
                 })
             }
         })
@@ -878,8 +879,27 @@ pub(super) fn lower_builtin_ref_place_call(
             }
         } else { ref_param_place(&sig, index, arg)? };
         let place = stabilize_place(ctx, place_arg);
-        let read = lower_expr(ctx, &place);
-        let value_type = normalize_value_php_type(ctx.builder.value_php_type(read.value));
+        let mut read = lower_expr(ctx, &place);
+        let mut value_type = normalize_value_php_type(ctx.builder.value_php_type(read.value));
+        if walk_writes_place(ctx, canonical, place_arg)
+            && matches!(value_type.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
+        {
+            let boxed = ctx.emit_owned_value(
+                Op::MixedBox, vec![read.value], None, PhpType::Mixed,
+                Op::MixedBox.default_effects(), Some(place_arg.span),
+            );
+            crate::ir_lower::ownership::release_if_owned(ctx, read, Some(place_arg.span));
+            read = boxed;
+            value_type = PhpType::Mixed;
+        } else if is_boxed_walk_element(ctx, canonical, place_arg) {
+            // The walker writes through the box, which copies of the container still share.
+            let copy = ctx.emit_owned_value(
+                Op::MixedClone, vec![read.value], None, PhpType::Mixed,
+                Op::MixedClone.default_effects(), Some(place_arg.span),
+            );
+            crate::ir_lower::ownership::release_if_owned(ctx, read, Some(place_arg.span));
+            read = copy;
+        }
         let temp = ctx.declare_synthetic_php_local(value_type.clone());
         ctx.store_local(&temp, read, value_type.clone(), Some(place_arg.span));
         let variable = Expr::new(ExprKind::Variable(temp.clone()), place_arg.span);
@@ -963,6 +983,44 @@ pub(super) fn lower_builtin_ref_place_call(
         }
     }
     Some(result)
+}
+
+/// Returns whether a walk's callback may write to this typed element or property, so the array
+/// must be staged boxed: the callback can store any type, and only the boxed walker writes.
+fn walk_writes_place(ctx: &LoweringContext<'_, '_>, canonical: &str, place: &Expr) -> bool {
+    is_array_walk(canonical)
+        && ctx.boxed_reference_promotion_is_authorized(
+            crate::types::checker::builtins::WALKED_PLACE,
+            place.span,
+        )
+}
+
+/// Returns whether a walk's array is an element its container stores boxed. The walker cannot
+/// publish through an element's reference cell, so the element is staged and written back.
+/// An outermost container known to be an object is left out: its `offsetSet()` must not run.
+fn is_boxed_walk_element(ctx: &LoweringContext<'_, '_>, canonical: &str, place: &Expr) -> bool {
+    if !is_array_walk(canonical)
+        || !matches!(place.kind, ExprKind::ArrayAccess { .. })
+        || super::call_arg_coercion::is_native_selection_reference_argument(ctx, place)
+        || static_place_type(ctx, place).is_some_and(|ty| ty.codegen_repr() != PhpType::Mixed)
+    {
+        return false;
+    }
+    let mut root = place;
+    while let ExprKind::ArrayAccess { array, .. } = &root.kind {
+        root = array;
+    }
+    static_place_type(ctx, root).is_some_and(|ty| {
+        matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Array(_) | PhpType::AssocArray { .. })
+    })
+}
+
+/// Returns whether a call names `array_walk()` or `array_walk_recursive()`.
+fn is_array_walk(canonical: &str) -> bool {
+    matches!(
+        crate::names::php_symbol_key(canonical.trim_start_matches('\\')).as_str(),
+        "array_walk" | "array_walk_recursive"
+    )
 }
 
 /// Releases one hidden reference/snapshot local after its write-back path is done.

@@ -438,12 +438,13 @@ fn plain_variable(arg: &Expr) -> Option<Expr> {
 
 /// Lowers `array_walk` operands without changing the receiver's type.
 ///
-/// A packed list goes to the keyed walker, which passes each value and its key. An int-keyed
-/// hash is boxed into a hidden temporary, so the boxed walker visits its entries in order while
-/// the local stays the hash. A callback that assigns through its first parameter writes into
-/// the value it was passed, not into the array.
+/// A list of integers or booleans goes to the typed walker, which passes each value and its key.
+/// Any other array is boxed into a hidden temporary for the boxed walker, while the local keeps
+/// its type. The checker sends callbacks that write to `lower_writing_array_walk_args`, so what
+/// the callback assigns to its first parameter does not have to reach the array from here.
 pub(super) fn lower_array_walk_args(
     ctx: &mut LoweringContext<'_, '_>,
+    canonical: &str,
     sig: Option<&FunctionSig>,
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
@@ -459,23 +460,128 @@ pub(super) fn lower_array_walk_args(
     }
     bound.sort_by_key(|(slot, _)| *slot);
     let mut operands: Vec<_> = bound.into_iter().map(|(_, value)| value).collect();
-    box_int_keyed_hash_operand(ctx, Some(sig), args, &mut operands);
-    // The boxed walker writes the cell back, so the box has to live in a slot. A hidden
-    // temp keeps that slot off `$a`, which stays the int-keyed hash.
-    if let Some(boxed) = operands.first().copied() {
-        if ctx.builder.value_php_type(boxed).codegen_repr() == PhpType::Mixed
-            && ctx.builder.value_defining_op(boxed) == Some(Op::MixedBox)
-        {
-            let span = args.first().map(|arg| arg.span).unwrap_or(crate::span::Span::dummy());
-            let temp = ctx.declare_hidden_temp(PhpType::Mixed);
-            ctx.store_local(
-                &temp,
-                lowered_value_from_id(ctx, boxed),
-                PhpType::Mixed,
-                Some(span),
-            );
-            operands[0] = ctx.load_local(&temp, Some(span)).value;
+    let recursive = canonical == "array_walk_recursive";
+    let receiver = plan.iter().find(|(slot, _)| *slot == 0).map(|(_, arg)| walked_place(arg));
+    if let (Some(array), Some(place)) = (operands.first().copied(), receiver) {
+        if walk_needs_boxed_array(&ctx.builder.value_php_type(array), recursive) {
+            operands[0] = box_walked_array(ctx, array, place);
         }
+    }
+    operands
+}
+
+/// Returns the expression an argument passes, without its name, `&` or `@`.
+fn walked_place(arg: &Expr) -> &Expr {
+    let mut place = arg;
+    while let ExprKind::NamedArg { value, .. }
+    | ExprKind::Reference(value)
+    | ExprKind::ErrorSuppress(value) = &place.kind
+    {
+        place = value;
+    }
+    place
+}
+
+/// Returns whether a typed array can only be visited by the boxed walker.
+fn walk_needs_boxed_array(ty: &PhpType, recursive: bool) -> bool {
+    match ty.codegen_repr() {
+        PhpType::AssocArray { .. } => true,
+        PhpType::Array(element) => {
+            recursive || !matches!(element.codegen_repr(), PhpType::Int | PhpType::Bool | PhpType::Never)
+        }
+        _ => false,
+    }
+}
+
+/// Boxes a walked array in a hidden temporary and returns the value loaded from it.
+///
+/// A variable is read again, because the callback argument can have replaced its array. The
+/// boxed walker writes its cell back, so the box has to live in a slot.
+fn box_walked_array(
+    ctx: &mut LoweringContext<'_, '_>,
+    array: crate::ir::ValueId,
+    place: &Expr,
+) -> crate::ir::ValueId {
+    let span = Some(place.span);
+    let mut source = lowered_value_from_id(ctx, array);
+    if let ExprKind::Variable(name) = &place.kind {
+        let fresh = ctx.load_local(name, span);
+        crate::ir_lower::ownership::release_if_owned(ctx, source, span);
+        source = fresh;
+    }
+    let boxed = ctx.emit_owned_value(
+        Op::MixedBox,
+        vec![source.value],
+        None,
+        PhpType::Mixed,
+        Op::MixedBox.default_effects(),
+        span,
+    );
+    crate::ir_lower::ownership::release_if_owned(ctx, source, span);
+    let temp = ctx.declare_hidden_temp(PhpType::Mixed);
+    ctx.store_local(&temp, boxed, PhpType::Mixed, span);
+    ctx.load_local(&temp, span).value
+}
+
+/// Returns the name and position of a walked variable whose callback may write to it, when the checker
+/// approved giving it boxed storage.
+pub(super) fn written_array_walk_local(
+    ctx: &LoweringContext<'_, '_>,
+    args: &[Expr],
+) -> Option<(String, Span)> {
+    args.iter().find_map(|arg| {
+        let place = walked_place(arg);
+        let ExprKind::Variable(name) = &place.kind else { return None; };
+        ctx.boxed_reference_promotion_is_authorized(name, place.span)
+            .then(|| (name.clone(), place.span))
+    })
+}
+
+/// Lowers a walk whose callback may write, giving the array boxed storage.
+///
+/// The boxed walker hands the callback a reference to each element and publishes the array back.
+/// A local that already shares a typed reference cell cannot be boxed, because its other names
+/// would keep reading the typed layout, so that call is refused instead of losing the writes.
+pub(super) fn lower_writing_array_walk_args(
+    ctx: &mut LoweringContext<'_, '_>,
+    canonical: &str,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+    (name, span): (String, Span),
+) -> Vec<crate::ir::ValueId> {
+    let Some(sig) = sig else {
+        return lower_args(ctx, args);
+    };
+    // Bound like an `array &$a` argument, a local is boxed in its own slot. A reference cell
+    // would also change how an earlier `foreach` by reference finds the array. A global keeps
+    // its boxed symbol storage, which only the `mixed` parameter's promotion can reach.
+    let mut sig = sig.clone();
+    if !ctx.local_uses_global_storage(&name) {
+        if let Some((_, ty)) = sig.params.first_mut() {
+            *ty = PhpType::php_array();
+        }
+    }
+    let sig = &sig;
+    let operands = match plan_key_sort_args(sig, args) {
+        Some(plan) => {
+            let mut bound: Vec<_> = plan
+                .iter()
+                .map(|(slot, arg)| (*slot, lower_arg_with_signature(ctx, sig, *slot, arg)))
+                .collect();
+            bound.sort_by_key(|(slot, _)| *slot);
+            bound.into_iter().map(|(_, value)| value).collect()
+        }
+        None => lower_args_with_signature(ctx, Some(sig), args),
+    };
+    let boxed = operands.first().is_some_and(|array| {
+        ctx.builder.value_php_type(*array).codegen_repr() == PhpType::Mixed
+    });
+    if !boxed {
+        crate::ir_lower::diagnostics::refuse(span, &format!(
+            "{canonical}() cannot pass the elements of this array by reference: the variable shares \
+             typed storage with another reference. Walk the array before taking the reference, or \
+             use `foreach` by reference",
+        ));
     }
     operands
 }

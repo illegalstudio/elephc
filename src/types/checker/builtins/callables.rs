@@ -1234,7 +1234,13 @@ fn check_callback_builtin_call_in_engine_frame(
     }
 
     let callback_ty = checker.infer_type(callback, env)?;
-    if (matches!(label, "array_map() callback" | "array_filter() callback")
+    if (matches!(
+            label,
+            "array_map() callback"
+                | "array_filter() callback"
+                | "array_walk() callback"
+                | "array_walk_recursive() callback"
+        )
         || is_keyed_array_predicate_callback(label)
         || is_set_comparator_callback(label))
         && matches!(callback_ty.codegen_repr(), PhpType::Mixed | PhpType::Callable | PhpType::Void)
@@ -2347,23 +2353,62 @@ fn user_callback_accepts_walk_key(checker: &Checker, name: &str) -> bool {
             .is_some_and(|decl| decl.params.len() >= 2 || decl.variadic.is_some())
 }
 
-/// Reports whether the callback assigns through its first parameter.
+/// Reports whether the callback is known to assign through its first parameter.
 fn callback_first_param_is_by_ref(checker: &Checker, callback: &Expr, env: &TypeEnv) -> bool {
+    callback_first_param_by_ref(checker, callback, env).unwrap_or(false)
+}
+
+/// Returns whether the callback takes its first parameter by reference, `None` when the
+/// callable it names is not known here.
+pub(super) fn callback_first_param_by_ref(
+    checker: &Checker,
+    callback: &Expr,
+    env: &TypeEnv,
+) -> Option<bool> {
+    let by_ref = |sig: &FunctionSig| sig.ref_params.first().copied().unwrap_or(false);
     match &callback.kind {
-        ExprKind::Closure { params, .. } => {
-            params.first().is_some_and(|(_, _, _, by_ref)| *by_ref)
+        ExprKind::Closure { params, variadic_by_ref, .. } => {
+            Some(params.first().map_or(*variadic_by_ref, |(_, _, _, by_ref)| *by_ref))
         }
-        ExprKind::StringLiteral(name) => user_callback_first_param_is_by_ref(checker, name),
+        ExprKind::StringLiteral(name) => match name.split_once("::") {
+            Some((class_name, method)) => {
+                class_method_signature(checker, class_name, method, true).map(by_ref)
+            }
+            None => named_callback_first_param_by_ref(checker, name),
+        },
         ExprKind::FirstClassCallable(CallableTarget::Function(name)) => {
-            user_callback_first_param_is_by_ref(checker, name.as_str())
+            named_callback_first_param_by_ref(checker, name.as_str())
         }
-        ExprKind::FirstClassCallable(target) => first_class_method_signature(checker, target, env)
-            .is_some_and(|sig| sig.ref_params.first().copied().unwrap_or(false)),
-        ExprKind::Variable(name) => checker
-            .callable_sigs
-            .get(name)
-            .is_some_and(|sig| sig.ref_params.first().copied().unwrap_or(false)),
-        _ => false,
+        ExprKind::FirstClassCallable(target) => {
+            first_class_method_signature(checker, target, env).map(by_ref)
+        }
+        ExprKind::Variable(name) => checker.callable_sigs.get(name).map(by_ref),
+        ExprKind::ArrayLiteral(items) => {
+            let [receiver, method] = items.as_slice() else { return None; };
+            let ExprKind::StringLiteral(method) = &method.kind else { return None; };
+            match &receiver.kind {
+                ExprKind::StringLiteral(class_name) => {
+                    class_method_signature(checker, class_name, method, true)
+                }
+                ExprKind::This => {
+                    class_method_signature(checker, checker.current_class.as_deref()?, method, false)
+                }
+                ExprKind::Variable(name) => match env.get(name)?.codegen_repr() {
+                    PhpType::Object(class_name) => {
+                        class_method_signature(checker, &class_name, method, false)
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+            .map(by_ref)
+        }
+        ExprKind::Assignment { value, .. } => callback_first_param_by_ref(checker, value, env),
+        ExprKind::Ternary { then_expr, else_expr, .. } => {
+            let then_ref = callback_first_param_by_ref(checker, then_expr, env)?;
+            Some(callback_first_param_by_ref(checker, else_expr, env)? || then_ref)
+        }
+        _ => None,
     }
 }
 
@@ -2423,19 +2468,19 @@ fn class_method_signature<'a>(
     }
 }
 
-/// Reports whether a named user function assigns through its first parameter.
-fn user_callback_first_param_is_by_ref(checker: &Checker, name: &str) -> bool {
+/// Returns whether a named function takes its first parameter by reference, `None` when no
+/// user function or builtin has that name.
+fn named_callback_first_param_by_ref(checker: &Checker, name: &str) -> Option<bool> {
     let canonical = checker
         .canonical_function_name_folded(name)
         .unwrap_or_else(|| name.trim_start_matches('\\').to_string());
-    checker
-        .functions
-        .get(canonical.as_str())
-        .is_some_and(|sig| sig.ref_params.first().copied().unwrap_or(false))
-        || checker
-            .fn_decls
-            .get(canonical.as_str())
-            .is_some_and(|decl| decl.ref_params.first().copied().unwrap_or(false))
+    let resolved = checker.functions.get(canonical.as_str()).map(|sig| &sig.ref_params);
+    let declared = checker.fn_decls.get(canonical.as_str()).map(|decl| &decl.ref_params);
+    if resolved.is_none() && declared.is_none() {
+        let builtin = crate::builtins::registry::lookup(&php_symbol_key(canonical.as_str()))?;
+        return Some(builtin.ref_params.first().copied().unwrap_or(false));
+    }
+    Some([resolved, declared].into_iter().flatten().any(|refs| refs.first().copied().unwrap_or(false)))
 }
 
 /// Reports whether a resolved callable signature can consume the walk key argument.

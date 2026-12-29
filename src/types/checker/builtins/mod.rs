@@ -9,6 +9,8 @@
 //! - Builtin names must flow through the catalog so case-insensitive lookup and namespace fallback stay coherent.
 
 pub(crate) mod arg_type_checks;
+mod array_walk;
+pub(crate) use array_walk::{array_walk_source_type, WALKED_PLACE};
 pub(crate) mod arrays;
 mod callables;
 pub(crate) use callables::callback_dummy_arg_for_type;
@@ -307,6 +309,9 @@ impl Checker {
                         )
                     ) {
                         self.promote_array_property_reference_slot(arg, env, true)?;
+                    }
+                    if index == 0 && matches!(builtin_key.as_str(), "array_walk" | "array_walk_recursive") {
+                        self.prepare_array_walk_receiver(args, arg, can_widen_local, span, env)?;
                     }
                     // A mixed reference can replace a guarded value and require a wider cell.
                     // Publish the same storage transition as an ordinary mixed-reference call.

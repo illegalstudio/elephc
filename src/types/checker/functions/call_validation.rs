@@ -707,7 +707,7 @@ impl Checker {
     }
 
     /// Resolves a stable declared property without changing its storage representation.
-    pub(super) fn ref_property_slot_addressability(
+    pub(crate) fn ref_property_slot_addressability(
         &mut self,
         object: &Expr,
         property: &str,

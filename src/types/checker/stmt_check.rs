@@ -19,7 +19,7 @@ mod switch_storage;
 pub(super) mod narrowing;
 pub(super) use narrowing::type_is_definitely_non_null;
 
-pub(super) use assignments::expr_is_string_offset_target;
+pub(super) use assignments::{expr_is_string_offset_target, promote_static_nested_write_root};
 
 use std::collections::HashSet;
 
