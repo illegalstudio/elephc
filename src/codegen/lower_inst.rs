@@ -399,6 +399,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
             objects::lower_dynamic_object_new_without_constructor_mixed(ctx, &inst)
         }
         Op::CallablePtr => builtins::pointers::lower_elephc_callable_ptr(ctx, &inst),
+        Op::CallableReceiver => callables::lower_callable_receiver(ctx, &inst),
         Op::NormalizeCallable => builtins::pointers::lower_elephc_normalize_callable(ctx, &inst),
         Op::PdoAdapterAddr => builtins::pointers::lower_elephc_pdo_adapter_addr(ctx, &inst),
         Op::DynamicClassIsAbstract => objects::lower_dynamic_class_is_abstract(ctx, &inst),
@@ -442,6 +443,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::LoadStaticLocal => static_locals::lower_load_static_local(ctx, &inst),
         Op::StoreStaticLocal => static_locals::lower_store_static_local(ctx, &inst),
         Op::InitStaticLocal => static_locals::lower_init_static_local(ctx, &inst),
+        Op::LoadStaticLocalRefCell => static_locals::lower_load_static_local_ref_cell(ctx, &inst),
         Op::StaticLocalUninitialized => {
             static_locals::lower_static_local_uninitialized(ctx, &inst)
         }

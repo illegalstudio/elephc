@@ -278,6 +278,9 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     abi::emit_call_label(emitter, "__rt_time_limit_release");
     abi::emit_call_label(emitter, "__rt_assert_reset");
     abi::emit_call_label(emitter, "__rt_highlight_release");
+    // php-src closes the system logger a request opened, and frees the `openlog()` prefix,
+    // after the request's last destructors: the cycles collected above may still log.
+    abi::emit_call_label(emitter, "__rt_syslog_release");
     // `{main}` binds the startup `assert.callback` again for each request, and the previous
     // binding lives in the heap arena reset below: release it while its pointers are valid.
     abi::emit_call_label(emitter, "__rt_assert_callback_release_startup");
@@ -1042,7 +1045,14 @@ fn emit_static_local_reset(
 
     if !forget {
         emit_mark_root_released(emitter);
-        emit_take_symbol_owner(emitter, &record.symbol, &ty);
+        if record.is_ref_cell {
+            // The slot owns a managed cell, whatever type its payload has.
+            let cell = abi::int_result_reg(emitter);
+            abi::emit_load_symbol_to_reg(emitter, cell, &record.symbol, 0);
+            abi::store_at_offset(emitter, cell, ROOTS_TAKEN_OWNER_SLOT);
+        } else {
+            emit_take_symbol_owner(emitter, &record.symbol, &ty);
+        }
     }
     // Zero the 16-byte value slot and the init marker so the initializer re-runs. This happens
     // before the release below: a destructor that stores into this same static then publishes a
@@ -1051,7 +1061,12 @@ fn emit_static_local_reset(
     abi::emit_store_zero_to_symbol(emitter, &record.symbol, 8);
     abi::emit_store_zero_to_symbol(emitter, &record.init_symbol, 0);
     if !forget {
-        emit_release_taken_owner(emitter, &ty);
+        if record.is_ref_cell {
+            abi::load_at_offset(emitter, abi::int_result_reg(emitter), ROOTS_TAKEN_OWNER_SLOT);
+            abi::emit_call_label(emitter, "__rt_reference_cell_release");
+        } else {
+            emit_release_taken_owner(emitter, &ty);
+        }
     }
 
     emitter.label(&skip_label);

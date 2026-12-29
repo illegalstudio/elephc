@@ -176,7 +176,13 @@ echo is_null($x);     // prints 1
 echo $x + 5;          // prints 5 (null → 0)
 echo $x . "hello";    // prints "hello" (null → "")
 $x = 42;              // reassignment from null works
+$x = null;            // so does null after a scalar
+var_dump($x);         // prints NULL
 ```
+
+An untyped local that held a scalar becomes `null` when a statement that always runs stores `null`
+in it. When only some paths store it (`if ($c) { $x = null; }`, `$x = $c ? 1 : null;`, or an earlier
+loop iteration), the local is stored as a boxed `mixed` value that keeps either one.
 
 ### Type Casting
 
@@ -599,10 +605,12 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
 - An element write on a local (`$a[k] = v`) fetches its receiver after the key and the value, as PHP does, whenever those operands can visibly write it: an assignment to the receiver or to an element of it, a by-reference argument or capture, `eval()`/`extract()`/`parse_str()`, or an explicit call when the receiver is a reference, a global or a static. A write made only by an implicit hook (a `__get`, `offsetGet` or `__toString` method, or a destructor) that reaches the receiver through `global`, `$GLOBALS` or a reference is not detected, and the element is written into the array the variable held before that operand ran.
 
 - `stream_get_meta_data()` reports the canonical `uri` `"php://memory"` / `"php://temp"` for those streams; PHP echoes the URL as written (`"php://temp/maxmemory:64"`, `"PHP://MEMORY"`). Ordinary file streams report an empty `uri`, and `tmpfile()` reports mode `"r+"` where PHP reports `"r+b"`.
+- A directory that fails to open through `dir()` is explained with the system's error message (`strerror(errno)`). PHP 8.5 takes the reason from the stream wrapper: `"X::dir_opendir" call failed` or `is not implemented` for a user wrapper, `not implemented` for `php://`, and, for an unknown scheme, a preceding `Unable to find the wrapper` warning. Tracked in [#3229](https://github.com/illegalstudio/elephc/issues/3229).
+- A stream context created inside `eval()` and returned to compiled code is named `stream` by `var_dump()` and `get_resource_type()` there, where PHP says `stream-context`, and `dir()` accepts any resource made inside `eval()` as its `$context`, because compiled code cannot tell an eval context from an eval file handle ([#3234](https://github.com/illegalstudio/elephc/issues/3234)).
 
 - `fopen()` of a runtime-built `php://filter/...` URL works in the reading modes only: opened for writing or with `+` it fails to open, while a literal URL opened that way still attaches its first filter at compile time. See [Run-time stream wrappers](./streams.md#run-time-stream-wrappers) for the remaining differences. An unknown `php://` name's second warning is the generic one rather than PHP's `fopen(php://name): Failed to open stream: operation failed`.
 
-- An override or interface implementation may append trailing optional parameters only to an instance method. PHP also accepts them on a static method, accepts an appended variadic, and accepts making an inherited required parameter optional; elephc rejects those overrides at compile time. A widened method called on a `mixed` or untyped receiver whose candidate classes disagree on the parameter count fails at run time with a member-call-on-`null` error; type the receiver with the parent class or interface instead.
+- An override or interface implementation may append trailing optional parameters only to an instance method. PHP also accepts them on a static method, and accepts an appended variadic; elephc rejects those overrides at compile time. Making an inherited required parameter optional is supported, except in a static or magic method (such as `__invoke()`) when that parameter is untyped or changes storage type (`int $a` to `?int $a = null`), or when the program uses `eval()`, a backtrace, or `func_get_args()` in that method. A widened method called on a `mixed` or untyped receiver whose candidate classes disagree on the parameter count fails at run time with a member-call-on-`null` error; type the receiver with the parent class or interface instead.
 
 - Appending through `__get()` for a missing or inaccessible ordinary property raises a catchable `Error` in compiled code and opaque `eval()`. This form needs a write fetch that preserves PHP's receiver destruction order. Use a declared array property or an existing dynamic entry instead. SimpleXML native properties use their supported native write-fetch protocol.
 

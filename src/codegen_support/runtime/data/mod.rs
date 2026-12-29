@@ -298,6 +298,7 @@ pub(crate) const CLOSURE_CLASS_NAME: &str = "Closure";
 /// Every entry is listed, subclasses included, because the `unserialize()` refusal must also
 /// recognize a class the program never declares, and so cannot walk its ancestry.
 pub(crate) const NOT_SERIALIZABLE_BUILTIN_CLASSES: &[&str] = &[
+    "Directory",
     "WeakReference",
     "WeakMap",
     "SensitiveParameterValue",
