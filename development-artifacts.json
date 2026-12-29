@@ -18,7 +18,9 @@
     },
     "4f536ebda94988f7b1dd02f721519ab07d53bfdb": {
       "first_seen": 1798572575,
-      "attempts": 0
+      "attempts": 0,
+      "last_observed": 1798572575,
+      "runs": []
     }
   },
   "completed": [
