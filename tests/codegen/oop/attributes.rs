@@ -3717,6 +3717,71 @@ echo $empty->label();
     assert_eq!(out, "XY:QR:LB:MN:OP:empty");
 }
 
+/// Verifies that `ReflectionClass::newInstance()` with a spread followed by a named argument
+/// compiles and binds correctly when the receiver is chosen at run time between two
+/// reflections (issue #3237): the arguments bind through the runtime descriptor container,
+/// and a non-public constructor still raises `ReflectionException`, not `Error`.
+#[test]
+fn test_reflection_class_new_instance_spread_named_on_runtime_receiver() {
+    let out = compile_and_run(
+        r#"<?php
+class ReflectRuntimeReceiver {
+    public function __construct(public int $x = 0, public int $y = 0) {}
+}
+class ReflectRuntimePrivate {
+    private function __construct() {}
+}
+$spread = $argc > 5 ? [] : [1];
+$point = new ReflectionClass("ReflectRuntimeReceiver");
+$reflection = $argc > 5 ? $point : new ReflectionClass("ReflectRuntimeReceiver");
+$p = $reflection->newInstance(...$spread, y: 2);
+echo $p->x, ",", $p->y, ":";
+$q = $reflection->newInstance(...$spread);
+echo $q->x, ",", $q->y, ":";
+$r = $reflection->newInstance(x: 9);
+echo $r->x, ",", $r->y, ":";
+$priv = $argc > 5 ? new ReflectionClass("ReflectRuntimePrivate") : new ReflectionClass("ReflectRuntimePrivate");
+try {
+    $priv->newInstance(...$spread, x: 1);
+} catch (Throwable $e) {
+    echo get_class($e), ": ", $e->getMessage();
+}
+"#,
+    );
+    assert_eq!(out, "1,2:1,0:9,0:ReflectionException: Access to non-public constructor of class ReflectRuntimePrivate");
+}
+
+/// The runtime-receiver spread+named binding must not depend on EIR optimization.
+#[test]
+fn test_reflection_class_new_instance_spread_named_on_runtime_receiver_no_ir_opt() {
+    without_ir_opt(test_reflection_class_new_instance_spread_named_on_runtime_receiver);
+}
+
+/// An unsupported `newInstanceArgs()` array shape in a value context compiles and reports its
+/// runtime fatal instead of panicking the compiler ("emit after terminator"); the builder is
+/// left in a fresh unreachable block after the `Fatal` (issue #3237).
+#[test]
+fn test_reflection_class_new_instance_args_unsupported_reports_fatal_not_panic() {
+    let out = compile_and_run_capture(
+        r#"<?php
+class ReflectUnsupportedArgs {
+    public function __construct(public int $x = 0) {}
+}
+function make_args(): array { return [3]; }
+$ref = new ReflectionClass("ReflectUnsupportedArgs");
+$p = $ref->newInstanceArgs(array_merge([], make_args()));
+echo $p->x;
+"#,
+    );
+    assert!(!out.success);
+    assert!(out.stdout.is_empty());
+    assert!(
+        out.stderr.contains("Fatal error: unsupported ReflectionClass::newInstanceArgs() argument array"),
+        "stderr was: {}",
+        out.stderr
+    );
+}
+
 /// Verifies that `ReflectionClass::newInstance()` accepts zero constructor
 /// arguments for classes with no-argument or absent constructors.
 #[test]

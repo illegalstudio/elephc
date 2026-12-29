@@ -290,19 +290,6 @@ pub(crate) fn constructor_signature_for_class_name<'a>(
         .and_then(|(_, class_info)| class_info.methods.get(&key))
 }
 
-/// Emits a runtime fatal for ReflectionClass newInstance argument forms not yet lowered.
-pub(super) fn lower_reflection_class_new_instance_unsupported(
-    ctx: &mut LoweringContext<'_, '_>,
-    expr: &Expr,
-) -> LoweredValue {
-    let result = lower_boxed_null(ctx, expr);
-    let message = ctx.intern_string(
-        "Fatal error: unsupported ReflectionClass::newInstance() argument forwarding\n",
-    );
-    ctx.builder.terminate(Terminator::Fatal { message });
-    result
-}
-
 /// Emits a runtime fatal for unsupported `newInstanceArgs()` argument-array forms.
 pub(super) fn lower_reflection_class_new_instance_args_unsupported(
     ctx: &mut LoweringContext<'_, '_>,
@@ -313,6 +300,7 @@ pub(super) fn lower_reflection_class_new_instance_args_unsupported(
         "Fatal error: unsupported ReflectionClass::newInstanceArgs() argument array\n",
     );
     ctx.builder.terminate(Terminator::Fatal { message });
+    leave_unsupported_unreachable(ctx);
     result
 }
 
@@ -326,7 +314,17 @@ pub(super) fn lower_reflection_class_new_instance_without_constructor_unsupporte
         "Fatal error: unsupported ReflectionClass::newInstanceWithoutConstructor() arguments\n",
     );
     ctx.builder.terminate(Terminator::Fatal { message });
+    leave_unsupported_unreachable(ctx);
     result
+}
+
+/// Moves the builder to a fresh unreachable block after a `Fatal` terminator: a value-context
+/// caller keeps emitting after an unsupported reflection call, and appending to a terminated
+/// block panics (issue #3237).
+fn leave_unsupported_unreachable(ctx: &mut LoweringContext<'_, '_>) {
+    let unreachable =
+        ctx.builder.create_named_block("reflection_unsupported_unreachable", Vec::new());
+    ctx.builder.position_at_end(unreachable);
 }
 
 /// Returns true when a method call targets the built-in `ReflectionClass::newInstance()`.
@@ -376,7 +374,7 @@ pub(super) fn is_reflection_class_construction_receiver(
     };
     matches!(
         php_symbol_key(class_name.trim_start_matches('\\')).as_str(),
-        "reflectionclass" | "reflectionobject"
+        "reflectionclass" | "reflectionobject" | "reflectionenum"
     )
 }
 

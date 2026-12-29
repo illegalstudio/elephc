@@ -78,6 +78,22 @@ pub(super) fn lower_untyped_descriptor_invoker_arg_container(
     lower_untyped_descriptor_invoker_arg_container_with_selections(ctx, args, &selections, span)
 }
 
+/// Builds the runtime binder container with every plain argument evaluated by value.
+///
+/// `ReflectionClass::newInstance*` forwards arguments by value (a by-reference constructor
+/// parameter gets php-src's "must be passed by reference, value given" warning), unlike
+/// `new $class(...)`, so caller variables must not be captured as reference markers here.
+pub(super) fn lower_untyped_descriptor_invoker_arg_container_by_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    args: &[Expr],
+    span: Span,
+) -> LoweredValue {
+    let selections: Vec<_> = (0..args.len()).map(|_| None).collect();
+    lower_untyped_descriptor_invoker_arg_container_with_selections_by_value(
+        ctx, args, &selections, span, true,
+    )
+}
+
 /// Reads selected passing modes before building a direct signature-unknown call's arguments.
 pub(super) fn lower_untyped_descriptor_invoker_arg_container_for_callable(
     ctx: &mut LoweringContext<'_, '_>, callback: &mut RootedDescriptorCallback,
@@ -92,12 +108,24 @@ fn lower_untyped_descriptor_invoker_arg_container_with_selections(
     ctx: &mut LoweringContext<'_, '_>, args: &[Expr],
     selections: &[Option<descriptor_native_selections::SelectionArgument>], span: Span,
 ) -> LoweredValue {
+    lower_untyped_descriptor_invoker_arg_container_with_selections_by_value(
+        ctx, args, selections, span, false,
+    )
+}
+
+/// Shared container builder; `by_value` evaluates plain arguments as values instead of
+/// reference markers (reflection construction mode).
+fn lower_untyped_descriptor_invoker_arg_container_with_selections_by_value(
+    ctx: &mut LoweringContext<'_, '_>, args: &[Expr],
+    selections: &[Option<descriptor_native_selections::SelectionArgument>], span: Span,
+    by_value: bool,
+) -> LoweredValue {
     if crate::types::call_args::has_named_args(args)
         || descriptor_args_need_runtime_unpack_keys(args)
     {
-        return lower_untyped_descriptor_invoker_hash_container(ctx, args, selections, span);
+        return lower_untyped_descriptor_invoker_hash_container(ctx, args, selections, span, by_value);
     }
-    lower_untyped_descriptor_invoker_indexed_container(ctx, args, selections, span)
+    lower_untyped_descriptor_invoker_indexed_container(ctx, args, selections, span, by_value)
 }
 
 /// Registers exceptional cleanup for an owning descriptor or argument container.
@@ -120,6 +148,7 @@ fn lower_untyped_descriptor_invoker_indexed_container(
     args: &[Expr],
     selections: &[Option<descriptor_native_selections::SelectionArgument>],
     span: Span,
+    by_value: bool,
 ) -> LoweredValue {
     let elem_ty = PhpType::Mixed;
     let array_ty = PhpType::Array(Box::new(elem_ty.clone()));
@@ -133,7 +162,7 @@ fn lower_untyped_descriptor_invoker_indexed_container(
     );
     let owner = publish_constructed_container(ctx, array, span);
     for (index, arg) in args.iter().enumerate() {
-        let value = lower_untyped_descriptor_arg_with_selection(ctx, arg, selections[index].as_ref());
+        let value = lower_untyped_descriptor_arg_with_selection_by_value(ctx, arg, selections[index].as_ref(), by_value);
         let array = load_published_container(
             ctx,
             owner,
@@ -159,6 +188,7 @@ fn lower_untyped_descriptor_invoker_hash_container(
     args: &[Expr],
     selections: &[Option<descriptor_native_selections::SelectionArgument>],
     span: Span,
+    by_value: bool,
 ) -> LoweredValue {
     let hash_ty = PhpType::AssocArray {
         key: Box::new(PhpType::Mixed),
@@ -178,7 +208,7 @@ fn lower_untyped_descriptor_invoker_hash_container(
         match &arg.kind {
             ExprKind::NamedArg { name, value } => {
                 let key = lower_string_literal(ctx, name, arg);
-                let value = lower_untyped_descriptor_arg_with_selection(ctx, value, selections[index].as_ref());
+                let value = lower_untyped_descriptor_arg_with_selection_by_value(ctx, value, selections[index].as_ref(), by_value);
                 bind_descriptor_unpack_named(ctx, &state, key, value, None, arg.span);
             }
             ExprKind::Spread(inner) => {
@@ -186,7 +216,7 @@ fn lower_untyped_descriptor_invoker_hash_container(
                 lower_descriptor_unpack_source(ctx, &state, source, arg.span, None);
             }
             _ => {
-                let value = lower_untyped_descriptor_arg_with_selection(ctx, arg, selections[index].as_ref());
+                let value = lower_untyped_descriptor_arg_with_selection_by_value(ctx, arg, selections[index].as_ref(), by_value);
                 bind_descriptor_unpack_positional(ctx, &state, value, None, arg.span);
             }
         }
@@ -198,13 +228,20 @@ fn lower_untyped_descriptor_invoker_hash_container(
 }
 
 /// Selects write context only for an XML argument whose resolved parameter binds by reference.
-fn lower_untyped_descriptor_arg_with_selection(
+/// `by_value` evaluates the argument as a plain value even when it is a caller variable (no
+/// reference marker).
+fn lower_untyped_descriptor_arg_with_selection_by_value(
     ctx: &mut LoweringContext<'_, '_>, arg: &Expr,
     selection: Option<&descriptor_native_selections::SelectionArgument>,
+    by_value: bool,
 ) -> LoweredValue {
     match selection {
-        Some(selection) => descriptor_native_selections::lower(ctx, arg, selection),
-        None => lower_untyped_descriptor_invoker_arg_value(ctx, arg),
+        Some(selection) if !by_value => descriptor_native_selections::lower(ctx, arg, selection),
+        _ if by_value => {
+            let value = lower_expr(ctx, arg);
+            coerce_descriptor_invoker_mixed_value(ctx, value, arg.span)
+        }
+        _ => lower_untyped_descriptor_invoker_arg_value(ctx, arg),
     }
 }
 

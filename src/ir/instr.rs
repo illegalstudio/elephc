@@ -271,6 +271,10 @@ pub enum Immediate {
     /// Marks `DynamicObjectNewMixed` as `ReflectionClass::newInstance()` rather than
     /// `new $class`, so constructor refusals raise `ReflectionException` instead of `Error`.
     ReflectionConstruction,
+    /// Marks `DynamicObjectNewMixed` as `ReflectionClass::newInstance()` whose arguments are
+    /// carried by a runtime container (a spread or a named argument the planner cannot resolve
+    /// statically): reflection refusal semantics combined with `new $class(...$args)` binding.
+    ReflectionConstructionContainer,
     /// Marks `NormalizeCallable` on a value declared `callable`: a runtime name it resolves is
     /// limited to user functions, static methods and the builtin names written as literals at
     /// declared callables (`Module::declared_callable_names`).
