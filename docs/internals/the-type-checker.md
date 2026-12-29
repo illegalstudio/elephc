@@ -725,6 +725,8 @@ The collector of an untyped by-value variadic follows the same rule for free fun
 
 A re-specialization can also change the callee's inferred return type. The free functions that call it were checked against the old one, so `src/types/checker/functions/resolution/return_readers.rs` walks them again, transitively; a caller whose body is still being walked repeats its own walk when it ends.
 
+The same file covers mutual recursion between functions without a return hint. While `ev()` is being walked, its provisional signature says `int`, and `od()`, resolved inside that walk, may infer its own return from it. Functions that read an incomplete signature are recorded, and are walked again when the completed return type is a different one. Include-loaded variant groups follow the same rule under their public name, and a group whose variants no longer agree after such a walk is refused with `Function variants for '...' must have identical signatures`.
+
 The same accumulation applies to instance-method and static-method parameters. Closure parameters specialize to the first observed argument type but do not widen to a union, so a closure invoked with incompatible argument types is rejected rather than coerced.
 
 A recursive call is a call site like any other, but it cannot re-specialize the function whose body is being walked. Its argument types are joined with the walk's parameter types instead (`Checker::in_flight_param_types`), and `resolve_function_signature` walks the body again with the joined types, so a `flat($v)` that receives both arrays and leaves gets a `Mixed` parameter and a return type that describes the leaves. Whatever type is inferred, the compiled body receives an untyped by-value parameter as a boxed `Mixed` cell (a callable parameter keeps its descriptor), and EIR call lowering coerces arguments to that cell through `user_function_call_signature`, never to the inferred type.
@@ -1091,6 +1093,7 @@ Large programs (thousands of classes) made several per-member scans of the whole
 - `method_impl_users_index`: the classes whose method table dispatches a given `(implementing class, method, is_static)` to that implementation, to which each checked body's inferred return is copied.
 - `property_sharers_index`: the classes sharing a `(property, declaring class)` slot, retyped together by a constructor argument.
 - `loop_storage_scope_spans`: the loop spans `loop_storage_types` holds for each scope, so re-walking a scope clears only its own loop contracts.
+- `nulled_scalar_locals`: under `--strict-locals`, the scalar type a local held before a `null` store retyped it to `null` or `mixed`, by scope and name. Later stores are still checked against that scalar, so the strict mode keeps its "cannot reassign" error.
 
 Builtin, function and folded-map lookups try the exact key before the case-insensitive scan.
 
