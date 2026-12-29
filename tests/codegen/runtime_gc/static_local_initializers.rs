@@ -1,6 +1,6 @@
 //! Purpose:
-//! Heap-debug regressions for function static locals: array values, and initializers with
-//! observable side effects.
+//! Heap-debug regressions for function static locals: array values, initializers with
+//! observable side effects, and concrete values stored into a boxed static.
 //!
 //! Called from:
 //! - `tests/codegen/runtime_gc.rs` in the codegen integration test suite.
@@ -11,8 +11,10 @@
 //!   the static first; PHP keeps that innermost value, so the outer one must be released.
 //! - An append can relocate the array through `__rt_array_grow`, so the static symbol must
 //!   receive the new pointer; otherwise it keeps the freed block and later calls read garbage.
+//! - Code after an `if` can be copied into both arms, so one arm stores a concrete string into
+//!   a static the other arm made Mixed. The string's owned copy must move into the box.
 
-use crate::support::compile_and_run_with_heap_debug;
+use crate::support::{compile_and_run_with_heap_debug, without_ir_opt};
 
 /// Static array initializers do not leak per call, and appends survive growth.
 #[test]
@@ -160,4 +162,48 @@ var_dump(pushed(), pushed());
         "static array caches leaked: {}",
         out.stderr
     );
+}
+
+/// Branch arms store concrete strings into a static whose slot another arm widened to Mixed.
+///
+/// The string arm failed to compile ("store_static_local assigning PHP type Str to static
+/// local $s with PHP type Mixed"). Literal, computed and call-result strings, arrays and
+/// objects go through both arms repeatedly, with the EIR optimizer on and off, so every store
+/// retires an occupant left by either arm.
+#[test]
+fn test_static_mixed_slot_boxes_concrete_values_stored_by_branch_arms() {
+    let source = r#"<?php
+function make(string $x): string { return $x . "!"; }
+function literal($q, mixed $z) { static $s; $n = $z; if ($q) { $n = "local"; } $s = $n; return $s; }
+function owned(int $q, mixed $z) { static $s; $n = $z; if ($q) { $n = "own" . $q; } $s = $n; return $s; }
+function called(int $q, mixed $z) { static $s = null; $n = $z; if ($q) { $n = make("p" . $q); } $s = $n; return $s; }
+function read(int $q, mixed $z) { static $s; $n = $z; if ($q) { $n = "r" . $q; } $s = $n; $s = $s; $t = $s; return "[{$s}]" . $t; }
+function cleared(int $q, mixed $z) { static $s = []; $n = $z; if ($q) { $n = "t" . $q; } $s = $n; $r = "<" . $s . ">"; $s = null; return $r; }
+function items(int $q, mixed $z) { static $s; $n = $z; if ($q) { $n = [$q, "e" . $q]; } $s = $n; return $s; }
+function boxed(int $q, mixed $z) { static $s; $n = $z; if ($q) { $n = new ArrayObject([$q]); } $s = $n; return $s; }
+echo literal(1, "a"), "|", literal(0, "b"), "|", literal(0, 7), "|", literal(1, 7), "\n";
+$total = 0;
+for ($i = 0; $i < 60; $i++) {
+    $q = $i % 3;
+    $total += strlen((string) literal($q, "a" . $i)) + strlen((string) literal($q, $i));
+    $total += strlen((string) owned($q, "zz" . $i)) + strlen((string) called($q, "b" . $i)) + strlen(read($q, "c" . $i)) + strlen(cleared($q, $i));
+    $r = items($q, "s" . $i);
+    $total += is_array($r) ? count($r) : strlen($r);
+    $r = boxed($q, "s" . $i);
+    $total += is_string($r) ? strlen($r) : count($r);
+}
+echo $total, "\n";
+"#;
+    let expected = "local|b|7|local\n1764\n";
+    let check = |mode: &str| {
+        let out = compile_and_run_with_heap_debug(source);
+        assert_eq!(out.stdout, expected, "ir-opt {mode}, stderr: {}", out.stderr);
+        assert!(
+            out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+            "ir-opt {mode}: static branch stores leaked: {}",
+            out.stderr
+        );
+    };
+    check("default");
+    without_ir_opt(|| check("off"));
 }

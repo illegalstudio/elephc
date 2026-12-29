@@ -20,7 +20,7 @@
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
-use crate::ir::{Instruction, LocalSlot, LocalSlotId, ValueId};
+use crate::ir::{Immediate, Instruction, LocalSlot, LocalSlotId, Op, ValueId};
 use crate::types::PhpType;
 
 use super::super::context::FunctionContext;
@@ -81,10 +81,16 @@ pub(super) fn lower_store_static_local(ctx: &mut FunctionContext<'_>, inst: &Ins
         loaded_ty = PhpType::Int;
     }
     // A persistent Mixed slot needs a box even when this arm has a concrete scalar or object.
-    // The fresh box owns its payload independently of the source SSA value.
+    // The fresh box owns its payload independently of the source SSA value, except for a string:
+    // lowering acquired a copy of it for this store and never releases that copy, so the copy
+    // moves into the box. Boxing would otherwise duplicate it and leak one string per store.
     if matches!(slot.php_type.codegen_repr(), PhpType::Mixed) && loaded_ty != PhpType::Mixed {
         let box_ty = if matches!(loaded_ty, PhpType::Pointer(_)) { ctx.mixed_box_type(value)? } else { loaded_ty.clone() };
-        crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
+        if loaded_ty == PhpType::Str && ctx.value_can_own_mixed_box_source(value)? {
+            crate::codegen::emit_box_current_owned_value_as_mixed(ctx.emitter, &box_ty);
+        } else {
+            crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
+        }
     } else if loaded_ty.is_refcounted() {
         abi::emit_incref_if_refcounted(ctx.emitter, &loaded_ty);
     }
@@ -246,6 +252,12 @@ fn ensure_static_local_value_supported(
     if static_local_value_type_matches(&value_ty, &slot_ty) {
         return Ok(());
     }
+    if inst.op == Op::StoreStaticLocal
+        && matches!((&value_ty, &slot_ty), (PhpType::Str, PhpType::Mixed))
+        && static_local_starts_boxed(ctx, expect_local_slot(inst)?)?
+    {
+        return Ok(());
+    }
     Err(CodegenIrError::unsupported(format!(
         "{} assigning PHP type {:?} to static local ${} with PHP type {:?}",
         inst.op.name(),
@@ -253,6 +265,25 @@ fn ensure_static_local_value_supported(
         slot.name,
         slot.php_type
     )))
+}
+
+/// Returns true when a static local is boxed from its initializer on (`static $s;`, `= null`,
+/// `= []`), rather than widened to Mixed by a later store.
+///
+/// Reads of a static initialized with a concrete value are still typed after that initializer,
+/// so `static $n = 0;` would read a string stored by an earlier call as an int. Such a store
+/// stays a compile error instead of becoming a wrong value.
+fn static_local_starts_boxed(ctx: &FunctionContext<'_>, slot: LocalSlotId) -> Result<bool> {
+    for inst in &ctx.function.instructions {
+        if inst.op != Op::InitStaticLocal || inst.immediate != Some(Immediate::LocalSlot(slot)) {
+            continue;
+        }
+        let initializer = ctx.value_php_type(expect_operand(inst, 0)?)?.codegen_repr();
+        if !matches!(initializer, PhpType::Mixed | PhpType::Void) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Returns true when a stored value can use the static-local symbol layout.
