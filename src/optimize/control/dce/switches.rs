@@ -20,7 +20,7 @@ use super::guards::{
     scalar_guard_value,
 };
 use super::state::{GuardLiteral, GuardState, TailSinkTarget};
-use super::tail::sink_tail_into_terminal_path;
+use super::tail::{sink_tail_into_terminal_path, terminal_path_accepts_tail};
 
 /// Classifies switch pattern matching against a known scalar subject value.
 ///
@@ -484,9 +484,10 @@ fn dce_switch_bodies_only(
 /// The tail is first processed with DCE. If the switch has level-sensitive loop exits, has no
 /// `default` (the no-match path would need a copy of its own), or the tail carries a loop exit,
 /// the tail is appended after the full switch statement. If the switch has unknown
-/// reachability paths, the tail is appended to the switch result without further
-/// optimization. Otherwise, the tail is sunk into case and default bodies that
-/// terminate with `break` or `falls through`, using `sink_tail_into_terminal_path`.
+/// reachability paths, or a body ends in a `try` that cannot legally take the tail, the tail
+/// is appended to the switch result without further optimization. Otherwise, the tail is sunk
+/// into case and default bodies that terminate with `break` or `falls through`, using
+/// `sink_tail_into_terminal_path`.
 /// Returns the result of `dce_switch_stmt` on the processed switch.
 pub(super) fn dce_switch_stmt_with_tail(
     subject: Expr,
@@ -550,6 +551,26 @@ pub(super) fn dce_switch_stmt_with_tail(
         .chain(reachability.default_tail_path)
         .any(|path| matches!(path, TailPathKind::Unknown))
     {
+        let mut stmts = dce_switch_stmt(subject, cases, default, span, guards);
+        stmts.extend(tail);
+        return stmts;
+    }
+
+    // A body that ends in a `try` may be unable to take the tail (its `finally` must run first, or
+    // its catches would intercept the tail's exceptions). The tail then stays after the switch.
+    let tail_may_throw = block_may_throw(&tail);
+    let sinkable = cases.iter().map(|(_, body)| (body, false))
+        .chain(default.iter().map(|body| (body, true)))
+        .all(|(body, is_default)| match block_terminal_effect(body) {
+            TerminalEffect::Breaks => {
+                terminal_path_accepts_tail(body, tail_may_throw, TailSinkTarget::Breaks)
+            }
+            TerminalEffect::FallsThrough if is_default => {
+                terminal_path_accepts_tail(body, tail_may_throw, TailSinkTarget::FallsThrough)
+            }
+            _ => true,
+        });
+    if !sinkable {
         let mut stmts = dce_switch_stmt(subject, cases, default, span, guards);
         stmts.extend(tail);
         return stmts;

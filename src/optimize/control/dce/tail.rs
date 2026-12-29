@@ -122,9 +122,53 @@ fn block_matches_tail_target(body: &[Stmt], target: TailSinkTarget) -> bool {
     )
 }
 
+/// Returns whether `sink_tail_into_terminal_path` may move a tail into `body` without changing
+/// which code handles its exceptions or when it runs. It walks the same branches as the sink:
+/// a `try` with a `finally` refuses every tail, because the tail must run after the `finally`,
+/// and a try body refuses a tail that may throw, because the catches do not guard that tail.
+pub(super) fn terminal_path_accepts_tail(
+    body: &[Stmt],
+    tail_may_throw: bool,
+    target: TailSinkTarget,
+) -> bool {
+    let accepts = |body: &[Stmt]| {
+        !block_matches_tail_target(body, target)
+            || terminal_path_accepts_tail(body, tail_may_throw, target)
+    };
+    match body.last().map(|stmt| &stmt.kind) {
+        Some(StmtKind::If {
+            then_body,
+            elseif_clauses,
+            else_body,
+            ..
+        }) => {
+            accepts(then_body)
+                && elseif_clauses.iter().all(|(_, body)| accepts(body))
+                && else_body.as_ref().is_none_or(|body| accepts(body))
+        }
+        Some(StmtKind::IfDef {
+            then_body,
+            else_body,
+            ..
+        }) => accepts(then_body) && else_body.as_ref().is_none_or(|body| accepts(body)),
+        Some(StmtKind::Try {
+            try_body,
+            catches,
+            finally_body,
+        }) => {
+            finally_body.is_none()
+                && !(tail_may_throw && block_matches_tail_target(try_body, target))
+                && accepts(try_body)
+                && catches.iter().all(|catch| accepts(&catch.body))
+        }
+        _ => true,
+    }
+}
+
 /// Sinks `tail` statements into the terminal path of `body`, rewriting the last statement
 /// in place when its terminal effect matches `target`. If `body` is empty, returns `tail`
 /// unchanged. The target is typically FallsThrough (for normal flow) or Breaks (for loops).
+/// Callers must first check `terminal_path_accepts_tail`.
 pub(super) fn sink_tail_into_terminal_path(
     mut body: Vec<Stmt>,
     tail: Vec<Stmt>,

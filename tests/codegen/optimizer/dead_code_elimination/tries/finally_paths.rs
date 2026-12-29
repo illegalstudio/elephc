@@ -297,3 +297,99 @@ echo scan([1, 2, -1, 3]);
 
     assert_eq!(out, "1 item|after;3 items|f1f2f2");
 }
+
+/// A throwing tail after a `try` with `finally` runs after the `finally` and outside the inner
+/// catches, whether or not the `try` has catches and whether or not its body can throw.
+#[test]
+fn test_dead_code_elimination_throwing_tail_after_try_with_finally() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function thrower(int $n): void { if ($n > 0) { throw new Exception("T" . $n); } echo "ok"; }
+function caught(int $i, int $y): void {
+    try {
+        try { thrower($i); } catch (Exception $e) { echo "inner;"; return; } finally { echo "f;"; }
+        thrower($y);
+    } catch (Exception $e) { echo "outer:", $e->getMessage(); }
+}
+function uncaught(int $i, int $y): void {
+    try {
+        try { thrower($i); } finally { echo "f;"; }
+        thrower($y);
+    } catch (Exception $e) { echo "outer:", $e->getMessage(); }
+}
+function safe_body(int $y): void {
+    try {
+        try { echo "a;"; } finally { echo "f;"; }
+        thrower($y);
+    } catch (Exception $e) { echo "outer:", $e->getMessage(); }
+}
+function outer_finally(int $i, int $y): void {
+    try {
+        try { thrower($i); } catch (Exception $e) { echo "inner;"; return; }
+        thrower($y);
+    } finally { echo "f;"; }
+}
+$zero = 0 * $argc;
+foreach ([$zero, $argc] as $i) {
+    foreach ([$zero, $argc] as $y) {
+        caught($i, $y); echo "|";
+        uncaught($i, $y); echo "|";
+        safe_body($y); echo "|";
+        try { outer_finally($i, $y); } catch (Exception $e) { echo "main:", $e->getMessage(); }
+        echo "|";
+    }
+}
+"#,
+    );
+
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "okf;ok|okf;ok|a;f;ok|okokf;|okf;outer:T1|okf;outer:T1|a;f;outer:T1|okf;main:T1|inner;f;|f;outer:T1|a;f;ok|inner;f;|inner;f;|f;outer:T1|a;f;outer:T1|inner;f;|"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A statement after a `switch` runs after the `finally` of a `try` that ends a case or the
+/// `default`, on the normal path and on the caught path.
+#[test]
+fn test_dead_code_elimination_switch_tail_runs_after_case_finally() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function thrower(int $n): void { if ($n > 0) { throw new Exception("T" . $n); } echo "ok"; }
+function breaking(int $k, int $i): void {
+    switch ($k) {
+        case 1:
+            try { thrower($i); break; } catch (Exception $e) { echo "c;"; break; } finally { echo "f;"; }
+        default:
+            echo "d;";
+    }
+    echo "tail";
+}
+function falling(int $k, int $i): void {
+    switch ($k) {
+        case 1:
+            echo "one;";
+            break;
+        default:
+            try { thrower($i); } catch (Exception $e) { echo "c;"; } finally { echo "f;"; }
+    }
+    echo "tail";
+}
+$zero = 0 * $argc;
+foreach ([1, 2] as $k) {
+    foreach ([$zero, $argc] as $i) {
+        breaking($k, $i); echo "|";
+        falling($k, $i); echo "|";
+    }
+}
+"#,
+    );
+
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "okf;tail|one;tail|c;f;tail|one;tail|d;tail|okf;tail|d;tail|c;f;tail|"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
