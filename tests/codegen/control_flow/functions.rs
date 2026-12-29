@@ -75,6 +75,48 @@ fn test_function_local_scope() {
     assert_eq!(out, "1 2");
 }
 
+/// Verifies that a global first created by a function's `global` declaration is visible from
+/// main, including when the declaration sits in a branch or follows other locals (#2853).
+#[test]
+fn test_function_global_declaration_creates_main_variable() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function h3() { global $v; $v = 9; }
+var_dump(isset($v));
+echo $v ?? "unset", "\n";
+h3();
+var_dump(isset($v));
+echo $v, " ", $v + 1, "\n";
+function h($c) { if ($c) { global $z; } $z = str_repeat("z", 2); }
+h(true);
+echo $z, "\n";
+function h2() { $a = 1; global $w; $w = $a + 7; }
+h2();
+echo $w, "\n";
+"#,
+    );
+    assert_eq!(out.stdout, "bool(false)\nunset\nbool(true)\n9 10\nzz\n8\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected clean heap summary, got: {}",
+        out.stderr
+    );
+}
+
+/// Verifies that main still warns for such a global when no function has created it yet.
+#[test]
+fn test_function_global_declaration_main_read_before_creation_warns() {
+    let out = compile_and_run_capture(
+        "<?php function g() { global $u; $u = 3; } echo \"[\", $u, \"]\"; g(); echo $u;",
+    );
+    assert_eq!(out.stdout, "[]3");
+    assert!(
+        out.stderr.contains("Warning: Undefined variable $u"),
+        "expected an undefined-variable warning, got: {}",
+        out.stderr
+    );
+}
+
 /// Compiles a recursive function computing factorial and verifies correct evaluation
 /// of 5! = 120.
 #[test]
