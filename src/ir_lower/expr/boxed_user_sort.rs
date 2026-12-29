@@ -9,6 +9,7 @@
 //! - Comparators see the original receiver, with the working array published on return or throw.
 //! - `usort()` works on a dense list; `uasort()` and `uksort()` keep keys, so they work on a hash.
 //! - Reference anchors and object roots preserve the destination across callback side effects.
+//! - A program global is anchored through its symbol's reference cell, not its unused frame slot.
 
 use super::*;
 use crate::ir::{RuntimeCallTarget, RuntimeFnId};
@@ -160,8 +161,13 @@ fn supported_place(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> bool {
 fn capture_place(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> SortPlace {
     match &expr.kind {
         ExprKind::Variable(source) => {
-            let alias = ctx.declare_synthetic_php_local(PhpType::Mixed);
-            ctx.alias_local_ref_cell(&alias, source, Some(expr.span));
+            // A program global lives in its symbol; the frame slot of the same name is never
+            // written at top level, so promoting that slot would capture an empty receiver.
+            let alias = ctx.stage_global_reference_alias(source, Some(expr.span)).unwrap_or_else(|| {
+                let alias = ctx.declare_synthetic_php_local(PhpType::Mixed);
+                ctx.alias_local_ref_cell(&alias, source, Some(expr.span));
+                alias
+            });
             SortPlace {
                 target: Expr::new(ExprKind::Variable(alias.clone()), expr.span),
                 alias: Some(alias), owner: None,

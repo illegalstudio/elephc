@@ -204,6 +204,60 @@ unset($bag);
     assert_clean_sort(source, "factory|b,a:2,1");
 }
 
+/// User sorts at top level reach the symbol of a variable that some function declares `global`.
+///
+/// The value of such a variable never reaches the frame slot of the same name, so capturing that
+/// slot as the receiver raised a false `TypeError` for every array source.
+#[test]
+fn test_boxed_user_sorts_reach_a_top_level_program_global() {
+    let source = r#"<?php
+function showGlobalSort() { global $k; echo json_encode($k), '|'; }
+function inferredSortHash() { $a = [5 => 1, 7 => "b", 9 => "a"]; return $a; }
+function declaredSortArray(): array { return ["x" => 1, 7 => "b", "z" => "a"]; }
+$k = [1, "b"];
+usort($k, fn($a, $b) => $b <=> $a); showGlobalSort(); echo count($k), '|';
+$k = [1, "b", "a"];
+uasort($k, fn($a, $b) => $b <=> $a); showGlobalSort();
+uksort($k, fn($a, $b) => $a <=> $b); showGlobalSort();
+$k = ["x" => 3, "y" => "b", 5 => 1];
+$copy = $k;
+usort(callback: fn($a, $b) => $b <=> $a, array: $k); showGlobalSort();
+echo json_encode($copy), '|';
+$k = inferredSortHash(); uasort($k, fn($a, $b) => $b <=> $a); showGlobalSort();
+$k = inferredSortHash(); uksort($k, fn($a, $b) => $b <=> $a); showGlobalSort();
+$k = inferredSortHash(); usort($k, fn($a, $b) => $b <=> $a); showGlobalSort();
+$k = declaredSortArray(); uasort($k, fn($a, $b) => $b <=> $a); showGlobalSort();
+$k = declaredSortArray(); usort($k, fn($a, $b) => $b <=> $a); showGlobalSort();
+echo count($k);
+"#;
+    assert_clean_sort(source, concat!(
+        r#"["b",1]|2|{"1":"b","2":"a","0":1}|[1,"b","a"]|"#,
+        r#"["b",3,1]|{"x":3,"y":"b","5":1}|{"7":"b","9":"a","5":1}|{"9":"a","7":"b","5":1}|"#,
+        r#"["b","a",1]|{"7":"b","z":"a","x":1}|["b","a",1]|3"#,
+    ));
+}
+
+/// Comparators see the original global, and its sorted copy is published on return or throw.
+#[test]
+fn test_boxed_usort_program_global_comparator_side_effects() {
+    let source = r#"<?php
+function showSortedGlobal() { global $k; echo json_encode($k), '|'; }
+$k = [3, "b", 1];
+usort($k, function($a, $b) { global $k; if ($k !== [3, "b", 1]) { echo "moved|"; } return $b <=> $a; });
+showSortedGlobal();
+$k = [3, "b", 1];
+usort($k, function($a, $b) { global $k; $k = [7]; return $b <=> $a; });
+showSortedGlobal();
+$k = [3, "b", 1];
+try { usort($k, function($a, $b) { throw new Exception("stop"); }); }
+catch (Exception $error) { echo $error->getMessage(), '|'; unset($error); }
+showSortedGlobal();
+usort($k, function($a, $b) { unset($GLOBALS["k"]); return $b <=> $a; });
+echo isset($k) ? "set" : "unset";
+"#;
+    assert_clean_sort(source, r#"["b",3,1]|["b",3,1]|stop|[3,"b",1]|unset"#);
+}
+
 /// Checks ordinary and tagged execution while requiring balanced heap ownership on the native path.
 fn assert_clean_sort(source: &str, expected: &str) {
     let (out, asm) = compile_and_run_with_heap_debug_and_asm(source);

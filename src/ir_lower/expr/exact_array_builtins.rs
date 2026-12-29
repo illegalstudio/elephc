@@ -14,7 +14,7 @@
 //!   call. The shared payload is separated by the builtin's own copy-on-write split.
 //! - `array_splice()` has only a list runtime, which works in place. For a hash it is composed
 //!   from `array_slice()` and `array_merge()`, which keep string keys and renumber integer ones
-//!   exactly as it does. The layout is tested at run time.
+//!   exactly as it does. The layout is tested at run time, for any boxed receiver.
 //! - `uasort()` and `uksort()` run user code, so `boxed_user_sort` owns them.
 //! - The checker accepts an exact `array` for these builtins through
 //!   `checker::builtins::hash_view_of_exact_array`, whose lists of names must match these.
@@ -66,12 +66,14 @@ pub(super) fn lower_in_place_call(
     let ExprKind::Variable(receiver) = &argument_value(&args[position]).kind else {
         return None;
     };
-    // A local captured by reference is a plain boxed cell here. The checker, which knows what the
-    // cell holds, filed the exact `array` as this `array_splice()` call's result, and it refuses
+    // A boxed cell can hold either layout: a captured local, a `mixed` value, or a program global,
+    // whose storage is boxed whatever type the checker inferred. `array_splice()` tests the layout
+    // at run time, and its list arm raises the `TypeError` for a non-array. The checker refuses
     // the boxed non-arrays of the other builtins.
     let receiver_ty = ctx.local_type(receiver);
     let boxed = receiver_ty.codegen_repr() == PhpType::Mixed;
     let proven = !splice
+        || boxes_exact_array(&receiver_ty)
         || ctx.builtin_call_types.get(&expr.span).is_some_and(PhpType::is_php_array);
     if !receiver_ty.is_php_array() && !(boxed && proven) {
         return None;

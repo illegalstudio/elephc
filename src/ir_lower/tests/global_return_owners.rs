@@ -107,3 +107,32 @@ echo readShared();
         }
     }
 }
+
+/// A top-level user sort captures the global's symbol, never the unused frame slot of its name.
+#[test]
+fn user_sorts_capture_the_program_global_symbol_on_all_targets() {
+    for sort in ["usort", "uasort", "uksort"] {
+        let source = format!(r#"<?php
+function readSorted() {{ global $items; echo count($items); }}
+$items = [1, "b"];
+{sort}($items, fn($a, $b) => $b <=> $a);
+readSorted();
+"#);
+        for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let module = super::lower_source_at_for_target(
+                &source, std::path::Path::new("main.php"), std::path::Path::new("."),
+                crate::codegen::platform::Target::parse(target).unwrap(),
+            );
+            let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
+            let address = main.instructions.iter().find(|inst| inst.op == Op::LoadGlobalRefCell)
+                .expect("the receiver must name global storage").result.unwrap();
+            assert!(main.instructions.iter().any(|inst| inst.operands == [address]
+                && inst.immediate == Some(crate::ir::Immediate::RuntimeCall(
+                    crate::ir::RuntimeCallTarget::ReferenceCellShareStorage))),
+                "{target}: {sort} must share the symbol through a managed cell");
+            assert!(!main.instructions.iter().any(|inst| inst.op == Op::PromoteLocalRefCell),
+                "{target}: {sort} must not promote the global's frame slot");
+            crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+        }
+    }
+}

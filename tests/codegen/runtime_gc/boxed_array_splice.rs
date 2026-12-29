@@ -64,3 +64,51 @@ unset($values, $removed);
     assert_eq!(out.stdout, "0:2|0:xx:yy", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A program global is boxed whatever type the checker inferred, so a hash in it is still spliced.
+///
+/// The boxed runtime path takes only lists and silently left a hash payload unchanged.
+#[test]
+fn test_array_splice_changes_a_hash_in_a_program_global() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function inferredSpliceHash() { $a = [5 => 1, 7 => "b", 9 => "a"]; return $a; }
+function declaredSpliceArray(): array { return ["x" => 1, 7 => "b", "z" => "a"]; }
+function showSpliced() { global $k; echo json_encode($k), "|"; }
+function spliceInside() { global $k; array_splice($k, 0, 1); }
+$k = inferredSpliceHash();
+$removed = array_splice($k, 0, 1); showSpliced(); echo count($k), json_encode($removed), "|";
+$k = inferredSpliceHash(); spliceInside(); showSpliced();
+$k = inferredSpliceHash(); array_splice($k, 1, 1, ["p", "q"]); showSpliced();
+$k = ["x" => 1, 7 => "b", "z" => "a"]; $copy = $k;
+$removed = array_splice($k, 0, 2); showSpliced(); echo json_encode($removed), json_encode($copy), "|";
+$k = declaredSpliceArray(); array_splice(offset: -1, array: $k); showSpliced();
+$k = [1, "b", 3]; array_splice($k, 0, 1); showSpliced();
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, concat!(
+        r#"["b","a"]|2[1]|["b","a"]|[1,"p","q","a"]|"#,
+        r#"{"z":"a"}|{"x":1,"0":"b"}{"x":1,"7":"b","z":"a"}|{"x":1,"0":"b"}|["b",3]|"#,
+    ), "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A plain `mixed` receiver tests its layout at run time and still rejects a non-array.
+#[test]
+fn test_array_splice_tests_the_layout_of_a_mixed_parameter() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function spliceMixed(mixed $m) {
+    try { $removed = array_splice($m, 1, 1, ["n"]); echo json_encode($removed), json_encode($m), "|"; }
+    catch (TypeError $error) { echo "TypeError|"; }
+}
+spliceMixed(["x" => 1, 7 => "b", "z" => "a"]);
+spliceMixed([4 => 10, 6 => 20, 8 => 30]);
+spliceMixed([1, 2, 3]);
+spliceMixed([]);
+spliceMixed("text");
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, concat!(
+        r#"["b"]{"x":1,"0":"n","z":"a"}|[20][10,"n",30]|[2][1,"n",3]|[]["n"]|TypeError|"#,
+    ), "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
