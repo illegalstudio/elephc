@@ -104,3 +104,19 @@ $a = []; array_push($a, 1); $x = $a[0] + 1; array_push($a, "x"); echo $x, $a[0],
         r#"0s[0,"s",1,"s"]|21x"#,
     );
 }
+
+/// A top-level list filled by a counter keeps its values when it is later read, captured,
+/// passed on, or given a float.
+#[test]
+fn test_top_level_list_filled_by_counter_keeps_values() {
+    check(
+        r#"$v = []; for ($i = 0; $i < 4; $i++) { array_push($v, $i); }
+function second($z) { return $z[1]; }
+$c = function() use ($v) { return $v[3]; };
+echo second($v), $v[2], $c(), json_encode($v), "|";
+$v[] = PHP_INT_MAX + $argc; echo json_encode($v), "|";
+$w = []; $s = 1; for ($i = 0; $i < 45; $i++) { $s = $s * 3; $w[] = $s; }
+echo $w[1], ",", is_float($w[43]) ? "f" : "i";"#,
+        "123[0,1,2,3]|[0,1,2,3,9.223372036854776e+18]|9,f",
+    );
+}

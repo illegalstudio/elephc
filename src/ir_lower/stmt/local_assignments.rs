@@ -268,6 +268,16 @@ pub(super) fn contextualize_local_assignment(
         return (lowered, source_ty);
     }
 
+    // The final environment types a top-level list filled by a counter as `array<int|float>`.
+    // Keep the empty literal raw, as a function local is: the appends stay unboxed integers
+    // once the counter is proved bounded, and a wider append converts the storage itself.
+    if !ctx.has_local_slot(name)
+        && source_ty == PhpType::Array(Box::new(PhpType::Never))
+        && matches!(&contextual_ty, PhpType::Array(element) if element.is_int_float_union())
+    {
+        return (lowered, source_ty);
+    }
+
     if matches!(contextual_repr, PhpType::Mixed) && has_loop_contract {
         let converted = if matches!(source_repr, PhpType::Mixed | PhpType::Union(_)) {
             lowered

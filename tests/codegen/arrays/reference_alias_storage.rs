@@ -148,3 +148,16 @@ $p = 1; $q = 2; (new C)->z($p, $q); $z($q, $p); echo json_encode([$p, $q]);"#,
         r#"{"0":7,"1":2,"k":"x"}|["q",7]|[7,"q"]"#,
     );
 }
+
+/// Writes nested in an expression, an inner list, or a by-reference call follow the same cell.
+#[test]
+fn test_indirect_writes_through_reference_alias_widen_every_name() {
+    check(
+        r#"function f() { $c = [3, 1]; $l = &$c; $n = count($c = ["x", 1.5]); return [$n, $l]; }
+function g() { $c = [[3], [1]]; $l = &$c; $c[0][] = "x"; return [$l, $l[0][1]]; }
+function add(array &$z) { $z[] = "q"; }
+function h() { $c = [3, 1]; $l = &$c; add($c); return [$l, $l[2]]; }
+echo json_encode(f()), json_encode(g()), json_encode(h());"#,
+        r#"[2,["x",1.5]][[[3,"x"],[1]],"x"][[3,1,"q"],"q"]"#,
+    );
+}

@@ -248,6 +248,10 @@ impl Checker {
         }
         let mut conflicts = Vec::new();
         for (name, previous, current) in changed {
+            // A declared local writes back into its declared layout, whatever this read view says.
+            if self.typed_local_names.contains_key(name) {
+                continue;
+            }
             if !matches!(previous, PhpType::Array(_) | PhpType::AssocArray { .. })
                 || current.codegen_repr() == previous.codegen_repr()
             {
