@@ -225,8 +225,53 @@ pub fn audit(tcx: TyCtxt<'_>) {
     }
 }
 
+/// Recognizes straight-line local wrappers that retire exactly one incoming pointer.
+/// Conditional wrappers have no unconditional summary and remain checked in their own bodies.
+fn retirement_argument(tcx: TyCtxt<'_>, id: DefId) -> Option<usize> {
+    if !id.is_local() || !tcx.is_mir_available(id) { return None; }
+    let body = tcx.optimized_mir(id);
+    let mut origins = BTreeMap::new();
+    for i in 1..=body.arg_count { origins.insert(Local::from_usize(i), i - 1); }
+    let mut seen = HashSet::new();
+    let mut block = START_BLOCK;
+    let mut retired = None;
+    while seen.insert(block) {
+        let current = &body.basic_blocks[block];
+        for statement in &current.statements {
+            if let StatementKind::Assign(a) = &statement.kind {
+                let dst = a.0.as_local()?;
+                let origin = match &a.1 {
+                    Rvalue::Use(op, ..) | Rvalue::Cast(CastKind::PtrToPtr, op, _) =>
+                        op.place().and_then(|p| p.as_local()).and_then(|l| origins.get(&l).copied()),
+                    _ => None,
+                };
+                origins.remove(&dst);
+                if let Some(origin) = origin { origins.insert(dst, origin); }
+            }
+        }
+        match &current.terminator().kind {
+            TerminatorKind::Goto { target } | TerminatorKind::Drop { target, .. } => block = *target,
+            TerminatorKind::Return => return retired,
+            TerminatorKind::Call { func, args, destination, target: Some(target), .. } => {
+                let (def, _) = func.const_fn_def()?;
+                let name = tcx.def_path_str(def);
+                if (name.starts_with("std::boxed::Box::<") && name.ends_with("::from_raw")) || name == "libc::free" {
+                    if retired.is_some() { return None; }
+                    retired = args.first().and_then(|a| a.node.place()?.as_local())
+                        .and_then(|l| origins.get(&l).copied());
+                    retired?;
+                } else if !name.ends_with("::mem::drop") { return None; }
+                if let Some(dst) = destination.as_local() { origins.remove(&dst); }
+                block = *target;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 /// Follow direct raw-pointer copies and casts after a unique adoption or free.
-/// A new assignment ends that local's alias. Projections may denote distinct fields.
+/// Direct field places keep their identity. Dereferences require a separate alias model.
 pub fn bridge_retirements(tcx: TyCtxt<'_>, id: DefId) -> usize {
     if !tcx.is_mir_available(id) {
         return 0;
@@ -237,14 +282,14 @@ pub fn bridge_retirements(tcx: TyCtxt<'_>, id: DefId) -> usize {
         let TerminatorKind::Call { func, args, .. } = &block.terminator().kind else { continue };
         let Some((def, _)) = func.const_fn_def() else { continue };
         let name = tcx.def_path_str(def);
-        if (name.starts_with("std::boxed::Box::<") && name.ends_with("::from_raw"))
-            || name == "libc::free"
-        {
-            if let Some(local) = args.first().and_then(|a| a.node.place()?.as_local()) {
-                releases.insert(bb, local);
-            }
+        let argument = if (name.starts_with("std::boxed::Box::<") && name.ends_with("::from_raw"))
+            || name == "libc::free" { Some(0) } else { retirement_argument(tcx, def) };
+        if let Some(local) = argument.and_then(|index| args.get(index))
+            .and_then(|a| a.node.place().filter(|p| !p.is_indirect())) {
+            releases.insert(bb, local);
         }
     }
+
     for (&start, &source) in &releases {
         // rustc usually moves a short-lived copy into the call. Follow its source
         // inside this block, unless a newer write already replaced the source.
@@ -252,15 +297,17 @@ pub fn bridge_retirements(tcx: TyCtxt<'_>, id: DefId) -> usize {
         let mut overwritten = HashSet::new();
         for st in body.basic_blocks[start].statements.iter().rev() {
             if let StatementKind::Assign(a) = &st.kind
-                && let Some(dst) = a.0.as_local()
+                && !a.0.is_indirect()
             {
+                let dst = a.0;
                 if dst == origin {
                     let op = match &a.1 {
                         Rvalue::Use(op, ..) | Rvalue::Cast(CastKind::PtrToPtr, op, _) => op,
                         _ => break,
                     };
-                    let Some(src) = op.place().and_then(|p| p.as_local()) else { break };
-                    if overwritten.contains(&src) { break }
+                    let Some(src) = op.place().filter(|p| !p.is_indirect()) else { break };
+                    if overwritten.iter().any(|dst: &Place<'_>|
+                        dst.local == src.local && src.projection.starts_with(dst.projection)) { break }
                     origin = src;
                 }
                 overwritten.insert(dst);
@@ -272,24 +319,25 @@ pub fn bridge_retirements(tcx: TyCtxt<'_>, id: DefId) -> usize {
             if !seen.insert((from, local)) { continue }
             let term = body.basic_blocks[from].terminator();
             if let TerminatorKind::Call { destination, .. } = &term.kind
-                && destination.as_local() == Some(local) { continue }
+                && *destination == local { continue }
             for next in term.successors() {
                 let block = &body.basic_blocks[next];
-                let mut aliases = std::collections::BTreeSet::from([local]);
+                let mut aliases = HashSet::from([local]);
                 for st in &block.statements {
                     match &st.kind {
                         StatementKind::Assign(a) => {
-                            let Some(dst) = a.0.as_local() else { continue };
+                            if a.0.is_indirect() { continue; }
+                            let dst = a.0;
                             let copied = match &a.1 {
                                 Rvalue::Use(op, ..) | Rvalue::Cast(CastKind::PtrToPtr, op, _) =>
-                                    op.place().and_then(|p| p.as_local()).is_some_and(|l| aliases.contains(&l)),
+                                    op.place().filter(|p| !p.is_indirect()).is_some_and(|l| aliases.contains(&l)),
                                 _ => false,
                             };
-                            aliases.remove(&dst);
+                            aliases.retain(|p| !(p.local == dst.local && p.projection.starts_with(dst.projection)));
                             if copied { aliases.insert(dst); }
                         }
                         StatementKind::StorageDead(l) | StatementKind::StorageLive(l) => {
-                            aliases.remove(l);
+                            aliases.retain(|p| p.local != *l);
                         }
                         _ => {}
                     }

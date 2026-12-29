@@ -12,6 +12,16 @@ probe() {
     printf 'Expected %s for %s\n%s\n' "$expected" "$source" "$output" >&2
     exit 1
 }
+# Require the MIR scan to run and accept distinct pointers despite inventory-only findings.
+probe_clear_retirement() {
+    local output
+    output=$("$MEMOIR_DRIVER" rustc --crate-name "$2" --crate-type lib --edition=2024 -Awarnings \
+        --emit metadata=- -Zmir-opt-level=0 - <<< "$1" 2>&1 >/dev/null || true)
+    if [[ "$output" != *"memoir-retirements $2"* || "$output" == *'[memoir-retirement]'* ]]; then
+        printf '%s\n' "$output" >&2
+        exit 1
+    fi
+}
 probe hir 'use std::mem::forget as hide; macro_rules! m {()=>{hide(String::new())}} fn f(){m!()}' elephc_magician
 probe hir 'fn f(){let leak = Box::leak(Box::new(0));}' elephc
 probe hir 'unsafe fn f(p:*mut i32){p.write(1)}' elephc_magician
@@ -210,3 +220,8 @@ PROBE_PANIC=abort probe pass "$dropper impl Drop for D{fn drop(&mut self){self.0
 MEMOIR_BRIDGES=elephc_fixture probe bridge 'use std::mem::forget as hide;fn f(){hide(String::new())}' elephc_fixture
 MEMOIR_BRIDGES=elephc_fixture probe pass 'fn f(x:u32)->u32{x+1}' elephc_fixture
 MEMOIR_BRIDGES=elephc_fixture probe retirement 'unsafe fn f(p:*mut i32){drop(Box::from_raw(p));let q=p as *mut u32;drop(Box::from_raw(q))}' elephc_fixture
+MEMOIR_BRIDGES=elephc_fixture probe retirement 'struct Pair{a:*mut i32,b:*mut i32}unsafe fn f(s:Pair){drop(Box::from_raw(s.a));let q=s.a;drop(Box::from_raw(q))}' elephc_fixture
+MEMOIR_BRIDGES=elephc_fixture probe_clear_retirement 'struct Pair{a:*mut i32,b:*mut i32}unsafe fn f(s:Pair){drop(Box::from_raw(s.a));drop(Box::from_raw(s.b))}' elephc_fixture
+MEMOIR_BRIDGES=elephc_fixture probe retirement '#[inline(never)]unsafe fn retire(p:*mut i32){drop(Box::from_raw(p))}unsafe fn f(p:*mut i32){retire(p);retire(p)}' elephc_fixture
+MEMOIR_BRIDGES=elephc_fixture probe_clear_retirement '#[inline(never)]unsafe fn retire(p:*mut i32){drop(Box::from_raw(p))}unsafe fn f(p:*mut i32,q:*mut i32){retire(p);retire(q)}' elephc_fixture
+MEMOIR_BRIDGES=elephc_fixture probe_clear_retirement 'struct Pair{a:*mut i32,b:*mut i32}unsafe fn f(mut s:Pair,q:*mut i32){let old=s.a;s=Pair{a:q,b:q};drop(Box::from_raw(old));drop(Box::from_raw(s.a))}' elephc_fixture
