@@ -218,7 +218,7 @@ fn callable_user_function_arity_message(
         "Too few arguments to function {}(), {given} passed in {} on line {} and {bound} {required} expected",
         function_name.trim_start_matches('\\'),
         ctx.source_path().unwrap_or("unknown"),
-        span.line,
+        span.reported_line(),
     )
 }
 
@@ -253,7 +253,7 @@ pub(super) fn lower_static_callable_call(
     }
     match target {
         StaticCallableBinding::UserFunction(function_name) => {
-            let sig = ctx.functions.get(&function_name).cloned();
+            let sig = ctx.user_function_call_signature(&function_name);
             // Only the Intl synthetic surface needs this early type guard: its prelude wrappers
             // cross the bridge without a PHP entry guard. Ordinary user functions already carry
             // their own entry guard, which emits PHP's standard "Argument #N ($x) must be of
@@ -763,6 +763,7 @@ pub(super) fn resolve_instance_method_callable(
     let signature = class_method_signature(ctx, &class_name, &method_key)?.clone();
     Some(StaticCallableBinding::InstanceMethod {
         object: Box::new(object.clone()),
+        class_name,
         method,
         signature,
         direct_call,
@@ -1221,8 +1222,8 @@ pub(super) fn call_signature(
     if prefer_extension_builtin {
         return builtin_call_signature(name);
     }
-    if let Some(sig) = ctx.functions.get(name) {
-        return Some(sig.clone());
+    if let Some(sig) = ctx.user_function_call_signature(name) {
+        return Some(sig);
     }
     if let Some(sig) = ctx.extern_functions.get(name) {
         return Some(function_sig_from_extern_for_descriptor(sig));

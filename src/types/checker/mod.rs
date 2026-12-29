@@ -16,6 +16,7 @@ mod builtin_iterators;
 mod builtin_json;
 mod builtin_spl_classes;
 pub(crate) mod builtin_class_gate;
+pub(crate) mod builtin_directory;
 mod builtin_spl_exceptions;
 /// Shared builtin SPL parent edges for checker injection and exception-flow analysis.
 pub(crate) use builtin_spl_exceptions::SPL_EXCEPTION_HIERARCHY;
@@ -40,7 +41,7 @@ mod generic_new;
 mod generic_variance;
 mod inference;
 pub(crate) mod constant_cycles;
-mod loop_storage;
+pub(crate) mod loop_storage;
 mod loop_flow;
 mod finally_flow;
 mod function_names;
@@ -77,6 +78,7 @@ use crate::types::{
 };
 
 pub use inference::{infer_expr_type_syntactic, infer_return_type_syntactic};
+pub(crate) use loop_flow::type_may_be_null;
 pub(crate) use loop_storage::{loop_assigned_local_names, loop_null_assigned_local_names};
 pub(crate) use inference::closure_body_uses_this;
 pub(crate) use builtin_types::InterfaceDeclInfo;
@@ -131,8 +133,11 @@ pub(crate) struct Checker {
     /// Functions whose body is currently being checked.
     ///
     /// Recursive calls may use their provisional signature, but must not re-specialize the same
-    /// declaration while it is in flight.
+    /// declaration while it is in flight; `in_flight_param_types` records what they pass.
     pub resolving_functions: HashSet<String>,
+    /// Parameter types of an in-flight function joined with the arguments of recursive calls that
+    /// disagree with them. `resolve_function_signature` takes the entry and walks the body again.
+    pub in_flight_param_types: HashMap<String, Vec<(String, PhpType)>>,
     /// Functions a real call site invoked with an argument list.
     ///
     /// Membership in `functions` cannot answer this: a first-class callable reference (`h(...)`)
@@ -210,6 +215,10 @@ pub(crate) struct Checker {
     /// Functions whose bodies call each function, keyed by callee. A re-specialization that
     /// changes the callee's return walks them again.
     pub function_return_readers: HashMap<String, BTreeSet<String>>,
+    /// Functions that read the provisional return of each function or include variant group
+    /// before its signature was complete, keyed by callee. They are walked again when the
+    /// completed return is another type.
+    pub placeholder_return_readers: HashMap<String, BTreeSet<String>>,
     /// Functions that read a return which changed while their own body was being walked.
     pub stale_in_flight_return_readers: HashSet<String>,
     /// Direct subclasses of every class, keyed by parent name, plus the `classes.len()` it was
@@ -685,6 +694,9 @@ pub(crate) struct Checker {
     /// and leave the existing hard "cannot reassign" error / no-marking behavior in place
     /// instead of rebinding-with-warning or marking-with-warning.
     pub strict_locals: bool,
+    /// The scalar type a local held before a `null` store retyped it, by scope and name.
+    /// Filled under `strict_locals` only, which still checks later stores against that scalar.
+    pub nulled_scalar_locals: HashMap<(String, String), PhpType>,
     /// Nesting depth of conditional statements (`if`/`switch`/loops/`try`/…) in the body being
     /// checked. Only depth 0 is straight-line code that unconditionally dominates everything
     /// after it, which is what makes a binding kill or re-bind safe to lower.
@@ -812,6 +824,10 @@ pub(crate) struct Checker {
     /// Names declared `static` in the current body. Their storage outlives the call, so the
     /// binding is never killable.
     pub static_local_names: HashSet<String>,
+    /// The `static` locals of the body being checked that it uses as references
+    /// (`types::static_local_references`). A write through another name can store any value in
+    /// them for a later call, so `check_static_var` widens their types.
+    pub referenced_static_locals: HashSet<String>,
     /// Every parameter name of the current body (empty at top level). The storage-only numeric
     /// re-bind skips these: backtrace frames read a parameter's argument value from the FIRST
     /// slot of that name, so splitting a parameter's binding would report a stale argument.
@@ -1099,6 +1115,7 @@ pub(crate) struct SavedLocalBindingScope {
     guard_alternatives: HashMap<String, PhpType>,
     guard_view_inputs: HashMap<String, Vec<(PhpType, PhpType)>>,
     mixed_storage: HashSet<String>,
+    referenced_statics: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
@@ -1358,6 +1375,7 @@ impl Checker {
             // nothing about a same-named local in the callee, and leaking the set inward would
             // box a callee local the pre-scan never marked.
             mixed_storage: std::mem::take(&mut self.mixed_storage_locals),
+            referenced_statics: std::mem::take(&mut self.referenced_static_locals),
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
@@ -1410,6 +1428,7 @@ impl Checker {
         self.guard_alternative_views = saved.guard_alternatives;
         self.guard_view_inputs = saved.guard_view_inputs;
         self.mixed_storage_locals = saved.mixed_storage;
+        self.referenced_static_locals = saved.referenced_statics;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;

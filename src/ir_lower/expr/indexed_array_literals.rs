@@ -433,9 +433,13 @@ pub(super) fn lower_mixed_array_literal(
                     ExprKind::Reference(inner) => Some(inner.as_ref()),
                     _ => None,
                 };
-                let value_expr = reference_source.unwrap_or(value);
                 let key = lower_expr(ctx, key);
                 let (key, key_owner) = root_owned_call_operand(ctx, key, span);
+                let staged = reference_source.and_then(|source| {
+                    crate::ir_lower::expr::assoc_array_literals::stage_reference_literal_source(ctx, source)
+                });
+                let reference_source = staged.as_ref().or(reference_source);
+                let value_expr = reference_source.unwrap_or(value);
                 let value_span = value_expr.span;
                 let value = if reference_source.is_some() {
                     // A reference bind creates an undefined variable silently in PHP.
@@ -465,6 +469,7 @@ pub(super) fn lower_mixed_array_literal(
                         ctx, hash.value, key.value, source, value_span,
                     );
                 }
+                crate::ir_lower::expr::assoc_array_literals::retire_reference_literal_source(ctx, staged.as_ref());
                 if let Some(owner) = key_owner {
                     retire_owned_call_operand(ctx, owner, span);
                 }
@@ -1116,10 +1121,10 @@ fn array_literal_element_type_for_ir_unboxed(
         ExprKind::StaticMethodCall { receiver, method, .. } => {
             static_method_call_expr_type_for_ir(ctx, receiver, method)
                 .map(materializable_array_element_type)
-                .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item)))
+                .unwrap_or(PhpType::Mixed)
         }
         ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array)
-            .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item))),
+            .unwrap_or(PhpType::Mixed),
         // A property that only ever holds null is `Void`: stamp it `mixed` like a literal `null`.
         ExprKind::PropertyAccess { object, property } => property_access_expr_type_for_ir(
             ctx,
@@ -1128,7 +1133,10 @@ fn array_literal_element_type_for_ir_unboxed(
         )
         .map(materializable_array_element_type)
         .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item))),
-        // A static buffer or pointer slot holds a raw word the syntactic `int` would cast.
+        // A static buffer or pointer slot holds a raw word the syntactic `int` would cast;
+        // any other static read is typed from its declaration like the load that lowers it,
+        // or the syntactic `int` stamps an array element with the property's element count
+        // and casts the stored value to match (#1501).
         ExprKind::StaticPropertyAccess { receiver, property } => {
             static_property_word_type(ctx, receiver, property, item)
                 .map(ir_array_storage_type)
@@ -1138,15 +1146,20 @@ fn array_literal_element_type_for_ir_unboxed(
                         // A null-only static slot reads back as null: box it as `mixed`.
                         PhpType::Mixed
                     } else {
-                        ir_array_storage_type(infer_expr_type_syntactic(item))
+                        ir_array_storage_type(loaded)
                     }
                 })
         }
         // A call through a runtime callable (`$f()`, `($arr[0])()`) has no syntactic return
         // type: `infer_expr_type_syntactic` answers `Int` for it, which would stamp the
         // literal with an integer element and cast away (or release) the returned string or
-        // array. Keep the boxed runtime result.
-        ExprKind::ClosureCall { .. } | ExprKind::ExprCall { .. } => PhpType::Mixed,
+        // array. Keep the boxed runtime result. The same applies to a dynamic member read, a
+        // dynamic `new` and a pipe, whose result the syntax cannot name either (#1501).
+        ExprKind::ClosureCall { .. }
+        | ExprKind::ExprCall { .. }
+        | ExprKind::DynamicPropertyAccess { .. }
+        | ExprKind::NewDynamic { .. }
+        | ExprKind::Pipe { .. } => PhpType::Mixed,
         _ => ir_array_storage_type(infer_expr_type_syntactic(item)),
     }
 }

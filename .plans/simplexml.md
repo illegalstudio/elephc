@@ -7,9 +7,9 @@
 - [x] Open a draft PR and route heavy validation and regression checks through CI.
 - [x] Resolve confirmed SimpleXML correctness defects and regressions in this PR, preserving every test and check.
 - [x] Obtain three independent full-branch reviews (GLM 5.3-flash, MiniMax M3.1-flash, Mistral Large 4).
-- [ ] Open a dedicated `main`-targeted PR and obtain green CI on the rebased head.
+- [x] Open a dedicated `main`-targeted PR and obtain green CI on the rebased head (PR #2269, merged into `main` on 2026-11-08).
 
-`feat/simplexml` merged to `main` through PR #2060. The php-src 8.5.8 corpus and the review fixes are replayed on `main` in `feat/simplexml-php-src-compliance`; the corpus runs at 154/154 locally. The remaining gate is the main-targeted PR and its CI.
+`feat/simplexml` merged to `main` through PR #2060. The php-src 8.5.8 corpus and the review fixes are replayed on `main` in `feat/simplexml-php-src-compliance`; the corpus runs at 154/154 locally. That branch is the main-targeted PR #2269, merged on 2026-11-08.
 
 Deferred generalized native-reference follow-up:
 
@@ -44,9 +44,9 @@ roots use their selected writable view, and iterator relocation follows canonica
 reference children. Nested iterator-source expansion remains deferred. X86 target
 probes reserve the nextest pool without changing their 60-second deadline.
 
-Draft PR: https://github.com/illegalstudio/elephc/pull/2269. Earlier CI runs passed both Linux builds, both iOS XML/SimpleXML links, native ownership tests, and the isolated array/JSON heap regressions. The integrated work also covers live DOM identity and relationships, text and namespace writes, XPath contexts, and guarded interface receivers. All 22 public PHP class methods are present, including the debug projection. Native and boxed debug calls, side-effecting property-name reads, and production CLI prelude type checking have dedicated regressions. Generated documentation comes from CI artifacts and local JSON-based audits, without invoking Cargo.
+PR (opened as a draft, marked ready for review and merged on 2026-11-08): https://github.com/illegalstudio/elephc/pull/2269. Earlier CI runs passed both Linux builds, both iOS XML/SimpleXML links, native ownership tests, and the isolated array/JSON heap regressions. The integrated work also covers live DOM identity and relationships, text and namespace writes, XPath contexts, and guarded interface receivers. All 22 public PHP class methods are present, including the debug projection. Native and boxed debug calls, side-effecting property-name reads, and production CLI prelude type checking have dedicated regressions. Generated documentation comes from CI artifacts and local JSON-based audits, without invoking Cargo.
 
-The user authorized the supporting native reference refactor and unlimited review rounds. Exact-Mixed native properties and constructor bindings share persistent references with eval. Typed scalar/union promotion remains disabled while generated publishers, validators and lifecycle integration are unfinished. Canonical readers, a weak indexed source registry, original-RHS coercion coordination and invisible native validation roots are preparatory components. Each initially matching property source must independently validate the original RHS; removing a source during coercion does not discard its in-flight result. Temporary roots must preserve PHP clone and array-copy sharing semantics. Keep the PR draft throughout implementation. Greptile is waived because its credits are exhausted; final independent review uses installed-default Grok.
+The user authorized the supporting native reference refactor and unlimited review rounds. Exact-Mixed native properties and constructor bindings share persistent references with eval. Typed scalar/union promotion remains disabled while generated publishers, validators and lifecycle integration are unfinished. Canonical readers, a weak indexed source registry, original-RHS coercion coordination and invisible native validation roots are preparatory components. Each initially matching property source must independently validate the original RHS; removing a source during coercion does not discard its in-flight result. Temporary roots must preserve PHP clone and array-copy sharing semantics. The PR stayed a draft throughout implementation, until it was marked ready for review on 2026-11-08. Greptile is waived because its credits are exhausted; final independent review uses installed-default Grok.
 
 Native reads use the canonical child's current PHP tag. Suspended activation inventories cover source leases, pending native pins, binder conversions, argument arrays and synthesized magic arguments. Cleanup keeps its held result and remaining argument owners visible until each lease is transferred or released. The strict cycle, cancellation and destructor-order regressions remain required CI gates.
 
@@ -64,4 +64,4 @@ Local append, indexed statements, simple offset expressions, deep local stores/a
   fixture is committed.
 - Latest local run: 154 passed, 0 failed, 2 ignored (both upstream environment skips;
   every runnable SimpleXML fixture passes). Run with
-  `ELEPHC_TEST_REQUIRE_XML_NATIVE=1 cargo test --test codegen_tests php_src_simplexml`.
+  `ELEPHC_TEST_REQUIRE_XML_NATIVE=1 cargo test --test codegen_tests_ext php_src_simplexml`.

@@ -20,9 +20,10 @@ use crate::types::{
 };
 
 use super::builtin_class_gate::{
-    program_may_reference_fiber, program_may_reference_generator, program_may_reference_user_filter,
-    throwables_to_register,
+    program_may_reference_directory, program_may_reference_fiber, program_may_reference_generator,
+    program_may_reference_user_filter, throwables_to_register,
 };
+use super::builtin_directory::inject_builtin_directory;
 use super::builtin_types::{
     inject_builtin_date_period, inject_builtin_datetime, inject_builtin_reflection,
     program_may_reference_datetime, program_may_reference_reflection,
@@ -366,6 +367,13 @@ fn check_types_pass(
     // name; `stream_filter_register` is consulted as well.
     if let Err(error) =
         inject_builtin_user_filter(&mut class_map, program_may_reference_user_filter(program))
+    {
+        errors.extend(error.flatten());
+    }
+    // `dir()` is the only way to get a Directory, and a program that names the class (a type,
+    // `instanceof`, `new`) must see PHP's declaration and its refusals.
+    if let Err(error) =
+        inject_builtin_directory(&mut class_map, program_may_reference_directory(program))
     {
         errors.extend(error.flatten());
     }

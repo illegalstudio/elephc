@@ -32,7 +32,7 @@ impl Checker {
     }
 
     /// Follows value-producing children, with a bound for recursive constant definitions.
-    fn stored_value_shape_is_non_null(
+    pub(in crate::types::checker) fn stored_value_shape_is_non_null(
         &self, value: &Expr, env: &TypeEnv, source_is_stable: &dyn Fn(&str) -> bool, depth: usize,
     ) -> bool {
         if depth > 128 { return false; }

@@ -92,7 +92,7 @@ fn add_and_list_report_the_surface() {
     let list = Command::new(elephc()).current_dir(&dir).args(["extension", "list"]).output().unwrap();
     assert_success(&list, "extension list");
     let text = String::from_utf8_lossy(&list.stdout);
-    assert!(text.contains("elephc_demo 1.2.3 — 33 functions, 8 classes, 3 constants"), "{text}");
+    assert!(text.contains("elephc_demo 1.2.3 — 35 functions, 8 classes, 3 constants"), "{text}");
     assert!(text.contains("not callable yet: demo_inspect()"), "{text}");
     assert!(!text.contains("demo_apply()"), "callables are passed: {text}");
     let manifest = fs::read_to_string(dir.join("elephc.toml")).unwrap();
@@ -879,4 +879,134 @@ fn a_failed_request_startup_ends_the_web_worker() {
     assert_eq!(first, "1");
     assert_eq!(traced, ["RINIT", "RSHUTDOWN", "RINIT failed"], "{output}");
     assert!(output.contains("request_startup() for elephc_demo module failed"), "{output}");
+}
+
+/// Compiles `source` with `--web` plus `flags`, serves it with four workers and returns the bodies
+/// of `requests` sequential requests.
+fn web_bodies(dir: &Path, source: &str, flags: &[&str], requests: usize) -> Vec<String> {
+    let (_server, address) = web_server(dir, source, flags, &[]);
+    (0..requests).map(|_| http_body(&address)).collect()
+}
+
+/// Compiles `source` with `--web` plus `flags` and starts it with four workers and `options`,
+/// returning the listening server and its address.
+fn web_server(dir: &Path, source: &str, flags: &[&str], options: &[&str]) -> (ServerGroup, String) {
+    use std::os::unix::process::CommandExt;
+    let main = dir.join("main.php");
+    fs::write(&main, source).unwrap();
+    let compile = Command::new(elephc())
+        .arg("build")
+        .current_dir(dir)
+        .arg("--web")
+        .args(flags)
+        .arg(&main)
+        .output()
+        .expect("run elephc");
+    assert_success(&compile, "compile --web");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let address = format!("127.0.0.1:{port}");
+    let server = ServerGroup(
+        Command::new(dir.join("main"))
+            .args(["--listen", &address, "--workers", "4"])
+            .args(options)
+            .process_group(0)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the web server"),
+    );
+    server.wait_until_listening(&address);
+    (server, address)
+}
+
+/// Asserts that `bodies` (lines of `pid=<pid> n=<value>;`) come from several processes that all
+/// advanced one counter, which holds only when MINIT ran before they were forked.
+fn assert_one_counter(bodies: &[String], first: usize) {
+    let field = |body: &str, name: &str| -> usize {
+        let rest = body.split_once(name).unwrap_or_else(|| panic!("no {name} in {body:?}")).1;
+        rest.split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap()
+    };
+    let pids: std::collections::BTreeSet<usize> = bodies.iter().map(|body| field(body, "pid=")).collect();
+    assert!(pids.len() > 1, "one process served every request: {bodies:?}");
+    let values: Vec<usize> = bodies.iter().map(|body| field(body, "n=")).collect();
+    assert_eq!(values, (first..first + bodies.len()).collect::<Vec<_>>(), "the processes do not share the counter");
+}
+
+/// Program whose every request reports its process and advances the fixture's shared counter. One
+/// `echo`: isolated handlers stream each write as an HTTP chunk, which `http_body` does not decode.
+const SHARED_COUNTER: &str = "<?php\necho 'pid=' . getmypid() . ' n=' . demo_shared_next() . ';';\n";
+
+/// Memory an extension maps shared in its MINIT is shared by every `--web` worker, as under
+/// php-fpm: the server's master process starts the extension before it forks. An extension first
+/// started inside a worker gave each worker a counter (or an APCu cache) of its own.
+#[test]
+fn web_workers_share_the_memory_an_extension_maps_at_startup() {
+    let dir = project("web-shared");
+    let bodies = web_bodies(&dir, SHARED_COUNTER, &[], 40);
+    fs::remove_dir_all(dir).unwrap();
+    assert_one_counter(&bodies, 1);
+}
+
+/// The disposable handler of each request-isolated request inherits the same mapping.
+#[test]
+fn request_isolated_handlers_share_the_memory_an_extension_maps_at_startup() {
+    let dir = project("web-shared-request");
+    let bodies = web_bodies(&dir, SHARED_COUNTER, &["--web-isolation=request"], 10);
+    fs::remove_dir_all(dir).unwrap();
+    assert_one_counter(&bodies, 1);
+}
+
+/// An `opcache.preload` file can call an extension: the master has started it, and begun a
+/// request, before the preload runs. `demo_keep()` needs the table RINIT builds. The first
+/// request of each worker ends that inherited request, so nothing kept crosses into it.
+#[test]
+fn a_preload_file_calls_an_extension_the_master_started() {
+    let dir = project("web-shared-preload");
+    let preload = dir.join("preload.php");
+    fs::write(&preload, "<?php\ndemo_keep('preloaded');\ndemo_shared_next();\n").unwrap();
+    let ini = format!("opcache.preload={}", preload.display());
+    let source = format!("{SHARED_COUNTER}echo 'kept=', count(demo_kept());\n");
+    let bodies = web_bodies(&dir, &source, &["--ini", &ini], 40);
+    fs::remove_dir_all(dir).unwrap();
+    assert_one_counter(&bodies, 2);
+    assert!(bodies.iter().all(|body| body.contains("kept=0")), "{bodies:?}");
+}
+
+/// Both execution timeouts wait for an extension to leave its critical section before they kill the
+/// process: killed inside one, it would keep a lock in shared memory every worker waits for. They
+/// are the server's `--max-execution-time` and PHP's own `set_time_limit()`. The section here
+/// outlives the one-second limit, then adds 100 to the counter before it ends.
+#[test]
+fn execution_timeouts_wait_for_an_extension_critical_section() {
+    const BODY: &str = "$n = demo_shared_next();\nif ($n === 1) {\n    demo_critical_section(function () { $end = microtime(true) + 1.5; while (microtime(true) < $end) {} return 0; });\n    $end = microtime(true) + 20;\n    while (microtime(true) < $end) {}\n}\necho 'n=' . $n . ';';\n";
+    let wall = ("", &["--max-execution-time", "1"][..]);
+    let cpu = ("set_time_limit(1);\n", &[][..]);
+    for (isolation, (limit, options)) in [("worker", wall), ("pool", wall), ("worker", cpu), ("pool", cpu)] {
+        let case = format!("{isolation}, options {options:?}");
+        let dir = project(&format!("web-timeout-{isolation}-{}", options.len()));
+        let flag = format!("--web-isolation={isolation}");
+        let (server, address) = web_server(&dir, &format!("<?php\n{limit}{BODY}"), &[&flag], options);
+        let started = std::time::Instant::now();
+        let killed = http_body(&address);
+        let elapsed = started.elapsed();
+        let next = http_body(&address);
+        drop(server);
+        fs::remove_dir_all(dir).unwrap();
+        assert!(!killed.contains("n="), "{case}: the timed-out request answered: {killed:?}");
+        assert!(elapsed < std::time::Duration::from_secs(5), "{case}: killed only after the grace period");
+        assert!(next.contains("n=102;"), "{case}: the critical section was cut short: {next:?}");
+    }
+}
+
+/// A limit set by the callback of a critical section replaces the one that expired meanwhile: the
+/// old expiry must not end the request when the section does.
+#[test]
+fn a_new_time_limit_voids_the_expiry_an_extension_deferred() {
+    const SOURCE: &str = "<?php\nset_time_limit(1);\n$n = demo_critical_section(function () { $end = microtime(true) + 1.5; while (microtime(true) < $end) {} set_time_limit(30); return 0; });\necho 'n=' . $n . ';';\n";
+    let dir = project("web-timeout-reset");
+    let (server, address) = web_server(&dir, SOURCE, &[], &[]);
+    let body = http_body(&address);
+    drop(server);
+    fs::remove_dir_all(dir).unwrap();
+    assert!(body.contains("n=100;"), "the replaced limit ended the request: {body:?}");
 }

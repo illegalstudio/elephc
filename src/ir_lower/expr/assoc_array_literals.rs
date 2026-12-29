@@ -50,9 +50,11 @@ pub(super) fn lower_assoc_array_literal_as(
             ExprKind::Reference(inner) => Some(inner.as_ref()),
             _ => None,
         };
-        let value_expr = reference_source.unwrap_or(value);
         let key_value = lower_expr(ctx, key);
         let key = root_array_literal_item(ctx, key_value, key.span, &mut roots);
+        let staged = reference_source.and_then(|source| stage_reference_literal_source(ctx, source));
+        let reference_source = staged.as_ref().or(reference_source);
+        let value_expr = reference_source.unwrap_or(value);
         let value_operand = if reference_source.is_some() {
             // A reference bind creates an undefined variable silently in PHP.
             ctx.begin_quiet_undefined_reads(value_expr);
@@ -78,12 +80,37 @@ pub(super) fn lower_assoc_array_literal_as(
             let hash = load_published_container(ctx, owner, hash_ty.clone(), expr.span);
             bind_reference_literal_entry(ctx, hash.value, key.value, source, value_expr.span);
         }
+        retire_reference_literal_source(ctx, staged.as_ref());
         if guarded { ctx.refresh_argument_array_guard(hash, expr.span); }
         for slot in roots.into_iter().rev() {
             retire_owned_call_operand(ctx, slot, expr.span);
         }
     }
     take_published_container(ctx, owner, hash_ty, expr.span)
+}
+
+/// Returns the variable a `&$name` literal element binds, staging an alias for a program global.
+///
+/// A global's own name cannot be rebound to the element's cell, because its value lives in the
+/// global symbol. The staged alias already shares that storage, so every literal builder treats
+/// it like a variable that is a reference. Pair with `retire_reference_literal_source`.
+pub(super) fn stage_reference_literal_source(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: &Expr,
+) -> Option<Expr> {
+    let ExprKind::Variable(name) = &source.kind else { return None; };
+    let alias = ctx.stage_global_reference_alias(name, Some(source.span))?;
+    Some(Expr::new(ExprKind::Variable(alias), source.span))
+}
+
+/// Releases the staged alias once the element holds its own share of the reference.
+pub(super) fn retire_reference_literal_source(
+    ctx: &mut LoweringContext<'_, '_>,
+    staged: Option<&Expr>,
+) {
+    if let Some(Expr { kind: ExprKind::Variable(alias), span, .. }) = staged {
+        ctx.release_ref_cell_owner(alias, Some(*span));
+    }
 }
 
 /// Lowers the value inserted for one `&$name` literal element.
@@ -419,27 +446,38 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
         ExprKind::StaticMethodCall { receiver, method, .. } => {
             static_method_call_expr_type_for_ir(ctx, receiver, method)
                 .map(materializable_array_element_type)
-                .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value)))
+                .unwrap_or(PhpType::Mixed)
         }
         ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array)
-            .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value))),
+            .unwrap_or(PhpType::Mixed),
         ExprKind::PropertyAccess { object, property } => property_access_expr_type_for_ir(
             ctx,
             object,
             property,
         )
         .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value))),
-        // A static buffer or pointer slot holds a raw word the syntactic `int` would cast.
+        // A static buffer or pointer slot holds a raw word the syntactic `int` would cast;
+        // any other static read is typed from its declaration like the load that lowers it,
+        // or the syntactic `int` stamps an array element with the property's element count
+        // and casts the stored value to match (#1501). A null-only slot reads back as null:
+        // stamp `mixed` so the store boxes it instead of refusing the `Void` value.
         ExprKind::StaticPropertyAccess { receiver, property } => {
             static_property_word_type(ctx, receiver, property, value)
                 .map(ir_array_storage_type)
-                .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value)))
+                .unwrap_or_else(|| {
+                    materializable_array_element_type(static_property_result_type(ctx, receiver, property, value))
+                })
         }
         // A call through a runtime callable (`$f()`, `($arr[0])()`) has no syntactic return
         // type: `infer_expr_type_syntactic` answers `Int` for it, which would stamp the
         // literal with an integer element and cast away (or release) the returned string or
-        // array. Keep the boxed runtime result.
-        ExprKind::ClosureCall { .. } | ExprKind::ExprCall { .. } => PhpType::Mixed,
+        // array. Keep the boxed runtime result. The same applies to a dynamic member read, a
+        // dynamic `new` and a pipe, whose result the syntax cannot name either (#1501).
+        ExprKind::ClosureCall { .. }
+        | ExprKind::ExprCall { .. }
+        | ExprKind::DynamicPropertyAccess { .. }
+        | ExprKind::NewDynamic { .. }
+        | ExprKind::Pipe { .. } => PhpType::Mixed,
         _ => ir_array_storage_type(infer_expr_type_syntactic(value)),
     }
 }
