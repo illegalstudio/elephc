@@ -11,12 +11,13 @@
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
-use crate::ir::{Instruction, MinMaxRule};
+use crate::ir::{Instruction, MinMaxRule, Ownership};
 use crate::types::PhpType;
 
 use crate::codegen::{CodegenIrError, Result};
 
 use super::super::super::context::FunctionContext;
+use super::super::callables::results::emit_unbox_owned_descriptor_result;
 use super::super::load_value_to_first_int_arg;
 use super::{expect_operand, store_if_result};
 
@@ -74,12 +75,14 @@ pub(crate) fn lower_abs(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
             )))
         }
     };
-    if matches!(
-        inst.result_php_type.codegen_repr(),
-        PhpType::Mixed | PhpType::Union(_)
-    ) && !matches!(emitted_type, PhpType::Mixed | PhpType::Union(_))
-    {
+    let result_type = inst.result_php_type.codegen_repr();
+    let result_is_boxed = matches!(result_type, PhpType::Mixed | PhpType::Union(_));
+    if result_is_boxed && emitted_type != PhpType::Mixed {
         crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &emitted_type);
+    } else if !result_is_boxed && emitted_type == PhpType::Mixed {
+        // `$int * 1.5` is typed float while its operands are multiplied boxed, so the helper's
+        // box has to be read into the declared register and released.
+        emit_unbox_owned_descriptor_result(ctx.emitter, &result_type, Ownership::Owned)?;
     }
     store_if_result(ctx, inst)
 }

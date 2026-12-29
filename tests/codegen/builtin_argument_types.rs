@@ -810,3 +810,17 @@ unlink($p); echo $t, "\n";
     assert_eq!(out.stdout, "21510\n", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// An `int` multiplied by a float is boxed but typed float: `abs()` reads the number and frees the box.
+#[test]
+fn test_builtin_arguments_abs_reads_and_releases_a_boxed_product() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function f(int $n): float { $x = $n - 5; $t = 0.0; for ($i = 0; $i < 20; $i++) { $t += abs($x * 1.5) + abs(($x - $i) * -0.5); } return $t; }
+$x = $argc - 5; var_dump(abs($x * 1.5), abs($x * -2.5) + 1, f($argc));
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "float(6)\nfloat(11)\nfloat(255)\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
