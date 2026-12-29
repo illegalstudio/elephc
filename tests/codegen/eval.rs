@@ -19160,6 +19160,52 @@ try {
     );
 }
 
+/// Verifies runtime eval callable arrays accept object receivers for static methods.
+#[test]
+fn test_eval_object_static_method_callable_arrays() {
+    let out = compile_and_run(
+        r#"<?php
+class Greeter3303 {
+    public static function hello($x = ""): string {
+        return static::class . ':' . $x;
+    }
+}
+class Child3303 extends Greeter3303 {}
+
+$o = new Child3303();
+$code = 'echo call_user_func([$o, "hello"], "a"), "\n"; echo implode(",", array_map([$o, "hello"], ["b", "c"])), "\n";';
+if ($argc > 100) {
+    $code = '';
+}
+eval($code);
+"#,
+    );
+    assert_eq!(out, "Child3303:a\nChild3303:b,Child3303:c\n");
+}
+
+/// Verifies runtime eval callable arrays still dispatch instance methods on objects.
+#[test]
+fn test_eval_object_instance_method_callable_arrays() {
+    let out = compile_and_run(
+        r#"<?php
+class Greeter3303b {
+    public function hello($x = ""): string {
+        return get_class($this) . ':' . $x;
+    }
+}
+class Child3303b extends Greeter3303b {}
+
+$o = new Child3303b();
+$code = 'echo call_user_func([$o, "hello"], "a"), "\n"; echo implode(",", array_map([$o, "hello"], ["b", "c"])), "\n";';
+if ($argc > 100) {
+    $code = '';
+}
+eval($code);
+"#,
+    );
+    assert_eq!(out, "Child3303b:a\nChild3303b:b,Child3303b:c\n");
+}
+
 /// Verifies eval call_user_func rejects non-invokable objects with PHP's TypeError.
 #[test]
 fn test_eval_call_user_func_rejects_non_invokable_object() {

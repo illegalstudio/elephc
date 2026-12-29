@@ -2402,6 +2402,7 @@ fn runtime_static_method_descriptor_cases_with_scope(
         };
         let static_case = callable_dispatch::RuntimeStaticMethodCallableCase {
             class_name,
+            class_id,
             method_name,
             case,
         };

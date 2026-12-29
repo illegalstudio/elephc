@@ -33,6 +33,7 @@ pub(crate) enum RuntimeCallableSelector<'a> {
 #[derive(Clone)]
 pub(crate) struct RuntimeStaticMethodCallableCase {
     pub(crate) class_name: String,
+    pub(crate) class_id: u64,
     pub(crate) method_name: String,
     pub(crate) case: RuntimeCallableCase,
 }
