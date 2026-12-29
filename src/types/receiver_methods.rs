@@ -13,14 +13,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::{ClassInfo, FunctionSig, InterfaceInfo};
+use super::{ClassInfo, InterfaceInfo};
 use crate::parser::ast::Visibility;
-
-/// The method body one runtime class runs, with the signature its ABI follows.
-pub(crate) struct SelectedMethod<'a> {
-    pub(crate) impl_class: &'a str,
-    pub(crate) signature: &'a FunctionSig,
-}
 
 /// Returns a class-like name without PHP's optional leading namespace separator.
 fn normalized(name: &str) -> &str {
@@ -55,23 +49,21 @@ pub(crate) fn class_is_a(
     false
 }
 
-/// Returns the method an object of `runtime_class` runs for `method_key` called from `scope`.
+/// Returns the class whose `method_key` body an object of `runtime_class` runs from `scope`.
 ///
 /// PHP prefers a private method the calling scope itself declares whenever the object is an
 /// instance of that scope; otherwise the runtime class's own method table answers.
-pub(crate) fn method_for_runtime_class<'a>(
+fn method_for_runtime_class<'a>(
     classes: &'a HashMap<String, ClassInfo>,
     interfaces: &HashMap<String, InterfaceInfo>,
     runtime_class: &str,
     method_key: &str,
     scope: Option<&str>,
-) -> Option<SelectedMethod<'a>> {
+) -> Option<&'a str> {
     let select = |class_name: &str| {
         let (name, info) = classes.get_key_value(normalized(class_name))?;
-        Some(SelectedMethod {
-            impl_class: info.method_impl_classes.get(method_key).unwrap_or(name),
-            signature: info.methods.get(method_key)?,
-        })
+        info.methods.get(method_key)?;
+        Some(info.method_impl_classes.get(method_key).unwrap_or(name).as_str())
     };
     if let Some(scope) = scope.map(normalized) {
         let declares_private = classes.get(scope).is_some_and(|info| {
@@ -86,7 +78,7 @@ pub(crate) fn method_for_runtime_class<'a>(
 }
 
 /// Returns every instantiable class an object typed `static_type` can have, ordered by class id.
-pub(crate) fn runtime_classes_of<'a>(
+fn runtime_classes_of<'a>(
     classes: &'a HashMap<String, ClassInfo>,
     interfaces: &HashMap<String, InterfaceInfo>,
     static_type: &str,
@@ -118,7 +110,7 @@ pub(crate) fn runtime_class_selects_method(
     };
     runtime_classes_of(classes, interfaces, static_type).iter().any(|(class_name, _)| {
         method_for_runtime_class(classes, interfaces, class_name, method_key, scope)
-            .is_some_and(|selected| selected.impl_class != default.impl_class)
+            .is_some_and(|selected| selected != default)
     })
 }
 
