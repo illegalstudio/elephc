@@ -25,6 +25,14 @@ pub(crate) fn walk_expression<P: Pass>(expr: crate::parser::ast::Expr, pass: &mu
     exprs::walk_expr(expr, pass)
 }
 
+/// Walks one statement with everything nested in it.
+pub(crate) fn walk_statement<P: Pass>(
+    stmt: crate::parser::ast::Stmt,
+    pass: &mut P,
+) -> crate::parser::ast::Stmt {
+    stmts::walk_stmt(stmt, pass)
+}
+
 use crate::parser::ast::TypeExpr;
 
 /// Walks one function, method or closure parameter: its declared type and its default.

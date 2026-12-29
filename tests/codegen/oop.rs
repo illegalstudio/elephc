@@ -17,6 +17,8 @@ mod traits;
 mod inheritance;
 #[path = "oop/final_class_dispatch.rs"]
 mod final_class_dispatch;
+#[path = "oop/inferred_method_returns.rs"]
+mod inferred_method_returns;
 #[path = "oop/interfaces.rs"]
 mod interfaces;
 #[path = "oop/modifiers_and_properties.rs"]

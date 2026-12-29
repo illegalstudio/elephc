@@ -54,6 +54,7 @@ impl Checker {
             failed_function_body_errors: HashMap::new(),
             rewalk_failed_body_at_next_call: HashSet::new(),
             refreshed_inferred_callees: None,
+            first_pass_function_failures: Some(HashMap::new()),
             functions: HashMap::new(),
             function_name_indices: Default::default(),
             resolving_functions: HashSet::new(),
