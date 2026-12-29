@@ -835,6 +835,11 @@ int arm of `pick()` to an `int` parameter. `mixed` is accepted there and checked
 **A union survives a third return.** The fold is pairwise, so `false`, `"." . $ext`, `$ext`
 builds `string|false` from the first pair and then keeps it against the third.
 
+**A returned self-call adds no type beside a `string` or `float`.** While a body is checked, a
+call to itself (`return pad($x . "a");`, `return $this->m($n - 1);`) has only a provisional `int`
+type. `Checker::fold_inferred_returns` leaves it out when the other returns settle on `string` or
+`float`, so such a recursive function keeps an unboxed return instead of becoming `mixed`.
+
 **An override family shares one representation.** A caller typed as the ancestor reads the
 ancestor's return type, so when the untyped members of a family infer types that travel
 differently, `src/types/checker/override_returns.rs` widens all of them to `mixed`, an abstract
@@ -854,6 +859,13 @@ declared spelling produces.
 A hint-less return that infers a union is therefore byte-identical to writing the hint out, and
 `codegen_repr()` maps it to the boxed representation that carries the sentinel rather than
 coercing it into the other arm's zero value.
+
+EIR lowering types a closure's result itself: a body with several statements returns a boxed value,
+and a body that is one `return <expr>;` goes through `direct_closure_return_expr_type`
+(`src/ir_lower/function.rs`). That function must not fall back to `infer_expr_type_syntactic` for a
+shape the syntactic inference does not recognize, because its last arm answers `int`:
+`return $x++;` on a captured float returned `int(1)`. Steps, negations, assignments, and element,
+property and constant reads are typed from their operand, or boxed when the storage is not known.
 
 ### Return-to-argument alias summaries
 
