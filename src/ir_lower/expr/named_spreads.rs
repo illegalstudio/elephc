@@ -208,7 +208,12 @@ pub(super) fn lower_assoc_spread_only_args(
     let ExprKind::Spread(inner) = &arg.kind else {
         return None;
     };
-    if !is_assoc_spread_source(ctx, inner) || sig.variadic.is_some() {
+    // A by-reference callee skips the runtime spread binder, so any array-typed source (not
+    // only associative ones) must be read parameter by parameter here.
+    let by_ref = sig.ref_params.iter().any(|by_ref| *by_ref);
+    if sig.variadic.is_some()
+        || !(is_assoc_spread_source(ctx, inner) || (by_ref && is_array_spread_source(ctx, inner)))
+    {
         return None;
     }
     let spread = lower_expr(ctx, inner);
@@ -216,19 +221,121 @@ pub(super) fn lower_assoc_spread_only_args(
     let spread_type = ctx.builder.value_php_type(spread.value);
     let temp_name = ctx.declare_hidden_temp(spread_type.clone());
     store_value_into_temp(ctx, &temp_name, spread_type, spread, arg.span);
-    let spread_expr = Expr::new(ExprKind::Variable(temp_name), inner.span);
+    let spread_expr = Expr::new(ExprKind::Variable(temp_name.clone()), inner.span);
     let mut operands = Vec::with_capacity(sig.params.len());
     for (idx, (param_name, _)) in sig.params.iter().enumerate() {
         let default = sig.defaults.get(idx).and_then(|default| default.as_ref());
-        let param_expr = assoc_spread_param_expr(&spread_expr, param_name, default, arg.span);
-        operands.push(lower_arg_with_signature(ctx, sig, idx, &param_expr));
+        if by_ref && default.is_none() && idx < crate::types::call_args::required_param_count(sig) {
+            // A required parameter with no key in the spread must throw ArgumentCountError
+            // before the constructor runs, not bind null.
+            let present = lower_expr(ctx, &Expr::new(
+                ExprKind::BinaryOp {
+                    left: Box::new(Expr::new(
+                        ExprKind::FunctionCall {
+                            name: Name::unqualified("array_key_exists"),
+                            args: vec![
+                                Expr::new(ExprKind::StringLiteral(param_name.to_string()), arg.span),
+                                spread_expr.clone(),
+                            ],
+                        },
+                        arg.span,
+                    )),
+                    op: BinOp::Or,
+                    right: Box::new(Expr::new(
+                        ExprKind::FunctionCall {
+                            name: Name::unqualified("array_key_exists"),
+                            args: vec![
+                                Expr::new(ExprKind::IntLiteral(idx as i64), arg.span),
+                                int_keyed_values_expr(&spread_expr, arg.span),
+                            ],
+                        },
+                        arg.span,
+                    )),
+                },
+                arg.span,
+            ));
+            let required = crate::types::call_args::required_param_count(sig);
+            let message = match ctx.call_description.clone() {
+                Some(callee) => format!(
+                    "Too few arguments to function {callee}(), {idx} passed and exactly {required} expected"
+                ),
+                None => "Too few arguments for unpacked call".to_string(),
+            };
+            super::array_push_spread::require(ctx, present, "ArgumentCountError", &message, true, arg.span);
+        }
+        let param_expr = assoc_spread_param_expr(&spread_expr, idx, param_name, default, arg.span);
+        if by_ref {
+            // A by-reference parameter reads the spread through a ternary of reads, whose
+            // merged type (e.g. a scalar union with the default) has no supported writeback
+            // shape: stage it through a boxed Mixed cell, like an omitted default.
+            let temp = ctx.declare_synthetic_php_local(PhpType::Mixed);
+            let value = lower_expr(ctx, &param_expr);
+            let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span));
+            store_value_into_temp(ctx, &temp, PhpType::Mixed, boxed, arg.span);
+            let variable = Expr::new(ExprKind::Variable(temp), arg.span);
+            operands.push(lower_arg_with_signature(ctx, sig, idx, &variable));
+        } else {
+            operands.push(lower_arg_with_signature(ctx, sig, idx, &param_expr));
+        }
     }
     Some(operands)
 }
 
-/// Builds an expression that reads one named parameter from an associative spread.
+/// Builds `array_values(array_filter($spread, 'is_int', ARRAY_FILTER_USE_KEY))`: the spread's
+/// integer-keyed entries in iteration order, which are the only ones unpacking binds positionally.
+fn int_keyed_values_expr(spread_expr: &Expr, span: crate::span::Span) -> Expr {
+    Expr::new(
+        ExprKind::FunctionCall {
+            name: Name::unqualified("array_values"),
+            args: vec![Expr::new(
+                ExprKind::FunctionCall {
+                    name: Name::unqualified("array_filter"),
+                    args: vec![
+                        spread_expr.clone(),
+                        Expr::new(ExprKind::StringLiteral("is_int".to_string()), span),
+                        Expr::new(
+                            ExprKind::ConstRef(Name::unqualified("ARRAY_FILTER_USE_KEY")),
+                            span,
+                        ),
+                    ],
+                },
+                span,
+            )],
+        },
+        span,
+    )
+}
+
+/// Returns true for spread sources whose entries can feed per-parameter reads (any array shape).
+fn is_array_spread_source(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Variable(name) => matches!(
+            ctx.local_types.get(name),
+            Some(PhpType::AssocArray { .. } | PhpType::Array(_))
+        ),
+        ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_) | ExprKind::ArrayLiteralMixed(_) => {
+            true
+        }
+        _ => matches!(
+            infer_expr_type_syntactic(expr),
+            PhpType::AssocArray { .. } | PhpType::Array(_)
+        ),
+    }
+}
+
+
+
+/// Builds an expression that reads one parameter from a mixed (assoc-or-indexed) spread.
+///
+/// PHP binds a spread's string keys to the matching named parameters and its integer-keyed
+/// entries to positional parameters in iteration order (string keys never fill a positional
+/// slot), so a parameter is read by name first and falls back to its positional rank among the
+/// integer-keyed entries (`array_values(array_filter($spread, 'is_int', ARRAY_FILTER_USE_KEY))[index]`)
+/// when the name is absent — previously only the name was read, which lost positional entries
+/// of a mixed array (issue #3240 follow-up: a by-reference constructor parameter takes this path).
 pub(super) fn assoc_spread_param_expr(
     spread_expr: &Expr,
+    param_index: usize,
     param_name: &str,
     default: Option<&Expr>,
     span: crate::span::Span,
@@ -241,10 +348,30 @@ pub(super) fn assoc_spread_param_expr(
         },
         span,
     );
-    let Some(default) = default else {
-        return access;
-    };
-    Expr::new(
+    // The param_index-th positional entry of the spread, if the spread is that long. Unpacking
+    // binds only the integer-keyed entries positionally, in iteration order — string-keyed
+    // entries never fill a positional slot — so filter on the key type before renumbering.
+    let positional = Expr::new(
+        ExprKind::ArrayAccess {
+            array: Box::new(int_keyed_values_expr(spread_expr, span)),
+            index: Box::new(Expr::new(
+                ExprKind::IntLiteral(param_index as i64),
+                span,
+            )),
+        },
+        span,
+    );
+    let positional_exists = Expr::new(
+        ExprKind::FunctionCall {
+            name: Name::unqualified("array_key_exists"),
+            args: vec![
+                Expr::new(ExprKind::IntLiteral(param_index as i64), span),
+                int_keyed_values_expr(spread_expr, span),
+            ],
+        },
+        span,
+    );
+    let by_name = Expr::new(
         ExprKind::Ternary {
             condition: Box::new(Expr::new(
                 ExprKind::FunctionCall {
@@ -254,10 +381,21 @@ pub(super) fn assoc_spread_param_expr(
                 span,
             )),
             then_expr: Box::new(access),
-            else_expr: Box::new(default.clone()),
+            else_expr: Box::new(Expr::new(
+                ExprKind::Ternary {
+                    condition: Box::new(positional_exists),
+                    then_expr: Box::new(positional),
+                    else_expr: Box::new(match default {
+                        Some(default) => default.clone(),
+                        None => Expr::new(ExprKind::Null, span),
+                    }),
+                },
+                span,
+            )),
         },
         span,
-    )
+    );
+    by_name
 }
 
 /// Builds an expression that reads one materialized spread element from a hidden temp.

@@ -41,7 +41,14 @@ pub(super) fn reflection_class_new_instance_args_value(
         _ => arg,
     };
     if let ExprKind::Variable(name) = &array_expr.kind {
-        return ctx.reflection_arg_array_local(name);
+        return ctx.reflection_arg_array_local(name).or_else(|| {
+            // An untracked array local still forwards exactly: `new $class(...$args)` binds
+            // the array's keys precisely like `newInstanceArgs($args)`.
+            Some(vec![Expr::new(
+                ExprKind::Spread(Box::new(array_expr.clone())),
+                array_expr.span,
+            )])
+        });
     }
     if let ExprKind::StaticPropertyAccess { receiver, property } = &array_expr.kind {
         let class_name = super::static_method_calls::static_receiver_class_name(ctx, receiver)?;
@@ -66,6 +73,14 @@ pub(super) fn reflection_class_new_instance_args_value_without_locals(arg: &Expr
     match &array_expr.kind {
         ExprKind::ArrayLiteral(items) => Some(items.clone()),
         ExprKind::ArrayLiteralAssoc(entries) => reflection_class_new_instance_assoc_args(entries),
+        // A mixed literal (spread entries followed by keyed ones) cannot be flattened into
+        // call arguments: the array keeps the LAST value of a duplicate key while a call with
+        // `...$a, k: v` refuses it. Forwarding the whole literal as one spread is equivalent
+        // instead: `new $class(...$array)` binds keys exactly like `newInstanceArgs($array)`.
+        ExprKind::ArrayLiteralMixed(_) => Some(vec![Expr::new(
+            ExprKind::Spread(Box::new(array_expr.clone())),
+            array_expr.span,
+        )]),
         _ => None,
     }
 }
@@ -300,6 +315,11 @@ pub(super) fn lower_reflection_class_new_instance_unsupported(
         "Fatal error: unsupported ReflectionClass::newInstance() argument forwarding\n",
     );
     ctx.builder.terminate(Terminator::Fatal { message });
+    // A value-context caller keeps emitting after this point; appending to a terminated block
+    // panics, so leave the builder in a fresh unreachable block (issue #3237).
+    let unreachable =
+        ctx.builder.create_named_block("reflection_unsupported_unreachable", Vec::new());
+    ctx.builder.position_at_end(unreachable);
     result
 }
 
@@ -313,6 +333,11 @@ pub(super) fn lower_reflection_class_new_instance_args_unsupported(
         "Fatal error: unsupported ReflectionClass::newInstanceArgs() argument array\n",
     );
     ctx.builder.terminate(Terminator::Fatal { message });
+    // A value-context caller keeps emitting after this point; appending to a terminated block
+    // panics, so leave the builder in a fresh unreachable block (issue #3237).
+    let unreachable =
+        ctx.builder.create_named_block("reflection_unsupported_unreachable", Vec::new());
+    ctx.builder.position_at_end(unreachable);
     result
 }
 
@@ -326,6 +351,11 @@ pub(super) fn lower_reflection_class_new_instance_without_constructor_unsupporte
         "Fatal error: unsupported ReflectionClass::newInstanceWithoutConstructor() arguments\n",
     );
     ctx.builder.terminate(Terminator::Fatal { message });
+    // A value-context caller keeps emitting after this point; appending to a terminated block
+    // panics, so leave the builder in a fresh unreachable block (issue #3237).
+    let unreachable =
+        ctx.builder.create_named_block("reflection_unsupported_unreachable", Vec::new());
+    ctx.builder.position_at_end(unreachable);
     result
 }
 

@@ -181,8 +181,9 @@ pub(super) fn lower_reflection_class_new_instance_args(
     args: &[Expr],
     expr: &Expr,
 ) -> LoweredValue {
-    let Some(forwarded_args) = reflection_class_new_instance_args_array(ctx, args) else {
-        return lower_reflection_class_new_instance_args_unsupported(ctx, expr);
+    let mut forwarded_args = match reflection_class_new_instance_args_array(ctx, args) {
+        Some(forwarded_args) => forwarded_args,
+        None => return lower_reflection_class_new_instance_args_unsupported(ctx, expr),
     };
     // When the reflected class is statically known, construct it directly. The dynamic class
     // ladder has to compile every possible constructor at this site's argument types; a
@@ -212,6 +213,28 @@ pub(super) fn lower_reflection_class_new_instance_args(
                 return lower_reflection_class_new_instance(
                     ctx, Some(object_expr), object, &forwarded_args, expr,
                 );
+            }
+            // A constructor with a by-reference parameter skips the runtime spread binder,
+            // so a forwarded mixed literal is expanded into direct arguments here when it is
+            // fully static (integer keys positional in key order, string keys named). The
+            // shared expansion declines repeated or gapped keys, so the whole literal keeps
+            // the runtime spread path and array construction still evaluates every entry.
+            if let Some(sig) =
+                constructor_signature_for_class_name(ctx, class_name.trim_start_matches('\\'))
+            {
+                if sig.ref_params.iter().any(|by_ref| *by_ref) {
+                    if let [single] = forwarded_args.as_slice() {
+                        if let ExprKind::Spread(inner) = &single.kind {
+                            if let Some(expanded) =
+                                crate::types::call_args::expand_static_mixed_spread(
+                                    inner, inner.span,
+                                )
+                            {
+                                forwarded_args = expanded;
+                            }
+                        }
+                    }
+                }
             }
             let class_name = crate::names::Name::from_parts(
                 crate::names::NameKind::FullyQualified,

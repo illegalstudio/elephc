@@ -3133,6 +3133,15 @@ pub(super) fn lower_args_with_signature_options_for_capture(
             return operands;
         }
     }
+    // A by-reference callee can take neither the runtime spread binder nor the named-argument
+    // planner (both need value semantics), so a single spread is read parameter by parameter
+    // before either of them runs.
+    if sig.ref_params.iter().any(|by_ref| *by_ref) {
+        if let Some(operands) = lower_assoc_spread_only_args(ctx, sig, args) {
+            let sources = vec![super::scalar_param_guards::GuardSource::Unrecorded; operands.len()];
+            return coerce_operands_to_params_guarded(ctx, sig, operands, Some(&sources), false);
+        }
+    }
     if crate::types::call_args::has_named_args(args) {
         begin_deferred_object_param_checks(ctx);
         let operands = lower_named_args_with_signature_options(
