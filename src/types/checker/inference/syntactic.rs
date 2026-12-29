@@ -659,6 +659,25 @@ fn int_pow_result_fits(base: i64, exponent: i64) -> bool {
     true
 }
 
+/// Returns whether an expression has the numeric type of its operand, which its syntax hides.
+///
+/// These are `-$x`, `++$x`, `$x--`, and arithmetic that leaves an int unchanged (`+$x`, which
+/// parses as `0 + $x`, `$x * 1`). `infer_expr_type_syntactic` answers `int` for them, so storage
+/// typed from that answer cuts `-2.5` down to `-2`.
+pub fn follows_numeric_operand(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Negate(_)
+        | ExprKind::PreIncrement(_)
+        | ExprKind::PreDecrement(_)
+        | ExprKind::PostIncrement(_)
+        | ExprKind::PostDecrement(_) => true,
+        ExprKind::BinaryOp { left, op, right } => {
+            int_arithmetic_identity_is_always_int(op, left, right)
+        }
+        _ => false,
+    }
+}
+
 /// Returns `true` when an integer arithmetic expression cannot overflow.
 fn int_arithmetic_identity_is_always_int(op: &BinOp, left: &Expr, right: &Expr) -> bool {
     match op {

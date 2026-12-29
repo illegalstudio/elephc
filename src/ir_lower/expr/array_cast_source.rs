@@ -5,6 +5,8 @@
 //! Called from:
 //! - `array_cast_literal_element_type` in indexed-array literal typing, which associative
 //!   literals share.
+//! - Literal element and branch-merge typing, for the expressions
+//!   `types::checker::follows_numeric_operand` names.
 //!
 //! Key details:
 //! - Every cast goes through `cast_php_type`, including nested `(array)` and `(object)`.
@@ -33,7 +35,7 @@ use super::numeric_binary::{
     array_union_value_type, assoc_union_key_type, indexed_array_union_element_type,
     numeric_binary_identity, numeric_binary_result_type,
 };
-use super::unary_logic::int_unary_result_type;
+use super::unary_logic::{int_unary_result_type, negation_cannot_overflow};
 use super::{
     array_access_expr_value_type_for_ir, eir_user_function_return_type, method_call_expr_type_for_ir,
     property_access_expr_type_for_ir, static_method_call_expr_type_for_ir,
@@ -63,6 +65,12 @@ pub(super) fn array_cast_source_type_for_ir(
         ExprKind::Clone(inner) => clone_source_type(ctx, inner),
         ExprKind::Assignment { value, .. } => array_cast_source_type_for_ir(ctx, value),
         ExprKind::Negate(inner) => negate_source_type(ctx, inner),
+        ExprKind::PreIncrement(name) | ExprKind::PreDecrement(name) => {
+            inc_dec_source_type(ctx, name, false, expr)
+        }
+        ExprKind::PostIncrement(name) | ExprKind::PostDecrement(name) => {
+            inc_dec_source_type(ctx, name, true, expr)
+        }
         ExprKind::Not(_) => PhpType::Bool,
         ExprKind::BitNot(inner) => bitnot_source_type(ctx, inner),
         ExprKind::Print(_) => PhpType::Int,
@@ -116,12 +124,6 @@ pub(super) fn array_cast_source_type_for_ir(
         ExprKind::ClosureCall { var, .. } => callable_var_source_type(ctx, var),
         ExprKind::Pipe { callable, .. } => pipe_source_type(ctx, callable),
         ExprKind::ExprCall { callee, .. } => expr_call_source_type(ctx, callee),
-        ExprKind::PreIncrement(name) | ExprKind::PreDecrement(name) => {
-            inc_dec_source_type(ctx, name, false)
-        }
-        ExprKind::PostIncrement(name) | ExprKind::PostDecrement(name) => {
-            inc_dec_source_type(ctx, name, true)
-        }
         ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str(), expr.span)
             .unwrap_or(PhpType::Mixed),
         ExprKind::ScopedConstantAccess { receiver, name } => {
@@ -144,14 +146,14 @@ fn clone_source_type(ctx: &LoweringContext<'_, '_>, inner: &Expr) -> PhpType {
     }
 }
 
-/// Returns the type of numeric negation.
+/// Returns the type of numeric negation, using the same rule as `lower_numeric_unary`.
 ///
-/// A float stays a float and an int or bool stays an int. Every other operand goes through
-/// the mixed numeric helper, whose result is boxed.
+/// A float stays a float and an integer literal stays an int. Any other int is boxed, because
+/// `-PHP_INT_MIN` is a float, and every other operand goes through the mixed numeric helper.
 fn negate_source_type(ctx: &LoweringContext<'_, '_>, inner: &Expr) -> PhpType {
     match array_cast_source_type_for_ir(ctx, inner).codegen_repr() {
         PhpType::Float => PhpType::Float,
-        PhpType::Int | PhpType::Bool => PhpType::Int,
+        PhpType::Int if negation_cannot_overflow(inner) => PhpType::Int,
         _ => PhpType::Mixed,
     }
 }
@@ -356,13 +358,20 @@ fn expr_call_source_type(ctx: &LoweringContext<'_, '_>, callee: &Expr) -> PhpTyp
 
 /// Returns the type of `++`/`--` on a local, including the value the post-form gives back.
 ///
-/// A float stays a float. A pre-increment of an int or a string is boxed, because overflow
-/// and numeric-string increment can change the type. The post-form returns the previous value.
-fn inc_dec_source_type(ctx: &LoweringContext<'_, '_>, name: &str, post: bool) -> PhpType {
+/// A float stays a float and a bool is left unchanged. A pre-increment of an int or a string is
+/// boxed, because overflow and numeric-string increment can change the type, unless the local's
+/// declaration binds the result back. The post-form returns the previous value.
+fn inc_dec_source_type(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    post: bool,
+    expr: &Expr,
+) -> PhpType {
+    let declared = ctx.declared_scalar_store(name, expr.span);
     match ctx.local_type(name).codegen_repr() {
         PhpType::Float => PhpType::Float,
         PhpType::Str => {
-            if post {
+            if post || declared == Some(PhpType::Str) {
                 PhpType::Str
             } else {
                 PhpType::Mixed
@@ -370,19 +379,13 @@ fn inc_dec_source_type(ctx: &LoweringContext<'_, '_>, name: &str, post: bool) ->
         }
         PhpType::Mixed => PhpType::Mixed,
         PhpType::Int => {
-            if post {
+            if post || declared == Some(PhpType::Int) {
                 PhpType::Int
             } else {
                 PhpType::Mixed
             }
         }
-        PhpType::Bool => {
-            if post {
-                PhpType::Bool
-            } else {
-                PhpType::Int
-            }
-        }
+        PhpType::Bool => PhpType::Bool,
         _ => PhpType::Mixed,
     }
 }

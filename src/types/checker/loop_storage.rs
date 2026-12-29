@@ -538,8 +538,58 @@ fn infer_array_literal_element_storage(
         | ExprKind::ConstRef(_) => infer_value(item, env)
             .unwrap_or_else(|| crate::types::checker::infer_expr_type_syntactic(item))
             .codegen_repr(),
+        _ if crate::types::checker::follows_numeric_operand(item) => {
+            numeric_operand_storage_type(item, env, infer_value)
+        }
+        ExprKind::Ternary { .. }
+        | ExprKind::ShortTernary { .. }
+        | ExprKind::NullCoalesce { .. }
+        | ExprKind::Match { .. } if has_numeric_operand_arm(item) => {
+            let mut storage = PhpType::Never;
+            for arm in branch_arms(item) {
+                let next = infer_array_literal_element_storage(arm, env, infer_value, objects);
+                storage = merge_materialized_array_element(storage, next);
+            }
+            storage
+        }
         _ => crate::types::checker::infer_expr_type_syntactic(item).codegen_repr(),
     }
+}
+
+/// Returns the storage of an expression that takes its operand's type
+/// (`types::checker::follows_numeric_operand`).
+///
+/// A result that may be null has no tagged slot in a literal, which boxes it.
+fn numeric_operand_storage_type(
+    expr: &Expr,
+    env: &TypeEnv,
+    infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
+) -> PhpType {
+    match infer_value(expr, env).map(|ty| ty.codegen_repr()) {
+        Some(ty @ (PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)) => ty,
+        _ => PhpType::Mixed,
+    }
+}
+
+/// Returns the expressions a branching expression may evaluate to, or none for any other kind.
+fn branch_arms(expr: &Expr) -> Vec<&Expr> {
+    match &expr.kind {
+        ExprKind::Ternary { then_expr, else_expr, .. } => vec![then_expr.as_ref(), else_expr.as_ref()],
+        ExprKind::ShortTernary { value, default } | ExprKind::NullCoalesce { value, default } => {
+            vec![value.as_ref(), default.as_ref()]
+        }
+        ExprKind::Match { arms, default, .. } => {
+            arms.iter().map(|(_, arm)| arm).chain(default.as_deref()).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Returns whether one of the values a branching expression gives takes its operand's type.
+fn has_numeric_operand_arm(expr: &Expr) -> bool {
+    branch_arms(expr).into_iter().any(|arm| {
+        crate::types::checker::follows_numeric_operand(arm) || has_numeric_operand_arm(arm)
+    })
 }
 
 /// Returns the PHP type an `(array)` cast inside a literal classifies.
@@ -1801,6 +1851,47 @@ mod tests {
                 value: Box::new(PhpType::Mixed),
             }))
         );
+    }
+
+    /// `-$x`, `+$x` and `$x--` take the operand's type, alone and as a branch arm, where the
+    /// syntactic answer is `int`.
+    #[test]
+    fn numeric_operand_elements_follow_the_environment() {
+        let env = TypeEnv::from([
+            ("mix".to_string(), PhpType::Mixed),
+            ("num".to_string(), PhpType::Int),
+        ]);
+        let negated = |name: &str| {
+            Expr::new(ExprKind::Negate(Box::new(Expr::var(name))), Span::dummy())
+        };
+        let plus = Expr::new(ExprKind::BinaryOp {
+            left: Box::new(Expr::int_lit(0)),
+            op: crate::parser::ast::BinOp::Add,
+            right: Box::new(Expr::var("mix")),
+        }, Span::dummy());
+        let branch = Expr::new(ExprKind::Ternary {
+            condition: Box::new(Expr::var("num")),
+            then_expr: Box::new(negated("mix")),
+            else_expr: Box::new(Expr::int_lit(1)),
+        }, Span::dummy());
+        // The checker's answer for each operand: only `$num--` stays an int.
+        let mut infer = |expr: &Expr, _: &TypeEnv| match &expr.kind {
+            ExprKind::PostDecrement(_) => Some(PhpType::Int),
+            _ => Some(PhpType::Mixed),
+        };
+        let post = Expr::new(ExprKind::PostDecrement("num".to_string()), Span::dummy());
+        for (item, expected) in [
+            (negated("mix"), PhpType::Mixed),
+            (plus, PhpType::Mixed),
+            (branch, PhpType::Mixed),
+            (post, PhpType::Int),
+        ] {
+            let literal = Expr::new(ExprKind::ArrayLiteral(vec![item]), Span::dummy());
+            assert_eq!(
+                infer_storage_value_type(&literal, &env, &mut infer, NO_OBJECTS),
+                Some(PhpType::Array(Box::new(expected)))
+            );
+        }
     }
 
     /// Joining concrete storage with a declared array preserves the logical array proof.
