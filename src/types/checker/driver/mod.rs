@@ -111,7 +111,8 @@ pub(super) fn check_types_impl(
 }
 
 /// Runs checker passes for one choice of `keyed_closures` until the runtime scalar-parameter
-/// checks its callee summaries were built with stop growing (see [`check_types_impl`]).
+/// checks its callee summaries were built with, and the `=&` array bindings that need a boxed
+/// cell, stop growing (see [`check_types_impl`] and `super::reference_arrays`).
 fn check_types_to_guard_fixpoint(
     program: &Program,
     target: Target,
@@ -120,17 +121,25 @@ fn check_types_to_guard_fixpoint(
     keyed_closures: &HashSet<crate::span::Span>,
 ) -> Result<(Checker, TypeEnv), CompileError> {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
+    let mut boxed_references = HashSet::new();
     loop {
         // Held across the pass: the summaries are built under it, and the checker also
         // evaluates directly invoked closure bodies through it while it walks a `try`.
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
         checker.keyed_variadic_closures = keyed_closures.clone();
+        checker.reference_array_boxing.boxed_sites = boxed_references.clone();
         let result = check_types_pass(&mut checker, program, options, generics);
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)
         {
             seed.extend(checker.summary_scalar_guard_arg_sites.iter().copied());
+            continue;
+        }
+        // Only typed bindings are requested, so the set grows and this terminates.
+        let known = boxed_references.len();
+        boxed_references.extend(checker.reference_array_boxing.requested_sites().cloned());
+        if boxed_references.len() > known {
             continue;
         }
         return result.map(|global_env| (checker, global_env));

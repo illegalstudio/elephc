@@ -54,6 +54,8 @@ mod numeric_regions;
 mod packed_counter;
 mod promotable_arrays;
 mod array_layout_changes;
+mod array_element_growth;
+mod reference_arrays;
 pub(crate) mod null_probe;
 mod schema;
 mod stmt_check;
@@ -804,6 +806,10 @@ pub(crate) struct Checker {
     /// Unlike captures and by-reference parameters, these can retain native packed-array
     /// storage through multiple local names, so a write must not widen only one view.
     pub ref_assign_aliased_locals: HashSet<String>,
+    /// Names of the current body that may share one array cell through `=&`.
+    pub(crate) reference_array_groups: reference_arrays::ReferenceArrayGroups,
+    /// The `=&` bindings whose array cell is boxed, and the ones this pass found it needs.
+    pub(crate) reference_array_boxing: reference_arrays::ReferenceArrayBoxing,
     /// Locals already captured by reference at this point in the current body.
     pub by_ref_captured_locals: HashSet<String>,
     /// Locals a reference element of an array literal was taken from (`$bucket = [&$x]`,
@@ -1071,6 +1077,7 @@ pub(crate) struct SavedLocalBindingScope {
     tagged_reference: HashSet<String>,
     non_builtin_ref_aliased: HashSet<String>,
     ref_assign_aliased: HashSet<String>,
+    reference_array_groups: reference_arrays::ReferenceArrayGroups,
     by_ref_captured: HashSet<String>,
     reference_elements: HashSet<String>,
     array_push_capture_sites: HashMap<String, HashSet<Span>>,
@@ -1300,6 +1307,7 @@ impl Checker {
                 &mut self.non_builtin_ref_aliased_locals,
             ),
             ref_assign_aliased: std::mem::take(&mut self.ref_assign_aliased_locals),
+            reference_array_groups: std::mem::take(&mut self.reference_array_groups),
             by_ref_captured: std::mem::take(&mut self.by_ref_captured_locals),
             reference_elements: std::mem::take(&mut self.reference_element_locals),
             array_push_capture_sites: std::mem::take(&mut self.array_push_capture_sites),
@@ -1353,6 +1361,7 @@ impl Checker {
         self.tagged_reference_locals = saved.tagged_reference;
         self.non_builtin_ref_aliased_locals = saved.non_builtin_ref_aliased;
         self.ref_assign_aliased_locals = saved.ref_assign_aliased;
+        self.reference_array_groups = saved.reference_array_groups;
         self.by_ref_captured_locals = saved.by_ref_captured;
         self.reference_element_locals = saved.reference_elements;
         self.array_push_capture_sites = saved.array_push_capture_sites;

@@ -308,6 +308,9 @@ impl Checker {
                                 .filter(|(_, annotation, _, _)| annotation.is_none())
                                 .map(|(name, _, _, _)| name.clone()));
                             checker.seed_parameter_value_proofs(&method_env);
+                            checker.seed_by_ref_variadic_array(
+                                method.variadic.as_ref(), method.variadic_by_ref,
+                            );
                             for s in &method.body {
                                 if let Err(error) = checker.check_stmt(s, &mut method_env) {
                                     method_errors.extend(error.flatten());

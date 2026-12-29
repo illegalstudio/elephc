@@ -382,6 +382,8 @@ mod bcmath_number;
 mod string_builtins;
 #[path = "error_tests/parse_str.rs"]
 mod parse_str;
+#[path = "error_tests/reference_array_storage.rs"]
+mod reference_array_storage;
 #[path = "error_tests/reference_arrays.rs"]
 mod reference_arrays;
 #[path = "error_tests/mbstring.rs"]

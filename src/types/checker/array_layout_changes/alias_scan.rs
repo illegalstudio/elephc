@@ -484,7 +484,7 @@ impl Scan {
 /// Returns the plain local a sort call passes as `$array`.
 ///
 /// A leading spread hides the receiver, so the call is not considered.
-pub(super) fn sort_receiver(args: &[Expr]) -> Option<&str> {
+pub(in crate::types::checker) fn sort_receiver(args: &[Expr]) -> Option<&str> {
     let named = args.iter().find_map(|arg| match &arg.kind {
         ExprKind::NamedArg { name, value }
             if name.trim_start_matches('$').eq_ignore_ascii_case("array") =>

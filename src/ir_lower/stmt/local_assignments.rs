@@ -434,6 +434,14 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
     match &source.kind {
         ExprKind::Variable(source_name) => {
             let fiber_start_sig = ctx.fiber_start_sig_for_local(source_name);
+            // The checker boxes a cell whose aliases would otherwise disagree on its storage.
+            if target != source_name
+                && ctx.boxed_reference_promotion_is_authorized(source_name, source.span)
+                && ctx.local_can_own_reference_cell(source_name)
+            {
+                ctx.promote_local_mixed_ref_cell(source_name, Some(span));
+                ctx.set_local_logical_type(source_name, PhpType::php_array());
+            }
             ctx.alias_local_ref_cell(target, source_name, Some(span));
             if let Some(sig) = fiber_start_sig {
                 ctx.bind_fiber_start_sig(target, sig);

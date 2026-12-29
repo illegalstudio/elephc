@@ -508,6 +508,7 @@ impl Checker {
                         }
                     }
                 }
+                self.widen_grown_array_receiver(builtin_name, &expanded_args, env)?;
                 // A key-preserving sort of a packed local leaves an int-keyed hash, and a
                 // renumbering mutator turns an int-keyed hash back into a list.
                 self.apply_array_layout_change(builtin_name, &expanded_args, expr, env);
@@ -565,6 +566,7 @@ impl Checker {
                                     self.property_ref_aliased_locals.remove(var);
                                     self.non_builtin_ref_aliased_locals.remove(var);
                                     self.ref_assign_aliased_locals.remove(var);
+                                    self.reference_array_groups.detach(var);
                                 } else if let Some(names) = self.local_ref_detach_sites.get_mut(&arg.span) {
                                     if names.remove(var.as_str()) {
                                         self.retired_ref_detach_sites.insert((arg.span, var.clone()));

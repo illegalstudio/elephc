@@ -1055,6 +1055,17 @@ Guards see `iterable` as `array|Traversable` when it is a union member (`guard_t
 
 Two things make the stores in those chains provable. `stored_value_is_non_null` accepts `explode()` and `iterator_to_array()` results: their catalog return is `mixed` because the element types depend on the arguments, while a successful call always returns an array (a zero-length separator and a non-traversable source raise instead). And the lowering hands `iterator_to_array()`, `iterator_count()` and `iterator_apply()` the raw payload of a boxed source (`ir_lower::expr::boxed_iterable_source`): a union-typed local stays in its boxed slot when a guard narrows it to `iterable` or to a `Traversable` object, while those helpers dispatch on a raw array, hash or object pointer, so an `Op::MixedUnbox` to `iterable` bridges the two on every target. `iterator_to_array()` qualifies only for the mixed-payload results its helper builds from an `iterable` source, so a source typed as an array with raw elements keeps its existing lowering.
 
+#### Arrays shared through `=&`
+
+`$a = &$x` gives two names one cell, but the environment types each name on its own. A write that changes the array's representation through one name (`$a[] = "x"` on an `array<int>`, `$a = ["x", 2.5]`, `$a["k"] = 1`) would leave the other name reading the new storage with the old type. `types::checker::reference_arrays` keeps them together:
+
+- `ReferenceArrayGroups` records which names of the current body may share a cell, and the `=&` bindings that created it. A binding or `unset` that always runs ends the old membership; one in a branch or loop does not.
+- `check_stmt` compares the types of all grouped names before and after each statement. When one name's representation changed and another's did not, it requests the group's bindings as boxed. Closure inference does the same for a by-reference capture whose body changed the array.
+- `check_types_to_guard_fixpoint` then checks the program again. The requested `=&` gives its source the boxed PHP `array` contract before the alias is created, and lowering promotes the cell at the same place through `boxed_reference_promotion_sites`. Programs without a conflict are checked once and keep typed storage.
+- Only a cell the frame itself creates can be boxed. For a captured, static, global or declared source, and for an alias of a property, the write is a compile error.
+
+`array_element_growth` covers the same mistake for a single name. `array_push()`, an `array_splice()` replacement and a whole-array assignment widen the local's type where lowering converts its storage, so an inferred return type agrees with the returned array.
+
 #### Assigning inside a guarded region
 
 A guard publishes its view by OVERWRITING the environment entry, which is right for reads but wrong for the store in `$g = glob($dir . "/*.meta"); if ($g === false) { $g = []; }`: `merge_local_assignment_type` saw `false` on the left, `array<never>` on the right, and reported `cannot reassign $g from false to array<never>` — on the commonest fallback idiom in PHP (issue #509). The binding is `array<string>|false`, which holds an empty array, and no slot is abandoned, so there was nothing to reject.

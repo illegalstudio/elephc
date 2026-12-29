@@ -31,6 +31,7 @@ mod alias_groups;
 mod alias_scan;
 
 pub(crate) use alias_scan::KeySortAliasSites;
+pub(super) use alias_scan::sort_receiver;
 
 use crate::names::php_symbol_key;
 use crate::parser::ast::{BinOp, Expr, ExprKind};
