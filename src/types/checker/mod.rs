@@ -435,6 +435,11 @@ pub(crate) struct Checker {
     /// which is exactly where a `global $a;` elsewhere aliases the top-level local's storage. See
     /// [`Checker::top_level_binding_is_program_global`].
     pub program_global_names: HashSet<String>,
+    /// The `global`-declared names that some body assigns literal `null`, collected once from
+    /// `crate::global_decls` like `program_global_names`. A null store into a program-global
+    /// cell is visible to every body that declares the name, so those names are seeded
+    /// nullable inside functions (issue #3268).
+    pub program_global_null_store_names: HashSet<String>,
     /// Names introduced via `static` declarations in the current local scope.
     pub active_statics: HashSet<String>,
     /// Names bound as `foreach` loop keys in the current function/closure scope.

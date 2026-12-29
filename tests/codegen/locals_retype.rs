@@ -2765,3 +2765,56 @@ echo scan_instance_storage(new StorageInheritedTarget()), '|', scan_static_stora
 "#);
     assert_eq!(out, "instance|static");
 }
+
+/// A null store into a `global` cell is read as null by every other body that declares the
+/// name — including through a return, which must not cast the null cell to 0/"" (#3268).
+///
+/// The checker seeds such a global's local type as `mixed` inside functions when any body
+/// assigns literal `null` to it (collected by `global_decls::collect_global_null_store_names`);
+/// globals never null-stored keep the top-level type.
+#[test]
+fn test_global_null_store_reads_as_null_in_other_functions() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function setNull() { global $g; $g = null; }
+function read() { global $g; return $g; }
+function readEcho() { global $g; echo $g; }
+function setNullS() { global $s; $s = null; }
+function readS() { global $s; return $s; }
+function nullThenReturn() { global $g; $g = null; return $g; }
+$g = 42;
+$s = "abc";
+var_dump(read());
+setNull();
+var_dump(read());
+readEcho();
+echo "|\n";
+var_dump(readS());
+setNullS();
+var_dump(readS());
+var_dump(nullThenReturn());
+"#,
+    );
+    assert_eq!(
+        out.stdout,
+        "int(42)\nNULL\n|\nstring(3) \"abc\"\nNULL\nNULL\n",
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A global that no body null-stores keeps its top-level scalar type inside functions, so a
+/// declared `: int` return still compiles and runs (#3268 companion case).
+#[test]
+fn test_global_without_null_store_keeps_top_level_type() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function read(): int { global $g; return $g; }
+$g = 7;
+var_dump(read());
+"#,
+    );
+    assert_eq!(out.stdout, "int(7)\n", "stderr: {}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

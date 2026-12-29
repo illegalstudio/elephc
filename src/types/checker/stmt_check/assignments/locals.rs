@@ -1931,7 +1931,20 @@ pub(super) fn check_global(
         checker.active_globals.insert(var.clone());
         if !env.contains_key(var) {
             if let Some(global_ty) = checker.top_level_env.get(var) {
-                env.insert(var.clone(), global_ty.clone());
+                // A global's cell is shared with every body that declares `global $var`, and
+                // when any of them stores null into it, every other body reads that null: seed
+                // the local `mixed` (the cell is a boxed cell anyway) so a later return/cast
+                // does not read the null cell as 0/"" (#3268). Without such a store the
+                // top-level type stands.
+                let seeded = if crate::types::checker::type_may_be_null(global_ty)
+                    || matches!(global_ty, PhpType::Mixed)
+                    || !checker.program_global_null_store_names.contains(var)
+                {
+                    global_ty.clone()
+                } else {
+                    PhpType::Mixed
+                };
+                env.insert(var.clone(), seeded);
             } else {
                 // Function-like bodies are checked before the top-level statement walk has
                 // necessarily reached the global's first assignment. PHP globals have no
