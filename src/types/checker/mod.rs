@@ -54,6 +54,7 @@ mod numeric_regions;
 mod packed_counter;
 mod promotable_arrays;
 mod array_layout_changes;
+mod null_observed_locals;
 pub(crate) mod null_probe;
 mod schema;
 mod stmt_check;
@@ -983,6 +984,10 @@ pub(crate) struct Checker {
     /// be authoritative rather than merely initial. Per-body, like every other field in
     /// [`SavedLocalBindingScope`].
     pub mixed_storage_locals: HashSet<String>,
+    /// Locals of the current body that hold an array element read and are later read where a
+    /// missing element's `null` shows. A store of an `array<float>` or `array<bool>` element into
+    /// one is boxed (`Checker::missing_element_store_type`). Per-body, like the set above.
+    pub null_observed_element_locals: HashSet<String>,
     /// Union storage contracts retained while guards narrow reads of a local in the current body.
     pub guarded_union_types: HashMap<String, GuardedLocalStorage>,
     /// Reference captures discovered during immutable inference and awaiting the caller's effects walk.
@@ -1086,6 +1091,7 @@ pub(crate) struct SavedLocalBindingScope {
     boxed_parameters: HashSet<String>,
     typed: HashMap<String, PhpType>,
     mixed_storage: HashSet<String>,
+    null_observed_elements: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
@@ -1320,6 +1326,7 @@ impl Checker {
             // nothing about a same-named local in the callee, and leaking the set inward would
             // box a callee local the pre-scan never marked.
             mixed_storage: std::mem::take(&mut self.mixed_storage_locals),
+            null_observed_elements: std::mem::take(&mut self.null_observed_element_locals),
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
@@ -1368,6 +1375,7 @@ impl Checker {
         self.boxed_parameter_locals = saved.boxed_parameters;
         self.typed_local_names = saved.typed;
         self.mixed_storage_locals = saved.mixed_storage;
+        self.null_observed_element_locals = saved.null_observed_elements;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;

@@ -29,6 +29,39 @@ fn function<'m>(module: &'m Module, name: &str) -> &'m Function {
     module.functions.iter().find(|function| function.name == name).expect("lowered function")
 }
 
+/// Returns the PHP result type of every array element read in `function`.
+fn element_reads(function: &Function) -> Vec<PhpType> {
+    function.instructions.iter()
+        .filter(|inst| inst.op == Op::ArrayGet)
+        .map(|inst| inst.result_php_type.clone())
+        .collect()
+}
+
+/// A read whose consumer sees null is boxed, and one used as a number stays a raw float.
+#[test]
+fn only_null_observing_float_reads_are_boxed() {
+    let source = r#"<?php
+function returned() { $a = [1.5, 2.5]; return @$a[7]; }
+function argument() { $a = [1.5, 2.5]; var_dump(@$a[7]); }
+function stored() { $a = [1.5, 2.5]; $x = @$a[7]; var_dump($x); }
+function number(int $i) { $a = [1.5, 2.5]; $x = $a[$i]; return $x * 2.0 + $a[$i]; }
+function declared(int $i): float { $a = [1.5, 2.5]; return $a[$i]; }
+var_dump(returned()); argument(); stored(); echo number($argc), declared($argc);
+"#;
+    for_each_target(source, |target, module| {
+        for name in ["returned", "argument", "stored"] {
+            assert_eq!(element_reads(function(module, name)), [PhpType::Mixed], "{target}: {name}");
+        }
+        assert_eq!(function(module, "returned").return_php_type, PhpType::Mixed, "{target}");
+        for (name, reads) in [("number", 2), ("declared", 1)] {
+            assert_eq!(
+                element_reads(function(module, name)), vec![PhpType::Float; reads], "{target}: {name}",
+            );
+            assert_eq!(function(module, name).return_php_type, PhpType::Float, "{target}: {name}");
+        }
+    });
+}
+
 /// The closure parameter that carries the cell is boxed for a null capture and for an int one
 /// that later takes a float, and stays an int when only ints are stored.
 #[test]

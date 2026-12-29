@@ -17,15 +17,16 @@ pub(super) fn lower_compare(
     right: &Expr,
     expr: &Expr,
 ) -> LoweredValue {
-    let lhs = lower_expr(ctx, left);
+    let observes = crate::types::null_reads::comparison_observes_null;
+    let lhs = lower_expr_observing_null(ctx, left, observes(op, right));
     let (lhs, left_pins) = object_operators::capture_left_operand(ctx, lhs, right, left.span);
     let mut pending = [lhs];
     let (rhs, pending_pins) = if left_pins.is_empty() {
         lower_with_pending_owners(ctx, &mut pending, expr.span, |ctx| {
-            lower_expr(ctx, right)
+            lower_expr_observing_null(ctx, right, observes(op, left))
         })
     } else {
-        (lower_expr(ctx, right), Vec::new())
+        (lower_expr_observing_null(ctx, right, observes(op, left)), Vec::new())
     };
     let lhs = pending[0];
     unpin_in_flight_owners(ctx, pending_pins, left.span);

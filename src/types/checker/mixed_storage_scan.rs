@@ -35,8 +35,10 @@ use crate::parser::ast::{
     InstanceOfTarget, Stmt, StmtKind,
 };
 use crate::span::Span;
+use crate::types::null_reads::peel_read;
 use crate::types::PhpType;
 
+use super::null_observed_locals::{observe_expr, observe_stmt};
 use super::{infer_expr_type_syntactic, is_unset_call, Checker};
 
 /// One statement-form assignment to a candidate local.
@@ -88,8 +90,15 @@ struct GuardRegion {
 struct NameFacts {
     /// Statement-form assignments, in source order.
     assigns: Vec<AssignSite>,
-    /// Set by any write or aliasing shape that is not a plain statement-form assignment.
+    /// Set by any write or aliasing shape that is not a plain statement-form assignment, and by
+    /// an assigned value whose type the scan cannot tell exactly.
     disqualified: bool,
+    /// Set by the write and aliasing shapes alone.
+    otherwise_written: bool,
+    /// Whether some assignment stores an array element read (`$x = $a[$i]`).
+    holds_element_read: bool,
+    /// Whether some read of the local can tell `null` from zero (`crate::types::null_reads`).
+    null_observed: bool,
     /// Set when the bare local is an argument of a call that may bind it BY REFERENCE. Such a
     /// name is never marked for branch divergence, but a local that only ever holds `null` gets
     /// boxed storage so the callee can write any value through the reference (see
@@ -99,7 +108,7 @@ struct NameFacts {
 
 /// Everything one scan of one body collects.
 #[derive(Default)]
-struct Facts {
+pub(super) struct Facts {
     /// Per-name evidence for the body being scanned, ordered so warnings are deterministic.
     names: BTreeMap<String, NameFacts>,
     /// Whether an `eval()` call appears ANYWHERE in this body, above or below any other
@@ -173,6 +182,20 @@ impl Checker {
         self.body_contains_eval = facts.contains_eval;
         self.program_contains_eval |= facts.contains_eval;
         self.reference_entry_locals = std::mem::take(&mut facts.reference_entry_receivers);
+        self.null_observed_element_locals = facts
+            .names
+            .iter()
+            .filter(|(name, name_facts)| {
+                name_facts.holds_element_read
+                    && name_facts.null_observed
+                    && !name_facts.otherwise_written
+                    && !name_facts.passed_by_ref
+                    && !self.active_ref_params.contains(*name)
+                    && !self.local_binding_depth.contains_key(*name)
+                    && !self.name_is_seeded_program_storage(name)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
 
         // This visit RE-DECIDES every assignment site in this body, so a decision a SUPERSEDED
         // walk recorded for one of them is dropped first. The checker walks a body more than
@@ -639,6 +662,7 @@ fn record_assign(
         .find(|(guarded, _)| guarded == name)
         .map(|(_, region)| *region);
     let entry = facts.names.entry(name.to_string()).or_default();
+    entry.holds_element_read |= matches!(peel_read(value).kind, ExprKind::ArrayAccess { .. });
     // A value this scan cannot type EXACTLY is not evidence, it is a guess.
     // `infer_expr_type_syntactic` answers `Int` for everything it does not recognise — a plain
     // `$a = $b`, a user function call, a property read — so trusting it here would mark locals in
@@ -702,7 +726,14 @@ fn exact_assignment_type(checker: &Checker, value: &Expr) -> Option<PhpType> {
 /// Marks `name` as never eligible for mixed storage in this body.
 #[track_caller]
 fn disqualify(facts: &mut Facts, name: &str) {
-    facts.names.entry(name.to_string()).or_default().disqualified = true;
+    let entry = facts.names.entry(name.to_string()).or_default();
+    entry.disqualified = true;
+    entry.otherwise_written = true;
+}
+
+/// Records that some read of `name` can tell a missing element's `null` from zero.
+pub(super) fn record_null_observed(facts: &mut Facts, name: &str) {
+    facts.names.entry(name.to_string()).or_default().null_observed = true;
 }
 
 /// Disqualifies the local at the root of an lvalue/reference access chain.
@@ -914,6 +945,7 @@ fn collect_stmt(checker: &Checker, stmt: &Stmt, depth: u32, facts: &mut Facts) {
 
 /// Collects one statement after installing the same physical source profile as the checker.
 fn collect_stmt_in_current_source_mode(checker: &Checker, stmt: &Stmt, depth: u32, facts: &mut Facts) {
+    observe_stmt(stmt, facts);
     match &stmt.kind {
         StmtKind::Assign { name, value } => {
             // `$x .= "a"` / `$x ??= 1` reach the checker as a plain `Assign` whose value is a
@@ -1132,6 +1164,7 @@ fn collect_stmt_in_current_source_mode(checker: &Checker, stmt: &Stmt, depth: u3
 /// `++`/`--`, a by-reference call argument, a by-reference capture) disqualifies the name it
 /// reaches, and every other shape recurses into its children.
 fn collect_expr(checker: &Checker, expr: &Expr, depth: u32, facts: &mut Facts) {
+    observe_expr(checker, expr, facts);
     match &expr.kind {
         ExprKind::Runtime(runtime) => {
             for value in runtime.exprs() {

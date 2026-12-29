@@ -12,6 +12,9 @@
 //!   key normalizes and routes through `__rt_hash_get` if the array has already
 //!   been promoted to hash storage (kind 3). A string key on pure indexed
 //!   storage returns `Mixed(null)` with an undefined-key warning, matching PHP.
+//! - A caller that knows its slots hold floats or bools passes that value_type tag in bits 8-15
+//!   of the flags. It types the payload of an array whose header was never tagged, which would
+//!   otherwise box the raw bits as an int.
 //! - Inputs are array pointer, normalized key pair, and warning/fetch-mode flags. The result is
 //!   always a boxed `Mixed` pointer in the target result register (caller owns it).
 
@@ -36,6 +39,7 @@ pub fn emit_array_get_mixed_key(emitter: &mut Emitter) {
     //   [sp, #8]  = key_lo
     //   [sp, #16] = key_hi
     //   [sp, #24] = flags (bit 0: warn_on_missing, bit 1: fetch_for_write)
+    //   [sp, #48] = static slot value_type tag, until the indexed read consumes it
     //   [sp, #32] = saved x29
     //   [sp, #40] = saved x30
     emitter.instruction("sub sp, sp, #64");                                     // reserve frame: 4 inputs + saved fp/lr (16-byte aligned)
@@ -44,6 +48,9 @@ pub fn emit_array_get_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the incoming array pointer
     emitter.instruction("str x1, [sp, #8]");                                    // save the key low word
     emitter.instruction("str x2, [sp, #16]");                                   // save the key high word (sentinel)
+    emitter.instruction("lsr x9, x3, #8");                                      // split off the static slot value_type tag
+    emitter.instruction("str x9, [sp, #48]");                                   // save the static slot tag for an untagged header
+    emitter.instruction("and x3, x3, #0xff");                                   // keep only the mode flags
     emitter.instruction("str x3, [sp, #24]");                                   // save warning and fetch-for-write mode flags
 
     emitter.instruction("cbz x0, __rt_array_get_mixed_key_null_receiver");      // null array → optional warning + Mixed(null)
@@ -78,6 +85,9 @@ pub fn emit_array_get_mixed_key(emitter: &mut Emitter) {
     emitter.instruction("b.ge __rt_array_get_mixed_key_int_missing");           // warn and return null for an out-of-bounds indexed-array key
     emitter.instruction("ldr x13, [x0, #-8]");                                  // reload kind metadata for element type tag
     emitter.instruction("ubfx x13, x13, #8, #7");                               // extract the runtime element value_type tag
+    emitter.instruction("ldr x9, [sp, #48]");                                   // reload the static slot value_type tag
+    emitter.instruction("cmp x13, #0");                                         // was the array header ever tagged?
+    emitter.instruction("csel x13, x9, x13, eq");                               // an untagged header takes the static slot type
     emitter.instruction("add x10, x0, #24");                                    // skip the 24-byte array header to reach the contiguous payload
     emitter.instruction("cmp x13, #7");                                         // are indexed slots already boxed Mixed pointers?
     emitter.instruction("b.eq __rt_array_get_mixed_key_indexed_boxed");         // boxed slots are copied into a fresh zval cell before returning
@@ -255,12 +265,17 @@ fn emit_array_get_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     //   [rbp - 16] = key_lo
     //   [rbp - 24] = key_hi
     //   [rbp - 32] = flags (bit 0: warn_on_missing, bit 1: fetch_for_write)
+    //   [rbp - 40] = static slot value_type tag, until the indexed read consumes it
     emitter.instruction("push rbp");                                            // save caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish helper frame pointer
     emitter.instruction("sub rsp, 48");                                         // reserve inputs plus write-detach spill slots (16-byte aligned)
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the incoming array pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the key low word
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save the key high word (sentinel)
+    emitter.instruction("mov r9, rcx");                                         // copy the packed flags word
+    emitter.instruction("shr r9, 8");                                           // split off the static slot value_type tag
+    emitter.instruction("mov QWORD PTR [rbp - 40], r9");                        // save the static slot tag for an untagged header
+    emitter.instruction("and rcx, 0xff");                                       // keep only the mode flags
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // save warning and fetch-for-write mode flags
 
     emitter.instruction("test rdi, rdi");                                       // null array check
@@ -297,6 +312,8 @@ fn emit_array_get_mixed_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [rdi - 8]");                        // reload kind metadata for element type tag
     emitter.instruction("shr r11, 8");                                          // shift the element type tag into the low 7 bits
     emitter.instruction("and r11, 0x7f");                                       // mask the element type tag
+    emitter.instruction("test r11, r11");                                       // was the array header ever tagged?
+    emitter.instruction("cmovz r11, QWORD PTR [rbp - 40]");                     // an untagged header takes the static slot type
     emitter.instruction("lea r10, [rdi + 24]");                                 // skip the 24-byte array header to reach the contiguous payload
     emitter.instruction("cmp r11, 7");                                          // are indexed slots already boxed Mixed pointers?
     emitter.instruction("je __rt_array_get_mixed_key_indexed_boxed");           // boxed slots are copied into a fresh zval cell before returning

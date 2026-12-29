@@ -251,6 +251,21 @@ existing ambiguity and AST-duplication guards apply to these decisions too.
 
 `eval()`'d code — whether interpreted by the optional Magician bridge or AOT-lowered from a literal fragment into an EIR scope function — reads and writes its locals through a boxed `Mixed` scope cell rather than a compiled, typed frame slot (see [eval() scope behavior](../php/eval.md#scope-behavior)), so it was never subject to this rule to begin with: `--strict-locals` has no effect inside `eval()` fragments. The body that CALLS `eval()` is the reverse case: because the scope cell is addressed by NAME, shapes 1 and 2 would hand the fragment a slot the rest of the body no longer uses, so `mixed_storage_scan` records a per-body "contains eval" flag (`Checker::body_contains_eval`) and `local_binding_is_killable` refuses both there — body-scoped rather than point-in-time, since `eval_barrier_active` only rises once the walk has PASSED an `eval` and the hazard includes an `eval` below the site. See [`--strict-locals`](../compiling/cli-reference.md#strict-locals-mode) for the CLI flag.
 
+### Missing elements of unboxed arrays
+
+An `array<float>` or `array<bool>` read answers zero or `false` for a missing key, because its raw
+slot type has no room for `null`. `src/types/null_reads.rs` lists the consumers that can tell the
+two apart. EIR lowering asks for a boxed read only there (`lower_expr_observing_null`), so
+arithmetic and declared scalar returns keep the raw load. A builtin that builds an array may leave
+its header without an element tag, so the boxed read also passes the static element type to
+`__rt_array_get_mixed_key`.
+
+The checker makes the matching decisions for storage that outlives the expression. A `return` of
+such a read types an undeclared result as `mixed`. A local that is only assigned plainly, receives
+such a read and is later used where `null` shows is found by the `mixed_storage_scan` walk
+(`null_observed_element_locals`), and its store site joins `mixed_storage_store_sites`. No warning
+is printed, because the program does not change the variable's type.
+
 ### By-reference captures that change type later
 
 A by-reference capture shares one cell with the enclosing scope, so the cell must hold whatever that

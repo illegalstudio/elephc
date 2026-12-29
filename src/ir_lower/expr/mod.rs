@@ -36,6 +36,7 @@ mod constants;
 mod dynamic_callable_factory;
 mod array_merge_values;
 use array_merge_values::lower_array_value_for_merge;
+pub(super) use array_merge_values::{lower_expr_observing_null, lower_null_observed_expr};
 mod nullsafe_chain;
 mod ref_place_args;
 mod boxed_user_sort;

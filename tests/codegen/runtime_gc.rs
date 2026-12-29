@@ -248,6 +248,8 @@ mod capture_view_owners;
 mod descriptor_reference_args;
 #[path = "runtime_gc/typed_reference_storage.rs"]
 mod typed_reference_storage;
+#[path = "runtime_gc/missing_float_elements.rs"]
+mod missing_float_elements;
 #[path = "runtime_gc/null_by_ref_captures.rs"]
 mod null_by_ref_captures;
 #[path = "runtime_gc/step_literal_elements.rs"]

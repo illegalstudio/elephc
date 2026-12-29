@@ -11,13 +11,13 @@ use super::*;
 
 /// Lowers string concatenation.
 pub(super) fn lower_concat(ctx: &mut LoweringContext<'_, '_>, left: &Expr, right: &Expr, expr: &Expr) -> LoweredValue {
-    let lhs = lower_expr(ctx, left);
+    let lhs = lower_null_observed_expr(ctx, left);
     let lhs = coerce_to_string(ctx, lhs, expr);
     let lhs = crate::ir_lower::ownership::persist_string_byte_view(ctx, lhs, Some(left.span));
     let lhs = persist_concat_lhs_if_rhs_can_reset(ctx, lhs, right, expr.span);
     let mut pending = [lhs];
     let (rhs, lhs_pins) = lower_with_pending_owners(ctx, &mut pending, left.span, |ctx| {
-        let rhs = lower_expr(ctx, right);
+        let rhs = lower_null_observed_expr(ctx, right);
         coerce_to_string(ctx, rhs, expr)
     });
     let lhs = pending[0];

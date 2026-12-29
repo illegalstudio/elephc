@@ -15,7 +15,7 @@ pub(super) fn lower_args(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) -> Ve
     args.iter()
         .enumerate()
         .map(|(index, arg)| {
-            let value = lower_expr(ctx, arg);
+            let value = lower_null_observed_expr(ctx, arg);
             if index + 1 < args.len() {
                 root_evaluated_call_argument(ctx, value, arg.span).value
             } else {

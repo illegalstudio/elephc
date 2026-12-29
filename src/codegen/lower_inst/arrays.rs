@@ -1860,13 +1860,22 @@ pub(super) fn lower_array_get_runtime_mixed(
     warn_on_missing: bool,
     for_write: bool,
 ) -> Result<()> {
+    // Some array builders leave the header untagged; the static element type still types the slot.
+    let slot_tag = match ctx.value_php_type(array)?.codegen_repr() {
+        PhpType::Array(element) => match element.codegen_repr() {
+            PhpType::Float => 2,
+            PhpType::Bool | PhpType::False => 3,
+            _ => 0,
+        },
+        _ => 0,
+    };
+    let flags = i64::from(warn_on_missing) | (i64::from(for_write) << 1) | (slot_tag << 8);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             super::hashes::materialize_hash_key_aarch64(ctx, key)?;
             abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
             ctx.load_value_to_reg(array, "x0")?;
             abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
-            let flags = i64::from(warn_on_missing) | (i64::from(for_write) << 1);
             abi::emit_load_int_immediate(ctx.emitter, "x3", flags);
         }
         Arch::X86_64 => {
@@ -1874,7 +1883,6 @@ pub(super) fn lower_array_get_runtime_mixed(
             abi::emit_push_reg_pair(ctx.emitter, "rsi", "rdx");
             ctx.load_value_to_reg(array, "rdi")?;
             abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
-            let flags = i64::from(warn_on_missing) | (i64::from(for_write) << 1);
             abi::emit_load_int_immediate(ctx.emitter, "rcx", flags);
         }
     }

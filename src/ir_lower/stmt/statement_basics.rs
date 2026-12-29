@@ -62,7 +62,7 @@ pub(super) fn lower_block(ctx: &mut LoweringContext<'_, '_>, body: &[Stmt]) {
 
 /// Emits output and retires owned reads, including deferred string unboxes from widened slots.
 pub(super) fn lower_echo(ctx: &mut LoweringContext<'_, '_>, expr: &Expr, span: Span) {
-    let value = lower_expr(ctx, expr);
+    let value = crate::ir_lower::expr::lower_null_observed_expr(ctx, expr);
     if ctx.builder.insertion_block_is_terminated() {
         return;
     }

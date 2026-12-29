@@ -170,7 +170,8 @@ pub(crate) fn lower_expr_for_destination(
             lower_assoc_array_literal_as(ctx, pairs, expr, false, hash_ty)
         }
         _ => {
-            let value = lower_expr(ctx, expr);
+            let observed = crate::types::null_reads::parameter_observes_null(destination);
+            let value = lower_expr_observing_null(ctx, expr, observed);
             let value = convert_array_to_pointer_storage(ctx, value, destination, expr.span);
             // A pointer container bound to `array<mixed>` storage widens its words the way
             // boxing does, so a null element is PHP null there as well.

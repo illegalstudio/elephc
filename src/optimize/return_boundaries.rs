@@ -26,6 +26,8 @@ pub(crate) struct ReturnBoundaryFacts {
     declared_callable: bool,
     declared_object: bool,
     declared_result: PhpType,
+    /// The body has no return type hint, so its callers see the type its returns infer.
+    undeclared: bool,
     stable_parameters: TypeEnv,
     stable_object_parameters: Vec<String>,
 }
@@ -55,6 +57,7 @@ impl ReturnBoundaryFacts {
                 declared_callable,
                 declared_object,
                 declared_result,
+                undeclared: hint.is_none(),
                 stable_parameters: TypeEnv::new(),
                 stable_object_parameters: Vec::new(),
             });
@@ -70,6 +73,7 @@ impl ReturnBoundaryFacts {
             .map(|(name, hint)| (name.to_string(), parameter_type(hint))).collect();
         Rc::new(Self {
             declared_scalar, declared_callable, declared_object, declared_result,
+            undeclared: hint.is_none(),
             stable_parameters, stable_object_parameters,
         })
     }
@@ -232,6 +236,19 @@ pub(crate) fn active_scalar_return_needs_guard(source: &PhpType, strict: bool) -
     ACTIVE_RETURN_BOUNDARY.with(|slot| slot.borrow().as_ref().is_some_and(|facts|
         matches!(&facts.declared_scalar, Some(declared @ (PhpType::Str | PhpType::Float | PhpType::Bool))
             if crate::types::param_binding::runtime_scalar_guard_needed(declared, source, strict))))
+}
+
+/// Returns whether the body being checked declares a non-nullable scalar return type, whose
+/// boundary converts the returned value and so never hands a `null` on.
+pub(crate) fn active_return_is_declared_scalar() -> bool {
+    ACTIVE_RETURN_BOUNDARY.with(|slot| {
+        slot.borrow().as_ref().is_some_and(|facts| facts.declared_scalar.is_some())
+    })
+}
+
+/// Returns whether the body being checked has no return type hint.
+pub(crate) fn active_return_is_undeclared() -> bool {
+    ACTIVE_RETURN_BOUNDARY.with(|slot| slot.borrow().as_ref().is_some_and(|facts| facts.undeclared))
 }
 
 /// Recognizes a parameter hint whose value the class-like return boundary never re-checks.

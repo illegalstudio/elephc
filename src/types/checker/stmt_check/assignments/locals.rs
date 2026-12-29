@@ -301,6 +301,9 @@ fn check_assign_value_type(
     {
         checker.invalidate_local_flow_narrowing(name, env);
     }
+    if let Some(boxed) = checker.missing_element_store_type(name, value, span, env) {
+        ty = boxed;
+    }
     // A declared scalar local binds the stored value like a parameter and keeps its type.
     let binding = null_coalesce_default.is_none()
         .then(|| checker.declared_scalar_binding(name, env))

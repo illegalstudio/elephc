@@ -177,8 +177,11 @@ pub(super) fn lower_builtin_call_args(
     let normalized =
         declared_callable_callbacks_as_descriptors(ctx, sig, args, &callback_positions);
     let args = normalized.as_deref().unwrap_or(args);
-    let operands = borrowed_string_args::try_lower(ctx, name, sig, args)
-        .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args));
+    let raw_elements = crate::types::null_reads::compares_numbers_only(name);
+    let operands = ctx.with_raw_element_arguments(raw_elements, |ctx| {
+        borrowed_string_args::try_lower(ctx, name, sig, args)
+            .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args))
+    });
     let canonical = php_symbol_key(name.trim_start_matches('\\'));
     let operands = preg_match_args::normalize_operands(ctx, &canonical, args, operands);
     let operands = box_array_map_mixed_hash_source(ctx, &canonical, args, operands);
@@ -1022,7 +1025,7 @@ pub(super) fn lower_positional_builtin_args_with_signature(
             let value = if index < regular_param_count {
                 lower_arg_with_signature(ctx, sig, index, arg)
             } else {
-                lower_expr(ctx, arg).value
+                lower_null_observed_expr(ctx, arg).value
             };
             if index + 1 < args.len()
                 && !sig.ref_params.get(index).copied().unwrap_or(false)

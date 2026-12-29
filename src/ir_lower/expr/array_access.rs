@@ -18,6 +18,24 @@ pub(super) fn lower_array_access(
     expr: &Expr,
 ) -> LoweredValue {
     let warn_on_missing = !ctx.take_quiet_array_read();
+    let null_observed = ctx.take_null_observed_array_read();
+    if null_observed && warn_on_missing
+        && !matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS")
+    {
+        let receiver = lower_element_receiver(ctx, array);
+        let loses_missing_null = match ctx.builder.value_php_type(receiver.value).codegen_repr() {
+            PhpType::Array(element) | PhpType::AssocArray { value: element, .. } => {
+                crate::types::null_reads::element_loses_missing_null(&element)
+            }
+            _ => false,
+        };
+        if loses_missing_null && !value_is_nullable(ctx, receiver.value) {
+            return lower_array_access_from_value_with_null_preservation(
+                ctx, receiver, index, expr, true, true,
+            );
+        }
+        return lower_array_access_from_receiver(ctx, receiver, index, expr, true);
+    }
     lower_array_access_with_missing_warning(ctx, array, index, expr, warn_on_missing)
 }
 
@@ -1022,7 +1040,10 @@ pub(super) fn lower_nullable_array_access(
     branch_to(ctx, merge);
 
     ctx.builder.position_at_end(read_block);
-    let read_value = lower_array_access_from_value(ctx, array_value, index, expr, warn_on_missing);
+    // The result is boxed either way, so a missing scalar element keeps its null here too.
+    let read_value = lower_array_access_from_value_with_null_preservation(
+        ctx, array_value, index, expr, warn_on_missing, true,
+    );
     store_value_into_temp(ctx, &temp_name, result_type, read_value, expr.span);
     branch_to(ctx, merge);
 

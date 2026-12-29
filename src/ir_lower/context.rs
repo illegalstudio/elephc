@@ -699,6 +699,12 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// a fallen-open nested append, which PHP auto-vivifies silently). That read clears it, so
     /// its receiver and key still warn.
     quiet_array_reads: bool,
+    /// While set, the next array read keeps a missing scalar element as a boxed `null`. That read
+    /// clears it, so the reads inside its receiver and key stay unboxed.
+    null_observed_array_read: bool,
+    /// The expression depth of a `min`/`max` call whose arguments are being lowered. Its own
+    /// arguments keep raw numeric element reads; a call nested in one of them decides for itself.
+    raw_element_argument_depth: Option<usize>,
     pub return_type: IrType,
     pub return_php_type: PhpType,
     /// `true` when the function SOURCE declares a return type, as opposed to one inferred
@@ -933,6 +939,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             array_conversions: HashMap::new(),
             speculating: false,
             quiet_array_reads: false,
+            null_observed_array_read: false,
+            raw_element_argument_depth: None,
             return_type,
             return_php_type,
             return_type_is_declared: false,
@@ -1542,6 +1550,32 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// the setting so the reads inside it (its receiver, its key) warn as usual.
     pub(crate) fn take_quiet_array_read(&mut self) -> bool {
         std::mem::take(&mut self.quiet_array_reads)
+    }
+
+    /// Returns whether the next array read must keep a missing scalar element as `null`, and
+    /// clears the setting so the reads inside it stay unboxed.
+    pub(crate) fn take_null_observed_array_read(&mut self) -> bool {
+        std::mem::take(&mut self.null_observed_array_read)
+    }
+
+    /// Asks the next array read to keep a missing scalar element as `null`, unless it is an
+    /// argument of a call that only compares numbers.
+    pub(crate) fn request_null_observed_array_read(&mut self) {
+        self.null_observed_array_read =
+            self.raw_element_argument_depth != Some(self.expression_depth);
+    }
+
+    /// Lowers the arguments of a call, keeping its direct element reads raw when `raw` is set.
+    pub(crate) fn with_raw_element_arguments<T>(
+        &mut self,
+        raw: bool,
+        lower: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let depth = raw.then_some(self.expression_depth);
+        let previous = std::mem::replace(&mut self.raw_element_argument_depth, depth);
+        let result = lower(self);
+        self.raw_element_argument_depth = previous;
+        result
     }
 
     /// Sets whether the next array read lowers without the missing-key warning, and returns the
