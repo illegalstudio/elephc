@@ -11,8 +11,9 @@
 //!   retained default Error the getter throws) when it builds a class reflector.
 //! - A property default using `self::CONST` is evaluated in the declaring class's scope, as a
 //!   parameter default already was; before, reflection could not evaluate it at all.
-//! - Defaults are printed as sorted `name=value` pairs: elephc lists static defaults after
-//!   instance ones, php before them, and the order is not what this test is about.
+//! - Defaults are printed as sorted `name=value` pairs in the tests below because they assert
+//!   membership, not order; the listing ORDER (static before instance, own before ancestors,
+//!   declaration order) is pinned by `test_eval_built_reflector_properties_list_in_php_order`.
 //! - Fixtures run under heap debug inside a function. Expected output is php 8.5's.
 
 use crate::support::*;
@@ -56,6 +57,43 @@ probe();
             "a=5,b=null,s=\"x\"\n",
             "Error:Cannot access \"parent\" when current class scope has no parent\n",
         )
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Eval-built reflectors list default and static properties in php's order (#3255).
+///
+/// php lists static properties before instance ones, and within each group the reflected
+/// class's own properties before its ancestors', in declaration order. The eval paths used to
+/// follow the raw name list (ancestors first, instance before static). Covers an AOT class
+/// reflected through eval, a class declared inside eval, and an eval class extending an
+/// eval-declared parent.
+#[test]
+fn test_eval_built_reflector_properties_list_in_php_order() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class A { public static $as = "as"; public $ai = "ai"; public static $as2 = 2; }
+class B extends A { public static $bs = "bs"; public $bi = "bi"; public $bi2 = 2; }
+function keys(ReflectionClass $c): string { return implode(",", array_keys($c->getDefaultProperties())); }
+function statics(ReflectionClass $c): string { return implode(",", array_keys($c->getStaticProperties())); }
+$b = eval('return new ReflectionClass("B");');
+echo keys($b), "\n", statics($b), "\n";
+$e = eval('class E { public static $es = "es"; public $ei = "ei"; public static $es2 = 2; } return new ReflectionClass("E");');
+echo keys($e), "\n";
+$e2 = eval('class A2 { public static $as = "as"; public $ai = "ai"; } class B2 extends A2 { public static $bs = "bs"; public $bi = "bi"; } return new ReflectionClass("B2");');
+echo keys($e2), "\n";
+"#,
+    );
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "bs,as,as2,bi,bi2,ai\n",
+            "bs,as,as2\n",
+            "es,es2,ei\n",
+            "bs,as,bi,ai\n",
+        ),
+        "stderr: {}",
+        out.stderr
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
