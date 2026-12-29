@@ -475,6 +475,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// The scalar parameters of the builtin call whose arguments are being lowered, checked once
     /// every argument was evaluated (`builtin_arg_binding`).
     pub(crate) builtin_arg_binding: Option<crate::ir_lower::expr::BuiltinArgBinding>,
+    /// The deprecated builtin whose function notice `builtin_arg_binding` already raised, before
+    /// its first argument check, so emitting the call does not raise it again.
+    pub(crate) builtin_deprecation_raised: Option<&'static str>,
     /// The span of the synthetic argument a pipe passes to a first-class callable target
     /// (`$v |> f(...)`): the checker records no site for it, so its scalar check always runs.
     pub(crate) pipe_guard_arg_span: Option<Span>,
@@ -997,6 +1000,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             scalar_guard_deferral: None,
             scalar_guards_unrecorded: false,
             builtin_arg_binding: None,
+            builtin_deprecation_raised: None,
             pipe_guard_arg_span: None,
             source_path,
             closure_display_names: HashMap::new(),

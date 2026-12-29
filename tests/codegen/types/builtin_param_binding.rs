@@ -614,3 +614,75 @@ try { echo chr(codepoint: round($n / 4)); } catch (TypeError $e) { echo $e->getM
     );
     assert_eq!(out, "chr(): Argument #1 ($codepoint) must be of type int, float given\n".repeat(4));
 }
+
+/// A deprecated builtin reports its function notice before an argument is refused or converted, and
+/// only once per call.
+#[test]
+fn test_builtin_deprecation_precedes_argument_checks() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function (int $no, string $message): bool { echo $no, "|", $message, "\n"; return true; });
+class Holder { public mixed $text = "caf\xc3\xa9"; }
+function option(mixed $value): void { try { var_dump(assert_options($value)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+function decode(mixed $value): void { try { var_dump(strlen(utf8_decode($value))); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+option([]); option(new Holder); option("x"); decode("caf\xc3\xa9"); decode(null); decode([1]);
+function nested(mixed $value): void { echo bin2hex(utf8_decode(utf8_encode($value))), "\n"; }
+nested("\xe9"); nested(7);
+echo strlen(utf8_decode("ab")), strlen(utf8_decode("abc")), "\n";
+$holder = new Holder;
+set_error_handler(function (int $no, string $message) use ($holder): bool { $holder->text = str_repeat("z", 40); echo $no, "\n"; return true; });
+echo strlen(utf8_decode($holder->text)), strlen($holder->text), "\n";
+set_error_handler(function (int $no, string $message): bool { throw new ErrorException($message); });
+foreach ([str_repeat("q", $argc + 3), [1]] as $value) { try { utf8_decode($value); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; } }
+"#,
+    );
+    assert_eq!(out, r#"8192|Function assert_options() is deprecated since 8.3
+assert_options(): Argument #1 ($option) must be of type int, array given
+8192|Function assert_options() is deprecated since 8.3
+assert_options(): Argument #1 ($option) must be of type int, Holder given
+8192|Function assert_options() is deprecated since 8.3
+assert_options(): Argument #1 ($option) must be of type int, string given
+8192|Function utf8_decode() is deprecated since 8.2, visit the php.net documentation for various alternatives
+int(4)
+8192|Function utf8_decode() is deprecated since 8.2, visit the php.net documentation for various alternatives
+8192|utf8_decode(): Passing null to parameter #1 ($string) of type string is deprecated
+int(0)
+8192|Function utf8_decode() is deprecated since 8.2, visit the php.net documentation for various alternatives
+utf8_decode(): Argument #1 ($string) must be of type string, array given
+8192|Function utf8_encode() is deprecated since 8.2, visit the php.net documentation for various alternatives
+8192|Function utf8_decode() is deprecated since 8.2, visit the php.net documentation for various alternatives
+e9
+8192|Function utf8_encode() is deprecated since 8.2, visit the php.net documentation for various alternatives
+8192|Function utf8_decode() is deprecated since 8.2, visit the php.net documentation for various alternatives
+37
+8192|Function utf8_decode() is deprecated since 8.2, visit the php.net documentation for various alternatives
+28192|Function utf8_decode() is deprecated since 8.2, visit the php.net documentation for various alternatives
+3
+8192
+440
+ErrorException: Function utf8_decode() is deprecated since 8.2, visit the php.net documentation for various alternatives
+ErrorException: Function utf8_decode() is deprecated since 8.2, visit the php.net documentation for various alternatives
+"#);
+}
+
+/// A strict call to a builtin that checks its own `int` refuses an integral `float` in a `mixed`.
+#[test]
+fn test_strict_builtins_with_their_own_int_check_refuse_every_float() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function usage(mixed $mode): void { try { echo count(getrusage($mode)) > 0 ? "ok" : "none", "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+function ini(mixed $mode): void { try { echo json_encode(parse_ini_string("a=1", false, $mode)), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+function pause(mixed $seconds, mixed $nanoseconds): void { try { var_dump(time_nanosleep($seconds, $nanoseconds)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+usage(0); usage(0.0); ini(0); ini(0.0); pause(0, 1); pause(0.0, 1); pause(0, 1.0);
+"#,
+    );
+    assert_eq!(out, r#"ok
+getrusage(): Argument #1 ($mode) must be of type int, float given
+{"a":"1"}
+parse_ini_string(): Argument #3 ($scanner_mode) must be of type int, float given
+bool(true)
+time_nanosleep(): Argument #1 ($seconds) must be of type int, float given
+time_nanosleep(): Argument #2 ($nanoseconds) must be of type int, float given
+"#);
+}

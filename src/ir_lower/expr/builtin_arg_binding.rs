@@ -48,6 +48,8 @@ pub(super) fn begin(
     args: &[Expr],
 ) -> Option<BuiltinArgBinding> {
     let unrecorded = std::mem::take(&mut ctx.scalar_guards_unrecorded);
+    // A notice raised for an earlier call must not silence this one's.
+    ctx.builtin_deprecation_raised = None;
     let binding = plan(ctx, canonical, sig, args, unrecorded);
     std::mem::replace(&mut ctx.builtin_arg_binding, binding)
 }
@@ -102,7 +104,9 @@ fn plan(
 
 /// Builtins whose own lowering already refuses every float in a `strict_types=1` file
 /// (`emit_builtin_int_argument`); the shared check must not accept more than it does.
-const REFUSES_EVERY_FLOAT: &[&str] = &["assert_options", "set_time_limit"];
+const REFUSES_EVERY_FLOAT: &[&str] = &[
+    "assert_options", "getrusage", "parse_ini_file", "parse_ini_string", "set_time_limit", "time_nanosleep",
+];
 
 /// Whether PHP is certain to hold a `float` for `arg`: a float literal, or a call to a builtin
 /// PHP declares `: float`.
@@ -229,20 +233,27 @@ pub(super) fn finish(
     let (Some(sig), Some(last)) = (sig, pending.iter().rposition(Option::is_some)) else {
         return operands;
     };
+    let def = crate::builtins::registry::lookup(canonical);
+    let deprecated = def.filter(|def| function_calls::builtin_is_deprecated(def));
     for (index, operand) in operands.iter_mut().enumerate() {
         if !sig.ref_params.get(index).copied().unwrap_or(false) {
             let lowered = lowered_value_from_id(ctx, *operand);
             // A checked box never reaches the callee, so its slot can own it outright.
             *operand = if pending[index].is_some() {
                 call_operand_owners::move_evaluated_call_argument_into_root(ctx, lowered, span).value
-            } else if runs_user_code {
+            } else if runs_user_code || deprecated.is_some() {
                 pin_borrowed_call_argument(ctx, lowered, span).value
             } else {
                 root_evaluated_call_argument(ctx, lowered, span).value
             };
         }
     }
-    let name = crate::builtins::registry::lookup(canonical).map_or(canonical, |def| def.name);
+    // PHP reports a deprecated function before it reads the arguments, so before any refusal.
+    if let Some(def) = deprecated {
+        function_calls::emit_registry_builtin_deprecation(ctx, def, span);
+        ctx.builtin_deprecation_raised = Some(def.name);
+    }
+    let name = def.map_or(canonical, |def| def.name);
     for (index, declared) in pending.into_iter().enumerate() {
         let Some(declared) = declared else { continue };
         let bound = bind_operand(

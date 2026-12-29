@@ -611,13 +611,23 @@ pub(super) fn builtin_binds_arguments_at_runtime(name: &str) -> bool {
     ))
 }
 
+/// Returns whether calling `def` raises PHP's function deprecation under the selected PHP version.
+pub(super) fn builtin_is_deprecated(def: &crate::builtins::registry::BuiltinDef) -> bool {
+    crate::builtins::registry::active_deprecation_message(
+        def,
+        crate::codegen_support::compile_php_version(),
+    )
+    .is_some()
+}
+
 /// Raises PHP's `Function NAME() is deprecated since V, REASON` for a registry builtin.
 ///
 /// The contract's versioned deprecation is the source: it is raised when the selected PHP
 /// profile is at or past that version, after the arguments were evaluated and before the
 /// call runs, which is where php-src's `zend_deprecated_function()` sits. Prelude-provided
-/// functions raise theirs from their own body and never reach this path.
-fn emit_registry_builtin_deprecation(
+/// functions raise theirs from their own body and never reach this path. A call whose arguments
+/// `builtin_arg_binding` checks raises it there, before the first check.
+pub(super) fn emit_registry_builtin_deprecation(
     ctx: &mut LoweringContext<'_, '_>,
     def: &crate::builtins::registry::BuiltinDef,
     span: Span,
@@ -694,7 +704,9 @@ fn emit_builtin_call_value_with_target(
 ) -> LoweredValue {
     if eval_literal.is_none() {
         if let Some(def) = crate::builtins::registry::lookup(name) {
-            emit_registry_builtin_deprecation(ctx, def, span);
+            if ctx.builtin_deprecation_raised.take_if(|name| *name == def.name).is_none() {
+                emit_registry_builtin_deprecation(ctx, def, span);
+            }
             let mut operands = operands;
             convert_unary_string_scalar_operand(ctx, def, &mut operands, span);
             super::array_builtin_args::validate_typed_array_push_operands(ctx, def, &operands, span);
