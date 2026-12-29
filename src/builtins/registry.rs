@@ -1263,6 +1263,7 @@ mod tests {
             ("strtok", BuiltinArgumentLowering::PreserveNullable),
             ("http_build_query", BuiltinArgumentLowering::PreserveNullable),
             ("version_compare", BuiltinArgumentLowering::PreserveNullable),
+            ("number_format", BuiltinArgumentLowering::PreserveNullable),
             ("pcntl_exec", BuiltinArgumentLowering::PcntlPreserveOmitted),
             ("pcntl_signal", BuiltinArgumentLowering::PcntlPreserveOmitted),
             ("pcntl_wait", BuiltinArgumentLowering::PcntlPreserveOmitted),

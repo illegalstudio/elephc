@@ -71,17 +71,31 @@ pub(in crate::interpreter) fn eval_number_format_result(
         Some(decimals) => eval_int_value(decimals, values)?,
         None => 0,
     };
-    let decimal_separator = match decimal_separator {
-        Some(separator) => values.string_bytes(separator)?,
-        None => b".".to_vec(),
-    };
-    let thousands_separator = match thousands_separator {
-        Some(separator) => values.string_bytes(separator)?,
-        None => b",".to_vec(),
-    };
+    let decimal_separator = eval_number_format_separator(
+        decimal_separator,
+        b".",
+        values,
+    )?;
+    let thousands_separator = eval_number_format_separator(
+        thousands_separator,
+        b",",
+        values,
+    )?;
     let output =
         eval_number_format_bytes(value, decimals, &decimal_separator, &thousands_separator)?;
     values.string_bytes_value(&output)
+}
+
+/// Reads one separator, using `default` when the argument is omitted or `null`.
+fn eval_number_format_separator(
+    separator: Option<RuntimeCellHandle>,
+    default: &[u8],
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<u8>, EvalStatus> {
+    match separator {
+        Some(separator) if !values.is_null(separator)? => values.string_bytes(separator),
+        _ => Ok(default.to_vec()),
+    }
 }
 
 /// Dispatches evaluated `number_format()` calls through the builtin leaf.

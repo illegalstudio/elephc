@@ -533,7 +533,7 @@ Each routine follows the same pattern — inputs in registers, output in standar
 | `__rt_str_pad` | Pad string to length | str + len + pad_str + type | `x1`/`x2` |
 | `__rt_str_split` | Split into chunks; `__rt_str_split_count` gives the allocation-free chunk count | str + chunk_len | `x0` (array ptr / count) |
 | `__rt_wordwrap` | Wrap text at word boundaries | str + width + break + cut | `x1`/`x2` |
-| `__rt_number_format` | Format number with separators | float + decimals + sep | `x1`/`x2` |
+| `__rt_number_format` | Format number with separators | float + decimals + two separators (pointer and length each) | `x1`/`x2` |
 | `__rt_hash` | Hash with algorithm | algo + data | `x1`/`x2` |
 | `__rt_hash_init` / `__rt_hash_update` / `__rt_hash_final` | Incremental hash-context API backing `hash_init()` and friends | context + data | context / `x1`/`x2` |
 | `__rt_hash_copy` | Clone an incremental hash context | context | context |

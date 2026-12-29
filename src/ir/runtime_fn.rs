@@ -1506,6 +1506,15 @@ impl RuntimeFnId {
                     *ty = PhpType::Union(vec![PhpType::Str, PhpType::Void]);
                 }
             }
+            RuntimeFnId::NumberFormat => {
+                // `number_format($n, $d, null, null)` selects the default `.`/`,` separators:
+                // a null separator is not the empty string for either position (#3146).
+                for nullable in [2, 3] {
+                    if let Some((_, ty)) = sig.params.get_mut(nullable) {
+                        *ty = PhpType::Union(vec![PhpType::Str, PhpType::Void]);
+                    }
+                }
+            }
             RuntimeFnId::PregReplaceCallback => {
                 if let Some((_, callback_ty)) = sig.params.get_mut(1) {
                     *callback_ty = PhpType::Callable;

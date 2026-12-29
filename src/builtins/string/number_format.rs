@@ -12,7 +12,15 @@
 
 builtin! {
     contract: "number_format",
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::NumberFormat,
-    ),
+    semantics: semantics(),
+}
+
+/// Keeps the nullable separator operands boxed: a run-time `null` selects the parameter
+/// default in the backend, it is not coerced to `""` by shared signature planning (#3146).
+const fn semantics() -> crate::builtins::semantics::BuiltinSemantics {
+    let mut semantics =
+        crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::NumberFormat);
+    semantics.argument_lowering =
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveNullable;
+    semantics
 }

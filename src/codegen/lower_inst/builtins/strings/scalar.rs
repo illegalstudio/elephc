@@ -15,6 +15,10 @@ const FLOAT_TO_INT_VALUE_OFFSET: usize = 8;
 const FLOAT_TO_INT_FRAME_BYTES: usize = 16;
 const MIXED_TO_INT_CELL_OFFSET: usize = 0;
 const MIXED_TO_INT_FRAME_BYTES: usize = 16;
+/// One staged argument occupies one 16-byte temporary stack slot.
+const NF_STAGED_ARG_BYTES: usize = 16;
+/// Owner slots reserved below the staged `number_format()` arguments, one per separator.
+const NF_SEPARATOR_OWNER_BYTES: usize = 2 * NF_STAGED_ARG_BYTES;
 
 /// Lowers `ord()` by returning the first byte of a string or zero for empty input.
 pub(crate) fn lower_ord(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -69,17 +73,61 @@ pub(crate) fn lower_number_format(
         )));
     }
 
+    let tracks_owners = has_boxed_separator(ctx, inst)?;
+    if tracks_owners {
+        reserve_separator_owner_slots(ctx);
+    }
     let number = expect_operand(inst, 0)?;
     load_as_float(ctx, number, "number_format")?;
     abi::emit_push_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter));
 
     push_decimal_count(ctx, inst)?;
-    push_separator_byte(ctx, inst, 2, 46, false, "decimal separator")?;
-    push_separator_byte(ctx, inst, 3, 44, true, "thousands separator")?;
+    // the number and the decimal count are staged above the owner slots at this point
+    push_separator_string(ctx, inst, 2, ".", 2 * NF_STAGED_ARG_BYTES, "decimal separator")?;
+    // the decimal separator pair is staged too, and its owner slot precedes this one
+    push_separator_string(ctx, inst, 3, ",", 5 * NF_STAGED_ARG_BYTES, "thousands separator")?;
     pop_number_format_args(ctx);
     abi::emit_call_label(ctx.emitter, "__rt_number_format");
+    if tracks_owners {
+        release_separator_owners(ctx);
+    }
     store_if_result(ctx, inst)
 }
+
+/// Returns whether a separator operand is boxed, so its conversion may allocate a string.
+fn has_boxed_separator(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<bool> {
+    for value in inst.operands.iter().skip(2) {
+        if matches!(ctx.value_php_type(*value)?, PhpType::Mixed | PhpType::Union(_)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Reserves the separator owner slots and marks both as owning nothing.
+fn reserve_separator_owner_slots(ctx: &mut FunctionContext<'_>) {
+    abi::emit_reserve_temporary_stack(ctx.emitter, NF_SEPARATOR_OWNER_BYTES);
+    let scratch = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, scratch, 0);
+    abi::emit_store_to_sp(ctx.emitter, scratch, 0);
+    abi::emit_store_to_sp(ctx.emitter, scratch, NF_STAGED_ARG_BYTES);
+}
+
+/// Frees the separator strings the conversion allocated, keeping the formatted result live.
+fn release_separator_owners(ctx: &mut FunctionContext<'_>) {
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    let owner_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    for owner in 0..2 {
+        // the saved result pair sits on top of the owner slots
+        let offset = (owner + 1) * NF_STAGED_ARG_BYTES;
+        abi::emit_load_temporary_stack_slot(ctx.emitter, owner_reg, offset);
+        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    }
+    abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    abi::emit_release_temporary_stack(ctx.emitter, NF_SEPARATOR_OWNER_BYTES);
+}
+
 /// Pushes the explicit or default decimal-count argument.
 pub(super) fn push_decimal_count(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     if inst.operands.len() >= 2 {
@@ -92,94 +140,159 @@ pub(super) fn push_decimal_count(ctx: &mut FunctionContext<'_>, inst: &Instructi
     Ok(())
 }
 
-/// Pushes a one-byte separator argument, using `default_byte` when it is omitted.
-pub(super) fn push_separator_byte(
+/// Pushes a separator argument as a (pointer, length) pair, using `default_str` when it is
+/// omitted or null.
+///
+/// `owner_offset` locates this separator's owner slot from the current stack pointer; it is
+/// written only for boxed operands, for which the caller reserved the slots.
+pub(super) fn push_separator_string(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
     operand_index: usize,
-    default_byte: i64,
-    empty_string_means_zero: bool,
+    default_str: &str,
+    owner_offset: usize,
     name: &str,
 ) -> Result<()> {
     if inst.operands.len() > operand_index {
         let value = expect_operand(inst, operand_index)?;
-        load_separator_byte(ctx, value, empty_string_means_zero, name)?;
+        load_separator_string(ctx, value, default_str, owner_offset, name)?;
     } else {
-        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), default_byte);
+        emit_default_separator(ctx, default_str)?;
     }
-    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, ptr_reg);
+    abi::emit_push_reg(ctx.emitter, len_reg);
     Ok(())
 }
 
-/// Loads the first byte of a separator string into the integer result register.
-pub(super) fn load_separator_byte(
+/// Materializes the default separator string (`.` or `,`) into the string result registers.
+fn emit_default_separator(ctx: &mut FunctionContext<'_>, default_str: &str) -> Result<()> {
+    let (label, len) = ctx.data.add_string(default_str.as_bytes());
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_symbol_address(ctx.emitter, ptr_reg, &label);
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, len as i64);
+    Ok(())
+}
+
+/// Loads a separator argument as a (pointer, length) string pair in the string result registers.
+///
+/// PHP's separators are `?string` with non-null defaults, so a `null` operand selects
+/// `default_str` (the checker types the `null` literal as `Void`; boxed or tagged-scalar
+/// nulls are detected at run time). Any other scalar is coerced to a string with weak-mode
+/// rules (int/float/bool stringify, a `Mixed` is unwrapped at run time); the whole string
+/// is passed through, and an empty separator string yields length zero, which the runtime
+/// helper reads as "no separator" for both positions, exactly like php-src (#3146).
+pub(super) fn load_separator_string(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
-    empty_string_means_zero: bool,
+    default_str: &str,
+    owner_offset: usize,
     name: &str,
 ) -> Result<()> {
-    if ctx.value_php_type(value)? != PhpType::Str {
-        return Err(CodegenIrError::unsupported(format!(
-            "number_format {} for non-string operand",
-            name
-        )));
+    let raw_ty = ctx.value_php_type(value)?;
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    match raw_ty {
+        // the checker types the `null` literal as Void: null means the parameter default, not ""
+        PhpType::Void | PhpType::Never => emit_default_separator(ctx, default_str),
+        PhpType::Mixed | PhpType::Union(_) => {
+            load_boxed_separator_string(ctx, value, default_str, owner_offset)
+        }
+        PhpType::TaggedScalar => {
+            // inline nullable scalar: the null tag must select the default, not the empty string
+            let is_default = ctx.next_label("nf_sep_default");
+            let done = ctx.next_label("nf_sep_done");
+            ctx.load_value_to_result(value)?;
+            crate::codegen::sentinels::emit_branch_if_tagged_scalar_null(ctx.emitter, &is_default);
+            super::common::load_value_as_string_to_regs(ctx, value, name, ptr_reg, len_reg)?;
+            // a non-null tagged scalar is coerced to a string
+            abi::emit_jump(ctx.emitter, &done);
+            ctx.emitter.label(&is_default);
+            emit_default_separator(ctx, default_str)?;
+            ctx.emitter.label(&done);
+            Ok(())
+        }
+        PhpType::Str | PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False
+        | PhpType::Resource(_) => {
+            super::common::load_value_as_string_to_regs(ctx, value, name, ptr_reg, len_reg)
+        }
+        other => Err(CodegenIrError::unsupported(format!(
+            "number_format {} for PHP type {:?}",
+            name,
+            other
+        ))),
     }
+}
+
+/// Loads a boxed separator: null selects `default_str`, a string payload is borrowed from its
+/// cell, and any other payload goes through the shared cast, which renders a `Stringable`.
+///
+/// The cast hands back either scratch storage or a string this call owns, and publishes which
+/// one in `x15` / `r11`; an owned string is recorded in the slot at `owner_offset`.
+fn load_boxed_separator_string(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    default_str: &str,
+    owner_offset: usize,
+) -> Result<()> {
+    let is_default = ctx.next_label("nf_sep_default");
+    let is_string = ctx.next_label("nf_sep_string");
+    let done = ctx.next_label("nf_sep_done");
+    load_value_to_first_int_arg(ctx, value)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.load_string_value_to_regs(value, "x1", "x2")?;
-            if empty_string_means_zero {
-                emit_aarch64_empty_separator_guard(ctx);
-            } else {
-                ctx.emitter.instruction("ldrb w0, [x1]");                       // load the first byte of the separator string
-            }
+            ctx.emitter.instruction("cmp x0, #8");                              // runtime tag 8 = null payload
+            ctx.emitter.instruction(&format!("b.eq {}", is_default));           // a null separator selects the parameter default
+            ctx.emitter.instruction("cmp x0, #1");                              // runtime tag 1 = string payload
+            ctx.emitter.instruction(&format!("b.eq {}", is_string));            // a boxed string is borrowed without a copy
         }
         Arch::X86_64 => {
-            ctx.load_string_value_to_regs(value, "rax", "rdx")?;
-            if empty_string_means_zero {
-                emit_x86_64_empty_separator_guard(ctx);
-            } else {
-                ctx.emitter.instruction("movzx eax, BYTE PTR [rax]");           // load the first byte of the separator string
-            }
+            ctx.emitter.instruction("cmp rax, 8");                              // runtime tag 8 = null payload
+            ctx.emitter.instruction(&format!("je {}", is_default));             // a null separator selects the parameter default
+            ctx.emitter.instruction("cmp rax, 1");                              // runtime tag 1 = string payload
+            ctx.emitter.instruction(&format!("je {}", is_string));              // a boxed string is borrowed without a copy
         }
     }
+    ctx.load_value_to_result(value)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x15, #0");                             // did the cast allocate the string it returned?
+            ctx.emitter.instruction("csel x15, x1, xzr, ne");                   // the owner is the string pointer, or null for scratch
+            abi::emit_store_to_sp(ctx.emitter, "x15", owner_offset);
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test r11, r11");                           // did the cast allocate the string it returned?
+            ctx.emitter.instruction("cmovne r11, rax");                         // the owner is the string pointer, or null for scratch
+            abi::emit_store_to_sp(ctx.emitter, "r11", owner_offset);
+        }
+    }
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&is_default);
+    emit_default_separator(ctx, default_str)?;
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&is_string);
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        ctx.emitter.instruction("mov rax, rdi");                                // expose the borrowed payload in the string result register
+    }
+    ctx.emitter.label(&done);
     Ok(())
-}
-
-/// Emits the AArch64 empty-string fallback for the optional thousands separator.
-pub(super) fn emit_aarch64_empty_separator_guard(ctx: &mut FunctionContext<'_>) {
-    let use_zero = ctx.next_label("nf_sep_zero");
-    let done = ctx.next_label("nf_sep_done");
-    ctx.emitter.instruction(&format!("cbz x2, {}", use_zero));                  // use the no-separator sentinel when the separator string is empty
-    ctx.emitter.instruction("ldrb w0, [x1]");                                   // load the first byte of the non-empty separator string
-    ctx.emitter.instruction(&format!("b {}", done));                            // skip the empty-string separator fallback
-    ctx.emitter.label(&use_zero);
-    abi::emit_load_int_immediate(ctx.emitter, "x0", 0);
-    ctx.emitter.label(&done);
-}
-
-/// Emits the x86_64 empty-string fallback for the optional thousands separator.
-pub(super) fn emit_x86_64_empty_separator_guard(ctx: &mut FunctionContext<'_>) {
-    let use_zero = ctx.next_label("nf_sep_zero");
-    let done = ctx.next_label("nf_sep_done");
-    ctx.emitter.instruction("test rdx, rdx");                                   // check whether the separator string is empty
-    ctx.emitter.instruction(&format!("jz {}", use_zero));                       // use the no-separator sentinel for an empty separator
-    ctx.emitter.instruction("movzx eax, BYTE PTR [rax]");                       // load the first byte of the non-empty separator string
-    ctx.emitter.instruction(&format!("jmp {}", done));                          // skip the empty-string separator fallback
-    ctx.emitter.label(&use_zero);
-    abi::emit_load_int_immediate(ctx.emitter, "rax", 0);
-    ctx.emitter.label(&done);
 }
 
 /// Pops the staged arguments into the runtime helper's target ABI registers.
 pub(super) fn pop_number_format_args(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
+            abi::emit_pop_reg(ctx.emitter, "x5");
+            abi::emit_pop_reg(ctx.emitter, "x4");
             abi::emit_pop_reg(ctx.emitter, "x3");
             abi::emit_pop_reg(ctx.emitter, "x2");
             abi::emit_pop_reg(ctx.emitter, "x1");
             abi::emit_pop_float_reg(ctx.emitter, "d0");
         }
         Arch::X86_64 => {
+            abi::emit_pop_reg(ctx.emitter, "r8");
+            abi::emit_pop_reg(ctx.emitter, "rcx");
             abi::emit_pop_reg(ctx.emitter, "rdx");
             abi::emit_pop_reg(ctx.emitter, "rsi");
             abi::emit_pop_reg(ctx.emitter, "rdi");

@@ -1242,13 +1242,13 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
             },
             ParamSpec {
                 name: "decimal_separator",
-                ty: TypeSpec::Str,
+                ty: TypeSpec::Nullable(&TypeSpec::Str),
                 default: Some(DefaultSpec::Str(".")),
                 by_ref: false,
             },
             ParamSpec {
                 name: "thousands_separator",
-                ty: TypeSpec::Str,
+                ty: TypeSpec::Nullable(&TypeSpec::Str),
                 default: Some(DefaultSpec::Str(",")),
                 by_ref: false,
             },
