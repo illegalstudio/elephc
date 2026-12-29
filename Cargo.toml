@@ -305,6 +305,12 @@ curl = ["elephc-magician/curl", "elephc-builtin-contract/curl"]
 # CARGO_PROFILE_DEV_OPT_LEVEL=0.
 [profile.dev]
 debug = "line-tables-only"
+# Cap codegen units so rustc runs fewer parallel codegen pipelines per crate:
+# the dev default of 256 roughly multiplies peak RSS during `cargo build` /
+# `cargo test` rebuilds. 16 keeps incremental dev rebuilds fast while cutting
+# the compiler's peak memory footprint significantly on memory-constrained hosts.
+codegen-units = 16
+
 opt-level = 1
 
 # build.rs runs before the crate compiles after every src/ edit: it hashes all of src/ into the

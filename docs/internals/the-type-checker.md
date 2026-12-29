@@ -344,6 +344,20 @@ The widening is driven by evidence, not by the entry type alone: a loop that
 never assigns the local leaves it `null`, so a null local a loop only reads is
 untouched (issue #562).
 
+The opposite shape, a local that enters holding a raw `int`, `float`, `bool` or
+`string` and may be set to `null`, is recorded beside the contracts, in
+`LoopStorageContract::null_stores`. While the body is checked, every completed
+store whose value may be `null` (the result of a `?T` call, a `?T` property, a
+`mixed` value) is logged, and the loop publishes the names once its body is done.
+Judging the store where it is checked keeps guards: in
+`while (($y = f()) !== null) { $x = $y; }` the value stored into `$x` cannot be
+`null`. EIR lowering (`apply_null_store_boxing`) boxes the recorded locals before
+the loop, so `while ($x !== null)` tests a runtime tag, and a loop that never
+stores `null` keeps the raw slot. Lowering also boxes for a direct member call or
+property read whose final type may be `null`, because an inferred method return or
+an untyped property can settle after the function holding the loop was checked.
+The checker's own type of the local does not change.
+
 A keyed write does not widen the value payload of a local **declared**
 `array<K, V>` with a concrete `V`. The fixed point runs before the body's guards
 are known, so it can only type a guarded value `mixed`:
@@ -712,6 +726,8 @@ The collector of an untyped by-value variadic follows the same rule for free fun
 A re-specialization can also change the callee's inferred return type. The free functions that call it were checked against the old one, so `src/types/checker/functions/resolution/return_readers.rs` walks them again, transitively; a caller whose body is still being walked repeats its own walk when it ends.
 
 The same accumulation applies to instance-method and static-method parameters. Closure parameters specialize to the first observed argument type but do not widen to a union, so a closure invoked with incompatible argument types is rejected rather than coerced.
+
+A recursive call is a call site like any other, but it cannot re-specialize the function whose body is being walked. Its argument types are joined with the walk's parameter types instead (`Checker::in_flight_param_types`), and `resolve_function_signature` walks the body again with the joined types, so a `flat($v)` that receives both arrays and leaves gets a `Mixed` parameter and a return type that describes the leaves. Whatever type is inferred, the compiled body receives an untyped by-value parameter as a boxed `Mixed` cell (a callable parameter keeps its descriptor), and EIR call lowering coerces arguments to that cell through `user_function_call_signature`, never to the inferred type.
 
 Constructors are the exception: a `new` expression does not specialize the constructor's parameters, and constructor calls are checked after the method bodies. An untyped constructor parameter is therefore `mixed`, with or without a default: the default is not evidence, because `new C("text")` is valid for `$a = []`, and a type taken from it let that string reach code compiled for an array. The argument is passed boxed and keeps its runtime type, a method call on it is dispatched from the runtime class, and each typed boundary the body forwards it to (`parent::__construct($message, $code, $previous)`, a typed method, a typed property) checks the value at run time (see [Runtime-checked class and array parameters](#runtime-checked-class-and-array-parameters)).
 
@@ -1208,7 +1224,7 @@ pub struct ClassInfo {
 }
 ```
 
-`vtable_methods` / `vtable_slots` drive ordinary inherited instance dispatch, while `static_vtable_methods` / `static_vtable_slots` carry the parallel metadata used by `static::method()` late static binding. When an instance override appends trailing optional parameters to the method it replaces (`f(bool $x = true)` over `f()`), callers compiled against the ancestor still pass the ancestor's argument count, so the override cannot take over the inherited slot. The checker instead *retires* that slot: it stays at the ancestor's index under a generated `vtable_methods` key (`f#abi<inherited param count>`, never a PHP identifier), recorded in `narrowed_vtable_slots` with the method key and the ancestor's signature, and the method key gets a new, wider slot that callers through the override's own type use. Codegen fills a retired slot with an EIR adapter (`ir_lower::function::lower_narrowed_vtable_adapters`) that has the ancestor's ABI and calls the override with only the arguments it received, so ordinary call lowering supplies the appended defaults and `func_num_args()` still counts what the caller passed. The adapter dispatches through the wider slot, so a deeper override that inherits the retired slot runs its own body. Reachability pruning keeps a retired slot exactly as long as its method's slot. Interface implementations get the same widening through their per-class interface method entries (`MethodAbiPlan::OptionalDefaults`). An interface that combines parent interfaces keeps an earlier parent's widened declaration over a later parent's narrower one (`K extends J, I` where `J` widens `I::f`); as in PHP, the reverse order is rejected. The accepted shape is `ParameterWidening::TrailingOptional` in `schema/validation.rs`: every inherited position matches exactly and each appended position has a default; static methods, magic methods and appended variadics keep the exact-shape rule, and only final enums use the full call-shape widening. `allow_dynamic_properties` records the PHP 8.2 `#[\AllowDynamicProperties]` attribute so codegen can route undeclared property storage through a per-object side table. The `*_attribute_names` / `*_attribute_args` fields carry PHP 8 attribute metadata for the class, its methods, its properties, and its constants so the Reflection codegen path can materialize `ReflectionAttribute` objects. `abstract_property_hooks` records PHP 8.4 property hook contracts that concrete subclasses must satisfy, and `property_set_visibilities` records PHP 8.4 asymmetric write visibility (e.g. `public private(set)`) for properties whose write visibility differs from their read visibility. The per-slot vectors (`property_declared_slots`, `property_reference_slots`) follow the physical `properties` layout by index so hidden private parent slots keep their metadata when a child declares a same-named property.
+`vtable_methods` / `vtable_slots` drive ordinary inherited instance dispatch, while `static_vtable_methods` / `static_vtable_slots` carry the parallel metadata used by `static::method()` late static binding. When an instance override appends trailing optional parameters to the method it replaces (`f(bool $x = true)` over `f()`), callers compiled against the ancestor still pass the ancestor's argument count, so the override cannot take over the inherited slot. The checker instead *retires* that slot: it stays at the ancestor's index under a generated `vtable_methods` key (`f#abi<inherited param count>`, never a PHP identifier), recorded in `narrowed_vtable_slots` with the method key and the ancestor's signature, and the method key gets a new, wider slot that callers through the override's own type use. Codegen fills a retired slot with an EIR adapter (`ir_lower::function::lower_narrowed_vtable_adapters`) that has the ancestor's ABI and calls the override with only the arguments it received, so ordinary call lowering supplies the appended defaults and `func_num_args()` still counts what the caller passed. The adapter dispatches through the wider slot, so a deeper override that inherits the retired slot runs its own body. Reachability pruning keeps a retired slot exactly as long as its method's slot. An override that makes a required parameter optional (`f(int $a = 3)` over `f(int $a)`) keeps the inherited slot when both frames are identical (`optional_parameters_share_abi`), since the ancestor's callers always pass that argument; when its storage or its generated `func_args` slots differ, the slot is retired the same way under a key naming the slot number. Interface implementations get the same widening through their per-class interface method entries (`MethodAbiPlan::OptionalDefaults`). An interface that combines parent interfaces keeps an earlier parent's widened declaration over a later parent's narrower one (`K extends J, I` where `J` widens `I::f`); as in PHP, the reverse order is rejected. The accepted shape is `ParameterWidening::TrailingOptional` in `schema/validation.rs`: inherited positions keep their by-reference mode and may gain but never lose a default, and each appended position has a default; static and magic methods (`ParameterWidening::Exact`) keep the parameter count and may gain a default only when the frame is unchanged, appended variadics are rejected, and only final enums use the full call-shape widening. `allow_dynamic_properties` records the PHP 8.2 `#[\AllowDynamicProperties]` attribute so codegen can route undeclared property storage through a per-object side table. The `*_attribute_names` / `*_attribute_args` fields carry PHP 8 attribute metadata for the class, its methods, its properties, and its constants so the Reflection codegen path can materialize `ReflectionAttribute` objects. `abstract_property_hooks` records PHP 8.4 property hook contracts that concrete subclasses must satisfy, and `property_set_visibilities` records PHP 8.4 asymmetric write visibility (e.g. `public private(set)`) for properties whose write visibility differs from their read visibility. The per-slot vectors (`property_declared_slots`, `property_reference_slots`) follow the physical `properties` layout by index so hidden private parent slots keep their metadata when a child declares a same-named property.
 
 ### Declaring and implementing classes
 
@@ -1238,6 +1254,38 @@ Each consumer reads the map that matches its question:
 | AOT reflection (`reflection_method_declaring_class_name`) | declaring | what PHP prints |
 | eval reflection rows (`eval_reflection_instance_method_declaring_class`, `eval_reflection_static_method_declaring_class`) and eval attribute registration (`eval_native_method_declaring_class`) | declaring first, implementing as a fallback | eval must report the same owner as AOT, and attributes are keyed by that owner |
 | dispatch tables, `_class_*_ptrs` hook tables | implementing | the body that runs |
+
+### Property declaration order in reflection
+
+Physical property layout is parent-first, and redeclaring an inherited property
+can update its existing slot in place. Reflection order must not use that slot
+position as the child's declaration position. `ClassInfo::property_initialization_order`
+records the order php-src binds property defaults: the class's own declarations in
+source order (recorded from the declaration itself in
+`src/types/checker/schema/classes/mod.rs`, so a compatible redeclaration lists at the
+child's position even though flattening kept the parent's slot and span), then the
+trait-imported properties in binding order.
+
+`reflection_property_rank_table` in `src/ir/module.rs` walks the reflected
+class's parent chain once per listing and records each class's depth and own
+name-to-declaration-position map built from that order, resolving class names
+case-insensitively through the shared `resolve_reflection_class_info`. The
+declaring-class metadata selects the appropriate map for each property via the
+shared `reflection_property_rank`. `getDefaultProperties()` sorts static
+properties before instance properties; within either group, the class's own
+properties precede its ancestors', in declaration order. `getStaticProperties()`
+uses the same depth/declaration-position ranking for its visible static slots,
+excluding an ancestor's private statics. A name absent from its declaring
+class's order sorts after recorded names, with storage position as the stable
+fallback. This changes listing order, not object offsets or static-slot owners.
+
+Both listing paths — the codegen `getDefaultProperties()` in
+`src/codegen/lower_inst/objects/reflection/class_members.rs` and the EIR
+static-property map in `src/ir_lower/expr/reflection_static_properties.rs` — call
+the same shared helpers in `src/ir/module.rs`, so their orderings cannot drift
+apart. For example, when a parent declares static `$a`, then `$b`, and the child
+declares static `$z`, then redeclares `$a`, reflection lists `z,a,b`, even though
+the inherited storage slot for `$a` precedes `$z`.
 
 ### Constructor ownership
 

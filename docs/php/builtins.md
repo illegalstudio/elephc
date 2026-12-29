@@ -1118,6 +1118,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`gc_enabled()`](./builtins/misc/gc_enabled.md) | `(): bool` | `bool` | ✓ | ✓ |
 | [`gc_mem_caches()`](./builtins/misc/gc_mem_caches.md) | `(): int` | `int` | ✓ | ✓ |
 | [`gc_status()`](./builtins/misc/gc_status.md) | `(): mixed` | `mixed` | ✓ | ✓ |
+| [`get_current_user()`](./builtins/misc/get_current_user.md) | `(): string` | `string` | ✓ | ✓ |
 | [`get_defined_constants()`](./builtins/misc/get_defined_constants.md) | `(bool $categorize = false): array` | `array` | ✓ | ✓ |
 | [`get_defined_functions()`](./builtins/misc/get_defined_functions.md) | `(bool $exclude_disabled = true): array` | `array` | ✓ | ✓ |
 | [`get_defined_vars()`](./builtins/misc/get_defined_vars.md) | `(): array` | `array` | ✓ | ✓ |
@@ -1129,8 +1130,13 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`get_mangled_object_vars()`](./builtins/misc/get_mangled_object_vars.md) | `(mixed $object): array` | `array` | ✓ | ✓ |
 | [`get_required_files()`](./builtins/misc/get_required_files.md) | `(): array` | `array` | ✓ | ✓ |
 | [`get_resources()`](./builtins/misc/get_resources.md) | `(mixed $type = null): array` | `array` | ✓ | ✓ |
+| [`getlastmod()`](./builtins/misc/getlastmod.md) | `(): int|false` | `int|false` | ✓ | ✓ |
+| [`getmygid()`](./builtins/misc/getmygid.md) | `(): int|false` | `int|false` | ✓ | ✓ |
+| [`getmyinode()`](./builtins/misc/getmyinode.md) | `(): int|false` | `int|false` | ✓ | ✓ |
 | [`getmypid()`](./builtins/misc/getmypid.md) | `(): int` | `int` | ✓ | ✓ |
+| [`getmyuid()`](./builtins/misc/getmyuid.md) | `(): int|false` | `int|false` | ✓ | ✓ |
 | [`getopt()`](./builtins/misc/getopt.md) | `(string $short_options, array $long_options = [], &$rest_index = null): array|false` | `array|false` | ✓ | - |
+| [`getrusage()`](./builtins/misc/getrusage.md) | `(int $mode = 0): array|false` | `array|false` | ✓ | ✓ |
 | [`header()`](./builtins/misc/header.md) | `(string $header, bool $replace = true, int $response_code = 0): void` | `void` | ✓ | ✓ |
 | [`highlight_file()`](./builtins/misc/highlight_file.md) | `(string $filename, bool $return = false): string|bool` | `string|bool` | ✓ | ✓ |
 | [`highlight_string()`](./builtins/misc/highlight_string.md) | `(string $string, bool $return = false): string|true` | `string|true` | ✓ | ✓ |
@@ -1213,6 +1219,9 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`set_error_handler()`](./builtins/misc/set_error_handler.md) | `(mixed $callback, int $error_levels = E_ALL): mixed` | `mixed` | ✓ | ✓ |
 | [`set_exception_handler()`](./builtins/misc/set_exception_handler.md) | `(mixed $callback): mixed` | `mixed` | ✓ | ✓ |
 | [`show_source()`](./builtins/misc/show_source.md) | `(string $filename, bool $return = false): string|bool` | `string|bool` | ✓ | ✓ |
+| [`sys_getloadavg()`](./builtins/misc/sys_getloadavg.md) | `(): array|false` | `array|false` | ✓ | ✓ |
+| [`time_nanosleep()`](./builtins/misc/time_nanosleep.md) | `(int $seconds, int $nanoseconds): array|bool` | `array|bool` | ✓ | ✓ |
+| [`time_sleep_until()`](./builtins/misc/time_sleep_until.md) | `(float $timestamp): bool` | `bool` | ✓ | ✓ |
 | [`trigger_error()`](./builtins/misc/trigger_error.md) | `(string $message, int $error_level = E_USER_NOTICE): bool` | `bool` | ✓ | ✓ |
 | [`uniqid()`](./builtins/misc/uniqid.md) | `(string $prefix = '', bool $more_entropy = false): string` | `string` | ✓ | - |
 | [`unregister_tick_function()`](./builtins/misc/unregister_tick_function.md) | `(mixed $callback): void` | `void` | ✓ | - |

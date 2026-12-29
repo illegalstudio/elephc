@@ -445,16 +445,38 @@ fn emit_string_conversion(emitter: &mut Emitter) {
 
     // -- non-string record under %s: format the payload instead of dereferencing it --
     emitter.label("__rt_sprintf_str_num");
-    emitter.instruction("mov x9, #-1");                                         // the %s precision must not reach the numeric path
-    emitter.instruction("str x9, [sp, #104]");                                  // drop the string precision
     emitter.instruction("cmp x5, #2");                                          // is the payload a double?
     emitter.instruction("b.ne __rt_sprintf_str_int");                           // no → render it as a signed integer
-    emitter.instruction("mov x9, #14");                                         // PHP renders floats with 14 significant digits
-    emitter.instruction("str x9, [sp, #104]");                                  // use that as the conversion precision
-    emitter.instruction("mov w12, #71");                                        // reuse the 'G' float conversion
-    emitter.instruction("str x12, [sp, #128]");                                 // record the substituted conversion character
-    emitter.instruction("b __rt_sprintf_t_flt");                                // format through the float path
+    // A float record under %s is coerced with PHP's own precision-14 formatter into the
+    // private conversion scratch, so the specifier's width and precision apply to the
+    // resulting TEXT exactly like they do for a string record: `sprintf("%.2s", 1.567)`
+    // answers "1.", and `1.0E+300` keeps its mantissa fraction and unpadded exponent.
+    // The NAN probe fires per CONVERSION because php-src coerces at each use —
+    // `sprintf('%1$s %1$s', $nan)` warns twice — which is also why statically typed
+    // float operands pack as float records instead of pre-rendered string records.
+    if crate::codegen_support::runtime::nan_bool_coercion_warning_enabled() {
+        // A warning handler may concatenate into scratch: publish the bytes already
+        // written so nested concat users start after the partial sprintf result.
+        abi::emit_symbol_address(emitter, "x9", "_concat_buf");
+        emitter.instruction("sub x10, x23, x9");                                // bytes already written before the warning
+        emitter.instruction("str x10, [x25]");                                  // publish them before any handler runs
+    }
+    emitter.instruction("fmov d0, x3");                                         // the double's bit pattern into the FP argument register
+    crate::codegen_support::runtime::emit_nan_string_coercion_probe(emitter, "__rt_sprintf_str_float_no_nan");
+    emitter.instruction("add x1, sp, #192");                                    // format into the private conversion scratch
+    emitter.instruction("bl __rt_ftoa_into");                                   // PHP precision-14 text, answers x1=ptr, x2=len
+    emitter.instruction("mov x3, x1");                                          // body pointer = the coerced text
+    emitter.instruction("mov x4, x2");                                          // body length = the coerced text length
+    emitter.instruction("ldr x5, [sp, #104]");                                  // the specifier's own %s precision
+    emitter.instruction("tbnz x5, #63, __rt_sprintf_str_float_emit");           // no precision → emit the whole text
+    emitter.instruction("cmp x4, x5");                                          // is the text already within the precision?
+    emitter.instruction("b.ls __rt_sprintf_str_float_emit");                    // yes → emit it unchanged
+    emitter.instruction("mov x4, x5");                                          // truncate the coerced text to the precision
+    emitter.label("__rt_sprintf_str_float_emit");
+    emitter.instruction("b __rt_sprintf_emit");                                 // pad and copy the coerced text
     emitter.label("__rt_sprintf_str_int");
+    emitter.instruction("mov x9, #-1");                                         // the %s precision must not reach the numeric path
+    emitter.instruction("str x9, [sp, #104]");                                  // drop the string precision
     emitter.instruction("mov w12, #100");                                       // reuse the 'd' integer conversion
     emitter.instruction("str x12, [sp, #128]");                                 // record the substituted conversion character
     emitter.instruction("b __rt_sprintf_t_int");                                // format through the integer path
@@ -1010,5 +1032,46 @@ mod tests {
         let x64 = sprintf_asm(Target::new(Platform::Linux, Arch::X86_64));
         assert!(x64.contains("jmp __rt_sprintf_sfatal_x64"), "{x64}");
         assert!(x64.contains("_sprintf_unknown_spec_msg"), "{x64}");
+    }
+
+    /// A float record under `%s` is coerced through PHP's own precision-14 formatter so
+    /// the specifier's width and precision apply to the resulting text, and the NAN probe
+    /// fires per CONVERSION — after publishing the partial result, because a warning
+    /// handler may concatenate into scratch. Both lowerings must keep that order.
+    #[test]
+    fn float_records_under_percent_s_probe_per_conversion_after_publishing() {
+        let arm = sprintf_asm(Target::new(Platform::MacOS, Arch::AArch64));
+        let float = arm
+            .split("__rt_sprintf_str_num:\n")
+            .nth(1)
+            .unwrap()
+            .split("__rt_sprintf_str_int:")
+            .next()
+            .unwrap();
+        let publish = float.find("str x10, [x25]").expect("publish the partial result before warning");
+        let probe = float.find("bl __rt_warn_nan_coerced_string").expect("probe NAN per conversion");
+        let format = float.find("bl __rt_ftoa_into").expect("coerce through PHP's formatter");
+        let truncate = float
+            .find("tbnz x5, #63, __rt_sprintf_str_float_emit")
+            .expect("apply the %s precision to the coerced text");
+        assert!(publish < probe && probe < format && format < truncate, "{float}");
+
+        let x64 = sprintf_asm(Target::new(Platform::Linux, Arch::X86_64));
+        let float = x64
+            .split("__rt_sprintf_str_num_x64:\n")
+            .nth(1)
+            .unwrap()
+            .split("__rt_sprintf_str_int_x64:")
+            .next()
+            .unwrap();
+        let publish = float
+            .find("mov QWORD PTR [r9], rax")
+            .expect("publish the partial result before warning");
+        let probe = float.find("call __rt_warn_nan_coerced_string").expect("probe NAN per conversion");
+        let format = float.find("call __rt_ftoa_into").expect("coerce through PHP's formatter");
+        let truncate = float
+            .find("js __rt_sprintf_str_float_emit_x64")
+            .expect("apply the %s precision to the coerced text");
+        assert!(publish < probe && probe < format && format < truncate, "{float}");
     }
 }

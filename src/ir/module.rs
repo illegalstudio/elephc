@@ -15,6 +15,7 @@ use crate::codegen::platform::Target;
 use crate::codegen::RuntimeFeatures;
 use crate::ir::function::{Function, FunctionId};
 use crate::ir::types::IrType;
+use crate::names::php_symbol_key;
 use crate::parser::ast::{Expr, ExprKind, Visibility};
 use crate::types::{
     ClassInfo, EnumInfo, ExternAbiType, ExternClassInfo, FunctionSig, InterfaceInfo,
@@ -541,4 +542,76 @@ pub struct TraitTable {
 #[derive(Debug, Clone, Default)]
 pub struct PackedLayoutTable {
     pub names: Vec<String>,
+}
+
+/// How each class on a chain orders the properties it declares: the class is depth 0, its
+/// parent 1, and so on, and each depth carries that class's own declaration order (trait
+/// imports included, bound after the own declarations). Keyed by the folded symbol key of
+/// the declared spelling, so any case variant of a declaring class finds its row.
+pub type PropertyRankTable = HashMap<String, (usize, HashMap<String, usize>)>;
+
+/// Resolves a reflection class name against the class table the PHP way: case-insensitively
+/// and ignoring leading separators, returning the declared spelling with its metadata.
+///
+/// Shared by the codegen and ir_lower reflection paths so `getDefaultProperties()` and
+/// `getStaticProperties()` resolve class names identically.
+pub fn resolve_reflection_class_info<'a>(
+    classes: &'a HashMap<String, ClassInfo>,
+    class_name: &str,
+) -> Option<(&'a str, &'a ClassInfo)> {
+    let key = php_symbol_key(class_name.trim_start_matches('\\'));
+    classes
+        .iter()
+        .find(|(candidate, _)| php_symbol_key(candidate.trim_start_matches('\\')) == key)
+        .map(|(name, info)| (name.as_str(), info))
+}
+
+/// Builds the property rank table for `class_name` and its ancestors, walking the chain once
+/// per listing rather than once per property.
+///
+/// The class's property lists follow the inherited storage layout, which puts an ancestor's
+/// properties first and keeps a redeclared property in its ancestor's slot; PHP lists a
+/// class's own properties before its parent's, in the order the class declares them. Both
+/// reflection listings read this one table so their orderings cannot drift apart.
+pub fn reflection_property_rank_table(
+    classes: &HashMap<String, ClassInfo>,
+    class_name: &str,
+) -> PropertyRankTable {
+    let mut table = PropertyRankTable::new();
+    let mut current = Some(class_name.trim_start_matches('\\').to_string());
+    let mut depth = 0;
+    while let Some(name) = current {
+        let resolved = resolve_reflection_class_info(classes, &name);
+        let order = resolved
+            .map(|(_, info)| {
+                info.property_initialization_order
+                    .iter()
+                    .enumerate()
+                    .map(|(index, property)| (property.clone(), index))
+                    .collect()
+            })
+            .unwrap_or_default();
+        table
+            .entry(php_symbol_key(name.trim_start_matches('\\')))
+            .or_insert((depth, order));
+        current = resolved.and_then(|(_, info)| info.parent.clone());
+        depth += 1;
+    }
+    table
+}
+
+/// Returns a property's rank: its declaring class's depth, then its position in that class's
+/// own declaration order. An unknown declaring class counts as the class itself, and a
+/// property missing from the order sorts last.
+pub fn reflection_property_rank(
+    table: &PropertyRankTable,
+    class_name: &str,
+    declaring_class: Option<&str>,
+    property_name: &str,
+) -> (usize, usize) {
+    let declaring = declaring_class.unwrap_or(class_name);
+    table
+        .get(&php_symbol_key(declaring.trim_start_matches('\\')))
+        .map(|(depth, order)| (*depth, order.get(property_name).copied().unwrap_or(usize::MAX)))
+        .unwrap_or((0, usize::MAX))
 }
