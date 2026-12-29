@@ -7,18 +7,9 @@
       "attempts": 0,
       "last_observed": 1798561886,
       "runs": []
-    },
-    "1afa83cf6b7313e2fc10c2c3c0c604434ac80372": {
-      "first_seen": 1798565497,
-      "attempts": 0
     }
   },
   "completed": [
-    {
-      "sha": "452f8af7ed8882da93e77c13b74101973bf5e495",
-      "run_id": 51238072233,
-      "observed_at": 1798000115
-    },
     {
       "sha": "643e3d8c9fddcb2e4a3142aba7d16c25d12c796f",
       "run_id": 51238080171,
@@ -263,6 +254,11 @@
       "sha": "ff85e882acaa6c13a2cd8cd689a6bd70d9ccf5bf",
       "run_id": 52541107357,
       "observed_at": 1798561886
+    },
+    {
+      "sha": "1afa83cf6b7313e2fc10c2c3c0c604434ac80372",
+      "run_id": 52568203528,
+      "observed_at": 1798565497
     }
   ]
 }
