@@ -656,3 +656,55 @@ bool(false)
 "#
     );
 }
+
+/// Verifies mutually recursive hint-less functions return each other's values with their type.
+///
+/// `ping()` is still being walked when `pong()` is, so `pong()` typed `return ping(...)` with the
+/// `int` placeholder and was never walked again: its callers read `ping()`'s string as `int(0)`.
+#[test]
+fn test_inferred_return_of_mutually_recursive_functions_keeps_each_type() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function ping($n) { if ($n <= 0) { return "ping"; } return pong($n - 1); }
+function pong($n) { if ($n <= 0) { return 3; } return ping($n - 1); }
+function one($n) { if ($n <= 0) { return "one"; } return two($n - 1); }
+function two($n) { if ($n <= 0) { return true; } return three($n - 1); }
+function three($n) { if ($n <= 0) { return [7]; } return one($n - 1); }
+class Turns {
+    function left($n) { return $n <= 0 ? "left" : $this->right($n - 1); }
+    function right($n) { return $n <= 0 ? 4 : $this->left($n - 1); }
+    static function up($n) { if ($n <= 0) { return "up"; } return self::down($n - 1); }
+    static function down($n) { if ($n <= 0) { return 1.5; } return self::up($n - 1); }
+}
+var_dump(ping(0), ping(1), ping(2), pong(0), pong(1), pong(2));
+var_dump(one(0), one(1), one(2)[0], one(3), two(2), three(1), three(2));
+$t = new Turns;
+var_dump($t->left(1), $t->left(2), $t->right(1), Turns::up(1), Turns::up(2), Turns::down(1));
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"string(4) "ping"
+int(3)
+string(4) "ping"
+int(3)
+string(4) "ping"
+int(3)
+string(3) "one"
+bool(true)
+int(7)
+string(3) "one"
+string(3) "one"
+string(3) "one"
+bool(true)
+int(4)
+string(4) "left"
+string(4) "left"
+float(1.5)
+string(2) "up"
+string(2) "up"
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

@@ -547,6 +547,7 @@ pub(super) fn current_method_class<'a>(ctx: &'a FunctionContext<'_>) -> Result<&
         .name
         .rsplit_once("::")
         .map(|(class_name, _)| class_name)
+        .or(ctx.function.lexical_class.as_deref())
         .ok_or_else(|| {
             CodegenIrError::unsupported(format!(
                 "lexical static method receiver outside class method {}",

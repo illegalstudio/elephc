@@ -222,24 +222,32 @@ fn assert_inherited_vtable_slots_aligned(classes: &HashMap<String, ClassInfo>) {
             if let Some(child_slot) = child.vtable_slots.get(method) {
                 // A widening override moves the method key to a new slot and keeps the
                 // parent's slot under a generated key that still names the same method.
-                let retired = child.narrowed_vtable_slots.iter().any(|(key, narrowed)| {
-                    narrowed.method == *method && child.vtable_slots.get(key) == Some(parent_slot)
-                });
                 debug_assert!(
-                    child_slot == parent_slot || retired,
+                    child_slot == parent_slot
+                        || retired_slot_matches(child, method, false, *parent_slot),
                     "instance vtable slot for {class_name}::{method} diverged from {parent_name}",
                 );
             }
         }
         for (method, parent_slot) in &parent.static_vtable_slots {
             if let Some(child_slot) = child.static_vtable_slots.get(method) {
-                debug_assert_eq!(
-                    child_slot, parent_slot,
+                debug_assert!(
+                    child_slot == parent_slot
+                        || retired_slot_matches(child, method, true, *parent_slot),
                     "static vtable slot for {class_name}::{method} diverged from {parent_name}",
                 );
             }
         }
     }
+}
+
+/// Returns whether `child` keeps `slot` as a retired slot of its own `method` override.
+#[cfg(debug_assertions)]
+fn retired_slot_matches(child: &ClassInfo, method: &str, is_static: bool, slot: usize) -> bool {
+    let slots = if is_static { &child.static_vtable_slots } else { &child.vtable_slots };
+    child.narrowed_vtable_slots.iter().any(|(key, narrowed)| {
+        narrowed.is_static == is_static && narrowed.method == method && slots.get(key) == Some(&slot)
+    })
 }
 
 /// Filters every instance/static method map and rebuilds stable compact vtable slots.
@@ -348,21 +356,30 @@ fn prune_class_methods(
     let instantiated = class_key.contains('<');
     // A retired slot left by a widening override lives exactly as long as its method's slot.
     let narrowed = std::mem::take(&mut info.narrowed_vtable_slots);
+    let slot_method = |key: &str| {
+        narrowed.get(key).map_or_else(|| key.to_string(), |slot| slot.method.clone())
+    };
     info.vtable_methods.retain(|key| {
-        let method = narrowed.get(key).map_or(key.as_str(), |slot| slot.method.as_str());
+        let method = slot_method(key);
         instantiated
-            || keep_instance.contains(method)
-            || reachable_instance_slots.contains(method)
+            || keep_instance.contains(&method)
+            || reachable_instance_slots.contains(method.as_str())
     });
-    info.narrowed_vtable_slots = narrowed
-        .into_iter()
-        .filter(|(key, _)| info.vtable_methods.contains(key))
-        .collect();
     info.vtable_slots = compact_slots(&info.vtable_methods);
     info.static_vtable_methods.retain(|key| {
-        instantiated || keep_static.contains(key) || reachable_static_slots.contains(key.as_str())
+        let method = slot_method(key);
+        instantiated
+            || keep_static.contains(&method)
+            || reachable_static_slots.contains(method.as_str())
     });
     info.static_vtable_slots = compact_slots(&info.static_vtable_methods);
+    info.narrowed_vtable_slots = narrowed
+        .into_iter()
+        .filter(|(key, slot)| {
+            let methods = if slot.is_static { &info.static_vtable_methods } else { &info.vtable_methods };
+            methods.contains(key)
+        })
+        .collect();
 }
 
 /// Returns whether a method is reachable through its visible, implementing, or declaring class.

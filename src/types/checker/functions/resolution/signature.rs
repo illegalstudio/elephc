@@ -37,6 +37,9 @@ impl Checker {
     /// The same happens when a recursive call passed types the walk's other parameters do not
     /// cover (`record_in_flight_param_types`). Each repetition widens a parameter towards
     /// `mixed`, or a callable parameter's record towards opaque, which bounds it too.
+    ///
+    /// A function that called this one while it was in flight read the placeholder return, so
+    /// those readers are walked again once the inferred type is known.
     pub(crate) fn resolve_function_signature(
         &mut self,
         name: &str,
@@ -60,6 +63,15 @@ impl Checker {
                 continue;
             }
             if self.promotable_view_denials_within(name) == denials {
+                if self.placeholder_return_reads.remove(name) && result.is_ok() {
+                    let placeholder = self.provisional_return_type(decl);
+                    self.refresh_readers_of_changed_return(name, &placeholder)?;
+                    // A refreshed callee can change what this body returns in its turn.
+                    return Ok(self
+                        .functions
+                        .get(name)
+                        .map_or(PhpType::Mixed, |sig| sig.return_type.clone()));
+                }
                 return result;
             }
         }
@@ -456,7 +468,8 @@ impl Checker {
     ///   the `wider_type` join of every `return`, so `return f($n - 1)` beside a string base case
     ///   infers `mixed` and beside a float one `int|float`, whose boxes carry the real value. It
     ///   only survives alone for a function whose *only* return is the recursive call, which is
-    ///   unconditional infinite recursion and cannot produce a value anyway.
+    ///   unconditional infinite recursion and cannot produce a value anyway. Another function
+    ///   in the cycle can read it too; `placeholder_return_reads` walks that reader again.
     ///
     /// A hint that fails to resolve (unknown class, misplaced `never`) falls back to the
     /// placeholder rather than raising here: the authoritative pass resolves the same hint

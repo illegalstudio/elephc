@@ -157,7 +157,10 @@ fn publish_call_site(
     // Injected prelude code is an internal function's body: php-src reports its notices at
     // the user's call site, so publishing the prelude's synthetic span here would overwrite
     // the location the entering call just published.
-    let compiler_generated = inst.span.is_some_and(|span| !span.is_from_source());
+    // A call without a line in a frame PHP does not know (a vtable adapter) likewise keeps the
+    // site of the call that entered the frame.
+    let forwards_site = inst.span.is_none_or(|span| span.line == 0) && !ctx.function.has_source_identity();
+    let compiler_generated = forwards_site || inst.span.is_some_and(|span| !span.is_from_source());
     if instruction_may_enter_php_frame(ctx, inst) || warns_at_call_site {
         // The callee (or the warning handler) publishes its own sites over this one.
         ctx.alloc_site_line = None;
@@ -171,7 +174,7 @@ fn publish_call_site(
     } else if !preserves_published_site(inst) {
         ctx.alloc_site_line = None;
     }
-    if !ctx.backtrace_enabled || !instruction_may_enter_php_frame(ctx, inst) {
+    if forwards_site || !ctx.backtrace_enabled || !instruction_may_enter_php_frame(ctx, inst) {
         return Ok(());
     }
     let line = i64::from(inst.span.map_or(0, |span| span.line));

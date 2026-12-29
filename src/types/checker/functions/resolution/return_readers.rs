@@ -10,6 +10,9 @@
 //!   describe a boxed array as `array<int>` and its own callers would read cells as integers.
 //! - A body that is still being walked cannot be walked again under itself. It is marked, and
 //!   `resolve_function_signature` repeats its walk.
+//! - Mutual recursion reads the placeholder return of the function still being walked:
+//!   `a()` calls `b()`, whose `return a()` is typed before `a()` is. `b()` is walked again when
+//!   `a()` completes, otherwise its callers would read `a()`'s result as the placeholder.
 
 use std::collections::HashMap;
 
@@ -29,6 +32,9 @@ impl Checker {
             return;
         };
         if reader != callee {
+            if self.resolving_functions.contains(callee) {
+                self.placeholder_return_reads.insert(callee.to_string());
+            }
             self.function_return_readers.entry(callee.to_string()).or_default().insert(reader);
         }
     }
