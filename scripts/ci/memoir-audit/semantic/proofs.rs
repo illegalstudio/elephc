@@ -134,3 +134,36 @@ fn generation_invariant() {
     assert!(registry.resolve(current).is_none());
     assert_eq!(registry.resolve(next).unwrap().length, 2);
 }
+
+/// Any unrelated bit pattern must leave both the live slot and the recycle list intact.
+#[kani::proof]
+#[kani::unwind(6)]
+fn unrelated_handle_is_inert() {
+    let mut registry = EvalBufferRegistry::new();
+    let handle = registry.insert(11, 3).unwrap();
+    let candidate: i64 = kani::any();
+    kani::assume(candidate != handle);
+    assert!(registry.remove(candidate).is_none());
+    assert!(registry.free.is_empty());
+    assert_eq!(registry.resolve(handle), Some(EvalBufferView { payload: 11, length: 3 }));
+    assert_eq!(registry.insert(22, 7), Some(encode_handle(1, 1)));
+}
+
+/// Reusing both slots in either order must not resurrect either stale handle.
+#[kani::proof]
+#[kani::unwind(6)]
+fn two_recycled_slots() {
+    let mut registry = EvalBufferRegistry::new();
+    let a = registry.insert(11, 3).unwrap();
+    let b = registry.insert(22, 7).unwrap();
+    let (first, last) = if kani::any() { (a, b) } else { (b, a) };
+    registry.remove(first).unwrap();
+    registry.remove(last).unwrap();
+    let c = registry.insert(33, 0).unwrap();
+    let d = registry.insert(44, 9).unwrap();
+    assert!(registry.free.is_empty());
+    assert_eq!(registry.slots.len(), 2);
+    assert!(registry.remove(a).is_none() && registry.remove(b).is_none());
+    assert_eq!(registry.remove(c), Some(EvalBufferView { payload: 33, length: 0 }));
+    assert_eq!(registry.remove(d), Some(EvalBufferView { payload: 44, length: 9 }));
+}

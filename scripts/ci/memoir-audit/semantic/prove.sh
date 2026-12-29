@@ -12,4 +12,4 @@ cp crates/elephc-memoir/src/runtime_foreign_owner.rs "$dir/"
 echo "extern crate core;" >>"$dir/registry.rs"
 cd "$dir"
 "${KANI:-kani}" registry.rs --output-format terse | tee report
-grep -Fq '6 successfully verified harnesses, 0 failures, 6 total.' report
+grep -Fq '8 successfully verified harnesses, 0 failures, 8 total.' report
