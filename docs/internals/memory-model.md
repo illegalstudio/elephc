@@ -2093,6 +2093,7 @@ borrowed pointers rather than a second copy of the runtime heap.
 | `_rt_getopt_optind` | 8 bytes | The argument index `getopt()` stopped at, read by the lowering for `$rest_index` |
 | `_rt_stdout_aborted` | 8 bytes | Set once a stdout write fails for good; the checked write then drops every later byte |
 | `_vd_zval`, `_vd_zref` | 8 bytes each | 1 while `debug_zval_dump()` renders a value, and the owner count of the reference cell holding the next value |
+| `_browscap_state`, `_browscap_env`, `_browscap_headers` | 72, 32 and 24 bytes | `get_browser()`'s state: the table loaded at startup (null while `browscap` is empty), how startup messages are shown, the file name, the startup `HTTP_USER_AGENT`, and the status mode of a library; the empty lookup tables its ini parse reads; and the request header count, name and value accessors a `--web` build publishes |
 | `_web_exit_handler`, `_web_shutdown_phase` | one exception-handler record, 8 bytes | `--web` builds only: the handler record the request prologue pushes so a late `exit()` has a handler to land in, and the flag set while the epilogue runs the shutdown functions |
 
 ### Global variables
