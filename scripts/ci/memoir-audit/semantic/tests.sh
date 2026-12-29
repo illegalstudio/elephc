@@ -209,3 +209,4 @@ PROBE_PANIC=abort probe heap "$dropper impl Drop for D{fn drop(&mut self){self.0
 PROBE_PANIC=abort probe pass "$dropper impl Drop for D{fn drop(&mut self){self.0.0.take();}}fn f(){let a=Rc::new(N(RefCell::new(None)));a.0.replace(Some(a.clone()));let _d=D(a);}"
 MEMOIR_BRIDGES=elephc_fixture probe bridge 'use std::mem::forget as hide;fn f(){hide(String::new())}' elephc_fixture
 MEMOIR_BRIDGES=elephc_fixture probe pass 'fn f(x:u32)->u32{x+1}' elephc_fixture
+MEMOIR_BRIDGES=elephc_fixture probe retirement 'unsafe fn f(p:*mut i32){drop(Box::from_raw(p));let q=p as *mut u32;drop(Box::from_raw(q))}' elephc_fixture

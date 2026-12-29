@@ -29,6 +29,7 @@ trap 'rm -f -- "$log" "$log.curl"' EXIT
 MEMOIR_REPORT=default cargo check --locked --lib "${packages[@]}" 2>&1 | tee "$log"
 for bridge in "${catalog[@]}"; do
     [[ "$bridge" == elephc-magician ]] && continue
+    grep -Eq "^memoir-retirements ${bridge//-/_} [1-9][0-9]* bodies" "$log" || exit 1
     grep -q "^memoir-bridge ${bridge//-/_} " "$log" || exit 1
 done
 for crate in elephc_crypto elephc_pcntl elephc_curl; do

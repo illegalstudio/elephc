@@ -215,6 +215,8 @@ impl Callbacks for Analysis {
         if std::env::var_os("MEMOIR_BRIDGES").is_some()
             && !matches!(name.as_str(), "elephc" | "elephc_magician" | "elephc_memoir")
         {
+            let checked: usize = graph.keys().map(|&id| providers::bridge_retirements(tcx, id)).sum();
+            eprintln!("memoir-retirements {name} {} bodies, {checked} sites", graph.len());
             inventory.bridge(tcx);
             return Compilation::Continue;
         }

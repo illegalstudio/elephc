@@ -224,3 +224,83 @@ pub fn audit(tcx: TyCtxt<'_>) {
         tcx.dcx().err(format!("[memoir-provider] missing {expected:?}"));
     }
 }
+
+/// Follow direct raw-pointer copies and casts after a unique adoption or free.
+/// A new assignment ends that local's alias. Projections may denote distinct fields.
+pub fn bridge_retirements(tcx: TyCtxt<'_>, id: DefId) -> usize {
+    if !tcx.is_mir_available(id) {
+        return 0;
+    }
+    let body = tcx.optimized_mir(id);
+    let mut releases = BTreeMap::new();
+    for (bb, block) in body.basic_blocks.iter_enumerated() {
+        let TerminatorKind::Call { func, args, .. } = &block.terminator().kind else { continue };
+        let Some((def, _)) = func.const_fn_def() else { continue };
+        let name = tcx.def_path_str(def);
+        if (name.starts_with("std::boxed::Box::<") && name.ends_with("::from_raw"))
+            || name == "libc::free"
+        {
+            if let Some(local) = args.first().and_then(|a| a.node.place()?.as_local()) {
+                releases.insert(bb, local);
+            }
+        }
+    }
+    for (&start, &source) in &releases {
+        // rustc usually moves a short-lived copy into the call. Follow its source
+        // inside this block, unless a newer write already replaced the source.
+        let mut origin = source;
+        let mut overwritten = HashSet::new();
+        for st in body.basic_blocks[start].statements.iter().rev() {
+            if let StatementKind::Assign(a) = &st.kind
+                && let Some(dst) = a.0.as_local()
+            {
+                if dst == origin {
+                    let op = match &a.1 {
+                        Rvalue::Use(op, ..) | Rvalue::Cast(CastKind::PtrToPtr, op, _) => op,
+                        _ => break,
+                    };
+                    let Some(src) = op.place().and_then(|p| p.as_local()) else { break };
+                    if overwritten.contains(&src) { break }
+                    origin = src;
+                }
+                overwritten.insert(dst);
+            }
+        }
+        let mut pending = vec![(start, source), (start, origin)];
+        let mut seen = HashSet::new();
+        while let Some((from, local)) = pending.pop() {
+            if !seen.insert((from, local)) { continue }
+            let term = body.basic_blocks[from].terminator();
+            if let TerminatorKind::Call { destination, .. } = &term.kind
+                && destination.as_local() == Some(local) { continue }
+            for next in term.successors() {
+                let block = &body.basic_blocks[next];
+                let mut aliases = std::collections::BTreeSet::from([local]);
+                for st in &block.statements {
+                    match &st.kind {
+                        StatementKind::Assign(a) => {
+                            let Some(dst) = a.0.as_local() else { continue };
+                            let copied = match &a.1 {
+                                Rvalue::Use(op, ..) | Rvalue::Cast(CastKind::PtrToPtr, op, _) =>
+                                    op.place().and_then(|p| p.as_local()).is_some_and(|l| aliases.contains(&l)),
+                                _ => false,
+                            };
+                            aliases.remove(&dst);
+                            if copied { aliases.insert(dst); }
+                        }
+                        StatementKind::StorageDead(l) | StatementKind::StorageLive(l) => {
+                            aliases.remove(l);
+                        }
+                        _ => {}
+                    }
+                }
+                if releases.get(&next).is_some_and(|l| aliases.contains(l)) {
+                    tcx.dcx().err(format!("[memoir-retirement] repeated adoption or free in {} ({start:?} to {next:?})", tcx.def_path_str(id)));
+                    return releases.len();
+                }
+                pending.extend(aliases.into_iter().map(|l| (next, l)));
+            }
+        }
+    }
+    releases.len()
+}
