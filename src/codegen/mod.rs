@@ -342,6 +342,24 @@ pub struct GeneratedUserAsm {
     pub object_clone: bool,
     /// Whether generated wrappers reference the `addcslashes()` runtime helper.
     pub addcslashes: bool,
+    /// Whether generated wrappers box a `popen()` pipe resource.
+    pub popen_resource: bool,
+    /// Whether generated wrappers box an `opendir()`/`dir()` directory resource.
+    pub directory_resource: bool,
+}
+
+impl GeneratedUserAsm {
+    /// Adds the runtime families the generated wrappers need to `features`, the module's own.
+    ///
+    /// The runtime object is built from the result, so every caller that links this assembly
+    /// (the pipeline and the test harness) merges through here rather than field by field.
+    pub fn add_runtime_features(&self, features: &mut crate::codegen_support::RuntimeFeatures) {
+        features.handler_state |= self.handler_state;
+        features.object_clone |= self.object_clone;
+        features.addcslashes |= self.addcslashes;
+        features.popen_resource |= self.popen_resource;
+        features.directory_resource |= self.directory_resource;
+    }
 }
 
 /// Generates user assembly while preserving dependencies discovered after module EIR lowering.
@@ -662,6 +680,8 @@ fn finalize_user_asm(
         handler_state: generated_runtime_features.handler_state,
         object_clone: generated_runtime_features.object_clone,
         addcslashes: generated_runtime_features.addcslashes,
+        popen_resource: generated_runtime_features.popen_resource,
+        directory_resource: generated_runtime_features.directory_resource,
     })
 }
 

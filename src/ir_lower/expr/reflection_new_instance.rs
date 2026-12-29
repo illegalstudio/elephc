@@ -299,7 +299,7 @@ pub(super) fn lower_reflection_class_new_instance_unsupported(
     let message = ctx.intern_string(
         "Fatal error: unsupported ReflectionClass::newInstance() argument forwarding\n",
     );
-    ctx.builder.terminate(Terminator::Fatal { message });
+    terminate_unsupported_reflection_form(ctx, message);
     result
 }
 
@@ -312,7 +312,7 @@ pub(super) fn lower_reflection_class_new_instance_args_unsupported(
     let message = ctx.intern_string(
         "Fatal error: unsupported ReflectionClass::newInstanceArgs() argument array\n",
     );
-    ctx.builder.terminate(Terminator::Fatal { message });
+    terminate_unsupported_reflection_form(ctx, message);
     result
 }
 
@@ -325,7 +325,7 @@ pub(super) fn lower_reflection_class_new_instance_without_constructor_unsupporte
     let message = ctx.intern_string(
         "Fatal error: unsupported ReflectionClass::newInstanceWithoutConstructor() arguments\n",
     );
-    ctx.builder.terminate(Terminator::Fatal { message });
+    terminate_unsupported_reflection_form(ctx, message);
     result
 }
 
@@ -380,3 +380,13 @@ pub(super) fn is_reflection_class_construction_receiver(
     )
 }
 
+/// Ends the current block with the unsupported form's fatal and continues in an unreachable
+/// block, so the expression around the call (an arrow function's return, a later operand) still
+/// has a well-formed insertion point, as `newInstanceWithoutConstructor()`'s refusal does.
+fn terminate_unsupported_reflection_form(ctx: &mut LoweringContext<'_, '_>, message: crate::ir::DataId) {
+    ctx.builder.terminate(Terminator::Fatal { message });
+    let unreachable = ctx
+        .builder
+        .create_named_block("reflection_new_instance_unsupported_unreachable", Vec::new());
+    ctx.builder.position_at_end(unreachable);
+}

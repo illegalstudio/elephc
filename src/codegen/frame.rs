@@ -354,8 +354,14 @@ fn module_uses_gc_timing(module: &Module) -> bool {
 }
 
 /// Returns whether process shutdown can own an OS resource that needs explicit release.
+///
+/// Opaque eval and the runtime callable table a dynamic call dispatches through (the descriptor
+/// invoker, which can reach `dir()` by a name known only at run time) open resources from
+/// wrappers codegen generates after this scan, so either one keeps the cleanup.
 fn module_uses_resource_inventory_cleanup(module: &Module) -> bool {
-    if module.required_runtime_features.eval_bridge {
+    if module.required_runtime_features.eval_bridge
+        || module.required_runtime_features.descriptor_invoker
+    {
         return true;
     }
     module

@@ -2014,6 +2014,7 @@ The runtime data layer is split into fixed shared data, user-program data, and d
 - `_rt_tempnam_*` - `tempnam()` notice and error texts, the `/tmp` fallback directory, and path fragments
 - `_std_streams_marked`, `_fd_slot_sink` - the once flag that marks descriptors 0-2 as `php://` streams, and the scratch entry per-descriptor tables return for synthetic fds
 - `_elephc_proc_release_fn` - `elephc_proc_release`'s address, published by `proc_open()` so the shared resource destructor can reap a dropped process without naming the bridge
+- `_directory_class_id` - the class id `__rt_dir` stamps into the `Directory` object it allocates; `-1` when the program cannot reach `Directory`
 - `_ffi_cdata_class_id`, `_ffi_cdata_type_name_offset`, `_ffi_ctype_class_id`, `_ffi_ctype_type_name_offset` - the `FFI\CData`/`FFI\CType` class ids and hidden type-name slot offsets `var_dump()` uses to print `FFI\CData:<C type>`; `(-1, 0)` without FFI
 - `_json_true`, `_json_false`, `_json_null` — JSON keyword strings (4, 5, and 4 bytes) used by `json_encode` for boolean and null values
 - `_json_int_max_str`, `_json_int_min_str` — decimal threshold strings used by `JSON_BIGINT_AS_STRING`

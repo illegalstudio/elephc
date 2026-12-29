@@ -253,7 +253,7 @@ fn validate_class_modifiers(class: &FlattenedClass) -> Result<(), CompileError> 
 
 /// PHP's internal final classes the checker does not always declare: a class extending one is
 /// rejected as extending a final class, not reported as an unknown parent.
-const FINAL_INTERNAL_CLASSES: [&str; 5] = ["Closure", "Fiber", "Generator", "WeakMap", "WeakReference"];
+const FINAL_INTERNAL_CLASSES: [&str; 6] = ["Closure", "Directory", "Fiber", "Generator", "WeakMap", "WeakReference"];
 
 /// The canonical name of `name` when it is one of [`FINAL_INTERNAL_CLASSES`].
 pub(crate) fn final_internal_class(name: &str) -> Option<&'static str> {
