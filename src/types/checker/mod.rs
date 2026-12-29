@@ -84,7 +84,6 @@ pub(crate) use schema::normalize_signature_default_receivers;
 pub(crate) use schema::{deferred_default_error, normalize_lexical_callable_default};
 pub(crate) use builtin_types::REFLECTION_CLASS_NAMES;
 use builtin_types::validate_magic_method_contracts;
-use schema::propagate_abstract_return_types;
 
 /// Checker carries program-wide type-checking state including function signatures,
 /// class/interface/enum definitions, variable environments, and warnings collected
@@ -215,6 +214,9 @@ pub(crate) struct Checker {
     pub function_return_readers: HashMap<String, BTreeSet<String>>,
     /// Functions that read a return which changed while their own body was being walked.
     pub stale_in_flight_return_readers: HashSet<String>,
+    /// Functions another function called while their own body was being walked, which therefore
+    /// read the return placeholder. Their readers are walked again once the body is inferred.
+    pub placeholder_return_reads: HashSet<String>,
     /// Direct subclasses of every class, keyed by parent name, plus the `classes.len()` it was
     /// built for. Rebuilt whenever a class is registered, so it never answers for a stale table.
     ///
@@ -1890,7 +1892,7 @@ fn check_types_on_compiler_stack(
     // the bodies; this answers the ones it deferred, against the final interface lists.
     checker.verify_class_type_argument_bounds(&generics.class_type_argument_bounds)?;
 
-    propagate_abstract_return_types(&mut checker);
+    checker.propagate_abstract_return_types(true);
     apply_reference_property_promotions(&mut checker);
     clone_override_storage::widen_clone_override_property_storage(&mut checker);
     clone_override_storage::widen_property_unset_storage(&mut checker);

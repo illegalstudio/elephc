@@ -8,11 +8,12 @@
 //!
 //! Key details:
 //! - Static methods follow the same rule: `static::m()` in an ancestor reads the ancestor's
-//!   return representation and dispatches to a descendant's body. No adapter exists for a
-//!   static slot, so a static family with a declared unboxed member is left alone.
+//!   return representation and dispatches to a descendant's body.
 //! - Only undeclared members are widened. A declared override of an untyped parent keeps its
 //!   type and is reached through the retired-slot adapter (`schema::classes::narrowed_slots`),
 //!   which returns through the parent's final, possibly widened, type.
+//! - An abstract declaration has no body to infer. It takes the type its overrides share, or
+//!   `mixed` when they travel differently and it declares no type itself.
 //! - The method pass repeats until class metadata is stable, so every member of a disagreeing
 //!   family converges on `mixed` regardless of the order bodies are inferred in.
 //! - Objects share one pointer representation, so object returns of different classes agree.
@@ -47,21 +48,6 @@ impl Checker {
             return false;
         }
         let family = self.override_family_impls(class_name, method_key, is_static);
-        // A static slot has no adapter, so an ancestor widened to `mixed` would read the raw
-        // result of a member that keeps its own representation as a box.
-        if is_static
-            && family.iter().any(|owner| {
-                self.classes
-                    .get(owner)
-                    .and_then(|info| info.static_methods.get(method_key))
-                    .is_some_and(|sig| {
-                        (sig.declared_return || sig.by_ref_return)
-                            && sig.return_type.codegen_repr() != PhpType::Mixed
-                    })
-            })
-        {
-            return false;
-        }
         family.iter().filter(|owner| owner.as_str() != class_name).any(|owner| {
             self.classes
                 .get(owner)
@@ -102,6 +88,86 @@ impl Checker {
                 }
             }
         }
+    }
+
+    /// Gives every abstract method declaration the return type its overrides share.
+    ///
+    /// A call typed as the abstract class reads the declaration's type. When the overrides travel
+    /// in different shapes no single one of them describes the result, so an untyped declaration
+    /// becomes `mixed` and a declared one keeps its hint; the declared overrides are reached
+    /// through their adapters. A declared `array` is still sharpened to an override's element
+    /// layout, because array overrides of it keep the inherited slot.
+    ///
+    /// The method pass runs this before each walk for untyped declarations, so that callers are
+    /// inferred from the type they will read. `include_declared` also narrows declared ones; it
+    /// is only sound once, after the pass, since narrowing replaces the hint's own type.
+    pub(super) fn propagate_abstract_return_types(&mut self, include_declared: bool) {
+        for is_static in [false, true] {
+            for (class_name, method_key, return_type) in
+                self.abstract_return_types(is_static, include_declared)
+            {
+                let sig = self.classes.get_mut(&class_name).and_then(|info| {
+                    let methods = if is_static { &mut info.static_methods } else { &mut info.methods };
+                    methods.get_mut(&method_key)
+                });
+                if let Some(sig) = sig {
+                    sig.return_type = return_type;
+                }
+            }
+        }
+    }
+
+    /// Computes the return type of each abstract declaration that has overrides, as
+    /// `(class, method key, type)`.
+    fn abstract_return_types(
+        &self,
+        is_static: bool,
+        include_declared: bool,
+    ) -> Vec<(String, String, PhpType)> {
+        // The lowest class id comes last and wins among overrides that travel alike.
+        let mut classes: Vec<_> = self.classes.values().collect();
+        classes.sort_by_key(|info| std::cmp::Reverse(info.class_id));
+        let mut overrides: HashMap<(&str, &str), Vec<&PhpType>> = HashMap::new();
+        for info in classes {
+            let mut ancestor = info.parent.as_deref();
+            while let Some((name, parent)) =
+                ancestor.and_then(|name| self.classes.get_key_value(name))
+            {
+                for (key, parent_sig) in method_table(parent, is_static) {
+                    if method_impls(parent, is_static).contains_key(key)
+                        || !method_impls(info, is_static).contains_key(key)
+                        || (parent_sig.declared_return && !include_declared)
+                    {
+                        continue;
+                    }
+                    let Some(sig) = method_table(info, is_static).get(key) else { continue };
+                    // A `never` override yields no value, and a reference-returning one is
+                    // converted to the caller's type where it is dispatched.
+                    if sig.return_type != PhpType::Never && sig.by_ref_return == parent_sig.by_ref_return {
+                        overrides.entry((name.as_str(), key.as_str())).or_default().push(&sig.return_type);
+                    }
+                }
+                ancestor = parent.parent.as_deref();
+            }
+        }
+        overrides
+            .into_iter()
+            .filter_map(|((class_name, key), types)| {
+                let parent_sig = method_table(&self.classes[class_name], is_static).get(key)?;
+                let shared = *types.last()?;
+                let agrees = !types.iter().any(|ty| return_shapes_disagree(ty, shared));
+                let sharpens_array = parent_sig.return_type.is_php_array()
+                    || matches!(parent_sig.return_type, PhpType::Array(_) | PhpType::AssocArray { .. });
+                let return_type = if agrees || (parent_sig.declared_return && sharpens_array) {
+                    shared.clone()
+                } else if parent_sig.declared_return {
+                    return None;
+                } else {
+                    PhpType::Mixed
+                };
+                Some((class_name.to_string(), key.to_string(), return_type))
+            })
+            .collect()
     }
 
     /// Returns the topmost ancestor of `class_name` that exposes `method_key` to subclasses.
@@ -176,6 +242,11 @@ fn method_table(info: &ClassInfo, is_static: bool) -> &HashMap<String, FunctionS
     } else {
         &info.methods
     }
+}
+
+/// Returns the classes whose bodies implement each static or instance method of `info`.
+fn method_impls(info: &ClassInfo, is_static: bool) -> &HashMap<String, String> {
+    if is_static { &info.static_method_impl_classes } else { &info.method_impl_classes }
 }
 
 /// Returns true when two return types travel in different physical representations.

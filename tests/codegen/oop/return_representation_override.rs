@@ -291,8 +291,8 @@ var_dump((new C())->f());
 /// `Circle::tag()` returns an int or a string. The abstract declaration kept its syntactic `int`
 /// guess because only a member whose own type changed widened the family, so `viaThis()` read the
 /// box as an integer. Static families were never unified, so `static::tag()` read a descendant's
-/// result in the ancestor's representation. `Kept` has a declared override, which a static slot
-/// cannot adapt, so its family keeps its unboxed results.
+/// result in the ancestor's representation. `Kept` also has a declared override, which keeps its
+/// own representation behind a static adapter.
 #[test]
 fn test_untyped_override_family_with_boxed_member_reaches_every_caller() {
     let out = compile_and_run_with_heap_debug(
@@ -341,4 +341,220 @@ string(1) "u"
 "#
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies `static::m()` reads an override whose declared return travels in another shape.
+///
+/// Static slots had no adapter, so an ancestor whose return is inferred, or declared `mixed` or a
+/// union, read the raw result of a `: string`, `: array` or `: int` override in its own shape and
+/// printed an unrelated integer or crashed. Covers overrides of overrides, `static` forwarding
+/// into the override, first-class callables, abstract and interface declarations.
+#[test]
+fn test_declared_static_override_return_reaches_late_static_callers() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Plain {
+    static function m($n) { return $n + 1; }
+    static function run($n) { return static::m($n); }
+    function viaObject($n) { return static::m($n); }
+}
+class Text extends Plain { static function m($n): string { return "t" . static::class . $n; } }
+class Deeper extends Text { static function m($n): string { return "d" . parent::m($n); } }
+class Rows extends Plain { static function m($n): array { return [$n, static::class]; } }
+class Half extends Plain { static function m($n): float { return $n / 2; } }
+class Maybe extends Plain { static function m($n): ?string { return $n > 1 ? "yes" : null; } }
+class Inherits extends Text {}
+var_dump(Plain::run(1), Text::run(1), Deeper::run(1), Rows::run(1)[1], Half::run(1), Maybe::run(1), Maybe::run(2), Inherits::run(1));
+var_dump((new Plain)->viaObject(1), (new Deeper)->viaObject(2));
+
+class Boxed {
+    static function m(int $n): mixed { return "b$n"; }
+    static function u(): int|string { return 5; }
+    static function show(int $n) { $f = static::m(...); var_dump(static::m($n), static::u(), $f($n + 1)); }
+}
+class Ints extends Boxed {
+    static function m(int $n): int { return $n * 2; }
+    static function u(): string { return "u" . static::class; }
+}
+class Triple extends Ints { static function m(int $n): int { return $n * 3; } }
+Boxed::show(1); Ints::show(2); Triple::show(3);
+
+abstract class Root {
+    abstract static function k($a, $b = 4);
+    static function go() { return static::k(1); }
+}
+class Joined extends Root { static function k($a, $b = 4): string { return "$a-$b"; } }
+class Product extends Root { static function k($a, $b = 4) { return $a * 5 + $b; } }
+interface Reads { static function z(int $q): mixed; }
+abstract class Reader implements Reads { static function t() { return static::z(3); } }
+class IntReader extends Reader { static function z(int $q): int { return $q; } }
+class TextReader extends Reader { static function z(int $q): string { return "z$q"; } }
+var_dump(Joined::go(), Product::go(), IntReader::t(), TextReader::t());
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"int(2)
+string(6) "tText1"
+string(9) "dtDeeper1"
+string(4) "Rows"
+float(0.5)
+NULL
+string(3) "yes"
+string(10) "tInherits1"
+int(2)
+string(9) "dtDeeper2"
+string(2) "b1"
+int(5)
+string(2) "b2"
+int(4)
+string(5) "uInts"
+int(6)
+int(9)
+string(7) "uTriple"
+int(12)
+string(3) "1-4"
+int(9)
+int(3)
+string(2) "z3"
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies the static adapter forwards variadics, actual argument counts, by-reference
+/// arguments and exceptions to the override.
+#[test]
+fn test_static_override_adapter_forwards_arguments_and_throws() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class A {
+    static function v(...$xs) { return count($xs); }
+    static function fa($a) { return func_num_args(); }
+    static function r(&$x) { $x .= "!"; return 1; }
+    static function t(): mixed { return 1; }
+    static function go() {
+        $s = "q";
+        var_dump(static::v(1, 2, 3), static::v(), static::v(...[4, 5]), static::fa(1, 2, 3), static::r($s), $s);
+        try { var_dump(static::t()); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+    }
+}
+class B extends A {
+    static function v(...$xs): string { return implode(",", $xs); }
+    static function fa($a): string { return "n" . func_num_args(); }
+    static function r(&$x): string { $x .= "?"; return "r$x"; }
+    static function t(): string { throw new Exception("thrown by " . static::class); }
+}
+class C extends B {}
+A::go();
+C::go();
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"int(3)
+int(0)
+int(2)
+int(3)
+int(1)
+string(2) "q!"
+int(1)
+string(5) "1,2,3"
+string(0) ""
+string(3) "4,5"
+string(2) "n3"
+string(3) "rq?"
+string(2) "q?"
+thrown by C
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies an untyped abstract declaration whose overrides all declare their return is read as
+/// `mixed` when they differ, instead of through a single override's type, for instance and
+/// static methods; that a declared `mixed` is not narrowed to one override either; and that a
+/// lone override still gives its type to the callers written in the abstract class.
+#[test]
+fn test_untyped_abstract_declaration_with_only_declared_overrides() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+abstract class Shape {
+    abstract function name($n);
+    abstract static function kind($n, $m = 4);
+    function viaThis($n) { return $this->name($n); }
+    static function viaStatic($n) { return static::kind($n); }
+}
+class Circle extends Shape {
+    function name($n): string { return "circle$n"; }
+    static function kind($n, $m = 4): array { return [$n, $m]; }
+}
+class Square extends Shape {
+    function name($n): float { return $n / 2; }
+    static function kind($n, $m = 4): string { return "$n-$m"; }
+}
+abstract class Hinted {
+    abstract function any(): mixed;
+    function get() { return $this->any(); }
+}
+class AsInt extends Hinted { function any(): int { return 3; } }
+class AsMixed extends Hinted { function any(): mixed { return "m"; } }
+class AsText extends Hinted { function any(): string { return "t"; } }
+abstract class Alone {
+    abstract function label($n);
+    function show($n) { return $this->label($n) . "!"; }
+    function raw($n) { return $this->label($n); }
+}
+class Only extends Alone { function label($n): string { return "only$n"; } }
+var_dump((new Circle)->viaThis(1), (new Square)->viaThis(1), Circle::viaStatic(2)[1], Square::viaStatic(2));
+var_dump((new AsInt)->get(), (new AsMixed)->get(), (new AsText)->get(), (new Only)->show(1), (new Only)->raw(2));
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"string(7) "circle1"
+float(0.5)
+int(4)
+string(3) "2-4"
+int(3)
+string(1) "m"
+string(1) "t"
+string(6) "only1!"
+string(5) "only2"
+"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies the adapter behind a retired slot stays out of backtraces and keeps the call's line.
+#[test]
+fn test_return_adapter_is_hidden_from_backtraces() {
+    let out = compile_and_run(
+        r#"<?php
+class A {
+    static function s(): mixed { return 1; }
+    function m(): mixed { return 1; }
+    static function goStatic() {
+        return static::s();
+    }
+    function go() {
+        return $this->m();
+    }
+}
+function show($trace) {
+    $lines = [];
+    foreach ($trace as $f) { $lines[] = $f["class"] . $f["type"] . $f["function"] . ":" . $f["line"]; }
+    return implode(" ", $lines);
+}
+class B extends A {
+    static function s(): string { return show(debug_backtrace()); }
+    function m(): string { return show(debug_backtrace()); }
+}
+echo B::goStatic(), "\n", (new B)->go(), "\n";
+"#,
+    );
+    assert_eq!(out, "B::s:6 A::goStatic:21\nB->m:9 A->go:21\n");
 }

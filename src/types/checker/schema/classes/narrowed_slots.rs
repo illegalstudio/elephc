@@ -1,12 +1,13 @@
 //! Purpose:
-//! Retires an inherited instance-vtable slot when an override appends optional parameters,
+//! Retires an inherited class-vtable slot when an override appends optional parameters,
 //! makes a required parameter optional in a different frame, or returns its value in a
 //! different physical representation than the inherited slot.
 //! The override takes a new, wider slot under its own method key; the old slot keeps its
 //! number under a generated key so callers compiled against the ancestor still reach it.
 //!
 //! Called from:
-//! - `crate::types::checker::schema::classes::methods::apply_instance_method()`.
+//! - `crate::types::checker::schema::classes::methods::apply_instance_method()` and
+//!   `apply_static_method()`.
 //!
 //! Key details:
 //! - The retired slot stays at the ancestor's index, so `assert_inherited_vtable_slots_aligned`
@@ -15,6 +16,8 @@
 //!   ancestor's parameters, letting ordinary call lowering supply the appended defaults, and
 //!   returns through the ancestor's return type, so ordinary return lowering boxes or converts
 //!   a narrower result (`current(): int` behind `ArrayIterator::current(): mixed`).
+//! - A static slot is retired only for its return: `static::m()` in an ancestor reads the
+//!   ancestor's return representation, and static overrides keep their parameter count.
 
 use crate::types::{FunctionSig, NarrowedVtableSlot};
 
@@ -32,12 +35,14 @@ impl ClassBuildState {
     ///
     /// A method without an inherited slot (private, or an instantiated generic) is left alone;
     /// the caller's ordinary slot allocation then assigns the method key its new slot.
+    /// `is_static` selects the static vtable instead of the instance one.
     pub(super) fn retire_narrower_vtable_slot(
         &mut self,
         method_key: &str,
         parent_sig: &FunctionSig,
         child_sig: &FunctionSig,
         may_adapt: bool,
+        is_static: bool,
     ) {
         let appends = may_adapt && appends_optional_parameters(child_sig, parent_sig);
         let adapts_optional = may_adapt
@@ -46,7 +51,12 @@ impl ClassBuildState {
         if !appends && !adapts_optional && !return_representation_differs(parent_sig, child_sig) {
             return;
         }
-        let Some(slot) = self.vtable_slots.remove(method_key) else {
+        let (slots, methods) = if is_static {
+            (&mut self.static_vtable_slots, &mut self.static_vtable_methods)
+        } else {
+            (&mut self.vtable_slots, &mut self.vtable_methods)
+        };
+        let Some(slot) = slots.remove(method_key) else {
             return;
         };
         let inherited_param_count = parent_sig
@@ -62,12 +72,13 @@ impl ClassBuildState {
         } else {
             crate::names::narrowed_return_vtable_slot_key(method_key, slot)
         };
-        self.vtable_methods[slot] = key.clone();
-        self.vtable_slots.insert(key.clone(), slot);
+        methods[slot] = key.clone();
+        slots.insert(key.clone(), slot);
         self.narrowed_vtable_slots.insert(
             key,
             NarrowedVtableSlot {
                 method: method_key.to_string(),
+                is_static,
                 signature: parent_sig.clone(),
             },
         );
