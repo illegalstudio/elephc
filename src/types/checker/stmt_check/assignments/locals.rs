@@ -1946,11 +1946,29 @@ pub(super) fn check_global(
     Ok(())
 }
 
+/// Widens the initializer type of a `static` that the body uses as a reference.
+///
+/// Its storage holds a boxed value that a write through another name, in this call or an earlier
+/// one, can replace. An array stays an array with `mixed` elements, the type a plain `array`
+/// declaration has, so array operations and `array` returns still accept it.
+fn referenced_static_type(initializer: PhpType) -> PhpType {
+    match initializer {
+        PhpType::Array(_) => PhpType::Array(Box::new(PhpType::Mixed)),
+        PhpType::AssocArray { .. } => PhpType::AssocArray {
+            key: Box::new(PhpType::Mixed),
+            value: Box::new(PhpType::Mixed),
+        },
+        _ => PhpType::Mixed,
+    }
+}
+
 /// Type-checks a `static` variable declaration and registers it in the checker.
 ///
 /// Infers the type of the initializer expression, marks the variable as static in
 /// `checker.active_statics`, and inserts the inferred type into the local environment.
-/// Static variables retain their values across function calls.
+/// Static variables retain their values across function calls, so a `null` initializer only
+/// describes the first call: a later one reads whatever an earlier one stored, and the name is
+/// `Mixed`, as the lowered storage is.
 pub(super) fn check_static_var(
     checker: &mut Checker,
     name: &str,
@@ -1971,6 +1989,13 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
+    let ty = if checker.referenced_static_locals.contains(name) {
+        referenced_static_type(ty)
+    } else if ty == PhpType::Void {
+        PhpType::Mixed
+    } else {
+        ty
+    };
     env.insert(name.to_string(), ty);
     Ok(())
 }

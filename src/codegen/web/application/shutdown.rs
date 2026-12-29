@@ -28,7 +28,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         abi::emit_load_symbol_to_reg(emitter, value, &record.init_symbol, 0);
         abi::emit_branch_if_int_result_zero(emitter, &skip);
         abi::emit_store_zero_to_symbol(emitter, &record.init_symbol, 0);
-        release(emitter, scope, &record.symbol, &record.php_type.codegen_repr(), Slot::Local);
+        release_with(emitter, scope, &record.symbol, record.release_helper(), Slot::Local);
         emitter.label(&skip);
     }
     let (properties, hosting) = static_properties_hosting_last(module);
@@ -114,6 +114,11 @@ enum Slot {
 fn release(emitter: &mut Emitter, scope: Scope, symbol: &str, ty: &PhpType, slot: Slot) {
     let helper = if *ty == PhpType::Str { Some("__rt_heap_free_safe") }
         else { abi::refcount_release_helper(ty) };
+    release_with(emitter, scope, symbol, helper, slot);
+}
+
+/// Detaches one symbol-backed owner, then retires it through `helper` inside the cleanup scope.
+fn release_with(emitter: &mut Emitter, scope: Scope, symbol: &str, helper: Option<&str>, slot: Slot) {
     let Some(helper) = helper else { return };
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 0);
     abi::emit_store_zero_to_symbol(emitter, symbol, 0);

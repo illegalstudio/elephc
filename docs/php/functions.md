@@ -445,6 +445,32 @@ counter(); // 2
 The initializer is optional: `static $x;` declares the variable with an
 implicit `null` initial value, exactly like `static $x = null;`.
 
+As in PHP, the name is a reference to storage that outlives the call. A write through any
+other reference to it (`$r = &$n`, a by-reference argument, `use (&$n)`, `[&$n]`, a function
+that returns it by reference) is what the next call reads. `unset($n)` and `$n = &$other`
+only detach the name for the rest of the call:
+
+```php
+<?php
+function visits() {
+    static $n = 0;
+    $alias = &$n;
+    $alias++;
+    unset($n);          // detaches the name; the stored value stays
+    return $alias;
+}
+echo visits(), visits(), visits(); // 123
+```
+
+A static that its function uses as a reference is stored as a boxed `mixed` value. These uses
+are rejected at compile time:
+
+- passing it to a by-reference parameter with a raw scalar type such as `int &$x` or `?int &$x`
+  (see [Pass by reference](#pass-by-reference));
+- rebinding its name to raw typed storage (`$n = &$object->typedProperty`, or to a typed
+  by-reference parameter); use another name for that reference;
+- binding a `global` name to it (`global $w; $w = &$n;`).
+
 ## Pass by reference
 
 ```php
@@ -560,8 +586,6 @@ Known gaps against PHP for these nullable by-reference parameters:
 
 - A `global` variable passed by reference to an `array`, `mixed` or nullable parameter does
   not receive the callee's write: the variable keeps its previous value.
-- A `static` local passed to `?float &$f` or `?array &$a` is rejected at compile time
-  ("requires a variable with mixed/union/nullable storage when passed by reference").
 - A `?Item` property passed to `?Item &$item` is rejected at compile time with the same
   message. An `array`-typed property given `null` raises PHP's `TypeError`, as in PHP.
 - Passing the same property twice to two by-reference parameters (`f($box->n, $box->n)`)
