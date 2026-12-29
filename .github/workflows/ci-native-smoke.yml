@@ -75,6 +75,13 @@ jobs:
           kind: bridges
           attempt: ${{ inputs.artifact-attempt }}
 
+      - name: Restore PHP ownership corpus
+        uses: actions/cache@v6
+        with:
+          path: target/memoir-pipeline-corpus
+          key: memoir-pipeline-${{ inputs.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: memoir-pipeline-${{ inputs.target }}-
+
       - name: Verify generated PHP ownership traces
         shell: elephc-ci-shell {0}
         run: scripts/ci/memoir-audit/semantic/pipeline.sh
@@ -87,14 +94,32 @@ jobs:
           path: target/memoir-fuzz/failures
           if-no-files-found: ignore
 
+      - name: Prepare main compiler for memory benchmarks
+        if: github.ref != 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: scripts/ci/memoir-audit/semantic/baseline.sh "${{ inputs.target }}"
+
       - name: Measure Memoir allocation and cycle collection
         shell: elephc-ci-shell {0}
-        run: python3 scripts/ci/memoir-audit/semantic/benchmark.py
+        run: |
+          python3 scripts/ci/memoir-audit/semantic/test_tools.py
+          if [[ -x target/memoir-baseline/elephc ]]; then
+            python3 scripts/ci/memoir-audit/semantic/benchmark.py \
+              --compiler target/memoir-baseline/elephc --output target/memoir-baseline/report.json
+            python3 scripts/ci/memoir-audit/semantic/benchmark.py --baseline target/memoir-baseline/report.json
+          else
+            python3 scripts/ci/memoir-audit/semantic/benchmark.py
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
           name: memoir-benchmark-${{ inputs.target }}
-          path: target/memoir-benchmark.json
+          path: |
+            target/memoir-benchmark.json
+            target/memoir-baseline/report.json
+            target/memoir-baseline/build-manifest.json
           if-no-files-found: error
 
       - name: Cache native source archives
@@ -250,6 +275,10 @@ jobs:
           git diff --exit-code -- \
             examples/xml/elephc.toml \
             examples/xml/elephc.lock
+
+      - name: Verify extension ownership regressions
+        shell: elephc-ci-shell {0}
+        run: scripts/ci/memoir-audit/semantic/pipeline.sh --extensions
 
       - name: Materialize catalog libtidy from verified source
         # The tidy bridge's parser is libtidy itself and the package has no

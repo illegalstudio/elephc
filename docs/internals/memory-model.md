@@ -414,9 +414,11 @@ record existing operations. Only the selected provider protocols above carry
 a MIR proof of the ownership transition.
 
 The driver also scans bridge MIR for a second Box adoption or libc free
-reachable through the same local pointer, including direct copies and pointer
-casts. A replacement ends that alias. This check is intraprocedural and
-does not reconstruct projected fields or model the effects of foreign code.
+reachable through the same pointer, including copies, pointer casts and direct
+struct fields. Straight-line local retirement wrappers contribute argument
+summaries. Distinct fields stay distinct and a replacement ends the displaced
+aliases. Conditional wrappers, dereferenced fields and foreign implementations
+still require separate models.
 
 The shared-allocation pass distinguishes allocation sites by local call string
 and follows local helpers, captured closures, custom destructors and vector
@@ -473,7 +475,34 @@ heap counts, usage and peak, time for allocation churn and cycle collection
 latencies. With a fixed 1 MiB heap, the benchmark also searches for the
 largest successful string request in 1 KiB steps after clearing either
 alternating or adjacent slots. This is a workload-specific fragmentation probe.
-Timings include heap debugging and are informational.
+Allocation diagnostics use heap debugging. Seven additional timing runs compile
+without it. The benchmark accepts `--compiler`, `--output` and `--baseline` so
+both compiler revisions can generate the same fixture on the same host. A
+comparison rejects median regressions above `--max-ratio` (default 1.20) plus
+the observed range of the samples. Allocation count, live bytes, peak bytes and
+maximum successful requests are compared with the same configurable tolerance.
+PR jobs download a retained successful `main` compiler build, verify its
+checksum, revision and target, and generate both reports on the same runner.
+The main branch saves its own report without a comparison. These samples do not establish
+performance for every PHP workload.
+
+The PHP pipeline retains successful byte inputs in `target/memoir-pipeline-corpus`.
+CI restores that corpus and rotates a bounded set of historical inputs on each
+commit. `semantic/minimize.py SOURCE OUTPUT` reduces a heap leak by deleting PHP source lines, requiring each
+candidate to have the same stdout as its PHP execution. It
+rejects compiler failures, crashes and PHP diagnostics as replacement witnesses.
+This does not add coverage feedback across the compiler process.
+
+`runtime_foreign_owner::NativeAllocationAccount` tracks requested bytes in an
+explicit ownership domain, including concurrent owners. Magician uses it for
+the known allocation size of transient reflection contexts. Child collections,
+allocator rounding and opaque FFI allocations are excluded. Existing unaccounted
+owners retain their original size and allocation behavior.
+
+The ninth Kani property checks the production per-slot retirement operation
+with arbitrary payload, length, generation and liveness. It has no loop or
+registry-length bound. Vector bookkeeping and whole-program execution retain
+their separate bounded checks.
 
 From the workspace root on Linux x86-64, use the following checks separately.
 
@@ -504,7 +533,9 @@ audit=scripts/ci/memoir-audit/semantic
   Darwin ARM64 uses AddressSanitizer client poisoning and guard pages for
   that probe. x86-64 interposes the allocator in the complete PHP fixture.
   These test binaries are separate from product builds.
-- The nightly job runs one million fuzz inputs and eight Kani harnesses.
+- The nightly job runs one million fuzz inputs and nine Kani harnesses.
+  Changes to the registry, owner or proof sources also run the proofs and
+  ten thousand runtime fuzz inputs on the PR.
   Kani checks the production handle encoding, canonical decoding,
   one-slot removal and generation reuse, and exactly-once foreign release
   through Drop or explicit transfer. The registry proof excludes system

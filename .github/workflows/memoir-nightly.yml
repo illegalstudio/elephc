@@ -1,5 +1,15 @@
-name: Memoir nightly
+name: Memoir verification
 on:
+  pull_request:
+    paths:
+      - crates/elephc-memoir/src/eval_buffers.rs
+      - crates/elephc-memoir/src/runtime_foreign_owner.rs
+      - crates/elephc-memoir/src/runtime_opaque_owner.rs
+      - scripts/ci/memoir-audit/semantic/proofs.rs
+      - scripts/ci/memoir-audit/semantic/prove.sh
+      - scripts/ci/memoir-audit/semantic/fuzz/**
+      - scripts/ci/memoir-audit/semantic/fuzz.sh
+      - .github/workflows/memoir-nightly.yml
   schedule:
     - cron: "23 2 * * *"
   workflow_dispatch:
@@ -8,8 +18,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: memoir-nightly
-  cancel-in-progress: false
+  group: memoir-verification-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   verify:
@@ -47,7 +57,9 @@ jobs:
           key: memoir-corpus-v1-${{ github.run_id }}
           restore-keys: memoir-corpus-v1-
       - name: Exercise the instrumented runtime
-        run: scripts/ci/memoir-audit/semantic/fuzz.sh 1000000
+        env:
+          FUZZ_RUNS: ${{ github.event_name == 'pull_request' && '10000' || '1000000' }}
+        run: scripts/ci/memoir-audit/semantic/fuzz.sh "$FUZZ_RUNS"
       - name: Save reproducible failures
         if: failure()
         uses: actions/upload-artifact@v7
