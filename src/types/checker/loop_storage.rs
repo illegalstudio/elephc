@@ -364,7 +364,9 @@ fn apply_array_write_evidence(
                 && array_is_still_empty
                 && !index_is_trusted_counter(index, packed_counter, foreach_keys)
                 && array_key_contiguity_is_unproven(index);
-            literal_string_key || unbounded_integer_key
+            // A reference entry needs hash storage whatever its key is.
+            let binds_reference = matches!(write.value.kind, ExprKind::Reference(_));
+            binds_reference || literal_string_key || unbounded_integer_key
         });
         // `check_array_assign` keeps a promotable candidate's `array<int>` storage under a boxed
         // or unbounded key when the value is an integer or `?int` (codegen promotes the storage at

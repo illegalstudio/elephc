@@ -248,6 +248,8 @@ mod capture_view_owners;
 mod descriptor_reference_args;
 #[path = "runtime_gc/typed_reference_storage.rs"]
 mod typed_reference_storage;
+#[path = "runtime_gc/returned_array_references.rs"]
+mod returned_array_references;
 mod descriptor_callable_owners;
 mod descriptor_unpack_keys;
 mod descriptor_variadic_container;

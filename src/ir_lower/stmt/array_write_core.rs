@@ -319,8 +319,8 @@ fn lower_array_assign_selected(
 /// managed cell (or keeps the cell it already owns), and the hash entry is rebound to it in
 /// place. Rebinding detaches whatever cell the entry held before without writing through it,
 /// so `$a = [&$y]; $a[0] = &$x;` leaves `$y` untouched, and an existing key keeps its
-/// insertion position. Boxed Mixed receivers and sources that cannot own a frame cell keep
-/// the two-step write-then-alias lowering.
+/// insertion position. A source that cannot own a frame cell joins the entry through a staged
+/// local. Boxed Mixed receivers keep the two-step write-then-alias lowering.
 #[allow(clippy::too_many_arguments)]
 fn lower_array_reference_assignment(
     ctx: &mut LoweringContext<'_, '_>,
@@ -338,8 +338,8 @@ fn lower_array_reference_assignment(
     // A hash entry's tag-11 cell must own a boxed Mixed payload. A source local that is not
     // bound yet can be promoted directly to that layout; one already sharing a boxed-Mixed
     // cell can reuse it. A concrete reference cell (a typed by-ref parameter, an interior
-    // element alias) keeps the established two-step lowering instead of changing a payload
-    // layout every other alias of that cell still reads with its concrete type.
+    // element alias) binds through a staged cell below instead of changing a payload layout
+    // every other alias of that cell still reads with its concrete type.
     let bindable_source = !ctx.is_borrowed_element_ref_local(source_name)
         && ctx.local_can_own_reference_cell(source_name)
         && (!ctx.is_ref_bound_local(source_name)
@@ -356,19 +356,33 @@ fn lower_array_reference_assignment(
         );
         return;
     }
-    // A boxed PHP array stores references through the nested persistent-cell ABI, and an
-    // interior element alias owns no cell this frame may hand out. Keep the established
-    // two-step lowering for those receivers: store the source value, then join the
-    // element's cell. The parser stabilizes any effectful key, so re-reading it is safe.
-    let array_value = match auto_viv {
-        None => widen_hash_for_reference_entry(ctx, array, array_value, span),
-        Some(_) => array_value,
-    };
+    if matches!(storage, Op::HashSet | Op::ArraySet) {
+        // Bind the entry to a staged copy of the source, then let the source join that cell:
+        // `$staged = $source; $array[$key] = &$staged; $source = &$staged; unset($staged);`.
+        // A packed receiver becomes a hash here too, as the checker types it for every source.
+        let staged = ctx.declare_synthetic_php_local(PhpType::Mixed);
+        super::local_assignments::lower_assign(ctx, &staged, source, span);
+        lower_concrete_array_reference_bind(
+            ctx,
+            array,
+            array_value,
+            index,
+            &staged,
+            span,
+            auto_viv,
+        );
+        ctx.alias_local_ref_cell(source_name, &staged, Some(span));
+        let null = LoweredValue { value: ctx.builder.emit_const_null(), ir_type: IrType::I64 };
+        ctx.unset_local(&staged, null, Some(span));
+        return;
+    }
+    // A boxed PHP array stores references through the nested persistent-cell ABI. Store the
+    // source value, then join the element's cell. The parser stabilizes any effectful key, so
+    // re-reading it is safe.
     lower_array_assign_from_value(
         ctx, array, array_value, index, source, span, key_already_diagnosed, incdec, auto_viv,
     );
     let array_value = load_array_local_for_write(ctx, array, span);
-    let element_ty = array_element_type_for_reference_bind(ctx, array_value);
     let index_value = lower_expr(ctx, index);
     let cell = ctx.emit_value(
         Op::LoadArrayElemRefCell,
@@ -378,7 +392,7 @@ fn lower_array_reference_assignment(
         Op::LoadArrayElemRefCell.default_effects(),
         Some(span),
     );
-    ctx.bind_owned_local_ref_cell_ptr(source_name, cell, element_ty, Some(span));
+    ctx.bind_owned_local_ref_cell_ptr(source_name, cell, PhpType::Mixed, Some(span));
 }
 
 /// Rebinds one concrete hash entry to the source local's managed reference cell.
@@ -477,59 +491,6 @@ fn bind_hash_entry_reference(
         effects_lookup::runtime_effects(),
         Some(span),
     );
-}
-
-/// Widens a concrete-valued hash receiver to Mixed values before a fallback reference bind.
-///
-/// Joining an entry's cell boxes the hash's values at runtime, since a reference entry
-/// carries a boxed Mixed payload. The local must say so, as the direct bind does through
-/// `prepare_hash_local_write`: with its old concrete value type, a reader that copies values
-/// by that type (`array_values`, `implode`, a spread) reads the boxed cells as values.
-fn widen_hash_for_reference_entry(
-    ctx: &mut LoweringContext<'_, '_>,
-    array: &str,
-    array_value: LoweredValue,
-    span: Span,
-) -> LoweredValue {
-    let current_ty = ctx.builder.value_php_type(array_value.value);
-    let PhpType::AssocArray { key, value } = current_ty.codegen_repr() else {
-        return array_value;
-    };
-    if value.codegen_repr() == PhpType::Mixed {
-        return array_value;
-    }
-    let updated_ty = PhpType::AssocArray { key, value: Box::new(PhpType::Mixed) };
-    // `HashToMixed` consumes its input owner and a reference-bound local's load is borrowed.
-    let array_value = if ctx.is_ref_bound_local(array) {
-        crate::ir_lower::ownership::acquire_if_refcounted(ctx, array_value, Some(span))
-    } else {
-        array_value
-    };
-    let converted = ctx.emit_value(
-        Op::HashToMixed,
-        vec![array_value.value],
-        None,
-        updated_ty.clone(),
-        Op::HashToMixed.default_effects(),
-        Some(span),
-    );
-    ctx.store_mutated_local(array, converted, updated_ty, Some(span));
-    converted
-}
-
-/// Returns the payload type a fallback reference binding exposes through its local.
-///
-/// A hash entry is promoted to a managed cell whose payload is always a boxed Mixed value, so
-/// the bound local must read it as Mixed even when the hash's declared value type is concrete.
-/// Packed storage instead exposes the element's inline address with its own raw layout.
-fn array_element_type_for_reference_bind(
-    ctx: &LoweringContext<'_, '_>,
-    array: LoweredValue,
-) -> PhpType {
-    match ctx.builder.value_php_type(array.value).codegen_repr() {
-        PhpType::Array(element) => element.codegen_repr(),
-        _ => PhpType::Mixed,
-    }
 }
 
 /// Preserves the established typed and boxed writer after a native incdec guard.

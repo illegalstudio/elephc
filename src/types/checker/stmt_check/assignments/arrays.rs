@@ -66,7 +66,8 @@ pub(super) fn check_array_assign(
         record_reference_element_source(checker, value);
         let val_ty = checker.element_storage_type(value, val_ty);
         let key_ty = normalized_array_key_type(index, idx_ty);
-        let created = if key_ty == PhpType::Int {
+        let binds_reference = matches!(value.kind, ExprKind::Reference(_));
+        let created = if key_ty == PhpType::Int && !binds_reference {
             PhpType::Array(Box::new(val_ty))
         } else {
             PhpType::AssocArray {
@@ -125,7 +126,11 @@ pub(super) fn check_array_assign(
         // tag-dispatch, and pinning them to an `Int` hash key here would be a lie. The counter of
         // the `for` loop this write runs directly in IS bounded — it starts at 0 and advances one
         // slot per iteration — so `for ($i = 0; …; $i++) { $a[$i] = … }` keeps packed storage.
-        let forces_hash = matches!(normalized_idx_ty, PhpType::Str)
+        // A reference entry (`$a[0] = &$x`) needs hash storage whatever its key is: packed storage
+        // has no room for the reference marker, so lowering converts the array at this write. The
+        // checked type has to follow, or a return type inferred from it asks for a packed array.
+        let forces_hash = matches!(value.kind, ExprKind::Reference(_))
+            || matches!(normalized_idx_ty, PhpType::Str)
             || (matches!(idx_ty, PhpType::Str) && !index_is_foreach_key)
             || (matches!(elem_ty.as_ref(), PhpType::Never)
                 && (static_array_key_forces_hash_storage(index)
