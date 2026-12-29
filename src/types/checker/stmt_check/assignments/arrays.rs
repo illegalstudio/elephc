@@ -38,10 +38,11 @@ fn record_reference_element_source(checker: &mut Checker, value: &Expr) {
 }
 
 impl Checker {
-    /// Returns whether writing `value` to an element gives the array a reference entry.
+    /// Returns whether writing `value` to an element of a packed array gives it a reference entry.
     ///
     /// Every `&$source` does, except an unboxed by-reference parameter that still names its
-    /// incoming cell: lowering keeps the array's storage and aliases the parameter to the element.
+    /// incoming cell: lowering keeps the packed storage and aliases the parameter to the element.
+    /// A hash has no such exception: lowering boxes its values for every `&$source`.
     pub(crate) fn binds_reference_entry(&self, value: &Expr) -> bool {
         let ExprKind::Reference(source) = &value.kind else {
             return false;
@@ -82,11 +83,15 @@ pub(super) fn check_array_assign(
         let val_ty = checker.element_storage_type(value, val_ty);
         let key_ty = normalized_array_key_type(index, idx_ty);
         let binds_reference = checker.binds_reference_entry(value);
-        // A reference entry holds a boxed payload, so its hash is typed with `mixed` values.
-        let val_ty = if binds_reference { PhpType::Mixed } else { val_ty };
         let created = if key_ty == PhpType::Int && !binds_reference {
             PhpType::Array(Box::new(val_ty))
         } else {
+            // A reference entry holds a boxed payload, so its hash is typed with boxed values.
+            let val_ty = if matches!(value.kind, ExprKind::Reference(_)) {
+                PhpType::reference_bound_value(&PhpType::Never, &val_ty)
+            } else {
+                val_ty
+            };
             PhpType::AssocArray {
                 key: Box::new(key_ty),
                 value: Box::new(val_ty),
@@ -146,7 +151,7 @@ pub(super) fn check_array_assign(
         // A reference entry (`$a[0] = &$x`) needs hash storage whatever its key is: packed storage
         // has no room for the reference marker, so lowering converts the array at this write. The
         // checked type has to follow, or a return type inferred from it asks for a packed array.
-        // The conversion boxes every value, so the hash is typed with `mixed` values below: under
+        // The conversion boxes every value, so the hash is typed with boxed values below: under
         // a concrete one, `array_map` or `in_array` on the result reads the boxes as raw values.
         let binds_reference = checker.binds_reference_entry(value);
         let forces_hash = binds_reference
@@ -210,8 +215,8 @@ pub(super) fn check_array_assign(
             } else {
                 merge_array_key_types(PhpType::Int, normalized_idx_ty)
             };
-            let merged_value = if binds_reference {
-                PhpType::Mixed
+            let merged_value = if matches!(value.kind, ExprKind::Reference(_)) {
+                PhpType::reference_bound_value(elem_ty, &val_ty)
             } else if matches!(elem_ty.as_ref(), PhpType::Never) {
                 val_ty
             } else if elem_ty.as_ref() == &val_ty {
@@ -262,6 +267,9 @@ pub(super) fn check_array_assign(
         );
         let merged_value = if **existing_value == val_ty {
             *existing_value.clone()
+        } else if let Some(boxed) = PhpType::join_boxed_scalars(existing_value, &val_ty) {
+            // An earlier reference entry boxed the values; one more of the same scalar fits.
+            boxed
         } else {
             // Pointers and `null` share the pointer word (`?ptr<T>` values).
             crate::types::merge_pointer_elements(existing_value, &val_ty).unwrap_or(PhpType::Mixed)
@@ -273,6 +281,12 @@ pub(super) fn check_array_assign(
         if merged_value != **existing_value {
             reject_declared_element_widening(checker, array, &arr_ty, value, &val_ty, span)?;
         }
+        // A reference entry boxes every value of the hash, whatever its source is.
+        let merged_value = if matches!(value.kind, ExprKind::Reference(_)) {
+            PhpType::reference_bound_value(existing_value, &val_ty)
+        } else {
+            merged_value
+        };
         env.insert(
             array.to_string(),
             PhpType::AssocArray {
@@ -631,6 +645,8 @@ pub(super) fn check_array_push(
         let merged_key = merge_array_key_types(*key.clone(), PhpType::Int);
         let merged_value = if **existing_value == val_ty {
             *existing_value.clone()
+        } else if let Some(boxed) = PhpType::join_boxed_scalars(existing_value, &val_ty) {
+            boxed
         } else {
             // Pointers and `null` share the pointer word, as in the keyed write above.
             crate::types::merge_pointer_elements(existing_value, &val_ty).unwrap_or(PhpType::Mixed)

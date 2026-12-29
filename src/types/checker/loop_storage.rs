@@ -345,7 +345,9 @@ fn apply_array_write_evidence(
         let array_is_still_empty =
             matches!(&current, PhpType::Array(element) if matches!(element.as_ref(), PhpType::Never));
         // A reference entry needs hash storage and boxed values whatever its key is, as
-        // `check_array_assign` records.
+        // `check_array_assign` records. Only a packed array keeps its storage for an unboxed
+        // by-reference parameter; a hash boxes its values for every source.
+        let is_reference = matches!(write.value.kind, ExprKind::Reference(_));
         let binds_reference = matches!(&write.value.kind, ExprKind::Reference(source)
             if !matches!(&source.kind, ExprKind::Variable(name)
                 if element_storage.raw_ref_params.contains(name)));
@@ -403,8 +405,8 @@ fn apply_array_write_evidence(
                             key_type.unwrap_or(PhpType::Mixed),
                         )
                     }),
-                    value: Box::new(if binds_reference {
-                        PhpType::Mixed
+                    value: Box::new(if is_reference {
+                        PhpType::reference_bound_value(&element, &incoming)
                     } else if was_empty {
                         incoming
                     } else {
@@ -420,7 +422,9 @@ fn apply_array_write_evidence(
                     *key,
                     key_type.unwrap_or(PhpType::Int),
                 )),
-                value: if write.index.is_some()
+                value: if is_reference {
+                    Box::new(PhpType::reference_bound_value(&value, &incoming))
+                } else if write.index.is_some()
                     && element_storage.declared_hash_values.contains(write.name)
                 {
                     value
@@ -722,6 +726,9 @@ fn join_pointer_flow_types(existing: &PhpType, incoming: &PhpType) -> Option<Php
 
 /// Joins array payload types so every live element has one stable runtime representation.
 fn join_array_payload_type(existing: PhpType, incoming: PhpType) -> PhpType {
+    if let Some(boxed) = PhpType::join_boxed_scalars(&existing, &incoming) {
+        return boxed;
+    }
     if existing == incoming || existing.codegen_repr() == incoming.codegen_repr() {
         return existing;
     }
@@ -780,10 +787,14 @@ fn representation_contract(
         ) if entry_value.codegen_repr() != PhpType::Mixed
             && fixed_value.codegen_repr() == PhpType::Mixed =>
         {
-            Some(PhpType::AssocArray {
-                key: fixed_key,
-                value: Box::new(PhpType::Mixed),
-            })
+            // `codegen_repr` hides whether the boxed values are still known to be one scalar.
+            let value = match fixed {
+                PhpType::AssocArray { value, .. } if value.boxed_scalar_payload() != &**value => {
+                    value.clone()
+                }
+                _ => Box::new(PhpType::Mixed),
+            };
+            Some(PhpType::AssocArray { key: fixed_key, value })
         }
         (PhpType::Array(_), fixed @ PhpType::AssocArray { .. }) => Some(fixed),
         (entry_repr, PhpType::Mixed)

@@ -334,7 +334,7 @@ impl Checker {
             {
                 inferred_specific_array_type_from_infos(&all_return_infos).unwrap()
             } else {
-                declared_ret
+                boxed_hash_return_storage(declared_ret, &all_return_infos)
             };
         } else if !all_return_infos.is_empty() {
             return_type = all_return_infos[0].ty.clone();
@@ -531,6 +531,30 @@ fn inferred_specific_array_type_from_infos(
         }
     }
     specific.or(empty_array)
+}
+
+/// Returns the storage of a declared `array<K, V>` return when a returned hash took a reference
+/// entry.
+///
+/// Such a hash still holds `V` values, so the declaration accepts it, but it holds them boxed.
+/// Callers read the result by this type, and lowering boxes the hashes of the other returns.
+fn boxed_hash_return_storage(
+    declared: PhpType,
+    return_types: &[super::super::returns::ReturnInfo],
+) -> PhpType {
+    let PhpType::AssocArray { key, value } = &declared else {
+        return declared;
+    };
+    let boxed = return_types.iter().find_map(|return_info| match &return_info.ty {
+        PhpType::AssocArray { value: returned, .. } if returned != value => {
+            PhpType::join_boxed_scalars(value, returned)
+        }
+        _ => None,
+    });
+    match boxed {
+        Some(boxed) => PhpType::AssocArray { key: key.clone(), value: Box::new(boxed) },
+        None => declared,
+    }
 }
 
 /// Returns true when a function return type is a homogeneous array of callables.

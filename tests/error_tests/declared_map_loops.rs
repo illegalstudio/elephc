@@ -85,3 +85,18 @@ fn test_keyed_write_of_cast_global_into_declared_map() {
          array<string, int> $limits = ['seed' => 1]; $limits['max'] = (int) $limit; }",
     );
 }
+
+/// Binding a reference entry boxes the map, but later writes still have to match the declaration.
+#[test]
+fn test_error_declared_map_keeps_its_contract_after_a_reference_bind() {
+    expect_error(
+        "<?php function f(): void { array<string, int> $m = ['a' => 1]; $x = 2; \
+         $m['a'] = &$x; $m['b'] = 'nope'; }",
+        "cannot store string into $m declared as array<string, int>",
+    );
+    expect_error(
+        "<?php function f(int $n): void { array<string, int> $m = ['a' => 1]; $x = 2; \
+         for ($i = 0; $i < $n; $i++) { $m['b'] = 'nope'; $m['a'] = &$x; } }",
+        "cannot store string into $m declared as array<string, int>",
+    );
+}

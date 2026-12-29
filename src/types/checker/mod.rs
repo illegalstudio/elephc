@@ -932,9 +932,9 @@ pub(crate) struct Checker {
     /// Locals of the body being checked that receive `$local[$key] = &$source` ANYWHERE in it.
     ///
     /// Recorded by `mixed_storage_scan::run_mixed_storage_scan` before the body's first statement
-    /// is checked. Binding an entry by reference makes lowering box every value of a hash, while
-    /// the checked type keeps the source's value type, so a spread of such a hash keeps PHP's
-    /// boxed `iterable` variadic tail instead of specializing it from that type. Per-body, like
+    /// is checked. Binding an entry by reference makes lowering box every value of a hash, so a
+    /// spread of such a hash keeps PHP's boxed `iterable` variadic tail instead of specializing it
+    /// from the scalar the checker still proves (`PhpType::reference_bound_value`). Per-body, like
     /// every other field in [`SavedLocalBindingScope`].
     pub reference_entry_locals: HashSet<String>,
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT
