@@ -204,3 +204,56 @@ overflow();
     );
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
+
+/// The widened slot also takes nested element writes and other keys, and a subclass that redeclares
+/// the property reads it the same way.
+#[test]
+fn test_widened_property_arrays_take_nested_writes_new_keys_and_redeclarations() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Shapes {
+    public $list = [0];
+    public $rows = [[0]];
+    public static $map = ["a" => 1];
+    public static $late = [0];
+    public function negate(int $n): void { $this->list = [-$n]; }
+    public function fill(mixed $row): void { $this->rows = [$row]; }
+    public function nested(): string { $this->rows[0][1] = 7; $this->rows[0][0] += 5; return json_encode($this->rows); }
+    public static function rekey(int $n): void { self::$map = [5 => -$n]; }
+    public static function late(mixed $value): void { static::$late = [$value]; }
+}
+class Redeclared extends Shapes {
+    public $list = [1.5];
+    public static $late = ["s", "t"];
+    public function first() { return $this->list[0]; }
+    public static function own() { return self::$late[0]; }
+}
+$shapes = new Shapes;
+echo $shapes->nested(), " ";
+$shapes->fill([3, 4]);
+echo $shapes->nested(), "\n";
+Shapes::rekey(3);
+echo json_encode(Shapes::$map), "\n";
+$child = new Redeclared;
+echo $child->first(), " ";
+$child->negate(4);
+echo $child->first(), "\n";
+echo Redeclared::own(), " ";
+Redeclared::late(7);
+echo Redeclared::own(), " ";
+Redeclared::late("x");
+echo Redeclared::own(), " ", json_encode(Shapes::$late), "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "[[5,7]] [[8,7]]\n",
+            "{\"5\":-3}\n",
+            "1.5 -4\n",
+            "s 7 x [0]\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}

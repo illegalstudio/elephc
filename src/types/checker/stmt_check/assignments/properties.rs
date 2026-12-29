@@ -825,12 +825,12 @@ fn untyped_property_storage_after_write(
             if is_empty_array_placeholder(val_ty) && Checker::is_generic_array_hint(current) {
                 return None;
             }
-            // Boxed elements stay boxed: narrowing `array<mixed>` to the `array<int>` of a later
-            // `[7]` would leave the earlier writer without a slot that fits.
+            // Narrowing `array<mixed>` to the `array<int>` of a later `[7]` would leave the earlier
+            // writer without a slot that fits, so both share a boxed array.
             if matches!((current, val_ty), (PhpType::Array(slot), PhpType::Array(value))
                 if slot.codegen_repr() == PhpType::Mixed && value.codegen_repr() != PhpType::Mixed)
             {
-                return None;
+                return Some(PhpType::php_array());
             }
             let refined_ty = Checker::specialize_generic_array_hint(current, val_ty);
             if refined_ty != *current {
@@ -851,32 +851,25 @@ fn untyped_property_storage_after_write(
                 return Some(val_ty.clone());
             }
             // `array<int>` accepts `array<mixed>` as a PHP type, but its slot cannot hold boxed
-            // elements: a later `[$n + 1]` widens the storage of `public $p = [0]`.
-            if let Some(boxed) = boxed_element_storage(current, val_ty) {
-                return Some(boxed);
+            // elements: a later `[$n + 1]` gives `public $p = [0]` the slot of a declared `array`,
+            // which holds any keys and elements and separates nested writes.
+            if needs_boxed_array_slot(current, val_ty) {
+                return Some(PhpType::php_array());
             }
             (!checker.type_accepts(current, val_ty)).then_some(PhpType::Mixed)
         }
     }
 }
 
-/// Returns the storage a slot of concrete array elements needs to hold an array of the same kind
-/// whose elements are boxed, or `None` when the slot already fits.
-fn boxed_element_storage(current: &PhpType, val_ty: &PhpType) -> Option<PhpType> {
-    let is_boxed = |element: &PhpType| element.codegen_repr() == PhpType::Mixed;
-    match (current, val_ty) {
-        (PhpType::Array(slot), PhpType::Array(value)) if is_boxed(value) && !is_boxed(slot) => {
-            Some(PhpType::Array(Box::new(PhpType::Mixed)))
-        }
-        (
-            PhpType::AssocArray { key: slot_key, value: slot },
-            PhpType::AssocArray { key, value },
-        ) if is_boxed(value) && !is_boxed(slot) => Some(PhpType::AssocArray {
-            key: Box::new(crate::types::merge_array_key_types((**slot_key).clone(), (**key).clone())),
-            value: Box::new(PhpType::Mixed),
-        }),
-        _ => None,
-    }
+/// Returns whether an array value holds boxed elements and the slot it is written to, of the same
+/// array kind, holds concrete ones.
+fn needs_boxed_array_slot(current: &PhpType, val_ty: &PhpType) -> bool {
+    let (slot, value) = match (current, val_ty) {
+        (PhpType::Array(slot), PhpType::Array(value)) => (slot, value),
+        (PhpType::AssocArray { value: slot, .. }, PhpType::AssocArray { value, .. }) => (slot, value),
+        _ => return false,
+    };
+    value.codegen_repr() == PhpType::Mixed && slot.codegen_repr() != PhpType::Mixed
 }
 
 /// Refines the inferred type of an object property after a write, for properties without declared types.
@@ -993,6 +986,9 @@ fn update_inherited_property_slot_type(
                 && (info.visible_property_index(property) != Some(slot)
                     || info.property_declaring_classes.get(property) == Some(&declaring_class)
                     || info.properties[slot].1 == old_ty
+                    // A redeclared `[1.5]` shares the slot an inherited method now writes boxed.
+                    || (ty.is_php_array()
+                        && matches!(info.properties[slot].1, PhpType::Array(_) | PhpType::AssocArray { .. }))
                     || matches!(
                         (&ty, &info.properties[slot].1),
                         (PhpType::AssocArray { .. }, PhpType::Array(_) | PhpType::AssocArray { .. })

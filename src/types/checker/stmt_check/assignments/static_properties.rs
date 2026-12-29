@@ -528,12 +528,26 @@ fn refine_static_property_assignment_type(
     };
     // A tagged-scalar element is stored boxed, as the instance slot update does.
     let refined_ty = crate::types::box_tagged_scalar_array_elements(refined_ty);
+    // `static::$list = [$mixed]` may reach the array a subclass redeclared, through this type.
+    let redeclared: Vec<String> = checker
+        .classes
+        .iter()
+        .filter(|(name, info)| {
+            refined_ty.is_php_array()
+                && !info.declared_static_properties.contains(property)
+                && info.static_property_declaring_classes.get(property) == Some(*name)
+                && info.static_properties.iter().any(|(slot, ty)| {
+                    slot == property && matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. })
+                })
+                && checker.is_subclass_of(name, declaring_class)
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
     for class_info in checker.classes.values_mut() {
-        if class_info
+        if !class_info
             .static_property_declaring_classes
             .get(property)
-            .map(String::as_str)
-            != Some(declaring_class)
+            .is_some_and(|class| class == declaring_class || redeclared.contains(class))
         {
             continue;
         }

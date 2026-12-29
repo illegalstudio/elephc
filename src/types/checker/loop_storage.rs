@@ -582,7 +582,7 @@ fn numeric_operand_storage_type(
 }
 
 /// Returns the expressions a branching expression may evaluate to, or none for any other kind.
-fn branch_arms(expr: &Expr) -> Vec<&Expr> {
+pub(crate) fn branch_arms(expr: &Expr) -> Vec<&Expr> {
     match &expr.kind {
         ExprKind::Ternary { then_expr, else_expr, .. } => vec![then_expr.as_ref(), else_expr.as_ref()],
         ExprKind::ShortTernary { value, default } | ExprKind::NullCoalesce { value, default } => {

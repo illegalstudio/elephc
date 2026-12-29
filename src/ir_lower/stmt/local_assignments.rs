@@ -24,10 +24,33 @@ fn lower_static_array_value(
             PhpType::AssocArray { value, .. } => *value == PhpType::Int,
             _ => false,
         };
-    let outer = std::mem::replace(&mut ctx.numeric_operands_stay_int, stores_raw_ints);
+    let mut raw = Vec::new();
+    if stores_raw_ints {
+        collect_literal_element_spans(value, &mut raw);
+    }
+    let outer = std::mem::replace(&mut ctx.raw_int_elements, raw);
     let lowered = lower_expr(ctx, value);
-    ctx.numeric_operands_stay_int = outer;
+    ctx.raw_int_elements = outer;
     lowered
+}
+
+/// Collects the spans of a literal's own elements, and of the branches they choose from. An array
+/// literal further inside, such as a call's argument, keeps its usual storage.
+fn collect_literal_element_spans(value: &Expr, spans: &mut Vec<Span>) {
+    let mut pending: Vec<&Expr> = match &value.kind {
+        ExprKind::ArrayLiteral(items) => items.iter().collect(),
+        ExprKind::ArrayLiteralAssoc(pairs) => pairs.iter().map(|(_, item)| item).collect(),
+        _ => {
+            for arm in crate::types::checker::branch_arms(value) {
+                collect_literal_element_spans(arm, spans);
+            }
+            return;
+        }
+    };
+    while let Some(item) = pending.pop() {
+        spans.push(item.span);
+        pending.extend(crate::types::checker::branch_arms(item));
+    }
 }
 
 /// Lowers a plain PHP local assignment.
