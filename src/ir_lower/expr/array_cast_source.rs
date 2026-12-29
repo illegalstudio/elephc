@@ -191,6 +191,9 @@ fn bitnot_source_type(ctx: &LoweringContext<'_, '_>, inner: &Expr) -> PhpType {
 /// literal or a branch merge store the string result as an integer. `None` leaves an integer
 /// result, or any other expression, to the caller.
 pub(super) fn string_bitwise_type_for_ir(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> Option<PhpType> {
+    if ctx.raw_int_elements.contains(&expr.span) {
+        return None;
+    }
     match &expr.kind {
         ExprKind::BinaryOp { left, op, right } if crate::types::bitwise::is_byte_wise(op) => {
             let left_ty = array_cast_source_type_for_ir(ctx, left);

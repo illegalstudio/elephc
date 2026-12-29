@@ -300,3 +300,133 @@ echo implode(",", f($argc));"##
     ));
     assert_eq!(out, "1,7,61");
 }
+
+/// A hash rebuilt in a loop reads back the result of `&`, `|`, `^` and `~` whatever kind of expression
+/// gives the operand: storage typed `int` printed the address of the string instead.
+#[test]
+fn test_loop_rebuilt_hash_keeps_bitwise_results_of_any_operand() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+class P { public static $s = "ab"; public $d = "cd"; public ?P $next = null; }
+function f(mixed $m, mixed $t, P $p, string $name): void {
+    $a = ["k" => 0]; $b = ["k" => 0]; $c = ["k" => 0]; $d = ["k" => 0]; $e = ["k" => 0]; $g = ["k" => 0];
+    for ($i = 0; $i < 3; $i++) {
+        echo json_encode([$a["k"], $b["k"], $c["k"], $d["k"], $e["k"], $g["k"]]), "\n";
+        $a = ["k" => @$m | $t];
+        $b = ["k" => ($q = $m) & $t];
+        $c = ["k" => P::$s | $t];
+        $d = ["k" => $p?->d ^ $t];
+        $e = ["k" => $p->$name | $t];
+        $g = ["k" => ~@$m & @$t];
+    }
+}
+$p = new P;
+f("ab", "  ", $p, "d");
+"##,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "[0,0,0,0,0,0]\n",
+            "[\"ab\",\"  \",\"ab\",\"CD\",\"cd\",\"\\u0000\\u0000\"]\n",
+            "[\"ab\",\"  \",\"ab\",\"CD\",\"cd\",\"\\u0000\\u0000\"]\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// An untyped property whose default is an int array takes results that only the run-time operands
+/// can type, and later plain ints.
+#[test]
+fn test_untyped_int_array_properties_take_bitwise_results() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+class H { public $h = [0, 1]; public $m = ["a" => 0]; public static $s = [0];
+  function set($a, $b): void { $this->h = [$a ^ $b, $a & $b]; $this->m = ["a" => $a | $b]; self::$s = [$a & $b]; }
+  function ints(): array { $this->h = [7]; return $this->h; } }
+$h = new H; echo json_encode([$h->h, $h->m, H::$s]), "\n";
+$h->set(12, 10); echo json_encode([$h->h, $h->m, H::$s]), "\n";
+$h->set("ab", "  "); echo json_encode([bin2hex($h->h[0]), bin2hex($h->h[1]), $h->m, bin2hex(H::$s[0])]), json_encode($h->ints()), "\n";
+"##,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "[[0,1],{\"a\":0},[0]]\n",
+            "[[6,8],{\"a\":14},[8]]\n",
+            "[\"4142\",\"2020\",{\"a\":\"ab\"},\"2020\"][7]\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// A branch that gives a bitwise result in one arm and a negated int in the other is boxed.
+#[test]
+fn test_loop_hash_branches_mix_bitwise_and_negated_values() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+function f(mixed $m, mixed $t): void { $k = ["k" => 0]; $n = [[0]]; for ($i = 0; $i < 3; $i++) { echo json_encode([$k["k"], $n[0][0]]), "\n"; $k = ["k" => $i > 0 ? ($m & $t) : -$i]; $n = [[$i > 0 ? -$i : ($m | $t)]]; } }
+f(12, 10); f("ab", "  ");
+function h(int $a, int $b): int { $k = ["k" => 1]; for ($i = 0; $i < 5; $i++) { $k = ["k" => ($k["k"] ^ $a) & $b]; } return $k["k"]; }
+echo h(1234, 0xffff), "\n";
+"##,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "[0,0]\n",
+            "[0,14]\n",
+            "[8,-1]\n",
+            "[0,0]\n",
+            "[0,\"ab\"]\n",
+            "[\"  \",-1]\n",
+            "1235\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// A static int array is read with that type by the next call, so integer results are stored as ints.
+#[test]
+fn test_static_int_arrays_keep_integer_bitwise_results() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+function a(mixed $x, mixed $y) { static $q = [0]; $o = $q[0]; $q = [$x & $y]; return $o; } echo a(12,10), a(6,3), a(1,1), "\n";
+function b($x, $y) { static $q = ["k" => 0]; for ($i = 0; $i < 2; $i++) { echo $q["k"], ","; $q = ["k" => $x | $y]; } } b(12, 3); b(1, 2); echo "\n";
+function c(mixed $x, bool $f) { static $q = [0]; $o = $q[0]; $q = [$f ? $x ^ $x : 5]; return $o; } echo c(3, false), c(3, true), c(3, true), "\n";
+"##,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "082\n",
+            "0,15,15,3,\n",
+            "050\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// Only the stored elements of a static int array are kept as ints, not a literal inside a call.
+#[test]
+fn test_static_int_array_elements_leave_nested_literals_alone() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+function a(string $s, string $t, int $n) { static $q = [0]; $o = $q[0]; $q = [count([-$n, 1.5]), strlen(implode(",", [$s ^ $t, -$n])), -$n]; return $o . json_encode($q); } echo a("ab", "  ", 4), a("a", " ", 5), "\n";
+function d(int $n, bool $c) { static $q = ["k" => 0]; $o = $q["k"]; $q = $c ? ["k" => -$n] : ["k" => $n++]; return $o; } echo d(3, true), d(4, false), d(5, true), "\n";
+"##,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "0[2,5,-4]2[2,4,-5]\n",
+            "0-34\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
