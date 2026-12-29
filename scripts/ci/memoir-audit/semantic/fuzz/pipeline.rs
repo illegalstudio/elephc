@@ -99,6 +99,7 @@ $ref =& $x;
 
 /// Fixed regressions use their issue names as replayable corpus entries.
 const REGRESSIONS: &[(&str, &str, &str)] = &[
+    ("variadic_throw", include_str!("variadic_throw.php"), "drop|caught"),
     ("cow_swap", include_str!("cow_swap.php"), "1,14|"),
     ("issue_2866", include_str!("issue_2866.php"), "caught\n"),
     ("issue_1063", include_str!("issue_1063.php"), "done\n"),
