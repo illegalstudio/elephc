@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <sanitizer/asan_interface.h>
@@ -66,6 +67,13 @@ void quarantine(uintptr_t pointer, uintptr_t old_top) {
     memset((void *)pointer, 0xa5, size);
     VALGRIND_MAKE_MEM_NOACCESS((void *)pointer, size);
     retired++;
+    struct rusage usage;
+    if (getrusage(RUSAGE_SELF, &usage) != 0) _exit(86);
+    unsigned long peak = (unsigned long)usage.ru_maxrss;
+#ifndef __APPLE__
+    peak *= 1024;
+#endif
+    fprintf(stderr, "memoir-native process_peak_rss_bytes=%lu\n", peak);
     fprintf(stderr, "memoir-native attempts=%lu quarantined=%u\n", (unsigned long)attempts, retired);
     if (getenv("MEMOIR_TEST_STALE")) {
         volatile unsigned char byte = *(volatile unsigned char *)pointer;

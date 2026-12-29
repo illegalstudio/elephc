@@ -149,6 +149,30 @@ fn with_registry<T>(
     }
 }
 
+/// Native storage requested by this thread, excluding allocator headers and rounding.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NativeUsage {
+    pub live_buffers: usize,
+    pub payload_bytes: usize,
+    pub registry_bytes: usize,
+}
+
+/// Measure only on demand so buffer lookup and publication do not maintain extra counters.
+pub fn native_usage() -> Result<NativeUsage, BufferError> {
+    with_registry(|registry| {
+        let mut usage = NativeUsage {
+            registry_bytes: registry.slots.capacity() * std::mem::size_of::<EvalBufferSlot>()
+                + registry.free.capacity() * std::mem::size_of::<u32>(),
+            ..NativeUsage::default()
+        };
+        for slot in registry.slots.iter().filter(|slot| slot.live) {
+            usage.live_buffers += 1;
+            usage.payload_bytes += (slot.length * EVAL_BUFFER_STRIDE).max(1);
+        }
+        usage
+    })
+}
+
 /// Allocates a zeroed payload of `length` word elements and answers its new handle.
 pub fn allocate(length: usize) -> Result<i64, BufferError> {
     let payload_bytes = length
@@ -267,5 +291,26 @@ mod tests {
         assert!(last_lifetime > 0);
         assert_eq!(decode_handle(next), Some((1, 1)));
         assert_eq!(registry.resolve(last_lifetime), None);
+    }
+
+    /// A zero-length buffer owns one byte and freed slots retain only registry capacity.
+    #[test]
+    fn native_usage_tracks_recycled_payloads() {
+        let before = native_usage().unwrap();
+        let empty = allocate(0).unwrap();
+        let full = allocate(7).unwrap();
+        let used = native_usage().unwrap();
+        assert_eq!(used.live_buffers, before.live_buffers + 2);
+        assert_eq!(used.payload_bytes, before.payload_bytes + 57);
+        release(full).unwrap();
+        let replacement = allocate(2).unwrap();
+        assert!(release(full).is_err());
+        assert_eq!(native_usage().unwrap().payload_bytes, before.payload_bytes + 17);
+        release(empty).unwrap();
+        release(replacement).unwrap();
+        let after = native_usage().unwrap();
+        assert_eq!(after.payload_bytes, before.payload_bytes);
+        assert_eq!(after.live_buffers, before.live_buffers);
+        assert!(after.registry_bytes >= used.registry_bytes);
     }
 }
