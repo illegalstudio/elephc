@@ -92,12 +92,15 @@ fn projection_can_borrow(ctx: &FunctionContext<'_>, result: ValueId, ty: &PhpTyp
                 | RuntimeCallTarget::ProfiledFunction { target: RuntimeFnId::ArrayUnshift, .. }
             ))
         ));
-    let compare = matches!(ty, PhpType::Object(_)) && matches!(first.op, Op::StrictEq | Op::StrictNotEq);
-    let acquire = !matches!(ty, PhpType::Object(_)) && first.op == Op::Acquire;
+    let compare = matches!(ty, PhpType::Object(_)) && matches!(first.op, Op::StrictEq | Op::StrictNotEq | Op::InstanceOf | Op::IsNull | Op::TypePredicate);
+    let acquire = first.op == Op::Acquire;
+    if matches!(ty, PhpType::Object(_))
+        && function.instructions.iter().filter(|i| i.op != Op::Nop && i.operands.contains(&result)).count() != 1
+    { return false; }
     if !(reload || compare || acquire) { return false; }
     if function.blocks.iter().any(|block| block.terminator.as_ref()
         .is_some_and(|term| term.used_values().contains(&result))) { return false; }
-    function.instructions.iter().filter(|inst| inst.operands.contains(&result)).all(|inst| {
+    function.instructions.iter().filter(|inst| inst.op != Op::Nop && inst.operands.contains(&result)).all(|inst| {
         std::ptr::eq(inst, first) || (acquire && inst.op == Op::Acquire) || (reload && inst.op == Op::Release)
     })
 }

@@ -4085,7 +4085,7 @@ fn emit_array_elem_addr_result_x86_64(
 }
 
 /// Returns the local/ref-cell slot loaded by an array operand when it can be written back after growth.
-fn source_load_local_slot(
+pub(super) fn source_load_local_slot(
     ctx: &FunctionContext<'_>,
     value: ValueId,
 ) -> Result<Option<LocalSlotId>> {

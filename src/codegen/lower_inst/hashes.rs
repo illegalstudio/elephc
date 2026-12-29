@@ -93,6 +93,9 @@ pub(super) fn lower_hash_to_mixed(ctx: &mut FunctionContext<'_>, inst: &Instruct
     let hash = expect_operand(inst, 0)?;
     require_hash(ctx.value_php_type(hash)?.codegen_repr(), inst)?;
     require_hash_to_mixed_result(&inst.result_php_type.codegen_repr(), inst)?;
+    if let Some(slot) = super::arrays::source_load_local_slot(ctx, hash)? {
+        ctx.prepare_mutated_source_local_owner(slot, hash)?;
+    }
     let helper = "__rt_hash_to_mixed";
     let done = ctx.next_label("hash_to_mixed_done");
     match ctx.emitter.target.arch {

@@ -99,6 +99,8 @@ $ref =& $x;
 
 /// Fixed regressions use their issue names as replayable corpus entries.
 const REGRESSIONS: &[(&str, &str, &str)] = &[
+    ("cow_swap", include_str!("cow_swap.php"), "1,14|"),
+    ("issue_2866", include_str!("issue_2866.php"), "caught\n"),
     ("issue_1063", include_str!("issue_1063.php"), "done\n"),
     ("issue_1071", include_str!("issue_1071.php"), "55555e"),
     ("issue_1114", include_str!("issue_1114.php"), "1000\n"),
@@ -117,9 +119,15 @@ const REGRESSIONS: &[(&str, &str, &str)] = &[
     ("issue_3217", include_str!("issue_3217.php"), "line"),
 ];
 
+/// Extension fixtures need their catalog packages before replay.
+const EXTENSION_REGRESSIONS: &[(&str, &str, &str)] = &[
+    ("issue_2437", include_str!("issue_2437.php"), "v(): Argument #2 must be of type SimpleXMLElement, null given\n"),
+    ("issue_2483", include_str!("issue_2483.php"), "XXb"),
+];
+
 /// Compare the real compiler, assembler, linker and runtime with the reference state.
 fn check(compiler: &str, dir: &Path, input: &[u8]) {
-    if let Some(&(_, source, expected)) = REGRESSIONS.iter().find(|(name, _, _)| name.as_bytes() == input) {
+    if let Some(&(_, source, expected)) = REGRESSIONS.iter().chain(EXTENSION_REGRESSIONS).find(|(name, _, _)| name.as_bytes() == input) {
         return run_case(compiler, dir, input, source, expected);
     }
     let (source, expected) = program(input);
@@ -130,6 +138,16 @@ fn check(compiler: &str, dir: &Path, input: &[u8]) {
 
 /// Check a complete PHP fixture against its output and heap contract in both IR modes.
 fn run_case(compiler: &str, dir: &Path, input: &[u8], source: &str, expected: &str) {
+    let native_example = match input {
+        b"issue_2437" => Some("xml"),
+        b"issue_2483" => Some("eval_regex"),
+        _ => None,
+    };
+    if let Some(example) = native_example {
+        for file in ["elephc.toml", "elephc.lock"] {
+            fs::copy(Path::new("examples").join(example).join(file), dir.join(file)).unwrap();
+        }
+    }
     let path = dir.join("trace.php");
     fs::write(&path, source).unwrap();
     fs::write(dir.join("input"), input).unwrap();
@@ -159,6 +177,10 @@ fn run_case(compiler: &str, dir: &Path, input: &[u8], source: &str, expected: &s
             "ir-opt={opt} {source}"
         );
     }
+    if native_example.is_some() {
+        for file in ["elephc.toml", "elephc.lock"] { fs::remove_file(dir.join(file)).unwrap(); }
+    }
+
 }
 
 /// Always include the seed that visits each operation. Permit replay without a generator.
@@ -168,6 +190,12 @@ fn main() {
     let dir = args.next().unwrap();
     let dir = Path::new(&dir);
     let inputs = args.collect::<Vec<_>>();
+    if inputs == ["--extensions"] {
+        for &(name, source, expected) in EXTENSION_REGRESSIONS {
+            run_case(&compiler, dir, name.as_bytes(), source, expected);
+        }
+        return;
+    }
     if inputs.is_empty() {
         for &(name, source, expected) in REGRESSIONS {
             run_case(&compiler, dir, name.as_bytes(), source, expected);
@@ -178,6 +206,20 @@ fn main() {
         )
         .unwrap()
             | 1;
+        let corpus = env::var_os("MEMOIR_PIPELINE_CORPUS").map(std::path::PathBuf::from);
+        if let Some(path) = &corpus {
+            fs::create_dir_all(path).unwrap();
+            let mut entries = fs::read_dir(path).unwrap().map(|e| e.unwrap().path())
+                .filter(|p| p.is_file()).collect::<Vec<_>>();
+            entries.sort();
+            // Bound PR time while rotating which historical inputs are revisited.
+            if !entries.is_empty() {
+                let offset = seed as usize % entries.len();
+                for i in 0..entries.len().min(8) {
+                    check(&compiler, dir, &fs::read(&entries[(offset + i) % entries.len()]).unwrap());
+                }
+            }
+        }
         for i in 0..8 {
             let bytes = std::array::from_fn::<_, 16, _>(|j| {
                 seed ^= seed << 13;
@@ -190,6 +232,10 @@ fn main() {
                 }
             });
             check(&compiler, dir, &bytes);
+            if let Some(path) = &corpus {
+                let name = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+                fs::write(path.join(name), bytes).unwrap();
+            }
         }
     } else {
         for path in inputs {

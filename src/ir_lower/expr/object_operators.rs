@@ -52,7 +52,10 @@ pub(super) fn capture_left_operand(
         }
         let pins = pin_in_flight_owners(ctx, &[captured.value], span);
         (captured, pins)
-    } else { (value, Vec::new()) }
+    } else {
+        let pins = pin_in_flight_owners(ctx, &[value.value], span);
+        (value, pins)
+    }
 }
 
 /// Dispatches a boxed operand through available class contracts before scalar lowering.

@@ -207,6 +207,7 @@ pub(super) fn lower_variadic_tail_array(
         Op::ArrayNew.default_effects(),
         Some(span),
     );
+    let owner = publish_constructed_container(ctx, array, span);
     let elem_ty = indexed_array_literal_element_type(&array_ty);
     let by_ref_variadic = variadic_param_is_by_ref(sig);
     if crate::func_args::sig_collects_optional_arg_count(sig) {
@@ -221,6 +222,7 @@ pub(super) fn lower_variadic_tail_array(
     }
     for item in tail {
         let value = lower_variadic_tail_source_value(ctx, item, by_ref_variadic, None, &array_ty);
+        let array = load_published_container(ctx, owner, array_ty.clone(), item.span);
         ctx.emit_void(
             Op::ArrayPush,
             vec![array.value, value.value],
@@ -230,7 +232,7 @@ pub(super) fn lower_variadic_tail_array(
         );
         crate::ir_lower::stmt::release_indexed_array_write_operand(ctx, elem_ty.as_ref(), value, item.span);
     }
-    array
+    take_published_container(ctx, owner, array_ty, span)
 }
 
 /// Computes the PHP positional count represented by a named call plan.
