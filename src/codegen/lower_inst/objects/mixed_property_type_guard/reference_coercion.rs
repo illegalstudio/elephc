@@ -190,7 +190,7 @@ mod tests {
         }));
         let declared = PhpType::Union(vec![PhpType::Object("Countable".to_string()), PhpType::Str]);
         let plans = strict_actions(&declared, &weak);
-        let TagAction::ObjectClasses(plan) = &plans[usize::from(OBJECT_TAG)] else {
+        let TagAction::ObjectClasses(plan) = &plans[usize::from(ValueTag::OBJECT.raw())] else {
             panic!("an object is still decided by its class");
         };
         assert!(plan.stringable.is_empty() && !plan.accepts_string);

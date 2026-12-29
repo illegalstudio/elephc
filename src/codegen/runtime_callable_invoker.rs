@@ -3220,9 +3220,17 @@ fn release_preserved_mixed_after_arg_coercion(emitter: &mut Emitter, pushed_ty: 
         elephc_memoir::values::mixed_transfer::emit_retire_stacked_owned_box_to_null(emitter);
         return;
     }
+    let shape = pushed_result_shape(emitter, pushed_ty);
+    elephc_memoir::values::mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
+        emitter, shape,
+    );
+}
+
+/// Selects the register layout shared by argument cleanup and variadic tail stores.
+fn pushed_result_shape(emitter: &Emitter, pushed_ty: &PhpType) -> elephc_memoir::values::mixed_transfer::ResultShape<'static> {
     use elephc_memoir::values::mixed_transfer::ResultShape;
     let result = abi::int_result_reg(emitter);
-    let shape = match pushed_ty.codegen_repr() {
+    match pushed_ty.codegen_repr() {
         PhpType::Float => ResultShape::Float,
         PhpType::Str => ResultShape::String,
         PhpType::TaggedScalar => ResultShape::Pair(
@@ -3230,10 +3238,7 @@ fn release_preserved_mixed_after_arg_coercion(emitter: &mut Emitter, pushed_ty: 
             crate::codegen_support::sentinels::tagged_scalar_tag_reg(emitter),
         ),
         _ => ResultShape::Word,
-    };
-    elephc_memoir::values::mixed_transfer::emit_retire_stacked_owned_box_preserving_result(
-        emitter, shape,
-    );
+    }
 }
 
 /// Pushes captures loaded from the runtime descriptor as hidden arguments.

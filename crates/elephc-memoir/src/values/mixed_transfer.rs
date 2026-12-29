@@ -248,7 +248,7 @@ pub(crate) fn emit_push_result(emitter: &mut impl Emitter, shape: ResultShape<'_
 }
 
 /// Restores one result from the stack representation selected by its ABI shape.
-pub(crate) fn emit_restore_result(emitter: &mut impl Emitter, shape: ResultShape<'_>) {
+pub fn emit_restore_result(emitter: &mut impl Emitter, shape: ResultShape<'_>) {
     match shape {
         ResultShape::Word | ResultShape::OwnedWord => {
             let result = emitter.int_result_reg();

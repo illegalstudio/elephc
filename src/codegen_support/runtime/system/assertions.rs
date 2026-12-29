@@ -627,16 +627,7 @@ fn reject_eval_class(a: &mut Asm<'_>) {
     a.call(&class_name);
     a.load(t0, A_BRIDGE_VALUE);
     a.bri(Cond::Eq, t0, 0, "native_class");
-    a.store(t0, A_NAME);
-    release_description(a);
-    a.load(t0, A_NAME);
-    a.store(t0, A_CELL);
-    let ret = a.ret;
-    a.load(ret, A_CELL);
-    a.call("__rt_mixed_unbox");
-    let [_, pointer, length] = a.unboxed;
-    a.store(pointer, A_NAME);
-    a.store(length, A_NAME_LEN);
+    adopt_eval_class_name(a);
     let owner = abi::tertiary_scratch_reg(a.e);
     a.area(owner, A_CELL);
     abi::emit_link_call_operand_owner_in_frame(a.e, owner, A_GUARD);
@@ -1238,7 +1229,7 @@ mod tests {
     fn assertion_callback_saves_the_exception_payload_on_arm64() {
         for name in ["linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
             let mut emitter = Emitter::new(Target::parse(name).unwrap());
-            emit_assertions(&mut emitter);
+            emit_assertions(&mut emitter, true);
             let asm = emitter.output();
             let body = asm.split_once("__rt_assert:\n").unwrap().1
                 .split_once("__rt_assert_options:\n").unwrap().0;

@@ -63,7 +63,7 @@ pub(super) fn emit_indexed_from_hash(
     abi::emit_call_label(emitter, "__rt_array_new");
     crate::codegen::emit_array_value_type_stamp(emitter, abi::int_result_reg(emitter), elem_ty);
     abi::emit_push_reg(emitter, abi::int_result_reg(emitter));
-    ctx.argument_owners.record_pushed(shape.variadic_owner_index(), &array_ty, emitter);
+    argument_owners::record_pushed(&mut ctx.argument_owners, shape.variadic_owner_index(), &array_ty, emitter);
 
     // -- seed the iterator over the argument container --
     abi::emit_reserve_temporary_stack(emitter, SCRATCH_BYTES);
@@ -106,7 +106,8 @@ pub(super) fn emit_indexed_from_hash(
     abi::emit_reg_move(emitter, raw_hi_reg, value_regs[1]);
     abi::emit_reg_move(emitter, raw_tag_reg, value_regs[2]);
     let stored_ty = push_loaded_mixed_hash_value_arg(Some(elem_ty), emitter, ctx, data);
-    restore_pushed_value_after_release(emitter, &stored_ty);
+    let shape = pushed_result_shape(emitter, &stored_ty);
+    elephc_memoir::values::mixed_transfer::emit_restore_result(emitter, shape);
 
     // -- append it, then publish the new length --
     abi::emit_load_temporary_stack_slot(emitter, array_reg, SCRATCH_BYTES);

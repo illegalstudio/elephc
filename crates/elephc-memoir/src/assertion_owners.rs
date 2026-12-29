@@ -424,6 +424,14 @@ pub const A_DIAG_LINE: usize = 160;
 pub const A_ARGS: usize = 168;
 pub const A_ERROR: usize = 176;
 pub const A_ERROR_LEN: usize = 184;
+/// The `{pointer, length}` row of a rejected eval class's name. It shares the callback error's
+/// slots, which a rejection never reaches; the pointer is the lower word.
+pub const A_NAME: usize = A_ERROR_LEN;
+pub const A_NAME_LEN: usize = A_ERROR;
+/// The 24-byte eval bridge result of the class-name lookup: kind, value cell, throwable cell.
+/// It shares the cleanup record's area, which is linked only after the result was read.
+pub const A_BRIDGE: usize = A_GUARD;
+pub const A_BRIDGE_VALUE: usize = A_BRIDGE - 8;
 /// The 48-byte cleanup record that publishes `A_CELL` while a conversion can throw.
 pub const A_GUARD: usize = 240;
 pub const A_FRAME: usize = 256;
@@ -496,4 +504,19 @@ pub fn acquire_callback(a: &mut Asm<'_, impl Emitter>, directive: i64) {
     a.note("-- the call owns a retained descriptor: the callback may install another one --");
     a.load(ret, A_DESCRIPTOR);
     a.call("__rt_incref");
+}
+
+/// Replaces the assertion description with the owned eval name before reusing the bridge area.
+pub fn adopt_eval_class_name(a: &mut Asm<'_, impl Emitter>) {
+    let [t0, ..] = a.t;
+    a.store(t0, A_NAME);
+    release_description(a);
+    a.load(t0, A_NAME);
+    a.store(t0, A_CELL);
+    let ret = a.ret;
+    a.load(ret, A_CELL);
+    a.call("__rt_mixed_unbox");
+    let [_, pointer, length] = a.unboxed;
+    a.store(pointer, A_NAME);
+    a.store(length, A_NAME_LEN);
 }

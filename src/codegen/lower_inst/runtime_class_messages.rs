@@ -87,12 +87,9 @@ pub(in crate::codegen::lower_inst) fn emit_runtime_class_type_error(
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
     if eval_bridge {
         // -- release the bridge's name; a name borrowed from the table is not a heap block --
-        let (message_ptr, message_len) = abi::string_result_regs(ctx.emitter);
-        abi::emit_push_reg_pair(ctx.emitter, message_ptr, message_len);
-        abi::emit_load_temporary_stack_slot(ctx.emitter, object_reg, 16);
-        abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-        abi::emit_pop_reg_pair(ctx.emitter, message_ptr, message_len);
-        abi::emit_release_temporary_stack(ctx.emitter, 16);
+        elephc_memoir::strings::owned_handoff::emit_retire_stacked_bytes_preserving_result(
+            ctx.emitter, elephc_memoir::strings::owned_handoff::PreservedResult::String,
+        );
     }
     super::exceptions::emit_type_error_from_string_result(ctx);
 }
