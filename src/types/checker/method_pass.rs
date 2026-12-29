@@ -575,6 +575,16 @@ impl Checker {
             self.widen_untyped_override_family(&class.name, &method_key, method.is_static);
             PhpType::Mixed
         } else {
+            if method.return_type.is_some()
+                && self.declared_return_disagrees_with_abstract(
+                    &class.name,
+                    &method_key,
+                    method.is_static,
+                    &effective_return,
+                )
+            {
+                self.widen_untyped_override_family(&class.name, &method_key, method.is_static);
+            }
             effective_return
         };
         // A subclass copies the method signature before body inference runs. Calls through
