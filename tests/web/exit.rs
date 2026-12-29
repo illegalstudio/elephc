@@ -338,3 +338,43 @@ echo "late;";
         assert_eq!(raw_response_body(&next), "plain[dtor]", "{path}: next: {next:?}");
     }
 }
+
+/// An assert callback object that calls `exit()` is destroyed at the end of the request, like
+/// php-src does: the retained in-flight descriptor is released by the request reset (#3155).
+#[test]
+fn web_assert_callback_exiting_is_destroyed_at_request_end() {
+    let src = r#"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+class Cb {
+    public function __construct(private string $name) {}
+    public function __invoke($file, $line, $code, $description = null) {
+        echo "[", $this->name, " ", $description, "]";
+        if ($this->name === "exit") { exit("E"); }
+    }
+    public function __destruct() { echo "[dtor ", $this->name, "]"; }
+}
+class K { public static function run(string $description) { assert(false, $description); } }
+ini_set("assert.exception", "0");
+ini_set("assert.warning", "0");
+$path = (string) parse_url($_SERVER["REQUEST_URI"], PHP_URL_PATH);
+assert_options(ASSERT_CALLBACK, new Cb(trim($path, "/")));
+K::run($path);
+echo "[end]";
+"#;
+    let dir = make_test_dir("web_assert_cb_exit");
+    let bin = compile_web(&dir, src, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let exit_response = http_get(&addr, "/exit");
+    assert!(
+        exit_response.starts_with("HTTP/1.1 200"),
+        "/exit: {exit_response:?}"
+    );
+    assert_eq!(raw_response_body(&exit_response), "[exit /exit]E[dtor exit]", "/exit: {exit_response:?}");
+    let plain_response = http_get(&addr, "/plain");
+    assert_eq!(
+        raw_response_body(&plain_response),
+        "[plain /plain][end][dtor plain]",
+        "/plain: {plain_response:?}"
+    );
+}
