@@ -556,6 +556,8 @@ pub(crate) fn emit_runtime_data_fixed(
     crate::codegen_support::runtime::system::emit_process_info_data(&mut out, target);
     // -- the keys of time_nanosleep()'s array of the time left --
     crate::codegen_support::runtime::system::emit_time_sleep_data(&mut out, target);
+    // -- the process title state and the chroot()/title warning texts --
+    crate::codegen_support::runtime::system::emit_process_title_data(&mut out, target);
     // -- the live include_path and the ini_parse_quantity() diagnostic texts --
     crate::codegen_support::runtime::system::emit_ini_config_data(&mut out, target);
     // -- the ini parser's scanner classes, bison tables and diagnostic texts --

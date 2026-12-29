@@ -89,7 +89,7 @@ fn errno_location(target: Target) -> String {
 }
 
 /// Leaves `errno` in the result register, read as the 32-bit `int` it is.
-fn load_errno(a: &mut Asm<'_>, scratch: &str) {
+pub(super) fn load_errno(a: &mut Asm<'_>, scratch: &str) {
     let errno = errno_location(a.e.target);
     let ret = a.ret;
     a.call(&errno);

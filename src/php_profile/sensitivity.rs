@@ -163,6 +163,13 @@ const WATCHED: &[Watched] = &[
         detail: "returns \"4.2.0\" through \"4.5.0\" depending on the profile",
     },
     Watched {
+        symbol: "cli_set_process_title",
+        symbol_kind: SymbolKind::Function,
+        args: ArgFilter::Any,
+        web_only: false,
+        detail: "a title that does not fit is refused from 8.5 and shortened before",
+    },
+    Watched {
         symbol: "opcache_get_configuration",
         symbol_kind: SymbolKind::Function,
         args: ArgFilter::Any,
