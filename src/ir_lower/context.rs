@@ -148,6 +148,8 @@ pub(crate) enum StaticCallableBinding {
     },
     InstanceMethod {
         object: Box<Expr>,
+        /// Static class of `object` when the callable was created; the local may change later.
+        class_name: String,
         method: String,
         signature: FunctionSig,
         direct_call: bool,

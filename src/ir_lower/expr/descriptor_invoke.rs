@@ -24,7 +24,18 @@ pub(super) fn lower_instance_callable_call_user_func(
     let result_type = static_callable_return_type(ctx, &callback);
     let signature = instance_callable_signature(&callback).cloned();
     let guard_description = super::closure_calls::instance_callable_guard_description(ctx, &callback);
+    let may_run_override = super::closure_calls::instance_callable_may_run_override(ctx, &callback);
     let callback = lower_expr(ctx, callback_expr);
+    if may_run_override {
+        return Some(lower_call_user_func_descriptor_invoke_from_value(
+            ctx,
+            callback,
+            callback_args,
+            None,
+            expr,
+            true,
+        ));
+    }
     Some(emit_rooted_expr_call(
         ctx,
         callback,
