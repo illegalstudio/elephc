@@ -619,7 +619,8 @@ impl Checker {
             .collect();
         let return_facts = crate::optimize::ReturnBoundaryFacts::new(return_type.as_ref(),
             params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), body);
-        let body_result = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(
+        // The closure sees only the callables it captures, never the enclosing body's others.
+        let body_result = self.with_closure_body_frame(expr, &previous_loop_storage_scope, |checker| crate::optimize::with_return_boundary_facts(Some(&return_facts), || checker.with_local_storage_context(
             closure_ref_params,
             closure_param_names,
             pre_bound_own_storage,
@@ -635,7 +636,7 @@ impl Checker {
                 }
                 Ok(())
             },
-        ));
+        )));
         // The enclosing body's walk repeats when this closure denies a view.
         let closure_scope = self.current_loop_storage_scope.clone();
         self.end_promotable_walk(&closure_scope);
@@ -669,7 +670,9 @@ impl Checker {
                 self.byref_capture_writeback.insert(cap.clone(), widened);
             }
         }
-        self.resolve_closure_return_type(body, return_type, expr.span, &closure_sig.env)?;
+        self.with_closure_return_frame(params, variadic, body, captures, expr.span, |checker| {
+            checker.resolve_closure_return_type(body, return_type, expr.span, &closure_sig.env)
+        })?;
         Ok(PhpType::Callable)
     }
 

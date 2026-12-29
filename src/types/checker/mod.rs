@@ -24,6 +24,7 @@ pub(crate) mod builtin_stdclass;
 mod builtin_types;
 mod builtin_user_filter;
 pub(crate) mod builtins;
+mod callable_frames;
 mod callables;
 pub(crate) mod clone_override_storage;
 pub(crate) mod scope_dynamic_storage;
@@ -335,6 +336,17 @@ pub(crate) struct Checker {
     pub first_class_callable_targets: HashMap<String, CallableTarget>,
     /// Tracks `ReflectionClass` locals whose reflected class is statically known.
     pub reflection_class_targets: HashMap<String, String>,
+    /// Names the body being checked declared `global`, whose callable facts are the top level's.
+    pub(crate) callable_global_aliases: HashSet<String>,
+    /// Callable facts of the bodies enclosing the one being checked, outermost first.
+    ///
+    /// The name-keyed callable and reflection tables above describe one body's locals; see
+    /// [`callable_frames`].
+    pub(crate) callable_frames: Vec<callable_frames::CallableFacts>,
+    /// Callable facts each closure body ended with, keyed by its enclosing storage scope and
+    /// span, for the signature inference that reads its return expressions afterwards.
+    pub(crate) closure_exit_callable_facts:
+        HashMap<(String, Span), callable_frames::CallableFacts>,
     /// Interface definitions collected during the first pass, keyed by canonical name.
     pub interfaces: HashMap<String, InterfaceInfo>,
     /// Class definitions collected during the first pass, keyed by canonical name.

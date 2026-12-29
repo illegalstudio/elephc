@@ -1046,7 +1046,7 @@ fn visit_stmt_variables(stmt: &Stmt, out: &mut HashSet<String>) {
 }
 
 /// Collects the variables an expression names, at any depth.
-fn collect_expr_variables(expr: &Expr, out: &mut HashSet<String>) {
+pub(super) fn collect_expr_variables(expr: &Expr, out: &mut HashSet<String>) {
     if let ExprKind::Variable(name) = &expr.kind {
         out.insert(name.clone());
     }

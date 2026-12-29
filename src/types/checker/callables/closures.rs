@@ -184,7 +184,9 @@ impl Checker {
             param_hints,
         )?;
         let (return_type, declared_return) =
-            self.resolve_closure_return_type(body, return_type, span, &closure_sig.env)?;
+            self.with_closure_return_frame(params, variadic, body, captures, span, |checker| {
+                checker.resolve_closure_return_type(body, return_type, span, &closure_sig.env)
+            })?;
         Ok(FunctionSig {
             params: closure_sig.params,
             param_type_exprs: closure_sig.param_type_exprs,

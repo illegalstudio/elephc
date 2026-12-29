@@ -1929,6 +1929,7 @@ pub(super) fn check_global(
         checker.record_loop_binding_end(var);
         checker.invalidate_local_flow_narrowing(var, env);
         checker.active_globals.insert(var.clone());
+        checker.alias_global_callable_facts(var);
         if !env.contains_key(var) {
             if let Some(global_ty) = checker.top_level_env.get(var) {
                 env.insert(var.clone(), global_ty.clone());
