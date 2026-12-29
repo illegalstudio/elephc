@@ -1098,6 +1098,13 @@ pub(super) fn apply_null_entry_boxing(
 /// stale `null` fact never loads the box, so the caller hands the returned names to
 /// [`finish_null_store_boxing`] once the loop's exit is positioned.
 ///
+/// A store counts when it assigns the literal `null`, or when the checker recorded that its value
+/// may be `null` (`LoopStorageContract::null_stores`: a `?T` call result or property), or when
+/// its final member type may be ([`settled_value_may_be_null`]). Without the
+/// box the loop condition is lowered against the entry's raw type, and `$x !== null` folds to a
+/// constant that never ends the loop. An array entry is boxed by the checker's `Mixed` contract
+/// instead, and an object entry is not boxed at all: its pointer word already carries `null`.
+///
 /// Called after `begin_loop_closure_facts`, which judges the loop's closure calls against the
 /// entry's raw scalar storage as it would without the box: a boxed argument takes the descriptor
 /// call it took anyway, and the loop's other closure calls keep their direct call.
@@ -1106,8 +1113,42 @@ pub(super) fn apply_null_store_boxing(
     condition: Option<&Expr>,
     body: &[Stmt],
     update: Option<&Stmt>,
+    loop_span: Span,
 ) -> Vec<String> {
-    let mut names = crate::types::checker::loop_null_assigned_local_names(condition, body, update)
+    let checked = ctx
+        .loop_storage_types
+        .get(&(ctx.loop_storage_scope.clone(), loop_span))
+        .map(|contract| contract.null_stores.clone())
+        .unwrap_or_default();
+    // A copy of a local the checker recorded was judged by the checker, guards included. A local
+    // only its settled member type makes nullable (`$y = $o->u; $x = $y;`) was not, so its
+    // copies, and the arrays holding it, are followed here until no more names are found.
+    let mut settled = SettledNulls::default();
+    let mut stored = loop {
+        let found = crate::types::checker::loop_null_assigned_local_names(
+            condition,
+            body,
+            update,
+            &|value| settled_value_may_be_null(ctx, value, &settled),
+            &|source, index| settled_element_may_be_null(ctx, source, index, &settled),
+        );
+        let next = SettledNulls {
+            locals: found.difference(&checked).cloned().collect(),
+            arrays: crate::types::checker::loop_null_assigned_local_names(
+                condition,
+                body,
+                update,
+                &|value| settled_element_may_be_null(ctx, value, None, &settled),
+                &|_, _| false,
+            ),
+        };
+        if next == settled {
+            break found;
+        }
+        settled = next;
+    };
+    stored.extend(checked);
+    let mut names = stored
         .into_iter()
         .filter(|name| scalar_entry_local_needs_box(ctx, name))
         .collect::<Vec<_>>();
@@ -1116,6 +1157,119 @@ pub(super) fn apply_null_store_boxing(
         ctx.set_local_type(name, PhpType::Mixed);
     }
     names
+}
+
+/// Locals of one loop that hold a `null` only the final type of a member reveals.
+#[derive(Default, PartialEq)]
+struct SettledNulls {
+    /// Locals that may hold such a `null` themselves.
+    locals: HashSet<String>,
+    /// Locals that may hold an array with such a `null` in it.
+    arrays: HashSet<String>,
+}
+
+/// Returns whether an element of the array `source` can be `null` as
+/// [`settled_value_may_be_null`] judges values.
+///
+/// `index` selects the item of a list literal; `None` asks about any element.
+fn settled_element_may_be_null(
+    ctx: &LoweringContext<'_, '_>,
+    source: &Expr,
+    index: Option<usize>,
+    settled: &SettledNulls,
+) -> bool {
+    let nullable = |item: &Expr| settled_value_may_be_null(ctx, item, settled);
+    let forwards = |inner: &Expr| settled_element_may_be_null(ctx, inner, index, settled);
+    match &source.kind {
+        ExprKind::Variable(name) => settled.arrays.contains(name),
+        ExprKind::ArrayLiteral(items) => {
+            let positional = !items.iter().any(|item| matches!(item.kind, ExprKind::Spread(_)));
+            match index.filter(|_| positional) {
+                Some(index) => items.get(index).is_some_and(nullable),
+                None => items.iter().any(|item| match &item.kind {
+                    ExprKind::Spread(inner) => {
+                        settled_element_may_be_null(ctx, inner, None, settled)
+                    }
+                    _ => nullable(item),
+                }),
+            }
+        }
+        ExprKind::ArrayLiteralAssoc(pairs) => pairs.iter().any(|(_, value)| nullable(value)),
+        ExprKind::ErrorSuppress(inner) => forwards(inner),
+        ExprKind::Assignment { value, result_target: None, .. } => forwards(value),
+        ExprKind::Ternary { then_expr, else_expr, .. } => {
+            forwards(then_expr) || forwards(else_expr)
+        }
+        ExprKind::ShortTernary { value, default } | ExprKind::NullCoalesce { value, default } => {
+            forwards(value) || forwards(default)
+        }
+        ExprKind::Match { arms, default, .. } => {
+            arms.iter().any(|(_, arm)| forwards(arm)) || default.as_deref().is_some_and(forwards)
+        }
+        _ => match settled_member_type(ctx, source) {
+            Some(PhpType::Array(element)) => crate::types::checker::type_may_be_null(&element),
+            Some(PhpType::AssocArray { value, .. }) => {
+                crate::types::checker::type_may_be_null(&value)
+            }
+            Some(ty) => ty == PhpType::Mixed || ty.is_php_array(),
+            None => false,
+        },
+    }
+}
+
+/// Returns the final type of a member call or property read, `None` for any other expression.
+fn settled_member_type(ctx: &LoweringContext<'_, '_>, value: &Expr) -> Option<PhpType> {
+    use crate::ir_lower::expr;
+    match &value.kind {
+        ExprKind::MethodCall { object, method, .. } => {
+            expr::method_call_expr_type_for_ir(ctx, object, method)
+        }
+        ExprKind::StaticMethodCall { receiver, method, .. } => {
+            expr::static_method_call_expr_type_for_ir(ctx, receiver, method)
+        }
+        ExprKind::PropertyAccess { object, property } => {
+            expr::property_access_expr_type_for_ir(ctx, object, property)
+        }
+        ExprKind::StaticPropertyAccess { receiver, property } => {
+            Some(expr::static_property_result_type(ctx, receiver, property, value))
+        }
+        _ => None,
+    }
+}
+
+/// Returns whether a stored value can be `null` through a member whose final type may be.
+///
+/// The checker's `null_stores` covers declared types. A method without a return type, or an
+/// untyped property that a method sets to `null`, gets its final type only when the class is
+/// checked, which can be after the function holding the loop. The member is found through the
+/// expressions that forward one operand as their value, through an array element, and through a
+/// local in `settled`. A receiver whose class is not known at the loop entry answers `false`.
+fn settled_value_may_be_null(
+    ctx: &LoweringContext<'_, '_>,
+    value: &Expr,
+    settled: &SettledNulls,
+) -> bool {
+    let forwards = |inner: &Expr| settled_value_may_be_null(ctx, inner, settled);
+    match &value.kind {
+        ExprKind::Variable(name) => settled.locals.contains(name),
+        ExprKind::ErrorSuppress(inner) => forwards(inner),
+        ExprKind::Assignment { value, result_target: None, .. } => forwards(value),
+        ExprKind::Ternary { then_expr, else_expr, .. } => {
+            forwards(then_expr) || forwards(else_expr)
+        }
+        // Both forms yield their left side only when it is not null.
+        ExprKind::ShortTernary { default, .. } | ExprKind::NullCoalesce { default, .. } => {
+            forwards(default)
+        }
+        ExprKind::Match { arms, default, .. } => {
+            arms.iter().any(|(_, arm)| forwards(arm)) || default.as_deref().is_some_and(forwards)
+        }
+        ExprKind::ArrayAccess { array, .. } => {
+            settled_element_may_be_null(ctx, array, None, settled)
+        }
+        _ => settled_member_type(ctx, value)
+            .is_some_and(|ty| crate::types::checker::type_may_be_null(&ty)),
+    }
 }
 
 /// Reads each scalar local [`apply_null_store_boxing`] boxed through its box after the loop.
@@ -1182,7 +1336,7 @@ pub(super) fn apply_loop_storage_contracts(
     let contracts = ctx
         .loop_storage_types
         .get(&(ctx.loop_storage_scope.clone(), loop_span))
-        .cloned()
+        .map(|contract| contract.types.clone())
         .unwrap_or_default();
     for (name, target_ty) in contracts {
         if !ctx.local_slots.contains_key(&name) {

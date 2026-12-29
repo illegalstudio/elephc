@@ -48,6 +48,7 @@ Things that have a value:
 | `BoolLiteral(bool)` | `true`, `false` | |
 | `Null` | `null` | |
 | `Variable(String)` | `$x` | Name without `$` |
+| `Reference(Expr)` | `[&$x]`, `$arr[0] = &$x` | `&$place` inside an array literal or an array/property reference assignment. The wrapper marks storage aliasing; ordinary expression contexts lower its inner value. |
 | `BinaryOp { left, op, right }` | `$a + $b` | See operator table below |
 | `InstanceOf { value, target }` | `$obj instanceof User`, `$obj instanceof $className` | Class/interface runtime type check. The target is either a named class/interface target or a dynamic target expression. |
 | `Negate(Expr)` | `-$x` | Unary minus |
@@ -82,6 +83,7 @@ Things that have a value:
 | `IncludeValue { path, once, required }` | `$x = require 'f.php';`, `return include $p;` | Transient node for an `include`/`require` used in expression position. The resolver fully expands it (inlining the included file in the caller's scope and capturing its top-level `return`), so no later phase ever sees it. |
 | `ConstRef(Name)` | `MAX_RETRIES`, `Config\PORT`, `\App\Config\PORT` | Reference to a user-defined constant |
 | `NewObject { class_name, args }` | `new Point(1, 2)`, `new App\Model\User()` | Object instantiation |
+| `NewGeneric { class_type, args }` | `new Box<int>(5)` | Construction of a generic class at explicit type arguments; `class_type` is always a `TypeExpr::GenericClass`. Lives only between parsing and monomorphization, which rewrites it to an ordinary `NewObject` naming the instantiated class. |
 | `NewDynamic { name_expr, args }` | `new $cls(1, 2)` | Object instantiation where the class name comes from a runtime string expression. Resolved through the runtime class table at codegen time (`__rt_new_by_name`). |
 | `NewScopedObject { receiver, args }` | `new self()`, `new static()`, `new parent()` | Object instantiation against a static receiver. Distinct from `NewObject` (which carries a fixed `Name`) so codegen can honour late static binding for `static`. |
 | `NewDynamicObject { class_name, fallback_class, required_parent, args }` | (internal) | Synthetic factory used by compiler-provided methods that construct an object from a runtime class-string while constraining it to a known parent class. Not produced from source syntax. |
@@ -103,6 +105,7 @@ Things that have a value:
 | `ClassConstant { receiver }` | `MyClass::class`, `\App\C::class`, `self::class`, `parent::class`, `static::class` | The PHP `::class` reflection literal. Codegen lowers it to a string literal carrying the fully-qualified class name. `static::class` follows late static binding. |
 | `ObjectClassName { object }` | `$object::class`, `make_object()::class` | Runtime `::class` lookup for an object-valued expression. The object expression remains structural so later passes evaluate it once and read its concrete runtime class. |
 | `ScopedConstantAccess { receiver, name }` | `MyClass::LIMIT`, `self::DEFAULT_SIZE` | User-declared class constant access through `::`; later phases resolve the receiver and constant metadata. |
+| `Runtime(RuntimeExpr)` | (runtime fragments) | Source-level syntax retained for interpretation before compiler-specific desugaring (`ast/runtime.rs`): unary plus, computed object-member calls, static members with a computed class or member, explicit generic calls, and statement-position writes. Built by the shared parser in runtime fragment mode and consumed by Magician's AST lowering. |
 
 ### Statements (`Stmt`)
 
@@ -478,7 +481,7 @@ After parsing a prefix, the parser checks for postfix operators:
 
 Member names after `->` / `?->` may be a plain identifier, a variable (`->$name`), a brace-enclosed expression (`->{$expr}`), or — per PHP 8's semi-reserved rule — any keyword (`->class`, `->print`, `->static`, ...), whose exact source spelling is preserved via the lexer's `TokenMetadata` and the shared bareword mapper in `crates/elephc-chopper/src/syntax/parser/keyword_name.rs`. The same mapper serves named-argument labels, `::` scoped access, and method/constant declaration names.
 
-At statement level, `stmt.rs` also parses `trait` declarations and class/trait-body `use` clauses. That `use` handling is intentionally context-sensitive so it does not interfere with closure capture lists like `function () use ($x) { ... }`.
+At statement level, the `stmt/` module (`stmt/oop/`) also parses `trait` declarations and class/trait-body `use` clauses. That `use` handling is intentionally context-sensitive so it does not interfere with closure capture lists like `function () use ($x) { ... }`.
 
 ```php
 $arr[0]          →  ArrayAccess { array: Variable("arr"), index: IntLiteral(0) }
@@ -496,7 +499,7 @@ parent::boot()   →  StaticMethodCall { receiver: Parent, method: "boot", args:
 
 **Files:** `crates/elephc-chopper/src/syntax/parser/stmt/`, `crates/elephc-chopper/src/syntax/parser/control.rs`
 
-Statement parsing is simpler — after `parse()` has peeled off top-level `extern` blocks, `stmt.rs` looks at the current token to decide what kind of statement to parse:
+Statement parsing is simpler — after `parse()` has peeled off top-level `extern` blocks, `parse_stmt()` in `stmt/mod.rs` looks at the current token to decide what kind of statement to parse:
 
 | Current token | Parse as |
 |---|---|
@@ -580,8 +583,8 @@ Each `catch` becomes a `CatchClause { exception_types, variable, body }`. `excep
 
 ## How it connects
 
-The parser's output — `Program` (which is `Vec<Stmt>`) — first feeds into per-file magic-constant lowering, then elephc's build-time conditional pass for `ifdef`, then into the [resolver](how-elephc-works.md), then into the dedicated name-resolution pass that canonicalizes namespace-aware names, and finally into the [type checker](the-type-checker.md):
+The parser's output — `Program` (which is `Vec<Stmt>`) — first feeds into per-file magic-constant lowering, then elephc's build-time conditional pass for `ifdef`, then per-file `goto` lowering, then into the [resolver](how-elephc-works.md), then into the dedicated name-resolution pass that canonicalizes namespace-aware names, and finally into the [type checker](the-type-checker.md):
 
 ```
-[(Token, TokenMetadata), ...] → Parser → Program (Vec<Stmt>) → MagicConstants → Conditional → Resolver → NameResolver → Type Checker
+[(Token, TokenMetadata), ...] → Parser → Program (Vec<Stmt>) → MagicConstants → Conditional → Goto lowering → Resolver → NameResolver → Type Checker
 ```

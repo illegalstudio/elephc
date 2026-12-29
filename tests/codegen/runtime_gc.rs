@@ -23,11 +23,14 @@ mod borrowed_numeric;
 mod print_r_capture;
 #[path = "runtime_gc/owned_tostring.rs"]
 mod owned_tostring;
+#[path = "runtime_gc/invoker_stringable_arguments.rs"]
+mod invoker_stringable_arguments;
 #[path = "runtime_gc/borrowed_string_reads.rs"]
 mod borrowed_string_reads;
 mod shared_property_reads;
 mod foreach_hash_scalars;
 mod global_return_owners;
+mod global_array_references;
 mod xml_mixed_append;
 mod shared_property_writes;
 mod native_raw_property_guards;
@@ -137,6 +140,8 @@ mod putenv;
 mod regressions;
 #[path = "runtime_gc/assoc_rebind_release.rs"]
 mod assoc_rebind_release;
+#[path = "runtime_gc/hash_value_widening.rs"]
+mod hash_value_widening;
 #[path = "runtime_gc/branch_join_boxing.rs"]
 mod branch_join_boxing;
 #[path = "runtime_gc/by_ref_foreach_reference_cells.rs"]

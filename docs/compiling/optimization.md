@@ -17,8 +17,10 @@ trade-offs.
   dead-code elimination, followed by conservative whole-program declaration
   reachability that removes unused functions, classes, and methods before EIR
   lowering. Dynamic lookup and Reflection widen its keep-set, while the
-  prelude-backed `--with-pdo`, `--with-mysqli`, `--with-tz`, and `--with-image`
-  requests, `--with-eval`, and every `#[Export]` function are roots. Always on; not behind a flag. See
+  prelude-backed `--with-<name>` requests (`--with-pdo`, `--with-mysqli`,
+  `--with-tz`, `--with-image`, `--with-curl`, `--with-xml`, and the others
+  listed under [decl-reach](compilation-pipeline.md#middle-ast-optimization)),
+  `--with-eval`, and every `#[Export]` function are roots. Always on; not behind a flag. See
   [The Optimizer](../internals/the-optimizer.md).
 - **EIR optimization passes** — transformations that need value identity, basic
   blocks, or dominance, which the AST cannot express well. Run by a fixed-point
@@ -81,9 +83,11 @@ elephc build --ir-opt=on hot.php
 The environment variable `ELEPHC_IR_OPT=off` disables the passes for a whole run
 without editing each command.
 
-In debug and test builds the driver re-validates each function after **every**
-pass and aborts if a pass produced malformed IR, so optimization bugs surface
-immediately during development. In release builds those checks are compiled out.
+In debug and test builds the driver re-validates each function after every pass
+that reports a change and aborts, naming that pass, if it produced malformed IR,
+so optimization bugs surface immediately during development. One more
+validation when the driver leaves a function catches a pass that changed it
+without reporting the change. In release builds those checks are compiled out.
 
 ### Identity arithmetic folding
 

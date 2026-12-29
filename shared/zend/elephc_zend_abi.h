@@ -1973,6 +1973,8 @@ zend_result div_function(zval *result, zval *op1, zval *op2);
 void *ecalloc(size_t nmemb, size_t size);
 void efree(void *ptr);
 void efree_size(void *ptr, size_t size);
+void elephc_zend_block_interruptions(void);
+void elephc_zend_unblock_interruptions(void);
 __attribute__((noreturn)) void elephc_zend_unsupported(const char *what);
 void *emalloc(size_t size);
 void *emalloc_huge(size_t size);

@@ -344,6 +344,20 @@ The widening is driven by evidence, not by the entry type alone: a loop that
 never assigns the local leaves it `null`, so a null local a loop only reads is
 untouched (issue #562).
 
+The opposite shape, a local that enters holding a raw `int`, `float`, `bool` or
+`string` and may be set to `null`, is recorded beside the contracts, in
+`LoopStorageContract::null_stores`. While the body is checked, every completed
+store whose value may be `null` (the result of a `?T` call, a `?T` property, a
+`mixed` value) is logged, and the loop publishes the names once its body is done.
+Judging the store where it is checked keeps guards: in
+`while (($y = f()) !== null) { $x = $y; }` the value stored into `$x` cannot be
+`null`. EIR lowering (`apply_null_store_boxing`) boxes the recorded locals before
+the loop, so `while ($x !== null)` tests a runtime tag, and a loop that never
+stores `null` keeps the raw slot. Lowering also boxes for a direct member call or
+property read whose final type may be `null`, because an inferred method return or
+an untyped property can settle after the function holding the loop was checked.
+The checker's own type of the local does not change.
+
 A keyed write does not widen the value payload of a local **declared**
 `array<K, V>` with a concrete `V`. The fixed point runs before the body's guards
 are known, so it can only type a guarded value `mixed`:
@@ -712,6 +726,8 @@ The collector of an untyped by-value variadic follows the same rule for free fun
 A re-specialization can also change the callee's inferred return type. The free functions that call it were checked against the old one, so `src/types/checker/functions/resolution/return_readers.rs` walks them again, transitively; a caller whose body is still being walked repeats its own walk when it ends.
 
 The same accumulation applies to instance-method and static-method parameters. Closure parameters specialize to the first observed argument type but do not widen to a union, so a closure invoked with incompatible argument types is rejected rather than coerced.
+
+A recursive call is a call site like any other, but it cannot re-specialize the function whose body is being walked. Its argument types are joined with the walk's parameter types instead (`Checker::in_flight_param_types`), and `resolve_function_signature` walks the body again with the joined types, so a `flat($v)` that receives both arrays and leaves gets a `Mixed` parameter and a return type that describes the leaves. Whatever type is inferred, the compiled body receives an untyped by-value parameter as a boxed `Mixed` cell (a callable parameter keeps its descriptor), and EIR call lowering coerces arguments to that cell through `user_function_call_signature`, never to the inferred type.
 
 Constructors are the exception: a `new` expression does not specialize the constructor's parameters, and constructor calls are checked after the method bodies. An untyped constructor parameter is therefore `mixed`, with or without a default: the default is not evidence, because `new C("text")` is valid for `$a = []`, and a type taken from it let that string reach code compiled for an array. The argument is passed boxed and keeps its runtime type, a method call on it is dispatched from the runtime class, and each typed boundary the body forwards it to (`parent::__construct($message, $code, $previous)`, a typed method, a typed property) checks the value at run time (see [Runtime-checked class and array parameters](#runtime-checked-class-and-array-parameters)).
 
@@ -1236,6 +1252,38 @@ Each consumer reads the map that matches its question:
 | AOT reflection (`reflection_method_declaring_class_name`) | declaring | what PHP prints |
 | eval reflection rows (`eval_reflection_instance_method_declaring_class`, `eval_reflection_static_method_declaring_class`) and eval attribute registration (`eval_native_method_declaring_class`) | declaring first, implementing as a fallback | eval must report the same owner as AOT, and attributes are keyed by that owner |
 | dispatch tables, `_class_*_ptrs` hook tables | implementing | the body that runs |
+
+### Property declaration order in reflection
+
+Physical property layout is parent-first, and redeclaring an inherited property
+can update its existing slot in place. Reflection order must not use that slot
+position as the child's declaration position. `ClassInfo::property_initialization_order`
+records the order php-src binds property defaults: the class's own declarations in
+source order (recorded from the declaration itself in
+`src/types/checker/schema/classes/mod.rs`, so a compatible redeclaration lists at the
+child's position even though flattening kept the parent's slot and span), then the
+trait-imported properties in binding order.
+
+`reflection_property_rank_table` in `src/ir/module.rs` walks the reflected
+class's parent chain once per listing and records each class's depth and own
+name-to-declaration-position map built from that order, resolving class names
+case-insensitively through the shared `resolve_reflection_class_info`. The
+declaring-class metadata selects the appropriate map for each property via the
+shared `reflection_property_rank`. `getDefaultProperties()` sorts static
+properties before instance properties; within either group, the class's own
+properties precede its ancestors', in declaration order. `getStaticProperties()`
+uses the same depth/declaration-position ranking for its visible static slots,
+excluding an ancestor's private statics. A name absent from its declaring
+class's order sorts after recorded names, with storage position as the stable
+fallback. This changes listing order, not object offsets or static-slot owners.
+
+Both listing paths — the codegen `getDefaultProperties()` in
+`src/codegen/lower_inst/objects/reflection/class_members.rs` and the EIR
+static-property map in `src/ir_lower/expr/reflection_static_properties.rs` — call
+the same shared helpers in `src/ir/module.rs`, so their orderings cannot drift
+apart. For example, when a parent declares static `$a`, then `$b`, and the child
+declares static `$z`, then redeclares `$a`, reflection lists `z,a,b`, even though
+the inherited storage slot for `$a` precedes `$z`.
 
 ### Constructor ownership
 
