@@ -285,6 +285,8 @@ fn check_assign_value_type(
         ty = checker.normalize_union_type(vec![ty, PhpType::Void]);
     }
     let may_store_null = checker.stored_value_may_be_null(value, &ty, env);
+    let stores_boxed = checker.stores_boxed_value(value, &ty, env);
+    checker.record_callee_store(name, value, &ty, env);
     update_reflection_class_assignment_metadata(checker, name, reflection_class_target);
     let previous_view = env.get(name).cloned();
     let previous_storage = checker.guarded_union_types.get(name).cloned();
@@ -404,6 +406,7 @@ fn check_assign_value_type(
         if may_store_null && crate::types::checker::type_may_be_null(&ty) {
             checker.record_null_store(name);
         }
+        checker.record_mixed_store(name, &ty, stores_boxed, previous_view.as_ref());
     }
     merged.map(|()| ty)
 }
@@ -1823,6 +1826,7 @@ pub(super) fn check_list_unpack(
         if may_be_null {
             checker.record_null_store(var);
         }
+        checker.record_mixed_store(var, &unpack_ty, true, None);
     }
     for var in vars {
         checker.record_loop_binding_end(var);

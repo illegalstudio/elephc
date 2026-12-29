@@ -208,7 +208,9 @@ pub(super) fn stabilize_loop_storage(
             incoming.push((name.to_string(), PhpType::Void));
         }
     }
-    let contracts = analysis.contracts;
+    let mut contracts = analysis.contracts;
+    // A boxed value an earlier walk of this body saw stored reaches the next iteration's reads.
+    checker.apply_loop_mixed_entries(loop_span, &snapshot, &|name| narrowed.contains(name), &mut contracts);
     // An update-only binding can be read by a later iteration before this source position.
     // Preserve the existing for-header visibility without applying its writes out of order.
     if let Some(update) = update {

@@ -10,14 +10,6 @@
 
 use crate::parser::ast::{Expr, TypeExpr};
 
-#[derive(Clone, Copy)]
-/// Indicates where a dead-code tail should sink: either into the next statement
-/// (`FallsThrough`) or out of a surrounding construct (`Breaks`).
-pub(super) enum TailSinkTarget {
-    FallsThrough,
-    Breaks,
-}
-
 #[derive(Clone, Default)]
 /// Tracks guard conditions discovered during DCE analysis.
 ///
