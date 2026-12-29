@@ -51,6 +51,8 @@ mod dynamic_dispatch;
 mod optional_parameter_widening;
 #[path = "oop/return_representation_override.rs"]
 mod return_representation_override;
+#[path = "oop/array_access_override.rs"]
+mod array_access_override;
 #[path = "oop/misc.rs"]
 mod misc;
 #[path = "oop/attributes.rs"]

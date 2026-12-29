@@ -19,12 +19,15 @@ use super::super::Checker;
 /// cascading promotions, non-literal RHSs, and raw-to-raw element changes converge before any
 /// header/body read is checked. EIR lowering later consumes the recorded contract for the same
 /// loop span rather than repeating expression inference.
+///
+/// `condition_first` is false for `do … while`, whose body runs before `condition` is tested.
 pub(super) fn stabilize_loop_storage(
     checker: &mut Checker,
     loop_span: crate::span::Span,
     body: &[Stmt],
     update: Option<&Stmt>,
     condition: Option<&Expr>,
+    condition_first: bool,
     env: &mut TypeEnv,
     packed_counter: Option<&str>,
 ) {
@@ -142,6 +145,23 @@ pub(super) fn stabilize_loop_storage(
             .or_else(|| entry_origins.get(*name).map(|entry| &entry.origin));
         if let Some(storage) = storage { incoming.push(((*name).to_string(), storage.clone())); }
     }
+    // A raw scalar at the loop head that a possible `null` of the body reaches on the back edge.
+    // The loop-wide types ignore the body's guards, so `$x = $y` under `if ($y !== null)` would
+    // look nullable: a separate walk applies the guards.
+    let mut nullable_scalars: HashSet<String> = evidence.values.iter().filter_map(|(name, value)| {
+        (matches!(value, super::super::loop_storage::AssignedValue::Expr(_))
+            && matches!(snapshot.get(*name),
+                Some(PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False)))
+            .then(|| (*name).to_string())
+    }).collect();
+    if !nullable_scalars.is_empty() {
+        nullable_scalars = super::loop_null_stores::NullStoreScan {
+            checker: &shared, infer: &mut infer, fixed: analysis.fixed.clone(),
+            entry: &snapshot,
+            candidates: nullable_scalars, found: HashSet::new(),
+            copied: HashSet::new(), returned: HashSet::new(),
+        }.run(body, update, condition, condition_first);
+    }
     let mut incoming_values = Vec::new();
     for (name, value) in &backedges.values {
         if !narrowed.contains(*name) { continue; }
@@ -208,7 +228,21 @@ pub(super) fn stabilize_loop_storage(
             incoming.push((name.to_string(), PhpType::Void));
         }
     }
-    let contracts = analysis.contracts;
+    let mut contracts = analysis.contracts;
+    // The scalar slot cannot hold that `null`, so the loop head boxes the local, as it does for
+    // one that enters holding `null`. A local narrowed from nullable storage already has room for it.
+    nullable_scalars.retain(|name| !narrowed.contains(name)
+        && checker.local_flow_read_is_stable(name)
+        && !checker.typed_local_names.contains_key(name)
+        && contracts.iter().all(|(contract, _)| contract != name));
+    if checker.strict_locals {
+        for name in &nullable_scalars {
+            if let Some(scalar) = snapshot.get(name) {
+                checker.nulled_scalar_locals.insert((key.0.clone(), name.clone()), scalar.clone());
+            }
+        }
+    }
+    contracts.extend(nullable_scalars.into_iter().map(|name| (name, PhpType::Mixed)));
     // An update-only binding can be read by a later iteration before this source position.
     // Preserve the existing for-header visibility without applying its writes out of order.
     if let Some(update) = update {
