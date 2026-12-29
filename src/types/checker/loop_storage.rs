@@ -566,6 +566,12 @@ fn numeric_operand_storage_type(
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
 ) -> PhpType {
     match infer_value(expr, env).map(|ty| ty.codegen_repr()) {
+        // The value `$x++` gives back is read from a local whose storage the step itself boxes.
+        Some(PhpType::Int)
+            if matches!(expr.kind, ExprKind::PostIncrement(_) | ExprKind::PostDecrement(_)) =>
+        {
+            PhpType::Mixed
+        }
         Some(ty @ (PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)) => ty,
         _ => PhpType::Mixed,
     }
@@ -1853,8 +1859,8 @@ mod tests {
         );
     }
 
-    /// `-$x`, `+$x` and `$x--` take the operand's type, alone and as a branch arm, where the
-    /// syntactic answer is `int`.
+    /// `-$x`, `+$x` and `$x--` take the operand's storage, alone and as a branch arm, where the
+    /// syntactic answer is `int`. An int local that `--` may overflow is boxed.
     #[test]
     fn numeric_operand_elements_follow_the_environment() {
         let env = TypeEnv::from([
@@ -1864,27 +1870,31 @@ mod tests {
         let negated = |name: &str| {
             Expr::new(ExprKind::Negate(Box::new(Expr::var(name))), Span::dummy())
         };
-        let plus = Expr::new(ExprKind::BinaryOp {
+        let plus = |name: &str| Expr::new(ExprKind::BinaryOp {
             left: Box::new(Expr::int_lit(0)),
             op: crate::parser::ast::BinOp::Add,
-            right: Box::new(Expr::var("mix")),
+            right: Box::new(Expr::var(name)),
         }, Span::dummy());
         let branch = Expr::new(ExprKind::Ternary {
             condition: Box::new(Expr::var("num")),
             then_expr: Box::new(negated("mix")),
             else_expr: Box::new(Expr::int_lit(1)),
         }, Span::dummy());
-        // The checker's answer for each operand: only `$num--` stays an int.
+        // The checker's answer for each operand.
         let mut infer = |expr: &Expr, _: &TypeEnv| match &expr.kind {
             ExprKind::PostDecrement(_) => Some(PhpType::Int),
+            ExprKind::BinaryOp { right, .. } if matches!(&right.kind, ExprKind::Variable(name) if name == "num") => {
+                Some(PhpType::Int)
+            }
             _ => Some(PhpType::Mixed),
         };
         let post = Expr::new(ExprKind::PostDecrement("num".to_string()), Span::dummy());
         for (item, expected) in [
             (negated("mix"), PhpType::Mixed),
-            (plus, PhpType::Mixed),
+            (plus("mix"), PhpType::Mixed),
             (branch, PhpType::Mixed),
-            (post, PhpType::Int),
+            (post, PhpType::Mixed),
+            (plus("num"), PhpType::Int),
         ] {
             let literal = Expr::new(ExprKind::ArrayLiteral(vec![item]), Span::dummy());
             assert_eq!(

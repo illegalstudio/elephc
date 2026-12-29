@@ -1079,8 +1079,8 @@ fn array_literal_element_type_for_ir_unboxed(
             // syntactic fallback widens an int/bool pair to one scalar the boxed temp is cast to.
             ir_array_storage_type(materialized_expr_type_for_merge(ctx, item))
         }
-        _ if crate::types::checker::follows_numeric_operand(item) => {
-            ir_array_storage_type(super::array_cast_source::array_cast_source_type_for_ir(ctx, item))
+        _ if ctx.follows_numeric_operand(item) => {
+            ir_array_storage_type(super::array_cast_source::numeric_operand_storage_type(ctx, item))
         }
         ExprKind::Spread(inner) => {
             spread_storage_element_type(&spread_source_storage_type_for_ir(ctx, inner).codegen_repr())

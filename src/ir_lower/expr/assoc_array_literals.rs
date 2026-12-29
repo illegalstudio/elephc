@@ -395,8 +395,8 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
             // Use the actual branch-merge representation before choosing hash storage.
             ir_array_storage_type(materialized_expr_type_for_merge(ctx, value))
         }
-        _ if crate::types::checker::follows_numeric_operand(value) => {
-            ir_array_storage_type(super::array_cast_source::array_cast_source_type_for_ir(ctx, value))
+        _ if ctx.follows_numeric_operand(value) => {
+            ir_array_storage_type(super::array_cast_source::numeric_operand_storage_type(ctx, value))
         }
         ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str(), value.span)
             .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value))),

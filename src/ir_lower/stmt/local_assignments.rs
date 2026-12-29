@@ -9,6 +9,27 @@
 
 use super::*;
 
+/// Lowers an assigned value, keeping `int` elements for a static local that stores them raw.
+///
+/// The storage of a `static $q = [0]` comes from its initializer and later calls read it with that
+/// type, so it cannot take the boxed elements `[-$n]` and `[$n++]` hold elsewhere.
+fn lower_static_array_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    value: &Expr,
+) -> LoweredValue {
+    let stores_raw_ints = ctx.local_kinds.get(name) == Some(&LocalKind::StaticLocal)
+        && match ctx.local_type(name) {
+            PhpType::Array(element) => *element == PhpType::Int,
+            PhpType::AssocArray { value, .. } => *value == PhpType::Int,
+            _ => false,
+        };
+    let outer = std::mem::replace(&mut ctx.numeric_operands_stay_int, stores_raw_ints);
+    let lowered = lower_expr(ctx, value);
+    ctx.numeric_operands_stay_int = outer;
+    lowered
+}
+
 /// Lowers a plain PHP local assignment.
 pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value: &Expr, span: Span) {
     // A declared scalar local binds a literal the parameter rule decides as that literal.
@@ -59,7 +80,7 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
                 .then(|| crate::ir_lower::expr::lower_bound_closure_for_assignment(ctx, value))
                 .flatten()
         })
-        .unwrap_or_else(|| lower_expr(ctx, value));
+        .unwrap_or_else(|| lower_static_array_value(ctx, name, value));
     // The checker recorded this assignment as a RE-BINDING of `$name` (an incompatible retype, or
     // a storage-only split of two numeric bindings such as a reused loop counter): end the old
     // binding here, so the store below mints a fresh slot at the new type instead of widening a

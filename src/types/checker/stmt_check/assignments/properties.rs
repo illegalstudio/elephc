@@ -748,6 +748,34 @@ pub(super) fn refined_untyped_property_assignment_type(
     definitely_initialized: bool,
     already_refined_in_pass: bool,
 ) -> Option<PhpType> {
+    untyped_property_storage_after_write(
+        checker, current, val_ty, definitely_initialized, already_refined_in_pass,
+    )
+    .map(box_numeric_union_elements)
+    .filter(|refined| refined != current)
+}
+
+/// Boxes the elements of an `array<int|float>`, which `[$i++, $i]` and `[-$i]` give the checker:
+/// lowering stores them as `mixed` cells, and the slot has to name the same storage.
+fn box_numeric_union_elements(ty: PhpType) -> PhpType {
+    let boxed = |element: Box<PhpType>| {
+        if element.is_int_float_union() { Box::new(PhpType::Mixed) } else { element }
+    };
+    match ty {
+        PhpType::Array(element) => PhpType::Array(boxed(element)),
+        PhpType::AssocArray { key, value } => PhpType::AssocArray { key, value: boxed(value) },
+        other => other,
+    }
+}
+
+/// Applies the rules of [`refined_untyped_property_assignment_type`] to one write.
+fn untyped_property_storage_after_write(
+    checker: &Checker,
+    current: &PhpType,
+    val_ty: &PhpType,
+    definitely_initialized: bool,
+    already_refined_in_pass: bool,
+) -> Option<PhpType> {
     match current {
         PhpType::Void => {
             if *val_ty == PhpType::Void {
@@ -797,6 +825,13 @@ pub(super) fn refined_untyped_property_assignment_type(
             if is_empty_array_placeholder(val_ty) && Checker::is_generic_array_hint(current) {
                 return None;
             }
+            // Boxed elements stay boxed: narrowing `array<mixed>` to the `array<int>` of a later
+            // `[7]` would leave the earlier writer without a slot that fits.
+            if matches!((current, val_ty), (PhpType::Array(slot), PhpType::Array(value))
+                if slot.codegen_repr() == PhpType::Mixed && value.codegen_repr() != PhpType::Mixed)
+            {
+                return None;
+            }
             let refined_ty = Checker::specialize_generic_array_hint(current, val_ty);
             if refined_ty != *current {
                 return Some(refined_ty);
@@ -815,8 +850,32 @@ pub(super) fn refined_untyped_property_assignment_type(
             {
                 return Some(val_ty.clone());
             }
+            // `array<int>` accepts `array<mixed>` as a PHP type, but its slot cannot hold boxed
+            // elements: a later `[$n + 1]` widens the storage of `public $p = [0]`.
+            if let Some(boxed) = boxed_element_storage(current, val_ty) {
+                return Some(boxed);
+            }
             (!checker.type_accepts(current, val_ty)).then_some(PhpType::Mixed)
         }
+    }
+}
+
+/// Returns the storage a slot of concrete array elements needs to hold an array of the same kind
+/// whose elements are boxed, or `None` when the slot already fits.
+fn boxed_element_storage(current: &PhpType, val_ty: &PhpType) -> Option<PhpType> {
+    let is_boxed = |element: &PhpType| element.codegen_repr() == PhpType::Mixed;
+    match (current, val_ty) {
+        (PhpType::Array(slot), PhpType::Array(value)) if is_boxed(value) && !is_boxed(slot) => {
+            Some(PhpType::Array(Box::new(PhpType::Mixed)))
+        }
+        (
+            PhpType::AssocArray { key: slot_key, value: slot },
+            PhpType::AssocArray { key, value },
+        ) if is_boxed(value) && !is_boxed(slot) => Some(PhpType::AssocArray {
+            key: Box::new(crate::types::merge_array_key_types((**slot_key).clone(), (**key).clone())),
+            value: Box::new(PhpType::Mixed),
+        }),
+        _ => None,
     }
 }
 

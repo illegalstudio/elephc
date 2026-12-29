@@ -138,6 +138,22 @@ pub(super) fn array_cast_source_type_for_ir(
     }
 }
 
+/// Returns the storage a literal element or a branch takes from an expression that
+/// `types::checker::follows_numeric_operand` names.
+///
+/// That is the lowered type, except that `+$x` and `$x * 1` of an `int|null` read (`$a[0] * 1`)
+/// are ints: the arithmetic turns the null into `0` and cannot overflow.
+pub(super) fn numeric_operand_storage_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> PhpType {
+    let is_integer = |operand: &Expr| matches!(
+        array_cast_source_type_for_ir(ctx, operand).codegen_repr(),
+        PhpType::Int | PhpType::Bool | PhpType::TaggedScalar
+    );
+    match &expr.kind {
+        ExprKind::BinaryOp { left, right, .. } if is_integer(left) && is_integer(right) => PhpType::Int,
+        _ => array_cast_source_type_for_ir(ctx, expr),
+    }
+}
+
 /// Returns the type of `clone`, which keeps an object's class and boxes anything else.
 fn clone_source_type(ctx: &LoweringContext<'_, '_>, inner: &Expr) -> PhpType {
     match array_cast_source_type_for_ir(ctx, inner).codegen_repr() {

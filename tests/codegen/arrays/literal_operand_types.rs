@@ -107,3 +107,100 @@ rebuild("4", false);
     );
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
+
+/// An untyped property whose default is an int array takes a later `[-$n]`, `[$n + 1]` or `[$mixed]`,
+/// and keeps the wider storage when another method stores ints again. The backend refused the first
+/// store for want of a slot that fits.
+#[test]
+fn test_untyped_property_arrays_widen_to_hold_boxed_elements() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Slots {
+    public $list = [0, 1];
+    public $map = ["a" => 0];
+    public static $shared = [0];
+    public $empty = [];
+    public function negate(int $n): void {
+        $this->list = [$this->list[1] * 1, -$n];
+        $this->map = ["a" => -$n, "b" => $n + 1];
+        self::$shared = [$n--];
+        $this->empty = [-$n];
+    }
+    public function plain() { $this->list = [7]; $this->map = ["a" => 8]; $this->empty = [9]; return $this->list; }
+    public function all(): array { return [$this->list, $this->map, self::$shared, $this->empty]; }
+    public function keep(mixed $value): array { $this->list = [$value]; return $this->list; }
+}
+class Child extends Slots { public $list = [5, 6]; }
+foreach ([new Slots, new Child] as $slots) {
+    echo json_encode($slots->all()), "\n";
+    $slots->negate(4);
+    echo json_encode($slots->all()), "\n";
+    echo json_encode($slots->plain()), json_encode($slots->all()), "\n";
+    echo json_encode($slots->keep(2.5)), json_encode($slots->keep("x")), json_encode($slots->plain()), "\n";
+}
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "[[0,1],{\"a\":0},[0],[]]\n",
+            "[[1,-4],{\"a\":-4,\"b\":5},[4],[-3]]\n",
+            "[7][[7],{\"a\":8},[4],[9]]\n",
+            "[2.5][\"x\"][7]\n",
+            "[[5,6],{\"a\":0},[4],[]]\n",
+            "[[6,-4],{\"a\":-4,\"b\":5},[4],[-3]]\n",
+            "[7][[7],{\"a\":8},[4],[9]]\n",
+            "[2.5][\"x\"][7]\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// A static array of ints is read with that type by the next call, so `[-$n]` stores ints there. A
+/// loop that rebuilds a keyed or nested literal from `$n++` boxes it, since the step may overflow.
+#[test]
+fn test_static_and_loop_storage_of_negated_and_stepped_elements() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function next_value(int $n): int { static $last = [0]; $seen = $last[0]; $last = [-$n]; return $seen; }
+echo next_value(3), " ", next_value(4), " ", next_value(5), "\n";
+function flip(): int { static $map = ["a" => 1]; $map = ["a" => -$map["a"]]; return $map["a"]; }
+echo flip(), " ", flip(), " ", flip(), "\n";
+function in_loop(int $n): void {
+    static $map = ["k" => 0];
+    for ($i = 0; $i < 3; $i++) { echo $map["k"], " "; $map = ["k" => -$n]; $n++; }
+    echo "\n";
+}
+in_loop(3);
+in_loop(7);
+function overflow(): void {
+    $n = PHP_INT_MAX - 1;
+    $m = PHP_INT_MIN + 1;
+    $map = ["k" => 0];
+    $nested = [[0]];
+    for ($i = 0; $i < 4; $i++) {
+        echo var_export($map["k"], true), " ", var_export($nested[0][0], true), "\n";
+        $map = ["k" => $n++];
+        $nested = [[$m--]];
+    }
+}
+overflow();
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "0 -3 -4\n",
+            "-1 1 -1\n",
+            "0 -3 -4 \n",
+            "-5 -7 -8 \n",
+            "0 0\n",
+            "9223372036854775806 -9223372036854775807\n",
+            "9223372036854775807 -9223372036854775807-1\n",
+            "9.223372036854776E+18 -9.223372036854776E+18\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}

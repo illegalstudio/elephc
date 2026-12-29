@@ -419,8 +419,8 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
         // answers `int`, which stamps a literal `array<int>` and then calls a method on
         // the nullable read of that slot.
         ExprKind::Clone(inner) => materialized_expr_type_for_merge(ctx, inner),
-        _ if crate::types::checker::follows_numeric_operand(expr) => {
-            super::array_cast_source::array_cast_source_type_for_ir(ctx, expr)
+        _ if ctx.follows_numeric_operand(expr) => {
+            super::array_cast_source::numeric_operand_storage_type(ctx, expr)
         }
         ExprKind::BinaryOp { left, op, right } if mixed_numeric_op(op).is_some() => {
             let left_ty = materialized_expr_type_for_merge(ctx, left).codegen_repr();

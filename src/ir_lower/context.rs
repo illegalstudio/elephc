@@ -590,6 +590,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Checker-recorded stores into declared scalar locals that bind like a parameter
     /// (`CheckResult::typed_scalar_store_sites`), keyed by local name and value span.
     pub typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
+    /// Set while the assigned value of a static local that stores raw `int` elements is lowered.
+    pub(in crate::ir_lower) numeric_operands_stay_int: bool,
     /// Spans of the `unset()` ARGUMENTS whose local binding the CHECKER decided to kill
     /// (`CheckResult::local_bind_kill_sites`), each mapped to the SET of locals killed at that
     /// position. At one of these spans `unset_local` abandons the frame slot after releasing its
@@ -897,6 +899,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             loop_storage_types,
             string_incdec_locals,
             typed_scalar_store_sites,
+            numeric_operands_stay_int: false,
             bind_kill_sites,
             ref_detach_sites,
             retype_sites,
@@ -1603,6 +1606,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Returns `true` if a local slot has already been declared for `name`.
     pub(crate) fn has_local_slot(&self, name: &str) -> bool {
         self.local_slots.contains_key(name)
+    }
+
+    /// Returns whether `expr` is stored with its operand's type (`-$x`, `+$x`, `$x++`) here, where
+    /// the syntactic answer is `int`.
+    pub(crate) fn follows_numeric_operand(&self, expr: &Expr) -> bool {
+        !self.numeric_operands_stay_int && crate::types::checker::follows_numeric_operand(expr)
     }
 
     /// Returns the declared scalar a store of the value at `site` into `$name` binds to, as the
