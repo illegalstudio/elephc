@@ -771,7 +771,7 @@ pub(super) fn refined_untyped_property_assignment_type(
         PhpType::Union(members)
             if members.len() == 2 && members[0] == PhpType::Void =>
         {
-            if checker.type_accepts(current, val_ty) {
+            if checker.type_contains_values(current, val_ty) {
                 None
             } else {
                 Some(PhpType::Mixed)
@@ -815,7 +815,15 @@ pub(super) fn refined_untyped_property_assignment_type(
             {
                 return Some(val_ty.clone());
             }
-            (!checker.type_accepts(current, val_ty)).then_some(PhpType::Mixed)
+            // An untyped property declares no type to coerce to, so a scalar slot must hold every
+            // written value as it is. `type_accepts` would admit `mixed` and `int|float` because a
+            // DECLARED scalar converts them at run time.
+            let holds_value = if untyped_property_value_needs_nullable_storage(current) {
+                checker.type_contains_values(current, val_ty)
+            } else {
+                checker.type_accepts(current, val_ty)
+            };
+            (!holds_value).then_some(PhpType::Mixed)
         }
     }
 }

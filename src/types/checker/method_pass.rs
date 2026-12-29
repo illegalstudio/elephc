@@ -121,6 +121,8 @@ impl Checker {
             // A pass that denies a method local the promotable `?int` read view needs another
             // pass, whose walk then keeps that local's reads `mixed`.
             let view_denials_before_pass = self.promotable_view_denied.len();
+            // Likewise for a pass that widened a static local after its declaration was read.
+            let static_widening_before_pass = self.static_local_widening();
             let mut pass_errors = Vec::new();
 
             for class in flattened_classes {
@@ -334,9 +336,11 @@ impl Checker {
                 }
             }
 
-            // A pass that denied a view is never the kept one, and it does not spend the class
-            // stability budget: denials only grow, so these extra passes are bounded.
-            if self.promotable_view_denied.len() != view_denials_before_pass {
+            // A pass that denied a view or widened a static is never the kept one, and it does not
+            // spend the class stability budget: both only grow, so these extra passes are bounded.
+            if self.promotable_view_denied.len() != view_denials_before_pass
+                || self.static_local_widening() != static_widening_before_pass
+            {
                 continue;
             }
             let stabilized = self.classes == classes_before_pass;

@@ -587,6 +587,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// target. Those locals get boxed `Mixed` frame storage from their first store, so
     /// every read of the slot is already a boxed load instead of an owned string detach.
     pub string_incdec_locals: &'m HashSet<(String, String)>,
+    /// `static` locals the checker gave boxed storage (`CheckResult::widened_static_locals`).
+    pub widened_static_locals: &'m HashSet<(String, String)>,
     /// Checker-recorded stores into declared scalar locals that bind like a parameter
     /// (`CheckResult::typed_scalar_store_sites`), keyed by local name and value span.
     pub typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
@@ -816,6 +818,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         generic_call_sites: &'m HashMap<(String, Span), String>,
         loop_storage_types: &'m crate::types::LoopStorageTypes,
         string_incdec_locals: &'m HashSet<(String, String)>,
+        widened_static_locals: &'m HashSet<(String, String)>,
         typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
         bind_kill_sites: &'m HashMap<Span, HashSet<String>>,
         ref_detach_sites: &'m HashMap<Span, HashSet<String>>,
@@ -896,6 +899,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             generic_call_sites,
             loop_storage_types,
             string_incdec_locals,
+            widened_static_locals,
             typed_scalar_store_sites,
             bind_kill_sites,
             ref_detach_sites,
@@ -3207,6 +3211,19 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         let previous_slot = self.local_slots.get(name).copied();
         let previous_type = self.local_type(name);
+        // The static-local store has no string-to-`Mixed` conversion: a string payload has to be
+        // copied into the cell, so box it here, where the source's owner is known. The boxed
+        // static then follows the ordinary `Mixed` store, which retains the cell.
+        let boxes_static_string = self.local_kinds.get(name) == Some(&LocalKind::StaticLocal)
+            && self.builder.value_php_type(value.value).codegen_repr() == PhpType::Str
+            && previous_slot.is_some_and(|slot| {
+                self.builder.local_php_type(slot).codegen_repr() == PhpType::Mixed
+            });
+        let (value, php_type) = if boxes_static_string {
+            (self.box_value_as_mixed(value, PhpType::Mixed, span), PhpType::Mixed)
+        } else {
+            (value, php_type)
+        };
         // A local bound to a `?int &$v` parameter keeps the caller-side tagged cell for the whole
         // body: the callee wrote a 16-byte `{payload, tag}` pair through its address, and widening
         // the slot to a boxed `Mixed` cell would re-read those words as a pointer. The checker

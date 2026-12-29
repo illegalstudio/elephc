@@ -167,8 +167,13 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
         &initialized_type,
         PhpType::Array(element) if matches!(**element, PhpType::Never)
     );
-    let value = if empty_array { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
-    let storage_type = if initialized_type == PhpType::Void || empty_array {
+    // A scalar static some store of the body cannot fit is boxed from its declaration: a later
+    // call reads here what an earlier one stored further down.
+    let widened = ctx.widened_static_locals
+        .contains(&(ctx.loop_storage_scope.clone(), name.to_string()));
+    let boxed = empty_array || (widened && initialized_type.codegen_repr() != PhpType::Mixed);
+    let value = if boxed { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
+    let storage_type = if initialized_type == PhpType::Void || boxed {
         PhpType::Mixed
     } else {
         initialized_type

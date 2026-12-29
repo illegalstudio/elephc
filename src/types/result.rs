@@ -302,6 +302,10 @@ pub struct CheckResult {
     /// `(function-like scope, local name)` pairs for `string` locals that are a `++`/`--`
     /// target, so EIR lowering can give them boxed `Mixed` storage from their first store.
     pub string_incdec_locals: HashSet<(String, String)>,
+    /// `(function-like scope, local name)` pairs for scalar-initialized `static` locals that some
+    /// store of the body cannot fit in the initializer's storage, so EIR lowering boxes them from
+    /// the declaration. See `checker::static_local_storage`.
+    pub widened_static_locals: HashSet<(String, String)>,
     /// `(local name, value span)` of each store into a declared `int`, `float`, `string` or
     /// `bool` local that binds like a parameter of that type, with the declared type; a `++`/`--`
     /// of a declared `int` local is keyed by its own span. EIR lowering converts or checks

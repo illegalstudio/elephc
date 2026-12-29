@@ -1380,6 +1380,17 @@ fn merge_local_assignment_type(
         return Ok(());
     }
     reject_strict_store_over_nulled_scalar(checker, name, ty, span, env)?;
+    // A static outlives the call, so the next call reads this value back at the declaration: the
+    // storage widens for the whole body. `--strict-locals` keeps refusing the reassignments it
+    // refuses for any other local.
+    let strict_mismatch = checker.strict_locals
+        && env.get(name).is_some_and(|existing| checker.merged_assignment_type(existing, ty).is_none());
+    if !strict_mismatch {
+        if let Some(widened) = checker.widen_static_local_for_store(name, ty) {
+            env.insert(name.to_string(), widened);
+            return Ok(());
+        }
+    }
     if let Some(existing) = env.get(name) {
         // A null store into an object-typed local widens it to the nullable union instead of
         // being absorbed. `merged_assignment_type` keeps `existing` for a `Void` store, which
@@ -2019,7 +2030,8 @@ pub(super) fn check_global(
 ///
 /// Infers the type of the initializer expression, marks the variable as static in
 /// `checker.active_statics`, and inserts the inferred type into the local environment.
-/// Static variables retain their values across function calls.
+/// Static variables retain their values across function calls, so the declaration binds the
+/// type every store of the body fits (see `static_local_storage`).
 pub(super) fn check_static_var(
     checker: &mut Checker,
     name: &str,
@@ -2040,6 +2052,7 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
+    let ty = checker.declare_static_local_storage(name, ty);
     env.insert(name.to_string(), ty);
     Ok(())
 }

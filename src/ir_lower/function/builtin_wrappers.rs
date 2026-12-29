@@ -206,6 +206,7 @@ fn lower_callable_body_with_mode(
         &Default::default(),
         &Default::default(),
         &Default::default(),
+        &Default::default(), // widened static locals
         &Default::default(), // synthesized bodies declare no typed scalar locals
         &Default::default(),
         &Default::default(),

@@ -551,6 +551,12 @@ impl Checker {
                             // conservatism keeps the name in `ref_aliased_locals`. A later `=&`
                             // assignment must establish fresh cell provenance for the new binding.
                             self.definitely_bound_locals.remove(var);
+                            // PHP detaches the name from a `static` here, so later stores are not
+                            // evidence about the static's storage. On a branch the other path
+                            // still writes the static.
+                            if self.local_conditional_depth == 0 {
+                                self.static_local_contracts.remove(var);
+                            }
                             self.invalidate_boxed_ref_alias_binding(var);
                             // Detaching a promoted reference is separate from killing its type
                             // binding: escaped aliases still prohibit incompatible reassignments.

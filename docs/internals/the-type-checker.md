@@ -368,6 +368,21 @@ decides instead: the value is the declared type at the write, or
 `check_array_assign` reports `cannot store … into $map declared as …`. Appends
 keep their widening rule.
 
+### Scalar defaults of `static` locals and untyped properties
+
+PHP declares no type for a `static` local or an untyped property, so a scalar default does not
+constrain later values. The inferred storage keeps the default's raw scalar only while every stored
+value fits it unchanged (`Checker::type_contains_values`, which does not count PHP's coercion of a
+`mixed` or `int|float` value to a declared scalar as fitting).
+
+- An untyped property slot widens to `mixed` at the first write that does not fit
+  (`refined_untyped_property_assignment_type`).
+- A `static` local is loop-carried storage whose loop is the sequence of calls: its declaration reads
+  what an earlier call stored further down the body. `src/types/checker/static_local_storage.rs`
+  records the wider contract (`int|float` or `mixed`) and the body is walked again until no contract
+  widens, so reads above the store see it too. `CheckResult::widened_static_locals` tells EIR lowering
+  to box the static from its initializer.
+
 ### Element value views
 
 A value can be one type to the checker and a boxed `Mixed` cell to EIR. The

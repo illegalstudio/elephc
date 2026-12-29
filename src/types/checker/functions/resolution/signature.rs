@@ -38,6 +38,9 @@ impl Checker {
     /// cover (`record_in_flight_param_types`). Each repetition widens a parameter towards
     /// `mixed`, or a callable parameter's record towards opaque, which bounds it too.
     ///
+    /// A walk that widened a `static` local is repeated too, because the declaration above the
+    /// store has to read the wider value (`static_local_storage`).
+    ///
     /// Functions that read the provisional return type during the walk are walked again when the
     /// final one differs. That can change this function's own return in turn, so the result is
     /// the published type.
@@ -50,6 +53,7 @@ impl Checker {
         self.apply_in_flight_variadic_tail(name, decl, &mut param_types);
         loop {
             let denials = self.promotable_view_denials_within(name);
+            let static_widening = self.static_local_widening_within(name);
             let result = self.resolve_function_signature_walk(name, decl, param_types.clone());
             let joined = self.in_flight_param_types.remove(name);
             let widened = joined.is_some();
@@ -61,6 +65,9 @@ impl Checker {
                 continue;
             }
             if self.stale_in_flight_return_readers.remove(name) && result.is_ok() {
+                continue;
+            }
+            if self.static_local_widening_within(name) != static_widening {
                 continue;
             }
             if self.promotable_view_denials_within(name) == denials {
