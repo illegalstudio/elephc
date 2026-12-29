@@ -329,6 +329,59 @@ fn lower_finally_with_pending_exception(
     finally_body: &[Stmt],
     span: Span,
 ) {
+    run_with_pending_exception(ctx, span, |ctx| lower_block(ctx, finally_body));
+}
+
+/// Lowers `body`, then `on_throw` on every throw that leaves it, before the exception goes on.
+///
+/// `on_throw` runs like a `finally` body, except that the normal path skips it. `body` must
+/// not leave by a PHP jump.
+pub(in crate::ir_lower) fn lower_with_throw_cleanup<T>(
+    ctx: &mut LoweringContext<'_, '_>,
+    span: Span,
+    body: impl FnOnce(&mut LoweringContext<'_, '_>) -> T,
+    on_throw: impl FnOnce(&mut LoweringContext<'_, '_>),
+) -> T {
+    let handler = ctx.builder.create_named_block("cleanup.on_throw", Vec::new());
+    let after = ctx.builder.create_named_block("cleanup.after", Vec::new());
+    let token = handler.as_raw() as i64;
+    ctx.emit_void(
+        Op::TryPushHandler,
+        Vec::new(),
+        Some(Immediate::I64(token)),
+        Op::TryPushHandler.default_effects(),
+        Some(span),
+    );
+    ctx.push_try_loop_depth();
+    let result = body(ctx);
+    ctx.pop_try_loop_depth();
+    let types = ctx.local_types_snapshot();
+    let initialized = ctx.initialized_slots_snapshot();
+    let returns = !ctx.builder.insertion_block_is_terminated();
+    if returns {
+        emit_try_pop_handler(ctx, token, span);
+        branch_to(ctx, after);
+    }
+    ctx.builder.position_at_end(handler);
+    ctx.clear_static_callable_locals();
+    emit_try_pop_handler(ctx, token, span);
+    run_with_pending_exception(ctx, span, on_throw);
+    ctx.builder.position_at_end(after);
+    if !returns {
+        ctx.builder.terminate(Terminator::Unreachable);
+    }
+    ctx.restore_local_types(types);
+    ctx.restore_initialized_slots(initialized);
+    result
+}
+
+/// Emits `body` with the in-flight exception taken, then rethrows it, as documented on
+/// `lower_finally_with_pending_exception`.
+fn run_with_pending_exception(
+    ctx: &mut LoweringContext<'_, '_>,
+    span: Span,
+    body: impl FnOnce(&mut LoweringContext<'_, '_>),
+) {
     let taken = bind_in_flight_exception(ctx, span);
     // Recorded BEFORE the chaining handler's frame is pushed, so a jump out of the body pops
     // that handler first and only then discards the exception.
@@ -350,7 +403,7 @@ fn lower_finally_with_pending_exception(
     // An empty frame: a jump out of the body only has to pop the handler.
     let depth = push_finally_frame(ctx, &[], false, Some((chain_token, span)));
     ctx.push_try_loop_depth();
-    lower_block(ctx, finally_body);
+    body(ctx);
     ctx.pop_try_loop_depth();
     pop_finally_frame_if_active(ctx, depth);
     let reaches_rethrow = !ctx.builder.insertion_block_is_terminated();

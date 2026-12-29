@@ -269,6 +269,7 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     } else {
         None
     };
+    let walk_writebacks = std::mem::take(&mut ctx.walk_writebacks);
     let reference_property_guard_mark = ctx.reference_property_guards.len();
     begin_call_argument_evaluation(ctx);
     if is_user_function {
@@ -413,9 +414,12 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     // named, unpacked and callable invocations use the ordinary separator overload.
     let positional_implode = canonical_builtin_function_name(canonical).as_deref() == Some("implode")
         && args.len() == 1 && plain_positional_call_args(args);
-    let call = emit_builtin_call_value_with_target(
-        ctx, canonical, operands, php_type, expr.span, eval_literal,
-        positional_implode.then_some(crate::ir::RuntimeCallTarget::PositionalImplode),
+    let call = ref_place_args::emit_with_walk_writebacks(
+        ctx, canonical, walk_writebacks, reference_property_guard_mark, expr.span,
+        |ctx| emit_builtin_call_value_with_target(
+            ctx, canonical, operands, php_type, expr.span, eval_literal,
+            positional_implode.then_some(crate::ir::RuntimeCallTarget::PositionalImplode),
+        ),
     );
     super::enum_argument_guards::drain_reference_property_guards(
         ctx,

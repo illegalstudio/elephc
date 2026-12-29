@@ -43,10 +43,13 @@ impl Checker {
             return Ok(());
         }
         let ExprKind::Variable(name) = &place.kind else {
-            // Lowering stages a typed element or property in a boxed temporary and writes it back.
+            // Lowering stages the element or property in a boxed temporary and writes it back,
+            // also when the callback throws.
             let actual = self.infer_type(place, env)?;
-            if is_typed_array(&actual) && place.span.identifies_a_node() {
-                self.widen_walked_place_root(place, &actual, span, env)?;
+            if place.span.identifies_a_node() {
+                if is_typed_array(&actual) {
+                    self.widen_walked_place_root(place, &actual, span, env)?;
+                }
                 self.boxed_reference_promotion_sites
                     .entry((self.current_loop_storage_scope.clone(), place.span))
                     .or_default()

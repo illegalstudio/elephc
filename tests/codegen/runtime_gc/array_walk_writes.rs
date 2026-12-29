@@ -167,6 +167,52 @@ foreach (["objects", "rows", "scalars", "leaves", "thrown", "aliased"] as $f) { 
     );
 }
 
+/// Elements changed before the callback throws stay changed in a walked property or element.
+///
+/// They were lost, because the array walked in a temporary was stored only after a normal
+/// return. What an argument or a callback that only reads does to the same property is kept too.
+#[test]
+fn test_array_walk_keeps_changes_made_before_a_throw() {
+    assert_static_program(
+        r#"<?php
+class P { public $u = [1, 2, 3]; public array $d = [1, 2, 3]; public ?array $o = [1, 2, 3]; public static $s = [1, 2, 3]; public $m = ["k" => [1, 2, 3]]; public ?P $n = null; }
+class Q { public $u = [1, 2, 3]; }
+function inc(&$x) { if ($x == 3) { throw new RuntimeException("t"); } $x = "s$x"; }
+function pairs(): callable { return function (&$x) { if ($x === 3) { throw new RuntimeException("p"); } $x = ["was", $x]; }; }
+function places() {
+    $p = new P; $p->n = new P; $before = $p->u; $a = [[1, 2, 3], [4]]; $copy = $a; static $c = ["k" => [1, 2, 3]];
+    foreach ([0, 1] as $i) { try { array_walk($p->u, "inc"); } catch (RuntimeException $e) { echo $e->getMessage(); } }
+    try { array_walk($p->d, "inc"); } catch (RuntimeException $e) { echo $e->getMessage(); }
+    try { array_walk($p->o, "inc"); } catch (RuntimeException $e) { echo $e->getMessage(); }
+    try { array_walk(P::$s, "inc"); } catch (RuntimeException $e) { echo $e->getMessage(); }
+    try { array_walk($p->n->d, "inc"); } catch (RuntimeException $e) { echo $e->getMessage(); }
+    try { array_walk($c["k"], "inc"); } catch (RuntimeException $e) { echo $e->getMessage(); }
+    try { array_walk($a[0], "inc"); } catch (RuntimeException $e) { echo $e->getMessage(); } finally { echo "F"; }
+    try { array_walk_recursive($p->m, "inc"); } catch (RuntimeException $e) { echo $e->getMessage(); }
+    return [$p, $before, P::$s, $c, $a, $copy];
+}
+function unknown_callback() { $q = new Q; try { array_walk($q->u, pairs()); } catch (Exception $e) { echo $e->getMessage(); } return $q->u; }
+function walk_all(P $p) { foreach ([1, 2] as $v) { foreach ([$p] as $o) { array_walk($o->u, "inc"); } } }
+function uncaught_here() { $p = new P; try { walk_all($p); } catch (Exception $e) { echo $e->getMessage(); } return $p->u; }
+function returning(P $p) { foreach (["a", "b"] as $s) { try { array_walk($p->d, "inc"); } finally { return $s . $p->d[0]; } } }
+function from_finally() { $p = new P; return [returning($p), returning($p), $p->d]; }
+class Own {
+    public $u = [1, 2]; public array $d = [1, 2];
+    function bad(): callable { $this->u[] = 7; $this->d[] = 7; throw new Exception("b"); }
+    function run() {
+        try { array_walk($this->u, $this->bad()); } catch (Exception $e) { echo $e->getMessage(); }
+        try { array_walk($this->d, $this->bad()); } catch (Exception $e) { echo $e->getMessage(); }
+        try { array_walk($this->d, function ($x) { $this->d[] = $x; if ($x == 2) { throw new Exception("v"); } }); } catch (Exception $e) { echo $e->getMessage(); }
+        return [$this->u, $this->d];
+    }
+}
+function own_changes() { return (new Own)->run(); }
+foreach (["places", "unknown_callback", "uncaught_here", "from_finally", "own_changes"] as $f) { echo json_encode($f()), "\n"; }
+"#,
+        "ttttttttFt[{\"u\":[\"ss1\",\"ss2\",3],\"d\":[\"s1\",\"s2\",3],\"o\":[\"s1\",\"s2\",3],\"m\":{\"k\":[\"s1\",\"s2\",3]},\"n\":{\"u\":[1,2,3],\"d\":[\"s1\",\"s2\",3],\"o\":[1,2,3],\"m\":{\"k\":[1,2,3]},\"n\":null}},[1,2,3],[\"s1\",\"s2\",3],{\"k\":[\"s1\",\"s2\",3]},[[\"s1\",\"s2\",3],[4]],[[1,2,3],[4]]]\np[[\"was\",1],[\"was\",2],3]\nt[\"s1\",\"s2\",3]\n[\"as1\",\"ass1\",[\"ss1\",\"ss2\",3]]\nbbv[[1,2,7,7],[1,2,7,7,1,2]]\n",
+    );
+}
+
 /// A callback known to write is refused on an array that shares typed storage with a reference.
 #[test]
 fn test_array_walk_refuses_to_write_an_aliased_typed_array() {

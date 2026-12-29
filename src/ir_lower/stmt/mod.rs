@@ -102,6 +102,7 @@ use typed_foreach::*;
 use switches::*;
 use includes::*;
 use exceptions::*;
+pub(super) use exceptions::lower_with_throw_cleanup;
 use control_exit::*;
 use declarations::*;
 use instance_property_writes::*;

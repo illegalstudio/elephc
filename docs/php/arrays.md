@@ -800,16 +800,15 @@ renumber it back into a list, as PHP does. Unpacking it (`f(...$a)`), `vprintf()
 `array_walk()` passes each key to a callback that declares a second parameter, on a packed list
 and on an int-keyed hash alike. A callback that takes its value by reference
 (`function (&$value, $key)`) changes the array, whether it is a local, `static` or global variable,
-a property, or an element of another array. The array can hold any element type afterwards, so from
-that call on the variable is stored like a declared `array`. Three cases differ from PHP:
+a property, or an element of another array. Changes made before the callback throws are kept. The
+array can hold any element type afterwards, so from that call on the variable is stored like a
+declared `array`. Two cases differ from PHP:
 
 - A variable that already shares a typed list with another reference (`$r = &$a;`) cannot be walked
   by a callback that takes its value by reference. This is a compile error. Walk the array before
   taking the reference, or use `foreach ($a as &$value)`.
 - If the compiler cannot tell which function such a shared variable is walked with, the call
   compiles, and changes made by the callback are lost.
-- When the array is a property or an element and the callback throws, the changes made before the
-  exception are lost. A walked variable keeps them.
 
 `usort()` and `uasort()` sort arrays of **objects** as well as scalars. The comparator receives each element as its object handle, so an unannotated comparator's parameters are typed from the array element automatically — `usort($items, fn($a, $b) => $a->weight <=> $b->weight)` works without writing `($a, $b)` type hints, and `usort($dates, fn($a, $b) => $a <=> $b)` over `DateTime`/`DateTimeImmutable` compares by instant. Explicit hints (`function (Item $a, Item $b)`) are equally accepted. `usort()` also sorts arrays of **strings**: `usort($words, fn($a, $b) => strlen($a) <=> strlen($b))` reorders the string array in place, keeps elements the comparator reports equal in their original relative order, and renumbers the keys from zero like PHP. `uasort()` and `uksort()` over a string array still report a clear unsupported-feature error, because they must preserve the original key association.
 

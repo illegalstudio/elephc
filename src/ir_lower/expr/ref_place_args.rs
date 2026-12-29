@@ -870,6 +870,7 @@ pub(super) fn lower_builtin_ref_place_call(
     }
     let mut call_args: Vec<Expr> = args.to_vec();
     let mut plans: Vec<RefPlacePlan> = Vec::with_capacity(rewrite_indices.len());
+    let mut walk_writebacks = Vec::new();
     for index in rewrite_indices {
         let arg = &args[index];
         let place_arg = if mb_variables {
@@ -878,10 +879,11 @@ pub(super) fn lower_builtin_ref_place_call(
                 _ => arg,
             }
         } else { ref_param_place(&sig, index, arg)? };
+        let walk_writes = walk_writes_place(ctx, canonical, place_arg);
         let place = stabilize_place(ctx, place_arg);
         let mut read = lower_expr(ctx, &place);
         let mut value_type = normalize_value_php_type(ctx.builder.value_php_type(read.value));
-        if walk_writes_place(ctx, canonical, place_arg)
+        if walk_writes
             && matches!(value_type.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
         {
             let boxed = ctx.emit_owned_value(
@@ -902,6 +904,9 @@ pub(super) fn lower_builtin_ref_place_call(
         }
         let temp = ctx.declare_synthetic_php_local(value_type.clone());
         ctx.store_local(&temp, read, value_type.clone(), Some(place_arg.span));
+        if walk_writes {
+            walk_writebacks.push((temp.clone(), place.clone()));
+        }
         let variable = Expr::new(ExprKind::Variable(temp.clone()), place_arg.span);
         call_args[index] = match &arg.kind {
             ExprKind::NamedArg { name, .. } => Expr::new(
@@ -934,7 +939,9 @@ pub(super) fn lower_builtin_ref_place_call(
         };
         matches!(place.kind, ExprKind::Variable(_))
     }));
+    let outer_writebacks = std::mem::replace(&mut ctx.walk_writebacks, walk_writebacks);
     let result = lower_function_call(ctx, name, &call_args, expr);
+    ctx.walk_writebacks = outer_writebacks;
     for plan in plans {
         let writeback = |ctx: &mut LoweringContext<'_, '_>| {
             let value = Expr::new(ExprKind::Variable(plan.temp.clone()), plan.place.span);
@@ -1021,6 +1028,36 @@ fn is_array_walk(canonical: &str) -> bool {
         crate::names::php_symbol_key(canonical.trim_start_matches('\\')).as_str(),
         "array_walk" | "array_walk_recursive"
     )
+}
+
+/// Emits a builtin call so that the elements a walk changed before a throw stay changed.
+///
+/// PHP walks a property or element through a reference. Here the callback changes a temporary,
+/// so a throw leaving the walk itself has to store that temporary before it goes on. A throw
+/// from an argument does not, because the walk has not started. Properties staged by
+/// `lower_arg_with_signature` are found from `guard_mark` on.
+pub(super) fn emit_with_walk_writebacks(
+    ctx: &mut LoweringContext<'_, '_>,
+    canonical: &str,
+    mut writebacks: Vec<(String, Expr)>,
+    guard_mark: usize,
+    span: crate::span::Span,
+    emit: impl FnOnce(&mut LoweringContext<'_, '_>) -> LoweredValue,
+) -> LoweredValue {
+    for guard in &ctx.reference_property_guards[guard_mark..] {
+        if walk_writes_place(ctx, canonical, &guard.place) {
+            writebacks.push((guard.temp.clone(), guard.place.clone()));
+        }
+    }
+    if writebacks.is_empty() {
+        return emit(ctx);
+    }
+    crate::ir_lower::stmt::lower_with_throw_cleanup(ctx, span, emit, |ctx| {
+        for (temp, place) in &writebacks {
+            let value = Expr::new(ExprKind::Variable(temp.clone()), place.span);
+            lower_non_local_assignment_write(ctx, place, &value, place.span);
+        }
+    })
 }
 
 /// Releases one hidden reference/snapshot local after its write-back path is done.

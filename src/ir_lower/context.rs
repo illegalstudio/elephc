@@ -497,6 +497,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// (a builtin, whose by-reference place lowering already owns the write) stay in the list
     /// unread, which can only skip a check, never reject a compatible value.
     pub(crate) reference_property_guards: Vec<ReferencePropertyGuard>,
+    /// Temporaries and places of the `array_walk` call lowered next, stored back when it throws.
+    pub(crate) walk_writebacks: Vec<(String, Expr)>,
     /// Nested frames of class-like parameter checks deferred past argument evaluation.
     pub(crate) deferred_object_param_checks: Vec<DeferredObjectParamChecks>,
     /// String subjects borrowed through read-only builtin calls whose result must be detached.
@@ -952,6 +954,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             taken_owned_temp_values: HashSet::new(),
             call_argument_evaluation_scopes: Vec::new(),
             reference_property_guards: Vec::new(),
+            walk_writebacks: Vec::new(),
             deferred_object_param_checks: Vec::new(),
             borrowed_string_call_operands: HashSet::new(),
             live_native_mutation_locals: HashMap::new(),
