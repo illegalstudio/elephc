@@ -167,3 +167,24 @@ fn two_recycled_slots() {
     assert_eq!(registry.remove(c), Some(EvalBufferView { payload: 33, length: 0 }));
     assert_eq!(registry.remove(d), Some(EvalBufferView { payload: 44, length: 9 }));
 }
+
+/// The production per-slot transition preserves arbitrary payloads on every rejected generation.
+/// No registry length, slot position or loop-unwinding assumption is needed for this property.
+#[kani::proof]
+fn arbitrary_slot_retirement() {
+    let generation: u32 = kani::any();
+    let candidate: u32 = kani::any();
+    let live: bool = kani::any();
+    let payload: usize = kani::any();
+    let length: usize = kani::any();
+    let mut slot = EvalBufferSlot { payload, length, generation, live };
+    let result = slot.retire(candidate);
+    if live && generation == candidate {
+        assert_eq!(result, Some(EvalBufferView { payload, length }));
+        assert!(!slot.live && slot.payload == 0 && slot.length == 0);
+        assert!(slot.retire(candidate).is_none());
+    } else {
+        assert!(result.is_none());
+        assert_eq!((slot.payload, slot.length, slot.generation, slot.live), (payload, length, generation, live));
+    }
+}

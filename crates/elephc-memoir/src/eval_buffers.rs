@@ -61,6 +61,18 @@ struct EvalBufferSlot {
     live: bool,
 }
 
+impl EvalBufferSlot {
+    /// Retires exactly the requested live generation without touching another slot.
+    fn retire(&mut self, generation: u32) -> Option<EvalBufferView> {
+        if !self.live || self.generation != generation { return None; }
+        let view = EvalBufferView { payload: self.payload, length: self.length };
+        self.live = false;
+        self.payload = 0;
+        self.length = 0;
+        Some(view)
+    }
+}
+
 /// Slot table plus the indices of freed slots that may be reused.
 struct EvalBufferRegistry {
     slots: Vec<EvalBufferSlot>,
@@ -105,12 +117,9 @@ impl EvalBufferRegistry {
     /// Unpublishes the live buffer a handle names and answers it so the caller can release
     /// the payload; `None` when the handle does not resolve, leaving the registry unchanged.
     fn remove(&mut self, handle: i64) -> Option<EvalBufferView> {
-        let view = self.resolve(handle)?;
-        let (index, _) = decode_handle(handle)?;
+        let (index, generation) = decode_handle(handle)?;
         let slot = self.slots.get_mut(index as usize)?;
-        slot.live = false;
-        slot.payload = 0;
-        slot.length = 0;
+        let view = slot.retire(generation)?;
         if slot.generation < EVAL_BUFFER_MAX_GENERATION {
             self.free.push(index);
         }
