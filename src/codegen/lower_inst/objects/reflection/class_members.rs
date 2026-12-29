@@ -279,6 +279,57 @@ pub(super) fn reflection_class_constant_members(
     Ok(members)
 }
 
+/// Returns the builtin `Exception`/`Error` ancestor of a throwable-like class, if any.
+///
+/// Mirrors the layout probe in `crate::codegen_support::throwable_layout`: the ancestor is
+/// internal and named `Exception` or `Error`.
+fn throwable_builtin_ancestor(
+    classes: &std::collections::HashMap<String, crate::types::ClassInfo>,
+    class_name: &str,
+) -> Option<String> {
+    let mut current = Some(class_name);
+    while let Some(name) = current {
+        let ancestor = classes.get(name)?;
+        if ancestor.is_internal && matches!(name, "Exception" | "Error") {
+            return Some(name.to_string());
+        }
+        current = ancestor.parent.as_deref();
+    }
+    None
+}
+
+/// PHP's builtin `Exception`/`Error` default properties, in declaration order.
+///
+/// The synthetic checker declarations only carry `message`/`code`/`previous` (the slots the
+/// compact payload needs); php's `getDefaultProperties()` also lists `string`, `file`, `line`
+/// and `trace` (`Error` has no `line` entry in php 8.2-8.5). `string`, `trace` and `previous`
+/// are private, so they are listed only when the builtin class itself is reflected (#3256).
+fn throwable_default_property_members(
+    class_name: &str,
+    ancestor: &str,
+) -> Vec<ReflectionDefaultPropertyMember> {
+    let reflect_builtin_itself = php_symbol_key(class_name) == php_symbol_key(ancestor);
+    let has_line = ancestor.eq_ignore_ascii_case("Exception");
+    [
+        ("message", false, ReflectionParameterDefaultValue::Str(String::new())),
+        ("string", true, ReflectionParameterDefaultValue::Str(String::new())),
+        ("code", false, ReflectionParameterDefaultValue::Int(0)),
+        ("file", false, ReflectionParameterDefaultValue::Str(String::new())),
+        ("line", false, ReflectionParameterDefaultValue::Int(0)),
+        ("trace", true, ReflectionParameterDefaultValue::Array(Vec::new())),
+        ("previous", true, ReflectionParameterDefaultValue::Null),
+    ]
+    .into_iter()
+    .filter(|(name, is_private, _)| {
+        (reflect_builtin_itself || !is_private) && (*name != "line" || has_line)
+    })
+    .map(|(name, _, value)| ReflectionDefaultPropertyMember {
+        name: name.to_string(),
+        value,
+    })
+    .collect()
+}
+
 /// Returns materializable property defaults for `ReflectionClass::getDefaultProperties()`.
 ///
 /// PHP lists the static properties first, then the instance ones; each group has the class's
@@ -290,6 +341,8 @@ pub(super) fn reflection_class_default_property_members(
     property_names: &[String],
 ) -> Vec<ReflectionDefaultPropertyMember> {
     let table = crate::ir::reflection_property_rank_table(&ctx.module.class_infos, class_name);
+    let throwable_ancestor =
+        throwable_builtin_ancestor(&ctx.module.class_infos, class_name);
     let mut ranked: Vec<(bool, (usize, usize), usize, ReflectionDefaultPropertyMember)> = property_names
         .iter()
         .enumerate()
@@ -300,6 +353,14 @@ pub(super) fn reflection_class_default_property_members(
             } else {
                 info.property_declaring_classes.get(property_name)
             };
+            // The synthetic throwable slots are replaced by php's canonical list below.
+            if throwable_ancestor.as_deref().is_some_and(|ancestor| {
+                declaring_class.is_some_and(|declaring| {
+                    php_symbol_key(declaring) == php_symbol_key(ancestor)
+                })
+            }) {
+                return None;
+            }
             let rank = crate::ir::reflection_property_rank(
                 &table,
                 class_name,
@@ -315,6 +376,19 @@ pub(super) fn reflection_class_default_property_members(
             })
         })
         .collect();
+    if let Some(ancestor) = &throwable_ancestor {
+        // Rank the canonical entries at the ancestor's depth with a uniform order slot, so
+        // their own position keeps php's declaration order among them.
+        let ancestor_depth =
+            crate::ir::reflection_property_rank(&table, class_name, Some(ancestor), "message").0;
+        let base_position = property_names.len();
+        for (index, member) in throwable_default_property_members(class_name, ancestor)
+            .into_iter()
+            .enumerate()
+        {
+            ranked.push((true, (ancestor_depth, usize::MAX), base_position + index, member));
+        }
+    }
     ranked.sort_by_key(|(instance, rank, position, _)| (*instance, *rank, *position));
     ranked.into_iter().map(|(_, _, _, member)| member).collect()
 }

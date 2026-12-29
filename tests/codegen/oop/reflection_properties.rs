@@ -649,3 +649,45 @@ echo implode(",", array_keys((new ReflectionClass('C3'))->getDefaultProperties()
     );
     assert_eq!(out, "s,a,tabove\nb,tbelow\nfirst,promoted,last\n");
 }
+
+/// `getDefaultProperties()` on Exception/Error subclasses lists php's builtin throwable
+/// defaults (message, string, code, file, line, trace, previous), not just the synthetic
+/// message/code/previous slots.
+///
+/// Regression test for #3256: php lists `string`, `file`, `line` and `trace` as well, and
+/// hides the private ones (`string`, `trace`, `previous`) when reflecting a subclass.
+/// `Error` has no `line` entry in php 8.2-8.5. Own properties come before the inherited ones.
+#[test]
+fn test_reflection_class_default_properties_of_throwable_subclasses_match_php() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class MyEx extends Exception { public $extra = 1; }
+class MyErr extends Error { public int $code2 = 3; }
+class Mid extends Exception { public $mid = "m"; }
+class Leaf extends Mid { public $leaf = "l"; }
+function keys(ReflectionClass $c): string { return implode(",", array_keys($c->getDefaultProperties())); }
+echo keys(new ReflectionClass("MyEx")), "\n";
+echo keys(new ReflectionClass("Exception")), "\n";
+echo keys(new ReflectionClass("Error")), "\n";
+echo keys(new ReflectionClass("RuntimeException")), "\n";
+echo keys(new ReflectionClass("MyErr")), "\n";
+echo keys(new ReflectionClass("Leaf")), "\n";
+echo json_encode((new ReflectionClass("MyEx"))->getDefaultProperties()), "\n";
+"#,
+    );
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "extra,message,code,file,line\n",
+            "message,string,code,file,line,trace,previous\n",
+            "message,string,code,file,trace,previous\n",
+            "message,code,file,line\n",
+            "code2,message,code,file\n",
+            "leaf,mid,message,code,file,line\n",
+            "{\"extra\":1,\"message\":\"\",\"code\":0,\"file\":\"\",\"line\":0}\n",
+        ),
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
