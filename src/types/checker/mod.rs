@@ -9,6 +9,7 @@
 //! - Checker state is populated in ordered phases; later passes assume schemas, builtins, and signatures are complete.
 
 mod binding_decision_ambiguity;
+mod bounded_integers;
 mod builtin_enums;
 mod builtin_interfaces;
 pub(crate) mod core_attributes;
@@ -56,6 +57,7 @@ mod promotable_arrays;
 mod array_layout_changes;
 pub(crate) mod null_probe;
 mod schema;
+mod shared_arrays;
 mod stmt_check;
 mod type_compat;
 /// yield_validation
@@ -468,6 +470,12 @@ pub(crate) struct Checker {
     /// Locals of the body being checked declared with a type other than exactly `int`, found by
     /// `integer_locals::converting_typed_locals` when the body is entered.
     pub converting_typed_locals: HashSet<String>,
+    /// Counters of the `for` loops whose bodies are being checked, innermost last, with the
+    /// values each can hold there (`bounded_integers::for_counter_range`).
+    pub(crate) for_counter_ranges: Vec<(String, (i64, i64))>,
+    /// `static` and `=&` aliased integer-array locals of the body being checked that hold `mixed`
+    /// elements from the point where their storage is shared (`shared_arrays::find`).
+    pub(crate) widened_shared_arrays: HashSet<String>,
     /// Names whose proof ended inside each conditional body being checked, innermost last.
     ///
     /// A body that may not run is a proof scope (`Checker::begin_proof_scope`): a proof it

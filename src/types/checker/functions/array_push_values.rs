@@ -142,7 +142,7 @@ fn comparison(op: &BinOp) -> bool {
 }
 
 /// Checks all arithmetic extrema in wider storage before publishing an integer range.
-fn integer_binary(left: Range, op: &BinOp, right: Range) -> Option<Range> {
+pub(in crate::types::checker) fn integer_binary(left: Range, op: &BinOp, right: Range) -> Option<Range> {
     if comparison(op) { return Some((0, 1)); }
     let mut values = Vec::with_capacity(4);
     for left in [left.0 as i128, left.1 as i128] {
@@ -157,7 +157,7 @@ fn integer_binary(left: Range, op: &BinOp, right: Range) -> Option<Range> {
 }
 
 /// Integer negation must not promote INT_MIN to a floating value.
-fn negate_range(range: Range) -> Option<Range> {
+pub(in crate::types::checker) fn negate_range(range: Range) -> Option<Range> {
     Some((range.1.checked_neg()?, range.0.checked_neg()?))
 }
 

@@ -398,22 +398,57 @@ pub(super) fn prepare_indexed_array_local_set(
     prepare_indexed_array_local_write(ctx, array_value, value, span)
 }
 
-/// Coerces miss-capable scalar reads before writing them into a concrete indexed-array slot.
-pub(super) fn coerce_indexed_array_set_value(
+/// Adapts a value to the raw `int` slots of the local it is written into.
+///
+/// Only the inline tagged scalar of a miss-capable integer read is converted. A boxed value
+/// keeps its box: the checked `int` views were already projected out of theirs
+/// (`project_element_value`), so what is left may hold anything, such as the float an
+/// overflowed `$n + 1` promoted to, and the write widens the local to `mixed` elements exactly
+/// as an append does. Storage other names read as `array<int>` cannot widen: a by-reference
+/// parameter, or an alias the checker could not widen where it was bound
+/// (`Checker::widen_aliased_array`). It refuses such a value instead.
+pub(super) fn coerce_local_array_set_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    array: &str,
+    array_ty: &PhpType,
+    value: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    let shared_storage = ctx.is_ref_bound_local(array) || ctx.builder.function().params.iter().any(|parameter| {
+        parameter.by_ref && parameter.name == array
+            && matches!(parameter.php_type.codegen_repr(),
+                PhpType::Array(element) if element.codegen_repr() == PhpType::Int)
+    });
+    if shared_storage
+        || ctx.builder.value_php_type(value.value).codegen_repr() == PhpType::TaggedScalar
+    {
+        return coerce_fixed_array_set_value(
+            ctx, array_ty, value, "Array write violates typed local array<int>", span,
+        );
+    }
+    value
+}
+
+/// Adapts a value to `array<int>` storage that cannot widen: a property's or a caller's array.
+///
+/// A miss-capable integer read is cast. A boxed value must hold an `int`: any other, such as
+/// the float an integer overflow promoted to, throws the `TypeError` `refusal`.
+pub(super) fn coerce_fixed_array_set_value(
     ctx: &mut LoweringContext<'_, '_>,
     array_ty: &PhpType,
     value: LoweredValue,
-    span: Option<Span>,
+    refusal: &str,
+    span: Span,
 ) -> LoweredValue {
-    match array_ty.codegen_repr() {
-        PhpType::Array(elem_ty)
-            if elem_ty.codegen_repr() == PhpType::Int
-                && matches!(
-                    ctx.builder.value_php_type(value.value).codegen_repr(),
-                    PhpType::Mixed | PhpType::TaggedScalar | PhpType::Union(_)
-                ) =>
-        {
-            coerce_to_int(ctx, value, span)
+    let int_elements = matches!(array_ty.codegen_repr(),
+        PhpType::Array(element) if element.codegen_repr() == PhpType::Int);
+    if !int_elements {
+        return value;
+    }
+    match ctx.builder.value_php_type(value.value).codegen_repr() {
+        PhpType::TaggedScalar => coerce_to_int(ctx, value, Some(span)),
+        PhpType::Mixed | PhpType::Union(_) => {
+            crate::ir_lower::expr::narrow_to_typed_local_int(ctx, value, refusal, true, span)
         }
         _ => value,
     }

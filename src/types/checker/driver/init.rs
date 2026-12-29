@@ -146,6 +146,8 @@ impl Checker {
             proof_scope_invalidations: Vec::new(),
             integer_valued_locals: HashSet::new(),
             converting_typed_locals: HashSet::new(),
+            for_counter_ranges: Vec::new(),
+            widened_shared_arrays: HashSet::new(),
             body_exit_proofs: None,
             packed_loop_counter: None,
             eval_barrier_active: false,

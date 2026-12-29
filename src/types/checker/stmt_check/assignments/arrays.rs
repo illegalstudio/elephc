@@ -62,9 +62,9 @@ pub(super) fn check_array_assign(
     if !env.contains_key(array) {
         let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
         let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
-        checker.record_element_value_view(value, &val_ty, env);
+        checker.record_keyed_element_view(value, &val_ty, env);
         record_reference_element_source(checker, value);
-        let val_ty = checker.element_storage_type(value, val_ty);
+        let val_ty = checker.keyed_element_storage_type(value, val_ty);
         let key_ty = normalized_array_key_type(index, idx_ty);
         let created = if key_ty == PhpType::Int {
             PhpType::Array(Box::new(val_ty))
@@ -79,7 +79,7 @@ pub(super) fn check_array_assign(
     }
     let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
-    checker.record_element_value_view(value, &val_ty, env);
+    checker.record_keyed_element_view(value, &val_ty, env);
     record_reference_element_source(checker, value);
     super::locals::update_callable_assignment_metadata(checker, array, value, &val_ty, env)?;
     // The write selects its container after index/RHS effects, which may rebind it.
@@ -99,8 +99,9 @@ pub(super) fn check_array_assign(
         }
         return check_string_offset_assign(array, index, &idx_ty, value, span);
     }
-    // A boxed, volatile source (a global, a by-reference capture) is stored as the box it is.
-    let val_ty = checker.element_storage_type(value, val_ty);
+    // A boxed, volatile source (a global, a by-reference capture) is stored as the box it is,
+    // and arithmetic that cannot overflow as the `int` it always is.
+    let val_ty = checker.keyed_element_storage_type(value, val_ty);
     if let PhpType::Array(elem_ty) = &arr_ty {
         let normalized_idx_ty = normalized_array_key_type(index, idx_ty.clone());
         // A foreach loop key is a boxed `Mixed` cell at runtime (`Op::IterCurrentKey`)
@@ -162,8 +163,11 @@ pub(super) fn check_array_assign(
         if promotable {
             checker.record_promotable_array_local(array);
         }
+        // A local an earlier write may already have promoted holds either kind. Another value
+        // type widens it to `array<mixed>`, whose writer dispatches on the kind it finds.
         let skips_nonempty_slot = !forces_hash
             && !promotable
+            && !checker.is_promotable_array_local(array)
             && !matches!(elem_ty.as_ref(), PhpType::Never)
             && elem_ty.codegen_repr() != PhpType::Mixed
             && matches!(normalized_idx_ty, PhpType::Int)

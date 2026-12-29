@@ -434,6 +434,7 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
     match &source.kind {
         ExprKind::Variable(source_name) => {
             let fiber_start_sig = ctx.fiber_start_sig_for_local(source_name);
+            widen_aliased_array(ctx, source_name, span);
             ctx.alias_local_ref_cell(target, source_name, Some(span));
             if let Some(sig) = fiber_start_sig {
                 ctx.bind_fiber_start_sig(target, sig);
@@ -469,6 +470,19 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
             // evaluate for side effects to keep lowering total.
             lower_expr(ctx, source);
         }
+    }
+}
+
+/// Converts an `array<int>` local to `mixed` elements before a `=&` shares it, at the sites the
+/// checker published (`Checker::widen_aliased_array`), so both names read the same slots.
+fn widen_aliased_array(ctx: &mut LoweringContext<'_, '_>, source: &str, span: Span) {
+    let key = (ctx.loop_storage_scope.clone(), span, Some(source.to_string()));
+    if matches!(ctx.element_value_views.get(&key),
+        Some(Some(PhpType::Array(element))) if **element == PhpType::Mixed)
+        && ctx.local_type(source) == PhpType::Array(Box::new(PhpType::Int))
+    {
+        let array_value = super::array_write_storage::load_array_local_for_write(ctx, source, span);
+        super::array_write_core::widen_integer_array_local(ctx, source, array_value, span);
     }
 }
 

@@ -141,6 +141,14 @@ pub(super) fn lower_global(
     }
 }
 
+/// Returns whether the checker gave a static `mixed` elements because the body writes them
+/// (`Checker::static_array_storage_type`).
+fn static_array_is_widened(ctx: &LoweringContext<'_, '_>, init: &Expr) -> bool {
+    let key = (ctx.loop_storage_scope.clone(), init.span, None);
+    matches!(ctx.element_value_views.get(&key),
+        Some(Some(PhpType::Array(element))) if **element == PhpType::Mixed)
+}
+
 /// Lowers a static local variable initialization.
 ///
 /// PHP evaluates the initializer only until the static holds a value, so it is lowered in
@@ -167,8 +175,11 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
         &initialized_type,
         PhpType::Array(element) if matches!(**element, PhpType::Never)
     );
-    let value = if empty_array { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
-    let storage_type = if initialized_type == PhpType::Void || empty_array {
+    // The same holds for an integer array the body writes: a later call reads what an earlier
+    // one stored, which may be a float, a hash or any other element.
+    let boxed_array = empty_array || static_array_is_widened(ctx, init);
+    let value = if boxed_array { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
+    let storage_type = if initialized_type == PhpType::Void || boxed_array {
         PhpType::Mixed
     } else {
         initialized_type

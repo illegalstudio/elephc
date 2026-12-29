@@ -61,6 +61,7 @@ pub(super) fn stabilize_loop_storage(
     promotable_candidates.disqualify(checker.ref_aliased_locals.iter());
     // A declared `array<K, V>` local keeps its value payload under keyed writes: the body check
     // rejects a value the declaration does not admit, so the contract must not widen it first.
+    let bounded_writes = super::super::bounded_integers::bounded_element_writes(checker, body);
     let element_storage = super::super::loop_storage::ElementStorageFacts {
         declared_hash_values: checker.typed_local_names.iter()
             .filter(|(name, declared)| matches!(declared,
@@ -72,6 +73,8 @@ pub(super) fn stabilize_loop_storage(
             .filter(|name| checker.local_storage_is_boxed_volatile(name)).cloned().collect(),
         // Integer arithmetic the body check converts to a declared `array<int>` element.
         integer_appends: super::super::integer_locals::loop_integer_appends(checker, body, update, &snapshot),
+        // Bounded arithmetic the body check stores as an `int` element.
+        bounded_writes,
     };
     let entry_storage = checker.guarded_union_types.clone();
     let entry_origins = checker.narrowed_local_origins.clone();

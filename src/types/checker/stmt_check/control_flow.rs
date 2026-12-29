@@ -1010,6 +1010,13 @@ impl Checker {
                         self.local_conditional_depth,
                     )
                     .filter(|counter| !self.ref_aliased_locals.contains(&counter.name));
+                // The values the counter holds in the body bound the arithmetic written into
+                // `array<int>` elements there; the storage pass and the body check share them.
+                let counter_range = crate::types::checker::bounded_integers::for_counter_range(
+                    self, init.as_deref(), condition.as_ref(), update.as_deref(), body, Some(env),
+                );
+                let outer_counter_ranges = self.for_counter_ranges.len();
+                self.for_counter_ranges.extend(counter_range);
                 // Cloned first: the stabilizer takes `&mut Checker`, so the name cannot be
                 // borrowed out of `self` across the call.
                 let packed_counter_name = self
@@ -1039,6 +1046,7 @@ impl Checker {
                 self.callable_array_targets.clear();
                 self.callable_array_target_versions.clear();
                 self.packed_loop_counter = saved_packed_counter;
+                self.for_counter_ranges.truncate(outer_counter_ranges);
                 outcome
             }
             StmtKind::Throw(expr) => {
