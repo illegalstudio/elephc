@@ -37,6 +37,21 @@ fn record_reference_element_source(checker: &mut Checker, value: &Expr) {
     checker.active_ref_params.insert(name.clone());
 }
 
+impl Checker {
+    /// Returns whether writing `value` to an element gives the array a reference entry.
+    ///
+    /// Every `&$source` does, except an unboxed by-reference parameter that still names its
+    /// incoming cell: lowering keeps the array's storage and aliases the parameter to the element.
+    pub(crate) fn binds_reference_entry(&self, value: &Expr) -> bool {
+        let ExprKind::Reference(source) = &value.kind else {
+            return false;
+        };
+        !matches!(&source.kind, ExprKind::Variable(name)
+            if self.raw_ref_params.contains(name)
+                && self.active_external_ref_bindings.contains(name))
+    }
+}
+
 /// Validates and updates the type environment for `$array[$index] = $value` assignments.
 ///
 /// Checks direct string offset writes and merges element types for arrays/assoc-arrays,
@@ -66,7 +81,9 @@ pub(super) fn check_array_assign(
         record_reference_element_source(checker, value);
         let val_ty = checker.element_storage_type(value, val_ty);
         let key_ty = normalized_array_key_type(index, idx_ty);
-        let binds_reference = matches!(value.kind, ExprKind::Reference(_));
+        let binds_reference = checker.binds_reference_entry(value);
+        // A reference entry holds a boxed payload, so its hash is typed with `mixed` values.
+        let val_ty = if binds_reference { PhpType::Mixed } else { val_ty };
         let created = if key_ty == PhpType::Int && !binds_reference {
             PhpType::Array(Box::new(val_ty))
         } else {
@@ -129,7 +146,10 @@ pub(super) fn check_array_assign(
         // A reference entry (`$a[0] = &$x`) needs hash storage whatever its key is: packed storage
         // has no room for the reference marker, so lowering converts the array at this write. The
         // checked type has to follow, or a return type inferred from it asks for a packed array.
-        let forces_hash = matches!(value.kind, ExprKind::Reference(_))
+        // The conversion boxes every value, so the hash is typed with `mixed` values below: under
+        // a concrete one, `array_map` or `in_array` on the result reads the boxes as raw values.
+        let binds_reference = checker.binds_reference_entry(value);
+        let forces_hash = binds_reference
             || matches!(normalized_idx_ty, PhpType::Str)
             || (matches!(idx_ty, PhpType::Str) && !index_is_foreach_key)
             || (matches!(elem_ty.as_ref(), PhpType::Never)
@@ -190,7 +210,9 @@ pub(super) fn check_array_assign(
             } else {
                 merge_array_key_types(PhpType::Int, normalized_idx_ty)
             };
-            let merged_value = if matches!(elem_ty.as_ref(), PhpType::Never) {
+            let merged_value = if binds_reference {
+                PhpType::Mixed
+            } else if matches!(elem_ty.as_ref(), PhpType::Never) {
                 val_ty
             } else if elem_ty.as_ref() == &val_ty {
                 *elem_ty.clone()

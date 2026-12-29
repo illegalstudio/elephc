@@ -128,3 +128,41 @@ for ($i = 0; $i < 3; $i++) { $k = A::f(); } echo $k["k"], $k[0], "\n";
         "v1\n",
     );
 }
+
+/// The promoted hash holds boxed values, so builtins must not read them as raw integers or
+/// strings: `array_map` printed an address and `in_array` missed the value under a concrete type.
+#[test]
+fn test_builtins_read_the_boxed_values_of_a_returned_reference_array() {
+    assert_clean(
+        r#"<?php
+function ints() { $x = 1; $a = [10, 20]; $a[1] = &$x; return $a; }
+$k = ints(); $m = array_map(fn($v) => $v * 2, $k); echo $m[1], "\n";
+echo in_array(1, $k) ? "y" : "n", array_sum($k), json_encode($k), "\n";
+$z = array_values($k); echo $z[0] + $z[1], "\n";
+function strs() { $x = "p"; $a = ["q", "r"]; $a[1] = &$x; return $a; }
+$k = strs(); $m = array_map(fn($v) => $v . "!", $k); echo $m[1], array_search("p", $k), "\n";
+function loop($n) { $x = 1; $a = [10, 20]; for ($i = 0; $i < $n; $i++) { $a[$i] = &$x; } return $a; }
+$m = array_map(fn($v) => $v * 2, loop(2)); echo $m[1]; $m = array_map(fn($v) => $v * 2, loop(0)); echo $m[1], "\n";
+function named() { $x = 1; $a = [10, 20]; $a["b"] = &$x; return $a; }
+$m = array_map(fn($v) => $v * 2, named()); echo $m["b"], "\n";
+"#,
+        "2\ny11[10,1]\n11\np!1\n240\n2\n",
+    );
+}
+
+/// An unboxed by-reference parameter has no cell an entry could own, so its array keeps packed
+/// storage, also when only some paths or iterations bind it.
+#[test]
+fn test_typed_reference_parameter_binds_keep_packed_storage() {
+    assert_clean(
+        r#"<?php
+function branch(int &$y) { $l = [0, 3]; if ($y > 2) { $l[1] = &$y; } echo $l[1], $y, "\n"; }
+$v = 7; branch($v); $v = 1; branch($v);
+function repeat(int &$y) { $l = [0, 3]; for ($i = 0; $i < 3; $i++) { $l[1] = &$y; } echo $l[1], $y, "\n"; }
+$v = 7; repeat($v);
+function returned(string &$y) { $l = ["a"]; $l[0] = &$y; $l[0] = "in"; return $l; }
+$s = "q" . $argc; $k = returned($s); echo $k[0], "\n";
+"#,
+        "77\n31\n77\nin\n",
+    );
+}

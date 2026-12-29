@@ -425,6 +425,12 @@ pub(crate) struct Checker {
     /// so it cannot distinguish external storage from a frame-owned alias. This subset follows
     /// the incoming binding until `unset()` detaches the local name from the external cell.
     pub active_external_ref_bindings: HashSet<String>,
+    /// By-reference parameters of the body being checked whose cell holds an unboxed payload
+    /// (`int &$x`), as opposed to a boxed `mixed` one.
+    ///
+    /// Such a cell cannot become an array's reference entry, so a write that binds one leaves the
+    /// array in the storage it had. See [`Checker::binds_reference_entry`].
+    pub raw_ref_params: HashSet<String>,
     /// Names introduced via `global` declarations in the current local scope.
     pub active_globals: HashSet<String>,
     /// Names ANY function-like body in the program declares `global`, collected once before the
