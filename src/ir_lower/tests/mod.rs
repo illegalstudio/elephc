@@ -86,6 +86,7 @@ mod sparse_key_writes;
 mod assoc_push;
 mod append_writes;
 mod nullable_array_merges;
+mod scalar_storage;
 mod array_reference_outputs;
 mod array_implode;
 mod array_membership;

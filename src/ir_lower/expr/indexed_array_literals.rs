@@ -1053,6 +1053,22 @@ pub(in crate::ir_lower) fn box_tagged_scalar_element(element: PhpType) -> PhpTyp
     }
 }
 
+/// Types a `++`/`--` literal element by the value the step yields.
+///
+/// The syntactic fallback answers `int` for every step, so `[$x++]` on a float cast the stored
+/// value, or kept its raw bits under an `array<int>` stamp. An `int` keeps its unboxed element.
+pub(super) fn step_literal_element_type(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    step: &Expr,
+) -> PhpType {
+    let operand = ctx.local_type(name);
+    if operand == PhpType::Int {
+        return PhpType::Int;
+    }
+    ir_array_storage_type(step_result_type(step, &operand))
+}
+
 /// Types one literal item by its own storage, before `box_tagged_scalar_element`.
 fn array_literal_element_type_for_ir_unboxed(
     ctx: &LoweringContext<'_, '_>,
@@ -1125,6 +1141,10 @@ fn array_literal_element_type_for_ir_unboxed(
                 .map(materializable_array_element_type)
                 .unwrap_or(PhpType::Mixed)
         }
+        ExprKind::PreIncrement(name)
+        | ExprKind::PostIncrement(name)
+        | ExprKind::PreDecrement(name)
+        | ExprKind::PostDecrement(name) => step_literal_element_type(ctx, name, item),
         ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array)
             .unwrap_or(PhpType::Mixed),
         // A property that only ever holds null is `Void`: stamp it `mixed` like a literal `null`.

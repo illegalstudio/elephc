@@ -248,6 +248,8 @@ mod capture_view_owners;
 mod descriptor_reference_args;
 #[path = "runtime_gc/typed_reference_storage.rs"]
 mod typed_reference_storage;
+#[path = "runtime_gc/step_literal_elements.rs"]
+mod step_literal_elements;
 #[path = "runtime_gc/null_into_scalar_local.rs"]
 mod null_into_scalar_local;
 mod descriptor_callable_owners;
