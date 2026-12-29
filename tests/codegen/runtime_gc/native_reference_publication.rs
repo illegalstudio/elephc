@@ -369,7 +369,7 @@ function nativeFreshHeapString(): string { return str_repeat('ab', 2); }
 function nativeFreshHeapAssign(string &$value): void {
     $value = nativeFreshHeapString(); echo $value, '|';
 }
-if ($argc < 0) { $value = ''; nativeFreshHeapAssign($value); unset($value); }
+if ($argc < 0) { $value = ''; nativeFreshHeapAssign($value); }
 "#;
     for canonical in [false, true] {
         for optimize in [false, true] {

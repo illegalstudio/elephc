@@ -9,6 +9,146 @@
 
 use super::*;
 
+/// Whether `class_name` is the checker-injected internal `Directory`, which only `dir()` builds.
+pub(super) fn is_internal_directory(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    let name = class_name.trim_start_matches('\\');
+    php_symbol_key(name) == "directory"
+        && ctx.classes.get("Directory").is_some_and(|info| info.is_internal)
+}
+
+/// php-src's `ReflectionException` text for constructor arguments to a class without one.
+const DIRECTORY_REFLECTION_ARGUMENTS_ERROR: &str =
+    "Class Directory does not have a constructor, so you cannot pass any constructor arguments";
+
+/// Whether `class_name` may name the checker-injected internal `Directory` at run time: the class
+/// is declared, and the value is a string or a boxed `mixed`, the shapes that name a class there.
+pub(super) fn may_name_internal_directory(
+    ctx: &mut LoweringContext<'_, '_>,
+    class_name: LoweredValue,
+) -> bool {
+    ctx.classes.get("Directory").is_some_and(|info| info.is_internal)
+        && matches!(
+            ctx.builder.value_php_type(class_name.value).codegen_repr(),
+            PhpType::Str | PhpType::Mixed | PhpType::Union(_)
+        )
+}
+
+/// Throws php-src's `Directory` refusal when `class_name` names the internal `Directory` at run
+/// time, and leaves the insertion point on the accepting edge otherwise. It serves
+/// `ReflectionClass::newInstance*()` and compiler-generated `new` expressions, whose `Error`
+/// takes the caller's published line from its EIR construction.
+///
+/// `before_throw` runs first on the refusing edge: reflection evaluates its arguments there, as
+/// PHP does before `newInstance*()` runs, and releases what it holds. With `reflection_arguments`, the
+/// construction `Error` becomes the previous of the `ReflectionException` php-src throws next for
+/// arguments to a class without a constructor. When the argument count is known only once the
+/// arguments ran (a runtime spread), `before_throw` answers a `bool` value instead, which picks
+/// between the two throwables at run time. The refusing edge is a dead end, so the local facts it
+/// changed are restored for the other.
+pub(super) fn refuse_runtime_directory_name(
+    ctx: &mut LoweringContext<'_, '_>,
+    class_name: LoweredValue,
+    reflection_arguments: bool,
+    span: Span,
+    before_throw: impl FnOnce(&mut LoweringContext<'_, '_>) -> Option<LoweredValue>,
+) {
+    let names_directory = ctx.emit_value(
+        Op::RuntimeCall,
+        vec![class_name.value],
+        Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::DirectoryClassName)),
+        PhpType::Bool,
+        Effects::READS_HEAP,
+        Some(span),
+    );
+    let refused = ctx.builder.create_named_block("new.directory.refused", Vec::new());
+    let accepted = ctx.builder.create_named_block("new.directory.accepted", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: names_directory.value,
+        then_target: refused,
+        then_args: Vec::new(),
+        else_target: accepted,
+        else_args: Vec::new(),
+    });
+    let saved_types = ctx.local_types_snapshot();
+    let saved_initialized = ctx.initialized_slots_snapshot();
+    ctx.builder.position_at_end(refused);
+    let counted_at_run_time = before_throw(ctx);
+    if !ctx.builder.insertion_block_is_terminated() {
+        match counted_at_run_time {
+            None => throw_directory_refusal(ctx, reflection_arguments, span),
+            Some(counted) => {
+                let with_arguments =
+                    ctx.builder.create_named_block("new.directory.refused.arguments", Vec::new());
+                let without_arguments =
+                    ctx.builder.create_named_block("new.directory.refused.no_arguments", Vec::new());
+                ctx.builder.terminate(Terminator::CondBr {
+                    cond: counted.value,
+                    then_target: with_arguments,
+                    then_args: Vec::new(),
+                    else_target: without_arguments,
+                    else_args: Vec::new(),
+                });
+                ctx.builder.position_at_end(with_arguments);
+                throw_directory_refusal(ctx, true, span);
+                ctx.builder.position_at_end(without_arguments);
+                throw_directory_refusal(ctx, false, span);
+            }
+        }
+    }
+    if !ctx.builder.insertion_block_is_terminated() {
+        ctx.builder.terminate(Terminator::Unreachable);
+    }
+    ctx.builder.position_at_end(accepted);
+    ctx.restore_local_types(saved_types);
+    ctx.restore_initialized_slots(saved_initialized);
+}
+
+/// Throws the construction `Error`, or with `reflection_arguments` php-src's
+/// `ReflectionException` over it, and closes the current block.
+fn throw_directory_refusal(ctx: &mut LoweringContext<'_, '_>, reflection_arguments: bool, span: Span) {
+    let error = Expr::new(
+        ExprKind::NewObject {
+            class_name: Name::unqualified("Error"),
+            args: vec![Expr::new(
+                ExprKind::StringLiteral(
+                    crate::types::checker::builtin_directory::CONSTRUCTION_ERROR.to_string(),
+                ),
+                span,
+            )],
+        },
+        span,
+    );
+    let thrown = if reflection_arguments {
+        Expr::new(
+            ExprKind::NewObject {
+                class_name: Name::unqualified("ReflectionException"),
+                args: vec![
+                    Expr::new(
+                        ExprKind::StringLiteral(DIRECTORY_REFLECTION_ARGUMENTS_ERROR.to_string()),
+                        span,
+                    ),
+                    Expr::new(ExprKind::IntLiteral(0), span),
+                    error,
+                ],
+            },
+            span,
+        )
+    } else {
+        error
+    };
+    let thrown = lower_expr(ctx, &thrown);
+    ctx.emit_void(
+        Op::ThrowException,
+        vec![thrown.value],
+        None,
+        Op::ThrowException.default_effects(),
+        Some(span),
+    );
+    if !ctx.builder.insertion_block_is_terminated() {
+        ctx.builder.terminate(Terminator::Unreachable);
+    }
+}
+
 /// Lowers fixed-class object construction.
 pub(super) fn lower_new_object(
     ctx: &mut LoweringContext<'_, '_>,
@@ -17,6 +157,15 @@ pub(super) fn lower_new_object(
     expr: &Expr,
 ) -> LoweredValue {
     let object_type = PhpType::Object(class_name.as_str().to_string());
+    if is_internal_directory(ctx, class_name.as_str()) {
+        // php-src's `get_constructor` handler for Directory throws before any argument runs.
+        return crate::ir_lower::stmt::lower_throw_access_error_expr_as(
+            ctx,
+            crate::types::checker::builtin_directory::CONSTRUCTION_ERROR,
+            expr.span,
+            object_type,
+        );
+    }
     let constructor_throw_site = ctx.throw_access_site(expr.span).cloned();
     if let Some(info) = constructor_throw_site {
         if let crate::types::ThrowAccessKind::PrivateConstructor {
@@ -577,6 +726,23 @@ pub(super) fn lower_new_dynamic(
         ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
         (borrowed, Some(slot))
     } else { (name_value, None) };
+    if may_name_internal_directory(ctx, name_value) {
+        // php-src's `get_constructor` handler for Directory throws before any argument runs; the
+        // owner registered above releases the name if it does.
+        if expr.span.is_from_source() {
+            ctx.emit_void(
+                Op::RuntimeCall,
+                vec![name_value.value],
+                Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::DirectoryRefuseNew)),
+                Effects::READS_HEAP | Effects::MAY_THROW,
+                Some(expr.span),
+            );
+        } else {
+            // A compiler-generated `new` (the indirect `ReflectionClass::newInstance()` body) has
+            // no line of its own: the Error built in EIR records the caller's published line.
+            refuse_runtime_directory_name(ctx, name_value, false, expr.span, |_| None);
+        }
+    }
     crate::ir_lower::property_default_errors::for_dynamic_class(ctx, name_value, expr.span);
     let result = lower_new_dynamic_planned_dispatch(ctx, name_value, &args, expr)
         .unwrap_or_else(|| lower_new_dynamic_generic(ctx, name_value, &args, expr));
@@ -628,6 +794,7 @@ pub(super) fn lower_new_dynamic_generic(
         intermediates = finish_call_argument_evaluation(ctx, &mut positional);
         roots = root_user_call_operands(ctx, &mut positional, None, &ReturnArgAlias::None,
             &PhpType::Mixed, expr.span);
+        ctx.record_late_bound_constructor_bindings(None, args, &positional);
         operands.extend(positional.iter().copied());
         None
     };
@@ -679,6 +846,9 @@ pub(super) fn lower_new_dynamic_object(
     }
     let mut operands = vec![class_name.value];
     operands.extend(lower_args(ctx, args));
+    ctx.record_late_bound_constructor_bindings(
+        Some(required_parent.as_str()), args, &operands[1..],
+    );
     publish_call_strictness(ctx, expr.span);
     let name = format!("{}|{}", fallback_class.as_str(), required_parent.as_str());
     let data = ctx.intern_class_name(&name);

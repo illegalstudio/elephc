@@ -1224,6 +1224,7 @@ overrides. Native-package variables select the cache and target C toolchain:
 | `ELEPHC_NATIVE_CC_<TARGET_ENV>` | executable | Target-specific C compiler; takes precedence over the unsuffixed value |
 | `ELEPHC_NATIVE_AR_<TARGET_ENV>` | executable | Target-specific archiver; takes precedence over the unsuffixed value |
 | `ELEPHC_NATIVE_RANLIB_<TARGET_ENV>` | executable | Target-specific archive indexer; takes precedence over the unsuffixed value |
+| `ELEPHC_CMAKE` | executable file | No flag; the CMake binary the managed libzip recipe runs when the named file exists (default: the first `cmake` on `PATH`). See [Native dependencies](native-dependencies.md) |
 | `ELEPHC_WARN_UNREBUILDABLE_BRIDGE` | any non-empty value | None; opts into a diagnostic |
 
 A bridge archive found outside the build's own output directory cannot be

@@ -221,6 +221,11 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
         if let Some(call) = lower_packed_builtin_call(ctx, canonical, sig.as_ref(), args, expr) {
             return call;
         }
+        if let Some(call) = variadic_builtin_spread::lower_variadic_builtin_spread(
+            ctx, canonical, sig.as_ref(), args, expr,
+        ) {
+            return call;
+        }
     }
     // A by-reference-returning callee hands back a lease that has to survive this caller's own
     // cleanup, so its staging is published before the arguments are evaluated. Only the direct

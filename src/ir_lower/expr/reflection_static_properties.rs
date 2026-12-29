@@ -165,27 +165,41 @@ pub(super) fn lower_reflection_class_missing_static_property(
 }
 
 /// Returns synthetic array entries for current static-property values on a reflected class.
+///
+/// An ancestor's private static is not a property of this class in PHP; the class's own
+/// statics come before its ancestors', in declaration order — the storage layout puts an
+/// ancestor's statics first and keeps a redeclared static in its ancestor's slot.
 pub(super) fn reflection_class_static_property_map_entries(
     ctx: &LoweringContext<'_, '_>,
     class_name: &str,
 ) -> Option<Vec<(String, String, PhpType)>> {
-    let class_info = ctx.classes.get(class_name.trim_start_matches('\\'))?;
-    Some(
-        class_info
-            .static_properties
-            .iter()
-            .filter(|(property, _)| reflection_static_property_is_visible(class_info, class_name, property))
-            .map(|(property, property_ty)| {
-                let declaring_class = class_info
-                    .static_property_declaring_classes
-                    .get(property)
-                    .cloned()
-                    .unwrap_or_else(|| class_name.trim_start_matches('\\').to_string());
-                let property_ty = normalize_value_php_type(crate::types::eir_value_php_type(property_ty));
-                (property.clone(), declaring_class, property_ty)
-            })
-            .collect(),
-    )
+    let class_name = class_name.trim_start_matches('\\');
+    let (_, class_info) = crate::ir::resolve_reflection_class_info(ctx.classes, class_name)?;
+    let ranks = crate::ir::reflection_property_rank_table(ctx.classes, class_name);
+    let mut entries: Vec<((usize, usize), usize, (String, String, PhpType))> = class_info
+        .static_properties
+        .iter()
+        .enumerate()
+        .filter(|(_, (property, _))| reflection_static_property_is_visible(class_info, class_name, property))
+        .filter_map(|(position, (property, property_ty))| {
+            let declaring_class = class_info
+                .static_property_declaring_classes
+                .get(property)
+                .cloned()
+                .unwrap_or_else(|| class_name.to_string());
+            // An ancestor's private static is not a property of this class in PHP.
+            let private = class_info.static_property_visibilities.get(property)
+                == Some(&crate::parser::ast::Visibility::Private);
+            if private && crate::names::php_symbol_key(&declaring_class) != crate::names::php_symbol_key(class_name) {
+                return None;
+            }
+            let rank = crate::ir::reflection_property_rank(&ranks, class_name, Some(&declaring_class), property);
+            let property_ty = normalize_value_php_type(crate::types::eir_value_php_type(property_ty));
+            Some((rank, position, (property.clone(), declaring_class, property_ty)))
+        })
+        .collect();
+    entries.sort_by_key(|(rank, position, _)| (*rank, *position));
+    Some(entries.into_iter().map(|(_, _, entry)| entry).collect())
 }
 
 /// Boxes a concrete PHP value into the runtime `Mixed` cell representation.

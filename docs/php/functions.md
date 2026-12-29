@@ -38,6 +38,7 @@ function repeat(string $label, int $count): string {
 - A `callable` parameter keeps the value it receives (a function or `"Class::method"` name, a callable array, an invokable object or a Closure) and checks on entry that it is callable; see [Types → Callable strings](./types.md#callable-strings)
 - Variadic parameters may carry a type hint (`function f(int ...$xs)`), including on methods, closures, and arrow functions; every argument collected into the variadic is checked against the declared element type, just like a regular typed parameter. An untyped variadic accepts heterogeneous arguments.
 - A declared non-`void` return type whose body reaches its end raises PHP's catchable `TypeError` at that point (`f(): Return value must be of type T, none returned`); a `never` body uses `f(): never-returning function must not implicitly return`. `throw`, `exit()`/`die()`, and infinite loops never reach that implicit end. An inferred (undeclared) return that falls through returns `null`, as in PHP.
+- A function, method or closure without a declared return type returns every value unchanged, even when its `return` statements disagree: with `if ($n > 1) { return 3; } return "none";` the caller gets `int(3)` or `string(4) "none"`. Declaring one scalar return type keeps the result unboxed.
 - Bare `return;` is valid only for `void` returns; use `return null;` for nullable return types. A bare `return;` in a value-returning function remains a compile-time fatal diagnostic.
 - Named arguments are supported for known-signature calls: user-defined functions, methods, closures, built-ins, and extern functions
 - Callable variables and `callable` parameters whose concrete target is known only through a runtime descriptor can also use named arguments, named-after-spread calls, and positional prefixes before indexed spreads; descriptor metadata applies parameter names, defaults, variadics, and by-reference flags at invocation time
@@ -354,9 +355,9 @@ $hello = $greeter->hello(...);
 echo $hello("Ada"); // Hello Ada
 ```
 
-Captured first-class callable targets (`static::method(...)` and `$obj->method(...)`) can be called directly through a local callable variable or as an immediate callable expression such as `($obj->method(...))("Ada")`. Branch-shaped immediate calls and equivalent `call_user_func()` / `call_user_func_array()` calls that select captured callable descriptors at runtime, such as `($ok ? $a->method(...) : $b->method(...))($value)`, `($ok ? $a->method(...) : $b->method(...))(...$args, suffix: "!")`, `call_user_func($ok ? $a->method(...) : $b->method(...), $value)`, or `call_user_func_array($ok ? $a->method(...) : $b->method(...), [$value])`, route through descriptor invokers for positional arguments, named arguments, spread prefixes, defaults, and variadics. Method first-class callable variables also invoke through the stored descriptor environment, so `$fn = $obj->method(...); $obj = $other; $fn()` still uses the receiver captured when `$fn` was created while descriptor metadata applies names, defaults, variadics, and by-reference flags. A callable variable or array element whose descriptor was selected earlier at runtime also invokes through the descriptor metadata, including by-reference parameter decisions that are only known from the stored descriptor. `callable` parameters with no local signature metadata follow the same descriptor path for named arguments and positional prefixes before indexed spreads, including source-variable mutation for runtime by-reference parameters. Direct captured callable values can also be passed to callback paths that forward captured callable environments, including `array_map()`, `array_filter()`, `array_reduce()`, `array_walk()`, `usort()`, `uksort()`, `uasort()`, `preg_replace_callback()`, `call_user_func()`, and `call_user_func_array()`. When a captured callable is stored in a local variable or received through a `callable` parameter, these callback runtimes retain the descriptor itself rather than rebuilding captures from current source locals. Branch-shaped runtime selection of captured callable descriptors is supported for `array_map()`, `array_filter()`, `array_reduce()`, `array_walk()`, `usort()`, `uksort()`, `uasort()`, `preg_replace_callback()`, `iterator_apply()`, `CallbackFilterIterator`, and `RecursiveCallbackFilterIterator`. Callable descriptors carry signature defaults, by-reference flags, variadic metadata, receiver/capture environments, and the invocation shape for function, builtin, extern, closure, first-class, static-method, instance-method, callable-array, and invokable-object forms. For by-reference callback parameters, `call_user_func()` preserves source-variable mutation even when the visible callback signature is known only through the runtime descriptor. `call_user_func_array()` passes original variable slots from literal argument arrays such as `call_user_func_array($cb, [$value])`; dynamic argument arrays are accepted through temporary reference cells, so callback writes do not mutate the source array or source variable. PHP disallows nullsafe first-class callable syntax (`$obj?->method(...)`), and elephc reports the same error.
+Captured first-class callable targets (`static::method(...)` and `$obj->method(...)`) can be called directly through a local callable variable or as an immediate callable expression such as `($obj->method(...))("Ada")`. Branch-shaped immediate calls and equivalent `call_user_func()` / `call_user_func_array()` calls that select captured callable descriptors at runtime, such as `($ok ? $a->method(...) : $b->method(...))($value)`, `($ok ? $a->method(...) : $b->method(...))(...$args, suffix: "!")`, `call_user_func($ok ? $a->method(...) : $b->method(...), $value)`, or `call_user_func_array($ok ? $a->method(...) : $b->method(...), [$value])`, route through descriptor invokers for positional arguments, named arguments, spread prefixes, defaults, and variadics. As in PHP, `$obj->method(...)` binds the method of the object's runtime class: when `$obj` is declared as a parent class but holds a subclass instance, the callable runs the subclass override. The override's own parameter names, types and defaults apply, also when it takes by-reference parameters. Method first-class callable variables also invoke through the stored descriptor environment, so `$fn = $obj->method(...); $obj = $other; $fn()` still uses the receiver captured when `$fn` was created while descriptor metadata applies names, defaults, variadics, and by-reference flags. A callable variable or array element whose descriptor was selected earlier at runtime also invokes through the descriptor metadata, including by-reference parameter decisions that are only known from the stored descriptor. `callable` parameters with no local signature metadata follow the same descriptor path for named arguments and positional prefixes before indexed spreads, including source-variable mutation for runtime by-reference parameters. Direct captured callable values can also be passed to callback paths that forward captured callable environments, including `array_map()`, `array_filter()`, `array_reduce()`, `array_walk()`, `usort()`, `uksort()`, `uasort()`, `preg_replace_callback()`, `call_user_func()`, and `call_user_func_array()`. When a captured callable is stored in a local variable or received through a `callable` parameter, these callback runtimes retain the descriptor itself rather than rebuilding captures from current source locals. Branch-shaped runtime selection of captured callable descriptors is supported for `array_map()`, `array_filter()`, `array_reduce()`, `array_walk()`, `usort()`, `uksort()`, `uasort()`, `preg_replace_callback()`, `iterator_apply()`, `CallbackFilterIterator`, and `RecursiveCallbackFilterIterator`. Callable descriptors carry signature defaults, by-reference flags, variadic metadata, receiver/capture environments, and the invocation shape for function, builtin, extern, closure, first-class, static-method, instance-method, callable-array, and invokable-object forms. For by-reference callback parameters, `call_user_func()` preserves source-variable mutation even when the visible callback signature is known only through the runtime descriptor. `call_user_func_array()` passes original variable slots from literal argument arrays such as `call_user_func_array($cb, [$value])`; dynamic argument arrays are accepted through temporary reference cells, so callback writes do not mutate the source array or source variable. PHP disallows nullsafe first-class callable syntax (`$obj?->method(...)`), and elephc reports the same error.
 
-`call_user_func()` and `call_user_func_array()` also accept PHP callable arrays (`[$object, "method"]`, `[ClassName::class, "method"]`) and invokable objects. Inside a class they also resolve arrays naming the private and protected methods that class may call, such as `call_user_func([$this, "helper"], $x)`, as PHP resolves a callback from the calling scope; the same applies to invoking a value received through a `callable` parameter. Dynamic string callback dispatch resolves user functions, declared extern functions, supported builtin wrappers such as `STRLEN`, and public static method strings such as `"Formatter::wrap"`; the matched descriptor's generated invoker receives a boxed argument container, branches on whether it holds an indexed array or associative hash, applies the resolved descriptor signature, and returns a boxed `mixed`. String variables can also be invoked directly as PHP variable functions, for example `$callback = "STRLEN"; echo $callback("hello");`, and they use the same descriptor invoker path for names, defaults, variadics, and by-reference parameter metadata. Callable-array variables and literals can also be invoked directly, for example `$callback = [$object, "wrap"]; echo $callback(value: "ok");` or `([$object, "wrap"])(value: "ok")`, and direct instance-method callable arrays read the receiver stored in the callable array before invoking the descriptor. Objects with public `__invoke()` can also be called directly through descriptor metadata, so `$runner(suffix: "?")` and `(new Runner())(suffix: "?")` apply defaults, named arguments, variadics, and by-reference flags through the same invoker path. Direct callable-array variables and literals may resolve the method or static receiver from runtime strings, so `$method = "wrap"; $callback = [$object, $method]; $callback(...)`, `([$object, $method])(...)`, `$callback = [$class, $method]; ($callback)(...)`, and `([$class, $method])(...)` select the matching public method descriptor at the call site. Public static-method callable arrays use the same descriptor invoker path for direct variable and literal calls, `call_user_func()`, and `call_user_func_array()`, including associative argument containers and positional prefixes before indexed spreads. Public instance-method callable arrays and invokable objects use descriptor invokers for direct `call_user_func()` calls, including single-spread forwarding such as `call_user_func([$object, "method"], ...$args)` and positional prefixes followed by indexed spreads such as `call_user_func([$object, "method"], "head", ...$args)`. They use the same descriptor path for `call_user_func_array()` calls with literal indexed, literal associative, dynamic indexed, dynamic associative, or runtime-opaque `mixed`/union argument containers. Receiver-bound runtime-opaque containers are unboxed at runtime, dispatch by indexed-array versus associative-hash tag, and prepend the receiver as descriptor slot zero before invoking the descriptor adapter. For `call_user_func_array()`, descriptor invokers operate on a cloned Mixed argument container so the caller's `$args` array keeps its original layout after invocation.
+`call_user_func()` and `call_user_func_array()` also accept PHP callable arrays (`[$object, "method"]`, `[ClassName::class, "method"]`) and invokable objects. `[$object, "staticMethod"]`, which is also what `$object::staticMethod()` calls, selects the static method of the object's runtime class. Inside a class they also resolve arrays naming the private and protected methods that class may call, such as `call_user_func([$this, "helper"], $x)`, as PHP resolves a callback from the calling scope; the same applies to invoking a value received through a `callable` parameter. Dynamic string callback dispatch resolves user functions, declared extern functions, supported builtin wrappers such as `STRLEN`, and public static method strings such as `"Formatter::wrap"`; the matched descriptor's generated invoker receives a boxed argument container, branches on whether it holds an indexed array or associative hash, applies the resolved descriptor signature, and returns a boxed `mixed`. String variables can also be invoked directly as PHP variable functions, for example `$callback = "STRLEN"; echo $callback("hello");`, and they use the same descriptor invoker path for names, defaults, variadics, and by-reference parameter metadata. Callable-array variables and literals can also be invoked directly, for example `$callback = [$object, "wrap"]; echo $callback(value: "ok");` or `([$object, "wrap"])(value: "ok")`, and direct instance-method callable arrays read the receiver stored in the callable array before invoking the descriptor. Objects with public `__invoke()` can also be called directly through descriptor metadata, so `$runner(suffix: "?")` and `(new Runner())(suffix: "?")` apply defaults, named arguments, variadics, and by-reference flags through the same invoker path. Direct callable-array variables and literals may resolve the method or static receiver from runtime strings, so `$method = "wrap"; $callback = [$object, $method]; $callback(...)`, `([$object, $method])(...)`, `$callback = [$class, $method]; ($callback)(...)`, and `([$class, $method])(...)` select the matching public method descriptor at the call site. Public static-method callable arrays use the same descriptor invoker path for direct variable and literal calls, `call_user_func()`, and `call_user_func_array()`, including associative argument containers and positional prefixes before indexed spreads. Public instance-method callable arrays and invokable objects use descriptor invokers for direct `call_user_func()` calls, including single-spread forwarding such as `call_user_func([$object, "method"], ...$args)` and positional prefixes followed by indexed spreads such as `call_user_func([$object, "method"], "head", ...$args)`. They use the same descriptor path for `call_user_func_array()` calls with literal indexed, literal associative, dynamic indexed, dynamic associative, or runtime-opaque `mixed`/union argument containers. Receiver-bound runtime-opaque containers are unboxed at runtime, dispatch by indexed-array versus associative-hash tag, and prepend the receiver as descriptor slot zero before invoking the descriptor adapter. For `call_user_func_array()`, descriptor invokers operate on a cloned Mixed argument container so the caller's `$args` array keeps its original layout after invocation.
 
 A function reached **only** through a dynamic callable returns what it was given. Untyped
 parameters are normally narrowed by the direct call sites the compiler can see; with none, an
@@ -445,6 +446,32 @@ counter(); // 2
 The initializer is optional: `static $x;` declares the variable with an
 implicit `null` initial value, exactly like `static $x = null;`.
 
+As in PHP, the name is a reference to storage that outlives the call. A write through any
+other reference to it (`$r = &$n`, a by-reference argument, `use (&$n)`, `[&$n]`, a function
+that returns it by reference) is what the next call reads. `unset($n)` and `$n = &$other`
+only detach the name for the rest of the call:
+
+```php
+<?php
+function visits() {
+    static $n = 0;
+    $alias = &$n;
+    $alias++;
+    unset($n);          // detaches the name; the stored value stays
+    return $alias;
+}
+echo visits(), visits(), visits(); // 123
+```
+
+A static that its function uses as a reference is stored as a boxed `mixed` value. These uses
+are rejected at compile time:
+
+- passing it to a by-reference parameter with a raw scalar type such as `int &$x` or `?int &$x`
+  (see [Pass by reference](#pass-by-reference));
+- rebinding its name to raw typed storage (`$n = &$object->typedProperty`, or to a typed
+  by-reference parameter); use another name for that reference;
+- binding a `global` name to it (`global $w; $w = &$n;`).
+
 ## Pass by reference
 
 ```php
@@ -460,6 +487,31 @@ $a = 1;
 $b =& $a;
 $b = 2;
 echo $a; // 2
+```
+
+A parameter with a scalar, `?int`, `iterable` or written `array<...>` type addresses the variable's raw
+storage, so the variable must keep that storage in the whole function. Passing a variable that
+another statement of the same scope boxes is rejected at compile time
+(``$x cannot bind to the `int` by-reference parameter $a``), whichever statement comes first.
+A variable is boxed when an array element (`[&$x]`, `$a[0] = &$x`), a closure (`use (&$x)`) or a
+`global` statement references it, or when it can change type (`$x++` can overflow to a float, a
+loop or branch can run `$x = null`; for `string` and `float` variables, also any other `$x = null`
+and an `unset($x)` in a loop or branch).
+A direct call to a function that only reads its `string` parameter, before running any other code,
+still accepts such a variable as its last argument.
+Declare the parameter `mixed &$a`, declare a written array type as plain `array`, or pass a
+converted copy:
+
+```php
+<?php
+function increment(int &$n): void { $n++; }
+
+$x = 5;
+$row = [&$x];
+$copy = (int) $x;
+increment($copy);
+$x = $copy;
+echo $row[0]; // 6
 ```
 
 An **object property** can also be passed directly to a by-reference parameter of a user
@@ -509,6 +561,13 @@ A local passed to a **nullable typed** by-reference parameter (`?array &$items`,
 store `null`, an array of any shape, or any object the parameter admits, and the local holds it
 after the call. A local that only ever holds `null` gets the same boxed storage.
 
+An `int` local binds to a `?int &$v` parameter too: the callee reads its value and may write
+an `int` or `null` back, and the local reads as `?int` after the call. A local holding an
+array or an object is rejected at compile time, where PHP throws `TypeError`. Four shapes PHP
+accepts are rejected at compile time as well: a `bool` local (PHP converts it at the bind), a
+`foreach` key, a local read earlier in the same loop as the call, and
+`call_user_func_array('f', [&$a])`.
+
 A local declared with an explicit type (`array<Item> $items = ...`, `Item $item = ...`,
 `float $f = ...`) keeps its declared storage instead: the parameter's boxed cell is written
 back into the typed variable when the call returns. An array the callee built from `mixed`
@@ -529,8 +588,6 @@ Known gaps against PHP for these nullable by-reference parameters:
 
 - A `global` variable passed by reference to an `array`, `mixed` or nullable parameter does
   not receive the callee's write: the variable keeps its previous value.
-- A `static` local passed to `?float &$f` or `?array &$a` is rejected at compile time
-  ("requires a variable with mixed/union/nullable storage when passed by reference").
 - A `?Item` property passed to `?Item &$item` is rejected at compile time with the same
   message. An `array`-typed property given `null` raises PHP's `TypeError`, as in PHP.
 - Passing the same property twice to two by-reference parameters (`f($box->n, $box->n)`)
@@ -1091,6 +1148,17 @@ function point(array $args): Point {
 }
 
 echo point(["y" => 2, "x" => "1"])->x;    // 1
+```
+
+Variadic builtins that take one value per argument, such as `var_dump()`,
+`debug_zval_dump()`, `sprintf()`, `printf()` and `fprintf()`, receive each unpacked
+element separately:
+
+```php
+<?php
+$row = ["Ada", 36];
+printf("%s is %d\n", ...$row);    // Ada is 36
+var_dump(...$row);                // string(3) "Ada", then int(36)
 ```
 
 The same mapping applies when the call TARGET is only known at run time — a class

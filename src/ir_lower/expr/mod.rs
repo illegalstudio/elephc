@@ -58,6 +58,7 @@ pub(crate) use integer_destinations::{
     narrow_to_typed_local_int,
 };
 pub(crate) use merge_temps::fallback_expr_type;
+pub(in crate::ir_lower) use merge_temps::step_result_type;
 use integer_destinations::lower_expr_for_parameter;
 pub(crate) mod object_operators;
 mod string_concat;
@@ -120,7 +121,9 @@ use dynamic_constructors::*;
 mod named_args;
 mod named_spreads;
 mod variadic_args;
+mod variadic_builtin_spread;
 pub(crate) use variadic_args::expand_static_call_spread_args;
+pub(in crate::ir_lower) use variadic_args::forwarded_collector_local;
 mod call_return_types;
 mod indexed_array_literals;
 mod int_keyed_hash_adapters;
@@ -142,6 +145,7 @@ pub(crate) use missing_string::loop_region_missing_string_names;
 mod closures;
 
 pub(crate) use self::closures::{expr_contains_eval_call, expr_writes_local};
+mod bound_reference_calls;
 mod closure_calls;
 mod descriptor_calls;
 mod descriptor_native_selections;
@@ -297,6 +301,7 @@ pub(crate) use enum_argument_guards::{
     reference_parameter_needs_entry_guard,
 };
 pub(crate) use property_access::class_extends_class;
+pub(crate) use reflection_new_instance::constructor_signature_for_class_name;
 pub(crate) use property_access::packed_receiver_class;
 pub(crate) use property_access::extern_receiver_class;
 pub(crate) use callable_tracking::{

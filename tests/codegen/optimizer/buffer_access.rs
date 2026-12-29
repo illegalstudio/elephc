@@ -150,7 +150,7 @@ fn function_assembly(source: &str, target: &str, name: &str) -> String {
     let php_path = dir.join("main.php");
     fs::write(&php_path, source).expect("write PHP fixture");
     let mut command = elephc_cli_command(&dir);
-    command.args(["--emit-asm", "--target", target]);
+    command.args(["--emit-asm", "--source-map", "--target", target]);
     if target.starts_with("ios-") {
         command.args(["--emit", "staticlib"]);
     }

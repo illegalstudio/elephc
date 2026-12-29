@@ -14,8 +14,10 @@ sidebar:
 | `time()` | `time(): int` | Unix timestamp |
 | `microtime()` | `microtime($as_float = false): string\|float` | Current time with microsecond precision. Returns the `"0.NNNNNNNN SSSSSSSSSS"` string (fractional microseconds as 8 digits, a space, then Unix seconds) by default or when `$as_float` is `false`; returns seconds as a `float` when `$as_float` is `true`. A non-literal flag yields `string\|float` (boxed `Mixed`), resolved at runtime. |
 | `hrtime()` | `hrtime($as_number = false): array\|int` | High-resolution monotonic time (`CLOCK_MONOTONIC`). Returns `[seconds, nanoseconds]`, or the total nanoseconds as an int when `$as_number` is true — for benchmarking elapsed time. |
-| `sleep()` | `sleep($seconds): int` | Sleep for seconds |
-| `usleep()` | `usleep($microseconds): void` | Sleep for microseconds |
+| `sleep()` | `sleep($seconds): int` | Sleep for seconds; a negative value throws `ValueError` (`must be greater than or equal to 0`), as in PHP |
+| `usleep()` | `usleep($microseconds): void` | Sleep for microseconds; a negative value throws the same `ValueError` |
+| `time_nanosleep()` | `time_nanosleep(int $seconds, int $nanoseconds): array\|bool` | Sleep for seconds and nanoseconds and answer `true`; a signal handler that interrupts the sleep makes it answer the time left as `["seconds" => ..., "nanoseconds" => ...]`. A negative value throws `ValueError` (`must be greater than or equal to 0`), and a nanosecond count past 999999999 throws php-src's `Nanoseconds was not in the range 0 to 999 999 999 or seconds was negative` |
+| `time_sleep_until()` | `time_sleep_until(float $timestamp): bool` | Sleep until a Unix timestamp with a fraction of a second and answer `true`, sleeping on after a signal handler interrupts it; a time already past warns (`must be greater than or equal to the current time`) and answers `false`, and NaN, an infinity, a negative value or one past `18446744073` throws `ValueError`. Both bind their arguments by PHP's `int` and `float` rules, `TypeError`, deprecations and `declare(strict_types=1)` included |
 | `getenv()` | `getenv($name = null, $local_only = false): string\|array\|false` | Get one environment variable, or — with no argument — the whole environment as a string-keyed array. Answers `false` for a name that is not set, and `""` for one set to the empty string. `$local_only` is accepted and has no effect: there is no environment here separate from the process's |
 | `getopt()` | `getopt(string $short_options, array $long_options = [], &$rest_index = null): array\|false` | Parse the program's command-line options the way php-src does: `a` is a flag, `a:` takes a value, `a::` an optional one that must be attached. Answers the options found and sets `$rest_index` to the index of the first argument left unparsed; see [`getopt()`](#getopt) |
 | `putenv()` | `putenv($assignment): bool` | Set an environment variable (`KEY=VALUE`), or remove it when the argument has no `=`. Answers the platform's own status, so `false` when libc refuses the change |
@@ -24,6 +26,19 @@ sidebar:
 | `constant()` | `constant($name): mixed` | Value of a global constant named by a string literal. AOT has no runtime constant table, so a dynamic name, a `Foo::BAR` class constant, and an unknown name are compile errors |
 | `php_uname()` | `php_uname($mode = "a"): string` | Get system information from the target runtime |
 | `getmypid()` | `getmypid(): int` | The current process ID, read from `getpid()` on every call, so a `pcntl_fork()` child reports its own id |
+| `getmyuid()` | `getmyuid(): int\|false` | The owner of the script. php-src describes the script file it runs; a compiled program's script is its executable, the file `PHP_BINARY` names, which is stat'ed once, on the first call to any of these five functions. When that fails, the process's real user id, as in php-src |
+| `getmygid()` | `getmygid(): int\|false` | The group of the script (the executable), with the process's real group id when it cannot be stat'ed |
+| `getmyinode()` | `getmyinode(): int\|false` | The inode of the script (the executable), or `false` when it cannot be stat'ed |
+| `getlastmod()` | `getlastmod(): int\|false` | The modification time of the script (the executable) as a Unix timestamp, or `false` when it cannot be stat'ed or the time is before 1970, as in php-src |
+| `get_current_user()` | `get_current_user(): string` | The name of the script's owner from the user database (`getpwuid_r()`), or `""` when the executable cannot be stat'ed or its owner has no entry. |
+| `getrusage()` | `getrusage(int $mode = 0): array\|false` | The resource usage of the process, or of its waited-for children when `$mode` is `1`, as php-src's seventeen `ru_*` integer entries in its order. `$mode` binds by PHP's `int` rules, `TypeError`, deprecations and `declare(strict_types=1)` included |
+| `sys_getloadavg()` | `sys_getloadavg(): array\|false` | The system load averages over 1, 5 and 15 minutes as a list of three floats, or `false` when `getloadavg()` fails |
+| `chroot()` | `chroot(string $directory): bool` | Change the root directory of the process to `$directory`, then move into it with `chdir("/")`, and answer `true`. When either step fails it warns `chroot(): <reason> (errno <n>)` with the system's error text and answers `false`; only a privileged process may change its root. A NUL byte in the path throws `ValueError`. PHP's CLI offers this function, while its web SAPIs do not |
+| `cli_set_process_title()` | `cli_set_process_title(string $title): bool` | Set the process title that `ps` and `top` show, as PHP's CLI does on Linux and macOS: the title overwrites the area of the program's argument and environment strings, and NUL bytes pad the rest. A title that does not fit warns `cli_set_process_title had an error: Too long` and answers `false`; with `--php-version` 8.4 or lower it is shortened to fit, and it ends at a NUL byte, as in those versions. The arguments and the environment move to copies first, so `$argv`, `getopt()` and `getenv()` keep their values. PHP prepares the area at startup; elephc prepares it at the first title call, so a variable that `putenv()` replaced earlier can leave a shorter area |
+| `cli_get_process_title()` | `cli_get_process_title(): ?string` | The title set last, or `""` before any. When the program has no argument area (a library build), it warns `cli_get_process_title had an error: Not initialized correctly` and answers `null` |
+| `openlog()` | `openlog(string $prefix, int $flags, int $facility): true` | Open the connection to the system logger: `$prefix` starts every entry, `$flags` combines the `LOG_*` options (`LOG_PID`, `LOG_PERROR`, `LOG_NDELAY`, ...), and `$facility` is a `LOG_*` facility (`LOG_USER`, `LOG_LOCAL0`, ...). The C library reads the prefix up to a NUL byte; with `--php-version 8.6` a NUL byte throws `ValueError` |
+| `syslog()` | `syslog(int $priority, string $message): true` | Send `$message` to the system logger at a `LOG_*` priority (`LOG_ERR`, `LOG_WARNING`, ...). Each line of the message is one entry, and the other control bytes are written as `\xNN`, as PHP's default `syslog.filter=no-ctrl` does. When no `openlog()` opened the log, the first `syslog()` opens it with the prefix `php` and the facility `LOG_USER`, as PHP 8.5.13 and later do; with `--php-version` 8.1 to 8.3 the C library opens it under the name of the program, with the options and facility of the last `openlog()`, and with 8.0 the message ends at a NUL byte, as in those versions |
+| `closelog()` | `closelog(): true` | Close the connection to the system logger; the next `syslog()` opens it again as described above. A program, or a `--web` request, that opened the log closes it when it ends; with `--php-version 8.0` the log stays open for the next request of the worker, as in that version |
 | `phpcredits()` | `phpcredits(int $flags = CREDITS_ALL): bool` | Print PHP 8.5's credits as the PHP CLI does, and return `true`. The `CREDITS_*` flags select the sections (bit 128 selects the websites team, which has no constant), and `CREDITS_FULLPAGE` adds nothing in text form. The text form is printed under `--web` too, as `phpinfo()` prints its table. Not available inside `eval()` |
 | `phpversion()` | `phpversion(?string $extension = null): string\|false` | Get the targeted PHP language version, or one extension's version (`false` if it is not loaded) |
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
@@ -39,7 +54,7 @@ sidebar:
 | `show_source()` | `show_source(string $filename, bool $return = false): string\|bool` | Alias of `highlight_file()`, whose diagnostics name `show_source()` |
 | `php_strip_whitespace()` | `php_strip_whitespace(string $filename): string` | The file's source without comments, each run of whitespace folded into one space, as PHP's `zend_strip()` writes it; `""` when the file cannot be opened |
 | `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
-| `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive is reported and moved but does not change where files are found |
+| `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive changes only where `parse_ini_file()`, `highlight_file()`, `show_source()` and `php_strip_whitespace()` look for a file |
 | `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
 | `assert()` | `assert(mixed $assertion, Throwable\|string\|null $description = null): bool` | Check an assertion while `zend.assertions` is above 0: `true` when it holds; otherwise a Throwable description is thrown as it is, and the call throws `AssertionError` (the description, or the source of the assertion), warns `assert(): … failed` and returns `false`, or ends the program, as `assert.exception`, `assert.warning` and `assert.bail` say. The description binds first, so an array, a resource, a Closure or an object without `__toString()` (under `strict_types`, anything but a string, a Throwable or null) throws `TypeError` even when the assertion holds. See the assertion directives below |
 | `assert_options()` | `assert_options(int $option, mixed $value = null): mixed` | Deprecated since PHP 8.3. Read an `ASSERT_*` directive as an int (the callback as itself) and, with `$value`, store the new value as the directive's text, without the `ini_set()` deprecation. Any other option throws `ValueError` |
@@ -76,6 +91,43 @@ flags to print only some sections:
 <?php
 // "PHP Credits", then the PHP Group and the Quality Assurance team.
 phpcredits(CREDITS_GROUP | CREDITS_QA);
+```
+
+`time_nanosleep()` sleeps once and answers the time left when a signal handler cuts the
+sleep short; `time_sleep_until()` sleeps on to its target:
+
+```php
+<?php
+// A quarter of a second, then true: no signal arrived.
+var_dump(time_nanosleep(0, 250000000));
+// Wakes half a second from now; a time already past warns and answers false.
+var_dump(time_sleep_until(microtime(true) + 0.5));
+```
+
+`cli_set_process_title()` renames the process for `ps` and `top`, and `chroot()` confines
+it to a directory tree when it runs with the privilege to do so:
+
+```php
+<?php
+// ps now lists this process as "worker: idle".
+if (cli_set_process_title("worker: idle")) {
+    echo cli_get_process_title(), "\n"; // worker: idle
+}
+// Without the privilege, or without the directory, chroot() warns with the system's
+// reason (silenced here by @) and answers false.
+var_dump(@chroot("/srv/jail"));
+```
+
+`openlog()` names the entries `syslog()` sends to the system logger; `LOG_PERROR` also
+copies them to stderr:
+
+```php
+<?php
+openlog("billing", LOG_PID | LOG_PERROR, LOG_LOCAL0);
+syslog(LOG_WARNING, "invoice 42 is overdue");
+// Two entries: "retrying" and "attempt 2\x09of 3", the tab written as \x09.
+syslog(LOG_INFO, "retrying\nattempt 2\tof 3");
+closelog();
 ```
 
 ## The environment and the CLI superglobals
@@ -181,24 +233,11 @@ global variable $name`; `isset()` and `??` remain silent. `unset($GLOBALS['name'
 removes the binding, and `global $name` creates it with a `null` payload.
 
 A fully dynamic key (`$GLOBALS[$name]`) is rejected at compile time because the
-program-global symbols are selected by compile-time name. Nested element writes
-such as `$GLOBALS['a'][0] = ...` still use the projected snapshot and do not
-write back. `$GLOBALS` is not listed by `get_defined_vars()`, matching its special
-engine role rather than a normal variable.
-
-#### Known limitation
-
-Reading an **element** of the nested `$_SERVER['argv']` does not work: the index
-returns a raw pointer as an `int` and `foreach` over it iterates zero times, while
-`count($_SERVER['argv'])` is correct. This is a general limitation of a typed
-array held inside a `mixed` value rather than anything specific to `argv`, and it
-predates the CLI superglobals. Read `$argv` directly, which is unaffected:
-
-```php
-foreach ($argv as $i => $arg) {   // correct
-    echo $i, ": ", $arg, "\n";
-}
-```
+program-global symbols are selected by compile-time name. Nested element writes,
+appends, compound assignments and `unset()` through a literal key
+(`$GLOBALS['a'][0] = ...`) update the global array in place. `$GLOBALS` is not
+listed by `get_defined_vars()`, matching its special engine role rather than a
+normal variable.
 
 ### `getopt()`
 
@@ -887,17 +926,31 @@ wrappers are documented in [Streams](streams.md).
 | `readdir()` | `readdir($dir_handle): string\|false` | Read the next entry name from a directory handle (including `.` and `..`); returns `false` once every entry has been read |
 | `closedir()` | `closedir($dir_handle): void` | Close a directory handle opened by `opendir()` |
 | `rewinddir()` | `rewinddir($dir_handle): void` | Rewind a directory handle back to its first entry |
+| `dir()` | `dir($directory, $context = null): Directory\|false` | Open a directory like `opendir()` and return a `Directory` object: its readonly `path` holds the path as given and `handle` the directory stream, and `read()`, `rewind()` and `close()` act like `readdir()`, `rewinddir()` and `closedir()` on that handle. A failed open warns `dir(<path>): Failed to open directory: <reason>` (`dir()` without the path with `--php-version 8.6`) at the call's line and returns `false`; an empty path returns `false` without a warning, as in PHP. The reason is always the system's error message: the stream wrapper's own reasons that PHP gives (a failed or missing `dir_opendir()`, `php://`, an unknown scheme) are not reproduced yet ([#3229](https://github.com/illegalstudio/elephc/issues/3229)). `$directory` binds as a `string` by PHP's rules (a `Stringable` object converts), and `$context` must be a stream context or `null` (another resource, such as a file or a directory handle, throws `TypeError` as in PHP, except that any resource made inside `eval()` is still accepted ([#3234](https://github.com/illegalstudio/elephc/issues/3234))); an accepted context is not used, as for `opendir()`. A method called after the handle was closed (by `close()` or `closedir($d->handle)`) throws `TypeError`, and one called on a `Directory` made without `dir()` throws `Error`. `Directory` is final and cannot be built with `new`, cloned or serialized, as in PHP 8.5; these rules hold with an older `--php-version` too, although PHP 8.4 and earlier allow all four |
 | `glob()` | `glob($pattern): array` | Find matching files |
 | `getcwd()` | `getcwd(): string` | Current working directory |
 | `chdir()` | `chdir($directory): bool` | Change directory |
 | `tempnam()` | `tempnam($dir, $prefix): string` | Create a temporary file and return its absolute, resolved path. If creation in the supplied directory fails, emit a notice and retry in the system temporary directory. |
 | `sys_get_temp_dir()` | `sys_get_temp_dir(): string` | System temp directory |
 
+`dir()` reads a directory through an object:
+
+```php
+<?php
+$listing = dir("/etc");
+if ($listing !== false) {
+    while (($entry = $listing->read()) !== false) {
+        echo $listing->path, "/", $entry, "\n";
+    }
+    $listing->close();
+}
+```
+
 ### Null bytes in paths and commands
 
 A PHP string handed to the operating system as a C string would be silently cut at its first NUL byte, so `is_file("/etc/hosts\0.png")` would test `/etc/hosts`. elephc refuses it the way PHP does, before the string reaches libc:
 
-- **`\ValueError`** (`<fn>(): Argument #N ($param) must not contain any null bytes`, with the argument's own position and name): `file_get_contents`, `file_put_contents`, `fopen`, `file`, `readfile`, `unlink`, `mkdir`, `rmdir`, `rename`, `copy` (both arguments, checked in order), `touch`, `chmod`, `chown`, `chgrp`, `lchown`, `lchgrp`, `realpath`, `scandir`, `opendir`, `glob`, `tempnam`, `symlink`, `link`, `readlink`, `linkinfo`, `chdir`, `disk_free_space`, `disk_total_space`, `fnmatch`, `clearstatcache` (`$filename`), `stream_resolve_include_path`, `hash_file`, `exec`, `shell_exec`, `system`, `passthru`, `popen`, `gethostbyname`, `gethostbyaddr`, `getprotobyname`, `getservbyname`, `getservbyport`.
+- **`\ValueError`** (`<fn>(): Argument #N ($param) must not contain any null bytes`, with the argument's own position and name): `file_get_contents`, `file_put_contents`, `fopen`, `file`, `readfile`, `unlink`, `mkdir`, `rmdir`, `rename`, `copy` (both arguments, checked in order), `touch`, `chmod`, `chown`, `chgrp`, `lchown`, `lchgrp`, `realpath`, `scandir`, `opendir`, `dir`, `glob`, `tempnam`, `symlink`, `link`, `readlink`, `linkinfo`, `chdir`, `disk_free_space`, `disk_total_space`, `fnmatch`, `clearstatcache` (`$filename`), `stream_resolve_include_path`, `hash_file`, `exec`, `shell_exec`, `system`, `passthru`, `popen`, `gethostbyname`, `gethostbyaddr`, `getprotobyname`, `getservbyname`, `getservbyport`.
 - **`false`, no exception**: `file_exists`, `is_file`, `is_dir`, `is_readable`, `is_writable`, `is_writeable`, `is_executable`, `is_link`, `filesize`, `filemtime`, `fileatime`, `filectime`, `fileperms`, `fileowner`, `filegroup`, `fileinode`, `filetype`, `stat`, `lstat`, and the socket openers `fsockopen`, `pfsockopen`, `stream_socket_client`, `stream_socket_server` (for a NUL byte in their host or address). PHP also raises a warning for the metadata readers (`Warning: <fn>(): Filename contains null byte`; everything above except the `file_exists`/`is_*` predicates) and for the socket openers (`Unable to connect to ... (The hostname must not contain null bytes)`); elephc returns the `false` without it, like its other stat and connect failures.
 - **Unchanged**: `basename`, `dirname`, `pathinfo` (they return strings), `getenv` (`false`), `putenv`, and a `fopen()` `$mode`, which PHP truncates too.
 
@@ -1037,7 +1090,7 @@ matching PHP.
 | `ob_get_status()` | `ob_get_status(bool $full_status = false): array` | Status of the active buffer (or an empty array without one): `name`, `type`, `flags`, `level`, `chunk_size`, `buffer_size`, `buffer_used`. With `$full_status = true`, one entry per nesting level |
 | `flush()` | `flush(): void` | Writes are already unbuffered, so `flush()` does nothing in a CLI program, where a later `header()` is still accepted as in PHP. Under `--web`'s `pool` and `request` models it sends the status and headers to the client before any body, as PHP's built-in server does, and a later `header()` reports headers already sent (the default `worker` model buffers the whole response). Like PHP's, it leaves the `ob_*` buffers alone |
 | `ob_implicit_flush()` | `ob_implicit_flush(bool $enable = true): bool` | Stores the flag and returns `true`. Semantically inert: elephc terminal writes are unbuffered syscalls, so implicit flushing is always effectively on |
-| `ob_list_handlers()` | `ob_list_handlers(): array` | One `"default output handler"` entry per active buffer level |
+| `ob_list_handlers()` | `ob_list_handlers(): array` | One entry per active buffer level: the handler's name as `ob_get_status()` reports it (`C::m` for a method-backed closure such as `(new C)->m(...)`), or `"default output handler"` for a buffer started without a callback |
 
 ```php
 <?php

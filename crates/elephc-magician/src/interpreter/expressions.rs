@@ -29,7 +29,8 @@ pub(in crate::interpreter) use owned::{copy_scope_value, eval_output_expr, eval_
 
 pub(in crate::interpreter) use evaluation::{
     eval_array_access_object_matches, eval_array_get_result, eval_binary_result, eval_cast_value,
-    eval_dynamic_class_name, eval_dynamic_member_name, eval_match_expr,
+    eval_dynamic_class_name, eval_dynamic_member_name, eval_match_expr, eval_refuse_directory_new,
+    eval_refuse_directory_reflection_new,
 };
 use evaluation::*;
 
@@ -163,6 +164,7 @@ fn eval_expr_with_result_ownership(
         EvalExpr::DynamicNewObject { class_name, args } => {
             with_eval_operands(&[class_name], context, scope, values, |receiver, context, scope, values| {
                 let class_name = eval_dynamic_class_name(receiver[0], context, values)?;
+                eval_refuse_directory_new(&class_name, context, values)?;
                 let modes = CallArgumentModes::for_constructor(&class_name, context);
                 with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |arguments, context, scope, values| {
                     eval_new_object_result(&class_name, arguments, context, scope, values)
@@ -287,6 +289,7 @@ fn eval_expr_with_result_ownership(
         } => eval_namespaced_const_fetch(name, fallback_name, context, values),
         EvalExpr::NewObject { class_name, args } => {
             let class = eval_new_object_class_name(class_name, context).unwrap_or_else(|_| class_name.clone());
+            eval_refuse_directory_new(&class, context, values)?;
             let modes = CallArgumentModes::for_constructor(&class, context);
             with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |arguments, context, scope, values| {
                 let class_name = eval_new_object_class_name(class_name, context)?;

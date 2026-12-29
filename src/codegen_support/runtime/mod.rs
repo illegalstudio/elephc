@@ -80,6 +80,12 @@ pub(crate) use strings::MB_STRIPOS_BAD_OFFSET;
 mod system;
 /// The data word `getopt()` leaves its `$rest_index` in.
 pub(crate) use system::GETOPT_REST_INDEX;
+/// The selectors `__rt_script_identity` takes for `getmyuid()`, `getmygid()`, `getmyinode()`
+/// and `getlastmod()`.
+pub(crate) use system::{SCRIPT_GID, SCRIPT_INODE, SCRIPT_MTIME, SCRIPT_UID};
+/// The statuses of `__rt_time_sleep_until` the lowering turns into diagnostics, and php-src's
+/// ceiling for its target.
+pub(crate) use system::{SLEEP_UNTIL_CEILING, SLEEP_UNTIL_PAST, SLEEP_UNTIL_RANGE};
 pub(crate) use system::{ini_parse_env, PARSE_INI_CORE, PARSE_INI_FILE};
 pub(crate) use system::{
     FLAG_BOX, FLAG_RETURN, HIGHLIGHT, HIGHLIGHT_RELEASE_FN, HIGHLIGHT_SCAN_FN, KIND_FILE, KIND_SHOW,
@@ -142,7 +148,7 @@ pub(crate) use system::STACK_LIMIT_SYMBOL;
 pub(crate) use system::TICK_WORDS;
 pub(crate) use system::{
     MAX_TIMEOUT_SECONDS as TIME_LIMIT_MAX_SECONDS, MODE_PROF as TIME_LIMIT_MODE_PROF,
-    MODE_VIRTUAL as TIME_LIMIT_MODE_VIRTUAL, TIME_LIMIT_WORDS,
+    MODE_VIRTUAL as TIME_LIMIT_MODE_VIRTUAL, TIME_LIMIT_DEFER_HOOK, TIME_LIMIT_WORDS,
 };
 /// PHP's startup `LC_CTYPE` (`__rt_startup_locale`), selected once by each process entry.
 pub(crate) use system::emit_startup_locale_call;

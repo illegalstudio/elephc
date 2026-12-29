@@ -329,6 +329,14 @@ tools/lib/libelephc_web.a
    is set.
 5. `target/debug` and `target/release`, relative to the **current directory**.
 
+A [bridge bundle](cli-reference.md#bridge-bundle-commands) installed with
+`elephc bridges fetch` joins this search, and a build never downloads one. When
+the build target is not the host, the `lib/` directory of that target's bundle
+is searched before step 2, because the directories next to the binary hold host
+archives. For the host target it is searched last, after step 5. An
+`ELEPHC_<NAME>_LIB_DIR` override still replaces the whole search, the bundle
+included.
+
 Run from an elephc source checkout, a missing archive is built on demand, which
 is why this never comes up during development. A relocated binary has no
 checkout to build from, so it reports what it wanted and where it looked:

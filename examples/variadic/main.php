@@ -93,3 +93,8 @@ foreach ($merged_config as $key => $value) {
     echo $key . "=" . $value . " ";
 }
 echo "\n";
+
+// Spread into variadic builtins: each element is its own argument
+$row = ["Ada", 36];
+printf("%s is %d\n", ...$row);
+var_dump(...$row);

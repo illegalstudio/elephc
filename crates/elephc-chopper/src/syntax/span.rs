@@ -349,6 +349,12 @@ impl Span {
         self.line != 0 && self.line < SYNTHETIC_LINE_BASE
     }
 
+    /// The line a message may name: 0, PHP's own answer for an internal caller, when the node
+    /// was built by the compiler. A synthetic number depends on what the process built before.
+    pub fn reported_line(self) -> u32 {
+        if self.is_from_source() { self.line } else { 0 }
+    }
+
     /// Can this span single out ONE node?
     ///
     /// A `dummy()` cannot: every node built without a source location shares it, so anything
@@ -421,6 +427,14 @@ mod tests {
             Span::synthetic().line > concurrent_span.line,
             "restoring thread-local IDs must preserve another thread's synthetic span"
         );
+    }
+
+    /// Only a node of the program's own source names its line in a message.
+    #[test]
+    fn a_built_node_reports_line_zero() {
+        assert_eq!(Span::new(7, 3).reported_line(), 7);
+        assert_eq!(Span::synthetic().reported_line(), 0);
+        assert_eq!(Span::dummy().reported_line(), 0);
     }
 
     /// Spans are embedded in every token and AST node and flow through the

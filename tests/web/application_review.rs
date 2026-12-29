@@ -537,3 +537,42 @@ Elephc\Web\Worker::register(new Application());
     assert_eq!(body(&addr, "/"), "1:4");
     assert_eq!(body(&addr, "/"), "2:0");
 }
+
+/// The contract's classes are ordinary PHP classes, so a closure may take one as its scope.
+#[test]
+fn web_application_review_contract_classes_are_ordinary_classes() {
+    let fixture = Fixture(make_test_dir("web_application_review_contract_classes"));
+    let binary = application(&fixture, r#"<?php
+class Application implements Elephc\Web\WorkerApplication {
+    public function handle(Elephc\Web\Request $request): void {
+        $read = Closure::bind(function (): string { return $this->path; }, $request, \Elephc\Web\Request::class);
+        echo $read();
+    }
+    public function shutdown(): void {}
+}
+Elephc\Web\Worker::register(new Application());
+"#);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&binary, &addr, "1");
+    assert_eq!(body(&addr, "/bound"), "/bound");
+}
+
+/// The adapter calls `handle()` from compiler-built code, so the frame reports line 0 rather than
+/// the internal position of that call, which is no line of the program.
+#[test]
+fn web_application_review_backtrace_names_no_internal_position() {
+    let fixture = Fixture(make_test_dir("web_application_review_backtrace_line"));
+    let binary = application(&fixture, r#"<?php
+class Application implements Elephc\Web\WorkerApplication {
+    public function handle(Elephc\Web\Request $_request): void {
+        foreach (debug_backtrace() as $frame) { echo $frame['function'], ':', $frame['line'], ' '; }
+        echo substr_count((new Exception('trace'))->getTraceAsString(), '.php(0): ');
+    }
+    public function shutdown(): void {}
+}
+Elephc\Web\Worker::register(new Application());
+"#);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&binary, &addr, "1");
+    assert_eq!(body(&addr, "/"), "handle:0 dispatch:0 2");
+}

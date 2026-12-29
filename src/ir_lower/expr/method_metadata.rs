@@ -193,6 +193,33 @@ pub(super) fn class_method_return_arg_alias(
     )
 }
 
+/// Returns whether a receiver typed `class_name` can run another body for `method_key` than that
+/// class's own, so only a descriptor bound to the runtime class knows the target.
+///
+/// A private method is bound by its declaring class, so no descendant replaces it. Object
+/// variance lets a generic receiver hold a sibling instantiation, which has its own bodies.
+pub(super) fn instance_method_is_overridden(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    method_key: &str,
+) -> bool {
+    let class_name = class_name.trim_start_matches('\\');
+    let Some(info) = ctx.classes.get(class_name) else {
+        return false;
+    };
+    if info.method_visibilities.get(method_key) == Some(&Visibility::Private) {
+        return false;
+    }
+    if !crate::generics::dispatch::has_fixed_instantiation(class_name) {
+        return true;
+    }
+    let own = info.method_impl_classes.get(method_key);
+    ctx.classes.iter().any(|(candidate, candidate_info)| {
+        candidate_info.method_impl_classes.get(method_key) != own
+            && is_same_or_descendant_class(ctx, candidate, class_name)
+    })
+}
+
 /// Returns a class/interface method signature, preferring the implementing class metadata.
 pub(super) fn class_method_signature<'a>(
     ctx: &'a LoweringContext<'_, '_>,

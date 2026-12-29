@@ -363,9 +363,10 @@ leaked block and byte totals), not guarantees.
 ## Differences from PHP
 
 - SimpleXML `++` and `--` replace a local object value with a number. Typed
-  by-reference parameters and static locals are rejected at compile time because
-  their storage cannot change to the numeric representation. Copy the object
-  into a plain local before applying the counter operator.
+  by-reference parameters and static locals initialized with the object are
+  rejected at compile time because their storage cannot change to the numeric
+  representation. Copy the object into a plain local before applying the counter
+  operator.
 - SimpleXML URL inputs are buffered before parsing. Registered wrapper close
   callbacks run after reading, before parser diagnostics are dispatched. External
   DTDs and entities use libxml2's native file loader, so PHP stream wrappers apply

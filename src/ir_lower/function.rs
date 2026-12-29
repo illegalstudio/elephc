@@ -2345,6 +2345,8 @@ fn lower_body_into_function(
     ctx.builder.prune_untracked_release_local_slot_ops();
     // Pointer by-reference bindings need a pointer-word slot, which only the final storage shows.
     ctx.refuse_pointer_reference_bindings();
+    // A typed by-reference parameter likewise needs a slot no statement of the body boxed.
+    ctx.refuse_boxed_typed_reference_bindings();
     // Likewise, erase provisional releases for concrete local loads unless a
     // later store widened their final frame slot to Mixed (issue #538).
     ctx.builder.prune_borrowed_local_load_release_ops();
@@ -2694,6 +2696,44 @@ pub(crate) fn eir_signature_with_php_param_contracts(
         };
     }
     eir_signature
+}
+
+/// Returns a user function's signature with the parameter storage its call sites must produce.
+///
+/// The checker specializes an untyped by-value parameter from the calls it has seen, but the
+/// compiled body receives it as a boxed Mixed cell (`eir_signature_with_php_param_contracts`).
+/// Arguments have to be coerced to that cell, not to the specialized type: a recursive
+/// `depth($v)` whose `mixed` value was unboxed to the `array` an outer call passes handed the
+/// body an integer as an array pointer. Method tables are normalized before lowering
+/// (`program::metadata::normalize_method_map_for_eir`); this is the same rule for functions.
+///
+/// Only parameters change. The return type stays the checker's, because callers derive their
+/// view of it with `types::dynamic_params::caller_visible_return_type`.
+pub(crate) fn user_function_call_signature(
+    name: &str,
+    signature: &FunctionSig,
+    callable_param_sigs: &std::collections::HashMap<(String, String), FunctionSig>,
+) -> FunctionSig {
+    let mut call_signature = signature.clone();
+    for (index, (param_name, php_type)) in call_signature.params.iter_mut().enumerate() {
+        let declared = signature.declared_params.get(index).copied().unwrap_or(false);
+        let by_ref = signature.ref_params.get(index).copied().unwrap_or(false);
+        let variadic = signature.variadic.as_deref() == Some(param_name.as_str());
+        if !declared
+            && !by_ref
+            && !variadic
+            && !preserve_untyped_eir_param_contract(
+                name,
+                index,
+                param_name,
+                php_type,
+                callable_param_sigs,
+            )
+        {
+            *php_type = PhpType::Mixed;
+        }
+    }
+    call_signature
 }
 
 /// Boxes declared object-reference parameters while retaining their source type metadata.
@@ -3128,6 +3168,19 @@ fn direct_closure_return_expr_type(
             return php_type.clone();
         }
     }
+    // The syntactic fallback answers `int` for a step and truncated a float operand.
+    if let ExprKind::PreIncrement(name)
+    | ExprKind::PostIncrement(name)
+    | ExprKind::PreDecrement(name)
+    | ExprKind::PostDecrement(name) = &expr.kind
+    {
+        let operand = captures
+            .iter()
+            .find(|(capture_name, _, _)| capture_name == name)
+            .map(|(_, ty, _)| ty)
+            .or_else(|| params.iter().find(|(param_name, _)| param_name == name).map(|(_, ty)| ty));
+        return crate::ir_lower::expr::step_result_type(expr, operand.unwrap_or(&PhpType::Mixed));
+    }
     if let ExprKind::BinaryOp { left, op, right } = &expr.kind {
         let left_ty = direct_closure_return_expr_type(left, captures, params, ctx);
         let right_ty = direct_closure_return_expr_type(right, captures, params, ctx);
@@ -3180,7 +3233,68 @@ fn direct_closure_return_expr_type(
             }
         }
     }
-    crate::types::checker::infer_expr_type_syntactic(expr)
+    guessed_closure_return_expr_type(expr, captures, params, ctx)
+        .unwrap_or_else(|| crate::types::checker::infer_expr_type_syntactic(expr))
+}
+
+/// Types the closure return shapes that `infer_expr_type_syntactic` cannot see into.
+///
+/// That function ends in `_ => Int`, so a read or an update it does not recognize came back as
+/// an integer whatever it held: `return $x = 2.5;` returned `int(2)`, and `return $names[0];`
+/// returned `int(0)`. A shape is given a concrete type here only when its storage is known.
+/// Otherwise it is boxed `Mixed`, which holds any PHP value. `None` means that the syntactic
+/// answer is a real one.
+fn guessed_closure_return_expr_type(
+    expr: &crate::parser::ast::Expr,
+    captures: &[(String, PhpType, bool)],
+    params: &[(String, PhpType)],
+    ctx: &LoweringContext<'_, '_>,
+) -> Option<PhpType> {
+    match &expr.kind {
+        // Negating the smallest int promotes it to a float, so only a float or a literal operand
+        // has one static answer.
+        ExprKind::Negate(inner) => {
+            Some(match direct_closure_return_expr_type(inner, captures, params, ctx) {
+                PhpType::Float => PhpType::Float,
+                PhpType::Int if matches!(inner.kind, ExprKind::IntLiteral(_)) => PhpType::Int,
+                _ => PhpType::Mixed,
+            })
+        }
+        ExprKind::ArrayAccess { array, .. } => {
+            Some(match direct_closure_return_expr_type(array, captures, params, ctx) {
+                // A buffer read never yields null, and a record element is its raw address.
+                PhpType::Buffer(element) => match *element {
+                    PhpType::Packed(record) => PhpType::Pointer(Some(record)),
+                    element => element,
+                },
+                PhpType::Array(element) | PhpType::AssocArray { value: element, .. }
+                    if matches!(*element, PhpType::Pointer(_) | PhpType::Buffer(_)) =>
+                {
+                    *element
+                }
+                PhpType::Str => PhpType::Str,
+                // A missing element reads as null, which no unboxed slot can hold.
+                _ => PhpType::Mixed,
+            })
+        }
+        ExprKind::StaticPropertyAccess { receiver, property } => {
+            let ty = crate::ir_lower::expr::static_property_result_type(ctx, receiver, property, expr);
+            // A slot that only ever holds null is boxed, like a returned `null` literal.
+            Some(if matches!(ty, PhpType::Void | PhpType::Never) { PhpType::Mixed } else { ty })
+        }
+        ExprKind::ConstRef(name) => ctx.constant_value(name.as_str()).map(|(value, _)| {
+            let value = crate::parser::ast::Expr::new(value, expr.span);
+            direct_closure_return_expr_type(&value, captures, params, ctx)
+        }),
+        ExprKind::Assignment { .. }
+        | ExprKind::PropertyAccess { .. }
+        | ExprKind::DynamicPropertyAccess { .. }
+        | ExprKind::NewDynamic { .. }
+        | ExprKind::Cast { target: crate::parser::ast::CastType::Object, .. } => {
+            Some(PhpType::Mixed)
+        }
+        _ => None,
+    }
 }
 
 /// Returns literal storage for a closure return, resolving elements and spread keys
@@ -3269,6 +3383,17 @@ fn direct_closure_return_array_item_type(
     // `ExprKind::Null` arm decides.
     if matches!(item.kind, ExprKind::Null) {
         return PhpType::Mixed;
+    }
+    // A literal slot takes the element type of the container it reads, as
+    // `array_literal_element_type_for_ir` decides while lowering the body.
+    if let ExprKind::ArrayAccess { array, .. } = &item.kind {
+        if let PhpType::Array(element) | PhpType::AssocArray { value: element, .. } =
+            direct_closure_return_expr_type(array, captures, params, ctx)
+        {
+            if !matches!(*element, PhpType::Void | PhpType::Never) {
+                return crate::ir_lower::expr::ir_array_storage_type(*element);
+            }
+        }
     }
     crate::ir_lower::expr::ir_array_storage_type(direct_closure_return_expr_type(
         item,
