@@ -2015,6 +2015,7 @@ The runtime data layer is split into fixed shared data, user-program data, and d
 - `_rt_tempnam_*` - `tempnam()` notice and error texts, the `/tmp` fallback directory, and path fragments
 - `_std_streams_marked`, `_fd_slot_sink` - the once flag that marks descriptors 0-2 as `php://` streams, and the scratch entry per-descriptor tables return for synthetic fds
 - `_elephc_proc_release_fn` - `elephc_proc_release`'s address, published by `proc_open()` so the shared resource destructor can reap a dropped process without naming the bridge
+- `_directory_class_id` - the class id `__rt_dir` stamps into the `Directory` object it allocates; `-1` when the program cannot reach `Directory`
 - `_ffi_cdata_class_id`, `_ffi_cdata_type_name_offset`, `_ffi_ctype_class_id`, `_ffi_ctype_type_name_offset` - the `FFI\CData`/`FFI\CType` class ids and hidden type-name slot offsets `var_dump()` uses to print `FFI\CData:<C type>`; `(-1, 0)` without FFI
 - `_json_true`, `_json_false`, `_json_null` — JSON keyword strings (4, 5, and 4 bytes) used by `json_encode` for boolean and null values
 - `_json_int_max_str`, `_json_int_min_str` — decimal threshold strings used by `JSON_BIGINT_AS_STRING`
@@ -2133,7 +2134,9 @@ Static variables persist their value across calls to the same function. Each sta
 .comm _static_counter_count_init, 8, 3 ; 8-byte init flag (0 = uninitialized)
 ```
 
-The naming pattern is `_static_FUNCNAME_VARNAME`. The init flag ensures the initial value expression is evaluated only on the first call. At function epilogue, variables marked as static are saved back to their BSS storage.
+The naming pattern is `_static_FUNCNAME_VARNAME`. The init flag ensures the initial value expression is evaluated only on the first call. Reads and writes of the variable go directly to its BSS storage.
+
+A static that its function uses as a reference (`$r = &$n`, a by-reference argument or capture, `unset($n)`, …) needs storage that other names can share and that outlives each of them. Its symbol then holds one owning pointer to a managed reference cell with a boxed `Mixed` payload, and the variable is an ordinary local that every call binds to that cell with an owner of its own. `src/types/static_local_references.rs` selects these statics for both the type checker and EIR lowering. Program exit and the web request reset release the symbol's share of the cell.
 
 ### Static properties (`ClassName::$prop`)
 

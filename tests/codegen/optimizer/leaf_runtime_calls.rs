@@ -17,7 +17,7 @@ fn function_asm(source: &str, name: &str) -> String {
     let path = dir.join("main.php");
     fs::write(&path, source).unwrap();
     let mut command = elephc_cli_command(&dir);
-    command.arg("--emit-asm");
+    command.arg("--emit-asm").arg("--source-map");
     let output = command.arg(&path).output().unwrap();
     assert!(
         output.status.success(),

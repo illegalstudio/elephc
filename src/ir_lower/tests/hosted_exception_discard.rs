@@ -48,6 +48,7 @@ function discard_pending(array $value): int {
                 true,
                 false,
                 WebIsolation::Worker,
+                true, // emit_source_markers
             )
             .unwrap()
             .asm
@@ -128,6 +129,7 @@ function catch_replacement(array $value): void {
                 true,
                 false,
                 WebIsolation::Worker,
+                true, // emit_source_markers
             )
             .unwrap()
             .asm
@@ -198,6 +200,7 @@ function chain_pending(array $value): void {
                 true,
                 false,
                 WebIsolation::Worker,
+                true, // emit_source_markers
             )
             .unwrap()
             .asm

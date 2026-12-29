@@ -132,3 +132,14 @@ class SharedRequestState
 $sharedStatus = &SharedRequestState::$status;
 eval('function updateSharedStatus(&$status) { $status = "published"; } updateSharedStatus(SharedRequestState::$status);');
 echo $sharedStatus, "\n"; // published
+
+// --- A static local is a reference to storage that outlives the call ---
+function nextTicket(): int
+{
+    static $last = 100;
+    $counter = &$last;
+    $counter++;                  // writes through to the static
+    unset($last);                // detaches the name only
+    return $counter;
+}
+echo nextTicket(), ", ", nextTicket(), "\n"; // 101, 102

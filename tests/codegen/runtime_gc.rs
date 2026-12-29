@@ -23,11 +23,14 @@ mod borrowed_numeric;
 mod print_r_capture;
 #[path = "runtime_gc/owned_tostring.rs"]
 mod owned_tostring;
+#[path = "runtime_gc/invoker_stringable_arguments.rs"]
+mod invoker_stringable_arguments;
 #[path = "runtime_gc/borrowed_string_reads.rs"]
 mod borrowed_string_reads;
 mod shared_property_reads;
 mod foreach_hash_scalars;
 mod global_return_owners;
+mod global_array_references;
 mod xml_mixed_append;
 mod shared_property_writes;
 mod native_raw_property_guards;
@@ -73,6 +76,8 @@ mod guarded_interface_mutations;
 mod large_unary_string_results;
 #[path = "runtime_gc/static_local_initializers.rs"]
 mod static_local_initializers;
+#[path = "runtime_gc/static_local_references.rs"]
+mod static_local_references;
 #[path = "runtime_gc/ini_lookup_arguments.rs"]
 mod ini_lookup_arguments;
 #[path = "runtime_gc/memory_limit_runtime.rs"]
@@ -247,6 +252,8 @@ mod capture_view_owners;
 mod descriptor_reference_args;
 #[path = "runtime_gc/typed_reference_storage.rs"]
 mod typed_reference_storage;
+#[path = "runtime_gc/null_into_scalar_local.rs"]
+mod null_into_scalar_local;
 mod descriptor_callable_owners;
 mod descriptor_unpack_keys;
 mod descriptor_variadic_container;

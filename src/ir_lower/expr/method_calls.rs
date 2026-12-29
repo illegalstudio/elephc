@@ -430,7 +430,7 @@ pub(super) fn lower_method_call(
         return lower_nullable_regular_method_call(ctx, object, method, args, expr);
     }
     if op == Op::MethodCall && is_reflection_class_new_instance_call(ctx, object.value, method) {
-        return lower_reflection_class_new_instance(ctx, Some(object_expr), object, args, expr);
+        return lower_reflection_class_new_instance(ctx, Some(object_expr), object, args, false, expr);
     }
     if op == Op::MethodCall && is_reflection_class_new_instance_args_call(ctx, object.value, method)
     {

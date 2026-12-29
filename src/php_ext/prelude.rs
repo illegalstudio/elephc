@@ -82,6 +82,10 @@ macro_rules! declare_params {
     }};
 }
 
+/// The generated function that prepares the engine before any extension starts. The wrappers call
+/// it, and so does a `--web` server's process entry.
+pub const SETUP_FN: &str = "__elephc_php_ext_setup";
+
 /// The inventory group the declarations are recorded under, for pruning.
 pub const PRELUDE_GROUP: &str = "php_ext";
 
@@ -400,7 +404,7 @@ fn setup_helper(ini: &[(String, String)]) -> Stmt {
     for (directive, value) in ini {
         body.push(s_expr(call("elephc_php_ext_ini", vec![e_str(directive), e_str(value)])));
     }
-    function("__elephc_php_ext_setup").returns(TypeExpr::Void).body(body).build()
+    function(SETUP_FN).returns(TypeExpr::Void).body(body).build()
 }
 
 /// The helpers every wrapper shares: argument transfer, invocation with
@@ -973,7 +977,7 @@ fn throwable_class(
     {
         let module = call(&extension.record.module_accessor(), vec![]);
         let mut create = Vec::new();
-        create.push(s_expr(call("__elephc_php_ext_setup", vec![])));
+        create.push(s_expr(call(SETUP_FN, vec![])));
         create.push(s_assign("__elephc_object", call("elephc_php_ext_object_new", vec![module, e_str(&class.name)])));
         create.push(s_if(strict_eq(e_var("__elephc_object"), e_int(0)), vec![s_expr(call("exit", vec![e_int(255)]))], vec![], None));
         create.push(set_table_slot(e_var("__elephc_object")));
@@ -1915,7 +1919,7 @@ fn wrapper_class(
     // gets one.
     let module = call(&extension.record.module_accessor(), vec![]);
     let mut create = Vec::new();
-    create.push(s_expr(call("__elephc_php_ext_setup", vec![])));
+    create.push(s_expr(call(SETUP_FN, vec![])));
     create.push(s_assign("__elephc_object", call("elephc_php_ext_object_new", vec![module, e_str(&class.name)])));
     create.push(s_if(strict_eq(e_var("__elephc_object"), e_int(0)), vec![s_expr(call("exit", vec![e_int(255)]))], vec![], None));
     create.push(set_table_slot(e_var("__elephc_object")));
@@ -2437,7 +2441,7 @@ fn plan_wrapper(
     let call_var = || e_var("__elephc_call");
     let fixed_count = plan.fixed.len() as i64;
     let mut body = Vec::new();
-    body.push(s_expr(call("__elephc_php_ext_setup", vec![])));
+    body.push(s_expr(call(SETUP_FN, vec![])));
     let on_object = matches!(callee, Callee::Method { is_static: false, .. });
     if on_object {
         body.push(s_assign("__elephc_this", e_method_call(e_this(), OBJECT_METHOD, vec![])));

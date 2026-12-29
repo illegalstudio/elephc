@@ -165,6 +165,9 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     abi::emit_call_label(emitter, "__rt_time_limit_release");
     abi::emit_call_label(emitter, "__rt_assert_reset");
     abi::emit_call_label(emitter, "__rt_highlight_release");
+    // php-src closes the system logger a request opened, and frees the `openlog()` prefix,
+    // after the request's last destructors: the cycles collected above may still log.
+    abi::emit_call_label(emitter, "__rt_syslog_release");
     // `{main}` binds the startup `assert.callback` again for each request, and the previous
     // binding lives in the heap arena reset below: release it while its pointers are valid.
     abi::emit_call_label(emitter, "__rt_assert_callback_release_startup");
@@ -743,7 +746,12 @@ fn emit_static_local_reset(
     abi::emit_branch_if_int_result_zero(emitter, &skip_label);
 
     if !forget {
-        emit_release_symbol_value(emitter, &record.symbol, &ty);
+        if record.is_ref_cell {
+            abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), &record.symbol, 0);
+            abi::emit_call_label(emitter, "__rt_reference_cell_release");
+        } else {
+            emit_release_symbol_value(emitter, &record.symbol, &ty);
+        }
     }
     // Zero the 16-byte value slot and the init marker so the initializer re-runs.
     abi::emit_store_zero_to_symbol(emitter, &record.symbol, 0);

@@ -6,8 +6,9 @@
 //! - `cargo test` through Rust's test harness.
 //!
 //! Key details:
-//! - Appending trailing optional parameters is accepted (see the codegen suite
-//!   `oop/optional_parameter_widening.rs`); every inherited position must still match exactly.
+//! - Appending trailing optional parameters and making a required parameter optional are
+//!   accepted (see the codegen suite `oop/optional_parameter_widening.rs`); an inherited
+//!   optional parameter must stay optional.
 //! - Static overrides and appended variadics stay rejected: elephc does not bridge them yet.
 
 use super::*;
@@ -109,5 +110,75 @@ fn test_error_widening_static_override_is_not_supported() {
     expect_error(
         "<?php class P { public static function f($a) {} } class C extends P { public static function f($a, $b = 1) {} }",
         "Cannot change parameter count when overriding static method: C::f",
+    );
+}
+
+/// An optional parameter may not become required, in every place a signature is compared.
+#[test]
+fn test_error_optional_parameter_cannot_become_required() {
+    expect_error(
+        "<?php class P { public function f($a = 1) {} } class C extends P { public function f($a) {} }",
+        "Cannot change optional parameter layout when overriding method: C::f",
+    );
+    expect_error(
+        "<?php class P { public static function f(int $a = 1) {} } class C extends P { public static function f(int $a) {} }",
+        "Cannot change optional parameter layout when overriding static method: C::f",
+    );
+    expect_error(
+        "<?php interface I { public function f(int $a = 1); } class C implements I { public function f(int $a) {} }",
+        "Cannot change optional parameter layout when implementing interface method: C::f",
+    );
+    expect_error(
+        "<?php interface I { public function f(int $a = 1); } interface J extends I { public function f(int $a); }",
+        "Cannot change optional parameter layout when redeclaring interface method: J::f",
+    );
+    expect_error(
+        "<?php interface I { public function f(int $a); } interface J { public function f(int $a = 1); } interface K extends I, J {}",
+        "Cannot change optional parameter layout when combining interface parent method: K::f",
+    );
+}
+
+/// Gaining one default does not excuse losing another.
+#[test]
+fn test_error_mixed_optional_changes_are_rejected() {
+    expect_error(
+        "<?php class P { public function f($a, $b = 1) {} } class C extends P { public function f($a = 1, $b) {} }",
+        "Cannot change optional parameter layout when overriding method: C::f",
+    );
+}
+
+/// A newly optional scalar must still accept the parameter type it replaces.
+#[test]
+fn test_error_newly_optional_parameter_cannot_narrow_its_type() {
+    expect_error(
+        "<?php class P { public function f(string $a) {} } class C extends P { public function f(int $a = 3) {} }",
+        "Cannot narrow parameter $a from string to int when overriding method: C::f",
+    );
+    expect_error(
+        "<?php interface I { public function f(?int $a); } class C implements I { public function f(int $a = 3) {} }",
+        "Cannot narrow parameter $a from int|null to int when implementing interface method: C::f",
+    );
+}
+
+/// The same holds for a union, whose boxed storage alone would look compatible.
+#[test]
+fn test_error_newly_optional_union_cannot_narrow_its_type() {
+    for (parent, child) in [
+        ("mixed", "int|string $a = 3"), ("int|string|null", "int|string $a = 3"),
+        ("array", "?string $a = null"), ("mixed", "?int $a = null"),
+    ] {
+        expect_error(
+            &format!("<?php class P {{ public function f({parent} $a) {{}} }} class C extends P {{ public function f({child}) {{}} }}"),
+            "Cannot narrow parameter $a from",
+        );
+    }
+}
+
+/// A static method has no adapter, so a newly optional parameter must keep its storage.
+#[test]
+fn test_error_static_optional_parameter_cannot_change_storage() {
+    expect_error(
+        "<?php class P { public static function f(int $a) {} } class C extends P { public static function f(?int $a = null) {} }",
+        "Cannot change optional parameter layout when overriding static method: C::f",
     );
 }

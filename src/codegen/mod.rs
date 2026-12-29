@@ -285,6 +285,7 @@ pub fn generate_user_asm_from_ir(
         true,
         false,
         WebIsolation::Worker,
+        true, // emit_source_markers
     )
 }
 
@@ -311,6 +312,7 @@ pub fn generate_user_asm_from_ir_with_options(
     regalloc_linear: bool,
     web: bool,
     web_isolation: WebIsolation,
+    emit_source_markers: bool,
 ) -> Result<String> {
     generate_user_asm_from_ir_with_options_and_features(
         module,
@@ -325,6 +327,7 @@ pub fn generate_user_asm_from_ir_with_options(
         regalloc_linear,
         web,
         web_isolation,
+        emit_source_markers,
     )
     .map(|output| output.asm)
 }
@@ -339,6 +342,24 @@ pub struct GeneratedUserAsm {
     pub object_clone: bool,
     /// Whether generated wrappers reference the `addcslashes()` runtime helper.
     pub addcslashes: bool,
+    /// Whether generated wrappers box a `popen()` pipe resource.
+    pub popen_resource: bool,
+    /// Whether generated wrappers box an `opendir()`/`dir()` directory resource.
+    pub directory_resource: bool,
+}
+
+impl GeneratedUserAsm {
+    /// Adds the runtime families the generated wrappers need to `features`, the module's own.
+    ///
+    /// The runtime object is built from the result, so every caller that links this assembly
+    /// (the pipeline and the test harness) merges through here rather than field by field.
+    pub fn add_runtime_features(&self, features: &mut crate::codegen_support::RuntimeFeatures) {
+        features.handler_state |= self.handler_state;
+        features.object_clone |= self.object_clone;
+        features.addcslashes |= self.addcslashes;
+        features.popen_resource |= self.popen_resource;
+        features.directory_resource |= self.directory_resource;
+    }
 }
 
 /// Generates user assembly while preserving dependencies discovered after module EIR lowering.
@@ -356,6 +377,7 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
     regalloc_linear: bool,
     web: bool,
     web_isolation: WebIsolation,
+    emit_source_markers: bool,
 ) -> Result<GeneratedUserAsm> {
     // Function emission and the metadata tables ask for the referenced-class set many times;
     // it depends only on `module`, so it is computed once for the whole generation.
@@ -371,6 +393,7 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
     // User bodies can contain host-boundary notifications in addition to the separately
     // generated runtime object, so they need the output profile before EIR lowering begins.
     emitter.phpext_output = emit == Emit::Phpext;
+    emitter.source_markers = emit_source_markers;
     if module.target.arch == Arch::X86_64 {
         emitter.emit_text_prelude();
     }
@@ -657,6 +680,8 @@ fn finalize_user_asm(
         handler_state: generated_runtime_features.handler_state,
         object_clone: generated_runtime_features.object_clone,
         addcslashes: generated_runtime_features.addcslashes,
+        popen_resource: generated_runtime_features.popen_resource,
+        directory_resource: generated_runtime_features.directory_resource,
     })
 }
 
