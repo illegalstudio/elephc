@@ -433,7 +433,10 @@ fn visit_expr(expr: &Expr, st: &mut State) {
         | ExprKind::ClassConstant { .. }
         | ExprKind::MagicConstant(_) => {}
         ExprKind::Print(inner) => visit_expr(inner, st),
-        ExprKind::Assignment { target, value, .. } => {
+        ExprKind::Assignment { target, value, prelude, .. } => {
+            for s in prelude {
+                visit_stmt(s, st);
+            }
             visit_expr(target, st);
             visit_expr(value, st);
         }

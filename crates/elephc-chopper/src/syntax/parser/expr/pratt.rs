@@ -108,7 +108,18 @@ fn parse_expr_bp_inner(
 ) -> Result<Expr, CompileError> {
     let validating = validation_only();
     let lhs_start = *pos;
-    let mut lhs = parse_prefix(tokens, pos)?;
+    // `match ($c) { 4 => [$a, $b] = $v }`: a destructuring assignment is an expression.
+    let destructuring = if validating {
+        None
+    } else {
+        crate::syntax::parser::stmt::parse_destructuring_assignment_expr(tokens, pos, |tokens, pos| {
+            parse_expr_bp(tokens, pos, 6)
+        })
+    };
+    let mut lhs = match destructuring {
+        Some(expression) => expression?,
+        None => parse_prefix(tokens, pos)?,
+    };
     // PHP needs parentheses around an increment/decrement result before a dereference:
     // `($o->p++)[0]` is valid, `$o->p++[0]` is not.
     let mut postfix_locked = false;

@@ -158,3 +158,59 @@ echo total([[1, 2], [3, 4]]);
     );
     assert_eq!(out, "1212|1234|3412|3434|12;34;14");
 }
+
+/// Verifies a destructuring assignment is an expression: a `match` arm, a nested assignment
+/// value, and `list()`/keyed/nested patterns all unpack and evaluate to the assigned array.
+#[test]
+fn test_destructuring_assignment_in_expression_position() {
+    let out = compile_and_run(
+        r#"<?php
+final class T {
+    public bool $u = false;
+    public ?string $v = 'x';
+    public function set(int $code): void {
+        match ($code) {
+            4 => [$this->u, $this->v] = [true, null],
+            default => null,
+        };
+        var_dump($this->u, $this->v);
+    }
+}
+(new T())->set(4);
+(new T())->set(1);
+function pick(int $c): void {
+    $r = match ($c) {
+        1 => [$a, $b] = [10, 20],
+        2 => list('k' => $a, 'j' => $b) = ['k' => 1, 'j' => 2],
+        default => [$a, [$b]] = [7, [8]],
+    };
+    echo $a, " ", $b, " ", json_encode($r), "\n";
+}
+pick(1); pick(2); pick(3);
+$x = [$p, $q] = [3, 4];
+echo $p, $q, json_encode($x), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(true)\nNULL\nbool(false)\nstring(1) \"x\"\n10 20 [10,20]\n1 2 {\"k\":1,\"j\":2}\n7 8 [7,[8]]\n34[3,4]\n"
+    );
+}
+
+/// An expression-position destructuring releases its hidden temporaries and the RHS.
+#[test]
+fn test_destructuring_assignment_expression_releases_values() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function row(int $i): array { return [str_repeat("a", 40 + $i), str_repeat("b", 50 + $i)]; }
+function run(int $i): int {
+    return match ($i % 2) {
+        0 => count([$first, $second] = row($i)) + strlen($first) + strlen($second),
+        default => strlen(([$third] = row($i))[1]),
+    };
+}
+for ($i = 0; $i < 4; $i++) { echo run($i), "|"; }
+"#);
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "92|51|96|53|", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

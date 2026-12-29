@@ -233,6 +233,12 @@ fn expr_contains_yield(expr: &Expr) -> bool {
         }
         ExprKind::NamedArg { value, .. } => expr_contains_yield(value),
         ExprKind::BufferNew { len, .. } => expr_contains_yield(len),
+        // A destructuring expression keeps its right-hand side in the prelude statements.
+        ExprKind::Assignment { target, value, prelude, .. } => {
+            prelude.iter().any(stmt_contains_yield)
+                || expr_contains_yield(target)
+                || expr_contains_yield(value)
+        }
         _ => false,
     }
 }
