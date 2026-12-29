@@ -63,7 +63,7 @@ function callNormalizedCast(int $key): void {
     $text = str_repeat('g', 3);
     for ($index = 0; $index < 2; $index++) {
         echo wrapNormalizedCast(trim((string)$text));
-        $text = $key == 99 ? 42 : @$values[$key];
+        $text = $key == 99 ? 'z' : @$values[$key];
     }
 }
 callNormalizedCast($argc + 5);
@@ -86,6 +86,51 @@ callNormalizedCast($argc + 5);
         assert!(function.instructions.iter().any(|inst| {
             inst.op == Op::ReleaseUnlessAliases && inst.operands == [copy, call.result.unwrap()]
         }), "{target}: the user call must settle the normalized cast's owner");
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    }
+}
+
+/// The same call when the loop may store an int or `null` into `$text`, whose slot is then boxed:
+/// the cast makes its own string, released once the trim view has its own owner, and the user
+/// call settles that owner.
+#[test]
+fn alias_calls_retire_boxed_string_cast_views_on_all_targets() {
+    use crate::ir::{Immediate, Op, RuntimeCallTarget, RuntimeFnId};
+    let source = r#"<?php
+function wrapBoxedCast(string $text): string { return '<' . $text . '>'; }
+function callBoxedCast(int $key): void {
+    $values = ['a'];
+    $text = str_repeat('g', 3);
+    for ($index = 0; $index < 2; $index++) {
+        echo wrapBoxedCast(trim((string)$text));
+        $text = $key == 99 ? 42 : @$values[$key];
+    }
+}
+callBoxedCast($argc + 5);
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = lower_for(source, target);
+        let function = module.functions.iter().find(|function| function.name == "callBoxedCast").unwrap();
+        let find = |wanted: &dyn Fn(&crate::ir::Instruction) -> bool| {
+            function.instructions.iter().position(wanted)
+        };
+        let trim = find(&|inst| inst.op == Op::RuntimeCall
+            && inst.immediate == Some(Immediate::RuntimeCall(
+                RuntimeCallTarget::Function(RuntimeFnId::Trim)))).expect("trim view");
+        let cast = function.instructions[trim].operands[0];
+        assert!(find(&|inst| inst.op == Op::Cast && inst.result == Some(cast)).is_some(), "{target}");
+        let view = function.instructions[trim].result.unwrap();
+        let persist = find(&|inst| inst.op == Op::StrPersist && inst.operands == [view])
+            .expect("the trim view gets its own owner");
+        let owner = function.instructions[persist].result.unwrap();
+        let release = find(&|inst| inst.op == Op::Release && inst.operands == [cast])
+            .expect("the cast is released");
+        let call = find(&|inst| inst.op == Op::Call && inst.operands.contains(&owner))
+            .expect("user call over the persisted view");
+        let result = function.instructions[call].result.unwrap();
+        let settle = find(&|inst| inst.op == Op::ReleaseUnlessAliases
+            && inst.operands == [owner, result]).expect("the user call settles the view's owner");
+        assert!(trim < persist && persist < release && release < call && call < settle, "{target}");
         crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
     }
 }

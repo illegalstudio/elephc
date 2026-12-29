@@ -30,6 +30,7 @@ mod borrowed_string_reads;
 mod shared_property_reads;
 mod foreach_hash_scalars;
 mod global_return_owners;
+mod global_array_references;
 mod xml_mixed_append;
 mod shared_property_writes;
 mod native_raw_property_guards;
@@ -247,6 +248,8 @@ mod capture_view_owners;
 mod descriptor_reference_args;
 #[path = "runtime_gc/typed_reference_storage.rs"]
 mod typed_reference_storage;
+#[path = "runtime_gc/null_into_scalar_local.rs"]
+mod null_into_scalar_local;
 mod descriptor_callable_owners;
 mod descriptor_unpack_keys;
 mod descriptor_variadic_container;

@@ -75,7 +75,8 @@ use crate::types::{
     ThrowAccessInfo, TypeEnv,
 };
 
-pub use inference::{infer_expr_type_syntactic, infer_return_type_syntactic};
+pub use inference::{follows_numeric_operand, infer_expr_type_syntactic, infer_return_type_syntactic};
+pub(crate) use loop_flow::type_may_be_null;
 pub(crate) use loop_storage::{loop_assigned_local_names, loop_null_assigned_local_names};
 pub(crate) use inference::closure_body_uses_this;
 pub(crate) use builtin_types::InterfaceDeclInfo;
@@ -212,6 +213,10 @@ pub(crate) struct Checker {
     /// Functions whose bodies call each function, keyed by callee. A re-specialization that
     /// changes the callee's return walks them again.
     pub function_return_readers: HashMap<String, BTreeSet<String>>,
+    /// Functions that read the provisional return of each function or include variant group
+    /// before its signature was complete, keyed by callee. They are walked again when the
+    /// completed return is another type.
+    pub placeholder_return_readers: HashMap<String, BTreeSet<String>>,
     /// Functions that read a return which changed while their own body was being walked.
     pub stale_in_flight_return_readers: HashSet<String>,
     /// Direct subclasses of every class, keyed by parent name, plus the `classes.len()` it was
@@ -687,6 +692,9 @@ pub(crate) struct Checker {
     /// and leave the existing hard "cannot reassign" error / no-marking behavior in place
     /// instead of rebinding-with-warning or marking-with-warning.
     pub strict_locals: bool,
+    /// The scalar type a local held before a `null` store retyped it, by scope and name.
+    /// Filled under `strict_locals` only, which still checks later stores against that scalar.
+    pub nulled_scalar_locals: HashMap<(String, String), PhpType>,
     /// Nesting depth of conditional statements (`if`/`switch`/loops/`try`/…) in the body being
     /// checked. Only depth 0 is straight-line code that unconditionally dominates everything
     /// after it, which is what makes a binding kill or re-bind safe to lower.

@@ -148,6 +148,8 @@ pub(crate) enum StaticCallableBinding {
     },
     InstanceMethod {
         object: Box<Expr>,
+        /// Static class of `object` when the callable was created; the local may change later.
+        class_name: String,
         method: String,
         signature: FunctionSig,
         direct_call: bool,
@@ -588,6 +590,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Checker-recorded stores into declared scalar locals that bind like a parameter
     /// (`CheckResult::typed_scalar_store_sites`), keyed by local name and value span.
     pub typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
+    /// Set while the assigned value of a static local that stores raw `int` elements is lowered.
+    pub(in crate::ir_lower) numeric_operands_stay_int: bool,
     /// Spans of the `unset()` ARGUMENTS whose local binding the CHECKER decided to kill
     /// (`CheckResult::local_bind_kill_sites`), each mapped to the SET of locals killed at that
     /// position. At one of these spans `unset_local` abandons the frame slot after releasing its
@@ -895,6 +899,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             loop_storage_types,
             string_incdec_locals,
             typed_scalar_store_sites,
+            numeric_operands_stay_int: false,
             bind_kill_sites,
             ref_detach_sites,
             retype_sites,
@@ -1601,6 +1606,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// Returns `true` if a local slot has already been declared for `name`.
     pub(crate) fn has_local_slot(&self, name: &str) -> bool {
         self.local_slots.contains_key(name)
+    }
+
+    /// Returns whether `expr` is stored with its operand's type (`-$x`, `+$x`, `$x++`) here, where
+    /// the syntactic answer is `int`.
+    pub(crate) fn follows_numeric_operand(&self, expr: &Expr) -> bool {
+        !self.numeric_operands_stay_int && crate::types::checker::follows_numeric_operand(expr)
     }
 
     /// Returns the declared scalar a store of the value at `site` into `$name` binds to, as the
@@ -3872,10 +3883,13 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .get(name)
                 .copied()
                 .unwrap_or(LocalKind::PhpLocal);
-            let clears_global = self.uses_global_storage(name, kind)
-                && !crate::superglobals::is_superglobal(name);
+            let uses_global = self.uses_global_storage(name, kind);
+            if uses_global {
+                self.detach_global_reference(name, span);
+            }
             let value = self.store_local(name, null, PhpType::Void, span);
-            if clears_global {
+            // Superglobals have no written marker to clear.
+            if uses_global && !crate::superglobals::is_superglobal(name) {
                 self.clear_global_written(name, span);
             }
             return value;
@@ -5948,6 +5962,53 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         );
     }
 
+    /// Drops a program global's share of its reference set before `unset` stores null in it.
+    pub(crate) fn detach_global_reference(&mut self, name: &str, span: Option<Span>) {
+        let data = self.intern_global_name(name);
+        self.emit_void(
+            Op::DetachGlobalReference,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            Op::DetachGlobalReference.default_effects(),
+            span,
+        );
+    }
+
+    /// Creates a hidden reference variable that shares the storage of a program global.
+    ///
+    /// The value of a program global lives in its symbol, never in the frame slot declared
+    /// under the same name, so binding or promoting `name` itself would leave the global out
+    /// of the new reference set. The alias owns a managed cell holding a share of the global's
+    /// persistent wrapper; the caller retires it with `release_ref_cell_owner`. Returns `None`
+    /// for a name without boxed global storage.
+    pub(crate) fn stage_global_reference_alias(
+        &mut self, name: &str, span: Option<Span>,
+    ) -> Option<String> {
+        if !self.local_uses_global_storage(name)
+            || self.extern_global_type(name).is_some()
+            || self.should_load_from_eval_scope(name)
+            || self.global_alias_type(name) != PhpType::Mixed
+        {
+            return None;
+        }
+        // PHP creates an undefined variable when a reference binds it, so later reads of the name
+        // must not take the undefined-variable path.
+        self.declare_local(name, PhpType::Mixed);
+        let (alias, _owner) = self.predeclare_returned_ref_cell_staging();
+        let global = self.intern_global_name(name);
+        let address = self.emit_value(
+            Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
+            PhpType::Pointer(None), Op::LoadGlobalRefCell.default_effects(), span,
+        );
+        let cell = self.emit_value(
+            Op::RuntimeCall, vec![address.value],
+            Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::ReferenceCellShareStorage)),
+            PhpType::Pointer(None), crate::ir_lower::effects_lookup::runtime_effects(), span,
+        );
+        self.adopt_returned_ref_cell_into(&alias, cell, PhpType::Mixed, span);
+        Some(alias)
+    }
+
     /// Reads a program-global symbol as a PHP `mixed` value.
     pub(crate) fn load_program_global(&mut self, name: &str, span: Span) -> LoweredValue {
         let data = self.intern_global_name(name);
@@ -6554,6 +6615,10 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::Getrusage
                         | crate::ir::RuntimeFnId::TimeNanosleep
                         | crate::ir::RuntimeFnId::TimeSleepUntil
+                        | crate::ir::RuntimeFnId::Chroot
+                        | crate::ir::RuntimeFnId::CliSetProcessTitle
+                        | crate::ir::RuntimeFnId::Openlog
+                        | crate::ir::RuntimeFnId::Syslog
                         | crate::ir::RuntimeFnId::ParseIniString
                         | crate::ir::RuntimeFnId::ParseIniFile
                         | crate::ir::RuntimeFnId::HighlightString

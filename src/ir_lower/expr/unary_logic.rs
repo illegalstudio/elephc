@@ -70,7 +70,7 @@ pub(super) fn lower_numeric_unary(
 
 /// Returns whether negating `operand` always yields an `int`: an integer literal other than
 /// `PHP_INT_MIN`. The checker types every other int negation `mixed` for that overflow.
-fn negation_cannot_overflow(operand: &Expr) -> bool {
+pub(super) fn negation_cannot_overflow(operand: &Expr) -> bool {
     matches!(operand.kind, ExprKind::IntLiteral(value) if value != i64::MIN)
 }
 

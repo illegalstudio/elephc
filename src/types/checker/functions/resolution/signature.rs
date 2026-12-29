@@ -37,6 +37,10 @@ impl Checker {
     /// The same happens when a recursive call passed types the walk's other parameters do not
     /// cover (`record_in_flight_param_types`). Each repetition widens a parameter towards
     /// `mixed`, or a callable parameter's record towards opaque, which bounds it too.
+    ///
+    /// Functions that read the provisional return type during the walk are walked again when the
+    /// final one differs. That can change this function's own return in turn, so the result is
+    /// the published type.
     pub(crate) fn resolve_function_signature(
         &mut self,
         name: &str,
@@ -60,7 +64,16 @@ impl Checker {
                 continue;
             }
             if self.promotable_view_denials_within(name) == denials {
-                return result;
+                let return_type = result?;
+                if !self.placeholder_return_readers.contains_key(name) {
+                    return Ok(return_type);
+                }
+                let placeholder = self.provisional_return_type(decl);
+                self.refresh_readers_of_placeholder_return(name, &placeholder)?;
+                return Ok(self
+                    .functions
+                    .get(name)
+                    .map_or(return_type, |sig| sig.return_type.clone()));
             }
         }
     }
@@ -452,10 +465,13 @@ impl Checker {
     /// - a body containing `yield` always produces a `Generator`, whatever the annotation says;
     /// - otherwise an explicit return hint is trusted verbatim;
     /// - an unhinted function keeps the historical `Int` placeholder. That placeholder is not
-    ///   observable for a function with a base case, because the final unhinted return type is
-    ///   the `wider_type` merge of every `return` and the base case's real type absorbs it. It
-    ///   only survives for a function whose *only* return is the recursive call, which is
-    ///   unconditional infinite recursion and cannot produce a value anyway.
+    ///   observable at run time for a function with a base case: the final unhinted return type is
+    ///   the `wider_type` join of every `return`, so `return f($n - 1)` beside a string base case
+    ///   infers `mixed` and beside a float one `int|float`, whose boxes carry the real value. It
+    ///   only survives alone for a function whose *only* return is the recursive call, which is
+    ///   unconditional infinite recursion and cannot produce a value anyway. *Another* function
+    ///   in the cycle can keep it as its own return type, so such readers are walked again once
+    ///   this signature completes (see `return_readers.rs`).
     ///
     /// A hint that fails to resolve (unknown class, misplaced `never`) falls back to the
     /// placeholder rather than raising here: the authoritative pass resolves the same hint

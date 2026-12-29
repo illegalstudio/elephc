@@ -122,6 +122,7 @@ mod named_spreads;
 mod variadic_args;
 mod variadic_builtin_spread;
 pub(crate) use variadic_args::expand_static_call_spread_args;
+pub(in crate::ir_lower) use variadic_args::forwarded_collector_local;
 mod call_return_types;
 mod indexed_array_literals;
 mod int_keyed_hash_adapters;
@@ -143,6 +144,7 @@ pub(crate) use missing_string::loop_region_missing_string_names;
 mod closures;
 
 pub(crate) use self::closures::{expr_contains_eval_call, expr_writes_local};
+mod bound_reference_calls;
 mod closure_calls;
 mod descriptor_calls;
 mod descriptor_native_selections;

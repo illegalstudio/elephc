@@ -284,6 +284,7 @@ fn check_assign_value_type(
     {
         ty = checker.normalize_union_type(vec![ty, PhpType::Void]);
     }
+    let may_store_null = checker.stored_value_may_be_null(value, &ty, env);
     update_reflection_class_assignment_metadata(checker, name, reflection_class_target);
     let previous_view = env.get(name).cloned();
     let previous_storage = checker.guarded_union_types.get(name).cloned();
@@ -399,6 +400,10 @@ fn check_assign_value_type(
         // has already consulted the guard view, which is why this runs after it and not before.
         checker.record_store_over_flow_narrowing(name);
         checker.record_finally_assignment_type(value, &ty);
+        // A declared scalar local converts or rejects `null` at the store, as `ty` now says.
+        if may_store_null && crate::types::checker::type_may_be_null(&ty) {
+            checker.record_null_store(name);
+        }
     }
     merged.map(|()| ty)
 }
@@ -1211,6 +1216,54 @@ fn resolve_class_name<'a>(checker: &'a Checker, class_name: &str) -> Option<&'a 
         .map(String::as_str)
 }
 
+/// Keeps `--strict-locals` reporting a store that a scalar local refused before it held `null`.
+///
+/// A `null` store retypes the local to `null` or `mixed`, which accept any later value. The
+/// permissive default boxes such a local, but the strict mode still measures the store against
+/// the scalar the local was created with. A local bound to anything else since then is forgotten.
+///
+/// Inside a flow guard the environment holds the guard's view or a value stored in its region, so
+/// the binding is judged by the type it had before the guard. A store that such a view accepts was
+/// never refused, and stays accepted.
+fn reject_strict_store_over_nulled_scalar(
+    checker: &mut Checker,
+    name: &str,
+    ty: &PhpType,
+    span: Span,
+    env: &TypeEnv,
+) -> Result<(), CompileError> {
+    if !checker.strict_locals {
+        return Ok(());
+    }
+    let key = (checker.current_loop_storage_scope.clone(), name.to_string());
+    let current = env.get(name);
+    let narrowing = checker.narrowed_local_origins.get(name);
+    let binding = narrowing.map(|entry| &entry.origin).or(current);
+    if !matches!(binding, Some(PhpType::Void | PhpType::Mixed)) {
+        checker.nulled_scalar_locals.remove(&key);
+        return Ok(());
+    }
+    let is_null_guard = current == Some(&PhpType::Void)
+        && narrowing.is_some_and(|entry| entry.view.as_ref() == current);
+    let view_accepts = is_null_guard
+        || current.is_some_and(|view| !matches!(view, PhpType::Void | PhpType::Mixed)
+            && checker.merged_assignment_type(view, ty).is_some());
+    if view_accepts {
+        return Ok(());
+    }
+    match checker.nulled_scalar_locals.get(&key) {
+        Some(scalar) if checker.merged_assignment_type(scalar, ty).is_none()
+            && !is_nullable_widening_of(scalar, ty) =>
+        {
+            Err(CompileError::new(
+                span,
+                &format!("Type error: cannot reassign ${name} from {scalar} to {ty}"),
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Merges the assigned type into the type environment for the given variable.
 ///
 /// If `name` already exists in `env`, attempts to merge the new type with the existing
@@ -1326,6 +1379,7 @@ fn merge_local_assignment_type(
         env.insert(name.to_string(), PhpType::Mixed);
         return Ok(());
     }
+    reject_strict_store_over_nulled_scalar(checker, name, ty, span, env)?;
     if let Some(existing) = env.get(name) {
         // A null store into an object-typed local widens it to the nullable union instead of
         // being absorbed. `merged_assignment_type` keeps `existing` for a `Void` store, which
@@ -1335,7 +1389,27 @@ fn merge_local_assignment_type(
         // mirror `$c = new C(); if ($b) { $c = null; } var_dump($c->n);`). The widened union is
         // exactly the `is_nullable_widening_of` pattern (`T` -> `T|null`), and the original
         // #2699 shape (`$c = null;` then an object store) never reaches this arm.
-        let merged_ty = if *ty == PhpType::Void && matches!(existing, PhpType::Object(_)) {
+        //
+        // A scalar local cannot absorb the null either: `$x = 0; $x = null;` stayed `int`, and
+        // every copy, argument, capture and return of `$x` read the null as a scalar. A `null`
+        // stored by a statement that always runs makes the local `null`, exactly as if it had
+        // started there. Any other nullable store (in a branch, or `$x = $c ? 1 : null;`) makes
+        // it `mixed`, like two different scalars do. Storage that something outside this flow
+        // shares keeps its own contract.
+        let scalar_gains_null = (*ty == PhpType::Void || Checker::union_contains_void(ty))
+            && matches!(existing,
+                PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False)
+            && checker.merged_assignment_type(existing, ty).as_ref() == Some(existing)
+            && checker.local_flow_read_is_stable(name)
+            && !checker.typed_local_names.contains_key(name);
+        let merged_ty = if scalar_gains_null {
+            if checker.strict_locals {
+                checker.nulled_scalar_locals.insert(
+                    (checker.current_loop_storage_scope.clone(), name.to_string()), existing.clone());
+            }
+            let always_null = *ty == PhpType::Void && stmt_form && checker.local_binding_is_killable(name);
+            Some(if always_null { PhpType::Void } else { PhpType::Mixed })
+        } else if *ty == PhpType::Void && matches!(existing, PhpType::Object(_)) {
             Some(checker.normalize_union_type(vec![existing.clone(), PhpType::Void]))
         } else {
             checker.merged_assignment_type(existing, ty).or_else(|| {
@@ -1772,8 +1846,20 @@ pub(super) fn check_list_unpack(
     span: Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
-    let arr_ty = match checker.infer_type_with_assignment_effects(value, env) {
-        Ok(arr_ty) => arr_ty,
+    // The items of a literal source are judged one by one: `[$a, $b] = [$b, $a + $b]` stores no
+    // null although the literal's joined element type is `mixed`.
+    let inferred = match &value.kind {
+        ExprKind::ArrayLiteral(items)
+            if !items.iter().any(|item| matches!(item.kind, ExprKind::Spread(_))) =>
+        {
+            checker
+                .infer_array_literal_item_nullability(value, items, env)
+                .map(|(ty, nullable)| (ty, Some(nullable)))
+        }
+        _ => checker.infer_type_with_assignment_effects(value, env).map(|ty| (ty, None)),
+    };
+    let (arr_ty, nullable_items) = match inferred {
+        Ok(inferred) => inferred,
         Err(error) => {
             for var in vars {
                 poison_unbound_local(env, var);
@@ -1797,6 +1883,16 @@ pub(super) fn check_list_unpack(
             ));
         }
     };
+    for (index, var) in vars.iter().enumerate() {
+        // A target past the literal's last item is assigned null.
+        let may_be_null = match &nullable_items {
+            Some(nullable) => nullable.get(index).copied().unwrap_or(true),
+            None => crate::types::checker::type_may_be_null(&unpack_ty),
+        };
+        if may_be_null {
+            checker.record_null_store(var);
+        }
+    }
     for var in vars {
         checker.record_loop_binding_end(var);
         checker.invalidate_local_flow_narrowing(var, env);

@@ -89,6 +89,10 @@ pub(super) struct LoopWrites<'a> {
     pub calls: Vec<&'a Expr>,
     pub references: Vec<&'a str>,
     pub containers: Vec<&'a str>,
+    /// Locals bound to an element of an expression, by a list unpack (with the element's
+    /// position) or as a `foreach` value (any element). `values` records the same stores as
+    /// opaque.
+    pub elements: Vec<(&'a str, &'a Expr, Option<usize>)>,
     /// Local bindings that a reaching path explicitly removes.
     pub unbound: HashSet<&'a str>,
     /// Opaque caller-local effects can replace or remove every binding.
@@ -538,8 +542,13 @@ fn infer_array_literal_element_storage(
         ExprKind::BinaryOp { op, .. } if crate::types::bitwise::is_byte_wise(op) => {
             bitwise_storage_type(item, env, infer_value, objects)
         }
-        ExprKind::Ternary { .. } | ExprKind::ShortTernary { .. } | ExprKind::NullCoalesce { .. }
-        | ExprKind::Match { .. } if has_bitwise_arm(item) => {
+        _ if crate::types::checker::follows_numeric_operand(item) => {
+            numeric_operand_storage_type(item, env, infer_value)
+        }
+        ExprKind::Ternary { .. }
+        | ExprKind::ShortTernary { .. }
+        | ExprKind::NullCoalesce { .. }
+        | ExprKind::Match { .. } if has_bitwise_arm(item) || has_numeric_operand_arm(item) => {
             let mut storage = PhpType::Never;
             for arm in branch_arms(item) {
                 let next = infer_array_literal_element_storage(arm, env, infer_value, objects);
@@ -548,6 +557,27 @@ fn infer_array_literal_element_storage(
             storage
         }
         _ => crate::types::checker::infer_expr_type_syntactic(item).codegen_repr(),
+    }
+}
+
+/// Returns the storage of an expression that takes its operand's type
+/// (`types::checker::follows_numeric_operand`).
+///
+/// A result that may be null has no tagged slot in a literal, which boxes it.
+fn numeric_operand_storage_type(
+    expr: &Expr,
+    env: &TypeEnv,
+    infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
+) -> PhpType {
+    match infer_value(expr, env).map(|ty| ty.codegen_repr()) {
+        // The value `$x++` gives back is read from a local whose storage the step itself boxes.
+        Some(PhpType::Int)
+            if matches!(expr.kind, ExprKind::PostIncrement(_) | ExprKind::PostDecrement(_)) =>
+        {
+            PhpType::Mixed
+        }
+        Some(ty @ (PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)) => ty,
+        _ => PhpType::Mixed,
     }
 }
 
@@ -583,14 +613,23 @@ fn bitwise_storage_type(
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
     objects: ObjectRelations<'_>,
 ) -> PhpType {
-    let mut operand = |expr: &Expr| match &expr.kind {
-        // A declared `int|float` is boxed but never a string, so the type is kept as declared.
-        ExprKind::Variable(_) => array_cast_source_type_for_storage(expr, env, infer_value),
-        ExprKind::Ternary { .. } | ExprKind::ShortTernary { .. } | ExprKind::Match { .. }
-        | ExprKind::NullCoalesce { .. } => {
-            infer_value(expr, env).unwrap_or(PhpType::Mixed)
+    let mut operand = |expr: &Expr| {
+        let mut expr = expr;
+        while let ExprKind::ErrorSuppress(inner) = &expr.kind {
+            expr = inner;
         }
-        _ => infer_array_literal_element_storage(expr, env, infer_value, objects),
+        match &expr.kind {
+            ExprKind::ArrayAccess { .. } | ExprKind::BitNot(_) => {
+                infer_array_literal_element_storage(expr, env, infer_value, objects)
+            }
+            ExprKind::BinaryOp { op, .. } if crate::types::bitwise::is_byte_wise(op) => {
+                infer_array_literal_element_storage(expr, env, infer_value, objects)
+            }
+            // The checker's type, or `mixed` when it has none: a guessed `int` would rule out the
+            // string an assignment or a property read may give. A declared `int|float` is boxed
+            // but never a string, so the type is kept as declared.
+            _ => array_cast_source_type_for_storage(expr, env, infer_value),
+        }
     };
     match &expr.kind {
         ExprKind::BinaryOp { left, right, .. } => {
@@ -605,6 +644,13 @@ fn bitwise_storage_type(
         },
         _ => PhpType::Int,
     }
+}
+
+/// Returns whether one of the values a branching expression gives takes its operand's type.
+fn has_numeric_operand_arm(expr: &Expr) -> bool {
+    branch_arms(expr).into_iter().any(|arm| {
+        crate::types::checker::follows_numeric_operand(arm) || has_numeric_operand_arm(arm)
+    })
 }
 
 /// Returns the PHP type an `(array)` cast inside a literal classifies.
@@ -933,7 +979,11 @@ pub(crate) fn loop_assigned_local_names(
         .collect()
 }
 
-/// Returns every local a loop may assign the literal `null` on some iteration.
+/// Returns every local a loop may assign the literal `null`, or a value `may_be_null` accepts, on
+/// some iteration.
+///
+/// `element_may_be_null` answers for a local bound to an element of an expression: the element at
+/// the given position for a list unpack, any element for a `foreach` value.
 ///
 /// EIR lowering uses it beside [`loop_assigned_local_names`] for the opposite entry shape: a
 /// local that enters holding a raw scalar while the body may store `null`
@@ -944,6 +994,8 @@ pub(crate) fn loop_null_assigned_local_names(
     condition: Option<&Expr>,
     body: &[Stmt],
     update: Option<&Stmt>,
+    may_be_null: &dyn Fn(&Expr) -> bool,
+    element_may_be_null: &dyn Fn(&Expr, Option<usize>) -> bool,
 ) -> HashSet<String> {
     let mut assignments = LoopWrites::default();
     if let Some(condition) = condition {
@@ -957,11 +1009,18 @@ pub(crate) fn loop_null_assigned_local_names(
         .values
         .into_iter()
         .filter(|(_, value)| match value {
-            AssignedValue::Expr(expr) => matches!(expr.kind, ExprKind::Null),
+            AssignedValue::Expr(expr) => matches!(expr.kind, ExprKind::Null) || may_be_null(expr),
             AssignedValue::Known(ty) => ty.codegen_repr() == PhpType::Void,
             AssignedValue::Opaque | AssignedValue::Increment(_) => false,
         })
         .map(|(name, _)| name.to_string())
+        .chain(
+            assignments
+                .elements
+                .into_iter()
+                .filter(|(_, source, index)| element_may_be_null(source, *index))
+                .map(|(name, _, _)| name.to_string()),
+        )
         .collect()
 }
 
@@ -995,6 +1054,11 @@ pub(super) fn collect_value_assignment_stmt<'a>(
             out.values.extend(
                 vars.iter()
                     .map(|name| (name.as_str(), AssignedValue::Opaque)),
+            );
+            out.elements.extend(
+                vars.iter()
+                    .enumerate()
+                    .map(|(index, name)| (name.as_str(), value, Some(index))),
             );
         }
         StmtKind::ArrayAssign { array, index, value } => {
@@ -1051,6 +1115,7 @@ pub(super) fn collect_value_assignment_stmt<'a>(
                 out.values.push((key_var, AssignedValue::Opaque));
             }
             out.values.push((value_var, AssignedValue::Opaque));
+            out.elements.push((value_var, array, None));
             collect_value_assignments(body, out);
         }
         StmtKind::If {
@@ -1847,6 +1912,51 @@ mod tests {
                 value: Box::new(PhpType::Mixed),
             }))
         );
+    }
+
+    /// `-$x`, `+$x` and `$x--` take the operand's storage, alone and as a branch arm, where the
+    /// syntactic answer is `int`. An int local that `--` may overflow is boxed.
+    #[test]
+    fn numeric_operand_elements_follow_the_environment() {
+        let env = TypeEnv::from([
+            ("mix".to_string(), PhpType::Mixed),
+            ("num".to_string(), PhpType::Int),
+        ]);
+        let negated = |name: &str| {
+            Expr::new(ExprKind::Negate(Box::new(Expr::var(name))), Span::dummy())
+        };
+        let plus = |name: &str| Expr::new(ExprKind::BinaryOp {
+            left: Box::new(Expr::int_lit(0)),
+            op: crate::parser::ast::BinOp::Add,
+            right: Box::new(Expr::var(name)),
+        }, Span::dummy());
+        let branch = Expr::new(ExprKind::Ternary {
+            condition: Box::new(Expr::var("num")),
+            then_expr: Box::new(negated("mix")),
+            else_expr: Box::new(Expr::int_lit(1)),
+        }, Span::dummy());
+        // The checker's answer for each operand.
+        let mut infer = |expr: &Expr, _: &TypeEnv| match &expr.kind {
+            ExprKind::PostDecrement(_) => Some(PhpType::Int),
+            ExprKind::BinaryOp { right, .. } if matches!(&right.kind, ExprKind::Variable(name) if name == "num") => {
+                Some(PhpType::Int)
+            }
+            _ => Some(PhpType::Mixed),
+        };
+        let post = Expr::new(ExprKind::PostDecrement("num".to_string()), Span::dummy());
+        for (item, expected) in [
+            (negated("mix"), PhpType::Mixed),
+            (plus("mix"), PhpType::Mixed),
+            (branch, PhpType::Mixed),
+            (post, PhpType::Mixed),
+            (plus("num"), PhpType::Int),
+        ] {
+            let literal = Expr::new(ExprKind::ArrayLiteral(vec![item]), Span::dummy());
+            assert_eq!(
+                infer_storage_value_type(&literal, &env, &mut infer, NO_OBJECTS),
+                Some(PhpType::Array(Box::new(expected)))
+            );
+        }
     }
 
     /// Joining concrete storage with a declared array preserves the logical array proof.

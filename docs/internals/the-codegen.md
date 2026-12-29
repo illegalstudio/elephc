@@ -92,6 +92,16 @@ The `$GLOBALS` view is a literal-name projection backed by per-global written ma
 `unset($GLOBALS['name'])` clears the binding, dynamic keys are rejected, and nested
 element writes through a literal key still do not write back.
 
+Reads of a referenced global look through the wrapper, so a by-value copy never becomes
+another alias.
+
+A `&$x` array literal element whose variable is a program global cannot rebind the name,
+because the value lives in the symbol rather than a frame slot. Lowering stages a hidden
+alias instead: `reference.cell_share_storage` turns the symbol's value into a persistent
+reference and returns a managed cell holding a share of it, which the element then binds.
+`DetachGlobalReference` drops the symbol's share when the global is unset, so the
+remaining aliases keep their value.
+
 Finite string-callable analysis keeps CFG local states sparse. An absent slot
 means unknown; joins retain a finite fact only when both predecessors have it,
 union their names and drop the fact when the finite-name budget is exceeded.

@@ -71,3 +71,39 @@ $copy = returnGlobalMixed(); $rowCopy = returnGlobalRows();
         }
     }
 }
+
+/// A `&$x` array element must share the global's symbol storage, in main and behind `global`.
+#[test]
+fn global_array_reference_elements_share_the_symbol_on_all_targets() {
+    let source = r#"<?php
+function readShared(): mixed { global $shared; return $shared; }
+function bindShared(): void { global $shared; $local = ["k" => &$shared]; $local["k"] = 2; }
+function setShared(mixed &$value): void { $value = 42; }
+$shared = $argc;
+$name = 'setShared';
+call_user_func_array($name, [&$shared]);
+unset($shared);
+bindShared();
+echo readShared();
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source, std::path::Path::new("main.php"), std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        for name in ["main", "bindShared"] {
+            let function = module.functions.iter()
+                .find(|function| function.name == name || (name == "main" && function.flags.is_main)).unwrap();
+            let address = function.instructions.iter().find(|inst| inst.op == Op::LoadGlobalRefCell)
+                .expect("the element must bind the global symbol").result.unwrap();
+            assert!(function.instructions.iter().any(|inst| inst.operands == [address]
+                && inst.immediate == Some(crate::ir::Immediate::RuntimeCall(
+                    crate::ir::RuntimeCallTarget::ReferenceCellShareStorage))),
+                "{target}: {name} must share the symbol through a managed cell");
+        }
+        let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+        for expected in ["__rt_reference_cell_retain_mixed", "global_reference_detached", "global_reference_publish"] {
+            assert!(assembly.contains(expected), "{target}: missing {expected}");
+        }
+    }
+}

@@ -1057,6 +1057,23 @@ pub enum RuntimeFnId {
     /// `time_sleep_until()`: sleeps until a Unix timestamp; the lowering throws for a target
     /// outside php-src's range and warns for one already past.
     TimeSleepUntil,
+    /// `chroot()`: changes the root directory and moves into it, warning with `strerror()` and
+    /// answering `false` when either step fails.
+    Chroot,
+    /// `cli_set_process_title()`: overwrites the process's argument and environment area with
+    /// the title, warning and answering `false` when it does not fit or the area is missing.
+    CliSetProcessTitle,
+    /// `cli_get_process_title()`: boxes the title set last, or null after a warning when the
+    /// title area is missing.
+    CliGetProcessTitle,
+    /// `openlog()`: opens the system logger with a C copy of the prefix, which the runtime
+    /// keeps while the log is open.
+    Openlog,
+    /// `syslog()`: opens the system logger as `php` when nothing did, then logs one entry per
+    /// line through php-src's `no-ctrl` filter.
+    Syslog,
+    /// `closelog()`: closes the system logger and frees the kept prefix.
+    Closelog,
     Gmdate,
     Gmmktime,
     Header,
@@ -1682,6 +1699,24 @@ impl RuntimeFnId {
                     }
                 }
             }
+            // `chroot()` and `cli_set_process_title()` bind their `string` the same way.
+            RuntimeFnId::Chroot | RuntimeFnId::CliSetProcessTitle => {
+                set_callable_param_type(sig, 0, PhpType::Mixed);
+                if let Some(type_expr) = sig.param_type_exprs.get_mut(0) {
+                    *type_expr = None;
+                }
+            }
+            // `cli_get_process_title()` boxes its `?string`.
+            RuntimeFnId::CliGetProcessTitle => sig.return_type = PhpType::Mixed,
+            // `openlog()` and `syslog()` bind every parameter the same way.
+            RuntimeFnId::Openlog | RuntimeFnId::Syslog => {
+                for index in 0..sig.params.len() {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -1700,6 +1735,10 @@ impl RuntimeFnId {
                 | RuntimeFnId::Getrusage
                 | RuntimeFnId::TimeNanosleep
                 | RuntimeFnId::TimeSleepUntil
+                | RuntimeFnId::Chroot
+                | RuntimeFnId::CliSetProcessTitle
+                | RuntimeFnId::Openlog
+                | RuntimeFnId::Syslog
                 | RuntimeFnId::ParseIniString
                 | RuntimeFnId::ParseIniFile
                 | RuntimeFnId::HighlightString
@@ -1730,6 +1769,10 @@ impl RuntimeFnId {
                 | RuntimeFnId::PhpStripWhitespace
                 | RuntimeFnId::TimeNanosleep
                 | RuntimeFnId::TimeSleepUntil
+                | RuntimeFnId::Chroot
+                | RuntimeFnId::CliSetProcessTitle
+                | RuntimeFnId::Openlog
+                | RuntimeFnId::Syslog
         )
     }
 
@@ -2413,6 +2456,45 @@ impl RuntimeFnId {
                         | crate::ir::Effects::ALLOC_HEAP.bits()
                         | crate::ir::Effects::READS_PROCESS.bits()
                         | crate::ir::Effects::WRITES_PROCESS.bits()
+                        | crate::ir::Effects::MAY_WARN.bits()
+                        | crate::ir::Effects::MAY_THROW.bits(),
+                )
+            }
+            // `chroot()` changes the process's root and working directory and warns on failure;
+            // `cli_set_process_title()` rewrites the argument area and moves the environment
+            // and the arguments to copies at its first call, as `cli_get_process_title()` does,
+            // which boxes a new string. Both setters bind a `string` by PHP's rules, so a refused
+            // value throws `TypeError` and `null` is deprecated first; `chroot()` throws
+            // `ValueError` for a NUL byte.
+            RuntimeFnId::Chroot | RuntimeFnId::CliSetProcessTitle | RuntimeFnId::CliGetProcessTitle => {
+                crate::ir::Effects::from_bits_retain(
+                    crate::ir::Effects::READS_GLOBAL.bits()
+                        | crate::ir::Effects::WRITES_GLOBAL.bits()
+                        | crate::ir::Effects::READS_HEAP.bits()
+                        | crate::ir::Effects::WRITES_HEAP.bits()
+                        | crate::ir::Effects::ALLOC_HEAP.bits()
+                        | crate::ir::Effects::READS_PROCESS.bits()
+                        | crate::ir::Effects::WRITES_PROCESS.bits()
+                        | crate::ir::Effects::READS_FS.bits()
+                        | crate::ir::Effects::WRITES_FS.bits()
+                        | crate::ir::Effects::MAY_WARN.bits()
+                        | crate::ir::Effects::MAY_THROW.bits(),
+                )
+            }
+            // `openlog()`, `syslog()` and `closelog()` open, write to and close the process's
+            // connection to the system logger, whose entries leave the process, and keep the
+            // prefix in runtime state. `openlog()` and `syslog()` bind their parameters by PHP's
+            // rules, so a refused value throws `TypeError` and `null` is deprecated first.
+            RuntimeFnId::Openlog | RuntimeFnId::Syslog | RuntimeFnId::Closelog => {
+                crate::ir::Effects::from_bits_retain(
+                    crate::ir::Effects::READS_GLOBAL.bits()
+                        | crate::ir::Effects::WRITES_GLOBAL.bits()
+                        | crate::ir::Effects::READS_HEAP.bits()
+                        | crate::ir::Effects::WRITES_HEAP.bits()
+                        | crate::ir::Effects::ALLOC_HEAP.bits()
+                        | crate::ir::Effects::READS_PROCESS.bits()
+                        | crate::ir::Effects::WRITES_PROCESS.bits()
+                        | crate::ir::Effects::OUTPUT.bits()
                         | crate::ir::Effects::MAY_WARN.bits()
                         | crate::ir::Effects::MAY_THROW.bits(),
                 )
@@ -3273,6 +3355,12 @@ impl RuntimeFnId {
                 | RuntimeFnId::SysGetloadavg
                 | RuntimeFnId::TimeNanosleep
                 | RuntimeFnId::TimeSleepUntil
+                | RuntimeFnId::Chroot
+                | RuntimeFnId::CliSetProcessTitle
+                | RuntimeFnId::CliGetProcessTitle
+                | RuntimeFnId::Openlog
+                | RuntimeFnId::Syslog
+                | RuntimeFnId::Closelog
                 | RuntimeFnId::MemoryGetAllocations
                 | RuntimeFnId::MemoryGetFrees
                 | RuntimeFnId::MemoryGetPeakUsage
@@ -3330,6 +3418,8 @@ impl RuntimeFnId {
             RuntimeFnId::ArraySum | RuntimeFnId::ArrayProduct | RuntimeFnId::Flush | RuntimeFnId::Getmypid
             | RuntimeFnId::Getmyuid | RuntimeFnId::Getmygid | RuntimeFnId::Getmyinode
             | RuntimeFnId::Getlastmod | RuntimeFnId::GetCurrentUser | RuntimeFnId::SysGetloadavg
+            | RuntimeFnId::CliGetProcessTitle
+            | RuntimeFnId::Closelog
             | RuntimeFnId::ErrorClearLast | RuntimeFnId::ErrorGetLast
             | RuntimeFnId::GetIncludePath
             | RuntimeFnId::PhpIniLoadedFile | RuntimeFnId::PhpIniScannedFiles
@@ -3351,12 +3441,18 @@ impl RuntimeFnId {
             // These wrappers take their arguments as `mixed` and bind them by php's parameter
             // rules (`set_time_limit()`'s `int`, the `string`, `bool` and `int` of
             // `parse_ini_string()` and `parse_ini_file()`, the `string` and `bool` of the
-            // highlighters, `getrusage()`'s `int`, `time_nanosleep()`'s two `int`s and
-            // `time_sleep_until()`'s `float`), so a dynamically selected source of any type fits.
+            // highlighters, `getrusage()`'s `int`, `time_nanosleep()`'s two `int`s,
+            // `time_sleep_until()`'s `float`, the `string` of `chroot()` and
+            // `cli_set_process_title()`, and the `string` and `int`s of `openlog()` and
+            // `syslog()`), so a dynamically selected source of any type fits.
             RuntimeFnId::SetTimeLimit
             | RuntimeFnId::Getrusage
             | RuntimeFnId::TimeNanosleep
             | RuntimeFnId::TimeSleepUntil
+            | RuntimeFnId::Chroot
+            | RuntimeFnId::CliSetProcessTitle
+            | RuntimeFnId::Openlog
+            | RuntimeFnId::Syslog
             | RuntimeFnId::ParseIniString
             | RuntimeFnId::ParseIniFile
             | RuntimeFnId::HighlightString
@@ -3653,10 +3749,16 @@ impl RuntimeFnId {
                 | RuntimeFnId::ErrorClearLast
                 | RuntimeFnId::Dl
                 // `ini_parse_quantity()` answers a bare integer, `set_time_limit()` `true`,
-                // `time_sleep_until()` a bare boolean.
+                // `time_sleep_until()`, `chroot()` and `cli_set_process_title()` a bare boolean.
                 | RuntimeFnId::IniParseQuantity
                 | RuntimeFnId::SetTimeLimit
                 | RuntimeFnId::TimeSleepUntil
+                | RuntimeFnId::Chroot
+                | RuntimeFnId::CliSetProcessTitle
+                // `openlog()`, `syslog()` and `closelog()` answer a bare `true`.
+                | RuntimeFnId::Openlog
+                | RuntimeFnId::Syslog
+                | RuntimeFnId::Closelog
                 // `assert()` and the zend.assertions guard answer a bare boolean.
                 | RuntimeFnId::Assert
                 | RuntimeFnId::ElephcAssertionsEnabled
@@ -3981,6 +4083,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::SysGetloadavg
                 // `time_nanosleep()` boxes `true`, `false` or a newly built array.
                 | RuntimeFnId::TimeNanosleep
+                // `cli_get_process_title()` boxes a copy of the title, or null.
+                | RuntimeFnId::CliGetProcessTitle
                 // `getopt()` boxes a newly built hash of copied strings, or `false`.
                 | RuntimeFnId::Getopt
                 // `parse_ini_string()` and `parse_ini_file()` box a newly built hash of persisted
@@ -5006,6 +5110,12 @@ impl RuntimeFnId {
             RuntimeFnId::SysGetloadavg => "sys_getloadavg",
             RuntimeFnId::TimeNanosleep => "time_nanosleep",
             RuntimeFnId::TimeSleepUntil => "time_sleep_until",
+            RuntimeFnId::Chroot => "chroot",
+            RuntimeFnId::CliSetProcessTitle => "cli_set_process_title",
+            RuntimeFnId::CliGetProcessTitle => "cli_get_process_title",
+            RuntimeFnId::Openlog => "openlog",
+            RuntimeFnId::Syslog => "syslog",
+            RuntimeFnId::Closelog => "closelog",
             RuntimeFnId::Gmdate => "gmdate",
             RuntimeFnId::Gmmktime => "gmmktime",
             RuntimeFnId::Header => "header",
