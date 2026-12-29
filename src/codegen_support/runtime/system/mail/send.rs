@@ -19,14 +19,16 @@
 //! - The command runs through `popen()`, so `/bin/sh` parses it as in php; under `--web` the
 //!   bridge's wrapper opens it with the application's signal mask.
 //! - Exit status 0 and `EX_TEMPFAIL` (75) are a delivery. Any other end of the command warns
-//!   and answers false.
+//!   and answers false. Before php 8.5, `php_mail()` compares the raw wait status: only 0 is a
+//!   delivery, and any other end answers false without a warning.
 
 use crate::codegen_support::platform::{Arch, Platform};
 use crate::codegen_support::runtime::io::include_open::{errno_accessor, finish, load_errno, send, send_symbol};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::runtime::strings::strbuf::STRBUF_SIZE;
 use crate::codegen_support::runtime::system::process_info::{IDENTITY, SCRIPT_UID};
-use crate::codegen_support::{abi, emit::Emitter};
+use crate::codegen_support::{abi, compile_php_version, emit::Emitter};
+use crate::php_version::PhpVersion;
 
 /// Byte offsets of the request block: a pointer and a length per string.
 pub const MAIL_TO: usize = 0;
@@ -397,6 +399,7 @@ fn emit_log(emitter: &mut Emitter) {
     a.label("one_line");
 
     branch_unless(&mut a, FLAG_SYSLOG, "file");
+    a.call("__rt_syslog_ensure_open");
     let (priority, message, length) = (a.arg(0), a.arg(1), a.arg(2));
     a.li(priority, LOG_NOTICE);
     a.load(message, G_LINE);
@@ -464,10 +467,13 @@ fn emit_log(emitter: &mut Emitter) {
     a.store(t1, G_ERRNO);
     free_slot(&mut a, G_LINE);
     send_symbol(&mut a, W_LOG.0, W_LOG.1.len());
-    let [name, name_len] = a.message;
-    abi::emit_load_symbol_to_reg(a.e, name_len, CONFIG_LOG_LEN, 0);
-    abi::emit_load_symbol_to_reg(a.e, name, CONFIG_LOG, 0);
-    a.call("__rt_diag_warning_fragment");
+    // From php 8.6 the warning leaves the path out.
+    if compile_php_version() < PhpVersion::Php86 {
+        let [name, name_len] = a.message;
+        abi::emit_load_symbol_to_reg(a.e, name_len, CONFIG_LOG_LEN, 0);
+        abi::emit_load_symbol_to_reg(a.e, name, CONFIG_LOG, 0);
+        a.call("__rt_diag_warning_fragment");
+    }
     send_symbol(&mut a, W_LOG_OPEN.0, W_LOG_OPEN.1.len());
     send_c_text(&mut a, "strerror", G_ERRNO, G_KEEP);
     finish(&mut a);
@@ -694,6 +700,10 @@ fn emit_delivery(emitter: &mut Emitter, web: bool) {
     a.e.bl_c("pclose");
     a.sign_extend(ret, 4);
     a.store(ret, D_STATUS);
+    if compile_php_version() < PhpVersion::Php85 {
+        a.bri(Cond::Eq, ret, 0, "sent");
+        a.jmp("not_sent");
+    }
     a.bri(Cond::Eq, ret, -1, "pclose_failed");
     a.load(t0, D_STATUS);
     a.mov(t1, t0);

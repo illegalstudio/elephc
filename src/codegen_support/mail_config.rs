@@ -14,6 +14,8 @@
 //!   `mail.force_extra_parameters`) leaves php's default in place.
 //! - php 8.6 reads an empty `sendmail_path` or `mail.force_extra_parameters` as unset; earlier
 //!   versions run the empty command and drop the call's parameters.
+//! - `mail.cr_lf_mode` exists from php 8.5 and `mail.mixed_lf_and_crlf` from 8.2; an earlier
+//!   version ignores them.
 
 use elephc_builtin_contract::mbstring_abi::ini::core::MAIL_CR_LF_MODES;
 
@@ -57,6 +59,7 @@ pub(crate) fn mail_config(overrides: &[(String, String)], version: PhpVersion) -
     // php accepts an empty mode and names no separator for it (`ZEND_ASSERT(0)` in
     // `php_mail()`); its release builds separate with "\n" and leave the message alone.
     let mode = setting(overrides, "mail.cr_lf_mode")
+        .filter(|_| version >= PhpVersion::Php85)
         .filter(|mode| mode.is_empty() || MAIL_CR_LF_MODES.contains(mode))
         .unwrap_or("crlf");
     let sendmail_path = setting(overrides, "sendmail_path").unwrap_or("/usr/sbin/sendmail -t -i");
@@ -67,7 +70,7 @@ pub(crate) fn mail_config(overrides: &[(String, String)], version: PhpVersion) -
             .map(str::to_string),
         log: setting(overrides, "mail.log").filter(|value| !value.is_empty()).map(str::to_string),
         add_x_header: switch("mail.add_x_header"),
-        crlf: mode == "crlf" && !switch("mail.mixed_lf_and_crlf"),
+        crlf: mode == "crlf" && !(version >= PhpVersion::Php82 && switch("mail.mixed_lf_and_crlf")),
         convert_message: mode == "lf",
         no_command: empty_is_unset && sendmail_path.is_empty(),
         whole_names: empty_is_unset,
@@ -75,10 +78,10 @@ pub(crate) fn mail_config(overrides: &[(String, String)], version: PhpVersion) -
 }
 
 /// Returns the line php prints at startup when it refuses `mail.cr_lf_mode`; the default mode
-/// stays in place and the program still runs.
-pub(crate) fn mail_startup_diagnostic(overrides: &[(String, String)]) -> Option<String> {
+/// stays in place and the program still runs. A `version` before 8.5 does not know the directive.
+pub(crate) fn mail_startup_diagnostic(overrides: &[(String, String)], version: PhpVersion) -> Option<String> {
     let mode = setting(overrides, "mail.cr_lf_mode")?;
-    (!mode.is_empty() && !MAIL_CR_LF_MODES.contains(&mode)).then(|| {
+    (version >= PhpVersion::Php85 && !mode.is_empty() && !MAIL_CR_LF_MODES.contains(&mode)).then(|| {
         let accepted = MAIL_CR_LF_MODES.map(|mode| format!("\"{mode}\"")).join(", ");
         format!(
             "Fatal error: PHP Startup: Invalid value \"{mode}\" for mail.cr_lf_mode. Must be one of: {accepted}"
@@ -111,7 +114,7 @@ mod tests {
                 whole_names: false,
             }
         );
-        assert_eq!(mail_startup_diagnostic(&[]), None);
+        assert_eq!(mail_startup_diagnostic(&[], PhpVersion::Php85), None);
     }
 
     /// The last override wins, scanner spellings apply, and the line modes combine as in php.
@@ -145,17 +148,34 @@ mod tests {
         assert!(!mail_config(&[], PhpVersion::Php86).no_command);
     }
 
+    /// A version older than a line mode directive ignores it, its startup error included.
+    #[test]
+    fn mail_config_ignores_line_modes_a_version_does_not_know() {
+        let modes = overrides(&[("mail.cr_lf_mode", "lf")]);
+        let mixed = overrides(&[("mail.mixed_lf_and_crlf", "1")]);
+        for (version, mode_works, mixed_works) in [
+            (PhpVersion::Php81, false, false), (PhpVersion::Php82, false, true),
+            (PhpVersion::Php84, false, true), (PhpVersion::Php85, true, true),
+        ] {
+            let config = mail_config(&modes, version);
+            assert_eq!((config.crlf, config.convert_message), (!mode_works, mode_works), "{version:?}");
+            assert_eq!(mail_config(&mixed, version).crlf, !mixed_works, "{version:?}");
+            let bogus = overrides(&[("mail.cr_lf_mode", "bogus")]);
+            assert_eq!(mail_startup_diagnostic(&bogus, version).is_some(), mode_works, "{version:?}");
+        }
+    }
+
     /// An unknown line mode prints php's startup error and keeps `crlf`.
     #[test]
     fn mail_config_refuses_an_unknown_line_mode() {
         let bogus = overrides(&[("mail.cr_lf_mode", "bogus")]);
         assert!(mail_config(&bogus, PhpVersion::Php85).crlf);
         assert_eq!(
-            mail_startup_diagnostic(&bogus).as_deref(),
+            mail_startup_diagnostic(&bogus, PhpVersion::Php85).as_deref(),
             Some("Fatal error: PHP Startup: Invalid value \"bogus\" for mail.cr_lf_mode. Must be one of: \"crlf\", \"lf\", \"mixed\", \"os\"")
         );
         for accepted in ["lf", "", "Off"] {
-            assert_eq!(mail_startup_diagnostic(&overrides(&[("mail.cr_lf_mode", accepted)])), None, "{accepted}");
+            assert_eq!(mail_startup_diagnostic(&overrides(&[("mail.cr_lf_mode", accepted)]), PhpVersion::Php85), None, "{accepted}");
         }
     }
 }

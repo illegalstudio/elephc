@@ -177,6 +177,12 @@ An empty `sendmail_path` or `mail.force_extra_parameters` counts as unset with
 `--php-version 8.6`: `mail()` then returns `false` without a warning, or keeps the call's
 `$additional_params`. Up to 8.5 PHP runs the empty command and drops the parameters.
 
+Older profiles keep their own rules. Before 8.5, `mail.cr_lf_mode` has no effect, only exit
+status 0 of the command counts as sent (75 does not), and any other end returns `false` without
+a warning. Before 8.2, `mail.mixed_lf_and_crlf` has no effect, and a header value may hold a
+`\n` on its own.
+`ini_get()` still reports both directives in those profiles, where PHP answers `false`.
+
 When a list of header values holds several refused elements, PHP throws the last refusal and
 chains the earlier ones as `getPrevious()`; elephc throws the last one alone.
 

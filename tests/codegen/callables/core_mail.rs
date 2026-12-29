@@ -754,6 +754,23 @@ fn run_merged(source: &str, ini: &[(&str, &str)], version: PhpVersion) -> String
     out.stdout
 }
 
+/// Verifies `mail.log=syslog` opens a closed log itself in every version: also in php 8.1 to 8.3,
+/// whose `syslog()` leaves that to the C library, the entry does not reach stderr through the
+/// `LOG_PERROR` of the `openlog()` that `closelog()` ended.
+#[test]
+fn test_core_mail_log_opens_a_closed_system_log_by_version() {
+    let source = r###"<?php
+openlog("mail-test", LOG_PERROR, LOG_USER);
+var_dump(mail("a", "first", "m"), closelog(), mail("a", "second", "m"));
+"###;
+    for version in [PhpVersion::Php83, PhpVersion::Php85] {
+        let out = run_merged(source, &[("sendmail_path", "cat > /dev/null"), ("mail.log", "syslog")], version);
+        assert!(out.contains("Subject: first"), "{version:?}: {out}");
+        assert!(!out.contains("Subject: second"), "{version:?}: {out}");
+        assert!(out.ends_with("bool(true)\nbool(true)\nbool(true)\n"), "{version:?}: {out}");
+    }
+}
+
 /// Verifies what an empty `sendmail_path` means: up to php 8.5 the shell runs the empty command,
 /// which succeeds, and 8.6 answers `false` without a warning, after the check of the headers.
 #[test]
@@ -771,6 +788,60 @@ var_dump(ini_get("sendmail_path"), mail("a", "s", "m"), mail("a", "s", "m", "X: 
                 "{value:?} {version:?}"
             );
         }
+    }
+}
+
+/// Verifies how the command's end reads by version: before php 8.5 only status 0 is a delivery,
+/// and every other end answers `false` without a warning.
+#[test]
+fn test_core_mail_command_status_by_version() {
+    let source = r###"<?php
+set_error_handler(function (int $no, string $msg): bool { echo "[$no] $msg\n"; return true; });
+foreach (["exit 0", "exit 75", "exit 3"] as $end) {
+    file_put_contents("cmd.sh", "cat > /dev/null; $end");
+    var_dump(mail("a", "s", "m"));
+}
+"###;
+    let old = "bool(true)\nbool(false)\nbool(false)\n";
+    let new = "bool(true)\nbool(true)\n[2] mail(): Sendmail exited with non-zero exit code 3\nbool(false)\n";
+    for (version, expected) in [(PhpVersion::Php82, old), (PhpVersion::Php84, old), (PhpVersion::Php85, new)] {
+        assert_eq!(run_merged(source, &[("sendmail_path", "sh cmd.sh")], version), expected, "{version:?}");
+    }
+}
+
+/// Verifies the values of a headers array by version: before php 8.2 a lone `\n` passes, and
+/// every refused value has the same message. A `\n` that ends the headers then meets the check of
+/// `php_mail()`. The 8.2 lines are those of `php -n` 8.5.10, the 8.1 ones follow php-src.
+#[test]
+fn test_core_mail_header_values_by_version() {
+    let source = r###"<?php
+set_error_handler(function (int $no, string $msg): bool { echo "[$no] $msg\n"; return true; });
+foreach (["a\nb", "a\n b", "a\r\n b", "a\r\nb", "a\rb", "a\0b", "a\n"] as $v) {
+    try { echo mail("a", "s", "m", ["X" => $v]) ? "sent\n" : "not sent\n"; } catch (\Throwable $e) { echo $e->getMessage(), "\n"; }
+}
+"###;
+    let bad = "Header \"X\" has invalid format, or contains invalid characters\n";
+    let old = format!(
+        "sent\nsent\nsent\n{bad}{bad}{bad}[2] mail(): Multiple or malformed newlines found in additional_header\nnot sent\n"
+    );
+    let new = "Header \"X\" contains LF character that is not allowed in the header\nsent\nsent\n\
+        Header \"X\" contains CRLF characters that are used as a line separator and are not allowed in the header\n\
+        Header \"X\" contains CR character that is not allowed in the header\n\
+        Header \"X\" contains NULL character that is not allowed in the header\n\
+        Header \"X\" contains LF character that is not allowed in the header\n";
+    for (version, expected) in [(PhpVersion::Php81, old.as_str()), (PhpVersion::Php82, new), (PhpVersion::Php85, new)] {
+        assert_eq!(run_merged(source, &[("sendmail_path", "cat > /dev/null")], version), expected, "{version:?}");
+    }
+}
+
+/// Verifies the warning about a `mail.log` that does not open: php 8.6 leaves its path out.
+#[test]
+fn test_core_mail_log_warning_by_version() {
+    let ini = [("sendmail_path", "cat > /dev/null"), ("mail.log", "/nonexistent/mail.log")];
+    for (version, name) in [(PhpVersion::Php85, "mail(/nonexistent/mail.log)"), (PhpVersion::Php86, "mail()")] {
+        let out = run_merged(r#"<?php var_dump(mail("a", "s", "m"));"#, &ini, version);
+        let warning = format!("Warning: {name}: Failed to open stream: No such file or directory in ");
+        assert!(out.contains(&warning) && out.ends_with("bool(true)\n"), "{version:?}: {out}");
     }
 }
 

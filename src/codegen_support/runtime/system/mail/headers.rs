@@ -22,11 +22,14 @@
 //!   carries only the last.
 //! - A message shows a header name up to its first NUL byte, as php's `%s` does up to 8.5;
 //!   php 8.6 prints the whole name (`FLAG_WHOLE_NAMES`).
+//! - Before php 8.2 a value may hold a `\n` that no `\r` precedes, and every refused value has
+//!   the same message.
 
 use super::send::{branch_unless, FLAG_WHOLE_NAMES};
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::runtime::strings::strbuf::STRBUF_SIZE;
-use crate::codegen_support::{abi, emit::Emitter};
+use crate::codegen_support::{abi, compile_php_version, emit::Emitter};
+use crate::php_version::PhpVersion;
 
 /// Status: the record holds the header text.
 pub const HEADERS_OK: i64 = 0;
@@ -69,6 +72,8 @@ const HAS_CRLF: (&str, &str) = (
     "\" contains CRLF characters that are used as a line separator and are not allowed in the header",
 );
 const HAS_NUL: (&str, &str) = ("_mail_e_nul", "\" contains NULL character that is not allowed in the header");
+/// What php before 8.2 says about any refused value.
+const BAD_FORMAT: (&str, &str) = ("_mail_e_bad_format", "\" has invalid format, or contains invalid characters");
 /// The two headers `mail()` writes itself, in the lower case the comparison uses.
 const RESERVED_TO: (&str, &str) = ("_mail_h_to", "to");
 const RESERVED_SUBJECT: (&str, &str) = ("_mail_h_subject", "subject");
@@ -92,7 +97,7 @@ const SINGLE_HEADERS: [(&str, &str); 9] = [
 pub(super) fn texts() -> Vec<(&'static str, &'static str)> {
     let mut texts = vec![
         HEADER, HEADER_NAME, NUMERIC, GIVEN, RESERVED, RESERVED_END, TO, SUBJECT, SINGLE, BAD_VALUE, BAD_ITEM,
-        STRING_KEY, FOUND, BAD_NAME, HAS_LF, HAS_CR, HAS_CRLF, HAS_NUL, COLON, CRLF,
+        STRING_KEY, FOUND, BAD_NAME, HAS_LF, HAS_CR, HAS_CRLF, HAS_NUL, BAD_FORMAT, COLON, CRLF,
         RESERVED_TO, RESERVED_SUBJECT,
     ];
     texts.extend(SINGLE_HEADERS);
@@ -433,6 +438,7 @@ fn emit_shown_length(a: &mut Asm<'_>, label: &str, text: usize, length: usize, s
 /// continues with the list being read or with the outer array.
 fn emit_element(a: &mut Asm<'_>) {
     let [t0, t1, t2, t3, t4, _] = a.t;
+    let before_8_2 = compile_php_version() < PhpVersion::Php82;
     a.note("-- the name: printable ASCII other than a colon --");
     a.label("element");
     a.load(t0, NAME);
@@ -457,7 +463,9 @@ fn emit_element(a: &mut Asm<'_>) {
     a.ldrb(t3, t0, t2);
     a.addi(t2, 1);
     a.bri(Cond::Eq, t3, b'\r' as i64, "carriage");
-    a.bri(Cond::Eq, t3, b'\n' as i64, "newline");
+    if !before_8_2 {
+        a.bri(Cond::Eq, t3, b'\n' as i64, "newline");
+    }
     a.bri(Cond::Ne, t3, 0, "value");
     a.jmp("has_nul");
     a.label("carriage");
@@ -483,6 +491,7 @@ fn emit_element(a: &mut Asm<'_>) {
     refuse(a, HEADERS_VALUE_ERROR, &[Piece::Text(HEADER_NAME), Piece::Slots(NAME, SHOWN_LEN), Piece::Text(BAD_NAME)]);
     a.jmp("element_done");
     for (label, message) in [("has_lf", HAS_LF), ("has_cr", HAS_CR), ("has_crlf", HAS_CRLF), ("has_nul", HAS_NUL)] {
+        let message = if before_8_2 { BAD_FORMAT } else { message };
         a.label(label);
         refuse(a, HEADERS_VALUE_ERROR, &[Piece::Text(HEADER), Piece::Slots(NAME, SHOWN_LEN), Piece::Text(message)]);
         a.jmp("element_done");

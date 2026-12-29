@@ -72,8 +72,9 @@ fn library_opens_log() -> bool {
     (PhpVersion::Php81..PhpVersion::Php84).contains(&compile_php_version())
 }
 
-/// Emits the four helpers.
+/// Emits the helpers.
 pub fn emit_syslog(emitter: &mut Emitter) {
+    emit_ensure_open(emitter);
     emit_openlog(emitter);
     emit_syslog_entry(emitter);
     emit_closelog(emitter);
@@ -174,6 +175,36 @@ fn send_entry(a: &mut Asm<'_>) {
     a.e.bl_c("syslog");
 }
 
+/// Opens the log as php-src's `php_syslog()` does when nothing opened it. Clobbers the
+/// caller-saved registers.
+fn open_closed_log(a: &mut Asm<'_>) {
+    let t1 = a.t[1];
+    a.note("-- php-src opens the log with syslog.ident and syslog.facility when nothing did --");
+    abi::emit_load_symbol_to_reg(a.e, t1, OPENED, 0);
+    a.bri(Cond::Ne, t1, 0, "opened");
+    let (ident, option, facility) = (a.arg(0), a.arg(1), a.arg(2));
+    a.symbol(ident, "_rt_syslog_ident");
+    a.li(option, 0);
+    a.li(facility, LOG_USER);
+    a.e.bl_c("openlog");
+    mark_opened(a, 1);
+    a.label("opened");
+}
+
+/// Emits `__rt_syslog_ensure_open()`. The entries php-src itself logs go through its
+/// `php_syslog()`, which opens a closed log in every version, unlike the `syslog()` function of
+/// php 8.1 to 8.3: their callers run this helper before `__rt_syslog`.
+fn emit_ensure_open(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: syslog_ensure_open ---");
+    emitter.label_global("__rt_syslog_ensure_open");
+    abi::emit_frame_prologue(emitter, 16);
+    let mut a = Asm::new(emitter, "__rt_syslog_ensure_open");
+    open_closed_log(&mut a);
+    abi::emit_frame_restore(a.e, 16);
+    abi::emit_return(a.e);
+}
+
 /// Emits `__rt_syslog(priority, message, length)`, which answers 1.
 fn emit_syslog_entry(emitter: &mut Emitter) {
     emitter.blank();
@@ -189,16 +220,7 @@ fn emit_syslog_entry(emitter: &mut Emitter) {
     a.store(length, L_LENGTH);
 
     if !library_opens_log() {
-        a.note("-- php-src opens the log with syslog.ident and syslog.facility when nothing did --");
-        abi::emit_load_symbol_to_reg(a.e, t1, OPENED, 0);
-        a.bri(Cond::Ne, t1, 0, "opened");
-        let (ident, option, facility) = (a.arg(0), a.arg(1), a.arg(2));
-        a.symbol(ident, "_rt_syslog_ident");
-        a.li(option, 0);
-        a.li(facility, LOG_USER);
-        a.e.bl_c("openlog");
-        mark_opened(&mut a, 1);
-        a.label("opened");
+        open_closed_log(&mut a);
     }
 
     a.note("-- the filtered entry: at most four bytes per byte of the message, and a NUL --");
@@ -343,6 +365,7 @@ mod tests {
             emit_syslog(&mut emitter);
             let assembly = emitter.output();
             for helper in [
+                "__rt_syslog_ensure_open:",
                 "__rt_openlog:",
                 "__rt_syslog:",
                 "__rt_closelog:",
