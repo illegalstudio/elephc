@@ -144,6 +144,16 @@ $map["age"] = "30";      // add new key
 
 Associative arrays use a hash table runtime. If later values do not match the first value type, the checker widens to internal `mixed` runtime shape.
 
+Integer arithmetic written under a key follows the same rule: `$a[0] = $n + 1` becomes a float when
+the addition overflows, so an `array<int>` local receiving it widens to `mixed` elements. The array
+keeps its raw integer slots when the compiler can prove the result fits: arithmetic over `%`, `&` or
+`>>` by a literal, over literals, and over the counter of a `for` loop bounded by its condition
+(`for ($i = 0; $i < $n; $i++) { $a[$i] = $i + 1; }`), as long as nothing else writes the counter.
+Storage declared `array<int>` cannot widen: a declared local refuses such a write at compile time,
+and a property, a by-reference `array<int>` parameter, or an array bound with `$r = &$a` in
+conditional code throws a `TypeError` when the value did overflow. `$a[0]++` on an `array<int>` still
+wraps around at `PHP_INT_MAX`.
+
 An integer key that skips a slot, or is negative, makes an array a hash, as in PHP: `$a = [1, 2];
 $a[5] = 3;` gives `{"0":1,"1":2,"5":3}` and `$h->items[1] = 6` on a fresh object holding `[]`
 gives `{"1":6}`, never a zero-filled gap. An `array<int>` local written under a key elephc

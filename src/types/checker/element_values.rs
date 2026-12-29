@@ -30,6 +30,20 @@ use crate::parser::ast::{Expr, ExprKind};
 use crate::types::{PhpType, TypeEnv};
 
 impl Checker {
+    /// Records the view of a keyed write's value.
+    ///
+    /// Integer arithmetic that cannot overflow is boxed in EIR like any other `+`, `-` or `*`
+    /// while the checker stores it as an `int` element
+    /// (`Checker::keyed_element_storage_type`), so its view is that `int`.
+    pub(crate) fn record_keyed_element_view(&mut self, value: &Expr, ty: &PhpType, env: &TypeEnv) {
+        let stored = self.keyed_element_storage_type(value, ty.clone());
+        if stored != PhpType::Int || *ty == PhpType::Int {
+            self.record_element_value_view(value, ty, env);
+        } else if !self.element_view_is_speculative(value) {
+            self.publish_element_value_view(value.span, direct_local(value), Some(stored));
+        }
+    }
+
     /// Records the type the checker proved for a value written as a container element.
     ///
     /// The key is the current body scope, the value expression's own span and the local the
@@ -37,15 +51,7 @@ impl Checker {
     /// visit that proves a different view for that key, or none, permanently disables it,
     /// which leaves lowering on its representation-preserving widening path.
     pub(crate) fn record_element_value_view(&mut self, value: &Expr, ty: &PhpType, env: &TypeEnv) {
-        if !value.span.identifies_a_node()
-            || self.member_receiver_analysis_scopes.iter().any(|(function, scope)| {
-                function == &self.current_function
-                    && crate::types::loop_storage_scope_is_within(
-                        &self.current_loop_storage_scope,
-                        scope,
-                    )
-            })
-        {
+        if self.element_view_is_speculative(value) {
             return;
         }
         let view = self.projectable_element_view(value, ty, env);
@@ -53,10 +59,23 @@ impl Checker {
         self.publish_element_value_view(value.span, direct_local(value), view);
     }
 
+    /// Returns whether a visit must publish nothing: the value has no span of its own, or a
+    /// member-receiver analysis is inferring the body rather than checking it.
+    fn element_view_is_speculative(&self, value: &Expr) -> bool {
+        !value.span.identifies_a_node()
+            || self.member_receiver_analysis_scopes.iter().any(|(function, scope)| {
+                function == &self.current_function
+                    && crate::types::loop_storage_scope_is_within(
+                        &self.current_loop_storage_scope,
+                        scope,
+                    )
+            })
+    }
+
     /// Stores one site's view, disabling the site when an earlier visit proved another one.
     ///
     /// `local` is the variable the value reads directly, which is part of the site's identity.
-    fn publish_element_value_view(
+    pub(super) fn publish_element_value_view(
         &mut self,
         span: crate::span::Span,
         local: Option<&str>,

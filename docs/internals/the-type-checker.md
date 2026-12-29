@@ -440,6 +440,23 @@ while the boxed cell can still hold the `null`, and casting that box would store
 - **Every authoritative visit** to the site agrees. A conflicting visit disables
   that key for good, and loop-storage probes publish nothing.
 
+Integer `+`, `-`, `*` and negation are typed `mixed` because they may overflow to
+float, so a keyed write of one widens `array<int>` to boxed elements.
+`keyed_element_storage_type` (`src/types/checker/bounded_integers.rs`) contributes
+`int` instead when `is_bounded_integer` proves the range: operands are literals,
+`int` values narrowed by `%`, `&` or `>>`, or `for` counters whose init, condition
+and step bound them and that no other write can reach. The same proof publishes the
+`int` element view, so lowering unboxes the operand, and it is given to
+`analyze_loop_storage()` so the loop contract agrees with the body.
+
+Storage that several bindings read cannot widen at the write. `shared_arrays.rs` finds
+the `static` array literals and the `=&` aliased locals whose elements a body writes, and
+gives them `mixed` elements where the storage becomes shared: at the `static`
+declaration, or at the reference assignment. An alias made in conditional code, or of a
+local assigned as a whole more than once, keeps `int` slots, and lowering throws a
+`TypeError` for a value they cannot hold, as it does for a by-reference `array<int>`
+parameter.
+
 A `global` binding and a local a closure captured by reference are boxed cells
 other code can rewrite, so their checked type is neither the stored operand nor
 a proof. `Checker::element_storage_type` makes such a source contribute `mixed`

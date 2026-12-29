@@ -83,6 +83,7 @@ mod typed_element_refs;
 mod list_hash_param_binding;
 mod array_edge_guards;
 mod sparse_key_writes;
+mod bounded_element_writes;
 mod assoc_push;
 mod append_writes;
 mod nullable_array_merges;

@@ -310,7 +310,7 @@ fn store_is_integer_arithmetic(checker: &Checker, value: &Expr, is_local: &dyn F
 /// A user function counts only with a declared `int` return, which its return boundary
 /// enforces, and only when one variant of it exists. A builtin counts when its shared contract
 /// declares `int`.
-fn call_declares_int_return(checker: &Checker, name: &str) -> bool {
+pub(super) fn call_declares_int_return(checker: &Checker, name: &str) -> bool {
     let name = name.trim_start_matches('\\');
     if let Some(canonical) = checker.canonical_function_name_folded(name) {
         if let Some(sig) = checker.functions.get(&canonical) {
@@ -396,7 +396,7 @@ pub(super) fn converting_typed_locals(body: &[Stmt]) -> HashSet<String> {
 /// Calls `visit` on every statement of `body` and on every statement nested in it, `for`
 /// headers included. Function, class and closure bodies are not entered: they are checked as
 /// bodies of their own.
-fn visit_nested_stmts<'a>(body: &'a [Stmt], visit: &mut dyn FnMut(&'a Stmt)) {
+pub(super) fn visit_nested_stmts<'a>(body: &'a [Stmt], visit: &mut dyn FnMut(&'a Stmt)) {
     for stmt in body {
         visit(stmt);
         match &stmt.kind {

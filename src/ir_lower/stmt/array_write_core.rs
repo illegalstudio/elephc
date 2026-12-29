@@ -624,11 +624,25 @@ pub(super) fn finish_array_local_set(
     } else {
         (array_value, None)
     };
-    if op == Op::ArraySet
+    let promotable_ints = op == Op::ArraySet
         && ctx.is_promotable_array_local(array)
         && matches!(ctx.builder.value_php_type(array_value.value).codegen_repr(),
-            PhpType::Array(element) if element.codegen_repr() == PhpType::Int)
-    {
+            PhpType::Array(element) if element.codegen_repr() == PhpType::Int);
+    if promotable_ints {
+        // A `?int` local read the checker viewed as `mixed` arrives freshly boxed; the write
+        // takes the tagged scalar inside instead, keeps its `null`, and retires the unused box.
+        value_value = unboxed_tagged_scalar_write_value(ctx, value_value, value.span);
+    }
+    let boxed_value = matches!(ctx.builder.value_php_type(value_value.value).codegen_repr(),
+        PhpType::Mixed | PhpType::Union(_));
+    // A boxed value widens a promotable local too. Its storage may already be a hash at run
+    // time, so it is converted before a writer is selected for the `mixed` elements.
+    let array_value = if promotable_ints && boxed_value {
+        widen_integer_array_local(ctx, array, array_value, span)
+    } else {
+        array_value
+    };
+    if promotable_ints && !boxed_value {
         lower_promotable_array_local_set(
             ctx,
             array,
@@ -780,7 +794,7 @@ pub(super) fn finish_array_local_set(
             ctx, index_value, Some(index.span), key_already_diagnosed,
         );
         let array_ty = ctx.builder.value_php_type(array_value.value);
-        value_value = coerce_indexed_array_set_value(ctx, &array_ty, value_value, Some(value.span));
+        value_value = coerce_local_array_set_value(ctx, array, &array_ty, value_value, value.span);
     }
     if op == Op::BufferSet {
         crate::ir_lower::expr::unpin_in_flight_owners(
@@ -984,9 +998,6 @@ fn lower_promotable_array_local_set(
             None,
         ),
     };
-    // A `?int` local read the checker viewed as `mixed` arrives freshly boxed; the write takes
-    // the tagged scalar inside instead, keeps its `null`, and retires the unused box.
-    let value_value = unboxed_tagged_scalar_write_value(ctx, value_value, value_span);
     // A nullable integer stays tagged: codegen keeps its `null` as a null entry of the promoted
     // hash rather than the zero a coercion to `int` would store.
     let (value_value, (array_value, updated_ty, needs_storeback)) =
@@ -995,7 +1006,7 @@ fn lower_promotable_array_local_set(
         } else {
             let array_ty = ctx.builder.value_php_type(array_value.value);
             let value_value =
-                coerce_indexed_array_set_value(ctx, &array_ty, value_value, Some(value_span));
+                coerce_local_array_set_value(ctx, array, &array_ty, value_value, value_span);
             (value_value, prepare_indexed_array_local_set(ctx, array_value, value_value, span))
         };
     ctx.emit_void(
@@ -1011,6 +1022,32 @@ fn lower_promotable_array_local_set(
     if let Some(key) = boxed_key {
         crate::ir_lower::ownership::release_if_owned(ctx, key, Some(index_span));
     }
+}
+
+/// Converts an `array<int>` local to `mixed` elements and returns its new container.
+///
+/// `Op::ArrayToMixed` dispatches on the storage kind, so a promotable local that is a hash
+/// by now keeps its keys; later writes and reads of `array<mixed>` accept either kind.
+pub(super) fn widen_integer_array_local(
+    ctx: &mut LoweringContext<'_, '_>, array: &str, array_value: LoweredValue, span: Span,
+) -> LoweredValue {
+    let mixed_ty = PhpType::Array(Box::new(PhpType::Mixed));
+    // The conversion consumes its operand, and a reference-bound local's load is borrowed.
+    let array_value = if ctx.is_ref_bound_local(array) {
+        crate::ir_lower::ownership::acquire_if_refcounted(ctx, array_value, Some(span))
+    } else {
+        array_value
+    };
+    let converted = ctx.emit_value(
+        Op::ArrayToMixed,
+        vec![array_value.value],
+        None,
+        mixed_ty.clone(),
+        Op::ArrayToMixed.default_effects(),
+        Some(span),
+    );
+    ctx.store_mutated_local(array, converted, mixed_ty, Some(span));
+    load_array_local_for_write(ctx, array, span)
 }
 
 /// Returns the tagged scalar a fresh `MixedBox` wraps, releasing the box, or `value` unchanged.

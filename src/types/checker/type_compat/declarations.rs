@@ -1099,9 +1099,15 @@ impl Checker {
             self, body, &pre_bound_own_storage, &self.active_ref_params,
         );
         let saved_integer_locals = std::mem::replace(&mut self.integer_valued_locals, integer_locals);
+        // Another body's locals share no name with the counters of the loops around it.
+        let saved_counter_ranges = std::mem::take(&mut self.for_counter_ranges);
+        let shared_arrays = super::super::shared_arrays::find(body);
+        let saved_shared_arrays = std::mem::replace(&mut self.widened_shared_arrays, shared_arrays);
 
         let result = f(self);
 
+        self.widened_shared_arrays = saved_shared_arrays;
+        self.for_counter_ranges = saved_counter_ranges;
         self.integer_valued_locals = saved_integer_locals;
         self.converting_typed_locals = saved_converting_locals;
 

@@ -85,3 +85,21 @@ fn test_keyed_write_of_cast_global_into_declared_map() {
          array<string, int> $limits = ['seed' => 1]; $limits['max'] = (int) $limit; }",
     );
 }
+
+/// Integer arithmetic that may overflow is not an `int`, so a declared `array<int>` refuses it.
+#[test]
+fn test_error_overflowing_keyed_write_into_declared_int_array() {
+    expect_error(
+        "<?php function f(int $n): void { array<int> $a = [3, 1, 2]; $a[0] = $n + 1; }",
+        "cannot store mixed into $a declared as array<int>",
+    );
+}
+
+/// Range facts that rule the overflow out keep the same write inside the declared contract.
+#[test]
+fn test_bounded_keyed_write_into_declared_int_array() {
+    expect_no_error(
+        "<?php function f(int $n): void { array<int> $a = [3, 1, 2]; $a[0] = $n % 10 + 1; \
+         for ($i = 0; $i < 3; $i++) { $a[$i] = $i * 2; } }",
+    );
+}

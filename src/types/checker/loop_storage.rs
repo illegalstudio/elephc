@@ -129,6 +129,10 @@ pub(super) struct ElementStorageFacts {
     /// local's integer element (`integer_locals::loop_integer_appends`). They contribute `int`,
     /// so integer arithmetic appended in a loop keeps the declared storage.
     pub integer_appends: HashSet<*const Expr>,
+    /// Values of keyed writes, by identity, that are bounded integer arithmetic
+    /// (`bounded_integers::bounded_element_writes`). They contribute `int`, as
+    /// `Checker::keyed_element_storage_type` decides for the body.
+    pub bounded_writes: HashSet<*const Expr>,
 }
 
 /// Stable physical contracts and the evidence used to reason about iteration entry reads.
@@ -329,7 +333,9 @@ fn apply_array_write_evidence(
         let incoming = if boxed_volatile { PhpType::Mixed } else { incoming };
         let integer_append = write.index.is_none()
             && element_storage.integer_appends.contains(&(write.value as *const Expr));
-        let incoming = if integer_append { PhpType::Int } else { incoming };
+        let bounded_write = write.index.is_some()
+            && element_storage.bounded_writes.contains(&(write.value as *const Expr));
+        let incoming = if integer_append || bounded_write { PhpType::Int } else { incoming };
         let Some(current) = env.get(write.name).cloned() else {
             continue;
         };

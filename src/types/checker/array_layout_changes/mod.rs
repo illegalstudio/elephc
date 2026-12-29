@@ -175,7 +175,7 @@ impl Checker {
     /// Globals, statics, parameters and captures bound by reference, typed locals, and locals
     /// whose storage contract is wider than a packed list all keep their packed layout. A local
     /// `=&` alias is fine: the alias scan names every local that shares its cell.
-    fn local_layout_is_body_private(&self, name: &str) -> bool {
+    pub(super) fn local_layout_is_body_private(&self, name: &str) -> bool {
         !self.active_globals.contains(name)
             && !self.active_statics.contains(name)
             && !self.static_local_names.contains(name)
