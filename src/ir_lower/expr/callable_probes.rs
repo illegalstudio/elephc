@@ -358,8 +358,15 @@ pub(super) fn lower_static_call_user_func(
 ) -> Option<LoweredValue> {
     match php_symbol_key(name.trim_start_matches('\\')).as_str() {
         "call_user_func" => {
-            let callback_expr = args.first()?;
-            let callback_args = &args[1..];
+            let first = args.first()?;
+            // `call_user_func(callback: 'f', ...)` names the callback parameter explicitly;
+            // unwrap it so the static probes below see the callback expression itself.
+            let (callback_expr, callback_args) = match &first.kind {
+                ExprKind::NamedArg { name, value } if php_symbol_key(name) == "callback" => {
+                    (value.as_ref(), &args[1..])
+                }
+                _ => (first, &args[1..]),
+            };
             if callback_args.is_empty() && is_static_get_defined_vars_callback(callback_expr) {
                 return Some(lower_visible_defined_vars(ctx, expr));
             }
@@ -370,6 +377,38 @@ pub(super) fn lower_static_call_user_func(
                 expr,
             ) {
                 return Some(value);
+            }
+            // A compile-time `assert` callback with named or spread arguments lowers as a
+            // direct call, like the positional forms below do: the direct planner owns named
+            // and spread binding, and running `assert()` at this call site keeps the caller's
+            // scope, which PHP uses to resolve a failed assertion's callback (#3156).
+            // php-src forwards those arguments from `call_user_func()`'s internal frame, which
+            // is never strict, so the call binds coercively — while the callback and argument
+            // expressions themselves are evaluated in the calling file's own mode, exactly as
+            // `forward_static_call*()` does.
+            if crate::types::call_args::has_named_args(callback_args)
+                || callback_args.iter().any(is_spread_arg)
+            {
+                if let Some(callback) = static_call_user_func_callback(ctx, callback_expr) {
+                    let signature = callable_descriptor_signature_for_expr(ctx, callback_expr);
+                    let no_ref_params = signature
+                        .as_ref()
+                        .is_none_or(|sig| !sig.ref_params.iter().any(|is_ref| *is_ref));
+                    if is_assert_callback(&callback) && no_ref_params {
+                        let outer = ctx.caller_argument_strict_types.replace(true);
+                        let profile = crate::source::SourceProfile {
+                            mode: crate::source::current_parse_mode(),
+                            strict_types: false,
+                        };
+                        let lowered = crate::source::with_parse_mode(profile, || {
+                            lower_static_callable_call(ctx, callback, callback_args, expr)
+                        });
+                        ctx.caller_argument_strict_types = outer;
+                        if let Some(value) = lowered {
+                            return Some(value);
+                        }
+                    }
+                }
             }
             let signature = callable_descriptor_signature_for_expr(ctx, callback_expr);
             if call_user_func_should_use_descriptor(ctx, callback_expr, callback_args, signature.as_ref()) {
@@ -441,6 +480,27 @@ pub(super) fn lower_static_call_user_func(
                     return lower_static_callable_call(ctx, callback, &callback_args, expr);
                 }
             }
+            // A run-time argument array for a compile-time `assert` callback lowers as a
+            // direct spread call: the spread keeps this call site's scope, which PHP uses to
+            // resolve a failed assertion's callback (#3156), exactly like the literal-array
+            // forms above, and binds by the calling file's `strict_types` as PHP does.
+            if let Some(callback) = static_call_user_func_callback(ctx, callback_arg) {
+                let signature = callable_descriptor_signature_for_expr(ctx, callback_arg);
+                let no_ref_params = signature
+                    .as_ref()
+                    .is_none_or(|sig| !sig.ref_params.iter().any(|is_ref| *is_ref));
+                if is_assert_callback(&callback) && no_ref_params {
+                    let unpacked = Expr::new(
+                        ExprKind::Spread(Box::new(arg_array.clone())),
+                        arg_array.span,
+                    );
+                    if let Some(value) =
+                        lower_static_callable_call(ctx, callback, std::slice::from_ref(&unpacked), expr)
+                    {
+                        return Some(value);
+                    }
+                }
+            }
             let ffi_dynamic_callback = match &callback_arg.kind {
                 ExprKind::DynamicPropertyAccess { object, .. } => match &object.kind {
                     ExprKind::Variable(receiver) => matches!(
@@ -483,6 +543,16 @@ pub(super) fn lower_static_call_user_func(
         }
         _ => None,
     }
+}
+
+/// Returns whether a static callback names the `assert()` builtin, whose failure callback PHP
+/// resolves in the scope of the code that called `assert()`.
+fn is_assert_callback(callback: &StaticCallableBinding) -> bool {
+    matches!(
+        callback,
+        StaticCallableBinding::Builtin(name)
+            if php_symbol_key(name.trim_start_matches('\\')) == "assert"
+    )
 }
 
 /// Recognizes the PHP-permitted explicit callback spelling for `get_defined_vars()`.

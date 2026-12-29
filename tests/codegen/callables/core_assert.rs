@@ -1734,12 +1734,12 @@ $k->viaName();
 }
 
 /// `call_user_func('assert')` with named arguments or a spread, and `call_user_func_array('assert')`
-/// with a run-time array, reach `assert()` through the callable wrapper and keep the installing
-/// binding: a private callback installed globally is refused inside its class, where PHP 8.5.10
-/// calls it (#3156), while a binding made inside the class is kept. A variable holding `'assert'`
-/// called with named arguments stays a direct call and resolves in the caller's scope.
+/// with a run-time array, are compiled as direct calls as well (#3156): they resolve the callback
+/// in the caller's scope, as PHP 8.5.10 does — a private callback installed globally is called
+/// inside its class, and a binding made inside the class is kept. A variable holding `'assert'`
+/// called with named arguments stays a direct call and resolves in the caller's scope too.
 #[test]
-fn test_core_assert_wrapper_reached_call_user_func_forms_keep_the_installing_binding() {
+fn test_core_assert_call_user_func_named_spread_run_time_array_forms_resolve_in_the_caller_scope() {
     let out = compile_and_run(
         r##"<?php
 set_error_handler(function (int $no, string $message): bool { return true; });
@@ -1766,13 +1766,47 @@ foreach ($forms as $m) {
 }
 "##,
     );
-    let refused = "Invalid callback K::priv, class K does not have a method \"priv\"";
+    assert_eq!(
+        out,
+        "K::priv named\nK::priv spread\nK::priv runtime array\nK::priv callback named\n\
+         K::priv variable named\nK::priv named\nK::priv spread\nK::priv runtime array\n\
+         K::priv callback named\nK::priv variable named\n"
+    );
+}
+
+/// Under `declare(strict_types=1)`, PHP forwards named and spread `call_user_func('assert', ...)`
+/// arguments from `call_user_func()`'s internal frame, which is never strict, so they bind
+/// coercively (#3156); a `call_user_func_array('assert', $args)` run-time array is bound by the
+/// calling file and refuses an int description, like the positional and literal-array forms.
+#[test]
+fn test_core_assert_call_user_func_forms_bind_description_like_php_under_strict_types() {
+    let out = compile_and_run(
+        r##"<?php
+declare(strict_types=1);
+set_error_handler(function (int $no, string $message): bool { return true; });
+ini_set("assert.exception", "0");
+ini_set("assert.warning", "0");
+class K {
+    private function priv($file, $line, $code, $description = null) { echo "K::priv ", var_export($description, true), "\n"; }
+    public function named() { call_user_func('assert', assertion: false, description: 42); }
+    public function spread() { call_user_func('assert', ...[false, 43]); }
+    public function callbackNamed() { call_user_func(callback: 'assert', assertion: false, description: 44); }
+    public function runtimeArray() { $args = [false, 45]; call_user_func_array('assert', $args); }
+    public function literalArray() { call_user_func_array('assert', [false, 46]); }
+}
+$k = new K;
+assert_options(ASSERT_CALLBACK, [$k, 'priv']);
+foreach (['named', 'spread', 'callbackNamed', 'runtimeArray', 'literalArray'] as $m) {
+    try { $k->$m(); } catch (TypeError $e) { echo $m, ": ", $e->getMessage(), "\n"; }
+}
+"##,
+    );
+    let refused = "assert(): Argument #2 ($description) must be of type Throwable|string|null, int given";
     assert_eq!(
         out,
         format!(
-            "named: {refused}\nspread: {refused}\nruntimeArray: {refused}\ncallbackNamed: {refused}\n\
-             K::priv variable named\nK::priv named\nK::priv spread\nK::priv runtime array\n\
-             K::priv callback named\nK::priv variable named\n"
+            "K::priv '42'\nK::priv '43'\nK::priv '44'\n\
+             runtimeArray: {refused}\nliteralArray: {refused}\n"
         )
     );
 }

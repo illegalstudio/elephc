@@ -1918,7 +1918,7 @@ mod tests {
             Target::new(Platform::MacOS, Arch::AArch64),
         ] {
             let mut emitter = Emitter::new(target);
-            emit_assertions(&mut emitter);
+            emit_assertions(&mut emitter, false);
             let asm = emitter.output();
             let start = asm.find("__rt_assert_reset:\n").expect("__rt_assert_reset is emitted");
             let end = start + asm[start..].find("__rt_ini_assert_get:\n").expect("ini_assert_get follows");
