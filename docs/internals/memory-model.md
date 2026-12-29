@@ -1489,6 +1489,10 @@ that loop is empty. Final storage analysis removes the provisional release when
 the local keeps the same representation. Global keys and other borrowed key
 operands remain owned by their existing storage.
 
+Boxing a string or callable local as `Mixed` follows the same rule, because the box
+always takes its own copy or reference: the read is released right after it, and
+that release is pruned unless a later store or sibling branch boxed the slot.
+
 Branch-result temporaries retain an incoming heap value only when the
 destination itself keeps an owner. An inline nullable-integer temporary instead
 borrows a boxed branch result while converting its tag and payload, then

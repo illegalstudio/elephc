@@ -6183,15 +6183,20 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// operand is an owning temporary. `__rt_mixed_from_value` retains refcounted payloads
     /// (objects, arrays, hashes, callables, nested cells) and persists strings, so the
     /// boxed cell always carries its own reference or copy; keeping the producer's
-    /// reference too leaked one payload per boxing (issue #484). Borrowed operands (e.g.
-    /// a loaded local) are left untouched — the box's retain is their +1.
+    /// reference too leaked one payload per boxing (issue #484). Borrowed operands are left
+    /// untouched — the box's retain is their +1.
+    ///
+    /// A string or callable read from a local is released provisionally: a later source-order
+    /// store may still widen the slot to Mixed, which turns the read into an owned unbox.
+    /// Builder finalization prunes the release when the slot keeps its concrete storage.
+    /// Callers must therefore not add a release of `value` of their own.
     pub(crate) fn box_value_as_mixed(
         &mut self,
         value: LoweredValue,
         php_type: PhpType,
         span: Option<Span>,
     ) -> LoweredValue {
-        let release_source = self.value_is_owning_temporary(value);
+        let release_source = self.value_needs_release_after_use(value);
         // Boxing an existing cell is only a pointer move. Create a distinct owner
         // before releasing a temporary source or lending a borrowed caller's cell.
         let source = self.builder.value_php_type(value.value).codegen_repr();

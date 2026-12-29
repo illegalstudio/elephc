@@ -855,20 +855,13 @@ fn arm_mixed_conversions(arm: &IfArmExit, edge_boxed: &HashSet<String>) -> Vec<S
 /// keeps the hidden internal-pointer cursor: `next`/`end` before the `if` still hold after it.
 ///
 /// Every edge-boxed local ends in a `Mixed` slot, so each arm's load becomes an owned unbox
-/// whose reference the box does not take over. Array, hash and object loads are provisional
-/// owners and `box_value_as_mixed` already releases them; a callable load is only one once the
-/// slot is `Mixed`, which is not yet true for the first arm boxed, so that arm's descriptor
-/// leaked once per pass through its edge. The release is added here instead, and builder
-/// finalization prunes it should the slot ever stay `callable`.
+/// whose reference the box does not take over. `box_value_as_mixed` releases it, provisionally
+/// where the slot is not `Mixed` yet, and builder finalization prunes that release should the
+/// slot ever stay concrete.
 fn box_arm_locals_as_mixed(ctx: &mut LoweringContext<'_, '_>, names: &[String], span: Span) {
     for name in names {
         let source = ctx.load_local(name, Some(span));
-        let release_callable_view = !ctx.value_is_owning_temporary(source)
-            && ctx.builder.value_php_type(source.value).codegen_repr() == PhpType::Callable;
         let boxed = ctx.box_value_as_mixed(source, PhpType::Mixed, Some(span));
-        if release_callable_view {
-            crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));
-        }
         ctx.store_local_representation(name, boxed, PhpType::Mixed, Some(span));
     }
 }
