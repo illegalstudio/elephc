@@ -89,7 +89,10 @@ def main():
         subprocess.run([args.compiler, "build", fixture, "--heap-size", "1048576", "--heap-debug", "-o", binary], check=True)
         results = [measure(binary) for _ in range(5)]
         with open(args.compiler, "rb") as compiler_file:
-            digest = hashlib.file_digest(compiler_file, "sha256").hexdigest()
+            compiler_hash = hashlib.sha256()
+            for block in iter(lambda: compiler_file.read(1024 * 1024), b""):
+                compiler_hash.update(block)
+            digest = compiler_hash.hexdigest()
         report = {"host": platform.system(), "arch": platform.machine(), "runs": results,
                   "compiler_sha256": digest, "fixture_sha256": hashlib.sha256(fixture.read_bytes()).hexdigest()}
         report["alternating_max_request"] = largest_request(binary, "0")

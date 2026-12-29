@@ -27,7 +27,10 @@ assert len(archives) == 1, archives
 archive = archives[0]
 expected = Path(str(archive) + ".sha256").read_text().split()[0]
 with archive.open("rb") as stream:
-    assert hashlib.file_digest(stream, "sha256").hexdigest() == expected, "main artifact checksum"
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(block)
+    assert digest.hexdigest() == expected, "main artifact checksum"
 PY
 archives=("$work"/*.tar.gz)
 tar -xzf "${archives[0]}" -C "$work" elephc build-manifest.json
