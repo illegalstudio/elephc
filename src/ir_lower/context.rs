@@ -457,6 +457,10 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// expression it lowers (the callback, then each argument), so those are evaluated in the
     /// caller's own mode, and puts it back once that expression is lowered.
     pub(crate) caller_argument_strict_types: Option<bool>,
+    /// The canonical name of the builtin whose arguments are being planned, set by
+    /// `lower_builtin_call_args` so argument guards can spell PHP's `name(): Argument #N`
+    /// prefix without touching `call_description`, which user calls own.
+    pub(crate) builtin_callee_name: Option<String>,
     /// Source span of the call whose arguments are being lowered, beside `call_description`.
     /// A runtime parameter `TypeError` reports this call's line, as PHP's "called in".
     pub(crate) call_site_span: Option<Span>,
@@ -986,6 +990,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             pointer_reference_bindings: Vec::new(),
             typed_reference_bindings: Vec::new(),
             call_description: None,
+            builtin_callee_name: None,
             call_guard_dispatch: None,
             reflected_invoke_call_span: None,
             caller_argument_strict_types: None,

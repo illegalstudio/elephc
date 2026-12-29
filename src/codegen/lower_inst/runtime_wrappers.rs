@@ -43,7 +43,7 @@ pub(super) fn emit_runtime_builtin_invoker_inline(
         // A transform that persists its result (`strtoupper`) must not be copied again here.
         let owns_string_return = sig.return_type.codegen_repr() == PhpType::Str
             && super::builtin_returns_owned_string(name);
-        return emit_runtime_callable_invoker_with_string_owner(ctx, sig, &[], owns_string_return, false);
+        return emit_runtime_callable_invoker_builtin(ctx, name, sig, owns_string_return);
     };
     if operation == elephc_builtin_contract::RuntimeBuiltinId::MbConvertVariables {
         let label = ctx.next_global_label("callable_invoker");
@@ -104,6 +104,19 @@ pub(super) fn emit_runtime_callable_invoker_with_string_owner(
     php_return_status: bool,
 ) -> String {
     emit_runtime_callable_invoker_in_class(ctx, sig, captures, owns_string_return, php_return_status, None)
+}
+
+/// Emits a builtin's descriptor invoker, naming the builtin so its scalar guards can check a
+/// plain `string` parameter under the caller's `strict_types` (#3250).
+fn emit_runtime_callable_invoker_builtin(
+    ctx: &mut FunctionContext<'_>,
+    name: &str,
+    sig: &FunctionSig,
+    owns_string_return: bool,
+) -> String {
+    emit_runtime_callable_invoker_named(
+        ctx, sig, &[], owns_string_return, false, None, Some(name),
+    )
 }
 
 /// Emits a descriptor invoker whose defaults resolve in the DECLARING class's constant scope.
@@ -181,11 +194,14 @@ fn emit_runtime_callable_invoker_named(
     label
 }
 
-/// Returns the scalar-parameter checks a user callable's invoker performs, emitting the shared
+/// Returns the scalar-parameter checks a callable's invoker performs, emitting the shared
 /// numeric helpers the first time an `int`/`float` parameter needs them.
 ///
-/// Builtin and extern descriptors (`php_return_status == false`) never check: PHP only
-/// deprecates `null` for builtins, and externs bind through the C ABI.
+/// User-callable descriptors (`php_return_status == true`) check their declared scalar
+/// parameters like a direct call does. Builtin descriptors never checked — but a builtin with
+/// a plain `string` parameter must refuse a scalar argument when the caller is under
+/// `strict_types` (#3250), so those get strict-only checks that leave coercive callers on the
+/// ordinary cast. Externs bind through the C ABI and never check.
 fn invoker_scalar_guards(
     ctx: &mut FunctionContext<'_>,
     sig: &FunctionSig,
@@ -193,24 +209,39 @@ fn invoker_scalar_guards(
     callee: Option<&str>,
     strict_only: bool,
 ) -> Option<crate::codegen::runtime_callable_invoker::InvokerScalarGuards> {
-    if !php_return_status {
+    // A registry builtin whose signature has a plain, non-reference `string` parameter gets
+    // strict-only string checks (#3250); its wrapper sig carries `declared_params: false`, so
+    // `runtime_scalar_guard_param` does not select the parameter and `select` needs the flag.
+    let builtin_plain_string = !php_return_status
+        && callee.is_some_and(|name| {
+            crate::builtins::registry::lookup(name.trim_start_matches('\\')).is_some()
+        })
+        && sig.params.iter().enumerate().any(|(index, (_, ty))| {
+            index < crate::types::call_args::regular_param_count(sig)
+                && ty.codegen_repr() == PhpType::Str
+                && !sig.ref_params.get(index).copied().unwrap_or(false)
+        });
+    if !php_return_status && !builtin_plain_string {
         return None;
     }
     let guarded = (0..sig.params.len())
         .filter_map(|index| crate::types::param_binding::runtime_scalar_guard_param(sig, index))
         .collect::<Vec<_>>();
-    if guarded.is_empty() {
+    if guarded.is_empty() && !builtin_plain_string {
         return None;
     }
     super::emit_invoker_refuse_argument_helper(ctx);
-    if !strict_only && guarded.iter().any(|ty| matches!(ty, PhpType::Int | PhpType::Float)) {
+    if !strict_only && !builtin_plain_string
+        && guarded.iter().any(|ty| matches!(ty, PhpType::Int | PhpType::Float))
+    {
         super::scalar_param_guard::emit_invoker_numeric_param_helpers(ctx);
     }
     Some(crate::codegen::runtime_callable_invoker::InvokerScalarGuards {
         stringable: super::objects::classify_named_target(ctx, "Stringable"),
         eval_bridge: ctx.module.required_runtime_features.eval_bridge,
         callee: callee.map(str::to_string),
-        strict_only,
+        strict_only: strict_only || builtin_plain_string,
+        plain_string_params: builtin_plain_string,
     })
 }
 

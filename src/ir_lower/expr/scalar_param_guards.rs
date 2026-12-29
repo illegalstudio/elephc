@@ -353,7 +353,7 @@ pub(super) struct OverrideGroup {
 
 /// The `TypeError` message up to the given value's type name for parameter `index` of `sig`,
 /// named `callee` (`C::m(): Argument #1 ($s) must be of type string, `).
-fn guard_message_prefix(callee: &str, sig: &FunctionSig, index: usize, declared: &PhpType) -> String {
+pub(crate) fn guard_message_prefix(callee: &str, sig: &FunctionSig, index: usize, declared: &PhpType) -> String {
     let argument = sig.params.iter().take(index).filter(|(name, _)| {
         name != crate::func_args::HIDDEN_ARGC_PARAM && name != crate::func_args::HIDDEN_ARGS_PARAM
     }).count() + 1;

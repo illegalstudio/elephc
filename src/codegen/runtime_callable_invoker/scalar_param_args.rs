@@ -42,6 +42,9 @@ pub(in crate::codegen) struct InvokerScalarGuards {
     /// The callee is a method of an internal `ext/uri` class: coercive callers bind as before
     /// (PHP coerces `null` with a deprecation) and only `strict_types=1` callers are checked.
     pub(in crate::codegen) strict_only: bool,
+    /// The callee is a registry builtin whose wrapper sig carries `declared_params: false`:
+    /// `select` then accepts a plain non-reference `string` parameter directly (#3250).
+    pub(in crate::codegen) plain_string_params: bool,
 }
 
 /// The parameter whose boxed argument is checked, selected per container entry.
@@ -53,9 +56,26 @@ pub(super) struct ScalarParameter {
 }
 
 /// Returns the scalar parameter `index` a guarded invoker checks, if any.
-pub(super) fn select(sig: &FunctionSig, index: usize) -> Option<ScalarParameter> {
-    let declared = crate::types::param_binding::runtime_scalar_guard_param(sig, index)?;
-    Some(ScalarParameter { index, name: sig.params[index].0.clone(), declared: declared.clone() })
+///
+/// `plain_string_params` is set for a registry builtin's wrapper sig, whose `declared_params`
+/// are all false: a plain non-reference `string` parameter is then selected directly, so a
+/// strict caller's scalar argument is refused instead of coerced (#3250).
+pub(super) fn select(sig: &FunctionSig, index: usize, plain_string_params: bool) -> Option<ScalarParameter> {
+    let declared = crate::types::param_binding::runtime_scalar_guard_param(sig, index).cloned();
+    let declared = match declared {
+        Some(declared) => declared,
+        None if plain_string_params
+            && index < crate::types::call_args::regular_param_count(sig)
+            && !sig.ref_params.get(index).copied().unwrap_or(false) =>
+        {
+            match sig.params.get(index).map(|(_, ty)| ty.codegen_repr()) {
+                Some(PhpType::Str) => PhpType::Str,
+                _ => return None,
+            }
+        }
+        None => return None,
+    };
+    Some(ScalarParameter { index, name: sig.params[index].0.clone(), declared })
 }
 
 /// Checks the borrowed boxed argument in the integer result register against `parameter`.

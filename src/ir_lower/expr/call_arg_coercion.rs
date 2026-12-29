@@ -1109,6 +1109,49 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
         && !sig.ref_params.get(index).copied().unwrap_or(false);
     let declared_param_ty = param_ty.clone();
     let param_ty = declared_param_ty.codegen_repr();
+    // Builtin signatures carry `declared_params: false`, so the declared-scalar handling below
+    // never runs for them and every scalar used to reach a plain `string` parameter coerced at
+    // run time. Under `strict_types` PHP throws `TypeError` instead (#3250).
+    if !by_reference
+        && param_ty == PhpType::Str
+        && crate::source::current_strict_types()
+    {
+        if let Some(callee) = ctx.builtin_callee_name.clone() {
+            let source_ty = ctx.builder.value_php_type(value.value).codegen_repr();
+            if !matches!(source_ty, PhpType::Str) {
+                // Box a bare scalar, refuse every non-string through the strict scalar guard
+                // (which names the refused value's type as PHP does), then bind the accepted
+                // string: the weak cast below is the identity once the guard passed.
+                let boxed = if matches!(
+                    value.ir_type,
+                    IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union)
+                ) {
+                    value
+                } else {
+                    ctx.box_value_as_mixed(value, PhpType::Mixed, Some(arg.span))
+                };
+                let prefix = super::scalar_param_guards::guard_message_prefix(
+                    &callee, sig, index, &PhpType::Str,
+                );
+                super::scalar_param_guards::emit_scalar_guard(
+                    ctx,
+                    boxed,
+                    &PhpType::Str,
+                    &prefix,
+                    " given",
+                    arg.span,
+                    super::scalar_param_guards::ScalarGuardEmit {
+                        release_on_refusal: true,
+                        also_release: Vec::new(),
+                        diagnostic_span: arg.span,
+                        complete: false,
+                        dispatch_receiver: None,
+                    },
+                );
+                return coerce_to_string(ctx, boxed, arg);
+            }
+        }
+    }
     if value.ir_type == IrType::I64 && param_ty == PhpType::Float {
         return coerce_to_float(ctx, value, arg);
     }

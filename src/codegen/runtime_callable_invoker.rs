@@ -215,9 +215,8 @@ impl InvokerEmitContext {
             .map(|(name, _)| (index, name.clone()));
         self.scalar_parameter = self
             .scalar_guards
-            .is_some()
-            .then(|| scalar_param_args::select(sig, index))
-            .flatten();
+            .as_ref()
+            .and_then(|guards| scalar_param_args::select(sig, index, guards.plain_string_params));
     }
 
     /// Allocates a deterministic local label for generated branches.
