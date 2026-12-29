@@ -10,7 +10,10 @@
 //! - Cached metadata is thread-local and never contains runtime cells or PHP scope state.
 
 use crate::abi::{ElephcEvalContext, ABI_VERSION};
-use elephc_memoir::runtime_foreign_owner::ForeignOpaqueOwner;
+use elephc_memoir::runtime_foreign_owner::{ForeignOpaqueOwner, AccountedForeignOwner, NativeAllocationAccount};
+
+/// Known context allocations exclude child collections and foreign library internals.
+pub static TRANSIENT_CONTEXT_MEMORY: NativeAllocationAccount = NativeAllocationAccount::new();
 use elephc_memoir::runtime_pointer::load_or_initialize_atomic_u64;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -59,9 +62,10 @@ pub unsafe extern "C" fn __elephc_eval_context_new_with_native_catalog(
 /// The token must obey the native catalog ABI's storage and lifetime contract.
 pub(super) unsafe fn transient_reflection_context(
     token: *mut u64,
-) -> Option<ForeignOpaqueOwner<ElephcEvalContext>> {
+) -> Option<AccountedForeignOwner<'static, ElephcEvalContext>> {
     let context = unsafe { __elephc_eval_context_new_with_native_catalog(token) };
     ForeignOpaqueOwner::new(context, release_transient_reflection_context)
+        .map(|owner| TRANSIENT_CONTEXT_MEMORY.track(owner, core::mem::size_of::<ElephcEvalContext>()))
 }
 
 /// Retires a temporary context after the reflector has transferred to the caller.

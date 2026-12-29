@@ -19,6 +19,13 @@ pub mod errors;
 pub mod eval_ir;
 mod eval_php_profile;
 mod ffi;
+
+/// Returns requested live and peak bytes for transient reflection context allocations.
+/// Child collections and opaque allocations owned by native libraries are excluded.
+pub fn transient_reflection_native_usage() -> (usize, usize) {
+    ffi::native_catalog::TRANSIENT_CONTEXT_MEMORY.snapshot()
+}
+
 pub mod interpreter;
 mod json_validate;
 mod lexer;
