@@ -251,6 +251,14 @@ existing ambiguity and AST-duplication guards apply to these decisions too.
 
 `eval()`'d code — whether interpreted by the optional Magician bridge or AOT-lowered from a literal fragment into an EIR scope function — reads and writes its locals through a boxed `Mixed` scope cell rather than a compiled, typed frame slot (see [eval() scope behavior](../php/eval.md#scope-behavior)), so it was never subject to this rule to begin with: `--strict-locals` has no effect inside `eval()` fragments. The body that CALLS `eval()` is the reverse case: because the scope cell is addressed by NAME, shapes 1 and 2 would hand the fragment a slot the rest of the body no longer uses, so `mixed_storage_scan` records a per-body "contains eval" flag (`Checker::body_contains_eval`) and `local_binding_is_killable` refuses both there — body-scoped rather than point-in-time, since `eval_barrier_active` only rises once the walk has PASSED an `eval` and the hazard includes an `eval` below the site. See [`--strict-locals`](../compiling/cli-reference.md#strict-locals-mode) for the CLI flag.
 
+### By-reference captures that change type later
+
+A by-reference capture shares one cell with the enclosing scope, so the cell must hold whatever that
+scope stores after the closure was created. A capture that is `null` at that point is `mixed` inside
+a body that only reads it. When a captured scalar later receives a value with another representation
+(`int` then `float`, or any scalar then `null`), `Checker::record_retyped_ref_capture` files the
+closure's span in `mixed_storage_store_sites` and lowering boxes the cell.
+
 ### Per-file `strict_types`
 
 `declare(strict_types=1)` is scoped to one physical file, but the checker only ever sees the single flat program the resolver produces after include/autoload merging, and `Span` carries no file identity. The flag therefore rides on the AST: the parser records the directive on its per-file source profile (`crate::source`), `Stmt::strict_types` inherits it at construction alongside `Stmt::source_mode`, and every statement-rewriting pass re-installs the whole `SourceProfile` — which is why `with_parse_mode`/`scoped_parse_mode` take the profile rather than the mode alone.

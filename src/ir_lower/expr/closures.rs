@@ -227,7 +227,9 @@ pub(super) fn lower_closure_with_context(
                     crate::ir_lower::eval_reference_layouts::contains_unboxed_array(&ty));
             let widens_by_ref_capture = by_ref
                 && self_ref_callable_capture != Some(capture.as_str())
-                && (body_contains_eval || body_writes_local(body, capture))
+                && (body_contains_eval
+                    || body_writes_local(body, capture)
+                    || enclosing_scope_retypes_capture(ctx, capture, expr))
                 && !preserves_native_reference_layout;
             let php_type_override = if by_ref && self_ref_callable_capture == Some(capture.as_str()) {
                 Some(PhpType::Callable)
@@ -455,6 +457,23 @@ pub(super) fn lower_closure_with_context(
     closure
 }
 
+/// Returns whether the ENCLOSING scope can store another type through a by-reference capture.
+///
+/// The cell outlives the capture, so its layout cannot be the type held at capture time when a
+/// later `$n = 2.5` writes a different one: a null capture then read null for good and an `int`
+/// one truncated the float. A null capture always qualifies, since only another type can follow
+/// it. For other scalars the checker files the closure's span when it meets such a store (see
+/// `Checker::record_retyped_ref_capture`).
+fn enclosing_scope_retypes_capture(
+    ctx: &LoweringContext<'_, '_>,
+    capture: &str,
+    closure: &Expr,
+) -> bool {
+    matches!(ctx.local_type(capture), PhpType::Void | PhpType::Never)
+        || ctx.mixed_storage_store_sites.get(&closure.span)
+            .is_some_and(|names| names.contains(capture))
+}
+
 /// Returns true when `body` can STORE into the local named `name`.
 ///
 /// Drives whether a by-reference capture's cell is widened to `Mixed`. The cell has to be able
@@ -467,7 +486,7 @@ pub(super) fn lower_closure_with_context(
 /// than a silent "not written". That polarity is the whole point: a missed write leaves the cell
 /// narrowly typed and silently reinterprets whatever is stored through it — the exact defect
 /// this gate exists to prevent — while a spurious true only widens a cell that did not need it.
-pub(super) fn body_writes_local(body: &[Stmt], name: &str) -> bool {
+pub(crate) fn body_writes_local(body: &[Stmt], name: &str) -> bool {
     body.iter().any(|stmt| stmt_writes_local(stmt, name))
 }
 

@@ -24,6 +24,8 @@ mod effects_lookup;
 mod eval_reference_layouts;
 mod entry_locals;
 mod expr;
+/// The checker asks this so its view of a by-reference capture matches the cell lowering makes.
+pub(crate) use expr::body_writes_local;
 mod fibers;
 mod function;
 mod initializer_evaluation;

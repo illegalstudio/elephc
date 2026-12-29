@@ -812,7 +812,9 @@ pub(crate) struct Checker {
     /// [`Checker::local_binding_is_unaliased`]: the facts kept about a local across code that
     /// may run user code need the local to be unreachable from that code.
     pub reference_element_locals: HashSet<String>,
-    /// Earlier by-reference captures whose native element layout a later push must preserve.
+    /// Earlier by-reference captures in this body, as captured name -> closure spans. A later
+    /// push must preserve their native element layout, and a later store of another scalar type
+    /// boxes their cell (`Checker::record_retyped_ref_capture`).
     pub array_push_capture_sites: HashMap<String, HashSet<Span>>,
     /// Current local bindings that alias a managed container entry whose physical cell payload
     /// is canonical boxed `Mixed`, even when the checker's logical value type is narrower.
@@ -999,6 +1001,9 @@ pub(crate) struct Checker {
     /// local `Mixed` — the compiler then PANICKED (`strlen cannot lower checked operand type Int`)
     /// on valid PHP. Same-name collisions are still ambiguous and still rejected; see
     /// `retired_mixed_storage_store_sites`.
+    ///
+    /// A CLOSURE's span is filed here too, under the by-reference captures whose cell must be
+    /// boxed (`Checker::record_retyped_ref_capture`).
     pub mixed_storage_store_sites: HashMap<Span, HashSet<String>>,
     /// True only when every visit to an indexed-read span used native buffer storage.
     /// Intersecting observations also fails closed when included files share a span.
@@ -1635,6 +1640,30 @@ impl Checker {
         | ExprKind::NamedArg { value: array, .. }
         | ExprKind::ErrorSuppress(array) = &current.kind { current = array; }
         matches!(&current.kind, ExprKind::Variable(name) if self.array_push_capture_sites.contains_key(name))
+    }
+
+    /// Files the earlier `use (&$name)` closures whose cell cannot hold a newly stored type.
+    ///
+    /// `$n = 1; $g = function () use (&$n) { return $n; }; $n = 2.5;` stores a float through a
+    /// cell laid out for `int`. The closure's span enters `mixed_storage_store_sites` under the
+    /// captured name, and lowering boxes that capture's cell. Only scalars qualify: arrays keep
+    /// the native layout their other views depend on.
+    pub(crate) fn record_retyped_ref_capture(
+        &mut self,
+        name: &str,
+        existing: &PhpType,
+        stored: &PhpType,
+    ) {
+        if !matches!(
+            existing,
+            PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False
+        ) || existing.codegen_repr() == stored.codegen_repr()
+        {
+            return;
+        }
+        for site in self.array_push_capture_sites.get(name).into_iter().flatten() {
+            self.mixed_storage_store_sites.entry(*site).or_default().insert(name.to_string());
+        }
     }
 
     /// Returns whether the local at an expression's root belongs to `names`.

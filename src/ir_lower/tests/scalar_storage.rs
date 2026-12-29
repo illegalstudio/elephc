@@ -29,6 +29,33 @@ fn function<'m>(module: &'m Module, name: &str) -> &'m Function {
     module.functions.iter().find(|function| function.name == name).expect("lowered function")
 }
 
+/// The closure parameter that carries the cell is boxed for a null capture and for an int one
+/// that later takes a float, and stays an int when only ints are stored.
+#[test]
+fn by_reference_capture_cells_hold_every_later_store() {
+    let source = r#"<?php
+function from_null() { $n = null; $g = function () use (&$n) { return $n; }; $n = 2.5; var_dump($g()); }
+function from_int() { $m = 1; $g = function () use (&$m) { return $m; }; $m = 2.5; var_dump($g()); }
+function ints() { $k = 1; $g = function () use (&$k) { return $k; }; $k = 2; var_dump($g()); }
+from_null(); from_int(); ints();
+"#;
+    for_each_target(source, |target, module| {
+        let mut seen = 0;
+        for closure in &module.closures {
+            for param in &closure.params {
+                let expected = match param.name.as_str() {
+                    "n" | "m" => PhpType::Mixed,
+                    "k" => PhpType::Int,
+                    _ => continue,
+                };
+                assert_eq!(param.php_type, expected, "{target}: ${}", param.name);
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 3, "{target}: captures inspected");
+    });
+}
+
 /// `[$x++]` over a float is an `array<float>`, and over an int stays an `array<int>`.
 #[test]
 fn step_literal_elements_follow_the_operand() {

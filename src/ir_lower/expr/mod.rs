@@ -144,7 +144,7 @@ mod missing_string;
 pub(crate) use missing_string::loop_region_missing_string_names;
 mod closures;
 
-pub(crate) use self::closures::{expr_contains_eval_call, expr_writes_local};
+pub(crate) use self::closures::{body_writes_local, expr_contains_eval_call, expr_writes_local};
 mod bound_reference_calls;
 mod closure_calls;
 mod descriptor_calls;

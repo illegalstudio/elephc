@@ -1381,6 +1381,7 @@ fn merge_local_assignment_type(
     }
     reject_strict_store_over_nulled_scalar(checker, name, ty, span, env)?;
     if let Some(existing) = env.get(name) {
+        checker.record_retyped_ref_capture(name, existing, ty);
         // A null store into an object-typed local widens it to the nullable union instead of
         // being absorbed. `merged_assignment_type` keeps `existing` for a `Void` store, which
         // hid the null from every downstream flow join: a property read after the branch was
