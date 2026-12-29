@@ -106,7 +106,7 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new(
         .module
         .source_path
         .clone()
-        .map(|file| (file, inst.span.map_or(0, |span| span.line)));
+        .map(|file| (file, inst.span.map_or(0, |span| span.reported_line())));
     emit_dynamic_new_class_lookup(ctx, class_name_value, &required_parent)?;
     let invalid_label = ctx.next_label("dynamic_new_invalid");
     let unmatched_label = ctx.next_label("dynamic_new_unmatched");
@@ -228,7 +228,7 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_mixed(
         dynamic_new_mixed_refusals(
             ctx,
             (!uses_runtime_arg_container).then_some(constructor_args.len()),
-            inst.span.map_or(0, |span| span.line),
+            inst.span.map_or(0, |span| span.reported_line()),
             &matched,
             reflection_construction,
         )
@@ -263,7 +263,7 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_mixed(
         .module
         .source_path
         .clone()
-        .map(|file| (file, inst.span.map_or(0, |span| span.line)));
+        .map(|file| (file, inst.span.map_or(0, |span| span.reported_line())));
     for (refusal, label) in refusals.iter().zip(refusal_labels.iter()) {
         ctx.emitter.label(label);
         abi::emit_release_temporary_stack(ctx.emitter, 16);

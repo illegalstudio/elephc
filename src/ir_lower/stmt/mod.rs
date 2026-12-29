@@ -104,6 +104,7 @@ use includes::*;
 use exceptions::*;
 use control_exit::*;
 use declarations::*;
+pub(in crate::ir_lower) use declarations::lower_static_initializer_once;
 use instance_property_writes::*;
 use static_property_writes::*;
 use property_array_writes::*;

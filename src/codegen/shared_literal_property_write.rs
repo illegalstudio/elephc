@@ -154,7 +154,7 @@ pub(super) fn emit_call(ctx: &mut FunctionContext<'_>, object: ValueId, value: V
         abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(target, 2), 8);
     }
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, if string_value { 3 } else { 2 }),
-        i64::from(inst.span.map_or(0, |span| span.line)));
+        i64::from(inst.span.map_or(0, |span| span.reported_line())));
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     // An adopted box transfers into the helper, whose store takes it over exactly as the inline
     // store would, including when the store throws; the caller keeps no cleanup for it.
@@ -162,9 +162,14 @@ pub(super) fn emit_call(ctx: &mut FunctionContext<'_>, object: ValueId, value: V
     Ok(())
 }
 
+/// Whether this function is a shared write helper, which receives its line as a parameter.
+pub(super) fn receives_source_line(ctx: &FunctionContext<'_>) -> bool {
+    ctx.function.name.starts_with(PREFIX)
+}
+
 /// Loads the caller's captured diagnostic line without consulting globals changed by a callback.
 pub(super) fn emit_source_line(ctx: &mut FunctionContext<'_>, register: &str, fallback: u32) {
-    if ctx.function.name.starts_with(PREFIX) {
+    if receives_source_line(ctx) {
         let offset = ctx.local_offset(LocalSlotId::from_raw(2)).expect("write helper has a source-line parameter");
         abi::load_at_offset(ctx.emitter, register, offset);
     } else {

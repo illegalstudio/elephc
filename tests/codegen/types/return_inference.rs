@@ -656,3 +656,27 @@ bool(false)
 "#
     );
 }
+
+/// Runs `source` with heap diagnostics and asserts its stdout and a clean leak summary.
+fn assert_output_and_clean_heap(source: &str, expected: &str) {
+    let out = compile_and_run_with_heap_debug(source);
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, expected);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A returned self-call adds no type of its own beside a string base case, in a function, a
+/// method and a ternary. `ir_lower::tests` pins the unboxed storage.
+#[test]
+fn test_recursive_self_call_keeps_the_base_case_string() {
+    assert_output_and_clean_heap(
+        r#"<?php
+function pad(string $x) { if (strlen($x) > 2) { return $x; } return pad($x . "a"); }
+class R { public function m(int $n) { if ($n == 0) { return "s"; } return $this->m($n - 1); } }
+function pick(int $n) { return $n == 0 ? "z" : pick($n - 1); }
+echo implode(",", [pad("z"), pad("y")]), "\n";
+var_dump((new R)->m(3), pick(2));
+"#,
+        "zaa,yaa\nstring(1) \"s\"\nstring(1) \"z\"\n",
+    );
+}

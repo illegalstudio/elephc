@@ -416,7 +416,7 @@ fn lower_method_call_with_binding(
         return call;
     }
     if op == Op::MethodCall && is_reflection_class_new_instance_call(ctx, object.value, method) {
-        return lower_reflection_class_new_instance(ctx, None, object, args, expr);
+        return lower_reflection_class_new_instance(ctx, None, object, args, false, expr);
     }
     if op == Op::MethodCall && is_reflection_class_new_instance_args_call(ctx, object.value, method)
     {

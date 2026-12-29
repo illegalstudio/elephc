@@ -1268,6 +1268,8 @@ pub enum Op {
     /// the first `init_static_local` of the slot, 0 after. Lowering branches on it so the
     /// initializer expression is evaluated only while the static is still unset.
     StaticLocalUninitialized,
+    /// Borrows the managed reference cell owned by a `StaticLocalCell` slot's storage.
+    LoadStaticLocalRefCell,
     LoadStaticProperty,
     /// Returns the address of a native static-property storage slot.
     ///
@@ -1920,6 +1922,7 @@ impl Op {
             | LoadStaticProperty
             | StaticPropInitialized
             | StaticLocalUninitialized
+            | LoadStaticLocalRefCell
             | LoadReflectionStaticProperty
             | ReflectionStaticPropertyInitialized
             | ScopedConstantGet
@@ -2328,6 +2331,7 @@ impl Op {
             StoreStaticLocal => "store_static_local",
             InitStaticLocal => "init_static_local",
             StaticLocalUninitialized => "static_local_uninitialized",
+            LoadStaticLocalRefCell => "load_static_local_ref_cell",
             LoadStaticProperty => "load_static_property",
             LoadStaticPropertyRefCell => "load_static_property_ref_cell",
             StoreStaticProperty => "store_static_property",
