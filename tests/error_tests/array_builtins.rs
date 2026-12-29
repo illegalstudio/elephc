@@ -22,6 +22,15 @@ fn test_error_declared_array_splice_keeps_non_array_boundaries_checked() {
     );
 }
 
+/// A declared element type is a contract, so a replacement that breaks it is refused.
+#[test]
+fn test_error_array_splice_replacement_breaks_declared_element_type() {
+    expect_error(
+        "<?php array<int> $values = [3, 1, 2]; array_splice($values, 0, 1, [\"x\", 2.5]);",
+        "array_splice() $replacement values do not fit $values declared as",
+    );
+}
+
 /// A boxed PHP array operand must not hide an invalid first or second merge argument.
 #[test]
 fn test_error_php_array_merge_rejects_non_array_operands() {

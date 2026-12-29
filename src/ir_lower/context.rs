@@ -621,6 +621,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// (`CheckResult::array_layout_change_sites`), each mapped to the locals sharing that cell.
     /// Lowering promotes the list with `ArrayToHash` at exactly these calls.
     pub array_layout_change_sites: &'m HashMap<Span, HashSet<String>>,
+    /// The element storage the CHECKER gave each `array_splice()` receiver
+    /// (`CheckResult::array_splice_storage`). Lowering boxes the receiver exactly where it says.
+    pub array_splice_storage: &'m HashMap<Span, crate::types::ArraySpliceStorage>,
     /// Typed scalar packed locals the checker kept typed under keys that may skip a slot, and the
     /// whole-value reads it typed `array<mixed>` (`CheckResult::promotable_arrays`). Their element
     /// writes and appends carry `Immediate::PromotableArray`; those reads lower through the
@@ -823,6 +826,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         mixed_storage_store_sites: &'m HashMap<Span, HashSet<String>>,
         sparse_key_write_sites: &'m HashMap<Span, HashSet<String>>,
         array_layout_change_sites: &'m HashMap<Span, HashSet<String>>,
+        array_splice_storage: &'m HashMap<Span, crate::types::ArraySpliceStorage>,
         promotable_arrays: &'m crate::types::PromotableArrays,
         loop_storage_scope: String,
         constants: &'m HashMap<String, (ExprKind, PhpType)>,
@@ -903,6 +907,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             mixed_storage_store_sites,
             sparse_key_write_sites,
             array_layout_change_sites,
+            array_splice_storage,
             promotable_arrays,
             loop_storage_scope,
             constants: constants.clone(),

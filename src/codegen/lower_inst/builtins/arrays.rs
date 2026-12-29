@@ -159,8 +159,6 @@ enum SpliceReplacement {
     /// An indexed array of typed scalars each boxed into a Mixed cell before insertion,
     /// carrying the runtime value_type tag those payloads are boxed with.
     BoxedArray(ValueId, u8),
-    /// An indexed array of boxed Mixed cells read back as plain integers before insertion.
-    UnboxedArray(ValueId),
     /// A single scalar wrapped in a one-element array before the insertion.
     ///
     /// `scalar_ty` selects the synthesized array's slot width (16 bytes for a string
@@ -407,9 +405,6 @@ fn array_splice_insert_runtime_helper(
     if replacement.boxing_tag().is_some() {
         return "__rt_array_splice_insert_boxed";
     }
-    if matches!(replacement, SpliceReplacement::UnboxedArray(_)) {
-        return "__rt_array_splice_insert_unboxed";
-    }
     if elem_ty.codegen_repr() == PhpType::Str {
         return "__rt_array_splice_insert_str";
     }
@@ -445,8 +440,7 @@ fn emit_splice_replacement_pointer(
             Ok(())
         }
         SpliceReplacement::Array(value)
-        | SpliceReplacement::BoxedArray(value, _)
-        | SpliceReplacement::UnboxedArray(value) => {
+        | SpliceReplacement::BoxedArray(value, _) => {
             ctx.load_value_to_reg(*value, result_reg)?;
             Ok(())
         }
@@ -863,15 +857,14 @@ fn emit_splice_one_element_string_array(
 impl SpliceReplacement {
     /// Classifies the `$replacement` operand against the receiver's element type.
     ///
-    /// Four shapes are accepted, in this order: an indexed array whose element type already
+    /// Three shapes are accepted, in this order: an indexed array whose element type already
     /// matches the receiver's payload slots; an indexed array of typed scalars going into a
-    /// heterogeneous `array<mixed>` receiver, whose values are boxed one at a time; an indexed
-    /// array of boxed `Mixed` cells going into an `array<int>`/`array<bool>` receiver, which is
-    /// what an overflow-checked expression such as `[$x + 1]` produces; and a bare non-refcounted
-    /// scalar of the receiver's element type, which PHP casts to a one-element array. Anything
-    /// else — an array the backend cannot re-represent in the receiver's slots, a bare boxed
-    /// `Mixed` value, a `Str` receiver (whose payload slots are wider than the splice helpers
-    /// move) — is an explicit `unsupported` diagnostic rather than a mistyped insertion.
+    /// heterogeneous `array<mixed>` receiver, whose values are boxed one at a time; and a bare
+    /// non-refcounted scalar of the receiver's element type, which PHP casts to a one-element
+    /// array. Anything else is an explicit `unsupported` diagnostic rather than a mistyped
+    /// insertion. That includes boxed `Mixed` cells going into concrete slots: a cell can hold
+    /// any value, so reading `["x", 2.5]` or an overflowed `[$x + 1]` back as integers would
+    /// silently change it. EIR lowering widens every receiver it can retype before this point.
     fn resolve(
         ctx: &mut FunctionContext<'_>,
         replacement: Option<ValueId>,
@@ -899,12 +892,6 @@ impl SpliceReplacement {
                 let tag = runtime_value_tag("array_splice", &inner)?;
                 return Ok(Self::BoxedArray(replacement, tag));
             }
-            // The mirror case: an overflow-checked expression boxes its result, so
-            // `[$x + 1, $x + 2]` is an `array<mixed>` even for an `array<int>` receiver. Read
-            // each cell back as a plain integer instead of storing the cell pointer.
-            if inner == PhpType::Mixed && matches!(elem_ty, PhpType::Int | PhpType::Bool) {
-                return Ok(Self::UnboxedArray(replacement));
-            }
         }
         if &replacement_ty == elem_ty
             && splice_insert_slot_is_supported(elem_ty)
@@ -929,8 +916,9 @@ impl SpliceReplacement {
         Err(CodegenIrError::unsupported(format!(
             "array_splice replacement PHP type {:?} for indexed-array element PHP type {:?}. \
              PHP would make the receiver heterogeneous, which needs an `array<mixed>` receiver \
-             slot; a by-reference parameter, a `&$x` binding, and an object/static property \
-             receiver all share their storage with a slot this call cannot retype",
+             slot; a by-reference parameter and a `&$x` binding share their storage with a slot \
+             this call cannot retype. If the values are known to fit, cast them, as in \
+             `[(int) ($x + 1)]`",
             replacement_ty, elem_ty
         )))
     }

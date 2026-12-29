@@ -21,6 +21,18 @@ use super::{
     InterfaceInfo, PackedClassInfo, PhpType, ReturnAliasSummaries, TypeEnv,
 };
 
+/// The element storage an `array_splice()` call leaves its packed receiver with.
+///
+/// Recorded only for a receiver the checker types with concrete element slots; a receiver that
+/// already holds boxed values takes any `$replacement` and has no entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArraySpliceStorage {
+    /// `$replacement` fits the receiver's element slots, so its type is unchanged.
+    Kept,
+    /// `$replacement` makes the receiver heterogeneous: it is `array<mixed>` after the call.
+    Boxed,
+}
+
 /// Typed scalar packed locals whose storage may become a hash at run time, and the whole-value
 /// reads the checker typed as boxed `array<mixed>` because of it.
 ///
@@ -370,6 +382,9 @@ pub struct CheckResult {
     /// the checker retyped as an int-keyed hash, as call span -> the locals sharing that cell.
     /// Lowering promotes the list to a hash at exactly these calls and nowhere else.
     pub array_layout_change_sites: HashMap<Span, HashSet<String>>,
+    /// The element storage each checked `array_splice()` call leaves its typed receiver with, by
+    /// call span; see [`ArraySpliceStorage`].
+    pub array_splice_storage: HashMap<Span, ArraySpliceStorage>,
     /// Typed scalar packed locals that may be promoted to a hash at run time; see
     /// [`PromotableArrays`].
     pub promotable_arrays: PromotableArrays,

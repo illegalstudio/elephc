@@ -9,6 +9,7 @@
 //! - Ref-cell alias checks over-approximate sharing without changing PHP evaluation order.
 
 use super::*;
+use crate::types::ArraySpliceStorage;
 
 /// Lowers `array_splice()` operands, promoting a typed receiver whose `$replacement` cannot fit.
 ///
@@ -25,7 +26,9 @@ pub(super) fn lower_array_splice_args(
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
     let pre_type = super::array_builtin_args::int_keyed_hash_receiver_type(ctx, sig, args);
-    let mut operands = if crate::types::call_args::has_named_args(args) {
+    let mut operands = if crate::types::call_args::has_named_args(args)
+        || args.iter().any(is_spread_arg)
+    {
         lower_args_with_signature(ctx, sig, args)
     } else {
         lower_positional_builtin_args_with_signature(ctx, sig, args)
@@ -40,6 +43,8 @@ pub(super) fn lower_array_splice_args(
 }
 
 /// Materializes a BOXED `$replacement` into the fresh `array<mixed>` the splice inserts from.
+///
+/// A value not known to be an array (`mixed`, `?array`) first takes PHP's `(array)` cast.
 ///
 /// A declared `array` value is boxed here -- a `public array $items` property, an `array &$r`
 /// parameter, a nested element, a `&$x` binding -- so `array_splice($a, 1, 1, $box->items)`
@@ -61,13 +66,10 @@ fn materialize_boxed_array_splice_replacement(
     let Some(&replacement) = operands.get(3) else {
         return;
     };
-    // A declared `array` value, or a plain `mixed` one such as a static `array` property (which
-    // is typed `mixed` rather than as the array union). A `mixed` box that turns out to hold a
-    // scalar raises the unpack helper's `Only arrays and Traversables can be unpacked` Error
-    // rather than PHP's `(array)` cast: a loud stop where the backend used to refuse the call
-    // at compile time. Unions (`?array`) keep that refusal, since `null` inserts nothing in PHP.
+    // A declared `array` value, or one whose kind only the run time knows, such as a static
+    // `array` property (typed `mixed`), a `mixed` call result or a `?array`.
     let replacement_ty = ctx.builder.value_php_type(replacement);
-    if !replacement_ty.is_php_array() && replacement_ty != PhpType::Mixed {
+    if replacement_ty.codegen_repr() != PhpType::Mixed {
         return;
     }
     let span = ctx
@@ -76,9 +78,12 @@ fn materialize_boxed_array_splice_replacement(
         .and_then(|inst| inst.span)
         .or_else(|| args.first().map(|arg| arg.span))
         .unwrap_or_else(Span::dummy);
-    let boxed = LoweredValue {
-        value: replacement,
-        ir_type: IrType::Heap(IrHeapKind::Mixed),
+    let boxed = lowered_value_from_id(ctx, replacement);
+    // PHP inserts `(array) $replacement`: a scalar is one element and `null` is none.
+    let boxed = if replacement_ty.is_php_array() {
+        boxed
+    } else {
+        ternary_cast::cast_value_to_array(ctx, boxed, span, span)
     };
     let unpacked = indexed_array_literals::lower_boxed_array_spread_source(ctx, boxed, span);
     let values = function_calls::emit_builtin_call_value(
@@ -238,9 +243,11 @@ fn loaded_slot(ctx: &LoweringContext<'_, '_>, value: crate::ir::ValueId) -> Opti
 
 /// Promotes an `array_splice()` receiver local to `array<mixed>` when `$replacement` retypes it.
 ///
-/// Runs after the operands are lowered because the decision needs both the receiver's slot
-/// element type and the replacement's EIR type, and the conversion itself re-reads the receiver
-/// local so it observes any mutation the later arguments performed.
+/// The checker decides (`CheckResult::array_splice_storage`), because everything that reads the
+/// receiver afterwards was typed from its decision. A call it did not see, such as one in an
+/// `eval` fragment, compares the lowered types with the same predicate. Runs after the operands
+/// are lowered because the conversion re-reads the receiver local, so it observes any mutation
+/// the later arguments performed.
 fn widen_array_splice_receiver_for_replacement(
     ctx: &mut LoweringContext<'_, '_>,
     sig: Option<&FunctionSig>,
@@ -250,10 +257,11 @@ fn widen_array_splice_receiver_for_replacement(
     let Some(sig) = sig else {
         return;
     };
-    let Some(replacement) = operands.get(3).copied() else {
-        return;
-    };
-    let Some((name, span)) = array_splice_receiver_local(ctx, sig, args) else {
+    let decision = ctx
+        .call_site_span
+        .and_then(|span| ctx.array_splice_storage.get(&span))
+        .copied();
+    let Some((name, span)) = array_splice_receiver_local(ctx, sig, args, decision) else {
         return;
     };
     let PhpType::Array(elem_ty) = ctx.local_type(&name).codegen_repr() else {
@@ -263,8 +271,17 @@ fn widen_array_splice_receiver_for_replacement(
     if elem_ty == PhpType::Mixed {
         return;
     }
-    let replacement_ty = ctx.builder.value_php_type(replacement).codegen_repr();
-    if array_splice_replacement_fits_receiver(&elem_ty, &replacement_ty) {
+    let fits = operands.get(3).is_none_or(|replacement| {
+        let replacement_ty = ctx.builder.value_php_type(*replacement);
+        crate::types::splice_replacement_fits(&elem_ty, &replacement_ty)
+    });
+    let keeps_storage = match decision {
+        Some(ArraySpliceStorage::Boxed) => false,
+        // The backend refuses a replacement that contradicts the checked storage.
+        Some(ArraySpliceStorage::Kept) => true,
+        None => fits,
+    };
+    if keeps_storage {
         return;
     }
     let array_ty = PhpType::Array(Box::new(PhpType::Mixed));
@@ -300,16 +317,18 @@ fn array_splice_receiver_place<'a>(sig: &FunctionSig, args: &'a [Expr]) -> Optio
 
 /// Returns the plain local variable bound to `array_splice()`'s by-reference receiver.
 ///
-/// Two receiver shapes are deliberately excluded even though they name a local. A by-reference
-/// parameter and a `&$x` binding share storage with a caller slot this function cannot retype,
-/// and the hidden `__eir_place` temporary of the property/element rewrite is written back into a
-/// place whose declared element type is equally out of reach. Widening either would publish
-/// boxed `Mixed` cells through a slot still described as `array<int>`, so both keep the
-/// backend's explicit diagnostic instead.
+/// A by-reference parameter and a `&$x` binding share storage with a slot this function cannot
+/// retype. Widening one would publish boxed `Mixed` cells through a slot still described as
+/// `array<int>`, so both keep the backend's explicit diagnostic instead.
+///
+/// The hidden `__eir_place` temporary of the property/element rewrite is written back into the
+/// place it was read from. That is an ordinary assignment, which the checker prepared the place
+/// for only where it recorded the widening.
 fn array_splice_receiver_local(
     ctx: &LoweringContext<'_, '_>,
     sig: &FunctionSig,
     args: &[Expr],
+    decision: Option<ArraySpliceStorage>,
 ) -> Option<(String, Span)> {
     let receiver = array_splice_receiver_place(sig, args)?;
     let ExprKind::Variable(name) = &receiver.kind else {
@@ -318,32 +337,10 @@ fn array_splice_receiver_local(
     if !ctx.has_local_slot(name) || ctx.is_ref_bound_local(name) {
         return None;
     }
-    if name.starts_with(crate::names::SYNTHETIC_PLACE_LOCAL_STEM) {
+    if name.starts_with(crate::names::SYNTHETIC_PLACE_LOCAL_STEM)
+        && decision != Some(ArraySpliceStorage::Boxed)
+    {
         return None;
     }
     Some((name.clone(), receiver.span))
-}
-
-/// Reports whether a `$replacement` can be written into the receiver's existing payload slots.
-///
-/// Mirrors the shapes the backend's `SpliceReplacement` classifier accepts, so a call this
-/// predicate passes never reaches the `unsupported` arm: an omitted/null/empty replacement
-/// inserts nothing, an array of the receiver's own element type is copied verbatim, an array of
-/// boxed `Mixed` cells is read back as plain integers for an `int`/`bool` receiver (the shape
-/// `[$x + 1]` produces), and a bare scalar of the element type becomes a one-element insertion.
-fn array_splice_replacement_fits_receiver(elem_ty: &PhpType, replacement_ty: &PhpType) -> bool {
-    if matches!(replacement_ty, PhpType::Void | PhpType::Never) {
-        return true;
-    }
-    if let PhpType::Array(inner) = replacement_ty {
-        let inner = inner.codegen_repr();
-        if matches!(inner, PhpType::Void | PhpType::Never) {
-            return true;
-        }
-        if &inner == elem_ty {
-            return true;
-        }
-        return inner == PhpType::Mixed && matches!(elem_ty, PhpType::Int | PhpType::Bool);
-    }
-    replacement_ty == elem_ty
 }

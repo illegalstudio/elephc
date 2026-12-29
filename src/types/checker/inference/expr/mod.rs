@@ -14,6 +14,7 @@ use crate::span::Span;
 use crate::types::{PhpType, TypeEnv};
 mod assignments;
 mod array_access;
+mod array_splice_storage;
 mod basic;
 mod buffer_merges;
 mod class_refs;

@@ -844,6 +844,7 @@ pub(super) fn lower_builtin_ref_place_call(
     {
         return Some(result);
     }
+    let splice = crate::names::php_symbol_key(canonical) == "array_splice";
     let rewrite_indices: Vec<usize> = args
         .iter()
         .enumerate()
@@ -859,6 +860,7 @@ pub(super) fn lower_builtin_ref_place_call(
             } else {
                 ref_param_binding(&sig, *index, arg).is_some_and(|(param_index, place)| {
                     is_array_place(ctx, place, &sig.params[param_index].1)
+                        || (splice && is_boxed_element_place(ctx, place))
                 })
             }
         })
@@ -879,7 +881,12 @@ pub(super) fn lower_builtin_ref_place_call(
         } else { ref_param_place(&sig, index, arg)? };
         let place = stabilize_place(ctx, place_arg);
         let read = lower_expr(ctx, &place);
-        let value_type = normalize_value_php_type(ctx.builder.value_php_type(read.value));
+        let mut value_type = normalize_value_php_type(ctx.builder.value_php_type(read.value));
+        if splice && value_type.codegen_repr() == PhpType::Mixed {
+            // Only the run time knows whether the cell holds a list or a hash. An exact PHP
+            // `array` local selects the lowering that tests it.
+            value_type = PhpType::php_array();
+        }
         let temp = ctx.declare_synthetic_php_local(value_type.clone());
         ctx.store_local(&temp, read, value_type.clone(), Some(place_arg.span));
         let variable = Expr::new(ExprKind::Variable(temp.clone()), place_arg.span);
@@ -1104,6 +1111,26 @@ fn is_array_place(ctx: &LoweringContext<'_, '_>, arg: &Expr, param_type: &PhpTyp
         return true;
     }
     stable_untyped_receiver_property(ctx, arg, param_type)
+}
+
+/// Returns whether a place is an element stored as a boxed cell of a container known to be an array.
+///
+/// The elements of such a container share one boxed representation, so the array read into the
+/// hidden temporary and the array written back have the same storage whatever the call left in it.
+/// A container only known as `mixed` may be an `ArrayAccess` object, which PHP does not write back.
+fn is_boxed_element_place(ctx: &LoweringContext<'_, '_>, place: &Expr) -> bool {
+    let ExprKind::ArrayAccess { array, .. } = &place.kind else {
+        return false;
+    };
+    static_place_type(ctx, array).is_some_and(|container| {
+        container.is_php_array()
+            || match container.codegen_repr() {
+                PhpType::Array(value) | PhpType::AssocArray { value, .. } => {
+                    value.codegen_repr() == PhpType::Mixed
+                }
+                _ => false,
+            }
+    })
 }
 
 /// Accepts a direct stable property whose receiver type no longer names a single class.

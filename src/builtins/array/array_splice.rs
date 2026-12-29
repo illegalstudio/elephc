@@ -15,7 +15,7 @@
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
-use crate::types::PhpType;
+use crate::types::{ArraySpliceStorage, PhpType};
 
 builtin! {
     contract: "array_splice",
@@ -31,7 +31,8 @@ builtin! {
 /// Arity (2 to 4 args) is pre-validated by the registry. The first argument is re-inferred
 /// to drive the return type; remaining arguments are inferred for side effects. Declared PHP
 /// arrays retain their boxed array contract. Other `Mixed`/`Union` arguments yield `Mixed`;
-/// an int-keyed hash yields a list of its values, other concrete arrays retain their type,
+/// an int-keyed hash yields a list of its values, a receiver whose `$replacement` does not fit
+/// its element type yields `array<mixed>`, other concrete arrays retain their type,
 /// and non-array arguments are rejected.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
@@ -40,6 +41,10 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     }
     if ty.is_php_array() {
         return Ok(ty);
+    }
+    // The receiver is boxed before the splice runs, so the removed elements come out boxed.
+    if cx.checker.array_splice_storage(cx.args, cx.env)? == Some(ArraySpliceStorage::Boxed) {
+        return Ok(PhpType::Array(Box::new(PhpType::Mixed)));
     }
     if matches!(ty, PhpType::Mixed | PhpType::Union(_)) {
         return Ok(PhpType::Mixed);

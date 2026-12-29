@@ -181,6 +181,7 @@ fn dummy_check_result() -> CheckResult {
         mixed_storage_store_sites: Default::default(),
         sparse_key_write_sites: Default::default(),
         array_layout_change_sites: Default::default(),
+        array_splice_storage: Default::default(),
         promotable_arrays: Default::default(),
     }
 }

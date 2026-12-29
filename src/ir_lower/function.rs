@@ -137,6 +137,7 @@ pub(crate) fn lower_main(
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
         &check_result.array_layout_change_sites,
+        &check_result.array_splice_storage,
         &check_result.promotable_arrays,
         crate::types::TOP_LEVEL_SCOPE.to_string(),
         constants,
@@ -322,6 +323,7 @@ pub(crate) fn lower_user_function(
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
         &check_result.array_layout_change_sites,
+        &check_result.array_splice_storage,
         &check_result.promotable_arrays,
         name.to_string(),
         constants,
@@ -469,6 +471,7 @@ pub(crate) fn lower_class_method(
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
         &check_result.array_layout_change_sites,
+        &check_result.array_splice_storage,
         &check_result.promotable_arrays,
         name.clone(),
         constants,
@@ -560,6 +563,7 @@ pub(crate) fn lower_eval_aot_function(
         boxed_reference_promotion_sites,
     ) = eval_aot_decision_maps();
     let array_layout_change_sites = std::collections::HashMap::new();
+    let array_splice_storage = std::collections::HashMap::new();
     // An eval fragment was never checked, so no promotion decision exists for its locals.
     let promotable_arrays = crate::types::PromotableArrays::default();
     let global_write_names = merged_global_write_names(module, body);
@@ -606,6 +610,7 @@ pub(crate) fn lower_eval_aot_function(
         &mixed_storage_store_sites,
         &sparse_key_write_sites,
         &array_layout_change_sites,
+        &array_splice_storage,
         &promotable_arrays,
         crate::types::TOP_LEVEL_SCOPE.to_string(),
         constants,
@@ -706,6 +711,7 @@ pub(crate) fn lower_eval_aot_scope_function(
         boxed_reference_promotion_sites,
     ) = eval_aot_decision_maps();
     let array_layout_change_sites = std::collections::HashMap::new();
+    let array_splice_storage = std::collections::HashMap::new();
     // An eval fragment was never checked, so no promotion decision exists for its locals.
     let promotable_arrays = crate::types::PromotableArrays::default();
     let global_write_names = merged_global_write_names(module, body);
@@ -752,6 +758,7 @@ pub(crate) fn lower_eval_aot_scope_function(
         &mixed_storage_store_sites,
         &sparse_key_write_sites,
         &array_layout_change_sites,
+        &array_splice_storage,
         &promotable_arrays,
         crate::types::TOP_LEVEL_SCOPE.to_string(),
         constants,
@@ -883,6 +890,7 @@ pub(crate) fn lower_property_init_thunk(
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
         &check_result.array_layout_change_sites,
+        &check_result.array_splice_storage,
         &check_result.promotable_arrays,
         function_name.clone(),
         constants,
@@ -1277,6 +1285,7 @@ pub(crate) fn lower_dynamic_constructor_thunk(
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
         &check_result.array_layout_change_sites,
+        &check_result.array_splice_storage,
         &check_result.promotable_arrays,
         function_name.clone(),
         constants,
@@ -1411,6 +1420,7 @@ pub(crate) fn lower_clone_override_function(
         &check_result.mixed_storage_store_sites,
         &check_result.sparse_key_write_sites,
         &check_result.array_layout_change_sites,
+        &check_result.array_splice_storage,
         &check_result.promotable_arrays,
         function_name.to_string(),
         constants,
@@ -1646,6 +1656,7 @@ pub(crate) fn lower_eval_native_default_helpers(
             &check_result.mixed_storage_store_sites,
             &check_result.sparse_key_write_sites,
             &check_result.array_layout_change_sites,
+            &check_result.array_splice_storage,
             &check_result.promotable_arrays,
             function_name.clone(),
             constants,
@@ -1938,6 +1949,7 @@ fn lower_closure_function_with_signature(
         parent.mixed_storage_store_sites,
         parent.sparse_key_write_sites,
         parent.array_layout_change_sites,
+        parent.array_splice_storage,
         parent.promotable_arrays,
         loop_storage_scope,
         &parent.constants,
@@ -2014,6 +2026,7 @@ fn lower_body_into_function(
     >,
     sparse_key_write_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
     array_layout_change_sites: &std::collections::HashMap<Span, std::collections::HashSet<String>>,
+    array_splice_storage: &std::collections::HashMap<Span, crate::types::ArraySpliceStorage>,
     promotable_arrays: &crate::types::PromotableArrays,
     loop_storage_scope: String,
     constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
@@ -2084,6 +2097,7 @@ fn lower_body_into_function(
             loop_storage_types, string_incdec_locals, typed_scalar_store_sites, bind_kill_sites,
             ref_detach_sites,
             retype_sites, mixed_storage_store_sites, sparse_key_write_sites, array_layout_change_sites,
+            array_splice_storage,
             promotable_arrays,
             loop_storage_scope.clone(), constants,
             current_class.clone(), validator_return, false, params, None, false,
@@ -2223,6 +2237,7 @@ fn lower_body_into_function(
         mixed_storage_store_sites,
         sparse_key_write_sites,
         array_layout_change_sites,
+        array_splice_storage,
         promotable_arrays,
         loop_storage_scope,
         constants,

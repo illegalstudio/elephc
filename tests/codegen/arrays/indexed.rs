@@ -27,6 +27,7 @@ mod slice_bounds;
 mod slice_stack_range;
 #[path = "indexed/splice_replacement.rs"]
 mod splice_replacement;
+mod splice_replacement_places;
 #[path = "indexed/splice_strings.rs"]
 mod splice_strings;
 #[path = "indexed/set_ops.rs"]

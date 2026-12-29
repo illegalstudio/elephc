@@ -781,18 +781,8 @@ fn lower_planned_builtin_call_args(
                 lower_args_with_signature(ctx, sig, args)
             }
         }
-        crate::builtins::semantics::BuiltinArgumentLowering::ArraySplice
-            if !args.iter().any(is_spread_arg) =>
-        {
+        crate::builtins::semantics::BuiltinArgumentLowering::ArraySplice => {
             lower_array_splice_args(ctx, sig, args)
-        }
-        _ if canonical == "array_splice" => {
-            let pre_type = int_keyed_hash_receiver_type(ctx, sig, args);
-            let mut operands = lower_args_with_signature(ctx, sig, args);
-            if pre_type.is_some() {
-                reindex_lowered_splice_receiver(ctx, sig, args, &mut operands);
-            }
-            operands
         }
         crate::builtins::semantics::BuiltinArgumentLowering::XmlHandlerSetter => {
             lower_xml_handler_setter_call(ctx, &canonical, sig, args)

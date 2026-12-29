@@ -170,6 +170,7 @@ pub(super) fn lower_interface_adapter(
         &Default::default(), // mixed storage store sites
         &Default::default(), // sparse key write sites
         &Default::default(), // key-sort promotion sites
+        &Default::default(), // array_splice receiver storage
         &Default::default(), // promotable arrays
         name.to_string(), &module.global_constants,
         Some(owner.to_string()), return_type, signature.declared_return,

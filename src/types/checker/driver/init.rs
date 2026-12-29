@@ -227,6 +227,7 @@ impl Checker {
             local_retype_sites: HashMap::new(),
             sparse_key_write_sites: HashMap::new(),
             array_layout_change_sites: HashMap::new(),
+            array_splice_storage: HashMap::new(),
             key_sort_alias_sites: Default::default(),
             promotable_arrays: Default::default(),
             promotable_array_candidates: Default::default(),

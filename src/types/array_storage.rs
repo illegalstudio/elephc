@@ -5,6 +5,7 @@
 //! Called from:
 //! - `crate::types::checker::inference::expr::effects` (the env fact a conditional arm leaves behind)
 //! - `crate::ir_lower::context` and `crate::ir_lower::stmt::repr_fixpoint` (the op to emit)
+//! - `array_splice()` receiver widening, in the checker and in `crate::ir_lower::expr::array_splice`
 //! - Call validation and call-argument lowering (binding a packed list to a hash parameter)
 //!
 //! Key details:
@@ -14,6 +15,24 @@
 //!   read back as a pointer. One predicate, used by both, is what keeps them in step.
 
 use super::PhpType;
+
+/// Reports whether an `array_splice()` `$replacement` fits a packed receiver's payload slots.
+///
+/// The checker asks with checked types and EIR lowering with operand types, so an inferred
+/// receiver widens to `array<mixed>` in both or in neither. An omitted, null or empty replacement
+/// inserts nothing, an array of the receiver's own element type is copied verbatim, and a bare
+/// scalar of that type becomes a one-element insertion. Boxed values never fit concrete slots:
+/// reading `["x", 2.5]` or an overflowed `[$n + 1]` back as integers would lose the values.
+pub(crate) fn splice_replacement_fits(element: &PhpType, replacement: &PhpType) -> bool {
+    match replacement.codegen_repr() {
+        PhpType::Void | PhpType::Never => true,
+        PhpType::Array(inner) => {
+            let inner = inner.codegen_repr();
+            matches!(inner, PhpType::Void | PhpType::Never) || inner == *element
+        }
+        scalar => scalar == *element,
+    }
+}
 
 /// Returns the storage representation a local's type transition converts its array to, when the
 /// transition rewrites the array's storage at runtime.

@@ -377,6 +377,56 @@ echo count(spliceBoxed($values));
     }
 }
 
+/// A heterogeneous replacement boxes the receiver before the splice, whatever place names it.
+#[test]
+fn array_splice_mixed_replacement_boxes_every_receiver_place_on_every_target() {
+    let sources = [
+        r#"<?php $rows = [[3, 1, 2]]; array_splice($rows[0], 0, 1, ["x", 2.5]); echo count($rows);"#,
+        r#"<?php $row = [3, 1, 2]; array_splice($row, 0, 1, ["x", 2.5]); echo count($row);"#,
+        r#"<?php class Box { public $items = [3, 1, 2]; }
+$box = new Box(); array_splice($box->items, 0, 1, ["x", 2.5]); echo count($box->items);"#,
+        r#"<?php class Box { public static $items = [3, 1, 2]; }
+array_splice(Box::$items, 0, 1, ["x", 2.5]); echo count(Box::$items);"#,
+        r#"<?php function edit(array &$items): void { array_splice($items, 0, 1, ["x", 2.5]); }
+$row = [3, 1, 2]; edit($row); echo count($row);"#,
+    ];
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        for source in sources {
+            let module = super::lower_source_at_for_target(
+                source, std::path::Path::new("main.php"), std::path::Path::new("."),
+                crate::codegen::platform::Target::parse(target).unwrap(),
+            );
+            let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false)
+                .unwrap_or_else(|error| panic!("{target}: {source}: {error:?}"));
+            assert!(asm.contains("__rt_array_splice_refcounted"), "{target}: {source}");
+            assert!(asm.contains("__rt_array_splice_insert_refcounted"), "{target}: {source}");
+        }
+    }
+}
+
+/// A receiver that shares its storage with a slot the call cannot retype is refused, not coerced.
+#[test]
+fn array_splice_mixed_replacement_is_refused_for_shared_storage_on_every_target() {
+    let sources = [
+        r#"<?php $x = [3, 1, 2]; $a = &$x; array_splice($a, 0, 1, ["x", 2.5]); echo count($x);"#,
+        r#"<?php $x = [3, 1, 2]; $a = &$x; array_splice($a, 0, 1, [$argc + 1]); echo count($x);"#,
+    ];
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        for source in sources {
+            let module = super::lower_source_at_for_target(
+                source, std::path::Path::new("main.php"), std::path::Path::new("."),
+                crate::codegen::platform::Target::parse(target).unwrap(),
+            );
+            let error = crate::codegen::generate_user_asm_from_ir(&module, false, false)
+                .expect_err(&format!("{target}: {source} must be refused"));
+            assert!(
+                format!("{error:?}").contains("array_splice replacement PHP type"),
+                "{target}: {source}: {error:?}"
+            );
+        }
+    }
+}
+
 /// Declared PHP array sorts normalize both layouts and retain scalar guards on every target.
 #[test]
 fn boxed_array_sorts_emit_normalization_and_comparison_on_every_target() {

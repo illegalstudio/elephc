@@ -869,6 +869,9 @@ pub(crate) struct Checker {
     /// Key-preserving sort calls that promote their packed receiver to an int-keyed hash, as
     /// call span -> the locals retyped there. See `CheckResult::array_layout_change_sites`.
     pub array_layout_change_sites: HashMap<Span, HashSet<String>>,
+    /// The element storage each `array_splice()` receiver keeps or takes, by call span. See
+    /// `CheckResult::array_splice_storage`.
+    pub array_splice_storage: HashMap<Span, crate::types::ArraySpliceStorage>,
     /// The current body's key-sort receivers whose alias set is known exactly.
     pub key_sort_alias_sites: array_layout_changes::KeySortAliasSites,
     /// Typed scalar packed locals promoted to hash storage only at run time, and their whole-value
@@ -2006,6 +2009,7 @@ fn check_types_on_compiler_stack(
         mixed_storage_store_sites: checker.mixed_storage_store_sites,
         sparse_key_write_sites: checker.sparse_key_write_sites,
         array_layout_change_sites: checker.array_layout_change_sites,
+        array_splice_storage: checker.array_splice_storage,
         promotable_arrays: checker.promotable_arrays,
     })
 }
