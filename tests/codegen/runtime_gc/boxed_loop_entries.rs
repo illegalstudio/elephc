@@ -1,6 +1,6 @@
 //! Purpose:
-//! Verifies that a boxed value a loop stores into a local that entered as a scalar reaches the
-//! next iteration's reads unchanged, and that every box is released.
+//! Verifies that a value of another type that a loop stores into a local that entered as a scalar
+//! reaches the next iteration's reads unchanged, and that every box is released.
 //!
 //! Called from:
 //! - The runtime GC codegen integration suite.
@@ -132,5 +132,94 @@ $n = $argc + 2;
 var_dump(picked($n), same($n), rebound($n), added($n, 1.5), total($n));
 "#,
         "string(1) \"s\"\nstring(1) \"q\"\nstring(1) \"r\"\nfloat(6.5)\nint(8)\n",
+    );
+}
+
+/// A concrete number or boolean of another type than the local entered with is returned as itself.
+#[test]
+fn test_concrete_loop_store_is_returned_by_a_later_iteration() {
+    assert_clean(
+        r#"<?php
+function if_(int $n, float $v) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $v; } return 9; }
+function ib(int $n, bool $v) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $v; } return 9; }
+function in(int $n, ?int $v) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $v; } return 9; }
+function iz(int $n) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = null; } return 9; }
+function fi(int $n, int $v) { $x = 2.5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $v; } return 9.5; }
+function fa(int $n, int $v) { $x = 2.5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $v * 2; } return 9.5; }
+function fb(int $n, bool $v) { $x = 2.5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $v; } return 9.5; }
+function bi(int $n, int $v) { $x = false; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $v; } return true; }
+function bf(int $n, float $v) { $x = false; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $v; } return true; }
+$n = $argc + 1;
+var_dump(if_($n, 1.5), if_($argc, 1.5), ib($n, true), in($n, null), in($n, 7), iz($n));
+var_dump(fi($n, 7), fa($n, 7), fb($n, true), bi($n, 7), bf($n, 1.5));
+"#,
+        "float(1.5)\nint(9)\nbool(true)\nNULL\nint(7)\nNULL\n\
+         int(7)\nint(14)\nbool(true)\nint(7)\nfloat(1.5)\n",
+    );
+}
+
+/// Arithmetic with a float operand, or with one that may be a float, stores a float in an integer
+/// accumulator, however it reaches the local.
+#[test]
+fn test_float_arithmetic_in_an_integer_loop_local_keeps_the_fraction() {
+    assert_clean(
+        r#"<?php
+function f(int $n, float $v) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $x + $v; } return 9; }
+function acc(int $n, float $v) { $x = 0; for ($i = 0; $i < $n; $i++) { $x += $v; } return $x; }
+function either(int $n, int|float $v) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $x + $v; } return 9; }
+function store(int $n, int|float $v) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $v; } return 9; }
+function half(int $n, int $v) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $x / $v; } return 9; }
+function via(int $n, float $v) { $x = 5; $y = 1; for ($i = 0; $i <= $n; $i++) { if ($i == 2) { return $x; } $x = $y; $y = $y * $v; } return 9; }
+function pick(int $n, float $v) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $n > 9 ? 3 : $v; } return 9; }
+$n = $argc + 1;
+var_dump(f($n, 1.5), acc($n, 1.25), acc(0, 1.25), either($n, 1.5), either($n, 2), store($n, 1.5), store($n, 2), half($n, 2), via($n, 1.5), pick($n, 1.5));
+"#,
+        "float(6.5)\nfloat(2.5)\nint(0)\nfloat(6.5)\nint(7)\nfloat(1.5)\nint(2)\nfloat(2.5)\nfloat(1.5)\nfloat(1.5)\n",
+    );
+}
+
+/// Every loop form, binding form, destination and scope sees the float a loop stored.
+#[test]
+fn test_float_loop_store_covers_loops_destinations_and_scopes() {
+    assert_clean(
+        r#"<?php
+function w(int $n, float $v) { $x = 5; $i = 0; while ($i < $n) { if ($i == 1) { return $x; } $x = $v; $i++; } return 9; }
+function d(int $n, float $v) { $x = 5; $i = 0; do { if ($i == 1) { return $x; } $x = $v; $i++; } while ($i < $n); return 9; }
+function u(int $n, float $v) { $x = 5; for ($i = 0; $i < $n; $i++, $x = $v) { if ($i == 1) { return $x; } } return 9; }
+function e() { $x = 5; foreach ([1, 2] as $k) { if ($k == 2) { return $x; } foreach ([1.5, 2.5] as $x) { break; } } return 9; }
+function l() { $x = 5; foreach ([1, 2] as $k) { if ($k == 2) { return $x; } [$x, $y] = [1.5, 2.5]; } return 9; }
+function nested(int $n, float $v) { $x = 5; for ($i = 0; $i < $n; $i++) { for ($j = 0; $j < 2; $j++) { if ($i == 1) { return $x; } } $x = $v; } return 9; }
+function elements(int $n, float $v) { $x = 5; $a = []; for ($i = 0; $i < $n; $i++) { $a[] = $x; $x = $v; } return $a; }
+function keyed(int $n, float $v) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return ["k" => $x]; } $x = $v; } return ["k" => 9]; }
+function id($q) { return $q; }
+function arg(int $n, float $v) { $x = 5; $r = 0; for ($i = 0; $i < $n; $i++) { $r = id($x); $x = $v; } return $r; }
+function capture(int $n, float $v) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { $f = function () use ($x) { return $x; }; return $f(); } $x = $v; } return 9; }
+class C {
+    public float $p = 1.5;
+    public function m(int $n) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $this->p; } return 9; }
+    public static function s(int $n, float $v) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $v; } return 9; }
+}
+$n = $argc + 1; $v = $argc + 0.5;
+$g = function (int $n, float $v) { $x = 5; for ($i = 0; $i < $n; $i++) { if ($i == 1) { return $x; } $x = $v; } return 9; };
+echo w($n, $v), " ", d($n, $v), " ", u($n, $v), " ", e(), " ", l(), " ", nested($n, $v), " ", implode(",", elements($n, $v)), " ";
+echo keyed($n, $v)["k"], " ", arg($n, $v), " ", capture($n, $v), " ", (new C())->m($n), " ", C::s($n, $v), " ", $g($n, $v), " ";
+$x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; $x = $x * $v; } var_dump($y);
+"#,
+        "1.5 1.5 1.5 1.5 1.5 1.5 5,1.5 1.5 1.5 1.5 1.5 1.5 1.5 float(7.5)\n",
+    );
+}
+
+/// Reads through a type test see the float too, and a loop of integer arithmetic stays an integer.
+#[test]
+fn test_float_loop_store_changes_type_tests_but_not_integer_loops() {
+    assert_clean(
+        r#"<?php
+function kinds(int $n, float $v) { $x = 5; for ($i = 0; $i < $n; $i++) { echo gettype($x), is_int($x) ? "+" : "-", " "; $x = $x + $v; } }
+function find(array $h, int $k): int { $i = 0; while ($i < count($h)) { if ($h[$i] === $k) { return $i; } $i++; } return -1; }
+function sum(int $n) { $s = 0; for ($i = 0; $i < $n; $i++) { if ($s > 5) { return $s; } $s += $i * 2; } return $s; }
+kinds($argc + 1, 1.5);
+var_dump(find([4, 5, 6], $argc + 5), sum($argc + 9));
+"#,
+        "integer+ double- int(2)\nint(6)\n",
     );
 }

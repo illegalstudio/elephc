@@ -53,6 +53,10 @@ pub struct LoopStorageContract {
     /// `mixed` value, the literal), judged by the stored value's type where it is checked, so
     /// a value a guard proved non-null does not count.
     pub null_stores: HashSet<String>,
+    /// Raw scalar locals a store in the loop gives a value of another type (an `int` that is given
+    /// a `float` or a `mixed`). The loop head reads them as `mixed`, and lowering boxes them like
+    /// `null_stores`.
+    pub boxed_stores: HashSet<String>,
 }
 
 /// Loop storage contracts keyed by `(function-like scope, loop span)`.

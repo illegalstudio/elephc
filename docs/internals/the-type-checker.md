@@ -358,18 +358,27 @@ property read whose final type may be `null`, because an inferred method return 
 an untyped property can settle after the function holding the loop was checked.
 The checker's own type of the local does not change for such a store alone.
 
-A value only a boxed cell can hold (`mixed`, or a union of different scalars) does change it.
+A value the raw scalar cannot hold does change it: `mixed`, a union, or another
+scalar, such as a `float` stored in a local that entered as `int`.
 In `for (…) { if ($i == 1) { return $x; } $x = $v; }` with `$x` an `int` and `$v` a
-`mixed`, the `return` reads what an earlier iteration stored, so typing it from the
+`float`, the `return` reads what an earlier iteration stored, so typing it from the
 raw entry made the function return `int` and cast the value. The stabilizer cannot
 decide this before the body check, when `mixed` often only means "not known yet".
-The body check logs each such store instead, `src/types/checker/loop_mixed_entries.rs`
-records the raw scalar entries they reach, and the driver of the function, method or
-top level walks the body again with those locals `mixed` at the loop head. Recorded
-locals only grow between walks, which bounds the repetition. Integer arithmetic does
-not count, although it is typed `mixed` because it may overflow to a float: counting
-loops keep their raw storage. That includes reading such a result back through a local
-and calling a closure that only returns arithmetic on its parameters.
+The body check logs the type of each store instead, `src/types/checker/loop_mixed_entries.rs`
+records the raw scalar entries that a store of another type reaches, and the driver of the
+function, method or top level walks the body again with those locals `mixed` at the loop head.
+Recorded locals only grow between walks, which bounds the repetition. They are
+listed in `LoopStorageContract::boxed_stores`, not in the contracts, and EIR lowering boxes them
+where it boxes `null_stores`: after it judged the closure calls of the loop, which prove an
+argument numeric from the raw entry.
+
+Integer arithmetic counts as an `int` store, although it is typed `mixed` because it may
+overflow to a float: counting loops keep their raw storage. That includes reading such a
+result back through a local and calling a closure that only returns arithmetic on its
+parameters. A `float` operand makes the result a float without any overflow, so
+`$x = $x + 1.5` boxes an integer `$x`. The remaining gap is an integer local that overflows
+in one iteration and is read above the store in a later one: a `return $x` there still
+returns an `int`.
 
 A keyed write does not widen the value payload of a local **declared**
 `array<K, V>` with a concrete `V`. The fixed point runs before the body's guards

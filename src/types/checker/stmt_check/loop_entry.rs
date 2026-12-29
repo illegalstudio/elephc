@@ -208,9 +208,10 @@ pub(super) fn stabilize_loop_storage(
             incoming.push((name.to_string(), PhpType::Void));
         }
     }
-    let mut contracts = analysis.contracts;
-    // A boxed value an earlier walk of this body saw stored reaches the next iteration's reads.
-    checker.apply_loop_mixed_entries(loop_span, &snapshot, &|name| narrowed.contains(name), &mut contracts);
+    let contracts = analysis.contracts;
+    // A value of another type that an earlier walk of this body saw stored reaches the reads of
+    // the next iteration.
+    let boxed_stores = checker.apply_loop_mixed_entries(loop_span, &snapshot, &|name| narrowed.contains(name), &contracts);
     // An update-only binding can be read by a later iteration before this source position.
     // Preserve the existing for-header visibility without applying its writes out of order.
     if let Some(update) = update {
@@ -243,6 +244,8 @@ pub(super) fn stabilize_loop_storage(
         recorded.types.insert(name.clone(), storage_type.clone());
         env.insert(name, storage_type);
     }
+    for name in &boxed_stores { env.insert(name.clone(), PhpType::Mixed); }
+    recorded.boxed_stores.extend(boxed_stores);
 }
 
 
@@ -261,6 +264,7 @@ pub(super) fn prepare_for_update_reads(checker: &mut Checker, update: Option<&St
             && !checker.has_fixed_tagged_reference_storage(name, env)
             && checker.declared_scalar_binding(name, env) != Some(PhpType::Int)
         {
+            checker.record_integer_step(name, Some(&PhpType::Int));
             env.insert(name.to_string(), PhpType::Union(vec![PhpType::Int, PhpType::Float]));
         }
     }

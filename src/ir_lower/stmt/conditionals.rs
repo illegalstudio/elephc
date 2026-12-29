@@ -1102,7 +1102,8 @@ pub(super) fn apply_null_entry_boxing(
     }
 }
 
-/// Boxes, before a loop, each local that enters it holding a raw scalar the loop may set to `null`.
+/// Boxes, before a loop, each local that enters it holding a raw scalar the loop may set to `null`
+/// or to a value of another type.
 ///
 /// The opposite shape of [`apply_null_entry_boxing`]: an `int`, `float`, `bool` or `string` slot
 /// holds both untagged, so `$t = 1; while ($n > 5) { $t = null; } var_dump($t);` read `null` when
@@ -1113,7 +1114,8 @@ pub(super) fn apply_null_entry_boxing(
 ///
 /// A store counts when it assigns the literal `null`, or when the checker recorded that its value
 /// may be `null` (`LoopStorageContract::null_stores`: a `?T` call result or property), or when
-/// its final member type may be ([`settled_value_may_be_null`]). Without the
+/// its final member type may be ([`settled_value_may_be_null`]). A store of another type
+/// counts when the checker recorded it (`LoopStorageContract::boxed_stores`). Without the
 /// box the loop condition is lowered against the entry's raw type, and `$x !== null` folds to a
 /// constant that never ends the loop. An array entry is boxed by the checker's `Mixed` contract
 /// instead, and an object entry is not boxed at all: its pointer word already carries `null`.
@@ -1131,8 +1133,8 @@ pub(super) fn apply_null_store_boxing(
     let checked = ctx
         .loop_storage_types
         .get(&(ctx.loop_storage_scope.clone(), loop_span))
-        .map(|contract| contract.null_stores.clone())
-        .unwrap_or_default();
+        .map(|contract| contract.null_stores.union(&contract.boxed_stores).cloned().collect())
+        .unwrap_or_else(HashSet::new);
     // A copy of a local the checker recorded was judged by the checker, guards included. A local
     // only its settled member type makes nullable (`$y = $o->u; $x = $y;`) was not, so its
     // copies, and the arrays holding it, are followed here until no more names are found.
