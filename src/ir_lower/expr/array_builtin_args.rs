@@ -1007,6 +1007,7 @@ fn prepare_openssl_encrypt_tag_local(ctx: &mut LoweringContext<'_, '_>, args: &[
 ///
 /// Runtime helpers consume the caller-provided arity, while the registry signature still supplies
 /// by-reference handling and scalar storage coercions for every visible regular parameter.
+/// A `Stringable` bound to a `string` parameter is converted after the last argument ran.
 pub(super) fn lower_positional_builtin_args_with_signature(
     ctx: &mut LoweringContext<'_, '_>,
     sig: Option<&FunctionSig>,
@@ -1016,7 +1017,9 @@ pub(super) fn lower_positional_builtin_args_with_signature(
         return lower_args(ctx, args);
     };
     let regular_param_count = crate::types::call_args::regular_param_count(sig);
-    args.iter()
+    let previous_deferral = ctx.object_string_deferral.replace(ctx.expression_depth);
+    let mut operands: Vec<crate::ir::ValueId> = args
+        .iter()
         .enumerate()
         .map(|(index, arg)| {
             let value = if index < regular_param_count {
@@ -1033,7 +1036,10 @@ pub(super) fn lower_positional_builtin_args_with_signature(
                 value
             }
         })
-        .collect()
+        .collect();
+    ctx.object_string_deferral = previous_deferral;
+    super::call_arg_coercion::convert_deferred_object_operands(ctx, sig, &mut operands);
+    operands
 }
 
 /// Returns a storage copy of `sig` whose by-value slots are `Mixed`, which suppresses scalar

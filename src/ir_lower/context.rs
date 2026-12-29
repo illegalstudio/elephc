@@ -468,6 +468,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// `(expression depth, unrecorded)` while positional arguments of a guarded call are
     /// lowered: scalar-parameter checks wait for parameter-order normalization.
     pub(crate) scalar_guard_deferral: Option<(usize, bool)>,
+    /// Expression depth of the positional builtin call whose `Stringable` operands are converted
+    /// for its `string` parameters once every argument was evaluated.
+    pub(crate) object_string_deferral: Option<usize>,
     /// Set just before the arguments of a call through a statically resolved callable value
     /// (`$f = 'f'; $f($v)`) are lowered: the checker records no argument sites for such a
     /// call, so its scalar-parameter checks decide from the value types. Consumed by the next
@@ -993,6 +996,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             implicit_int_local: None,
             pending_receiver_layout: None,
             scalar_guard_deferral: None,
+            object_string_deferral: None,
             scalar_guards_unrecorded: false,
             pipe_guard_arg_span: None,
             source_path,

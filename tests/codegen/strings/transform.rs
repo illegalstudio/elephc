@@ -252,6 +252,72 @@ fn test_str_replace_multiple() {
     assert_eq!(out, "Hell0 W0rld");
 }
 
+/// Verifies `Stringable` objects are converted through `__toString()` in every string
+/// argument position of `str_replace()` and friends, for direct and named calls, through a
+/// `Stringable` parameter, and in a subclass whose parent does not declare the method (#3147).
+#[test]
+fn test_str_replace_stringable_objects() {
+    let out = compile_and_run(
+        r#"<?php
+class T { public function __toString(): string { return "b"; } }
+class P { }
+class C extends P { public function __toString(): string { return "a,b"; } }
+echo str_replace(new T, "z", "abc"), "\n";
+echo str_replace("b", new T, "abc"), "\n";
+echo str_replace("b", "z", new T), "\n";
+echo str_replace(search: new T, replace: "-", subject: "xbx"), "\n";
+echo strpos(new T, "b"), "\n";
+echo strlen(new T), "\n";
+echo count(explode(",", new C)), "\n";
+function f(Stringable $s): string { return str_replace($s, "!", "a" . $s . "z"); }
+echo f(new T), "\n";
+echo str_ireplace(new T, "Z", "aBcAbC"), "\n";
+echo substr(new T, 0, 1), "\n";
+echo strtoupper(new T), "\n";
+"#,
+    );
+    assert_eq!(out, "azc\nabc\nz\nx-x\n0\n1\n2\na!z\naZcAZC\nb\nB\n");
+}
+
+/// PHP converts a `Stringable` argument after every argument was evaluated, in parameter order,
+/// and still converts the original object when a later argument reassigns its variable (#3147).
+#[test]
+fn test_stringable_arguments_convert_after_argument_evaluation() {
+    let out = compile_and_run(
+        r#"<?php
+class T {
+    public function __construct(private string $s) {}
+    public function __toString(): string { echo "[", $this->s, "]"; return $this->s; }
+}
+function say(string $s): string { echo "<", $s, ">"; return $s; }
+echo str_replace(new T("a"), say("z"), "banana"), "\n";
+echo str_replace(subject: new T("xyz"), search: new T("x"), replace: say("w")), "\n";
+function reassign(T $t): void {
+    echo str_replace($t, ($t = new T("n")) ? "r" : "", "banana"), "\n";
+}
+reassign(new T("a"));
+"#,
+    );
+    assert_eq!(out, "<z>[a]bznznz\n<w>[x][xyz]wyz\n[a]brnrnr\n");
+}
+
+/// `declare(strict_types=1)` refuses an object at an internal function's string parameter in
+/// PHP, so the weak-mode conversion must not apply there: the program is rejected at compile
+/// time, for positional and named arguments, instead of silently calling `__toString()`.
+#[test]
+fn test_strict_types_does_not_convert_stringable_builtin_arguments() {
+    for call in ["str_replace($s, 'a', 'b')", "strtoupper(string: $s)", "strlen($s)"] {
+        let source = format!(
+            "<?php\ndeclare(strict_types=1);\n\
+             class S {{ public function __toString(): string {{ return 's'; }} }}\n\
+             function f(S $s): void {{ echo {call}; }}\n\
+             f(new S());\n"
+        );
+        let error = compile_cli_file_with_flags_expect_failure(&source, &[]);
+        assert!(!error.is_empty() && !error.contains("panicked"), "{call}: {error}");
+    }
+}
+
 /// Verifies explode splits a string on a delimiter and returns an indexed array.
 #[test]
 fn test_explode() {

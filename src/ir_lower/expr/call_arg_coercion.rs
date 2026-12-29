@@ -1041,6 +1041,22 @@ fn defer_union_object_param_check(
     Some(pin_evaluated_call_argument(ctx, boxed, arg.span))
 }
 
+/// Whether an object-typed argument can reach a `string` parameter: its class statically
+/// declares `__toString()`, or it is an interface/unknown class whose runtime dispatch
+/// decides. A known class without the method keeps the backend's named compile-time
+/// refusal, matching the pinned inet diagnostics (#3147). A `strict_types=1` caller never
+/// converts: PHP refuses the object there, so it keeps the backend's handling too.
+fn object_stringifies_for_str_param(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    if crate::source::current_strict_types() {
+        return false;
+    }
+    let normalized = class_name.trim_start_matches('\\');
+    match ctx.classes.get(normalized) {
+        Some(info) => info.methods.contains_key("__tostring"),
+        None => true,
+    }
+}
+
 /// Coerces a positional argument to storage owned explicitly by EIR when required.
 ///
 /// Integer-to-float conversion selects the callee's floating-point ABI class. Mixed-to-string
@@ -1143,9 +1159,28 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
         && (matches!(source_ty, PhpType::Mixed | PhpType::Union(_)) || simple_xml_object)
     {
         // The native SimpleXML views reach a string parameter through their prelude
-        // `__toString`; userland Stringable objects stay on the backend's explicit
-        // refusal path, which the inet/explode diagnostics assert.
+        // `__toString`.
         return coerce_to_string(ctx, value, arg);
+    }
+    if param_ty == PhpType::Str && !by_reference
+        && matches!(&source_ty, PhpType::Object(class_name)
+            if object_stringifies_for_str_param(ctx, class_name))
+    {
+        // A `Stringable` object is converted through `__toString()`; a class without one keeps
+        // the backend's named refusal path, which the inet/explode diagnostics assert (#3147).
+        // The object is published first: the unwinder releases it when `__toString()` throws,
+        // and a later argument that reassigns the variable it came from cannot free it.
+        let value = pin_evaluated_call_argument(ctx, value, arg.span);
+        // PHP converts it after every argument was evaluated, so a positional call leaves it to
+        // `coerce_operands_to_params_with_checks` or `convert_deferred_object_operands`.
+        if super::scalar_param_guards::deferred_guard_source(ctx, arg).is_some()
+            || ctx.object_string_deferral == Some(ctx.expression_depth)
+        {
+            return value;
+        }
+        // `__toString()` is called from the call's line, not the argument's.
+        let call_span = ctx.call_site_span.unwrap_or(arg.span);
+        return coerce_to_string_at_span(ctx, value, Some(call_span));
     }
     if bindable {
         if let Some(casted) = apply_declared_scalar_cast(ctx, &declared_param_ty, value, Some(arg.span)) {
@@ -1153,6 +1188,39 @@ pub(crate) fn coerce_scalar_arg_to_param_storage(
         }
     }
     value
+}
+
+/// Converts, in parameter order, the objects a positional builtin call left for its `string`
+/// parameters (`LoweringContext::object_string_deferral`), once every argument was evaluated.
+///
+/// Each conversion carries the call's span, the line its `__toString()` is called from. A string
+/// is published when a later conversion can still throw; the last one stays the owned operand
+/// the call roots.
+pub(super) fn convert_deferred_object_operands(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    operands: &mut [crate::ir::ValueId],
+) {
+    let limit = operands.len().min(crate::types::call_args::regular_param_count(sig));
+    let pending = (0..limit)
+        .filter(|index| {
+            !sig.ref_params.get(*index).copied().unwrap_or(false)
+                && sig.params[*index].1.codegen_repr() == PhpType::Str
+                && matches!(ctx.builder.value_php_type(operands[*index]).codegen_repr(),
+                    PhpType::Object(class_name)
+                        if object_stringifies_for_str_param(ctx, &class_name))
+        })
+        .collect::<Vec<_>>();
+    let span = ctx.call_site_span.unwrap_or_else(Span::dummy);
+    for index in &pending {
+        let object = lowered_value_from_id(ctx, operands[*index]);
+        let string = coerce_to_string_at_span(ctx, object, Some(span));
+        operands[*index] = if pending.last() == Some(index) {
+            string.value
+        } else {
+            root_evaluated_call_argument(ctx, string, span).value
+        };
+    }
 }
 
 /// Checks a `mixed` or `object|null` argument against a class-like parameter it reaches
@@ -2574,13 +2642,18 @@ pub(super) fn coerce_operands_to_params_with_checks(
             operands[index] =
                 root_evaluated_call_argument(ctx, coerced, Span::dummy()).value;
         } else if param_ty == PhpType::Str
-            && matches!(operand_ty, PhpType::Mixed | PhpType::Union(_))
+            && (matches!(operand_ty, PhpType::Mixed | PhpType::Union(_))
+                || matches!(&operand_ty, PhpType::Object(class_name)
+                    if object_stringifies_for_str_param(ctx, class_name)))
         {
+            // A `Stringable` object at a `string` parameter is converted through
+            // `__toString()` in weak mode, exactly like php-src (#3147). The conversion carries
+            // the call's span: it can enter a PHP frame, which records that line.
             let lowered = LoweredValue {
                 value,
                 ir_type: ctx.builder.value_type(value),
             };
-            let coerced = coerce_to_string_at_span(ctx, lowered, None);
+            let coerced = coerce_to_string_at_span(ctx, lowered, Some(guard_span));
             operands[index] =
                 root_evaluated_call_argument(ctx, coerced, Span::dummy()).value;
         } else if param_ty == PhpType::Callable
@@ -2693,7 +2766,9 @@ fn operand_needs_param_coercion(
     let param_ty = param_ty.codegen_repr();
     (param_ty == PhpType::Float && matches!(operand_ty, PhpType::Int | PhpType::Bool))
         || (param_ty == PhpType::Str
-            && matches!(operand_ty, PhpType::Mixed | PhpType::Union(_)))
+            && (matches!(operand_ty, PhpType::Mixed | PhpType::Union(_))
+                || matches!(&operand_ty, PhpType::Object(class_name)
+                    if object_stringifies_for_str_param(ctx, class_name))))
         || (param_ty == PhpType::Callable
             && matches!(operand_ty, PhpType::Mixed | PhpType::Union(_)))
         || (param_ty == PhpType::Iterable
