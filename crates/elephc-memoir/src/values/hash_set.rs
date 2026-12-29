@@ -215,6 +215,10 @@ pub fn emit_hash_set<E: Emitter>(emitter: &mut E, emit_refusal: fn(&mut E)) {
     hash_layout::emit_entry_address(emitter, "x12", "x5", "x9");
     hash_layout::emit_load_entry_field(emitter, "x9", "x12", EntryField::ValueLow);
     emitter.instruction("ldr x13, [sp, #24]");                                  // load the boxed replacement payload
+    // A reference shared with a global points through a persistent wrapper.
+    crate::reference_cells::mixed_payload::follow_mixed_reference_slot(
+        emitter, "x9", "x10", "x11", "__rt_hash_set_reference_payload",
+    );
     crate::reference_cells::emit_replace_boxed_child(emitter, "x9", "x13", "x10");
     emitter.instruction("b __rt_hash_set_done");                                // value_lo, value_hi and value_tag keep describing the cell
 
@@ -440,6 +444,10 @@ fn emit_hash_set_linux_x86_64<E: Emitter>(emitter: &mut E, emit_refusal: fn(&mut
     hash_layout::emit_entry_address(emitter, "r12", "r10", "r11");
     hash_layout::emit_load_entry_field(emitter, "r10", "r12", EntryField::ValueLow);
     emitter.instruction("mov r13, QWORD PTR [rbp - 32]");                       // load the boxed replacement payload
+    // A reference shared with a global points through a persistent wrapper.
+    crate::reference_cells::mixed_payload::follow_mixed_reference_slot(
+        emitter, "r10", "r11", "r12", "__rt_hash_set_reference_payload_x",
+    );
     crate::reference_cells::emit_replace_boxed_child(emitter, "r10", "r13", "r11");
     emitter.label("__rt_hash_set_reference_done_x");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // return the unchanged hash-table pointer after a write-through

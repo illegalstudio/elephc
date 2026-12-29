@@ -188,3 +188,15 @@ pub fn emit_publish_payload_pair(emitter: &mut impl Emitter, destination: &str, 
     emitter.emit_store_to_address(low, destination, InvokerSlotWords::WORD);
     emitter.emit_store_to_address(high, destination, InvokerSlotWords::HIGH);
 }
+
+/// Detach the symbol before retiring a wrapper whose last release can run user code.
+pub fn emit_detach_symbol(emitter: &mut impl Emitter, symbol: &str, done: &str) {
+    let result = abi::int_result_reg(emitter);
+    abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
+    abi::emit_call_label(emitter, "__rt_reference_is");
+    abi::emit_branch_if_int_result_zero(emitter, done);
+    abi::emit_load_symbol_to_reg(emitter, result, symbol, 0);
+    abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+    abi::emit_call_label(emitter, "__rt_decref_any");
+    emitter.label(done);
+}

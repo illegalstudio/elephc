@@ -35,7 +35,13 @@ pub(super) fn lower_load_global(ctx: &mut FunctionContext<'_>, inst: &Instructio
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("load_global missing result value"))?;
     let ty = ctx.value_php_type(result)?;
-    ctx.data.add_value_storage(symbol.clone(), &ty);
+    let referenced = ty.codegen_repr() == PhpType::Mixed
+        && ctx.shared.global_has_reference(ctx.module, name);
+    if referenced {
+        ctx.data.add_dynamic_storage(symbol.clone(), elephc_memoir::data::DynamicStorage::VALUE_PAIR);
+    } else {
+        ctx.data.add_value_storage(symbol.clone(), &ty);
+    }
     abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
     if referenced {
         // A by-value use must see the current value: retaining the persistent wrapper itself
@@ -410,15 +416,8 @@ pub(super) fn lower_detach_global_reference(
         return Ok(());
     }
     let symbol = ir_global_symbol(&name);
-    ctx.data.add_comm(symbol.clone(), 16);
-    let result = abi::int_result_reg(ctx.emitter);
+    ctx.data.add_dynamic_storage(symbol.clone(), elephc_memoir::data::DynamicStorage::VALUE_PAIR);
     let done = ctx.next_label("global_reference_detached");
-    abi::emit_load_symbol_to_reg(ctx.emitter, result, &symbol, 0);
-    abi::emit_call_label(ctx.emitter, "__rt_reference_is");
-    abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
-    abi::emit_load_symbol_to_reg(ctx.emitter, result, &symbol, 0);
-    abi::emit_store_zero_to_symbol(ctx.emitter, &symbol, 0);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-    ctx.emitter.label(&done);
+    elephc_memoir::reference_cells::mixed_payload::emit_detach_symbol(ctx.emitter, &symbol, &done);
     Ok(())
 }
