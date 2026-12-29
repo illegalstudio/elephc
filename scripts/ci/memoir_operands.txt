@@ -74,6 +74,8 @@ src/codegen/lower_inst/builtins/io/stream_read_helpers.rs
 src/codegen/lower_inst/builtins/io/wrapper_dispatch.rs
     emit_file_exists_wrapper_dispatch | match ctx.emitter.target.arch / Arch::AArch64 => | ctx.emitter.instruction("str x10, [sp, #0]"); reference_count::release(ctx.emitter)
     emit_file_exists_wrapper_dispatch | match ctx.emitter.target.arch / Arch::X86_64 => | ctx.emitter.instruction("mov rax, rdi"); reference_count::release(ctx.emitter)
+src/codegen/lower_inst/builtins/process_title.rs
+    lower_string_call |  | owned_bytes::emit_release_safe(ctx.emitter, result)
 src/codegen/lower_inst/core_closures.rs
     emit_runtime_closure_descriptor_with_captures | for (idx, ((_, capture_ty, by_ref), operand)) in captures.iter().zip(operands.iter()).enumerate() / if *by_ref | reference_count::retain(ctx.emitter)
 src/codegen/lower_inst/direct_calls.rs

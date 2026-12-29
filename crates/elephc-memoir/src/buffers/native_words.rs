@@ -10,6 +10,8 @@
 
 use crate::{abi, callables::argument_storage, Arch, Emitter, ValueTag};
 
+use crate::portable::{Asm, Cond};
+
 const SORT_CLEANUP: &str = "__rt_merge_sort_unwind";
 
 /// Allocates two adjacent runs and guards their single libc owner across comparator calls.
@@ -249,4 +251,98 @@ fn clear_stack_slot(emitter: &mut impl Emitter, slot: usize) {
             emitter.instruction(&format!("mov QWORD PTR [rsp + {slot}], 0"));   // clear the released pointer slot
         }
     }
+}
+
+/// Builds in slot `output` a NULL-terminated vector of `strdup()` copies of the `count` strings
+/// of the vector in slot `vector`; a failed allocation leaves the title uninitialized.
+pub fn emit_copy_c_vector(
+    a: &mut Asm<'_, impl Emitter>, vector: usize, count: usize, output: usize, index: usize, failed: &str,
+) {
+    let ret = a.ret;
+    let [t0, t1, t2, ..] = a.t;
+    let (copy, done) = (a.fresh("copy"), a.fresh("copied"));
+    let size = a.arg(0);
+    a.load(size, count);
+    a.addi(size, 1);
+    a.shl(size, 3);
+    a.e.bl_c("malloc");
+    let rollback = a.fresh("rollback");
+    let discard = a.fresh("discard");
+    a.branch_const(Cond::Eq, ret, 0, failed);
+    a.store(ret, output);
+    a.li(t0, 0);
+    a.store(t0, index);
+    a.bind(&copy);
+    a.load(t0, index);
+    a.load(t1, count);
+    a.branch(Cond::Ge, t0, t1, &done);
+    a.load(t1, vector);
+    a.shl(t0, 3);
+    a.add(t1, t0);
+    a.load_word(t2, t1, 0);
+    let string = a.arg(0);
+    a.mov(string, t2);
+    a.e.bl_c("strdup");
+    a.branch_const(Cond::Eq, ret, 0, &rollback);
+    a.load(t0, index);
+    a.load(t1, output);
+    a.shl(t0, 3);
+    a.add(t1, t0);
+    a.store_word(ret, t1, 0);
+    a.load(t0, index);
+    a.addi(t0, 1);
+    a.store(t0, index);
+    abi::emit_jump(a.e, &copy);
+    // Only the initialized prefix belongs to the failing copy.
+    a.bind(&rollback);
+    a.load(t0, index);
+    a.branch_const(Cond::Eq, t0, 0, &discard);
+    a.subi(t0, 1);
+    a.store(t0, index);
+    a.load(t1, output);
+    a.shl(t0, 3);
+    a.add(t1, t0);
+    a.load_word(string, t1, 0);
+    a.e.bl_c("free");
+    abi::emit_jump(a.e, &rollback);
+    a.bind(&discard);
+    emit_free_c_buffer(a, output);
+    abi::emit_jump(a.e, failed);
+    a.bind(&done);
+    a.load(t0, count);
+    a.load(t1, output);
+    a.shl(t0, 3);
+    a.add(t1, t0);
+    a.li(t2, 0);
+    a.store_word(t2, t1, 0);
+}
+
+/// Allocate a temporary libc string from a pointer and a byte length in frame slots.
+pub fn emit_copy_c_string(
+    a: &mut Asm<'_, impl Emitter>, path_slot: usize, length_slot: usize, output: usize, failed: &str,
+) {
+    let ret = a.ret;
+    let [t0, t1, t2, ..] = a.t;
+    let size = a.arg(0);
+    a.load(size, length_slot);
+    a.addi(size, 1);
+    a.e.bl_c("malloc");
+    a.branch_const(Cond::Eq, ret, 0, failed);
+    a.store(ret, output);
+    let (destination, source, count) = (a.arg(0), a.arg(1), a.arg(2));
+    a.mov(destination, ret);
+    a.load(source, path_slot);
+    a.load(count, length_slot);
+    a.e.bl_c("memcpy");
+    a.load(t0, output);
+    a.load(t1, length_slot);
+    a.li(t2, 0);
+    a.strb(t2, t0, t1);
+}
+
+/// Release a libc allocation held in a portable assembler frame slot.
+pub fn emit_free_c_buffer(a: &mut Asm<'_, impl Emitter>, slot: usize) {
+    let block = a.arg(0);
+    a.load(block, slot);
+    a.e.bl_c("free");
 }
