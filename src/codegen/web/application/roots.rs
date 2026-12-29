@@ -18,7 +18,8 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     abi::emit_frame_prologue(emitter, 16);
     let value = abi::int_result_reg(emitter);
     for (index, record) in data.static_locals().iter().enumerate() {
-        if abi::refcount_release_helper(&record.php_type.codegen_repr()).is_none() { continue; }
+        if !record.is_ref_cell
+            && abi::refcount_release_helper(&record.php_type.codegen_repr()).is_none() { continue; }
         let skip = format!("__rt_web_candidate_static_{index}");
         abi::emit_load_symbol_to_reg(emitter, value, &record.init_symbol, 0);
         abi::emit_branch_if_int_result_zero(emitter, &skip);

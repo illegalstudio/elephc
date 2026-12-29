@@ -364,6 +364,7 @@ pub enum LocalKind {
     PhpLocal,
     GlobalAlias,
     StaticLocal,
+    StaticLocalCell,
     RefCell,
     HiddenTemp,
     BorrowedTemp,
@@ -777,7 +778,8 @@ Each instruction has:
 | `DetachGlobalReference(name)` | none | `Void` | all; drops the global's share of a reference set before `unset` stores null |
 | `LoadStaticLocal(slot)` | none | slot type | `reads_global` |
 | `StoreStaticLocal(slot, value)` | value | `Void` | `writes_global`, maybe `refcount_op` |
-| `InitStaticLocal(slot, value)` | value | `Void` | `reads_global`, `writes_global`, maybe allocation/refcount effects |
+| `InitStaticLocal(slot, value)` | value | `Void` | `reads_global`, `writes_global`, maybe allocation/refcount effects; for a `StaticLocalCell` slot, moves the value into a new managed cell |
+| `LoadStaticLocalRefCell(slot)` | none | `Pointer` to the cell a `StaticLocalCell` symbol owns, borrowed | `reads_global` |
 | `LoadStaticProperty(class, property)` | none | property type | `reads_global`, maybe `may_deopt` for late static |
 | `StoreStaticProperty(class, property, value, mode?, owner?)` | original value, optional assignment-site Bool and borrowed unwind owner | `Void` | `writes_global`, maybe `refcount_op`, `may_deopt` |
 
@@ -2748,8 +2750,8 @@ them — the property that makes an int/bool fold sound where a name redirect wo
 not be. The victim's `.globl` entry stays addressable through the thunk, so
 exports, vtables, callables and reflection all keep resolving it.
 
-Two state classes are refused up front: a body with a `StaticLocal` or
-`GlobalAlias` local (its storage symbol is derived from the instantiated name, and
+Two state classes are refused up front: a body with a `StaticLocal`,
+`StaticLocalCell` or `GlobalAlias` local (its storage symbol is derived from the instantiated name, and
 the erasure would fuse two counters into one), and the usual wrapper shapes
 (`main`, generators, closures, synthetic and invoker bodies).
 
