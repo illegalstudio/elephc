@@ -55,6 +55,13 @@ pub(crate) fn lower_abs(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
             abi::emit_call_label(ctx.emitter, "__rt_abs_mixed");
             PhpType::Mixed
         }
+        // A numeric string coerces to int when integral and to float otherwise, which is
+        // only decidable at runtime: route through `__rt_abs_str`, which classifies the
+        // string without boxing it first so a throwing coercion leaks nothing (#3138).
+        PhpType::Str => {
+            abi::emit_call_label(ctx.emitter, "__rt_abs_str");
+            PhpType::Mixed
+        }
         PhpType::TaggedScalar => {
             crate::codegen::sentinels::emit_tagged_scalar_to_int_null_as_zero(ctx.emitter);
             emit_int_abs_for_result(ctx, inst)?

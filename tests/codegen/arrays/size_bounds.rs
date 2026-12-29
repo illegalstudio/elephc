@@ -115,12 +115,12 @@ echo "after\n";
     );
     assert_eq!(
         out,
-        r#"ValueError: The supplied range exceeds the maximum array size: start=1 end=3000000000 step=1
-ValueError: The supplied range exceeds the maximum array size: start=1 end=3000000000 step=1
-ValueError: The supplied range exceeds the maximum array size: start=0 end=1073741823 step=1
-ValueError: The supplied range exceeds the maximum array size: start=0 end=4294967292 step=4
-ValueError: The supplied range exceeds the maximum array size: start=1 end=3000000000 step=2
-ValueError: The supplied range exceeds the maximum array size: start=-9223372036854775808 end=9223372036854775807 step=2
+        r#"ValueError: The supplied range exceeds the maximum array size by 1926258176 elements: start=1, end=3000000000, step=1. Calculated size: 2999999999. Maximum size: 1073741824.
+ValueError: The supplied range exceeds the maximum array size by 1926258176 elements: start=1, end=3000000000, step=1. Calculated size: 2999999999. Maximum size: 1073741824.
+ValueError: The supplied range exceeds the maximum array size by 0 elements: start=0, end=1073741823, step=1. Calculated size: 1073741823. Maximum size: 1073741824.
+ValueError: The supplied range exceeds the maximum array size by 0 elements: start=0, end=4294967292, step=4. Calculated size: 1073741823. Maximum size: 1073741824.
+ValueError: The supplied range exceeds the maximum array size by 426258176 elements: start=1, end=3000000000, step=2. Calculated size: 1499999999. Maximum size: 1073741824.
+ValueError: The supplied range exceeds the maximum array size by 9223372035781033984 elements: start=-9223372036854775808, end=9223372036854775807, step=2. Calculated size: 9223372036854775807. Maximum size: 1073741824.
 after
 "#
     );
@@ -137,7 +137,7 @@ fn test_range_oversized_span_uncaught_is_fatal() {
     let err = compile_and_run_expect_failure("<?php $a = range(1, 3000000000); echo count($a);");
     assert!(
         err.contains(
-            "Uncaught ValueError: The supplied range exceeds the maximum array size: start=1 end=3000000000 step=1"
+            "Uncaught ValueError: The supplied range exceeds the maximum array size by 1926258176 elements: start=1, end=3000000000, step=1. Calculated size: 2999999999. Maximum size: 1073741824."
         ),
         "{}",
         err
@@ -188,8 +188,8 @@ foreach ([2, 4294967296] as $s) {
     );
     assert_eq!(
         out,
-        r#"The supplied range exceeds the maximum array size: start=-9223372036854775808 end=9223372036854775807 step=2
-The supplied range exceeds the maximum array size: start=-9223372036854775808 end=9223372036854775807 step=4294967296
+        r#"The supplied range exceeds the maximum array size by 9223372035781033984 elements: start=-9223372036854775808, end=9223372036854775807, step=2. Calculated size: 9223372036854775807. Maximum size: 1073741824.
+The supplied range exceeds the maximum array size by 3221225472 elements: start=-9223372036854775808, end=9223372036854775807, step=4294967296. Calculated size: 4294967295. Maximum size: 1073741824.
 "#
     );
 }

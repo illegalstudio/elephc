@@ -30,6 +30,7 @@ pub(crate) mod fatal_site;
 mod memory_fatal;
 mod location;
 mod scanned_location;
+pub(crate) mod static_throw;
 pub(crate) use location::{emit_location, emit_creation_line_load};
 mod rethrow_current;
 mod ref_cell_release;

@@ -3410,6 +3410,7 @@ impl RuntimeFnId {
                         | PhpType::Int
                         | PhpType::Mixed
                         | PhpType::Never
+                        | PhpType::Str
                         | PhpType::TaggedScalar
                         | PhpType::Union(_)
                         | PhpType::Void

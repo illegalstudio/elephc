@@ -72,7 +72,7 @@ fn test_range_overflowing_count_is_fatal() {
     let err = compile_and_run_expect_failure("<?php $a = range(1, PHP_INT_MAX); echo count($a);");
     assert!(
         err.contains(
-            "Uncaught ValueError: The supplied range exceeds the maximum array size: start=1 end=9223372036854775807 step=1"
+            "Uncaught ValueError: The supplied range exceeds the maximum array size by 9223372035781033983 elements: start=1, end=9223372036854775807, step=1. Calculated size: 9223372036854775806. Maximum size: 1073741824."
         ),
         "{}",
         err

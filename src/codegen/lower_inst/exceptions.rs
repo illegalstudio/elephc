@@ -340,11 +340,9 @@ pub(super) fn emit_error_from_string_result(ctx: &mut FunctionContext<'_>) {
 /// Throws a catchable PHP `ValueError` whose message already sits in the string-result registers.
 ///
 /// The static `emit_value_error()` covers the builtin guards whose wording is fixed. A few of
-/// php-src's own `ValueError`s interpolate the offending values instead — `range()`'s
-/// `"The supplied range exceeds the maximum array size: start=… end=… step=…"` is the one that
-/// reaches here — so the caller builds the exact message at runtime and hands it over as a
+/// php-src's own `ValueError`s interpolate the offending values instead, so the caller builds the exact message at runtime and hands it over as a
 /// persisted pointer/length pair. The uncaught diagnostic names `ValueError` just like the static
-/// path, so an unhandled oversized range still reports PHP's error class rather than the
+/// path, so an unhandled one still reports PHP's error class rather than the
 /// unwinder's generic fallback.
 pub(super) fn emit_value_error_from_string_result(ctx: &mut FunctionContext<'_>) {
     let (message_ptr_reg, message_len_reg) = abi::string_result_regs(ctx.emitter);

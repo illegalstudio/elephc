@@ -12,8 +12,8 @@
 //!   reaches `HT_MAX_SIZE - 1`, i.e. as soon as the array would need more than `2^30 - 1`
 //!   elements. The subtraction and the division are both unsigned, so `range(PHP_INT_MIN,
 //!   PHP_INT_MAX)` reports a `2^64 - 1` span instead of wrapping to a small signed one.
-//! - The message interpolates the normalized `low`, `high` and `|step|`, so it is built at
-//!   runtime through `__rt_itoa`/`__rt_concat` and persisted before the throwable takes it over.
+//! - The message interpolates the normalized `low`, `high` and `|step|` plus the calculated size,
+//!   so `__rt_range_size_value_error` builds it at runtime; `__rt_range_mixed` shares that helper.
 //! - The guard reads `$start`/`$end`/`$step` while they still sit in their ABI argument
 //!   registers, so one sequence covers every supported target; the x86_64 path stages `$step`
 //!   in a scratch register because the unsigned `div` overwrites `rdx`, which `__rt_range`
@@ -30,21 +30,11 @@ use crate::codegen::platform::Arch;
 /// memory), `range(0, 1073741823)` is a `ValueError`.
 const RANGE_MAX_SPAN_STEPS: i64 = 1_073_741_823;
 
-/// The fixed head of php-src's oversized-range `ValueError`, up to the normalized low endpoint.
-const RANGE_SIZE_MESSAGE_PREFIX: &str =
-    "The supplied range exceeds the maximum array size: start=";
-
-/// The message fragment php-src writes between the normalized low and high endpoints.
-const RANGE_SIZE_MESSAGE_END_SEPARATOR: &str = " end=";
-
-/// The message fragment php-src writes between the normalized high endpoint and the step.
-const RANGE_SIZE_MESSAGE_STEP_SEPARATOR: &str = " step=";
-
 /// Raises PHP's oversized-range `ValueError` unless the requested element count fits an array.
 ///
 /// Expects `$start`, `$end` and `$step` in `__rt_range`'s first three ABI argument registers and
 /// leaves them untouched on the accepted path. A rejected range never returns: the failure path
-/// builds php-src's exact message from the normalized endpoints and hands it to the unwinder.
+/// passes the normalized interval to the runtime helper that throws php-src's exact message.
 pub(super) fn emit_range_size_guard(ctx: &mut FunctionContext<'_>) {
     let ok_label = ctx.next_label("range_size_ok");
     let normalized = match ctx.emitter.target.arch {
@@ -122,79 +112,17 @@ fn emit_span_check_x86_64(ctx: &mut FunctionContext<'_>, ok_label: &str) -> Norm
     }
 }
 
-/// Builds php-src's oversized-range message from the normalized interval and throws it.
+/// Hands the normalized interval to the shared runtime helper that throws php-src's message.
 ///
-/// The three integers are parked in one 32-byte temporary first, because `__rt_itoa` and
-/// `__rt_concat` both clobber every caller-saved register. The partially built message is parked
-/// the same way across each following `__rt_itoa`, so only one concat result is ever live in
-/// registers at a time. Control never returns from here.
+/// The helper derives the calculated size and the excess itself, formats the integer wording, and
+/// never returns, so the clobbered argument registers are irrelevant afterwards.
 fn emit_range_size_value_error(ctx: &mut FunctionContext<'_>, normalized: NormalizedRange) {
-    // Temporary layout after both pushes: [0]=|step|, [16]=low, [24]=high.
-    abi::emit_push_reg_pair(ctx.emitter, normalized.low, normalized.high);
-    abi::emit_push_reg(ctx.emitter, normalized.step);
-    emit_itoa_from_temporary_slot(ctx, 16);
-    emit_concat_static_prefix(ctx, RANGE_SIZE_MESSAGE_PREFIX);
-    emit_concat_static_suffix(ctx, RANGE_SIZE_MESSAGE_END_SEPARATOR);
-    emit_concat_temporary_slot_integer(ctx, 40);
-    emit_concat_static_suffix(ctx, RANGE_SIZE_MESSAGE_STEP_SEPARATOR);
-    emit_concat_temporary_slot_integer(ctx, 16);
-    abi::emit_release_temporary_stack(ctx.emitter, 32);
-    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-    crate::codegen::lower_inst::exceptions::emit_value_error_from_string_result(ctx);
-}
-
-/// Converts the integer parked at `offset` in the temporary stack to its decimal digits.
-///
-/// Leaves the digits in the target's string-result registers, which is where `__rt_concat`
-/// expects its left operand.
-fn emit_itoa_from_temporary_slot(ctx: &mut FunctionContext<'_>, offset: usize) {
-    let integer_reg = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, integer_reg, offset);
-    abi::emit_call_label(ctx.emitter, "__rt_itoa");
-}
-
-/// Prepends a static fragment to the string currently held in the string-result registers.
-fn emit_concat_static_prefix(ctx: &mut FunctionContext<'_>, prefix: &str) {
-    let (text_ptr, text_len) = abi::string_result_regs(ctx.emitter);
-    let (right_ptr, right_len) = concat_right_operand_regs(ctx);
-    let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
-    ctx.emitter.instruction(&format!("mov {}, {}", right_ptr, text_ptr));       // move the built text into the concat right operand
-    ctx.emitter.instruction(&format!("mov {}, {}", right_len, text_len));       // move its length into the concat right operand
-    abi::emit_symbol_address(ctx.emitter, text_ptr, &prefix_label);
-    abi::emit_load_int_immediate(ctx.emitter, text_len, prefix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
-}
-
-/// Appends a static fragment to the string currently held in the string-result registers.
-fn emit_concat_static_suffix(ctx: &mut FunctionContext<'_>, suffix: &str) {
-    let (right_ptr, right_len) = concat_right_operand_regs(ctx);
-    let (suffix_label, suffix_len) = ctx.data.add_string(suffix.as_bytes());
-    abi::emit_symbol_address(ctx.emitter, right_ptr, &suffix_label);
-    abi::emit_load_int_immediate(ctx.emitter, right_len, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
-}
-
-/// Appends the decimal digits of the integer parked at `offset` to the built message.
-///
-/// The message itself is parked in a fresh 16-byte temporary across `__rt_itoa`, so `offset` must
-/// already account for that push — the caller passes the deeper offset.
-fn emit_concat_temporary_slot_integer(ctx: &mut FunctionContext<'_>, offset: usize) {
-    let (text_ptr, text_len) = abi::string_result_regs(ctx.emitter);
-    let (right_ptr, right_len) = concat_right_operand_regs(ctx);
-    abi::emit_push_reg_pair(ctx.emitter, text_ptr, text_len);
-    emit_itoa_from_temporary_slot(ctx, offset);
-    ctx.emitter.instruction(&format!("mov {}, {}", right_ptr, text_ptr));       // move the fresh digits into the concat right operand
-    ctx.emitter.instruction(&format!("mov {}, {}", right_len, text_len));       // move their length into the concat right operand
-    abi::emit_load_temporary_stack_slot(ctx.emitter, text_ptr, 0);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, text_len, 8);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
-}
-
-/// Returns the registers `__rt_concat` reads its right operand pointer/length from.
-fn concat_right_operand_regs(ctx: &FunctionContext<'_>) -> (&'static str, &'static str) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => ("x3", "x4"),
-        Arch::X86_64 => ("rdi", "rsi"),
-    }
+    let (low, high, step) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x0", "x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi", "rdx"),
+    };
+    ctx.emitter.instruction(&format!("mov {}, {}", low, normalized.low));       // low endpoint into the first helper argument
+    ctx.emitter.instruction(&format!("mov {}, {}", high, normalized.high));     // high endpoint into the second helper argument
+    ctx.emitter.instruction(&format!("mov {}, {}", step, normalized.step));     // stride magnitude into the third helper argument
+    abi::emit_call_label(ctx.emitter, "__rt_range_size_value_error");
 }

@@ -966,3 +966,29 @@ try { base_convert("f", 16, 37); } catch (\ValueError $e) { echo $e->getMessage(
          base_convert(): Argument #3 ($to_base) must be between 2 and 36 (inclusive)"
     );
 }
+
+// --- abs() on string/mixed operands keeps the fraction (#3138) ---
+
+/// Regression #3138: `abs()` on a `mixed` numeric string must classify it like PHP's
+/// `int|float` parameter coercion — integral spellings stay `int`, other numeric spellings
+/// become `float` — instead of truncating through an int cast.
+#[test]
+fn test_abs_mixed_numeric_string_keeps_fraction() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function m(int $n): mixed { return $n > 0 ? "-3.5" : "3"; }
+var_dump(abs(m(1)));
+var_dump(abs(m(0)));
+var_dump(abs("3.0"));
+$s = " 42 ";
+var_dump(abs($s));
+try { var_dump(abs("abc")); } catch (TypeError $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "float(3.5)\nint(3)\nfloat(3)\nint(42)\nTypeError: abs(): Argument #1 ($num) must be of type int|float, string given\n"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

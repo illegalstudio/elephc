@@ -9,7 +9,11 @@
 //! - Fixed symbols are cached across compilations, with target and PHP-profile inputs covered by the cache key.
 
 use super::{
-    ALLOC_OVERFLOW_MSG, CONCAT_OVERFLOW_MSG, ARRAY_ALLOC_SIZE_MSG, BUFFER_ALLOC_SIZE_MSG, RANGE_SIZE_MSG,
+    ABS_NON_NUMERIC_STRING_MSG, ALLOC_OVERFLOW_MSG, CONCAT_OVERFLOW_MSG, ARRAY_ALLOC_SIZE_MSG,
+    BUFFER_ALLOC_SIZE_MSG, RANGE_INF_STEP_MSG, RANGE_NAN_STEP_MSG,
+    RANGE_NEGATIVE_STEP_MSG, RANGE_SIZE_FLOAT_FMT,
+    RANGE_SIZE_INT_FMT, RANGE_SIZE_MSG, RANGE_STEP_TOO_WIDE_MSG,
+    RANGE_STEP_TYPE_STRING_MSG, RANGE_ZERO_STEP_MSG,
     DIRNAME_LEVELS_MSG, HASH_COPY_FINALIZED_CTX_MSG, HASH_FINAL_FINALIZED_CTX_MSG,
     HASH_HMAC_UNKNOWN_ALGO_MSG, HASH_INIT_UNKNOWN_ALGO_MSG,
     HASH_UNKNOWN_ALGO_MSG, HASH_UPDATE_FINALIZED_CTX_MSG, ICONV_STRPOS_OFFSET_MSG,
@@ -1053,6 +1057,42 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&format!(
         ".globl _range_size_err_msg\n_range_size_err_msg:\n    .ascii {:?}\n",
         RANGE_SIZE_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _range_size_int_fmt\n_range_size_int_fmt:\n    .asciz {:?}\n",
+        RANGE_SIZE_INT_FMT
+    ));
+    out.push_str(&format!(
+        ".globl _range_size_float_fmt\n_range_size_float_fmt:\n    .asciz {:?}\n",
+        RANGE_SIZE_FLOAT_FMT
+    ));
+    out.push_str(&format!(
+        ".globl _abs_non_numeric_string_msg\n_abs_non_numeric_string_msg:\n    .ascii {:?}\n",
+        ABS_NON_NUMERIC_STRING_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _range_zero_step_msg\n_range_zero_step_msg:\n    .ascii {:?}\n",
+        RANGE_ZERO_STEP_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _range_negative_step_msg\n_range_negative_step_msg:\n    .ascii {:?}\n",
+        RANGE_NEGATIVE_STEP_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _range_inf_step_msg\n_range_inf_step_msg:\n    .ascii {:?}\n",
+        RANGE_INF_STEP_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _range_nan_step_msg\n_range_nan_step_msg:\n    .ascii {:?}\n",
+        RANGE_NAN_STEP_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _range_step_too_wide_msg\n_range_step_too_wide_msg:\n    .ascii {:?}\n",
+        RANGE_STEP_TOO_WIDE_MSG
+    ));
+    out.push_str(&format!(
+        ".globl _range_step_type_string_msg\n_range_step_type_string_msg:\n    .ascii {:?}\n",
+        RANGE_STEP_TYPE_STRING_MSG
     ));
     out.push_str(&format!(
         ".globl _buffer_alloc_size_msg\n_buffer_alloc_size_msg:\n    .ascii {:?}\n",

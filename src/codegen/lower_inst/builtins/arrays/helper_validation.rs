@@ -23,12 +23,48 @@ pub(super) fn require_range_endpoint(ty: PhpType, name: &str) -> Result<()> {
     }
 }
 
-/// Verifies `range()` is represented as an indexed integer array.
-pub(super) fn require_range_result_type(result_ty: &PhpType) -> Result<()> {
-    match result_ty {
-        PhpType::Array(elem) if elem.codegen_repr() == PhpType::Int => Ok(()),
+/// Verifies that a `range()` `$step` can be resolved to a number at runtime.
+///
+/// Besides the integer-like types accepted by `require_range_endpoint`, a `Float`, `Str`,
+/// or tagged-scalar step is routed to the `__rt_range_mixed` helper, which applies PHP's
+/// `int|float` coercion (integral numeric strings stay `int`, other numeric strings and
+/// floats produce float elements) and raises the `ValueError`/`TypeError` guards itself (#3138).
+pub(super) fn require_range_step(ty: PhpType) -> Result<()> {
+    match ty.codegen_repr() {
+        PhpType::Int
+        | PhpType::Bool
+        | PhpType::Float
+        | PhpType::Str
+        | PhpType::TaggedScalar
+        | PhpType::Mixed
+        | PhpType::Union(_) => Ok(()),
         other => Err(CodegenIrError::unsupported(format!(
-            "range result PHP type {:?}",
+            "range step PHP type {:?}",
+            other
+        ))),
+    }
+}
+
+/// Verifies the `range()` result is an indexed array of plain integers: the int-step path
+/// stores raw int64 cells, so a boxed-cell result type here would misread the storage.
+pub(super) fn require_range_int_result_type(result_ty: &PhpType) -> Result<()> {
+    match result_ty {
+        PhpType::Array(elem) if matches!(elem.codegen_repr(), PhpType::Int) => Ok(()),
+        other => Err(CodegenIrError::unsupported(format!(
+            "range int-step result PHP type {:?}",
+            other
+        ))),
+    }
+}
+
+/// Verifies the `range()` result is an indexed array of boxed Mixed cells: the dynamic-step
+/// path (`__rt_range_mixed`) boxes every element, so a plain-int result type here would
+/// misread boxed cell pointers as integers.
+pub(super) fn require_range_mixed_result_type(result_ty: &PhpType) -> Result<()> {
+    match result_ty {
+        PhpType::Array(elem) if matches!(elem.codegen_repr(), PhpType::Mixed) => Ok(()),
+        other => Err(CodegenIrError::unsupported(format!(
+            "range mixed-step result PHP type {:?}",
             other
         ))),
     }
