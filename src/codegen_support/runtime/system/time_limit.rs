@@ -39,6 +39,12 @@ use super::ini_config::{branch_if_space, branch_unless_digit};
 pub(crate) const TIME_LIMIT_WORDS: [&str; 4] =
     ["_time_limit_ptr", "_time_limit_len", "_time_limit_seconds", "_time_limit_mode"];
 
+/// Address of the hosted-extension engine's deferral hook, `i64 hook(i32 signal)`, or zero. The
+/// `--web` entry of a program hosting extensions stores it; the handler returns when it answers
+/// nonzero, and the engine raises the signal again once the extension released its lock. Called
+/// with the negated signal, it forgets that deferral: `__rt_time_limit_arm` replaced the limit.
+pub(crate) const TIME_LIMIT_DEFER_HOOK: &str = "_time_limit_defer_hook";
+
 /// The fixed pieces of php-src's timeout fatal error.
 pub(crate) const TIME_LIMIT_TEXTS: [(&str, &str); 4] = [
     ("_time_limit_prefix", "\nFatal error: Maximum execution time of "),
@@ -58,7 +64,7 @@ pub(crate) const MODE_VIRTUAL: i64 = 2;
 
 /// Appends the data directives of this module: the words and the fatal error texts.
 pub(crate) fn emit_time_limit_data(out: &mut String, target: crate::codegen_support::platform::Target) {
-    for symbol in TIME_LIMIT_WORDS {
+    for symbol in TIME_LIMIT_WORDS.into_iter().chain([TIME_LIMIT_DEFER_HOOK]) {
         out.push_str(&crate::codegen_support::data_section::comm_directive(symbol, 8, target));
     }
     for (symbol, value) in TIME_LIMIT_TEXTS {
@@ -101,21 +107,22 @@ const S_LEN: usize = 24;
 const S_BUF: usize = 64;
 const S_FRAME: usize = 80;
 
-// Frame of the signal handler: the descriptor, the length, the armed seconds and the message
-// buffer.
+// Frame of the signal handler: the descriptor, the length, the armed seconds, the signal and the
+// message buffer.
 const X_FD: usize = 8;
 const X_LEN: usize = 16;
 const X_SECONDS: usize = 24;
-const X_BUF: usize = 160;
+const X_SIGNAL: usize = 32;
+const X_BUF: usize = 176;
 const X_BUF_SIZE: usize = 128;
-const X_FRAME: usize = 176;
+const X_FRAME: usize = 192;
 
 /// Emits every helper of this module.
 pub fn emit_time_limit(emitter: &mut Emitter) {
     assert!(A_FRAME - 16 >= A_TIMER && A_TIMER - 32 >= A_SIGNAL);
     assert!(D_FRAME - 16 >= D_NEGATIVE);
     assert!(S_FRAME - 16 >= S_BUF && S_BUF - 24 >= S_LEN);
-    assert!(X_FRAME - 16 >= X_BUF && X_BUF - X_BUF_SIZE >= X_SECONDS);
+    assert!(X_FRAME - 16 >= X_BUF && X_BUF - X_BUF_SIZE >= X_SIGNAL);
     let message: usize = TIME_LIMIT_TEXTS.iter().map(|(_, text)| text.len()).sum();
     assert!(message + 9 <= X_BUF_SIZE, "the fatal error fits the handler's buffer");
     emit_arm(emitter);
@@ -169,6 +176,15 @@ fn emit_arm(emitter: &mut Emitter) {
     a.area(value, A_TIMER);
     a.li(old, 0);
     a.e.bl_c("setitimer");
+    a.note("-- an expiry of the old limit still waiting for an extension's lock is void --");
+    abi::emit_load_symbol_to_reg(a.e, t0, TIME_LIMIT_DEFER_HOOK, 0);
+    a.bri(Cond::Eq, t0, 0, "voided");
+    a.load(t1, A_SIGNAL);
+    let cancelled = a.arg(0);
+    a.li(cancelled, 0);
+    a.sub(cancelled, t1);
+    abi::emit_call_reg(a.e, t0);
+    a.label("voided");
     a.load(t2, A_SECONDS);
     abi::emit_store_reg_to_symbol(a.e, t2, TIME_LIMIT_WORDS[2], 0);
     a.bri(Cond::Eq, t2, 0, "done");
@@ -385,7 +401,8 @@ fn emit_release(emitter: &mut Emitter) {
 ///
 /// It writes `Fatal error: Maximum execution time of N second(s) exceeded` with one `write()`
 /// and ends the process with `_exit(255)`. An expiry that arrives after the limit was lifted
-/// returns to the interrupted code instead.
+/// returns to the interrupted code instead, and so does one inside a hosted extension's critical
+/// section (`TIME_LIMIT_DEFER_HOOK`).
 fn emit_expired(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: time limit expired (signal handler) ---");
@@ -393,12 +410,23 @@ fn emit_expired(emitter: &mut Emitter) {
     abi::emit_frame_prologue(emitter, X_FRAME);
     let mut a = Asm::new(emitter, "__rt_time_limit_expired");
     let [t0, t1, t2, t3, t4, t5] = a.t;
+    let signal = a.arg(0);
+    a.store(signal, X_SIGNAL);
     a.note("-- a stale expiry of a lifted limit is ignored --");
     abi::emit_load_symbol_to_reg(a.e, t0, TIME_LIMIT_WORDS[2], 0);
     a.bri(Cond::Eq, t0, 0, "return");
     // Kept in the frame: a symbol load below would clobber the message pointer on AArch64,
     // where it borrows x9, the first `t` register.
     a.store(t0, X_SECONDS);
+
+    a.note("-- an extension holding a lock other processes wait for must release it first --");
+    abi::emit_load_symbol_to_reg(a.e, t0, TIME_LIMIT_DEFER_HOOK, 0);
+    a.bri(Cond::Eq, t0, 0, "expire");
+    a.load(signal, X_SIGNAL);
+    abi::emit_call_reg(a.e, t0);
+    let deferred = a.ret;
+    a.bri(Cond::Ne, deferred, 0, "return");
+    a.label("expire");
 
     a.note("-- php displays the E_ERROR only when error_reporting includes it --");
     abi::emit_load_symbol_to_reg(a.e, t0, "_php_error_reporting", 0);
@@ -479,5 +507,6 @@ mod tests {
         assert!(out.contains("_time_limit_prefix:\n    .ascii \"\\nFatal error: Maximum execution time of \""), "{out}");
         assert!(out.contains("_time_limit_tail:\n    .ascii \" exceeded in Unknown on line 0\\n\""), "{out}");
         assert!(out.contains("_time_limit_mode"));
+        assert!(out.contains(TIME_LIMIT_DEFER_HOOK));
     }
 }

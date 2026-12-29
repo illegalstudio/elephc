@@ -112,6 +112,28 @@ pub(super) const HOSTED_REQUEST_SHUTDOWN: &str = "elephc_php_ext_request_shutdow
 /// request once the reset is done.
 pub(super) const HOSTED_REQUEST_STARTUP: &str = "elephc_php_ext_request_startup";
 
+/// The hosted-extension engine's module startup (MINIT), called by the `--web` process entry for
+/// each extension the program uses, before the server forks.
+pub(super) const HOSTED_MODULE_START: &str = "elephc_php_ext_start_module";
+
+/// The engine's answer to an execution timeout: whether an extension holds a lock it must release
+/// first. The `--web` process entry hands it to the bridge's `WEB_SET_TIMEOUT_HOOK` and to the
+/// runtime's `TIME_LIMIT_DEFER_HOOK`.
+pub(super) const HOSTED_DEFER_TIMEOUT: &str = "elephc_php_ext_defer_timeout";
+/// The web bridge's entry that installs `HOSTED_DEFER_TIMEOUT`.
+pub(super) const WEB_SET_TIMEOUT_HOOK: &str = "elephc_web_set_timeout_hook";
+
+/// Returns the accessor symbols of the hosted extensions the program still calls after pruning,
+/// in declaration (name) order.
+pub(super) fn hosted_module_accessors(module: &Module) -> Vec<&str> {
+    module
+        .extern_decls
+        .iter()
+        .map(|decl| decl.name.trim_start_matches('\\'))
+        .filter(|name| name.starts_with(crate::php_ext::build::MODULE_ACCESSOR_PREFIX))
+        .collect()
+}
+
 /// Returns whether the program calls into a hosted PHP extension: reachability keeps an
 /// `elephc_php_ext_*` engine extern only when a call that reaches the engine survives. The
 /// lifecycle routines themselves are never called from PHP, so their own declarations are pruned.
@@ -1588,7 +1610,7 @@ fn emit_blocks(ctx: &mut FunctionContext<'_>) -> Result<()> {
 
 /// Emits one EIR basic block.
 fn emit_block(ctx: &mut FunctionContext<'_>, block: &BasicBlock) -> Result<()> {
-    ctx.emitter.comment(&format!("@block name={}", block.name));
+    ctx.emitter.marker(&format!("@block name={}", block.name));
     let block_label = ctx.block_label_for_id(block.id)?;
     ctx.emitter.label(&block_label);
     // A block is entered from several predecessors: no published allocation site survives into it.
@@ -1632,7 +1654,7 @@ pub(super) fn emit_instruction_source_marker(ctx: &mut FunctionContext<'_>, inst
         if let Some(origin) = inst.origin {
             let _ = write!(marker, " origin={}", origin.name());
         }
-        ctx.emitter.comment(&marker);
+        ctx.emitter.marker(&marker);
     }
     Ok(())
 }
@@ -1646,13 +1668,13 @@ fn emit_fn_marker(emitter: &mut Emitter, name: &str, symbol: &str, synthetic: bo
     if synthetic {
         marker.push_str(" synthetic=1");
     }
-    emitter.comment(&marker);
+    emitter.marker(&marker);
 }
 
 /// Emits the source-map marker closing the function region opened by
 /// `emit_fn_marker()`.
 fn emit_endfn_marker(emitter: &mut Emitter, name: &str) {
-    emitter.comment(&format!("@endfn name={}", name));
+    emitter.marker(&format!("@endfn name={}", name));
 }
 
 /// Reports which type-argument candidates lower to identical bodies.

@@ -47,6 +47,9 @@
 //!   skipped when a user error handler takes warnings, the exception is thrown, and
 //!   `assert.bail` reports it as `Warning: Uncaught ...` (following `display_errors`, hidden
 //!   like a warning) and exits with status 0.
+//! - An object of an eval-declared class carries its compiled parent's class id, so with the
+//!   eval bridge linked `assert()` asks the bridge, before the class-id tables, whether a
+//!   description converts to a string and which class name a refusal prints.
 //! - Converting a value to a string can run an object's `__toString()`, which can throw: an
 //!   owned cell stays published in a cleanup record of the helper's frame meanwhile, so the
 //!   unwinder releases it.
@@ -216,6 +219,14 @@ const A_DIAG_LINE: usize = 160;
 const A_ARGS: usize = 168;
 const A_ERROR: usize = 176;
 const A_ERROR_LEN: usize = 184;
+/// The `{pointer, length}` row of a rejected eval class's name. It shares the callback error's
+/// slots, which a rejection never reaches; the pointer is the lower word.
+const A_NAME: usize = A_ERROR_LEN;
+const A_NAME_LEN: usize = A_ERROR;
+/// The 24-byte eval bridge result of the class-name lookup: kind, value cell, throwable cell.
+/// It shares the cleanup record's area, which is linked only after the result was read.
+const A_BRIDGE: usize = A_GUARD;
+const A_BRIDGE_VALUE: usize = A_BRIDGE - 8;
 /// The 48-byte cleanup record that publishes `A_CELL` while a conversion can throw.
 const A_GUARD: usize = 240;
 const A_FRAME: usize = 256;
@@ -258,8 +269,9 @@ const B_FIRST: usize = 16;
 const B_SECOND: usize = 24;
 const B_FRAME: usize = 48;
 
-/// Emits every helper of this module.
-pub fn emit_assertions(emitter: &mut Emitter) {
+/// Emits every helper of this module. `eval_bridge` tells that the program links the eval
+/// bridge, whose symbols `assert()` references only then.
+pub fn emit_assertions(emitter: &mut Emitter, eval_bridge: bool) {
     assert!(A_FRAME - 16 >= A_GUARD && A_GUARD - 48 >= A_ERROR_LEN);
     assert!(O_FRAME - 16 >= O_TEXT_LEN);
     assert!(S_FRAME - 16 >= S_THROWN);
@@ -270,7 +282,7 @@ pub fn emit_assertions(emitter: &mut Emitter) {
     emit_protected(emitter, "__rt_ini_assert_deprecate", deprecate_body);
     emit_protected(emitter, "__rt_ini_assert_release", release_body);
     emit_protected(emitter, "__rt_ini_assert_unbind", unbind_body);
-    emit_assert(emitter);
+    emit_assert(emitter, eval_bridge);
     emit_assert_options(emitter);
     emit_callback_bindings(emitter);
     emit_callback_call(emitter);
@@ -829,6 +841,53 @@ fn release_description(a: &mut Asm<'_>) {
     a.bind(&cell_kept);
 }
 
+/// Loads every argument of `__rt_spl_throw_offset_type` for a rejected description, except the
+/// name row its caller puts in the third one.
+fn load_type_error_texts(a: &mut Asm<'_>) {
+    let (prefix, prefix_len, suffix, suffix_len) = (a.arg(0), a.arg(1), a.arg(3), a.arg(4));
+    a.symbol(prefix, "_assert_description_type");
+    a.li(prefix_len, text_len("_assert_description_type") as i64);
+    a.symbol(suffix, "_assert_given");
+    a.li(suffix_len, text_len("_assert_given") as i64);
+}
+
+/// Throws the `TypeError` of a rejected description whose class `eval()` declared, naming that
+/// class; an object the bridge does not know falls through. The bridge returns the name in an
+/// owned cell: it takes the description's place in `A_CELL` and stays published in the cleanup
+/// record, so the unwinder releases it once the message was copied.
+fn reject_eval_class(a: &mut Asm<'_>) {
+    let [t0, ..] = a.t;
+    a.note("-- a class declared by eval() is named by the bridge --");
+    a.li(t0, 0);
+    a.store(t0, A_BRIDGE_VALUE);
+    let (object, lookup, out) = (a.arg(0), a.arg(1), a.arg(2));
+    a.load(object, A_PAYLOAD);
+    a.li(lookup, 0);
+    a.area(out, A_BRIDGE);
+    let class_name = a.e.target.extern_symbol("__elephc_eval_dynamic_object_class_name");
+    a.call(&class_name);
+    a.load(t0, A_BRIDGE_VALUE);
+    a.bri(Cond::Eq, t0, 0, "native_class");
+    a.store(t0, A_NAME);
+    release_description(a);
+    a.load(t0, A_NAME);
+    a.store(t0, A_CELL);
+    let ret = a.ret;
+    a.load(ret, A_CELL);
+    a.call("__rt_mixed_unbox");
+    let [_, pointer, length] = a.unboxed;
+    a.store(pointer, A_NAME);
+    a.store(length, A_NAME_LEN);
+    let owner = abi::tertiary_scratch_reg(a.e);
+    a.area(owner, A_CELL);
+    abi::emit_link_call_operand_owner_in_frame(a.e, owner, A_GUARD);
+    let row = a.arg(2);
+    a.area(row, A_NAME);
+    load_type_error_texts(a);
+    a.call("__rt_spl_throw_offset_type");
+    a.label("native_class");
+}
+
 /// Allocates a Throwable payload of the class whose id `class_symbol` holds (`fallback`'s when
 /// that one is unregistered), with the message `message_slot` / `message_len_slot` names, the
 /// code `code` and the call site's line, and publishes it as `_exc_value`. The payload is left
@@ -1039,7 +1098,7 @@ fn throw_current(a: &mut Asm<'_>, frame: usize) {
 /// borrowed string in `first` / `second`), 3 (a borrowed `Mixed` cell in `first`) or 4 (an
 /// owned cell, released here), plus [`DESCRIPTION_STRICT`] when the caller is under
 /// `strict_types`. Answers 1 or 0, unless it throws or ends the program.
-fn emit_assert(emitter: &mut Emitter) {
+fn emit_assert(emitter: &mut Emitter, eval_bridge: bool) {
     emitter.blank();
     emitter.comment("--- runtime: assert ---");
     emitter.label_global("__rt_assert");
@@ -1129,6 +1188,12 @@ fn emit_assert(emitter: &mut Emitter) {
     a.label("not_throwable");
     a.load(t0, A_STRICT);
     a.bri(Cond::Ne, t0, 0, "rejected_class");
+    if eval_bridge {
+        a.note("-- an eval class carries its compiled parent's id: ask the bridge before the table --");
+        a.load(t0, A_PAYLOAD);
+        abi::emit_eval_object_has_to_string(a.e, t0);
+        a.bri(Cond::Ne, ret, 0, "convert");
+    }
     a.note("-- a Stringable object is one whose class has a __toString() --");
     a.load(t1, A_PAYLOAD);
     a.load_word(t0, t1, 0);
@@ -1143,6 +1208,9 @@ fn emit_assert(emitter: &mut Emitter) {
     a.load_word(t1, t1, 0);
     a.bri(Cond::Ne, t1, 0, "convert");
     a.label("rejected_class");
+    if eval_bridge {
+        reject_eval_class(&mut a);
+    }
     a.note("-- a rejected object is named by its class --");
     a.load(t1, A_PAYLOAD);
     a.load_word(t0, t1, 0);
@@ -1169,11 +1237,7 @@ fn emit_assert(emitter: &mut Emitter) {
     release_description(&mut a);
     let row = a.arg(2);
     a.load(row, A_MESSAGE);
-    let (prefix, prefix_len, suffix, suffix_len) = (a.arg(0), a.arg(1), a.arg(3), a.arg(4));
-    a.symbol(prefix, "_assert_description_type");
-    a.li(prefix_len, text_len("_assert_description_type") as i64);
-    a.symbol(suffix, "_assert_given");
-    a.li(suffix_len, text_len("_assert_given") as i64);
+    load_type_error_texts(&mut a);
     abi::emit_frame_restore(a.e, A_FRAME);
     abi::emit_jump(a.e, "__rt_spl_throw_offset_type");
 
@@ -1675,7 +1739,7 @@ mod tests {
             Target::new(Platform::MacOS, Arch::AArch64),
         ] {
             let mut emitter = Emitter::new(target);
-            emit_assertions(&mut emitter);
+            emit_assertions(&mut emitter, false);
             let asm = emitter.output();
             let start = asm.find("__rt_assert:\n").expect("__rt_assert is emitted");
             let end = start + asm[start..].find("__rt_assert_options:\n").expect("assert_options follows");
@@ -1697,7 +1761,7 @@ mod tests {
             Target::new(Platform::MacOS, Arch::AArch64),
         ] {
             let mut emitter = Emitter::new(target);
-            emit_assertions(&mut emitter);
+            emit_assertions(&mut emitter, false);
             let asm = emitter.output();
             let start = asm.find("__rt_assert_reset:\n").expect("__rt_assert_reset is emitted");
             let end = start + asm[start..].find("__rt_ini_assert_get:\n").expect("ini_assert_get follows");

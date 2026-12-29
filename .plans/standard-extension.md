@@ -3,15 +3,15 @@
 - [x] Step 1: catalogue `uniqid` and `get_debug_type` (already implemented by the version prelude) and add the aliases whose target exists: `doubleval`, `fputs`, `pos`, `key_exists`, `strchr`, `set_file_buffer`, `diskfreespace`, `socket_get_status`, `socket_set_blocking`, `socket_set_timeout`, `stream_register_wrapper`.
 - [x] Step 2a: math: `acosh`, `asinh`, `atanh`, `expm1`, `log1p`, `fpow` and the ten missing `M_*` constants.
 - [x] Step 2b: arrays: `array_change_key_case` (with `CASE_LOWER` / `CASE_UPPER`), `array_find_key`, and the eight callback variants of `array_diff_*` / `array_intersect_*`.
-- [x] Step 2c (done except `strpbrk`, owned by PR #2670, and `localeconv` / `crypt`, moved to step 4b): strings: `strtok`, `strspn`, `strcspn`, `strpbrk`, `strrchr`, `strcoll`, `strnatcmp`, `strnatcasecmp`, `substr_compare`, `similar_text`, `levenshtein`, `soundex`, `metaphone`, `str_shuffle`, `str_increment`, `str_decrement`, `stripcslashes`, `hebrev`, `quoted_printable_decode`, `convert_uuencode`, `convert_uudecode`, `utf8_encode`, `utf8_decode`, `htmlspecialchars_decode`, `get_html_translation_table`, `localeconv`, `crypt`, `unpack`, `version_compare`, `http_build_query`, with their constants.
+- [x] Step 2c (done; `strpbrk` shipped with PR #2670, and `localeconv` / `crypt` moved to step 4b): strings: `strtok`, `strspn`, `strcspn`, `strpbrk`, `strrchr`, `strcoll`, `strnatcmp`, `strnatcasecmp`, `substr_compare`, `similar_text`, `levenshtein`, `soundex`, `metaphone`, `str_shuffle`, `str_increment`, `str_decrement`, `stripcslashes`, `hebrev`, `quoted_printable_decode`, `convert_uuencode`, `convert_uudecode`, `utf8_encode`, `utf8_decode`, `htmlspecialchars_decode`, `get_html_translation_table`, `localeconv`, `crypt`, `unpack`, `version_compare`, `http_build_query`, with their constants.
 - [x] Step 2d: every function of the former `src/standard_prelude/functions.php` is a native runtime routine (decision of 2026-12-06, see "Native port"); the PHP-source prelude is deleted.
 - [x] Step 3 (done except the `nl_langinfo()` items and `CRYPT_*`, moved to step 4b): the remaining pure-value constants (langinfo and locale items, `LOG_*`, `STREAM_CRYPTO_*`, `STREAM_PF_INET6`, `PATH_SEPARATOR`, `ENT_DISALLOWED`, `HTML_ENTITIES`, `HTML_SPECIALCHARS`, `FILE_BINARY`, `FILE_TEXT`, `SCANDIR_SORT_*`, `GLOB_AVAILABLE_FLAGS`, `IMAGETYPE_HEIF`, `IMAGETYPE_JPEG2000`, `IMAGETYPE_SVG`, `CHAR_MAX`, `INI_*`, `INFO_*`, `CREDITS_*`).
-- [ ] Step 4a (`error_get_last`, `error_clear_last`, `dl`, `register_shutdown_function`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter`, `set_time_limit`, `debug_zval_dump`, `register_tick_function`, `unregister_tick_function`, `getopt`, `forward_static_call`, `forward_static_call_array`, `phpcredits` and `parse_ini_string` done): engine, ini and CLI: `assert`, `assert_options`, `error_get_last`, `error_clear_last`, `register_shutdown_function`, `register_tick_function`, `unregister_tick_function`, `forward_static_call`, `forward_static_call_array`, `debug_zval_dump`, `set_time_limit`, `dl`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter`, `parse_ini_file`, `parse_ini_string`, `getopt`, `phpcredits`, `highlight_string`, `highlight_file`, `show_source`, `php_strip_whitespace`, `get_browser`.
-- [ ] Step 4b (`escapeshellarg` and `escapeshellcmd` done on `feat/startup-locale-escapeshell`, see "Startup locale"): operating system: `escapeshellarg`, `escapeshellcmd`, `getmyuid`, `getmygid`, `getmyinode`, `getlastmod`, `get_current_user`, `getrusage`, `sys_getloadavg`, `chroot`, `cli_get_process_title`, `cli_set_process_title`, `time_nanosleep`, `time_sleep_until`, `openlog`, `syslog`, `closelog`, `mail`, `dir` with the `Directory` class.
+- [ ] Step 4a (`error_get_last`, `error_clear_last`, `dl`, `register_shutdown_function`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter`, `set_time_limit`, `debug_zval_dump`, `register_tick_function`, `unregister_tick_function`, `getopt`, `forward_static_call`, `forward_static_call_array`, `phpcredits`, `parse_ini_string`, `parse_ini_file` (PR #2966), `assert` and `assert_options` (PR #2775, PR #2784), `highlight_string`, `highlight_file`, `show_source` and `php_strip_whitespace` (PR #3021) done; only `get_browser` remains): engine, ini and CLI: `assert`, `assert_options`, `error_get_last`, `error_clear_last`, `register_shutdown_function`, `register_tick_function`, `unregister_tick_function`, `forward_static_call`, `forward_static_call_array`, `debug_zval_dump`, `set_time_limit`, `dl`, `get_cfg_var`, `get_include_path`, `set_include_path`, `php_ini_loaded_file`, `php_ini_scanned_files`, `ini_parse_quantity`, `ini_alter`, `parse_ini_file`, `parse_ini_string`, `getopt`, `phpcredits`, `highlight_string`, `highlight_file`, `show_source`, `php_strip_whitespace`, `get_browser`.
+- [ ] Step 4b (`escapeshellarg` and `escapeshellcmd` done, merged with PR #2695, see "Startup locale"): operating system: `escapeshellarg`, `escapeshellcmd`, `getmyuid`, `getmygid`, `getmyinode`, `getlastmod`, `get_current_user`, `getrusage`, `sys_getloadavg`, `chroot`, `cli_get_process_title`, `cli_set_process_title`, `time_nanosleep`, `time_sleep_until`, `openlog`, `syslog`, `closelog`, `mail`, `dir` with the `Directory` class.
 - [ ] Step 4c: network: `checkdnsrr`, `dns_check_record`, `dns_get_record`, `dns_get_mx`, `getmxrr`, `gethostbynamel`, `net_get_interfaces`, `get_headers`, `get_meta_tags`, `http_get_last_response_headers`, `http_clear_last_response_headers`, `stream_context_set_options`.
-- [ ] Step 4d: web and SAPI: `header_remove`, `headers_list`, `headers_sent`, `header_register_callback`, `is_uploaded_file`, `move_uploaded_file`, `request_parse_body`, `output_add_rewrite_var`, `output_reset_rewrite_vars`, `ignore_user_abort`, `connection_aborted`, `connection_status`, `flush`.
+- [ ] Step 4d (`flush` done, merged with PR #1942): web and SAPI: `header_remove`, `headers_list`, `headers_sent`, `header_register_callback`, `is_uploaded_file`, `move_uploaded_file`, `request_parse_body`, `output_add_rewrite_var`, `output_reset_rewrite_vars`, `ignore_user_abort`, `connection_aborted`, `connection_status`, `flush`.
 - [ ] Step 4e: classes `StreamBucket` and `__PHP_Incomplete_Class`.
-- [ ] Step 5: `compact` / `extract` (issue #2563) and `eval()` parity for the functions and constants that exist only in compiled code.
+- [ ] Step 5: `compact` / `extract` and `eval()` parity for the functions and constants that exist only in compiled code.
 - [ ] Step 6: signature parity for the functions that already exist. Against PHP 8.5.10 reflection, 34 of them accept fewer parameters than PHP, 14 parameter names differ, and a few required counts or by-reference markers differ (list under "Signature audit").
 
 ## Goal
@@ -23,11 +23,14 @@ between compiled code and `eval()`.
 Baseline at `main` 5bafa79ed2 (2026-12-05): functions 402 / 545, classes 3 / 6,
 constants 183 / 400; inside `eval()` 356 functions and 153 constants.
 
+At candidate `c94c4bd0b9` (2026-12-24) `docs/php/compatibility.md` reports functions
+499 / 545, classes 3 / 6 and constants 318 / 400.
+
 ## Scope rules
 
-- Work owned by other open Pull Requests is not repeated here: `str_rot13`
-  (#2657), `stristr` (#2634), `md5_file` and `sha1_file` (#2658), and the five
-  `proc_*` functions (#2287). `ftok` shipped with #2656.
+- Work owned by other Pull Requests is not repeated here (all four have merged
+  since): `str_rot13` (#2657), `stristr` (#2634), `md5_file` and `sha1_file`
+  (#2658), and the five `proc_*` functions (#2287). `ftok` shipped with #2656.
 - Every step lands the contract, the compiled implementation on all five
   targets, the `eval()` binding or a typed pending reason, tests, an example
   and regenerated builtin docs together.
@@ -106,6 +109,7 @@ before recomputing.
   (`program_declares_global`): before, `namespace App; function uniqid() {}` removed the
   global `uniqid()` from the program.
 - Not done here: `strpbrk` (PR #2670 owns it), `str_rot13` (#2657), `stristr` (#2634).
+  All three Pull Requests have merged.
 - `doubleval`, `metaphone` and `strcoll` are deprecated under the PHP 8.6 profile, with
   PHP 8.6.0's messages. A registry builtin's deprecation is raised by the direct call and,
   for every dynamic call form, by its callable wrapper (`emit_wrapper_builtin_deprecation`);
@@ -266,11 +270,11 @@ Answered by the user on 2026-12-07:
   them as preludes and extend them where this plan needs it (`ini_parse_quantity`,
   `get_cfg_var`, `localeconv`, `nl_langinfo` items). Their port to native runtime routines is
   a separate, later plan: Code Journal plan `53be3819`.
-- Commits: the work up to the native port is committed on `feat/standard` (three commits,
-  not pushed).
+- Commits: the work up to the native port was committed on `feat/standard`, which merged
+  as PR #2678 on 2026-12-09.
 
 Startup locale (decision of 2026-12-08, branch `feat/startup-locale-escapeshell`, a Pull
-Request of its own stacked on this one):
+Request of its own, merged as #2695 on 2026-12-11):
 
 - A compiled program starts like PHP 8.2+: `__rt_startup_locale` runs
   `setlocale(LC_CTYPE, "C.UTF-8")`, falling back to `"C"`, from the CLI entry and once in the
@@ -286,9 +290,11 @@ Request of its own stacked on this one):
 - Not done: php-src resets `LC_CTYPE` at the end of each request that changed it
   (`PHP_RSHUTDOWN(basic)`); `--web` workers do not yet.
 
-Still open:
+No longer open:
 
-- Where to cut the Pull Request.
+- Where to cut the Pull Request. The first Pull Request is #2678 (aliases, constants,
+  string and array functions, runnable inside `eval()`); later slices merged as their own
+  Pull Requests (for example #2695, #2775, #2784, #2966 and #3021).
 
 ## Eval runtime bridge
 

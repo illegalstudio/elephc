@@ -8,8 +8,9 @@
 //! - Target depths include switches; each function-like scope owns its own stack.
 //! - Edge snapshots retain physical storage even when a read has a narrower guard view.
 
+use crate::parser::ast::Expr;
 use crate::span::Span;
-use crate::types::TypeEnv;
+use crate::types::{PhpType, TypeEnv};
 use std::collections::HashSet;
 
 use super::inference::{ConditionalFlow, FlowSnapshot};
@@ -35,10 +36,21 @@ pub(super) struct LoopFlowFrame {
     pub(super) tagged_ref_accepts: Vec<(String, Span)>,
 }
 
-/// One entry of the body-wide loop event log: a variable read or an accepted `?int &$v` binding.
+/// One entry of the body-wide loop event log: a variable read, an accepted `?int &$v` binding, or
+/// a completed store of a value that may be `null`.
 pub(crate) enum LoopEvent {
     Read(String, Span),
     TaggedRefAccept(String, Span),
+    NullStore(String),
+}
+
+/// Returns whether a stored value of flow type `ty` may be `null`.
+pub(crate) fn type_may_be_null(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Void | PhpType::Mixed | PhpType::TaggedScalar => true,
+        PhpType::Union(members) => members.contains(&PhpType::Void),
+        _ => false,
+    }
 }
 
 impl LoopFlowFrame {
@@ -115,7 +127,47 @@ impl Checker {
                         frame.tagged_ref_accepts.push((name.clone(), *span));
                     }
                 }
+                LoopEvent::NullStore(_) => {}
             }
+        }
+    }
+
+    /// Reports whether storing `value`, typed `ty` after guards, may store `null`.
+    ///
+    /// The `$x = $y` under `if ($y !== null)` cannot. Neither can arithmetic, whose `mixed`
+    /// type only stands for a result that may overflow to float.
+    pub(in crate::types::checker) fn stored_value_may_be_null(&self, value: &Expr, ty: &PhpType, env: &TypeEnv) -> bool {
+        type_may_be_null(ty) && !self.stored_value_shape_is_non_null(value, env, &|_| true, 0)
+    }
+
+    /// Logs a completed store of a possibly `null` value into local `name`.
+    ///
+    /// Every loop whose check spans this point picks the event up in `publish_loop_null_stores`.
+    pub(super) fn record_null_store(&mut self, name: &str) {
+        self.loop_event_log.push(LoopEvent::NullStore(name.to_string()));
+    }
+
+    /// Adds the null stores logged since `marker` to the contract of the loop at `loop_span`.
+    ///
+    /// `marker` is taken after the loop's stabilizer ran, because the stabilizer types the body
+    /// without its guards. The log keeps the events of nested loops, so an enclosing loop sees
+    /// them too, while a closure body logs into its own (`enter_local_binding_scope`).
+    pub(super) fn publish_loop_null_stores(&mut self, loop_span: Span, marker: usize) {
+        let start = marker.min(self.loop_event_log.len());
+        let stored: HashSet<String> = self.loop_event_log[start..]
+            .iter()
+            .filter_map(|event| match event {
+                LoopEvent::NullStore(name) => Some(name.clone()),
+                LoopEvent::Read(..) | LoopEvent::TaggedRefAccept(..) => None,
+            })
+            .collect();
+        if stored.is_empty() {
+            return;
+        }
+        // `stabilize_loop_storage` created this entry and filed its span for re-walk cleanup.
+        let key = (self.current_loop_storage_scope.clone(), loop_span);
+        if let Some(contract) = self.loop_storage_types.get_mut(&key) {
+            contract.null_stores.extend(stored);
         }
     }
 

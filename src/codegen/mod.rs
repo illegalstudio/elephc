@@ -285,6 +285,7 @@ pub fn generate_user_asm_from_ir(
         true,
         false,
         WebIsolation::Worker,
+        true, // emit_source_markers
     )
 }
 
@@ -311,6 +312,7 @@ pub fn generate_user_asm_from_ir_with_options(
     regalloc_linear: bool,
     web: bool,
     web_isolation: WebIsolation,
+    emit_source_markers: bool,
 ) -> Result<String> {
     generate_user_asm_from_ir_with_options_and_features(
         module,
@@ -325,6 +327,7 @@ pub fn generate_user_asm_from_ir_with_options(
         regalloc_linear,
         web,
         web_isolation,
+        emit_source_markers,
     )
     .map(|output| output.asm)
 }
@@ -356,6 +359,7 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
     regalloc_linear: bool,
     web: bool,
     web_isolation: WebIsolation,
+    emit_source_markers: bool,
 ) -> Result<GeneratedUserAsm> {
     // Function emission and the metadata tables ask for the referenced-class set many times;
     // it depends only on `module`, so it is computed once for the whole generation.
@@ -371,6 +375,7 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
     // User bodies can contain host-boundary notifications in addition to the separately
     // generated runtime object, so they need the output profile before EIR lowering begins.
     emitter.phpext_output = emit == Emit::Phpext;
+    emitter.source_markers = emit_source_markers;
     if module.target.arch == Arch::X86_64 {
         emitter.emit_text_prelude();
     }

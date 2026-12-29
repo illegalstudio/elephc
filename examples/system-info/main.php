@@ -3,7 +3,10 @@
 // Demonstrates: PHP_EOL, PHP_OS, DIRECTORY_SEPARATOR, time(), microtime(),
 //               getenv() in all three forms, $_ENV, $_SERVER, phpversion(),
 //               php_uname(), exec(), shell_exec(), system(), passthru(),
-//               escapeshellarg(), escapeshellcmd(), setlocale()
+//               escapeshellarg(), escapeshellcmd(), setlocale(), getmyuid(),
+//               getmygid(), getmyinode(), getlastmod(), get_current_user(),
+//               getrusage(), sys_getloadavg(), time_nanosleep(),
+//               time_sleep_until()
 
 echo "=== System Info ===" . PHP_EOL;
 echo "OS: " . PHP_OS . PHP_EOL;
@@ -55,11 +58,32 @@ putenv("ELEPHC_ADDED_LATE=1");
 echo "putenv reaches getenv(): " . (getenv("ELEPHC_ADDED_LATE") !== false ? "yes" : "no") . PHP_EOL;
 echo "putenv reaches \$_ENV:   " . (array_key_exists("ELEPHC_ADDED_LATE", $_ENV) ? "yes" : "no") . PHP_EOL;
 
+echo PHP_EOL . "=== Process ===" . PHP_EOL;
+// PHP describes the script file it runs. A compiled program's script is its
+// executable, so these describe the file PHP_BINARY names.
+echo "script owner: " . get_current_user() . " (uid " . getmyuid() . ", gid " . getmygid() . ")" . PHP_EOL;
+echo "script inode matches PHP_BINARY: " . (getmyinode() === fileinode(PHP_BINARY) ? "yes" : "no") . PHP_EOL;
+echo "script last modified: " . date("Y-m-d H:i:s", getlastmod()) . PHP_EOL;
+
+$usage = getrusage();
+$cpu = $usage["ru_utime.tv_sec"] + $usage["ru_utime.tv_usec"] / 1000000;
+echo "user CPU so far: " . number_format($cpu, 3) . " s" . PHP_EOL;
+echo "peak resident set: " . $usage["ru_maxrss"] . (PHP_OS === "Darwin" ? " bytes" : " KiB") . PHP_EOL;
+$loads = sys_getloadavg();
+if ($loads !== false) {
+    echo "load averages: " . implode(" ", array_map(fn ($load) => number_format($load, 2), $loads)) . PHP_EOL;
+}
+
 echo PHP_EOL . "=== Time ===" . PHP_EOL;
 $t = time();
 echo "Unix timestamp: " . $t . PHP_EOL;
 $mt = microtime(true);
 echo "Microtime: " . $mt . PHP_EOL;
+// time_nanosleep() answers true, or the time left when a signal handler cut
+// the sleep short; time_sleep_until() wakes at a timestamp with a fraction.
+$slept = time_nanosleep(0, 50000000);
+echo "time_nanosleep(0, 50000000): " . ($slept === true ? "true" : json_encode($slept)) . PHP_EOL;
+echo "time_sleep_until(now + 0.05): " . (time_sleep_until(microtime(true) + 0.05) ? "true" : "false") . PHP_EOL;
 
 echo PHP_EOL . "=== Shell ===" . PHP_EOL;
 $lastLine = trim(exec("printf 'first\\nsecond\\n'"));

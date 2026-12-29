@@ -238,7 +238,7 @@ pub(super) fn stabilize_loop_storage(
     }
     let recorded = checker.loop_storage_types.entry((scope, span)).or_default();
     for (name, storage_type) in contracts {
-        recorded.insert(name.clone(), storage_type.clone());
+        recorded.types.insert(name.clone(), storage_type.clone());
         env.insert(name, storage_type);
     }
 }

@@ -68,11 +68,14 @@ impl Checker {
             });
         if self.resolving_functions.contains(name) || resolving_variant_group {
             self.record_in_flight_variadic_tail(name, &stored_sig, plan, caller_env)?;
+            if !resolving_variant_group {
+                self.record_in_flight_param_types(name, stored_sig, args, plan, caller_env)?;
+            }
             return Ok(false);
         }
 
         let Some(param_types) =
-            self.respecialized_param_types_for_call(name, &stored_sig, args, plan, caller_env)?
+            self.respecialized_param_types_for_call(name, &stored_sig, args, plan, caller_env, true)?
         else {
             return Ok(false);
         };
@@ -145,6 +148,34 @@ impl Checker {
         self.publish_function_signature(name.to_string(), first_sig);
         self.refresh_readers_of_changed_return(name, &stored_sig.return_type)?;
         Ok(true)
+    }
+
+    /// Joins the argument types of a call to a function whose body is still being walked into
+    /// the parameter types that walk should have used.
+    ///
+    /// A recursive call cannot re-specialize the function it runs in, but its arguments reach
+    /// the same parameters as every other call's. Ignoring them left `flat($v)` typed by the
+    /// outer call alone, so a parameter that receives leaves was inferred as an array and the
+    /// return type built from it described the wrong elements. The record makes
+    /// `resolve_function_signature` walk the body again with the joined types. The variadic
+    /// collector has its own record (`record_in_flight_variadic_tail`).
+    fn record_in_flight_param_types(
+        &mut self,
+        name: &str,
+        mut in_flight_sig: FunctionSig,
+        args: &[Expr],
+        plan: &CallArgPlan,
+        caller_env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        if let Some(joined) = self.in_flight_param_types.get(name) {
+            in_flight_sig.params = joined.clone();
+        }
+        if let Some(joined) =
+            self.respecialized_param_types_for_call(name, &in_flight_sig, args, plan, caller_env, false)?
+        {
+            self.in_flight_param_types.insert(name.to_string(), joined);
+        }
+        Ok(())
     }
 
     /// Specializes an untyped user-defined function's signature from the actual argument
@@ -226,6 +257,10 @@ impl Checker {
     /// as a fallback type, it replaces the fallback with the actual argument type when the
     /// actual type is not itself `Int`, `Bool`, or `Void`.
     ///
+    /// A recursive call passes `adopt_first_call: false`: the walk in progress already runs with
+    /// an outer call's types, so its arguments are only ever joined with them, and the collector
+    /// is left to `record_in_flight_variadic_tail`.
+    ///
     /// Returns `Some(param_types)` if any changes were made, `None` otherwise.
     fn respecialized_param_types_for_call(
         &mut self,
@@ -234,6 +269,7 @@ impl Checker {
         args: &[Expr],
         plan: &CallArgPlan,
         caller_env: &TypeEnv,
+        adopt_first_call: bool,
     ) -> Result<Option<Vec<(String, PhpType)>>, CompileError> {
         let regular_param_count = crate::types::call_args::regular_param_count(stored_sig);
         let mut param_types = stored_sig.params.clone();
@@ -337,7 +373,7 @@ impl Checker {
                     || crate::codegen::sentinels::null_repr_is_tagged())
             {
                 let key = (name.to_string(), seen_idx);
-                let seen = self.param_specialization_seen.contains(&key);
+                let seen = !adopt_first_call || self.param_specialization_seen.contains(&key);
                 if Self::is_generic_array_hint(&param_types[seen_idx].1)
                     && !seen
                     && is_specializable_array_argument(&actual_ty)
@@ -383,11 +419,13 @@ impl Checker {
             seen_idx += 1;
         }
 
-        if let Some((index, container)) =
-            self.widened_variadic_container(name, stored_sig, plan, caller_env)?
-        {
-            param_types[index].1 = container;
-            changed = true;
+        if adopt_first_call {
+            if let Some((index, container)) =
+                self.widened_variadic_container(name, stored_sig, plan, caller_env)?
+            {
+                param_types[index].1 = container;
+                changed = true;
+            }
         }
 
         Ok(changed.then_some(param_types))

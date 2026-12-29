@@ -15,6 +15,7 @@ use super::*;
 /// `array_unique` still compares slots as raw 8-byte words, so a boxed source would compare
 /// cell addresses instead of PHP's string rendering. Keep its explicit refusal; `array_diff`
 /// now shares the key-preserving value-comparison hash path.
+
 #[test]
 fn test_array_unique_refuses_boxed_elements() {
     let error = compile_source_expect_backend_error(
