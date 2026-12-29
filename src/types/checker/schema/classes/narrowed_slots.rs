@@ -1,6 +1,7 @@
 //! Purpose:
-//! Retires an inherited instance-vtable slot when an override appends optional parameters or
-//! returns its value in a different physical representation than the inherited slot.
+//! Retires an inherited instance-vtable slot when an override appends optional parameters,
+//! makes a required parameter optional in a different frame, or returns its value in a
+//! different physical representation than the inherited slot.
 //! The override takes a new, wider slot under its own method key; the old slot keeps its
 //! number under a generated key so callers compiled against the ancestor still reach it.
 //!
@@ -17,12 +18,17 @@
 
 use crate::types::{FunctionSig, NarrowedVtableSlot};
 
-use super::super::validation::appends_optional_parameters;
+use super::super::validation::{
+    appends_optional_parameters, makes_inherited_parameters_optional, optional_parameters_share_abi,
+};
 use super::state::ClassBuildState;
 
 impl ClassBuildState {
     /// Moves `method_key` to a fresh slot when `child_sig` appends optional parameters to the
-    /// inherited `parent_sig`, keeping the inherited slot reachable under a generated key.
+    /// inherited `parent_sig`, or makes one of its parameters optional without sharing its
+    /// frame, keeping the inherited slot reachable under a generated key.
+    ///
+    /// `may_adapt` is false for methods whose parameters no adapter may bridge.
     ///
     /// A method without an inherited slot (private, or an instantiated generic) is left alone;
     /// the caller's ordinary slot allocation then assigns the method key its new slot.
@@ -31,10 +37,13 @@ impl ClassBuildState {
         method_key: &str,
         parent_sig: &FunctionSig,
         child_sig: &FunctionSig,
-        may_append: bool,
+        may_adapt: bool,
     ) {
-        let appends = may_append && appends_optional_parameters(child_sig, parent_sig);
-        if !appends && !return_representation_differs(parent_sig, child_sig) {
+        let appends = may_adapt && appends_optional_parameters(child_sig, parent_sig);
+        let adapts_optional = may_adapt
+            && makes_inherited_parameters_optional(child_sig, parent_sig)
+            && !optional_parameters_share_abi(child_sig, parent_sig);
+        if !appends && !adapts_optional && !return_representation_differs(parent_sig, child_sig) {
             return;
         }
         let Some(slot) = self.vtable_slots.remove(method_key) else {
