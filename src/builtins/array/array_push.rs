@@ -89,9 +89,14 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         return Err(CompileError::new(cx.args[0].span,
             "array_push() native receiver places require literal or local indexes"));
     }
+    // A plain local associative receiver widens to mixed values on a heterogeneous push, exactly
+    // like the `$m[] = $v` append does (#3253), so it carries no value constraint; other receiver
+    // places keep the refusal because the runtime path cannot widen their storage.
+    let local_receiver = matches!(&cx.args[0].kind, ExprKind::Variable(_));
     let value_constraint = match arr_ty.codegen_repr() {
         PhpType::AssocArray { value, .. }
-            if !matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Iterable) => Some((
+            if !local_receiver
+                && !matches!(value.codegen_repr(), PhpType::Mixed | PhpType::Iterable) => Some((
                 value.as_ref().clone(),
                 "array_push() values must match the associative receiver entry type",
             )),

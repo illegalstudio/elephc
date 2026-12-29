@@ -152,7 +152,8 @@ pub(crate) use static_property_writes::lower_static_property_array_assign_with_d
 pub(crate) use nested_array_writes::lower_nested_array_assign_after_read;
 pub(crate) use nested_array_writes::capture_globals_array_target;
 pub(super) use array_write_storage::{
-    finish_indexed_array_local_write, load_array_local_for_write, prepare_indexed_array_local_write,
+    finish_hash_local_write, finish_indexed_array_local_write, load_array_local_for_write,
+    prepare_hash_local_write, prepare_indexed_array_local_write,
     ref_bound_mixed_indexed_array_write,
 };
 

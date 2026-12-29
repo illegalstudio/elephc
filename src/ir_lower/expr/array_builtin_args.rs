@@ -62,10 +62,16 @@ pub(super) fn lower_static_array_push(
     let ExprKind::Variable(array_name) = &args[0].kind else {
         return None;
     };
-    if !matches!(ctx.local_type(array_name).codegen_repr(), PhpType::Array(_)) {
+    if !matches!(
+        ctx.local_type(array_name).codegen_repr(),
+        PhpType::Array(_) | PhpType::AssocArray { .. }
+    ) {
         return None;
     }
-    if ctx.load_local(array_name, Some(args[0].span)).ir_type != IrType::Heap(IrHeapKind::Array) {
+    if !matches!(
+        ctx.load_local(array_name, Some(args[0].span)).ir_type,
+        IrType::Heap(IrHeapKind::Array) | IrType::Heap(IrHeapKind::Hash)
+    ) {
         return None;
     }
     // Every value is lowered BEFORE the first append. PHP evaluates a call's arguments and only
@@ -74,18 +80,29 @@ pub(super) fn lower_static_array_push(
     // Interleaving the two loops was invisible while the arity was pinned at one value.
     let values: Vec<LoweredValue> = args[1..].iter().map(|arg| lower_expr(ctx, arg)).collect();
     for value in values {
-        let appended = try_append_indexed_array_local_value(ctx, array_name, value, expr.span);
-        debug_assert!(appended, "static array_push receiver stopped being an indexed array");
+        let appended = if ctx.load_local(array_name, Some(expr.span)).ir_type
+            == IrType::Heap(IrHeapKind::Hash)
+        {
+            try_append_hash_local_value(ctx, array_name, value, expr.span)
+        } else {
+            try_append_indexed_array_local_value(ctx, array_name, value, expr.span)
+        };
+        debug_assert!(appended, "static array_push receiver stopped being an array or hash");
     }
     // PHP returns the new element count. Reading it from the final array rather than tracking it
     // across the appends also gives the value-less form its answer for free.
     let array_value = ctx.load_local(array_name, Some(args[0].span));
+    let len_op = if array_value.ir_type == IrType::Heap(IrHeapKind::Hash) {
+        Op::HashLen
+    } else {
+        Op::ArrayLen
+    };
     Some(ctx.emit_value(
-        Op::ArrayLen,
+        len_op,
         vec![array_value.value],
         None,
         PhpType::Int,
-        Op::ArrayLen.default_effects(),
+        len_op.default_effects(),
         Some(expr.span),
     ))
 }
@@ -151,6 +168,52 @@ pub(super) fn try_append_indexed_array_local_value(
         value,
         span,
     );
+    true
+}
+
+/// Appends one value to an associative-hash local, widening stamped storage like `$m[] = $v`.
+///
+/// A value the hash's stamped value type cannot hold widens the storage to `Mixed` first
+/// (`prepare_hash_local_write`), exactly as the direct append does (#3253); the local's type
+/// fact and storeback follow through `finish_hash_local_write`. Returning `false` leaves boxed
+/// or non-hash receivers for their ordinary builtin path.
+pub(super) fn try_append_hash_local_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    array_name: &str,
+    value: LoweredValue,
+    span: Span,
+) -> bool {
+    if !matches!(
+        ctx.local_type(array_name).codegen_repr(),
+        PhpType::Array(_) | PhpType::AssocArray { .. }
+    ) {
+        return false;
+    }
+    // Re-read the local for every append: an earlier one may have replaced the slot's pointer.
+    let array_value = ctx.load_local(array_name, Some(span));
+    if array_value.ir_type != IrType::Heap(IrHeapKind::Hash) {
+        return false;
+    }
+    let array_ty = ctx.builder.value_php_type(array_value.value);
+    let value = ctx.retype_value_for_container_element(&array_ty, value, Some(span));
+    let (array_value, hash_storeback) =
+        crate::ir_lower::stmt::prepare_hash_local_write(ctx, array_name, array_value, value, span);
+    let elem_ty = hash_storeback
+        .as_ref()
+        .map(|ty| match ty.codegen_repr() {
+            PhpType::AssocArray { value, .. } => Some(value.as_ref().clone()),
+            _ => None,
+        })
+        .flatten();
+    ctx.emit_void(
+        Op::HashAppend,
+        vec![array_value.value, value.value],
+        None,
+        Op::HashAppend.default_effects(),
+        Some(span),
+    );
+    crate::ir_lower::stmt::finish_hash_local_write(ctx, array_name, array_value, hash_storeback, span);
+    crate::ir_lower::stmt::release_indexed_array_write_operand(ctx, elem_ty.as_ref(), value, span);
     true
 }
 
