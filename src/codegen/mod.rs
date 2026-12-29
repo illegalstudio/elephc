@@ -342,6 +342,10 @@ pub struct GeneratedUserAsm {
     pub object_clone: bool,
     /// Whether generated wrappers reference the `addcslashes()` runtime helper.
     pub addcslashes: bool,
+    /// Whether generated wrappers can box a `popen()` pipe that needs a `pclose()` arm.
+    pub popen_resource: bool,
+    /// Whether generated wrappers can box an `opendir()` handle that needs a `closedir()` arm.
+    pub directory_resource: bool,
 }
 
 /// Generates user assembly while preserving dependencies discovered after module EIR lowering.
@@ -662,6 +666,8 @@ fn finalize_user_asm(
         handler_state: generated_runtime_features.handler_state,
         object_clone: generated_runtime_features.object_clone,
         addcslashes: generated_runtime_features.addcslashes,
+        popen_resource: generated_runtime_features.popen_resource,
+        directory_resource: generated_runtime_features.directory_resource,
     })
 }
 

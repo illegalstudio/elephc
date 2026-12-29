@@ -276,3 +276,24 @@ echo "\n";
     );
     assert_eq!(out, "reused\n");
 }
+
+/// An `opendir()` handle opened through a first-class callable wrapper is auto-closed at
+/// scope exit (tag-9 kind-4 → `__rt_closedir`) without crashing, exactly like a direct call
+/// (#3220): the wrapper records the same cleanup arm through `record_generated_runtime_features`.
+#[test]
+fn test_opendir_through_callable_wrapper_auto_closed_on_scope_exit() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+mkdir("d");
+file_put_contents("d/a.txt", "x");
+$f = opendir(...);
+$h = $f("d");
+readdir($h);
+// No closedir() — the directory stream opened through the wrapper is auto-closed at scope exit.
+echo "done\n";
+"#,
+    );
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "done\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

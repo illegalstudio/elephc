@@ -3372,6 +3372,11 @@ impl RuntimeFnId {
                 | RuntimeFnId::Addcslashes
                 | RuntimeFnId::EscapeShellArg
                 | RuntimeFnId::EscapeShellCmd
+                // `opendir()` and `popen()` box a fresh resource-or-false result and only
+                // read their path/command string, so their wrappers join the runtime callable
+                // table like `dir()` does (#3220).
+                | RuntimeFnId::Opendir
+                | RuntimeFnId::Popen
         )
     }
 
@@ -3424,6 +3429,9 @@ impl RuntimeFnId {
             | RuntimeFnId::GetIncludePath
             | RuntimeFnId::PhpIniLoadedFile | RuntimeFnId::PhpIniScannedFiles
             | RuntimeFnId::Gettype | RuntimeFnId::InArray
+            // `opendir()`/`popen()` take their path/command as a string and validate it in the
+            // wrapper itself, so a dynamically selected source of any type fits (#3220).
+            | RuntimeFnId::Opendir | RuntimeFnId::Popen
             | RuntimeFnId::MemoryGetAllocations
             | RuntimeFnId::MemoryGetFrees
             | RuntimeFnId::MemoryGetPeakUsage
@@ -4057,6 +4065,11 @@ impl RuntimeFnId {
                 | RuntimeFnId::ElephcFdStream
                 | RuntimeFnId::ElephcProcResource
                 | RuntimeFnId::StreamGetContents
+                // `opendir()` and `popen()` box a brand-new directory/pipe resource cell or
+                // `false`; neither result can alias the path or command string, so declaring
+                // them `Fresh` lets their callable wrappers build like `dir()`'s (#3220).
+                | RuntimeFnId::Opendir
+                | RuntimeFnId::Popen
                 // Writes box a fresh count or false and only borrow the input bytes.
                 | RuntimeFnId::Fwrite
                 | RuntimeFnId::Fputcsv
