@@ -68,6 +68,13 @@ jobs:
           fi
           scripts/ci/memoir-audit/semantic/native.sh
 
+      - name: Restore shared bridges
+        uses: ./.github/actions/restore-build-artifact
+        with:
+          target: ${{ inputs.target }}
+          kind: bridges
+          attempt: ${{ inputs.artifact-attempt }}
+
       - name: Verify generated PHP ownership traces
         shell: elephc-ci-shell {0}
         run: scripts/ci/memoir-audit/semantic/pipeline.sh
@@ -80,13 +87,15 @@ jobs:
           path: target/memoir-fuzz/failures
           if-no-files-found: ignore
 
-      - name: Restore shared bridges
-        uses: ./.github/actions/restore-build-artifact
-        with:
-          target: ${{ inputs.target }}
-          kind: bridges
-          attempt: ${{ inputs.artifact-attempt }}
+      - name: Measure Memoir allocation and cycle collection
+        shell: elephc-ci-shell {0}
+        run: python3 scripts/ci/memoir-audit/semantic/benchmark.py
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: memoir-benchmark-${{ inputs.target }}
+          path: target/memoir-benchmark.json
+          if-no-files-found: error
 
       - name: Cache native source archives
         uses: ./.github/actions/cache-native-sources

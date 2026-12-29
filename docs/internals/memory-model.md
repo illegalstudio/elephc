@@ -413,6 +413,11 @@ bridge, operation or removed operation fails closed. These inventory entries
 record existing operations. Only the selected provider protocols above carry
 a MIR proof of the ownership transition.
 
+The driver also scans bridge MIR for a second Box adoption or libc free
+reachable through the same local pointer, including direct copies and pointer
+casts. A replacement ends that alias. This check is intraprocedural and
+does not reconstruct projected fields or model the effects of foreign code.
+
 The shared-allocation pass distinguishes allocation sites by local call string
 and follows local helpers, captured closures, custom destructors and vector
 updates. It keeps alternative paths separate. Empty aliases are canonicalized
@@ -448,6 +453,28 @@ seed covers every generator action. Saved byte inputs can be replayed as command
 arguments. Generation is deterministic per commit and is not guided by LLVM
 feedback across the compiler process.
 
+Another trace family combines object aliases, references, captures, caught
+exceptions, generators and literal eval. The string return test interprets
+the emitted status and pointer branches on all five targets. It verifies
+that only a non-null borrowed string is persisted, including a mutation
+that flips the ownership status without changing the branch sequence.
+
+Native diagnostics sample process peak RSS at quarantine points. It includes
+instrumentation and all resident mappings, so it cannot be added to PHP
+heap bytes. Memoir’s runtime `eval_buffers::native_usage()` separately
+reports requested live payload bytes and retained slot and free-list
+capacity for the calling thread. It excludes allocator rounding, unrelated
+FFI allocations and allocations in other threads.
+
+Run `python3 scripts/ci/memoir-audit/semantic/benchmark.py` after building
+the compiler to save five runs in `target/memoir-benchmark.json`. The
+native smoke jobs save the report per host. The benchmark records debug
+heap counts, usage and peak, time for allocation churn and cycle collection
+latencies. With a fixed 1 MiB heap, the benchmark also searches for the
+largest successful string request in 1 KiB steps after clearing either
+alternating or adjacent slots. This is a workload-specific fragmentation probe.
+Timings include heap debugging and are informational.
+
 From the workspace root on Linux x86-64, use the following checks separately.
 
 ```bash
@@ -477,7 +504,7 @@ audit=scripts/ci/memoir-audit/semantic
   Darwin ARM64 uses AddressSanitizer client poisoning and guard pages for
   that probe. x86-64 interposes the allocator in the complete PHP fixture.
   These test binaries are separate from product builds.
-- The nightly job runs one million fuzz inputs and six Kani harnesses.
+- The nightly job runs one million fuzz inputs and eight Kani harnesses.
   Kani checks the production handle encoding, canonical decoding,
   one-slot removal and generation reuse, and exactly-once foreign release
   through Drop or explicit transfer. The registry proof excludes system
@@ -485,7 +512,7 @@ audit=scripts/ci/memoir-audit/semantic
   behavior of an unbounded registry. The workflow pins Kani 0.69.0 and
   verifies its archive digest before use.
 
-The added Kani checks establish independence of two registry slots and a
+Two harnesses verify rejection of arbitrary unrelated handles and reuse of both slots in either removal order. Other Kani checks establish independence of two registry slots and a
 symbolic generation transition for an arbitrary prior generation. They are
 bounded checks of the transition used by an induction argument. They do not
 prove an unbounded execution of the whole allocator or compiler.
@@ -2892,7 +2919,7 @@ That makes it an owning temporary, and `LoweringContext::value_is_owning_tempora
 
 The shape to watch for when adding another unbox site: an acquire is only correct on top of a BORROW. Ask what the producing op's lowering already did before pairing one with it.
 
-The property-write caller has a leak of its own that this does not reach — three blocks per `$obj->untypedProp = $mixed;` where the property is refined to an object type, measured identically with the predicate on and off (#1115).
+The native pipeline checks the mixed assignment to an object-refined property (#1115), repeated ReflectionClass construction (#1114) and property arguments passed to substr wrappers (#1208) with heap diagnostics in both IR modes.
 
 ### What is NOT freed
 
