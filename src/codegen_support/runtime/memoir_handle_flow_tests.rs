@@ -808,3 +808,62 @@ fn memoir_all_primitive_control_paths() {
         include_str!("memoir_control_baseline.txt").trim()
     );
 }
+
+/// Execute the status and pointer branches of the string return adapter.
+/// Reject unfamiliar instructions so a changed ABI cannot silently pass.
+fn string_persist_count(code: &[&str], present: bool) -> Option<usize> {
+    let mut owned = None;
+    let mut zero = None;
+    let mut calls = 0;
+    let mut pc = 0;
+    while let Some(&line) = code.get(pc) {
+        pc += 1;
+        let branch = match line {
+            "mov x15, #1" | "mov r11d, 1" => { owned = Some(true); None }
+            "mov x15, xzr" | "xor r11d, r11d" => { owned = Some(false); None }
+            "test rax, rax" => { zero = Some(!present); None }
+            "test r11, r11" => { zero = Some(!owned?); None }
+            "cbnz x1, 1f" => present.then_some("1:"),
+            "b 973f" => Some("973:"),
+            "je 973f" => zero?.then_some("973:"),
+            "jne 973f" => (!zero?).then_some("973:"),
+            "cbnz x15, 973f" => owned?.then_some("973:"),
+            "1:" | "973:" => None,
+            "call __rt_str_persist" | "bl __rt_str_persist" => { calls += 1; None }
+            _ => return None,
+        };
+        if let Some(label) = branch {
+            pc += code[pc..].iter().position(|&s| s == label)? + 1;
+        }
+    }
+    Some(calls)
+}
+
+/// Only a present borrowed string needs a copy, regardless of the native ABI.
+#[test]
+fn memoir_string_return_semantics() {
+    use elephc_memoir::return_ownership::{emit_own_borrowed_string_return, emit_php_return_status};
+    for name in ["linux-x86_64", "linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
+        let target = Target::parse(name).unwrap();
+        for owned in [false, true] {
+            let mut emitter = Emitter::new(target);
+            emit_php_return_status(&mut emitter, owned);
+            emit_own_borrowed_string_return(&mut emitter);
+            let asm = emitter.output();
+            let mut lines: Vec<_> = asm.lines()
+                .map(|s| s.split(target.line_comment_prefix()).next().unwrap().trim())
+                .filter(|s| !s.is_empty()).collect();
+            for present in [false, true] {
+                assert_eq!(string_persist_count(&lines, present), Some(usize::from(present && !owned)), "{name}: {asm}");
+            }
+            // Invert the status without changing any control transfers.
+            lines[0] = match (name, owned) {
+                ("linux-x86_64", true) => "xor r11d, r11d",
+                ("linux-x86_64", false) => "mov r11d, 1",
+                (_, true) => "mov x15, xzr",
+                (_, false) => "mov x15, #1",
+            };
+            assert_eq!(string_persist_count(&lines, true), Some(usize::from(owned)));
+        }
+    }
+}
