@@ -288,7 +288,7 @@ pub(super) fn lower_runtime_object_prop_set(
                         *hash_offset,
                         16,
                         0,
-                        inst.span.map_or(0, |span| span.line),
+                        inst.span.map_or(0, |span| span.reported_line()),
                     )?;
                     lower_runtime_allow_dynamic_prop_set(ctx, value, *hash_offset, 16, 0, 32)
                 }
@@ -303,7 +303,7 @@ pub(super) fn lower_runtime_object_prop_set(
                         None,
                         16,
                         32,
-                        inst.span.map_or(0, |span| span.line),
+                        inst.span.map_or(0, |span| span.reported_line()),
                     )
                 }
                 // A readonly runtime class refuses to create the name; the name itself is
@@ -417,7 +417,7 @@ pub(super) fn lower_mixed_named_prop_set(
                     property,
                     *hash_offset,
                     0,
-                    inst.span.map_or(0, |span| span.line),
+                    inst.span.map_or(0, |span| span.reported_line()),
                 )?;
                 lower_stacked_named_dynamic_prop_set(ctx, value, property, *hash_offset, 0)?;
                 abi::emit_release_temporary_stack(ctx.emitter, 16);
@@ -538,7 +538,7 @@ fn emit_runtime_name_stacked_write_arm(
                     property,
                     *hash_offset,
                     16,
-                    inst.span.map_or(0, |span| span.line),
+                    inst.span.map_or(0, |span| span.reported_line()),
                 )?;
                 lower_stacked_named_dynamic_prop_set(ctx, value, property, *hash_offset, 16)?;
                 abi::emit_release_temporary_stack(ctx.emitter, 32);
@@ -569,7 +569,7 @@ fn emit_runtime_name_stacked_write_arm(
                     recursive_refusal.as_deref(),
                     16,
                     32,
-                    inst.span.map_or(0, |span| span.line),
+                    inst.span.map_or(0, |span| span.reported_line()),
                 )?;
                 abi::emit_jump(ctx.emitter, done_label);
                 Ok(())
@@ -1533,7 +1533,7 @@ pub(super) fn lower_runtime_mixed_prop_set(
             None,
             16,
             32,
-            inst.span.map_or(0, |span| span.line),
+            inst.span.map_or(0, |span| span.reported_line()),
         )?;
         abi::emit_jump(ctx.emitter, &done_label);
     }
@@ -1549,7 +1549,7 @@ pub(super) fn lower_runtime_mixed_prop_set(
             arm.hash_offset,
             16,
             0,
-            inst.span.map_or(0, |span| span.line),
+            inst.span.map_or(0, |span| span.reported_line()),
         )?;
         lower_runtime_allow_dynamic_prop_set(ctx, value, arm.hash_offset, 16, 0, 32)?;
         abi::emit_jump(ctx.emitter, &done_label);
@@ -1587,7 +1587,7 @@ pub(super) fn lower_runtime_mixed_prop_set(
                     &candidate.property,
                     *hash_offset,
                     16,
-                    inst.span.map_or(0, |span| span.line),
+                    inst.span.map_or(0, |span| span.reported_line()),
                 )?;
                 lower_stacked_named_dynamic_prop_set(
                     ctx,
@@ -1613,7 +1613,7 @@ pub(super) fn lower_runtime_mixed_prop_set(
                     Some(message),
                     16,
                     32,
-                    inst.span.map_or(0, |span| span.line),
+                    inst.span.map_or(0, |span| span.reported_line()),
                 )?;
                 abi::emit_jump(ctx.emitter, &done_label);
             }
