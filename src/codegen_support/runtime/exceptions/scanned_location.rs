@@ -31,7 +31,10 @@ pub(super) fn emit_setter(emitter: &mut Emitter) {
             emitter.instruction("cbz x10, __rt_tokenizer_location_done");       // non-Throwable objects have no location storage
             // -- write the metadata while keeping the receiver borrowed --
             emitter.label("__rt_tokenizer_location_store");
-            emitter.instruction("str x1, [x0, x10]");                           // stamp the borrowed receiver without touching PHP values
+            emitter.instruction("ldr x9, [x0, x10]");                           // the word may already hold this Throwable's trace reference
+            emitter.instruction("bfxil x9, x1, #0, #32");                       // replace only the creation line
+            emitter.instruction("orr x9, x9, #0x8000000000000000");             // and mark it as a scanned-buffer location
+            emitter.instruction("str x9, [x0, x10]");                           // stamp the borrowed receiver without touching PHP values
             // -- return the original line without its private marker --
             emitter.label("__rt_tokenizer_location_done");
             emitter.instruction("mov x0, x2");                                  // expose the plain integer result
@@ -53,7 +56,8 @@ pub(super) fn emit_setter(emitter: &mut Emitter) {
             emitter.instruction("jz __rt_tokenizer_location_done");             // leave unrelated objects untouched
             // -- write the metadata while keeping the receiver borrowed --
             emitter.label("__rt_tokenizer_location_store");
-            emitter.instruction("mov QWORD PTR [rax + r10], rcx");              // stamp the borrowed receiver without changing ownership
+            emitter.instruction("mov DWORD PTR [rax + r10], ecx");              // replace only the creation line, keeping any trace reference
+            emitter.instruction("or BYTE PTR [rax + r10 + 7], 0x80");           // mark it as a scanned-buffer location
             // -- return the original line without its private marker --
             emitter.label("__rt_tokenizer_location_done");
             emitter.instruction("btr rcx, 63");                                 // remove private metadata from the returned integer

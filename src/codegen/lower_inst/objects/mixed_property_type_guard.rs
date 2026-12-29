@@ -21,6 +21,10 @@
 //! - A rejected OBJECT names its runtime class, which is only known at run time, so that arm
 //!   composes its message through the shared `runtime_class_messages` helpers rather than
 //!   baking a static string.
+//! - An object of an eval-declared class carries its compiled parent's class id (or the plain
+//!   carrier's), so class ids cannot tell whether it has a `__toString()`. A string-shaped
+//!   destination asks the eval bridge before it reads those ids, and a refusal takes the class
+//!   name from the bridge.
 //! - An `int` destination is the only one with observable coercion diagnostics: PHP 8.5
 //!   deprecates a lossy float or float-string and refuses a float outside the int range
 //!   entirely. Both are emitted here, before the value is materialized.
@@ -129,12 +133,22 @@ struct ObjectPlan {
     /// Runtime class ids publishing `__toString`, which a `string` destination accepts by
     /// calling it. Empty for every destination that is not string-shaped.
     stringable: Vec<u64>,
+    /// The destination has a `string` member, so an eval-declared class with `__toString()`,
+    /// which has no class id of its own, converts too.
+    accepts_string: bool,
+    /// The declared class names behind `accepted`, kept for a union that also declares a
+    /// `string`: an eval class that satisfies one by itself is stored, not converted. A strict
+    /// plan keeps them although it converts nothing.
+    accepted_names: Vec<String>,
 }
 
 impl ObjectPlan {
     /// Returns true when no object of any class can satisfy the declared type.
     fn rejects_every_class(&self) -> bool {
-        !self.any_class && self.accepted.is_empty() && self.stringable.is_empty()
+        !self.any_class
+            && self.accepted.is_empty()
+            && self.stringable.is_empty()
+            && !self.accepts_string
     }
 }
 
@@ -395,7 +409,9 @@ fn emit_object_plan(
         abi::emit_jump(ctx.emitter, accept_label);
         return Ok(false);
     }
-    if plan.accepted.is_empty() && plan.stringable.is_empty() {
+    let probe_eval = ctx.module.required_runtime_features.eval_bridge
+        && (plan.accepts_string || !plan.accepted_names.is_empty());
+    if plan.accepted.is_empty() && plan.stringable.is_empty() && !probe_eval {
         return Ok(false);
     }
     let stringify_label = ctx.next_label(&format!(
@@ -403,8 +419,11 @@ fn emit_object_plan(
         label_fragment(&slot.property)
     ));
     emit_accept_object_classes(ctx.emitter, &plan.accepted, accept_label);
-    if plan.stringable.is_empty() {
+    if plan.stringable.is_empty() && !probe_eval {
         return Ok(false);
+    }
+    if probe_eval {
+        emit_eval_object_plan(ctx, value, plan, accept_label, &stringify_label)?;
     }
     emit_accept_object_classes(ctx.emitter, &plan.stringable, &stringify_label);
     let rejected_label = ctx.next_label(&format!(
@@ -426,6 +445,46 @@ fn emit_object_plan(
     abi::emit_jump(ctx.emitter, done_label);
     ctx.emitter.label(&rejected_label);
     Ok(true)
+}
+
+/// Asks the eval bridge about an object whose class id did not satisfy the declared type.
+///
+/// An eval class that satisfies a declared class name jumps to `accept_label` and one with
+/// `__toString()` to `stringify_label` when the plan converts. Every other object falls through with the unbox payload
+/// register reloaded, because the bridge calls destroy it.
+fn emit_eval_object_plan(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    plan: &ObjectPlan,
+    accept_label: &str,
+    stringify_label: &str,
+) -> Result<()> {
+    let target = ctx.emitter.target;
+    // -- an exact union member wins over the string conversion --
+    for name in &plan.accepted_names {
+        let (label, len) = ctx.data.add_string(name.as_bytes());
+        ctx.load_value_to_reg(value, abi::int_arg_reg_name(target, 1))?;
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 0), 0);
+        abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 2), &label);
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 3), len as i64);
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 4), 0);
+        let relation = target.extern_symbol("__elephc_eval_object_is_a");
+        abi::emit_call_label(ctx.emitter, &relation);
+        abi::emit_branch_if_int_result_nonzero(ctx.emitter, accept_label);
+    }
+    let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(target);
+    if !plan.accepted_names.is_empty() {
+        load_value_to_first_int_arg(ctx, value)?;
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    }
+    if !plan.accepts_string {
+        return Ok(());
+    }
+    abi::emit_eval_object_has_to_string(ctx.emitter, payload_reg);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, stringify_label);
+    load_value_to_first_int_arg(ctx, value)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    Ok(())
 }
 
 /// Persists the `__toString` result into the slot's own storage and releases the call's own.
@@ -840,28 +899,24 @@ fn emit_bool_property_type_error(ctx: &mut FunctionContext<'_>, slot: &PropertyS
 /// Throws the same `TypeError` for an object, naming the class the value actually holds.
 ///
 /// php-src prints the runtime class here, not the word `object`, and the class is only known at
-/// run time, so the message is composed from the dense class-name table the same way `count()`
-/// composes its own refusal. The composed message is persisted before the throwable takes it,
-/// because `__rt_concat` leaves its result in scratch storage.
+/// run time, so the shared helper composes the message from the eval bridge or the dense
+/// class-name table.
 fn emit_object_property_type_error(ctx: &mut FunctionContext<'_>, slot: &PropertySlot) {
     let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_reg_move(ctx.emitter, result_reg, payload_reg); // the class-name lookup reads the object through the result register
-    runtime_class_messages::emit_runtime_class_name_to_string_result(ctx, result_reg, "object");
-    runtime_class_messages::emit_concat_static_prefix(ctx,
-        slot.abstract_setter_type_error_prefix.as_deref().unwrap_or("Cannot assign "));
-    runtime_class_messages::emit_concat_static_suffix(
+    let suffix = if slot.abstract_setter_type_error_prefix.is_some() {
+        String::from(" given")
+    } else {
+        property_diagnostic_suffix(slot)
+    };
+    runtime_class_messages::emit_runtime_class_type_error(
         ctx,
-        &if slot.abstract_setter_type_error_prefix.is_some() {
-            String::from(" given")
-        } else {
-            property_diagnostic_suffix(slot)
-        },
+        "object",
+        slot.abstract_setter_type_error_prefix.as_deref().unwrap_or("Cannot assign "),
+        &suffix,
     );
-    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-    super::super::exceptions::emit_type_error_from_string_result(ctx);
 }
-
 
 /// Decides what the guard does with every runtime tag for this declared property type.
 ///
@@ -948,6 +1003,7 @@ fn string_actions(ctx: &FunctionContext<'_>) -> Result<Vec<TagAction>> {
         0 | 1 | 2 | 3 => TagAction::Accept,
         6 => TagAction::ObjectClasses(ObjectPlan {
             stringable: stringable.clone(),
+            accepts_string: true,
             ..ObjectPlan::default()
         }),
         _ => TagAction::Reject,
@@ -1103,6 +1159,8 @@ fn union_actions(
         any_class: has(&MemberKind::AnyObject),
         accepted: class_ids,
         stringable,
+        accepts_string: has(&MemberKind::Str),
+        accepted_names: if has(&MemberKind::Str) { object_names } else { Vec::new() },
     };
     // PHP's weak-mode union resolution prefers an exact member, then coerces in int, float,
     // string, bool order among the members the union actually declares.

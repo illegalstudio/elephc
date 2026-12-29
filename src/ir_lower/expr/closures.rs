@@ -354,6 +354,17 @@ pub(super) fn lower_closure_with_context(
         crate::types::nested_loop_storage_scope(&ctx.loop_storage_scope, expr.span);
     let by_ref_return = matches!(&expr.kind, ExprKind::Closure { by_ref_return: true, .. });
     let source_is_generator = ctx.closure_generator_spans.contains(&expr.span);
+    let by_value_collector = variadic.is_some() && !variadic_by_ref;
+    let collector = function::ClosureCollector {
+        boxed: by_value_collector && crate::ir_lower::keyed_variadic_closures::contains(expr.span),
+        element: match &expr.kind {
+            ExprKind::Closure { variadic_type: Some(hint), .. } if by_value_collector => {
+                Some(crate::ir_lower::context::type_expr_to_php_type(hint))
+                    .filter(super::enum_argument_guards::is_declared_scalar_element)
+            }
+            _ => None,
+        },
+    };
     let hinted_param_types = if contextual_arg_types.is_empty() {
         crate::ir_lower::closure_param_hints::param_hints(expr.span)
     } else {
@@ -378,6 +389,7 @@ pub(super) fn lower_closure_with_context(
             by_ref_return,
             loop_storage_scope,
             source_is_generator,
+            collector,
         )
     } else {
         function::lower_closure_function_with_context(
@@ -397,6 +409,7 @@ pub(super) fn lower_closure_with_context(
             by_ref_return,
             loop_storage_scope,
             source_is_generator,
+            collector,
         )
     };
     let data = ctx.intern_string(&name);

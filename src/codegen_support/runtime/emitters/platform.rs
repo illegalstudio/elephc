@@ -59,6 +59,9 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stream_bunzip(emitter);
     io::emit_stream_url_contents(emitter);
     io::emit_stream_inner_sources(emitter);
+    io::emit_include_open(emitter);
+    io::emit_include_read(emitter);
+    io::emit_url_password(emitter);
     io::emit_stream_php_filter(emitter);
     io::emit_ftp(emitter);
     io::emit_http(emitter);
@@ -194,6 +197,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     // __rt_pr_write, and the process-exit paths reference them unconditionally.
     io::emit_var_dump_write(emitter);
     io::emit_ob_start(emitter);
+    io::emit_ob_handler_fatal(emitter);
     io::emit_ob_append(emitter);
     io::emit_ob_contents(emitter);
     io::emit_ob_queries(emitter);

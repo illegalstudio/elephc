@@ -716,6 +716,42 @@ fn test_error_static_closure_uses_this() {
     );
 }
 
+/// Verifies that `$this` in a multi-operand `echo` is rejected in a static closure, like the
+/// single-operand form.
+#[test]
+fn test_error_static_closure_uses_this_in_multi_operand_echo() {
+    expect_error(
+        "<?php class C { public int $count = 5; public function bad() { $f = static function() { echo $this->count, \"x\"; }; return $f; } }",
+        "Cannot use $this inside a static closure",
+    );
+}
+
+/// Verifies that a static closure rejects `$this` in every expression shape that makes a
+/// non-static closure capture it.
+#[test]
+fn test_error_static_closure_uses_this_in_nested_expression_shapes() {
+    for body in [
+        "$c = clone $this;",
+        "$x = &$this->count;",
+        "yield $this->count;",
+        "yield $this->count => 1;",
+        "yield from [$this->count];",
+        "$a = $b = $this->count;",
+        "echo $this->count = 1;",
+        "echo $this::class;",
+        "echo $this::$shared;",
+        "echo $this::LIMIT;",
+        "$n = 'C'; $o = new $n($this);",
+        "echo \"<$this->count>\";",
+        "return function () { return clone $this; };",
+    ] {
+        expect_error(
+            &format!("<?php class C {{ const LIMIT = 1; public static $shared = 1; public int $count = 5; public function bad() {{ $f = static function() {{ {body} }}; return $f; }} }}"),
+            "Cannot use $this inside a static closure",
+        );
+    }
+}
+
 /// Verifies that a static arrow function (`static fn()`) cannot capture `$this`
 /// from the enclosing scope.
 #[test]

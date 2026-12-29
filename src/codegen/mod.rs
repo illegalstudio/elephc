@@ -40,6 +40,7 @@ mod function_variants;
 mod literal_defaults;
 mod literal_method_index;
 mod local_analysis;
+pub(crate) use local_analysis::ReferenceArgumentStorage;
 mod mbstring_configuration;
 mod null_local_proof;
 pub(crate) mod lower_inst;
@@ -81,7 +82,7 @@ pub(crate) use crate::codegen_support::{
 };
 pub(crate) use crate::codegen_support::{
     autoload_rule_count, compile_php_version, declared_class_names,
-    declared_interface_names, declared_trait_names, linked_extensions,
+    declared_interface_names, declared_trait_names, linked_extensions, linked_stream_readers,
     emit_array_value_type_stamp, emit_box_current_owned_value_as_mixed,
     emit_box_current_value_as_mixed, emit_box_runtime_payload_as_mixed, emit_callback_wrapper,
     emit_extern_callback_trampoline, emit_fiber_wrapper,
@@ -96,8 +97,8 @@ pub use crate::codegen_support::{
 };
 pub use crate::codegen_support::{
     prepare_declared_name_order, set_autoload_rule_count, set_compile_profile,
-    set_compile_target, set_ini_overrides, set_linked_extensions, set_opcache_api_restricted,
-    set_opcache_manifest_len,
+    set_compile_target, set_ini_overrides, set_linked_extensions, set_linked_stream_readers,
+    set_opcache_api_restricted, set_opcache_manifest_len, LinkedStreamReaders,
 };
 
 use std::collections::{HashMap, HashSet};
@@ -284,6 +285,7 @@ pub fn generate_user_asm_from_ir(
         true,
         false,
         WebIsolation::Worker,
+        true, // emit_source_markers
     )
 }
 
@@ -310,6 +312,7 @@ pub fn generate_user_asm_from_ir_with_options(
     regalloc_linear: bool,
     web: bool,
     web_isolation: WebIsolation,
+    emit_source_markers: bool,
 ) -> Result<String> {
     generate_user_asm_from_ir_with_options_and_features(
         module,
@@ -324,6 +327,7 @@ pub fn generate_user_asm_from_ir_with_options(
         regalloc_linear,
         web,
         web_isolation,
+        emit_source_markers,
     )
     .map(|output| output.asm)
 }
@@ -355,6 +359,7 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
     regalloc_linear: bool,
     web: bool,
     web_isolation: WebIsolation,
+    emit_source_markers: bool,
 ) -> Result<GeneratedUserAsm> {
     // Function emission and the metadata tables ask for the referenced-class set many times;
     // it depends only on `module`, so it is computed once for the whole generation.
@@ -370,6 +375,7 @@ pub fn generate_user_asm_from_ir_with_options_and_features(
     // User bodies can contain host-boundary notifications in addition to the separately
     // generated runtime object, so they need the output profile before EIR lowering begins.
     emitter.phpext_output = emit == Emit::Phpext;
+    emitter.source_markers = emit_source_markers;
     if module.target.arch == Arch::X86_64 {
         emitter.emit_text_prelude();
     }

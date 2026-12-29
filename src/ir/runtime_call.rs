@@ -89,6 +89,9 @@ pub enum RuntimeCallTarget {
     CallableParameterIsByRef,
     /// Initializes a builtin Throwable constructor without assuming a compact receiver layout.
     ThrowableInitialize,
+    /// Renders a borrowed builtin Throwable and its previous chain as PHP's
+    /// `Exception::__toString()` text and returns one caller-owned string.
+    ThrowableToString,
     /// Appends an exception to the END of another's `previous` chain, as php-src's
     /// `zend_exception_set_previous` does when an exception leaves a `finally` that was entered
     /// with one pending. Borrows the new exception (operand 0) and CONSUMES the pending one
@@ -118,6 +121,9 @@ pub enum RuntimeCallTarget {
     /// runtime promotes it to a reference cell and then replaces that cell with the
     /// caller's cell, so repeated `[&$x]` elements share one storage.
     HashEntryBindReference,
+    /// Returns an owned managed cell that shares the PHP reference held by a boxed storage
+    /// address, turning that storage into a reference first when it still holds a plain value.
+    ReferenceCellShareStorage,
     /// Binds one associative-array entry to a managed reference cell, inserting the entry
     /// (at the end) when the key is absent and detaching any previous binding in place.
     HashEntrySetReference,
@@ -251,6 +257,10 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Str, IrType::I64, IrType::Heap(IrHeapKind::Mixed)],
                 result: IrType::Void,
             }),
+            RuntimeCallTarget::ThrowableToString => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::Heap(IrHeapKind::Object)],
+                result: IrType::Str,
+            }),
             RuntimeCallTarget::ExceptionChain | RuntimeCallTarget::ExceptionFinallyChain => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Heap(IrHeapKind::Object)],
                 result: IrType::Void,
@@ -278,6 +288,10 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::AutoVivifyHash => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Hash)],
                 result: IrType::Heap(IrHeapKind::Hash),
+            }),
+            RuntimeCallTarget::ReferenceCellShareStorage => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::I64],
+                result: IrType::I64,
             }),
             RuntimeCallTarget::HashEntryBindReference
             | RuntimeCallTarget::HashEntrySetReference => Some(RuntimeCallSignature::Polymorphic {
@@ -387,6 +401,7 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::WeakReferenceGet => "object.weak_reference_get",
             RuntimeCallTarget::ExecutablePath => "process.executable_path",
             RuntimeCallTarget::ThrowableInitialize => "object.throwable_initialize",
+            RuntimeCallTarget::ThrowableToString => "object.throwable_to_string",
             RuntimeCallTarget::ExceptionChain => "object.exception_chain",
             RuntimeCallTarget::ExceptionFinallyChain => "object.exception_finally_chain",
             RuntimeCallTarget::ExceptionDiscard => "object.exception_discard",
@@ -405,6 +420,7 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::AutoVivifyArray => "array.auto_vivify",
             RuntimeCallTarget::AutoVivifyHash => "hash.auto_vivify",
             RuntimeCallTarget::HashEntryBindReference => "array.hash_entry_bind_reference",
+            RuntimeCallTarget::ReferenceCellShareStorage => "reference.cell_share_storage",
             RuntimeCallTarget::HashEntrySetReference => "array.hash_entry_set_reference",
             RuntimeCallTarget::StringWriteOffset => "string.write_offset",
             RuntimeCallTarget::MixedCellResolveForWrite => "array.mixed_cell_resolve_for_write",

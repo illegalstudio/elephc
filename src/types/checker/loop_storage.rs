@@ -89,6 +89,10 @@ pub(super) struct LoopWrites<'a> {
     pub calls: Vec<&'a Expr>,
     pub references: Vec<&'a str>,
     pub containers: Vec<&'a str>,
+    /// Locals bound to an element of an expression, by a list unpack (with the element's
+    /// position) or as a `foreach` value (any element). `values` records the same stores as
+    /// opaque.
+    pub elements: Vec<(&'a str, &'a Expr, Option<usize>)>,
     /// Local bindings that a reaching path explicitly removes.
     pub unbound: HashSet<&'a str>,
     /// Opaque caller-local effects can replace or remove every binding.
@@ -864,7 +868,11 @@ pub(crate) fn loop_assigned_local_names(
         .collect()
 }
 
-/// Returns every local a loop may assign the literal `null` on some iteration.
+/// Returns every local a loop may assign the literal `null`, or a value `may_be_null` accepts, on
+/// some iteration.
+///
+/// `element_may_be_null` answers for a local bound to an element of an expression: the element at
+/// the given position for a list unpack, any element for a `foreach` value.
 ///
 /// EIR lowering uses it beside [`loop_assigned_local_names`] for the opposite entry shape: a
 /// local that enters holding a raw scalar while the body may store `null`
@@ -875,6 +883,8 @@ pub(crate) fn loop_null_assigned_local_names(
     condition: Option<&Expr>,
     body: &[Stmt],
     update: Option<&Stmt>,
+    may_be_null: &dyn Fn(&Expr) -> bool,
+    element_may_be_null: &dyn Fn(&Expr, Option<usize>) -> bool,
 ) -> HashSet<String> {
     let mut assignments = LoopWrites::default();
     if let Some(condition) = condition {
@@ -888,11 +898,18 @@ pub(crate) fn loop_null_assigned_local_names(
         .values
         .into_iter()
         .filter(|(_, value)| match value {
-            AssignedValue::Expr(expr) => matches!(expr.kind, ExprKind::Null),
+            AssignedValue::Expr(expr) => matches!(expr.kind, ExprKind::Null) || may_be_null(expr),
             AssignedValue::Known(ty) => ty.codegen_repr() == PhpType::Void,
             AssignedValue::Opaque | AssignedValue::Increment(_) => false,
         })
         .map(|(name, _)| name.to_string())
+        .chain(
+            assignments
+                .elements
+                .into_iter()
+                .filter(|(_, source, index)| element_may_be_null(source, *index))
+                .map(|(name, _, _)| name.to_string()),
+        )
         .collect()
 }
 
@@ -926,6 +943,11 @@ pub(super) fn collect_value_assignment_stmt<'a>(
             out.values.extend(
                 vars.iter()
                     .map(|name| (name.as_str(), AssignedValue::Opaque)),
+            );
+            out.elements.extend(
+                vars.iter()
+                    .enumerate()
+                    .map(|(index, name)| (name.as_str(), value, Some(index))),
             );
         }
         StmtKind::ArrayAssign { array, index, value } => {
@@ -982,6 +1004,7 @@ pub(super) fn collect_value_assignment_stmt<'a>(
                 out.values.push((key_var, AssignedValue::Opaque));
             }
             out.values.push((value_var, AssignedValue::Opaque));
+            out.elements.push((value_var, array, None));
             collect_value_assignments(body, out);
         }
         StmtKind::If {

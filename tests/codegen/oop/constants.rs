@@ -774,3 +774,27 @@ for ($i = 0; $i < 2; $i++) {
     );
     assert_eq!(out, "12\nError Cannot declare self-referencing constant\nError Cannot declare self-referencing constant\nError Cannot declare self-referencing constant\nError Cannot declare self-referencing constant\n");
 }
+
+/// Verifies a `static::` read of a constant that is self-referencing in the class where the read
+/// is written compiles and reads the called class's constant, and that it throws PHP's `Error`
+/// only when the called class still reaches the cycle.
+#[test]
+fn test_static_read_of_constant_cycle_resolves_on_called_class() {
+    let out = compile_and_run(
+        r#"<?php
+class Base {
+    const A = self::B;
+    const B = self::A;
+    public static function f() { return static::A; }
+}
+class Child extends Base {
+    const A = 1;
+}
+class Plain extends Base {}
+echo Child::f(), "\n";
+try { echo Base::f(), "\n"; } catch (Error $e) { echo get_class($e), " ", substr($e->getMessage(), 0, 40), "\n"; }
+try { echo Plain::f(), "\n"; } catch (Error $e) { echo get_class($e), " ", substr($e->getMessage(), 0, 40), "\n"; }
+"#,
+    );
+    assert_eq!(out, "1\nError Cannot declare self-referencing constant\nError Cannot declare self-referencing constant\n");
+}

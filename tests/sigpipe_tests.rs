@@ -175,14 +175,14 @@ fwrite(STDERR, "end\n");
     assert_eq!(
         stderr.replace(&script, "%s"),
         concat!(
-            "\nNotice: fwrite(): Write of 200000 bytes failed with errno=32 Broken pipe in %s on line 3\n",
+            "Notice: fwrite(): Write of 200000 bytes failed with errno=32 Broken pipe in %s on line 3\n",
             "false\n",
-            "\nNotice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe in %s on line 4\n",
+            "Notice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe in %s on line 4\n",
             "false\n",
             "false\n",
-            "\nNotice: fprintf(): Write of 1000 bytes failed with errno=32 Broken pipe in %s on line 6\n",
+            "Notice: fprintf(): Write of 1000 bytes failed with errno=32 Broken pipe in %s on line 6\n",
             "1000\n",
-            "\nNotice: vfprintf(): Write of 3 bytes failed with errno=32 Broken pipe in %s on line 7\n",
+            "Notice: vfprintf(): Write of 3 bytes failed with errno=32 Broken pipe in %s on line 7\n",
             "3\n",
             "end\n",
         )
@@ -273,9 +273,9 @@ fwrite(STDERR, "end\n");
     assert_eq!(
         stderr,
         concat!(
-            "\nNotice: stream_copy_to_stream(): Write of 8192 bytes failed with errno=32 Broken pipe in %s on line 4\n",
+            "Notice: stream_copy_to_stream(): Write of 8192 bytes failed with errno=32 Broken pipe in %s on line 4\n",
             "false\n",
-            "\nNotice: fputcsv(): Write of 100003 bytes failed with errno=32 Broken pipe in %s on line 5\n",
+            "Notice: fputcsv(): Write of 100003 bytes failed with errno=32 Broken pipe in %s on line 5\n",
             "false\n",
             "false\n",
             "end\n",
@@ -318,7 +318,7 @@ var_dump(fwrite($c2, "b"));
     assert_eq!(stdout, "int(0)\nint(1)\nbool(false)\n");
     assert_eq!(
         stderr,
-        "\nNotice: fwrite(): Send of 1 bytes failed with errno=32 Broken pipe in %s on line 19\n"
+        "Notice: fwrite(): Send of 1 bytes failed with errno=32 Broken pipe in %s on line 19\n"
     );
     let _ = fs::remove_dir_all(&dir);
 }
@@ -349,7 +349,7 @@ echo "end\n";
     assert_eq!(stdout, "bool(false)\nend\n");
     assert_eq!(
         stderr,
-        "\nNotice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe in %s on line 5\n"
+        "Notice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe in %s on line 5\n"
     );
     let _ = fs::remove_dir_all(&dir);
 }
@@ -374,10 +374,10 @@ echo "end\n";
     assert_eq!(
         stderr,
         concat!(
-            "\nNotice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe in %s on line 2\n",
-            "\nNotice: fprintf(): Write of 3 bytes failed with errno=32 Broken pipe in %s on line 2\n",
-            "\nNotice: vfprintf(): Write of 2 bytes failed with errno=32 Broken pipe in %s on line 2\n",
-            "\nNotice: fputcsv(): Write of 4 bytes failed with errno=32 Broken pipe in %s on line 2\n",
+            "Notice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe in %s on line 2\n",
+            "Notice: fprintf(): Write of 3 bytes failed with errno=32 Broken pipe in %s on line 2\n",
+            "Notice: vfprintf(): Write of 2 bytes failed with errno=32 Broken pipe in %s on line 2\n",
+            "Notice: fputcsv(): Write of 4 bytes failed with errno=32 Broken pipe in %s on line 2\n",
         )
     );
     let _ = fs::remove_dir_all(&dir);

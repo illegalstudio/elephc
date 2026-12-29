@@ -939,6 +939,20 @@ class Box {
     );
 }
 
+/// Verifies an object default is still refused by a nullable or union parameter naming a class it
+/// does not satisfy, now that the check waits for complete class schemas.
+#[test]
+fn test_error_unrelated_object_default_in_a_union_parameter() {
+    expect_error(
+        "<?php class Plain {} class C { public function f(?Stringable $s = new Plain()): void {} }",
+        "Method parameter $s expects Stringable|null, got Plain",
+    );
+    expect_error(
+        "<?php class Plain {} interface I {} class C { public function f(string|I $s = new Plain()): void {} }",
+        "Method parameter $s expects string|I, got Plain",
+    );
+}
+
 /// Verifies an enum-typed parameter default rejects a missing enum case semantically.
 #[test]
 fn test_error_enum_case_parameter_default_rejects_missing_case() {

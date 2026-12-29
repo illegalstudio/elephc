@@ -651,6 +651,16 @@ reentrant unwinding from consuming a retired scope or local owner twice.
 Promoted local reference cells follow the same rule: detach the owner before
 releasing the payload, contain any payload exception, and free the cell before
 propagating. This applies both to explicit retirement and function epilogues.
+
+A frame slot, and the reference cell promoted from it, has one representation for the whole
+body. A by-reference parameter with a raw layout (`int`, `float`, `bool`, `string`, `?int`, a
+written `array<...>`) receives the address of that storage, so it must not be a boxed `Mixed`
+payload. A later statement can still box the slot (`[&$x]`, `use (&$x)`, `$x++`), so
+`src/ir_lower/reference_storage.rs` records each such argument and refuses the conflicting ones
+after the body is lowered. A direct call that passes a boxed local to a `string` parameter hands
+over a converted copy, so its refusal is withdrawn when that copy is still live and current at the
+call and the callee's EIR proves it only reads the parameter before running other code.
+
 Object-owned property reference cells use heap kind `8`, with their payload type
 in header bits `8..14`. Their two payload words remain the value's low word and
 its high word or string length. Class GC descriptor tag `11` identifies these
@@ -1588,12 +1598,14 @@ Stack trace:
 The report goes through the echo funnel (`__rt_stdout_write`): standard output, or the response
 body under `--web`, and follows `display_errors` like a warning: `__rt_fatal_route_enable`
 translates the live `_rt_display_errors` mode into `_rt_fatal_route`, which the funnel checks
-first (`1` discards the text for `display_errors=0`, `2` writes it to fd 2 for
-`display_errors=stderr`), so a compile-time `--ini` value and a runtime `ini_set()` both apply
+first (`1` discards the text for `display_errors=0`, `3` writes it to fd 2 for
+`display_errors=stderr` and drops the report's leading newline once, then becomes `2`, a plain
+fd 2 write, because php's stderr form starts at `Fatal error:`), so a compile-time `--ini` value and a runtime `ini_set()` both apply
 and the exit status stays 255. `log_errors`/`error_log` are not implemented. Open output buffers are discarded first (php drops them for this fatal,
 unlike an uncaught exception, which flushes them), no destructor runs, and a user error handler
 is not called. The location is the last diagnostic site compiled code published
-(`_php_diagnostic_file` / `_php_diagnostic_line`, the slots a runtime warning reads); the trace
+(`_php_diagnostic_file` / `_php_diagnostic_line`, the slots a runtime warning reads), written
+with the trace by `__rt_fatal_site_trace`, which `__rt_ob_handler_fatal` shares; the trace
 reuses the uncaught-exception frame walker, so frames only appear in modules that publish frame
 readers. Differences from php: a runtime builtin has no frame of its own (php's `#0` is the
 builtin call, elephc's `#0` is the innermost user frame), the location can be an earlier call
@@ -1700,7 +1712,14 @@ the allocator hot paths, heap-debug output and GC statistics never see foreign b
   (an FFI `CData`) stays charged until it is freed.
 
 Charged today: FFI `CData` storage and the buffers sized by C types, the FTP directory listing,
-`pg_lo_read`, and the `hash_pbkdf2()` / `mhash_keygen_s2k()` outputs (compiled and `eval`). Other
+`pg_lo_read`, the `hash_pbkdf2()` / `mhash_keygen_s2k()` outputs (compiled and `eval`), and the
+highlight scan of `highlight_string()`, `highlight_file()`, `show_source()` and
+`php_strip_whitespace()` (the tokenizer bridge and Magician's scan for `eval`). The chopper
+links no host, so its scan takes the charge function as a `ChargeFn`; a `ScanBudget` charges the
+scanner's token, error and warning lists before they grow, in chunks of at least 64 KiB, and
+the snapshot before it is built, kept until the runtime releases it. A charge refused inside a
+library boundary answers a null scan with the refused size, and `__rt_highlight` leaves through
+`__rt_heap_allocation_failed` with it, as a heap allocation over the limit does. Other
 bridges are not charged; the URI prelude compensates for its own bridge by charging the retained
 path footprint in hidden PHP arrays (see `docs/php/uri.md`).
 
@@ -2066,6 +2085,15 @@ borrowed pointers rather than a second copy of the runtime heap.
 | `_stream_error_code`, `_stream_error_tls`, `_stream_close_silent` | 8 bytes each | Stream error state and silent-close flag |
 | `_stream_empty_error` | 1 byte | Empty stream-error string storage |
 | `_php_exit_hook`, `_uncaught_report_mode` | 8 bytes each | Hosted-extension shutdown callback and uncaught `__debugInfo()` report mode |
+| `_assert_values`, `_assert_texts`, `_assert_bindings` | 48, 96 and 64 bytes | The six assertion directives (`zend.assertions`, then the five `assert.*` ones): the value each parses to, a 16-byte owned-text slot per directive (a zero pointer means "never modified"), and the two 32-byte `assert.callback` bindings (current and startup) |
+| `_assert_callback`, `_assert_callback_pending`, `_assert_deferred_throw` | 8 bytes each | The installed `assert.callback` as an owned `Mixed` cell, the flag telling that it changed since it was bound, and an exception an error handler threw for its deprecation, held until the new callback is bound |
+| `_rt_tick_head`, `_rt_tick_tail`, `_rt_tick_count` | 8 bytes each | The `register_tick_function()` list (40-byte raw heap entries) and the program-wide `declare(ticks=N)` counter |
+| `_time_limit_ptr`, `_time_limit_len`, `_time_limit_seconds`, `_time_limit_mode` | 8 bytes each | Owned `max_execution_time` text once the program changed it, the armed seconds the fatal error reports, and the timer selection (0 none, 1 `ITIMER_PROF`, 2 `ITIMER_VIRTUAL`) |
+| `_include_path_ptr`, `_include_path_len` | 8 bytes each | Owned copy of `include_path` once the program changed it; a zero pointer means the startup value is live |
+| `_rt_getopt_optind` | 8 bytes | The argument index `getopt()` stopped at, read by the lowering for `$rest_index` |
+| `_rt_stdout_aborted` | 8 bytes | Set once a stdout write fails for good; the checked write then drops every later byte |
+| `_vd_zval`, `_vd_zref` | 8 bytes each | 1 while `debug_zval_dump()` renders a value, and the owner count of the reference cell holding the next value |
+| `_web_exit_handler`, `_web_shutdown_phase` | one exception-handler record, 8 bytes | `--web` builds only: the handler record the request prologue pushes so a late `exit()` has a handler to land in, and the flag set while the epilogue runs the shutdown functions |
 
 ### Global variables
 
@@ -2488,7 +2516,7 @@ with the same destructor timing. Default request lifecycle retains physical heap
 ### Performance characteristics
 
 A loop such as `for ($i = 0; $i < 1000; $i++) { $s .= "x"; }` uses
-[`__rt_str_append`](the-runtime.md#__rt_str_append-consuming-string-append) when
+[`__rt_str_append`](the-runtime.md#__rt_str_append--consuming-string-append) when
 `$s` is an initialized plain string local and the right-hand side is a string
 literal or an initialized plain string local. A borrowed parameter is allowed
 on the right. The EIR admission rules for that shape, including `$s = $s . $rhs`,
@@ -2497,7 +2525,7 @@ Parameters, captures, references, globals, extern or eval-visible storage, and
 mixed or retyped slots stay on ordinary assignment: the previous value is
 released and a new string is allocated.
 
-For an admitted append, [`__rt_str_append`](the-runtime.md#__rt_str_append-consuming-string-append)
+For an admitted append, [`__rt_str_append`](the-runtime.md#__rt_str_append--consuming-string-append)
 chooses between in-place reuse and a copy:
 
 - A unique heap kind-1 string (refcount 1) whose right-hand side lies completely

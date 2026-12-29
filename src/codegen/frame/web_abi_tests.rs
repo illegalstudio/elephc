@@ -32,6 +32,7 @@ fn web_handler_preserves_complete_host_abi_before_request_reset() {
             let asm = generate_user_asm_from_ir_with_options(
                 &module, false, false, Instrumentation::Off, false, false, false,
                 Emit::Executable, &HashMap::new(), regalloc, true, WebIsolation::Pool,
+                true, // emit_source_markers
             ).unwrap();
             let handler = asm.split_once("_elephc_web_handler:\n").unwrap().1;
             let (before_reset, after_reset) = handler.split_once("__rt_web_reset").unwrap();
@@ -76,6 +77,7 @@ fn web_request_releases_the_startup_assert_callback_before_the_arena_reset() {
         let asm = generate_user_asm_from_ir_with_options(
             &module, false, false, Instrumentation::Off, false, false, false,
             Emit::Executable, &HashMap::new(), false, true, WebIsolation::Pool,
+            true, // emit_source_markers
         ).unwrap();
         let reset = asm.split_once("__rt_web_reset:\n").unwrap().1;
         let (before_arena, _) = reset
@@ -120,7 +122,7 @@ fn web_request_end_collection_follows_eval_cleanup_and_exit_clears_the_collector
         module.add_function(main);
         let asm = generate_user_asm_from_ir_with_options(
             &module, false, false, Instrumentation::Off, false, false, false,
-            Emit::Executable, &HashMap::new(), false, true, WebIsolation::Pool,
+            Emit::Executable, &HashMap::new(), false, true, WebIsolation::Pool, false,
         ).unwrap();
         let handler = asm.split_once("_elephc_web_handler:\n").unwrap().1;
         let position = |needle: &str| handler.find(needle)
@@ -177,7 +179,7 @@ fn web_eval_context_cleanup_exit_resumes_before_the_collection() {
         module.add_function(main);
         let asm = generate_user_asm_from_ir_with_options(
             &module, false, false, Instrumentation::Off, false, false, false,
-            Emit::Executable, &HashMap::new(), false, true, WebIsolation::Pool,
+            Emit::Executable, &HashMap::new(), false, true, WebIsolation::Pool, false,
         ).unwrap();
         let handler = asm.split_once("_elephc_web_handler:\n").unwrap().1;
         let position = |needle: &str| handler.find(needle)

@@ -12,6 +12,7 @@ mod bootstrap;
 mod borrowed_numeric;
 mod calls;
 mod call_operand_scope;
+mod eval_objects;
 mod frame;
 pub(crate) mod immediate;
 mod registers;
@@ -65,6 +66,7 @@ pub use registers::{
     nested_call_reg, process_argc_reg, process_argv_reg, temp_int_reg, IncomingArgCursor,
     OutgoingArgAssignment,
 };
+pub use eval_objects::emit_eval_object_has_to_string;
 pub use strings::emit_owned_mixed_string;
 pub use symbols::{
     emit_cmp_reg_to_symbol, emit_dec_symbol, emit_extern_symbol_address,

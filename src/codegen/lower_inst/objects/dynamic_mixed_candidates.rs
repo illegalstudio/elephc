@@ -82,10 +82,14 @@ pub(super) fn dynamic_new_without_constructor_mixed_candidates(
     inst: &Instruction,
 ) -> Result<Vec<DynamicNewCandidate>> {
     let mut candidates = Vec::new();
+    let required_parent = ctx.module.constructorless_required_parent(inst);
     let mut sorted_classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
     sorted_classes.sort_by_key(|(_, class_info)| class_info.class_id);
     for (class_name, class_info) in sorted_classes {
         if !is_dynamic_new_mixed_aot_candidate(class_name) {
+            continue;
+        }
+        if required_parent.is_some_and(|parent| !class_is_same_or_descends_from(ctx, class_name, parent)) {
             continue;
         }
         if let Some(candidate) =
@@ -518,6 +522,7 @@ pub(super) fn supported_dynamic_new_builtin_class_names() -> &'static [&'static 
         "OutOfRangeException",
         "OverflowException",
         "RangeException",
+        "RecursiveArrayIterator",
         "RecursiveCallbackFilterIterator",
         "ReflectionException",
         "RuntimeException",

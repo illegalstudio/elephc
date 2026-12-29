@@ -279,7 +279,8 @@ impl<'a> FunctionContext<'a> {
             exception_activation_offset: layout.exception_activation_offset,
             exception_cleanup_activation: layout.exception_cleanup_activation,
             unwinding_cleanup: false,
-            backtrace_activation: layout.backtrace_activation,
+            backtrace_activation: layout.backtrace_activation
+                && !super::frame::is_compiler_helper(module, function),
             backtrace_enabled: module_runtime.backtrace,
             alloc_site_line: None,
             epilogue_emitted: false,
@@ -1595,6 +1596,18 @@ impl<'a> FunctionContext<'a> {
         let name = self.global_name_data(data)?.to_string();
         let symbol = crate::names::ir_global_symbol(&name);
         let ty = self.value_php_type(value)?;
+        if ty.codegen_repr() == PhpType::Mixed
+            && self.shared.global_has_reference(self.module, &name)
+        {
+            // The load looked through the persistent wrapper, so the write-back does as well.
+            self.data.add_comm(symbol.clone(), 16);
+            self.load_value_to_result(value)?;
+            let prefix = self.next_label("global_reference_writeback");
+            crate::codegen_support::runtime::reference_cells::publish_mixed_symbol(
+                self.emitter, &symbol, false, None, &prefix,
+            );
+            return Ok(());
+        }
         self.data.add_comm(symbol.clone(), ty.codegen_repr().stack_size().max(8));
         self.load_value_to_result(value)?;
         abi::emit_store_result_to_symbol(self.emitter, &symbol, &ty, false);

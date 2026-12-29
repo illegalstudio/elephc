@@ -146,6 +146,7 @@ fn dummy_check_result() -> CheckResult {
         callable_return_sigs: HashMap::new(),
         callable_array_return_sigs: HashMap::new(),
         closure_param_hints: HashMap::new(),
+        keyed_variadic_closures: Default::default(),
         interfaces: HashMap::new(),
         classes,
         enums,

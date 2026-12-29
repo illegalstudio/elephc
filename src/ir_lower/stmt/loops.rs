@@ -23,7 +23,7 @@ pub(super) fn lower_while(
     apply_loop_storage_contracts(ctx, loop_span, Some(condition.span));
     apply_null_entry_boxing(ctx, Some(condition), body, None);
     let closure_facts = begin_loop_closure_facts(ctx, Some(condition), None, body, true);
-    let boxed = apply_null_store_boxing(ctx, Some(condition), body, None);
+    let boxed = apply_null_store_boxing(ctx, Some(condition), body, None, loop_span);
     let header = ctx.builder.create_named_block("while.cond", Vec::new());
     let body_block = ctx.builder.create_named_block("while.body", Vec::new());
     let exit = ctx.builder.create_named_block("while.exit", Vec::new());
@@ -75,7 +75,7 @@ pub(super) fn lower_do_while(
     apply_loop_storage_contracts(ctx, loop_span, Some(condition.span));
     apply_null_entry_boxing(ctx, Some(condition), body, None);
     let _ = begin_loop_closure_facts(ctx, Some(condition), None, body, false);
-    let boxed = apply_null_store_boxing(ctx, Some(condition), body, None);
+    let boxed = apply_null_store_boxing(ctx, Some(condition), body, None, loop_span);
     let body_block = ctx.builder.create_named_block("do.body", Vec::new());
     let cond_block = ctx.builder.create_named_block("do.cond", Vec::new());
     let exit = ctx.builder.create_named_block("do.exit", Vec::new());
@@ -157,7 +157,7 @@ fn lower_for_once(
 ) {
     remember_loop_missing_strings(ctx, body, condition, update);
     let closure_facts = begin_loop_closure_facts(ctx, condition, update, body, true);
-    let boxed = apply_null_store_boxing(ctx, condition, body, update);
+    let boxed = apply_null_store_boxing(ctx, condition, body, update, loop_span);
     let header = ctx.builder.create_named_block("for.cond", Vec::new());
     let body_block = ctx.builder.create_named_block("for.body", Vec::new());
     let update_block = ctx.builder.create_named_block("for.update", Vec::new());

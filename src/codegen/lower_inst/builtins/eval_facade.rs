@@ -130,6 +130,18 @@ pub(in crate::codegen::lower_inst) fn lower_eval_context_free_method_call(
     )
 }
 
+/// Names the class of the raw object in the integer result register when `eval()` declared it.
+///
+/// Jumps to `named_label` with the name as an owned string result, or to `native_label` with
+/// the object back in the integer result register.
+pub(in crate::codegen::lower_inst) fn emit_eval_object_class_name(
+    ctx: &mut FunctionContext<'_>,
+    native_label: &str,
+    named_label: &str,
+) {
+    eval::emit_context_free_object_class_name(ctx, 0, native_label, named_label);
+}
+
 /// Lowers a post-eval static method call to an eval-declared class.
 pub(in crate::codegen::lower_inst) fn lower_eval_static_method_call(
     ctx: &mut FunctionContext<'_>,

@@ -135,6 +135,23 @@ pub(crate) fn array_element_type(arr_ty: &PhpType) -> PhpType {
     }
 }
 
+/// Returns the type a builtin that runs on hashes reads an argument of type `ty` as.
+///
+/// An exact PHP `array` is boxed storage holding a list or a hash. The lowering hands these
+/// builtins a hash view of either (`ir_lower::expr::exact_array_builtins`), so its result is typed
+/// as one. A builtin that changes its argument in place gets that view only for a local variable;
+/// `in_place` says so. Every other type is returned as it is.
+pub(crate) fn hash_view_of_exact_array(arg: &Expr, ty: PhpType, in_place: bool) -> PhpType {
+    let place = match &arg.kind {
+        ExprKind::NamedArg { value, .. } => value,
+        _ => arg,
+    };
+    if !ty.is_php_array() || in_place && !matches!(place.kind, ExprKind::Variable(_)) {
+        return ty;
+    }
+    PhpType::AssocArray { key: Box::new(PhpType::Mixed), value: Box::new(PhpType::Mixed) }
+}
+
 /// Returns the array key type carried by an array/associative-array type.
 ///
 /// Indexed arrays are integer-keyed; an associative array reports its declared key type.

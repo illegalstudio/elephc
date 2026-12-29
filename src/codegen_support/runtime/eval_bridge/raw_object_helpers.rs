@@ -9,6 +9,8 @@
 //! - The v2 destructor installer rejects archives using the legacy callback ABI at link time.
 //! - The v1 clone installer fills the slot the generated `clone` lowering consults before its
 //!   own shallow-clone adapter, so an eval-declared object is cloned by Magician instead.
+//! - The v1 highlight installer fills the scan slots a direct highlight call fills from the
+//!   tokenizer bridge, which an eval host does not link.
 
 use super::*;
 
@@ -36,6 +38,7 @@ pub(super) fn emit_aarch64_install_dynamic_object_destructor_hook(emitter: &mut 
     emit_install_object_owner_hooks(emitter);
     emit_install_object_clone_hook(emitter);
     emit_install_closure_bind_hook(emitter);
+    emit_install_highlight_scan_hook(emitter);
 }
 
 /// Emits the x86_64 wrapper that boxes a borrowed raw object pointer for Rust eval.
@@ -62,6 +65,7 @@ pub(super) fn emit_x86_64_install_dynamic_object_destructor_hook(emitter: &mut E
     emit_install_object_owner_hooks(emitter);
     emit_install_object_clone_hook(emitter);
     emit_install_closure_bind_hook(emitter);
+    emit_install_highlight_scan_hook(emitter);
 }
 
 /// Installs the C callback `__rt_closure_bind` rebinds an eval closure's `$this` through.
@@ -78,6 +82,28 @@ fn emit_install_closure_bind_hook(emitter: &mut Emitter) {
         }
     }
     emitter.instruction("ret");                                                 // return after installing the optional eval bind hook
+}
+
+/// Installs the highlight scan and its release that `highlight_*()` and `php_strip_whitespace()`
+/// read: an eval host links no tokenizer bridge, so Magician supplies the chopper's scan.
+fn emit_install_highlight_scan_hook(emitter: &mut Emitter) {
+    use crate::codegen_support::runtime::{HIGHLIGHT_RELEASE_FN, HIGHLIGHT_SCAN_FN};
+    label_c_global(emitter, "__elephc_eval_install_highlight_scan_hook_v1");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_symbol_address(emitter, "x9", HIGHLIGHT_SCAN_FN);
+            emitter.instruction("str x0, [x9]");                                // store the eval highlight scan
+            abi::emit_symbol_address(emitter, "x9", HIGHLIGHT_RELEASE_FN);
+            emitter.instruction("str x1, [x9]");                                // store the eval highlight scan's release
+        }
+        Arch::X86_64 => {
+            abi::emit_symbol_address(emitter, "r10", HIGHLIGHT_SCAN_FN);
+            emitter.instruction("mov QWORD PTR [r10], rdi");                    // store the eval highlight scan
+            abi::emit_symbol_address(emitter, "r10", HIGHLIGHT_RELEASE_FN);
+            emitter.instruction("mov QWORD PTR [r10], rsi");                    // store the eval highlight scan's release
+        }
+    }
+    emitter.instruction("ret");                                                 // return after installing the eval highlight scan
 }
 
 /// Installs C callbacks whose final-release hook returns an owned Throwable box or null.
@@ -147,6 +173,10 @@ mod tests {
             let clone_installer = target.extern_symbol("__elephc_eval_install_object_clone_hook_v1");
             assert_eq!(output.matches(&format!("{clone_installer}:")).count(), 1, "{name}");
             assert!(output.contains("_elephc_eval_object_clone_fn"), "{name}");
+            let highlight = target.extern_symbol("__elephc_eval_install_highlight_scan_hook_v1");
+            assert_eq!(output.matches(&format!("{highlight}:")).count(), 1, "{name}");
+            assert!(output.contains("_elephc_highlight_scan_fn"), "{name}");
+            assert!(output.contains("_elephc_highlight_release_fn"), "{name}");
             let third_arg_store = match target.arch {
                 Arch::AArch64 => "str x2, [x9]",
                 Arch::X86_64 => "mov QWORD PTR [r10], rdx",

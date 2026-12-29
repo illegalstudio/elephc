@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-**Source:** `crates/elephc-chopper/src/syntax/lexer/` — `mod.rs`, `scan.rs`, `cursor.rs`, `token.rs`, `literals.rs` (with the `literals/` submodules `identifiers.rs`, `numbers.rs`, `strings.rs`)
+**Source:** `crates/elephc-chopper/src/syntax/lexer/` — `mod.rs`, `scan.rs`, `cursor.rs`, `token.rs`, `qualified_names.rs`, `literals.rs` (with the `literals/` submodules `identifiers.rs`, `numbers.rs`, `strings.rs`)
 
 The lexer (also called tokenizer or scanner) is the first phase of compilation. It takes raw source text and breaks it into **tokens** — the smallest meaningful units of the language.
 
@@ -43,6 +43,7 @@ pub struct Cursor<'a> {
     line: usize,              // current line number (1-indexed)
     col: usize,               // current column (1-indexed)
     text: Option<&'a str>,    // source as &str, sliced in O(1) by remaining()
+    source_id: u32,           // identity of the physical file being scanned (0 = entry file)
 }
 ```
 
@@ -76,13 +77,13 @@ to compiler tokens and expands interpolation into concatenation.
 
 `SpannedToken` (defined in `crates/elephc-chopper/src/syntax/lexer/token.rs`) is `(Token, TokenMetadata)` — every token is paired with metadata that carries its `Span` and, for word-like tokens, an optionally retained source spelling (see [Token metadata](#token-metadata) below).
 
-The public lexer entry point used by the rest of the compiler is `tokenize()` in `crates/elephc-chopper/src/syntax/lexer/mod.rs`, which wraps `scan_tokens()` and returns the final `Vec<SpannedToken>`.
+The public lexer entry point used by the rest of the compiler is `tokenize()` in `crates/elephc-chopper/src/syntax/lexer/mod.rs`, which wraps `scan_tokens_in_source()` and returns the final `Vec<SpannedToken>`.
 
 ### The scanning algorithm
 
 For each token, the scanner looks at the current character and decides:
 
-1. **`"`** → Start of a double-quoted string. May contain interpolation (`$var`). Delegates to `literals::scan_double_string_interpolated()`.
+1. **`"`** → Start of a double-quoted string. May contain interpolation (`$var`). Delegates to `literals::decode_double_quoted_body()`.
 
 2. **`'`** → Start of a single-quoted string. No interpolation, only `\\` and `\'` escapes.
 
@@ -116,7 +117,7 @@ The full set of tokens elephc recognizes:
 Complete `Token` enum variants:
 
 ```text
-OpenTag  InlineHtml  Semicolon  LParen  RParen  LBrace  RBrace  StringLiteral  IntLiteral
+OpenTag  InlineHtml  Semicolon  LParen  RParen  LBrace  DollarBrace  RBrace  StringLiteral  IntLiteral
 FloatLiteral  Variable  Identifier  Echo  If  IfDef  Else  ElseIf
 While  For  Break  Continue  Function  Return  True  False
 Null  Do  Foreach  As  Try  Catch  Finally  Throw
@@ -211,7 +212,7 @@ PHP magic constants are tokenized as `Token::DunderDir`, `Token::DunderFile`, `T
 &&  ||  and  or  xor  !
 instanceof
 &  |  ^  ~  @  <<  >>
-??  ->  ::
+??  ->  ?->  ::
 |>
 ++  --
 ...
@@ -255,10 +256,12 @@ Dot
 StringLiteral("!")
 ```
 
-This is handled by `literals::scan_double_string_interpolated()`, which walks
+This is handled by `literals::decode_double_quoted_body()`, which walks
 through the string character by character and emits the expression fragments
 needed by the parser. The `${...}` spellings are retained for PHP compatibility
-even though PHP 8.2 deprecates them.
+even though PHP 8.2 deprecates them. A `$` that is not followed by an
+identifier start (a letter, `_`, or a non-ASCII character) stays literal text,
+so the `preg_replace()` references in `"$1-$2"` reach the function unchanged.
 
 ## Escape sequences
 
@@ -272,8 +275,14 @@ In double-quoted strings, the lexer resolves escape sequences during scanning:
 | `\\` | Literal backslash |
 | `\"` | Literal double quote |
 | `\$` | Literal dollar sign |
-| `\0` | Null byte (0x00) |
 | `\e` | Escape (0x1B) |
+| `\v` | Vertical tab (0x0B) |
+| `\f` | Form feed (0x0C) |
+| `\0` to `\777` | The byte with that octal value (one to three octal digits, kept to its low 8 bits); `\0` is the null byte |
+| `\xHH` | The byte with that hex value (one or two hex digits); `\x` with no hex digit stays literal |
+| `\u{...}` | The UTF-8 encoding of that Unicode code point |
+
+Any other character after a backslash keeps the backslash: `"\q"` is the two characters `\q`.
 
 Single-quoted strings only support `\\` and `\'` — everything else is literal.
 

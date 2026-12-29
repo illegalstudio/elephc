@@ -296,6 +296,11 @@ pub(super) fn static_method_callback_is_callable(
             .is_some_and(|scope| scope.static_methods.contains_key(&method_key));
         return (!scope_declares).then_some(false);
     }
+    // An abstract method is never callable, but `static::class` resolves to the lexical class
+    // here, not the late-bound one, so the runtime lookup decides.
+    if class_info.abstract_static_methods.contains(&method_key) {
+        return None;
+    }
     if class_info.static_method_visibilities.get(&method_key) == Some(&Visibility::Public) {
         return Some(true);
     }

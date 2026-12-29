@@ -31,16 +31,34 @@ impl Checker {
     ///
     /// The body is walked again while a walk denies a local the promotable `?int` read view
     /// (`Checker::end_promotable_walk`), so the result is the one of the walk whose views match
-    /// its promotions. Denials only grow, which bounds the repetition.
+    /// its promotions. Denials only grow, which bounds the repetition. It is also walked again
+    /// when a call inside it collected a variadic tail the current container cannot hold.
+    ///
+    /// The same happens when a recursive call passed types the walk's other parameters do not
+    /// cover (`record_in_flight_param_types`). Each repetition widens a parameter towards
+    /// `mixed`, or a callable parameter's record towards opaque, which bounds it too.
     pub(crate) fn resolve_function_signature(
         &mut self,
         name: &str,
         decl: &FnDecl,
-        param_types: Vec<(String, PhpType)>,
+        mut param_types: Vec<(String, PhpType)>,
     ) -> Result<PhpType, CompileError> {
+        self.apply_in_flight_variadic_tail(name, decl, &mut param_types);
         loop {
             let denials = self.promotable_view_denials_within(name);
             let result = self.resolve_function_signature_walk(name, decl, param_types.clone());
+            let joined = self.in_flight_param_types.remove(name);
+            let widened = joined.is_some();
+            if let Some(joined) = joined {
+                param_types = joined;
+            }
+            // The joined types carry the walk's own collector, so a recorded tail goes on top.
+            if self.apply_in_flight_variadic_tail(name, decl, &mut param_types) || widened {
+                continue;
+            }
+            if self.stale_in_flight_return_readers.remove(name) && result.is_ok() {
+                continue;
+            }
             if self.promotable_view_denials_within(name) == denials {
                 return result;
             }

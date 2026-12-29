@@ -7,8 +7,12 @@
 //!
 //! Key details:
 //! - I/O helpers bridge PHP strings, resources, descriptors, and libc calls while returning runtime arrays or pointer/length strings.
+//! - php's `realpath()` resolves through `tsrm_realpath()`, whose `lstat()` calls leave `errno`
+//!   alone when every component exists, while glibc's `realpath()` also `readlink()`s each one
+//!   and keeps `EINVAL` from those that are no link: a success puts back the `errno` from before
+//!   the call, which a later warning may report (`parse_ini_file()` names a directory with it).
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{emit::Emitter, platform::Arch, platform::Platform};
 
 
 /// realpath: canonicalize a path through libc realpath().
@@ -29,13 +33,15 @@ pub fn emit_realpath(emitter: &mut Emitter) {
     emitter.comment("--- runtime: realpath ---");
     emitter.label_global("__rt_realpath");
 
-    // Frame layout (32 bytes):
+    // Frame layout (48 bytes):
     //   sp+ 0  : owned heap buffer pointer
-    //   sp+ 8  : reserved (alignment)
-    //   sp+16  : x29 / x30
-    emitter.instruction("sub sp, sp, #32");                                     // reserve frame for the saved buffer pointer plus the saved frame regs
-    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #16");                                    // establish new frame pointer
+    //   sp+ 8  : C path pointer
+    //   sp+16  : errno from before the libc call
+    //   sp+32  : x29 / x30
+    let errno = if emitter.platform == Platform::MacOS { "__error" } else { "__errno_location" };
+    emitter.instruction("sub sp, sp, #48");                                     // reserve frame for the saved pointers, errno and the saved frame regs
+    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #32");                                    // establish new frame pointer
 
     // -- null-terminate the input path through __rt_cstr --
     emitter.instruction("bl __rt_cstr");                                        // convert path to null-terminated C string, x0 = cstr ptr
@@ -48,12 +54,20 @@ pub fn emit_realpath(emitter: &mut Emitter) {
     emitter.instruction("str x9, [x0, #-8]");                                   // tag the buffer as an owned string in the uniform heap header
     emitter.instruction("str x0, [sp, #0]");                                    // preserve the owned buffer pointer across the libc call
 
+    // -- keep errno: php's realpath() leaves it alone, glibc's keeps readlink()'s EINVAL --
+    emitter.bl_c(errno);                                                        // x0 = address of the thread's errno
+    emitter.instruction("ldr w9, [x0]");                                        // errno before the libc call
+    emitter.instruction("str x9, [sp, #16]");                                   // keep it for a successful resolution
+
     // -- call libc realpath(c_path, buf) --
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload the C path pointer
     emitter.instruction("mov x0, x9");                                          // first argument: path
     emitter.instruction("ldr x1, [sp, #0]");                                    // second argument: owned destination buffer
     emitter.bl_c("realpath");                                                   // libc realpath(path, buf) → x0 = buf on success, NULL on failure
     emitter.instruction("cbz x0, __rt_realpath_fail");                          // libc returned NULL: report failure (empty string)
+    emitter.bl_c(errno);                                                        // x0 = address of the thread's errno
+    emitter.instruction("ldr x9, [sp, #16]");                                   // errno from before the call
+    emitter.instruction("str w9, [x0]");                                        // put it back, as php's resolution leaves it
 
     // -- scan the owned buffer for the trailing null terminator --
     emitter.instruction("ldr x1, [sp, #0]");                                    // reload the owned buffer as the result string pointer
@@ -65,8 +79,8 @@ pub fn emit_realpath(emitter: &mut Emitter) {
     emitter.instruction("b __rt_realpath_len");                                 // continue scanning
 
     emitter.label("__rt_realpath_done");
-    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // deallocate the realpath() frame
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #48");                                     // deallocate the realpath() frame
     emitter.instruction("ret");                                                 // return canonical path in x1/x2
 
     emitter.label("__rt_realpath_fail");
@@ -75,8 +89,8 @@ pub fn emit_realpath(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_heap_free");                                   // release the unused buffer back to the heap
     emitter.instruction("mov x1, #0");                                          // return empty pointer (string|false sentinel)
     emitter.instruction("mov x2, #0");                                          // return zero length (string|false sentinel)
-    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address on the failure path
-    emitter.instruction("add sp, sp, #32");                                     // deallocate the realpath() frame on the failure path
+    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address on the failure path
+    emitter.instruction("add sp, sp, #48");                                     // deallocate the realpath() frame on the failure path
     emitter.instruction("ret");                                                 // return the empty-string result
 }
 
@@ -87,8 +101,9 @@ pub fn emit_realpath(emitter: &mut Emitter) {
 /// scans the result for the null terminator to determine length, and returns the canonical
 /// path in `rax/rdx` (pointer/length) or the empty-string sentinel (`rax=0, rdx=0`) on failure.
 ///
-/// Frame layout uses `[rbp-8]` for the C path pointer and `[rbp-16]` for the owned buffer
-/// pointer. On failure, the allocated buffer is freed via `__rt_heap_free` before returning.
+/// Frame layout uses `[rbp-8]` for the C path pointer, `[rbp-16]` for the owned buffer
+/// pointer and `[rbp-24]` for the `errno` a success puts back. On failure, the allocated buffer
+/// is freed via `__rt_heap_free` before returning.
 fn emit_realpath_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: realpath ---");
@@ -107,11 +122,18 @@ fn emit_realpath_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the allocated buffer as a persisted elephc string in the uniform heap header
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the owned buffer pointer across the libc realpath() call
 
+    emitter.instruction("call __errno_location");                               // rax = address of the thread's errno
+    emitter.instruction("mov eax, DWORD PTR [rax]");                            // errno before the libc call
+    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // keep it: php's realpath() leaves it alone, glibc's keeps readlink()'s EINVAL
+
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // first argument: C path pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // second argument: owned destination buffer
     emitter.instruction("call realpath");                                       // libc realpath(path, buf) → rax = buf on success, NULL on failure
     emitter.instruction("test rax, rax");                                       // detect libc realpath() failure
     emitter.instruction("jz __rt_realpath_fail_x86");                           // jump to the failure path when libc returns NULL
+    emitter.instruction("call __errno_location");                               // rax = address of the thread's errno
+    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // errno from before the call
+    emitter.instruction("mov DWORD PTR [rax], r10d");                           // put it back, as php's resolution leaves it
 
     emitter.instruction("mov r8, QWORD PTR [rbp - 16]");                        // reload the owned buffer to scan for its null terminator
     emitter.instruction("xor rdx, rdx");                                        // initialize result length to zero

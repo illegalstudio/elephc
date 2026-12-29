@@ -80,6 +80,9 @@ pub struct Function {
     pub lexical_class: Option<String>,
     /// Normalized expression evaluated by this native callable-default helper, if any.
     pub callable_default: Option<crate::parser::ast::Expr>,
+    /// Scalar (or nullable scalar) a closure declares for each variadic element. Its callers
+    /// fill `array<mixed>` storage unconverted, so the body converts the elements on entry.
+    pub closure_variadic_element: Option<PhpType>,
     pub flags: FunctionFlags,
     /// PHP-visible label of a closure (`{closure:<context>:<line>}`), when it differs from `name`.
     ///
@@ -158,6 +161,7 @@ impl Function {
             attribute_args: Vec::new(),
             lexical_class: None,
             callable_default: None,
+            closure_variadic_element: None,
             source_defaults: Vec::new(),
             flags: FunctionFlags::default(),
             display_name: None,
@@ -334,6 +338,9 @@ pub struct FunctionFlags {
     pub is_synthetic: bool,
     /// Native C-ABI property declaration callback with a context and original boxed RHS.
     pub is_native_reference_validator: bool,
+    /// The body reads its by-value variadic collector as PHP's exact `array`: the raw
+    /// `array<mixed>` argument, which may hold a hash, is boxed into the local on entry.
+    pub boxes_variadic_collector: bool,
     /// Eager generator guard borrows arguments before the constructor captures their bindings.
     pub is_eager_parameter_validator: bool,
 }

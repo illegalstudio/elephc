@@ -536,6 +536,7 @@ dispatchCallableArgument(consumeCallableArgument(...), new CallableArgumentObjec
             true,
             false,
             crate::codegen::WebIsolation::Worker,
+            true, // emit_source_markers
         )
         .unwrap();
         assert!(

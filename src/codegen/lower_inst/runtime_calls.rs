@@ -69,6 +69,11 @@ pub(super) fn lower(
             store_if_result(ctx, inst)
         }
         RuntimeCallTarget::ThrowableInitialize => lower_throwable_initialize(ctx, inst),
+        RuntimeCallTarget::ThrowableToString => {
+            ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+            abi::emit_call_label(ctx.emitter, "__rt_throwable_to_string");
+            store_if_result(ctx, inst)
+        }
         RuntimeCallTarget::ExceptionChain => lower_exception_chain(ctx, inst),
         RuntimeCallTarget::ExceptionFinallyChain => lower_exception_finally_chain(ctx, inst),
         RuntimeCallTarget::ExceptionDiscard => lower_exception_discard(ctx, inst),
@@ -95,6 +100,7 @@ pub(super) fn lower(
         RuntimeCallTarget::AutoVivifyArray => lower_auto_vivify_array(ctx, inst, false),
         RuntimeCallTarget::AutoVivifyHash => lower_auto_vivify_array(ctx, inst, true),
         RuntimeCallTarget::HashEntryBindReference => lower_hash_entry_bind_reference(ctx, inst),
+        RuntimeCallTarget::ReferenceCellShareStorage => lower_reference_cell_share_storage(ctx, inst),
         RuntimeCallTarget::HashEntrySetReference => {
             super::hashes::lower_hash_reference_set(ctx, inst)
         }
@@ -631,6 +637,22 @@ fn lower_unary_string(
     store_if_result(ctx, inst)
 }
 
+/// Returns an owned managed cell sharing the PHP reference stored at a boxed Mixed address.
+///
+/// The operand addresses storage without a heap header, such as a program global's symbol, so
+/// that address can never be retained itself. The runtime helper installs a persistent
+/// reference wrapper there when it still holds a plain box, and gives the new cell its own
+/// share of the wrapper.
+fn lower_reference_cell_share_storage(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let address = expect_operand(inst, 0)?;
+    ctx.load_value_to_reg(address, abi::int_result_reg(ctx.emitter))?;
+    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_retain_mixed");
+    store_if_result(ctx, inst)
+}
+
 /// Rebinds an existing hash entry to a caller-owned managed reference cell.
 ///
 /// Operands: the hash, the key and the live cell. The entry was inserted by the lowering
@@ -795,7 +817,7 @@ fn unary_string_symbol(runtime: UnaryStringRuntime) -> &'static str {
         UnaryStringRuntime::NlToBr => "__rt_nl2br",
         UnaryStringRuntime::QuoteMeta => "__rt_quotemeta",
         UnaryStringRuntime::QuotedPrintableEncode => "__rt_quoted_printable_encode",
-        UnaryStringRuntime::RawUrlDecode => "__rt_urldecode",
+        UnaryStringRuntime::RawUrlDecode => "__rt_rawurldecode",
         UnaryStringRuntime::RawUrlEncode => "__rt_rawurlencode",
         UnaryStringRuntime::StripSlashes => "__rt_stripslashes",
         UnaryStringRuntime::StrRot13 => "__rt_str_rot13",

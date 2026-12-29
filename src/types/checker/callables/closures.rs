@@ -133,7 +133,11 @@ impl Checker {
                     &format!("Closure variadic parameter ${}", name),
                 )?;
             }
-            closure_env.insert(name.clone(), storage.clone());
+            // A call may still hand that storage a hash. The body of a closure that can be called
+            // with string keys reads it as PHP's exact `array`; see `keyed_closure_tail`.
+            let body_type =
+                self.closure_collector_body_type(name, variadic_by_ref, span, &storage);
+            closure_env.insert(name.clone(), body_type);
             param_types.push((name.clone(), storage));
             param_type_exprs.push(variadic_type.clone());
             defaults.push(None);

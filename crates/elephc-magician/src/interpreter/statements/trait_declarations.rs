@@ -131,7 +131,8 @@ pub(super) fn expand_eval_trait_traits(
     let mut imported_properties = std::collections::HashMap::new();
     let mut imported_constants = std::collections::HashMap::new();
     let mut constants = Vec::new();
-    let mut properties = Vec::new();
+    // php-src binds trait properties after the trait's own declarations.
+    let mut properties = trait_decl.properties().to_vec();
     let mut methods = Vec::new();
     for used_trait_name in trait_decl.traits() {
         let Some(used_trait_decl) = context.trait_decl(used_trait_name) else {
@@ -158,7 +159,6 @@ pub(super) fn expand_eval_trait_traits(
         )?;
     }
     constants.extend(trait_decl.constants().iter().cloned());
-    properties.extend(trait_decl.properties().iter().cloned());
     methods.extend(trait_decl.methods().iter().cloned());
     let mut expanded = EvalTrait::with_constants_traits_adaptations(
         trait_decl.name().to_string(),
@@ -271,7 +271,8 @@ pub(super) fn expand_eval_class_traits(
     let mut trait_properties = std::collections::HashMap::new();
     let mut trait_constants = std::collections::HashMap::new();
     let mut constants = Vec::new();
-    let mut properties = Vec::new();
+    // php-src binds trait properties after the class's own declarations.
+    let mut properties = class.properties().to_vec();
     let mut methods = Vec::new();
     for trait_name in class.traits() {
         let Some(trait_decl) = context.trait_decl(trait_name) else {
@@ -298,7 +299,6 @@ pub(super) fn expand_eval_class_traits(
         )?;
     }
     constants.extend(class.constants().iter().cloned());
-    properties.extend(class.properties().iter().cloned());
     methods.extend(class.methods().iter().cloned());
     let mut expanded = EvalClass::with_class_modifiers_traits_adaptations_and_constants(
         class.name().to_string(),

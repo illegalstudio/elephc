@@ -43,6 +43,7 @@ catalog_groups! {
     elephc_io,
     elephc_math,
     elephc_pointers,
+    elephc_spl,
     elephc_string,
     elephc_system,
     elephc_types,

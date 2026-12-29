@@ -248,7 +248,6 @@ pub(super) fn lower_catch_dispatch_with_finally(
         let next_catch = ctx.builder.create_named_block("try.catch_next", Vec::new());
         lower_catch_match(ctx, catch, catch_body, next_catch, span);
         ctx.builder.position_at_end(catch_body);
-        lower_catch_bind(ctx, catch, span);
         // The catch body runs under its OWN handler. An exception leaving it — a `throw`, or a
         // call that throws — must still run the `finally`, with that exception pending. Without
         // a handler here only an explicit `throw` reached the finalizer: a throwing CALL
@@ -272,6 +271,9 @@ pub(super) fn lower_catch_dispatch_with_finally(
             Some((body_token, span)),
         );
         ctx.push_try_loop_depth();
+        // Binding belongs to the protected region: releasing the exception of a variable-less
+        // catch, or the variable's previous value, can run a destructor that throws.
+        lower_catch_bind(ctx, catch, span);
         lower_block(ctx, &catch.body);
         ctx.pop_try_loop_depth();
         pop_finally_frame_if_active(ctx, depth);
@@ -533,6 +535,10 @@ pub(super) fn lower_catch_bind(ctx: &mut LoweringContext<'_, '_>, catch: &CatchC
     crate::ir_lower::expr::unpin_in_flight_owners(ctx, store_pins, span);
     if let Some(owner) = previous_owner {
         crate::ir_lower::expr::retire_owned_call_operand(ctx, owner, span);
+    }
+    // Nothing can read an exception caught without a variable: PHP frees it before the body.
+    if catch.variable.is_none() {
+        ctx.release_owned_hidden_temp(&variable, Some(span));
     }
 }
 

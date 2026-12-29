@@ -213,6 +213,7 @@ pub(super) fn writes_and_reads_zip64_many_entries() {
             payload: b"x".to_vec(),
             compression: PharCompression::None,
             metadata: Vec::new(),
+            directory: false,
         })
         .collect();
     let archive = build_zip_archive(&entries, &[], &[]).unwrap();
@@ -349,12 +350,14 @@ pub(super) fn writes_then_reads_zipcrypto_entry() {
             payload: stored.clone(),
             compression: PharCompression::None,
             metadata: Vec::new(),
+            directory: false,
         },
         ArchiveEntry {
             name: b"b.txt".to_vec(),
             payload: deflated.clone(),
             compression: PharCompression::Gzip,
             metadata: Vec::new(),
+            directory: false,
         },
     ];
     let stub = PHAR_DEFAULT_STUB.to_vec();

@@ -39,6 +39,7 @@ use array_merge_values::lower_array_value_for_merge;
 mod nullsafe_chain;
 mod ref_place_args;
 mod boxed_user_sort;
+mod exact_array_builtins;
 pub(crate) mod declared_callables;
 mod scalar_literals;
 mod element_values;
@@ -119,6 +120,7 @@ use dynamic_constructors::*;
 mod named_args;
 mod named_spreads;
 mod variadic_args;
+mod variadic_builtin_spread;
 pub(crate) use variadic_args::expand_static_call_spread_args;
 mod call_return_types;
 mod indexed_array_literals;
@@ -291,11 +293,12 @@ pub(crate) use call_operand_owners::{
 pub(crate) use property_access::singular_object_class;
 pub(crate) use enum_argument_guards::{
     guard_declared_callable_return, guard_declared_callable_value,
-    guard_declared_callable_variadic_entry,
+    bind_declared_scalar_variadic_entry, guard_declared_callable_variadic_entry,
     guard_reference_argument_value, guard_reference_parameter_entry,
     reference_parameter_needs_entry_guard,
 };
 pub(crate) use property_access::class_extends_class;
+pub(crate) use reflection_new_instance::constructor_signature_for_class_name;
 pub(crate) use property_access::packed_receiver_class;
 pub(crate) use property_access::extern_receiver_class;
 pub(crate) use callable_tracking::{
@@ -353,6 +356,7 @@ pub(super) use assoc_array_literals::{
 };
 pub(super) use call_return_types::call_return_type;
 pub(super) use scalar_param_guards::install_param_decl_lines;
+pub(crate) use scalar_param_guards::GuardDispatch;
 pub(super) use call_return_types::eir_user_function_return_type;
 pub(super) use method_metadata::closure_return_method_call_type;
 pub(super) use nullsafe_chain::result_storage_type as nullsafe_chain_result_storage_type;

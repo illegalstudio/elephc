@@ -101,7 +101,7 @@ fn lower_nullable_magic_get(
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&null_label);
-    emit_property_on_null_warning(ctx, property);
+    emit_property_on_null_warning(ctx, inst, property);
     // Nullable property results arrive as `TaggedScalar` (`int|null`), `Mixed`/`Union`, or a
     // pointer/string form. `miss_reads_as_null = false` only changes the bare-`Float` arm, which a
     // nullable result does not use; every other arm materializes PHP null for its result type.
@@ -994,7 +994,7 @@ pub(super) fn lower_nullable_prop_get_with_warning(
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&null_label);
-    emit_property_on_null_warning(ctx, property);
+    emit_property_on_null_warning(ctx, inst, property);
     // Nullable property results arrive as `TaggedScalar` (`int|null`), `Mixed`/`Union`, or a
     // pointer/string form. `miss_reads_as_null = false` only changes the bare-`Float` arm, which a
     // nullable result does not use; every other arm materializes PHP null for its result type.
@@ -1008,8 +1008,16 @@ pub(super) fn lower_nullable_prop_get_with_warning(
     store_if_result(ctx, inst)
 }
 
-/// Emits PHP's warning for reading a property from null.
-pub(super) fn emit_property_on_null_warning(ctx: &mut FunctionContext<'_>, property: &str) {
+/// Emits PHP's warning for reading a property from null, located at the read itself.
+///
+/// The published diagnostic line otherwise still names the last call site, so a read inside a
+/// function would report the caller's line.
+pub(super) fn emit_property_on_null_warning(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    property: &str,
+) {
+    crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
     let message = format!(
         "Warning: Attempt to read property \"{}\" on null\n",
         property

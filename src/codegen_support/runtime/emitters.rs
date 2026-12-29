@@ -243,11 +243,14 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_checkdate(emitter);
     system::emit_getdate(emitter);
     system::emit_last_error(emitter);
+    system::emit_process_info(emitter);
+    system::emit_time_sleep(emitter);
     system::emit_getopt(emitter);
     system::emit_ini_config(emitter);
     system::emit_parse_ini(emitter);
     system::emit_time_limit(emitter);
-    system::emit_assertions(emitter);
+    system::emit_assertions(emitter, features.eval_bridge);
+    system::emit_highlight(emitter);
     system::emit_shutdown_functions(emitter);
     system::emit_tick_functions(emitter);
     system::emit_localtime(emitter);
@@ -280,7 +283,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_json_validate(emitter);
     system::emit_json_decode_count(emitter);
     system::emit_serialize(emitter);
-    system::emit_unserialize(emitter);
+    system::emit_unserialize(emitter, features.eval_bridge);
     if features.regex {
         system::emit_preg_exec_wrapper(emitter);
         system::emit_preg_strip(emitter);
@@ -304,8 +307,10 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     exceptions::emit_dynamic_instanceof(emitter);
     exceptions::emit_exception_matches(emitter);
     exceptions::emit_location(emitter);
-    exceptions::emit_report_uncaught_exception(emitter);
+    exceptions::emit_report_uncaught_exception(emitter, features.eval_bridge);
+    exceptions::emit_throwable_trace(emitter);
     exceptions::emit_memory_fatal_report(emitter);
+    exceptions::emit_fatal_site_trace(emitter);
     exceptions::emit_fatal_route(emitter);
     exceptions::emit_throw_current_for(emitter, features.web);
     exceptions::emit_rethrow_current(emitter);

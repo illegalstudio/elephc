@@ -367,7 +367,7 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_without_construct
     ctx.emitter.label(&fallback_label);
     if crate::codegen::eval_callable_helpers::module_needs_eval_callable_descriptor_support(ctx.module) {
         let missing = ctx.next_label("dynamic_new_no_ctor_eval_missing");
-        let native_factory = matches!(inst.immediate, Some(Immediate::Bool(true)));
+        let native_factory = inst.is_native_factory_allocation();
         builtins::lower_eval_constructorless_fallback(ctx, &missing, native_factory)?;
         ctx.store_result_value(result)?;
         abi::emit_jump(ctx.emitter, &done_label);

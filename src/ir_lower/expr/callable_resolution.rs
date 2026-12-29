@@ -253,7 +253,7 @@ pub(super) fn lower_static_callable_call(
     }
     match target {
         StaticCallableBinding::UserFunction(function_name) => {
-            let sig = ctx.functions.get(&function_name).cloned();
+            let sig = ctx.user_function_call_signature(&function_name);
             // Only the Intl synthetic surface needs this early type guard: its prelude wrappers
             // cross the bridge without a PHP entry guard. Ordinary user functions already carry
             // their own entry guard, which emits PHP's standard "Argument #N ($x) must be of
@@ -382,9 +382,12 @@ pub(super) fn lower_static_callable_call(
             let reference_property_guard_mark = ctx.reference_property_guards.len();
             begin_call_argument_evaluation(ctx);
             let previous_description = ctx.call_description.replace(function_name.clone());
+            // A callable value's method selection is not tracked here.
+            let previous_dispatch = ctx.call_guard_dispatch.take();
             let previous_call_site = ctx.call_site_span.replace(expr.span);
             let mut operands = lower_callable_value_args(ctx, sig.as_ref(), callback_args);
             ctx.call_description = previous_description;
+            ctx.call_guard_dispatch = previous_dispatch;
             ctx.call_site_span = previous_call_site;
             let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut operands);
             let roots = root_user_call_operands(
@@ -529,6 +532,11 @@ pub(super) fn lower_static_callable_call(
             {
                 return Some(value);
             }
+            if let Some(value) =
+                exact_array_builtins::lower_in_place_call(ctx, &function_name, callback_args, expr)
+            {
+                return Some(value);
+            }
             if let Some(sig) = sig.as_ref() {
                 // A callable reaching `array_unshift` binds its property receiver at argument
                 // position, exactly like the direct call.
@@ -540,6 +548,11 @@ pub(super) fn lower_static_callable_call(
                 }
             }
             if let Some(call) = lower_packed_builtin_call(
+                ctx, &function_name, sig.as_ref(), callback_args, expr,
+            ) {
+                return Some(call);
+            }
+            if let Some(call) = variadic_builtin_spread::lower_variadic_builtin_spread(
                 ctx, &function_name, sig.as_ref(), callback_args, expr,
             ) {
                 return Some(call);
@@ -604,9 +617,12 @@ pub(super) fn lower_static_callable_call(
                     .then(|| ctx.builder.function().display_name.clone()).flatten())
                 .unwrap_or_else(|| "{closure}".to_string());
             let previous_description = ctx.call_description.replace(label);
+            // A callable value's method selection is not tracked here.
+            let previous_dispatch = ctx.call_guard_dispatch.take();
             let previous_call_site = ctx.call_site_span.replace(expr.span);
             let mut arg_values = lower_callable_value_args(ctx, Some(&signature), callback_args);
             ctx.call_description = previous_description;
+            ctx.call_guard_dispatch = previous_dispatch;
             ctx.call_site_span = previous_call_site;
             let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut arg_values);
             let roots = root_user_call_operands(
@@ -690,7 +706,12 @@ pub(super) fn resolve_static_string_callable(
     callback: &str,
 ) -> Option<StaticCallableBinding> {
     let callback = callback.trim_start_matches('\\');
-    if crate::ftp_prelude::hides_function(ctx.classes, callback) {
+    // A string callback is always PHP-source data, which never names a compiler-only builtin:
+    // it names the user's function of that name, if any.
+    if crate::ftp_prelude::hides_function(ctx.classes, callback)
+        || (crate::types::checker::builtins::catalog::compiler_only_builtin(callback)
+            && lookup_folded_name(ctx.functions.keys(), callback).is_none())
+    {
         return None;
     }
     if let Some((class_name, method)) = callback.rsplit_once("::") {
@@ -704,7 +725,9 @@ pub(super) fn resolve_static_string_callable(
     if let Some(function_name) = lookup_folded_name(ctx.extern_functions.keys(), callback) {
         return Some(StaticCallableBinding::ExternFunction(function_name));
     }
-    if let Some(function_name) = canonical_builtin_function_name(callback) {
+    if let Some(function_name) = canonical_builtin_function_name(callback)
+        .filter(|name| !crate::types::checker::builtins::catalog::compiler_only_builtin(name))
+    {
         return Some(StaticCallableBinding::Builtin(function_name));
     }
     if let Some(function_name) = lookup_folded_name(ctx.functions.keys(), callback) {
@@ -1198,8 +1221,8 @@ pub(super) fn call_signature(
     if prefer_extension_builtin {
         return builtin_call_signature(name);
     }
-    if let Some(sig) = ctx.functions.get(name) {
-        return Some(sig.clone());
+    if let Some(sig) = ctx.user_function_call_signature(name) {
+        return Some(sig);
     }
     if let Some(sig) = ctx.extern_functions.get(name) {
         return Some(function_sig_from_extern_for_descriptor(sig));

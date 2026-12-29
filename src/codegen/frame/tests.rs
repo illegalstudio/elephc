@@ -167,6 +167,26 @@ fn hidden_argument_snapshot_enables_backtrace_activations_without_a_core_instruc
     assert!(layout.exception_activation_offset.is_some());
 }
 
+/// Only reserved free-function names identify a compiler helper without its class metadata: a PHP
+/// method may be called `__elephc...` and must stay in traces.
+#[test]
+fn compiler_helpers_are_not_recognized_by_method_name_alone() {
+    let module = Module::new(Target::new(Platform::Linux, Arch::X86_64));
+    for (name, helper) in [
+        ("__elephc_sodium_fail", true),
+        ("__ELEPHC_SODIUM_FAIL", true),
+        ("__eir_boxed_operator@div", true),
+        ("__eir_string_bitwise@and", true),
+        ("__elephcCustom", false),
+        ("__eir_custom", false),
+        ("User::__elephcCustom", false),
+        ("User::__elephc_custom", false),
+    ] {
+        let function = Function::new(name.to_string(), IrType::Void, PhpType::Void);
+        assert_eq!(is_compiler_helper(&module, &function), helper, "{name}");
+    }
+}
+
 /// Both dynamic constructor opcodes reserve the hand-used receiver register on every target.
 #[test]
 fn dynamic_constructor_frames_preserve_the_nested_receiver_register() {

@@ -562,3 +562,31 @@ var_dump((new ReflectionMethod('C', 'baz'))->isFinal());
     );
     assert_eq!(out, "foobazbaz\nbool(true)\nbool(true)\nbool(false)\n");
 }
+
+/// Verifies that a class lists its own properties before the trait-imported ones, and a trait
+/// using another trait lists its own before the nested trait's, as PHP binds traits after the
+/// declarations (`get_class_vars()`, reflection, `get_object_vars()`).
+#[test]
+fn test_trait_imported_properties_follow_own_declarations() {
+    let out = compile_and_run(
+        r#"<?php
+trait Inner { public $i1 = 5; }
+trait T { use Inner; public $t1 = 1; public $t2 = 2; }
+class C {
+    use T;
+    public $d1 = 3;
+    public $t2 = 2;
+    public $d2 = 4;
+}
+echo implode(",", array_keys(get_class_vars(C::class))), "\n";
+foreach ((new ReflectionClass(C::class))->getProperties() as $p) { echo $p->getName(), ","; }
+echo "\n";
+foreach (get_object_vars(new C()) as $k => $v) { echo $k, "=", $v, ","; }
+echo "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "d1,t2,d2,t1,i1\nd1,t2,d2,t1,i1,\nd1=3,t2=2,d2=4,t1=1,i1=5,\n"
+    );
+}
