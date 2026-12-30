@@ -399,6 +399,8 @@ pub(super) fn prepare_indexed_array_local_set(
 }
 
 /// Coerces miss-capable scalar reads before writing them into a concrete indexed-array slot.
+///
+/// A box this write owns, such as an element read from an `array<mixed>`, ends with the conversion.
 pub(super) fn coerce_indexed_array_set_value(
     ctx: &mut LoweringContext<'_, '_>,
     array_ty: &PhpType,
@@ -413,7 +415,7 @@ pub(super) fn coerce_indexed_array_set_value(
                     PhpType::Mixed | PhpType::TaggedScalar | PhpType::Union(_)
                 ) =>
         {
-            coerce_to_int(ctx, value, span)
+            coerce_to_int_at_span(ctx, value, span)
         }
         _ => value,
     }

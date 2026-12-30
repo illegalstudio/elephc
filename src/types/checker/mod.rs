@@ -75,7 +75,9 @@ use crate::types::{
     ThrowAccessInfo, TypeEnv,
 };
 
-pub use inference::{follows_numeric_operand, infer_expr_type_syntactic, infer_return_type_syntactic};
+pub use inference::{
+    follows_numeric_operand, infer_expr_type_syntactic, infer_return_type_syntactic, raw_int_array_depth,
+};
 pub(crate) use loop_flow::type_may_be_null;
 pub(crate) use loop_storage::{branch_arms, loop_assigned_local_names, loop_null_assigned_local_names};
 pub(crate) use inference::closure_body_uses_this;

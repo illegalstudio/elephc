@@ -212,7 +212,10 @@ fn lower_ordinary_assignment_expr(
     let lowered = assigned_name
         .and_then(|_| callable_array.as_ref().map(|assignment| assignment.value))
         .or_else(|| assigned_name.and_then(|name| lower_closure_for_assignment(ctx, name, value)))
-        .unwrap_or_else(|| lower_expr(ctx, value));
+        .unwrap_or_else(|| match assigned_name {
+            Some(name) => crate::ir_lower::stmt::lower_static_array_value(ctx, name, value),
+            None => lower_expr(ctx, value),
+        });
     let mut result = lowered;
     if let ExprKind::Variable(name) = &target.kind {
         let lowered = if ctx.integer_local_declarations.contains(name) {

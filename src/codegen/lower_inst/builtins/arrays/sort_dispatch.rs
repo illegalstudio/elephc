@@ -287,6 +287,9 @@ pub(super) fn lower_indexed_array_shuffle(ctx: &mut FunctionContext<'_>, inst: &
     ) {
         return lower_hash_shuffle(ctx, inst, array);
     }
+    if ctx.value_php_type(array)?.codegen_repr() == PhpType::Mixed {
+        return super::boxed_mutation::lower_boxed_array_shuffle(ctx, inst, array);
+    }
     let elem_ty = str_or_eight_byte_indexed_array_element_type(ctx.value_php_type(array)?, "shuffle")?;
     let receiver = ReceiverPlace::resolve(ctx, array)?;
     receiver.require_writable("shuffle")?;

@@ -257,3 +257,117 @@ echo Redeclared::own(), " ", json_encode(Shapes::$late), "\n";
     );
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
+
+/// A boxed element inside a nested literal widens the property as one in the outer array does.
+#[test]
+fn test_nested_negated_elements_widen_untyped_property_arrays() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Grid {
+    public $rows = [[0]];
+    public static $shared = [[0]];
+    public $map = ["a" => ["b" => 1]];
+    public $empty;
+    public function negate(int $n): void {
+        $this->rows = [[-$n]];
+        self::$shared = [[-$n], [1]];
+        $this->map = ["a" => ["b" => -$n]];
+        $this->empty = [[-$n]];
+    }
+    public function plain(): void {
+        $this->rows = [[7]];
+        $this->map = ["c" => ["d" => 5]];
+        $this->empty = [[1]];
+        $this->rows[0][0]++;
+        $this->empty[0][] = 4;
+    }
+}
+$grid = new Grid;
+echo json_encode([$grid, Grid::$shared]), "\n";
+$grid->negate(2);
+echo json_encode([$grid, Grid::$shared]), "\n";
+$grid->plain();
+echo json_encode($grid), "\n";
+$grid->negate(PHP_INT_MIN);
+var_dump($grid->rows[0][0]);
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "[{\"rows\":[[0]],\"map\":{\"a\":{\"b\":1}},\"empty\":null},[[0]]]\n",
+            "[{\"rows\":[[-2]],\"map\":{\"a\":{\"b\":-2}},\"empty\":[[-2]]},[[-2],[1]]]\n",
+            "{\"rows\":[[8]],\"map\":{\"c\":{\"d\":5}},\"empty\":[[1,4]]}\n",
+            "float(9.223372036854776E+18)\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// A static int array keeps its raw ints when the literal is nested, chained or assigned in a
+/// condition; a literal in a call's argument is not one of its elements.
+#[test]
+fn test_static_int_arrays_take_nested_and_expression_assignments() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function rows(int $n) { static $q = [[0]]; $old = $q[0][0]; $q = [[-$n]]; return $old; }
+function keyed(int $n) { static $q = ["x" => [0]]; $old = $q["x"][0]; $q = ["x" => [-$n]]; return $old; }
+function loop(int $n) { static $q = [[0]]; for ($i = 0; $i < 3; $i++) { $q = [[-$i, $i]]; } return $q[0][0] + $n; }
+function sizes(array $list) { return [count($list)]; }
+function argument(int $n) { static $q = [[0]]; $q = [sizes([-$n, 1.5])]; return $q[0][0]; }
+function chained(int $n) { static $q = [0]; $old = $q[0]; $w = $q = [-$n]; return $old . count($w) . $w[0]; }
+function tested(int $n) { static $q = [0]; if (($q = [-$n]) && $n) { return $q[0]; } return "none"; }
+echo rows(3), rows(4), rows(5), "\n";
+echo keyed(3), keyed(4), keyed(5), "\n";
+echo loop(1), loop(2), argument(1), argument(2), "\n";
+echo chained(3), chained(4), "\n";
+echo tested(3), tested(0), "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "0-3-4\n",
+            "0-3-4\n",
+            "-1022\n",
+            "01-3-31-4\n",
+            "-3none\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// Writing an element read from an `array<mixed>` into an int array releases the box that was read.
+#[test]
+fn test_int_array_writes_release_the_boxed_element_they_read() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Pair { public $list = [1, 2]; public static $shared = [1, 2]; }
+function swap(int $n): string {
+    $q = [1, 2];
+    [$q[0], $q[1]] = [$q[1] + $n, -$q[0]];
+    $boxed = [$n + 1, 5];
+    $q[0] = $boxed[0];
+    return json_encode([$q, $boxed]);
+}
+$pair = new Pair;
+for ($i = 0; $i < 3; $i++) {
+    echo swap($i);
+    [$pair->list[1], Pair::$shared[0]] = [-$i, $i + 2];
+    echo json_encode([$pair->list, Pair::$shared]), "\n";
+}
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "[[1,-1],[1,5]][[1,0],[2,2]]\n",
+            "[[2,-1],[2,5]][[1,-1],[3,2]]\n",
+            "[[3,-1],[3,5]][[1,-2],[4,2]]\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}

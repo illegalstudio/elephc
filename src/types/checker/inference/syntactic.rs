@@ -659,6 +659,26 @@ fn int_pow_result_fits(base: i64, exponent: i64) -> bool {
     true
 }
 
+/// Returns how many array levels lead to the raw ints a static local of type `ty` stores: 1 for
+/// `static $q = [0]`, 2 for `static $q = [[0]]`, and 0 for storage without raw ints.
+///
+/// The initializer decides that storage and later calls read it with that type, so an assignment
+/// cannot give it the boxed elements `[-$n]` holds elsewhere.
+pub fn raw_int_array_depth(ty: &PhpType) -> usize {
+    let element = match ty {
+        PhpType::Array(element) => element,
+        PhpType::AssocArray { value, .. } => value,
+        _ => return 0,
+    };
+    if **element == PhpType::Int {
+        return 1;
+    }
+    match raw_int_array_depth(element) {
+        0 => 0,
+        depth => depth + 1,
+    }
+}
+
 /// Returns whether an expression has the numeric type of its operand, which its syntax hides.
 ///
 /// These are `-$x`, `++$x`, `$x--`, and arithmetic that leaves an int unchanged (`+$x`, which

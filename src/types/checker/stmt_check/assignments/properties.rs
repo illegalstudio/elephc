@@ -756,10 +756,15 @@ pub(super) fn refined_untyped_property_assignment_type(
 }
 
 /// Boxes the elements of an `array<int|float>`, which `[$i++, $i]` and `[-$i]` give the checker:
-/// lowering stores them as `mixed` cells, and the slot has to name the same storage.
+/// lowering stores them as `mixed` cells, and the slot has to name the same storage. Nested arrays
+/// follow the same rule.
 fn box_numeric_union_elements(ty: PhpType) -> PhpType {
     let boxed = |element: Box<PhpType>| {
-        if element.is_int_float_union() { Box::new(PhpType::Mixed) } else { element }
+        Box::new(if element.is_int_float_union() {
+            PhpType::Mixed
+        } else {
+            box_numeric_union_elements(*element)
+        })
     };
     match ty {
         PhpType::Array(element) => PhpType::Array(boxed(element)),
@@ -826,10 +831,11 @@ fn untyped_property_storage_after_write(
                 return None;
             }
             // Narrowing `array<mixed>` to the `array<int>` of a later `[7]` would leave the earlier
-            // writer without a slot that fits, so both share a boxed array.
-            if matches!((current, val_ty), (PhpType::Array(slot), PhpType::Array(value))
-                if slot.codegen_repr() == PhpType::Mixed && value.codegen_repr() != PhpType::Mixed)
-            {
+            // writer without a slot that fits, so both share a boxed array. A hash of boxed values
+            // takes concrete ones as they are, but not nested arrays of another storage.
+            let takes_concrete_values = matches!(current, PhpType::AssocArray { value, .. }
+                if value.codegen_repr() == PhpType::Mixed);
+            if !takes_concrete_values && needs_boxed_array_slot(val_ty, current) {
                 return Some(PhpType::php_array());
             }
             let refined_ty = Checker::specialize_generic_array_hint(current, val_ty);
@@ -861,15 +867,19 @@ fn untyped_property_storage_after_write(
     }
 }
 
-/// Returns whether an array value holds boxed elements and the slot it is written to, of the same
-/// array kind, holds concrete ones.
+/// Returns whether an array value holds boxed elements, at any depth, where the slot it is written
+/// to, of the same array kinds, holds concrete ones.
 fn needs_boxed_array_slot(current: &PhpType, val_ty: &PhpType) -> bool {
     let (slot, value) = match (current, val_ty) {
         (PhpType::Array(slot), PhpType::Array(value)) => (slot, value),
         (PhpType::AssocArray { value: slot, .. }, PhpType::AssocArray { value, .. }) => (slot, value),
         _ => return false,
     };
-    value.codegen_repr() == PhpType::Mixed && slot.codegen_repr() != PhpType::Mixed
+    match (slot.codegen_repr(), value.codegen_repr()) {
+        (PhpType::Mixed, _) => false,
+        (_, PhpType::Mixed) => true,
+        (slot, value) => needs_boxed_array_slot(&slot, &value),
+    }
 }
 
 /// Refines the inferred type of an object property after a write, for properties without declared types.
