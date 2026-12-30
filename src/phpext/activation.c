@@ -2,58 +2,25 @@
 #include <pthread.h>
 #include <Zend/zend_exceptions.h>
 
-extern unsigned char elephc_state_begin[], elephc_state_end[];
-extern unsigned char elephc_state_zero_begin[], elephc_state_zero_end[];
 extern const uintptr_t ep_class_name_count __asm__("_class_name_count");
 extern const uintptr_t ep_class_name_entries[] __asm__("_class_name_entries");
-extern uintptr_t ep_native_stack_limit __asm__("_stack_limit");
-extern uintptr_t ep_native_stack_limit_main __asm__("_stack_limit_main");
+extern void elephc_phpext_native_set_stack_floor(uintptr_t floor);
 extern uintptr_t ep_boundary_status __asm__("_elephc_boundary_status");
-extern uintptr_t ep_replacement_owner_count
-    __asm__("_elephc_phpext_replacement_owner_count");
-extern const uintptr_t *ep_replacement_owners[]
-    __asm__("_elephc_phpext_replacement_owners");
+extern uint32_t elephc_phpext_native_owner_count(const uintptr_t *object);
+extern size_t elephc_phpext_native_replacement_pin_count(const uintptr_t *object);
 
 typedef void (*ep_native_function)(const zval *const *);
 static pthread_mutex_t ep_native_lock = PTHREAD_MUTEX_INITIALIZER;
-static unsigned char *ep_template;
-static size_t ep_data_size, ep_zero_size;
 static ep_call *ep_current;
 
 static void ep_insert_previous(ep_call *call, ep_exception_copy *copy,
     ep_host_predecessor *container);
 static zend_object *ep_host_previous(zend_object *exception);
 
-/* Initialized and zero-filled native storage need not be adjacent in the loaded module. */
-static void ep_state_save(unsigned char *image)
-{
-    memcpy(image, elephc_state_begin, ep_data_size);
-    memcpy(image + ep_data_size, elephc_state_zero_begin, ep_zero_size);
-}
-
-static void ep_state_restore(const unsigned char *image)
-{
-    memcpy(elephc_state_begin, image, ep_data_size);
-    memcpy(elephc_state_zero_begin, image + ep_data_size, ep_zero_size);
-}
-
-/* The initial zero region is implicit, so MINIT stores only initialized bytes. */
-static void ep_state_reset(void)
-{
-    memcpy(elephc_state_begin, ep_template, ep_data_size);
-    memset(elephc_state_zero_begin, 0, ep_zero_size);
-}
-
+/* Converts native image initialization to Zend's startup status. */
 static int ep_module_startup(void)
 {
-    ep_data_size = (uintptr_t)elephc_state_end - (uintptr_t)elephc_state_begin;
-    ep_zero_size = (uintptr_t)elephc_state_zero_end - (uintptr_t)elephc_state_zero_begin;
-    if (ep_zero_size > SIZE_MAX - ep_data_size) { return FAILURE; }
-    ep_state_size = ep_data_size + ep_zero_size;
-    ep_template = malloc(ep_data_size ? ep_data_size : 1);
-    if (!ep_template) { return FAILURE; }
-    memcpy(ep_template, elephc_state_begin, ep_data_size);
-    return SUCCESS;
+    return ep_state_initialize() ? SUCCESS : FAILURE;
 }
 
 /* Zend knows the current thread or Fiber stack, unlike process RLIMIT_STACK. */
@@ -101,8 +68,7 @@ ZEND_DECLARE_MODULE_GLOBALS(@IDENT@)
 static int ep_request_startup(void)
 {
     ep_call_abandon_chain(EP_GLOBAL(active));
-    free(EP_GLOBAL(snapshot));
-    EP_GLOBAL(snapshot) = NULL;
+    ep_state_drop_image(&EP_GLOBAL(snapshot));
     EP_GLOBAL(active) = NULL;
     EP_GLOBAL(initialized) = true;
 #ifdef ELEPHC_PHPEXT_OBJECTS
@@ -118,8 +84,8 @@ static int ep_request_startup(void)
 /* Native warning lines become length-aware messages for the host error handler. */
 static void ep_issue_warning(ep_call *call)
 {
-    const char *message = call->output;
-    size_t length = call->output_len;
+    const char *message = call->output.bytes;
+    size_t length = call->output.length;
     int level = E_WARNING;
     size_t prefix = 0;
     if (length >= 9 && memcmp(message, "Warning: ", 9) == 0) { prefix = 9; }
@@ -141,29 +107,22 @@ static bool ep_is_host_exit(void)
 /* Move Zend's saved outer escape into adapter storage without chaining it under the callback. */
 static bool ep_park_saved_host_exception(ep_call *call, zend_object *saved)
 {
-    ep_parked_host_exception *parked = calloc(1, sizeof(*parked));
-    if (!parked) { return false; }
-    if (EG(prev_exception) == saved) {
-        ZVAL_OBJ(&parked->exception, saved);
-        EG(prev_exception) = NULL;
-    } else {
+    bool saved_by_zend = EG(prev_exception) == saved;
+    zend_object *attached_to = NULL;
+    if (!saved_by_zend) {
         zend_object *cursor = EG(exception);
         while (cursor) {
             zend_object *previous = ep_host_previous(cursor);
-            if (previous == saved) {
-                GC_ADDREF(saved);
-                ZVAL_OBJ(&parked->exception, saved);
-                zend_update_property_null(zend_get_exception_base(cursor), cursor,
-                    "previous", sizeof("previous") - 1);
-                break;
-            }
+            if (previous == saved) { attached_to = cursor; break; }
             cursor = previous;
         }
-        if (Z_ISUNDEF(parked->exception)) {
-            free(parked);
-            return false;
-        }
+        if (!attached_to) { return false; }
     }
+    ep_parked_host_exception *parked = ep_push_parked_host_exception(&call->parked_host_exceptions);
+    if (!parked) { return false; }
+    if (saved_by_zend) { EG(prev_exception) = NULL; }
+    else { GC_ADDREF(saved); }
+    ZVAL_OBJ(&parked->exception, saved);
     parked->previous_exceptions = call->previous_exceptions;
     parked->previous_exceptions_tail = call->previous_exceptions_tail;
     parked->previous_exception_anchor = call->previous_exception_anchor;
@@ -172,35 +131,34 @@ static bool ep_park_saved_host_exception(ep_call *call, zend_object *saved)
     call->previous_exceptions_tail = NULL;
     call->previous_exception_anchor = NULL;
     call->active_host_predecessor = NULL;
-    parked->next = call->parked_host_exceptions;
-    call->parked_host_exceptions = parked;
+    if (attached_to) {
+        zend_update_property_null(zend_get_exception_base(attached_to), attached_to,
+            "previous", sizeof("previous") - 1);
+    }
     return true;
 }
 
 /* Restore only the immediate outer host escape after the newest callback escape settles. */
 static bool ep_restore_parked_host_exception(ep_call *call)
 {
-    ep_parked_host_exception *parked = call->parked_host_exceptions;
-    if (!parked || EG(exception)) { return false; }
-    call->parked_host_exceptions = parked->next;
-    EG(exception) = Z_OBJ(parked->exception);
-    ZVAL_UNDEF(&parked->exception);
-    if (!parked->state_activated) {
-        call->previous_exceptions = parked->previous_exceptions;
-        call->previous_exceptions_tail = parked->previous_exceptions_tail;
-        call->previous_exception_anchor = parked->previous_exception_anchor;
-        call->active_host_predecessor = parked->active_host_predecessor;
+    if (!call->parked_host_exceptions || EG(exception)) { return false; }
+    ep_parked_host_exception parked = ep_take_parked_host_exception(&call->parked_host_exceptions);
+    EG(exception) = Z_OBJ(parked.exception);
+    if (!parked.state_activated) {
+        call->previous_exceptions = parked.previous_exceptions;
+        call->previous_exceptions_tail = parked.previous_exceptions_tail;
+        call->previous_exception_anchor = parked.previous_exception_anchor;
+        call->active_host_predecessor = parked.active_host_predecessor;
     } else if (call->discarded_host_exception_depth) {
         call->discarded_host_exception_depth--;
     }
-    free(parked);
     call->host_exception = true;
     return true;
 }
 
 /* Merge native copies from an outer host level after its exception leaves that finally. */
 static void ep_append_parked_exception_copies(ep_call *call,
-    ep_parked_host_exception *parked)
+    const ep_parked_host_exception *parked)
 {
     if (!parked->previous_exceptions) { return; }
     if (call->previous_exceptions_tail) {
@@ -214,26 +172,18 @@ static void ep_append_parked_exception_copies(ep_call *call,
 /* Consume one outer level after the newest exception crosses that level's finally. */
 static void ep_commit_parked_host_exception(ep_call *call)
 {
-    ep_parked_host_exception *parked = call->parked_host_exceptions;
-    if (!parked) { return; }
-    call->parked_host_exceptions = parked->next;
-    ep_append_parked_exception_copies(call, parked);
-    ep_host_predecessor *predecessor = parked->active_host_predecessor;
+    if (!call->parked_host_exceptions) { return; }
+    ep_parked_host_exception parked = ep_take_parked_host_exception(&call->parked_host_exceptions);
+    ep_append_parked_exception_copies(call, &parked);
+    ep_host_predecessor *predecessor = parked.active_host_predecessor;
     if (predecessor) {
-        if (!Z_ISUNDEF(predecessor->exception)) {
-            zval_ptr_dtor(&predecessor->exception);
-        }
-        predecessor->exception = parked->exception;
-        ZVAL_UNDEF(&parked->exception);
         predecessor->detach_pending = false;
+        ep_replace_host_exception(&predecessor->exception, parked.exception);
     } else if (EG(exception)) {
-        zend_exception_set_previous(EG(exception), Z_OBJ(parked->exception));
-        ZVAL_UNDEF(&parked->exception);
+        zend_exception_set_previous(EG(exception), Z_OBJ(parked.exception));
     } else {
-        EG(exception) = Z_OBJ(parked->exception);
-        ZVAL_UNDEF(&parked->exception);
+        EG(exception) = Z_OBJ(parked.exception);
     }
-    free(parked);
 }
 
 /* Commit only levels proven to have been crossed by the current native escape. */
@@ -349,15 +299,7 @@ static void ep_restore_nested_prev_exception(ep_call *call)
 /* A return or infrastructure failure overrides every parked host escape in this invocation. */
 static void ep_clear_parked_host_exceptions(ep_call *call)
 {
-    ep_parked_host_exception *parked = call->parked_host_exceptions;
-    call->parked_host_exceptions = NULL;
-    while (parked) {
-        ep_parked_host_exception *next = parked->next;
-        zval exception = parked->exception;
-        free(parked);
-        zval_ptr_dtor(&exception);
-        parked = next;
-    }
+    ep_parked_host_exceptions_release_or_abandon(&call->parked_host_exceptions);
 }
 
 /* Infrastructure statuses remain authoritative across native finally return and throw. */
@@ -370,26 +312,6 @@ static const char *ep_infrastructure_error(uintptr_t status)
         case 6: return "PHP extension exception chain exceeds the maximum live replacement pin count (64)";
         default: return NULL;
     }
-}
-
-/* Read the compact runtime refcount without depending on its private allocation header type. */
-static uint32_t ep_native_refcount(const uintptr_t *object)
-{
-    uint32_t refcount;
-    memcpy(&refcount, (const unsigned char *)object - 12, sizeof(refcount));
-    return refcount & UINT32_C(0x7fffffff);
-}
-
-/* Count every adapter pin for one native identity across the synchronous export stack. */
-static size_t ep_replacement_pin_count(const uintptr_t *object)
-{
-    size_t count = ep_replacement_owner_count;
-    if (count > EP_HOST_PREDECESSOR_LIMIT) { count = EP_HOST_PREDECESSOR_LIMIT; }
-    size_t pins = 0;
-    for (size_t i = 0; i < count; i++) {
-        if (ep_replacement_owners[i] == object) { pins++; }
-    }
-    return pins;
 }
 
 /* Repeated replacement events for one live native object share one non-reusable identity. */
@@ -484,31 +406,23 @@ const uintptr_t *elephc_php_stale_finally_replacement(
         for (size_t j = base; j < count; j++) {
             if (owners[j] == root) { pins++; }
         }
-        if (ep_native_refcount(root) != pins) { continue; }
+        if (elephc_phpext_native_owner_count(root) != pins) { continue; }
 
-        ep_retired_host_exception *retired[EP_HOST_PREDECESSOR_LIMIT];
         size_t retired_count = 0;
         for (size_t j = 0; j < call->host_predecessor_count; j++) {
             ep_host_predecessor *predecessor = &call->host_predecessors[j];
-            if (predecessor->root != root || Z_ISUNDEF(predecessor->exception)) { continue; }
-            ep_retired_host_exception *node = calloc(1, sizeof(*node));
-            if (!node) {
-                for (size_t k = 0; k < retired_count; k++) { free(retired[k]); }
-                call->error = "PHP extension replacement retirement allocation failed";
-                return NULL;
-            }
-            retired[retired_count++] = node;
+            if (predecessor->root == root && !Z_ISUNDEF(predecessor->exception)) { retired_count++; }
         }
-        size_t retired_index = 0;
+        ep_retired_host_exception *reserved;
+        if (!ep_reserve_host_retirement(&reserved, retired_count)) {
+            call->error = "PHP extension replacement retirement allocation failed";
+            return NULL;
+        }
         for (size_t j = 0; j < call->host_predecessor_count; j++) {
             ep_host_predecessor *predecessor = &call->host_predecessors[j];
             if (predecessor->root != root) { continue; }
             if (!Z_ISUNDEF(predecessor->exception)) {
-                ep_retired_host_exception *node = retired[retired_index++];
-                node->exception = predecessor->exception;
-                node->next = call->retired_host_exceptions;
-                call->retired_host_exceptions = node;
-                ZVAL_UNDEF(&predecessor->exception);
+                ep_retire_host_exception(&reserved, &call->retired_host_exceptions, &predecessor->exception);
             }
             bool active = call->active_host_predecessor == predecessor;
             if (active && (predecessor->detach_pending || predecessor->discard_pending)) {
@@ -531,17 +445,14 @@ static void ep_clear_discarded_host_exception(ep_call *call)
     size_t depth = call->discarded_host_exception_depth;
     if (EG(exception)) { zend_clear_exception(); }
     while (depth > 1 && call->parked_host_exceptions) {
-        ep_parked_host_exception *parked = call->parked_host_exceptions;
-        call->parked_host_exceptions = parked->next;
-        ep_host_predecessor *predecessor = parked->active_host_predecessor;
+        ep_host_predecessor *predecessor = call->parked_host_exceptions->active_host_predecessor;
         if (predecessor) {
             zval stored = predecessor->exception;
             ZVAL_UNDEF(&predecessor->exception);
             ep_reset_host_predecessor(predecessor);
             if (!Z_ISUNDEF(stored)) { zval_ptr_dtor(&stored); }
         }
-        zval exception = parked->exception;
-        free(parked);
+        zval exception = ep_take_parked_host_exception(&call->parked_host_exceptions).exception;
         zval_ptr_dtor(&exception);
         depth--;
         call->discarded_host_exception_depth--;
@@ -621,18 +532,13 @@ static int ep_deliver(const char *bytes, size_t length, bool warning)
     if (!length) { return 0; }
     if (!call->checkpoint) {
         /* Recovery storage is bounded independently and does not consume transport bytes. */
-        call->checkpoint = malloc(ep_state_size ? ep_state_size : 1);
+        call->checkpoint = ep_state_checkpoint(call->snapshot);
         if (!call->checkpoint) { call->error = "PHP extension checkpoint allocation failed"; return 1; }
-        memcpy(call->checkpoint, call->snapshot, ep_state_size);
     }
-    if (length > call->output_capacity) {
-        char *buffer = realloc(call->output, length);
-        if (!buffer) { call->error = "PHP extension output allocation failed"; return 1; }
-        call->output = buffer;
-        call->output_capacity = length;
+    if (!ep_host_output_capture(&call->output, bytes, length)) {
+        call->error = "PHP extension output allocation failed";
+        return 1;
     }
-    memcpy(call->output, bytes, length);
-    call->output_len = length;
 #ifdef ELEPHC_PHPEXT_OBJECTS
     ep_objects_capture(call);
     if (call->error) { ep_objects_break(call); return 1; }
@@ -640,7 +546,7 @@ static int ep_deliver(const char *bytes, size_t length, bool warning)
 #endif
     ep_state_save(call->snapshot);
     ep_state_reset();
-    if (warning) { call->parked_warning_buffer = (char *)bytes; }
+    if (warning) { ep_host_output_park_warning(&call->output, (char *)bytes); }
     ep_current = NULL;
     pthread_mutex_unlock(&ep_native_lock);
     zend_try {
@@ -673,7 +579,7 @@ static int ep_deliver(const char *bytes, size_t length, bool warning)
             if (warning) {
                 ep_issue_warning(call);
             } else {
-                PHPWRITE(call->output, length);
+                PHPWRITE(call->output.bytes, length);
             }
         } zend_catch {
             call->host_bailout = true;
@@ -681,19 +587,23 @@ static int ep_deliver(const char *bytes, size_t length, bool warning)
     }
     ep_restore_nested_prev_exception(call);
     if (call->warning) { zend_string_release(call->warning); call->warning = NULL; }
-    call->parked_warning_buffer = NULL;
+    ep_host_output_resume_warning(&call->output);
     bool callback_exception = EG(exception) != NULL;
     if (saved_exception_parked) {
-        if (callback_exception && !call->host_bailout) {
-            if (!ep_park_saved_host_exception(call, saved_exception_object)) {
-                zend_exception_restore();
-                if (!call->error) {
-                    call->error = "PHP extension parked exception allocation failed";
+        zend_try {
+            if (callback_exception && !call->host_bailout) {
+                if (!ep_park_saved_host_exception(call, saved_exception_object)) {
+                    zend_exception_restore();
+                    if (!call->error) {
+                        call->error = "PHP extension parked exception allocation failed";
+                    }
                 }
+            } else {
+                zend_exception_restore();
             }
-        } else {
-            zend_exception_restore();
-        }
+        } zend_catch {
+            call->host_bailout = true;
+        } zend_end_try();
     }
     if (callback_exception) {
         call->previous_exception_anchor = saved_exception_can_anchor ? saved_exception_object : NULL;
@@ -713,7 +623,7 @@ static int ep_deliver(const char *bytes, size_t length, bool warning)
     /* The module-local normal mutex remains initialized for every active request. */
     pthread_mutex_lock(&ep_native_lock);
     ep_state_restore(call->snapshot);
-    ep_native_stack_limit = ep_native_stack_limit_main = call->stack_floor;
+    elephc_phpext_native_set_stack_floor(call->stack_floor);
     ep_current = call;
 #ifdef ELEPHC_PHPEXT_OBJECTS
     if (!call->host_bailout && !call->error && !EP_GLOBAL(broken)) {
@@ -767,9 +677,9 @@ void elephc_php_discard_exception(const uintptr_t *object)
         ep_defer_host_exception_discard(call);
         return;
     }
-    size_t pins = ep_replacement_pin_count(object);
+    size_t pins = elephc_phpext_native_replacement_pin_count(object);
     bool transient = call->discard_chain_transient
-        && ep_native_refcount(object) == pins + 1;
+        && elephc_phpext_native_owner_count(object) == pins + 1;
     call->discard_chain_transient = transient;
     for (size_t i = 0; i < call->host_predecessor_count; i++) {
         ep_host_predecessor *predecessor = &call->host_predecessors[i];
@@ -926,11 +836,23 @@ void elephc_php_unsupported_result(void)
     }
 }
 
+typedef struct {
+    uintptr_t class_id;
+    const char *message;
+    size_t message_len;
+    zend_long code;
+} ep_native_throwable_fields;
+
+extern void elephc_phpext_native_throwable_fields(
+    const uintptr_t *object, ep_native_throwable_fields *fields);
+
 /* Copy compact native Throwable fields while their owned message remains live. */
 static int ep_copy_exception(ep_call *call, const uintptr_t *object, char **name,
     size_t *name_len, char **message, size_t *message_len, zend_long *code)
 {
-    uintptr_t id = object[0];
+    ep_native_throwable_fields fields;
+    elephc_phpext_native_throwable_fields(object, &fields);
+    uintptr_t id = fields.class_id;
     if (id < ep_class_name_count) {
         *name_len = ep_class_name_entries[id * 2 + 1];
         *name = ep_alloc(call, *name_len + 1);
@@ -938,12 +860,12 @@ static int ep_copy_exception(ep_call *call, const uintptr_t *object, char **name
             memcpy(*name, (void *)ep_class_name_entries[id * 2], *name_len);
         }
     }
-    *message_len = object[2];
+    *message_len = fields.message_len;
     *message = ep_alloc(call, *message_len + 1);
     if (*message) {
-        memcpy(*message, (void *)object[1], *message_len);
+        memcpy(*message, fields.message, *message_len);
     }
-    *code = (zend_long)object[3];
+    *code = fields.code;
     return call->error != NULL;
 }
 
@@ -1205,15 +1127,14 @@ static void ep_invoke_ex(INTERNAL_FUNCTION_PARAMETERS, ep_native_function functi
         EG(prev_exception) = NULL;
     }
     if (!EP_GLOBAL(snapshot)) {
-        EP_GLOBAL(snapshot) = calloc(1, ep_state_size);
+        EP_GLOBAL(snapshot) = ep_state_new_image();
         if (!EP_GLOBAL(snapshot)) {
             if (raw_error) { *raw_error = "PHP extension snapshot allocation failed"; }
             else { zend_throw_error(NULL, "PHP extension snapshot allocation failed"); }
             return;
         }
-        memcpy(EP_GLOBAL(snapshot), ep_template, ep_data_size);
     }
-    ep_call *call = calloc(1, sizeof(ep_call));
+    ep_call *call = ep_call_new();
     if (!call) {
         if (raw_error) { *raw_error = "PHP extension activation allocation failed"; }
         else { zend_throw_error(NULL, "PHP extension activation allocation failed"); }
@@ -1265,7 +1186,7 @@ static void ep_invoke_ex(INTERNAL_FUNCTION_PARAMETERS, ep_native_function functi
             /* Infrastructure failures can leave partial native imports or results. Roll back
              * the entire image; ordinary PHP exceptions keep their completed state changes. */
             if (!call->error) { ep_state_save(call->snapshot); }
-            else if (call->checkpoint) { memcpy(call->snapshot, call->checkpoint, ep_state_size); }
+            else if (call->checkpoint) { ep_state_copy_image(call->snapshot, call->checkpoint); }
             ep_state_reset();
             pthread_mutex_unlock(&ep_native_lock);
         }
@@ -1383,8 +1304,7 @@ static PHP_GINIT_FUNCTION(@IDENT@)
 static ZEND_MODULE_POST_ZEND_DEACTIVATE_D(@IDENT@)
 {
     ep_call_abandon_chain(EP_GLOBAL(active));
-    free(EP_GLOBAL(snapshot));
-    EP_GLOBAL(snapshot) = NULL;
+    ep_state_drop_image(&EP_GLOBAL(snapshot));
     EP_GLOBAL(active) = NULL;
     EP_GLOBAL(initialized) = false;
 #ifdef ELEPHC_PHPEXT_OBJECTS
@@ -1398,8 +1318,7 @@ static ZEND_MODULE_POST_ZEND_DEACTIVATE_D(@IDENT@)
 static PHP_GSHUTDOWN_FUNCTION(@IDENT@)
 {
     ep_call_abandon_chain(@IDENT@_globals->active);
-    free(@IDENT@_globals->snapshot);
-    @IDENT@_globals->snapshot = NULL;
+    ep_state_drop_image(&@IDENT@_globals->snapshot);
     @IDENT@_globals->active = NULL;
     @IDENT@_globals->initialized = false;
 #ifdef ELEPHC_PHPEXT_OBJECTS

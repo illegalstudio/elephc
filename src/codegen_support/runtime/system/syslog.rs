@@ -28,11 +28,10 @@
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, compile_php_version, emit::Emitter, platform::{Arch, Target}};
 use crate::php_version::PhpVersion;
+use elephc_memoir::strings::syslog_owners;
 
 /// Set while the C library's log is open, php-src's `PG(have_called_openlog)`.
 const OPENED: &str = "_rt_syslog_opened";
-/// The C copy of the prefix `openlog()` passed, php-src's `BG(syslog_device)`, or 0.
-const DEVICE: &str = "_rt_syslog_device";
 
 /// The texts the helpers pass to the C library: their symbols and contents.
 const TEXTS: [(&str, &str); 3] = [
@@ -82,9 +81,10 @@ pub fn emit_syslog(emitter: &mut Emitter) {
 
 /// Emits the logger state and the texts.
 pub(crate) fn emit_syslog_data(out: &mut String, target: Target) {
-    for symbol in [OPENED, DEVICE] {
+    for symbol in [OPENED] {
         out.push_str(&crate::codegen_support::data_section::comm_directive(symbol, 8, target));
     }
+    syslog_owners::append_storage(out, &target);
     for (symbol, text) in TEXTS {
         let escaped = text.replace('\0', "\\0");
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{escaped}\"\n"));
@@ -105,7 +105,7 @@ fn emit_openlog(emitter: &mut Emitter) {
     emitter.label_global("__rt_openlog");
     abi::emit_frame_prologue(emitter, OPEN_FRAME);
     let mut a = Asm::new(emitter, "__rt_openlog");
-    let [t0, t1, t2, ..] = a.t;
+    let t0 = a.t[0];
     let ret = a.ret;
     let (prefix, length, flags, facility) = (a.arg(0), a.arg(1), a.arg(2), a.arg(3));
     a.store(prefix, O_PREFIX);
@@ -116,38 +116,16 @@ fn emit_openlog(emitter: &mut Emitter) {
     a.store(t0, O_OLD);
 
     a.note("-- a C copy of the prefix, as php-src's zend_strndup() makes --");
-    let size = a.arg(0);
-    a.load(size, O_LENGTH);
-    a.addi(size, 1);
-    a.e.bl_c("malloc");
-    // Without memory the log opens with the copy it already has.
-    a.bri(Cond::Eq, ret, 0, "open");
-    a.store(ret, O_COPY);
-    let (destination, source, count) = (a.arg(0), a.arg(1), a.arg(2));
-    a.mov(destination, ret);
-    a.load(source, O_PREFIX);
-    a.load(count, O_LENGTH);
-    a.e.bl_c("memcpy");
-    a.load(t0, O_COPY);
-    a.load(t1, O_LENGTH);
-    a.li(t2, 0);
-    a.strb(t2, t0, t1);
-    a.note("-- the copy replaces the one kept, which is freed once the C library holds the new one --");
-    abi::emit_load_symbol_to_reg(a.e, t1, DEVICE, 0);
-    a.store(t1, O_OLD);
-    a.load(t1, O_COPY);
-    abi::emit_store_reg_to_symbol(a.e, t1, DEVICE, 0);
+    syslog_owners::emit_replace_prefix(&mut a, O_PREFIX, O_LENGTH, O_COPY, O_OLD, "open");
 
     a.label("open");
     let (ident, option, facility) = (a.arg(0), a.arg(1), a.arg(2));
-    abi::emit_load_symbol_to_reg(a.e, ident, DEVICE, 0);
+    syslog_owners::emit_load_prefix(a.e, ident);
     a.load(option, O_FLAGS);
     a.load(facility, O_FACILITY);
     a.e.bl_c("openlog");
     mark_opened(&mut a, 1);
-    let block = a.arg(0);
-    a.load(block, O_OLD);
-    a.e.bl_c("free");
+    syslog_owners::emit_release_frame_buffer(&mut a, O_OLD);
     a.li(ret, 1);
     abi::emit_frame_restore(a.e, OPEN_FRAME);
     abi::emit_return(a.e);
@@ -202,13 +180,7 @@ fn emit_syslog_entry(emitter: &mut Emitter) {
     }
 
     a.note("-- the filtered entry: at most four bytes per byte of the message, and a NUL --");
-    let size = a.arg(0);
-    a.load(size, L_LENGTH);
-    a.shl(size, 2);
-    a.addi(size, 1);
-    a.e.bl_c("malloc");
-    a.bri(Cond::Eq, ret, 0, "done");
-    a.store(ret, L_BUFFER);
+    syslog_owners::emit_allocate_message(&mut a, L_LENGTH, L_BUFFER, "done");
     a.li(t0, 0);
     a.store(t0, L_INDEX);
     a.store(t0, L_FILL);
@@ -268,9 +240,7 @@ fn emit_syslog_entry(emitter: &mut Emitter) {
     a.label("last");
     a.note("-- the text after the last newline is an entry too, even an empty one --");
     send_entry(&mut a);
-    let block = a.arg(0);
-    a.load(block, L_BUFFER);
-    a.e.bl_c("free");
+    syslog_owners::emit_release_frame_buffer(&mut a, L_BUFFER);
     a.label("done");
     a.li(ret, 1);
     abi::emit_frame_restore(a.e, LOG_FRAME);
@@ -281,12 +251,7 @@ fn emit_syslog_entry(emitter: &mut Emitter) {
 /// registers.
 fn forget_prefix(a: &mut Asm<'_>) {
     mark_opened(a, 0);
-    let block = a.arg(0);
-    let t1 = a.t[1];
-    abi::emit_load_symbol_to_reg(a.e, block, DEVICE, 0);
-    a.li(t1, 0);
-    abi::emit_store_reg_to_symbol(a.e, t1, DEVICE, 0);
-    a.e.bl_c("free");
+    syslog_owners::emit_forget_prefix(a);
 }
 
 /// Emits `__rt_closelog()`, which closes the log as php-src's `closelog()` does and answers 1.

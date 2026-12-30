@@ -13,6 +13,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the `__rt_substr_replace` runtime helper for PHP's `substr_replace`.
 ///
@@ -89,7 +90,7 @@ pub fn emit_substr_replace(emitter: &mut Emitter) {
     emitter.instruction("stp x3, x4, [sp, #32]");                               // save the replacement pointer and length across the reservation call
     emitter.instruction("adds x0, x2, x4");                                     // the result can never exceed subject length plus replacement length
     emitter.instruction("b.cs __rt_subrepl_size_overflow");                     // reject a wrapped bound instead of reserving a too-small destination
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the replaced string
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the replaced string
     emitter.instruction("mov x12, x0");                                         // destination pointer
     emitter.instruction("mov x13, x0");                                         // save result start
     emitter.instruction("ldp x0, x8, [sp, #0]");                                // reload the clamped replacement offset and slice end
@@ -133,7 +134,7 @@ pub fn emit_substr_replace(emitter: &mut Emitter) {
     emitter.label("__rt_subrepl_done");
     emitter.instruction("mov x1, x13");                                         // result pointer
     emitter.instruction("sub x2, x12, x13");                                    // result length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame
     emitter.instruction("add sp, sp, #64");                                     // deallocate
     emitter.instruction("ret");                                                 // return
@@ -209,7 +210,7 @@ fn emit_substr_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // seed the reservation bound from the subject-string length
     emitter.instruction("add rax, QWORD PTR [rbp - 32]");                       // the result can never exceed subject length plus replacement length
     emitter.instruction("jc __rt_substr_replace_size_overflow_linux_x86_64");   // reject a wrapped bound instead of reserving a too-small destination
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the replaced string
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the replaced string
     emitter.instruction("mov r8, rax");                                         // compute the destination pointer where the replaced string begins
     emitter.instruction("mov QWORD PTR [rbp - 56], r8");                        // preserve the replaced-string start pointer for the final x86_64 string return pair
     emitter.instruction("xor rcx, rcx");                                        // start the prefix copy loop from byte offset zero
@@ -254,7 +255,7 @@ fn emit_substr_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // return the reserved start pointer of the replaced string in the primary x86_64 string result register
     emitter.instruction("mov rdx, r8");                                         // copy the destination end pointer so the final replaced-string length can be derived
     emitter.instruction("sub rdx, rax");                                        // derive the replaced-string length from the destination start/end pointers
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 64");                                         // release the substr_replace() spill slots before returning the replaced string
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning to the caller
     emitter.instruction("ret");                                                 // return the replaced string in the standard x86_64 string result registers

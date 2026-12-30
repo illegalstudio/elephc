@@ -17,6 +17,7 @@
 
 use crate::codegen_support::abi;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
+use elephc_memoir::strings::concat_scratch;
 
 /// Bitmap of the bytes `quotemeta` escapes, indexed by `byte - 36`.
 ///
@@ -61,7 +62,7 @@ pub fn emit_quotemeta(emitter: &mut Emitter) {
     emitter.instruction("stp x1, x2, [sp]");                                    // save the source pointer and length across the reservation call
     emitter.instruction("adds x0, x2, x2");                                     // compute the worst-case result size as 2 * source length
     emitter.instruction("b.cs __rt_quotemeta_size_overflow");                   // reject a wrapped size instead of reserving a too-small destination
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the escaped result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the escaped result
     emitter.instruction("mov x9, x0");                                          // destination cursor
     emitter.instruction("mov x10, x0");                                         // save the result start for the published pointer
     emitter.instruction("ldp x1, x2, [sp]");                                    // reload the borrowed source pointer and length
@@ -87,7 +88,7 @@ pub fn emit_quotemeta(emitter: &mut Emitter) {
     emitter.label("__rt_quotemeta_done");
     emitter.instruction("mov x1, x10");                                         // return the escaped string start pointer
     emitter.instruction("sub x2, x9, x10");                                     // the written byte count is the result length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore the frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the quotemeta helper frame
     emitter.instruction("ret");                                                 // return the escaped string as a PHP string pair
@@ -114,7 +115,7 @@ fn emit_quotemeta_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, rdx");                                        // seed the result size from the source byte count
     emitter.instruction("add rax, rax");                                        // compute the worst-case result size as 2 * source length
     emitter.instruction("jc __rt_quotemeta_size_overflow_linux_x86_64");        // reject a wrapped size instead of reserving a too-small destination
-    emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the escaped result
+    concat_scratch::emit_reserve(emitter);              // reserve scratch or heap storage for the escaped result
     emitter.instruction("mov r9, rax");                                         // destination cursor
     emitter.instruction("mov r10, rax");                                        // save the result start for the published pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // reload the borrowed source pointer as a read cursor
@@ -145,7 +146,7 @@ fn emit_quotemeta_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, r10");                                        // return the escaped string start pointer
     emitter.instruction("mov rdx, r9");                                         // copy the destination cursor into the length scratch register
     emitter.instruction("sub rdx, r10");                                        // the written byte count is the result length
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 32");                                         // release the quotemeta spill slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the escaped string as a PHP string pair

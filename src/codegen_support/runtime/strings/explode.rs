@@ -52,7 +52,7 @@ pub fn emit_explode(emitter: &mut Emitter) {
 
     // -- create a new string array --
     emitter.instruction("mov x0, #16");                                         // initial array capacity = 16 elements
-    emitter.instruction("mov x1, #16");                                         // element size = 16 bytes (ptr + len)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // call array constructor, returns array in x0
     emitter.instruction("str x0, [sp, #32]");                                   // save array pointer on stack
 
@@ -214,7 +214,7 @@ fn emit_explode_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 64], rcx");                       // save the raw PHP $limit before it becomes an element cap
 
     emitter.instruction("mov rdi, 16");                                         // request an initial indexed-array capacity of sixteen string slots for explode()
-    emitter.instruction("mov rsi, 16");                                         // declare that each explode() element occupies sixteen bytes as a ptr+len string slot
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("call __rt_array_new");                                 // allocate the initial indexed array that will receive each extracted string segment
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the indexed-array pointer because every push helper may reallocate it
 

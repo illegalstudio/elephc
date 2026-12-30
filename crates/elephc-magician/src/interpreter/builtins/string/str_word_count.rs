@@ -20,6 +20,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use crate::interpreter::builtins::collection_builder::EvalArrayBuilder;
 
 /// Evaluates PHP `str_word_count(...)` over one subject and its optional format/characters.
 pub(in crate::interpreter) fn eval_builtin_str_word_count(
@@ -30,19 +31,22 @@ pub(in crate::interpreter) fn eval_builtin_str_word_count(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [subject] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            eval_str_word_count_result(subject, None, None, context, values)
+            with_eval_operands(&[subject], context, scope, values, |operands, context, _, values| {
+                eval_str_word_count_result(operands[0], None, None, context, values)
+            })
         }
         [subject, format] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            let format = eval_expr(format, context, scope, values)?;
-            eval_str_word_count_result(subject, Some(format), None, context, values)
+            with_eval_operands(&[subject, format], context, scope, values, |operands, context, _, values| {
+                eval_str_word_count_result(operands[0], Some(operands[1]), None, context, values)
+            })
         }
         [subject, format, characters] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            let format = eval_expr(format, context, scope, values)?;
-            let characters = eval_expr(characters, context, scope, values)?;
-            eval_str_word_count_result(subject, Some(format), Some(characters), context, values)
+            with_eval_operands(&[subject, format, characters], context, scope, values, |operands, context, _, values| {
+                let subject = operands[0];
+                let format = operands[1];
+                let characters = operands[2];
+                eval_str_word_count_result(subject, Some(format), Some(characters), context, values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }
@@ -81,20 +85,18 @@ pub(in crate::interpreter) fn eval_str_word_count_result(
     // Format 2 keys words by their byte offset, which is sparse: an indexed array would pad
     // every skipped offset with an empty element, so the map is built as an associative array.
     let mut result = if format == 1 {
-        values.array_new(words.len())?
+        EvalArrayBuilder::indexed(values, words.len())?
     } else {
-        values.assoc_new(words.len())?
+        EvalArrayBuilder::assoc(values, words.len())?
     };
     for (index, (offset, word)) in words.iter().enumerate() {
         let key = match format {
             1 => i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?,
             _ => i64::try_from(*offset).map_err(|_| EvalStatus::RuntimeFatal)?,
         };
-        let key = values.int(key)?;
-        let value = values.string_bytes_value(word)?;
-        result = values.array_set(result, key, value)?;
+        result.entry_key_first(|values| values.int(key), |values| values.string_bytes_value(word))?;
     }
-    Ok(result)
+    Ok(result.finish())
 }
 
 /// Returns each `(byte offset, word bytes)` pair php-src's `str_word_count()` would emit.
@@ -141,11 +143,10 @@ fn eval_str_word_count_format_error<T>(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<T, EvalStatus> {
-    let exception = values.new_object("ValueError")?;
-    let message =
-        values.string("str_word_count(): Argument #2 ($format) must be a valid format value")?;
-    let code = values.int(0)?;
-    values.construct_object(exception, vec![message, code])?;
-    context.set_pending_throw(exception);
-    Err(EvalStatus::UncaughtThrowable)
+    eval_throw_builtin_exception(
+        "ValueError",
+        "str_word_count(): Argument #2 ($format) must be a valid format value",
+        context,
+        values,
+    )
 }

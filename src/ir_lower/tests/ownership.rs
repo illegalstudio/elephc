@@ -8,7 +8,140 @@
 //! - Verifies explicit acquire/release markers and exception-safe frame cleanup
 //!   for refcounted locals across every supported native target.
 
-use crate::ir::{print_module, Op, Ownership, ValueDef};
+use crate::ir::{print_module, Immediate, Op, Ownership, ValueDef};
+
+/// Pure RHS loads do not allocate a guard slot, while throwing RHS calls still root the prefix.
+#[test]
+fn numeric_owned_temporaries_only_root_across_unwinding_rhs_on_all_targets() {
+    let source = r#"<?php
+function pure_numeric_window(int $a, int $b, int $c): mixed { return ($a + $b) + $c; }
+function throwing_numeric_rhs(): int { throw new Exception('rhs'); }
+function throwing_numeric_window(int $a, int $b): mixed { return ($a + $b) + throwing_numeric_rhs(); }
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source, std::path::Path::new("main.php"), std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        for (name, throwing) in [("pure_numeric_window", false), ("throwing_numeric_window", true)] {
+            let function = module.functions.iter().find(|f| f.name == name).unwrap();
+            let steps = function.blocks.iter().flat_map(|block| &block.instructions)
+                .map(|id| function.instruction(*id).unwrap()).collect::<Vec<_>>();
+            let prefix = steps.iter().find(|inst| inst.op == Op::ICheckedAdd).unwrap().result.unwrap();
+            let boundary = if throwing {
+                steps.iter().position(|inst| inst.op == Op::Call).unwrap()
+            } else {
+                let c = function.locals.iter().find(|local| local.name.as_deref() == Some("c")).unwrap().id;
+                steps.iter().position(|inst| inst.op == Op::LoadLocal
+                    && inst.immediate == Some(Immediate::LocalSlot(c))).unwrap()
+            };
+            let root = steps.iter().position(|inst| inst.op == Op::StoreLocal && inst.operands == [prefix]);
+            assert_eq!(root.is_some_and(|position| position < boundary), throwing, "{target}, {name}");
+        }
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    }
+}
+
+/// A published string view must own its bytes before a warning handler can wrap formatter storage.
+#[test]
+fn comparison_scratch_views_are_persisted_before_warning_operands_on_all_targets() {
+    let source = r#"<?php
+function compare_warning_view(array $items, int $prefix): bool {
+    return (string)($prefix + 1) === (string)$items['missing'] . '536625';
+}
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source, std::path::Path::new("main.php"), std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        let function = module.functions.iter().find(|f| f.name == "compare_warning_view").unwrap();
+        let persisted = function.instructions.iter().position(|inst| inst.op == Op::StrPersist).unwrap();
+        let warning = function.instructions.iter().position(|inst|
+            inst.op == Op::RuntimeCall && inst.effects.contains(crate::ir::Effects::MAY_WARN)).unwrap();
+        assert!(persisted < warning, "{target}: the RHS warning must see an independent left string");
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    }
+}
+
+/// Scalar inc/dec results need one retained store lease, while ref-bound updates keep a guard.
+#[test]
+fn scalar_incdec_assignment_reuses_the_retained_store_lease_on_all_targets() {
+    let source = r#"<?php
+function advance_scalar_owner(mixed $value): mixed { $value++; return $value; }
+function advance_reference_owner(mixed &$value): void { $value++; }
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source, std::path::Path::new("main.php"), std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        for (name, reference) in [("advance_scalar_owner", false), ("advance_reference_owner", true)] {
+            let function = module.functions.iter().find(|f| f.name == name).unwrap();
+            let steps = function.instructions.iter().filter(|inst| inst.op == Op::StrIncDec)
+                .collect::<Vec<_>>();
+            assert_eq!(steps.len(), 1, "{target}, {name}");
+            let result = steps[0].result.unwrap();
+            let acquisitions = function.instructions.iter().filter(|inst|
+                inst.op == Op::Acquire && inst.operands == [result]).count();
+            if reference {
+                assert!(acquisitions >= 2, "{target}: ref-bound publication retains its source guard");
+            } else {
+                assert_eq!(acquisitions, 1, "{target}: the local store already owns the scalar result");
+            }
+        }
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    }
+}
+
+/// A fresh object's original lease moves into the guard while the destination retains its own.
+#[test]
+fn fresh_object_store_moves_the_source_lease_into_its_guard_on_all_targets() {
+    let source = r#"<?php
+class StoreLeaseOwner { public function __destruct() {} }
+function move_store_lease(): void {
+    $value = new StoreLeaseOwner();
+    $value = new StoreLeaseOwner();
+}
+move_store_lease();
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source, std::path::Path::new("main.php"), std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        let function = module.functions.iter().find(|f| f.name == "move_store_lease").unwrap();
+        let objects = function.instructions.iter().filter(|inst| inst.op == Op::ObjectNew)
+            .filter_map(|inst| inst.result).collect::<Vec<_>>();
+        assert_eq!(objects.len(), 2, "{target}");
+        let value = objects[1];
+        let acquired = function.instructions.iter().enumerate()
+            .filter(|(_, inst)| inst.op == Op::Acquire && inst.operands == [value])
+            .map(|(index, _)| index).collect::<Vec<_>>();
+        assert_eq!(acquired.len(), 1, "{target}: only the destination needs a new lease");
+        let guard = function.instructions.iter().enumerate().find_map(|(index, inst)| {
+            if inst.op != Op::StoreLocal || inst.operands != [value] { return None; }
+            let Some(Immediate::LocalSlot(slot)) = inst.immediate else { return None; };
+            matches!(function.locals[slot.as_raw() as usize].kind,
+                crate::ir::LocalKind::HiddenTemp | crate::ir::LocalKind::OwnedTemp)
+                .then_some((index, slot))
+        }).expect("the original allocation must stay in an explicit guard");
+        assert!(guard.0 < acquired[0], "{target}: retain the construction root through the handoff");
+        let guard = guard.1;
+        for op in [Op::PushCallOperandOwner, Op::PopCallOperandOwner, Op::ReleaseLocalSlot] {
+            assert!(function.instructions.iter().any(|inst|
+                inst.op == op && inst.immediate == Some(Immediate::LocalSlot(guard))), "{target}, {op:?}");
+        }
+        let retained = function.instructions[acquired[0]].result.unwrap();
+        let destination_store = function.instructions.iter().position(|inst|
+            inst.op == Op::StoreLocal && inst.operands == [retained]).unwrap();
+        let guard_pop = function.instructions.iter().position(|inst|
+            inst.op == Op::PopCallOperandOwner && inst.immediate == Some(Immediate::LocalSlot(guard))).unwrap();
+        assert!(guard_pop > destination_store, "{target}: destination retirement stays inside the guard");
+        let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+        assert!(asm.contains("normal_object_retirement_pending"), "{target}: ordinary source cleanup checks pending state");
+    }
+}
 
 /// A descriptor spread borrows a by-reference parameter's pointee before pinning the source.
 #[test]
@@ -492,7 +625,7 @@ fn exception_handlers_preserve_their_surviving_activation_on_all_targets() {
         assert!(handlers.len() >= 2, "{name}: the nested PHP catches must survive lowering");
         for handler in handlers {
             let setup = handler.split("setjmp").next().unwrap();
-            assert!(setup.contains("_exc_call_frame_top"), "{name}: catch must preserve its activation");
+            assert!(setup.contains(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()), "{name}: catch must preserve its activation");
         }
     }
 }
@@ -501,7 +634,10 @@ fn exception_handlers_preserve_their_surviving_activation_on_all_targets() {
 #[test]
 fn executable_frames_publish_non_escaping_local_cleanup_on_all_targets() {
     let source = r#"<?php
-        class UnwindOwner { public int $value = 7; }
+        class UnwindOwner {
+            public int $value = 7;
+            public function __destruct() { throw new Exception("cleanup"); }
+        }
         function abort_owned_frame(Exception $error): void {
             $value = new UnwindOwner();
             echo $value->value;
@@ -865,7 +1001,7 @@ fn overwriting_string_local_emits_release() {
     assert!(text.contains("release"), "expected release in {text}");
 }
 
-/// Verifies a borrowed string result is retained before its aliased source slot is released.
+/// Verifies a borrowed string result is retained before its aliased source slot is replaced.
 #[test]
 fn self_reassignment_acquires_borrowed_string_before_releasing_slot() {
     let module = super::lower_source(
@@ -884,15 +1020,16 @@ echo normalize("  hi  ");
         .expect("expected typed trim runtime call");
     let assignment = &function[builtin..];
     let acquire = assignment.find("acquire").expect("expected retained trim result");
-    let release = assignment
-        .find("release")
-        .expect("expected previous slot release");
+    let store_line = assignment
+        .lines()
+        .find(|line| line.contains("store_local") && line.contains("refcount_op"))
+        .expect("expected atomic replacement local store");
     let store = assignment
-        .find("store_local")
-        .expect("expected replacement local store");
+        .find(store_line)
+        .expect("replacement store belongs to the assignment");
     assert!(
-        acquire < release && release < store,
-        "expected acquire before old-slot release and store in {function}"
+        acquire < store && store_line.contains("refcount_op"),
+        "expected acquire before atomic old-slot replacement in {function}"
     );
 }
 

@@ -818,7 +818,7 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         process::exit(0);
     }
 
-    let mut heap_size: usize = 134_217_728; // 128 MB, PHP's default memory_limit
+    let mut heap_size = elephc_memoir::memory::DEFAULT_HEAP_BYTES;
     let mut heap_size_explicit = false;
     let mut gc_stats = false;
     let mut counters = false;
@@ -1462,10 +1462,10 @@ pub(crate) fn try_apply_startup_memory_limit(config: &mut CliConfig, warn: bool)
             ));
         }
         if !config.heap_size_explicit && limit > config.heap_size {
-            // The runtime layout cannot address more than `MAX_HEAP_SIZE` of arena on
+            // The runtime layout cannot address more than Memoir's maximum arena on
             // AArch64. Keep PHP's reported limit but reserve the largest supported arena,
             // so `--ini memory_limit=2G` links instead of failing in the linker.
-            config.heap_size = limit.min(MAX_HEAP_SIZE);
+            config.heap_size = limit.min(elephc_memoir::memory::MAX_HEAP_BYTES);
         }
     }
     Ok(())
@@ -1907,36 +1907,33 @@ fn parse_emit(value: &str) -> Emit {
     }
 }
 
-/// Largest heap arena the emitted data layout can address on every supported target.
-///
-/// The runtime reserves the heap, the concat scratch arena and the object-handle side
-/// tables as one common block, and compiled code reaches every one of those symbols with
-/// a single AArch64 `ADRP` (±4 GiB). A larger arena pushes later symbols out of that
-/// window and the linker fails with a raw `ADRP out of range` fixup, so the ceiling is
-/// enforced here instead.
-pub(crate) const MAX_HEAP_SIZE: usize = 1 << 30;
-
 /// Parse a heap size value, returning a value >= 65536 or exit with an error.
 fn parse_heap_size(value: &str) -> usize {
     match value.parse::<usize>() {
         Ok(n) => check_heap_size(n).unwrap_or_else(|message| fail(&message)),
-        Err(_) => fail("Invalid --heap-size: must be a number >= 65536"),
+        Err(_) => fail(&minimum_heap_size_message()),
     }
 }
 
 /// Accepts a heap size between 64 KiB and the largest supported heap, or returns the
 /// `--heap-size` diagnostic. Shared by the command line and the library API.
 pub(crate) fn check_heap_size(bytes: usize) -> Result<usize, String> {
-    if bytes > MAX_HEAP_SIZE {
+    use elephc_memoir::memory::{MAX_HEAP_BYTES, MIN_HEAP_BYTES};
+    if bytes > MAX_HEAP_BYTES {
         return Err(format!(
             "Invalid --heap-size: {} exceeds the maximum supported heap of {} bytes",
-            bytes, MAX_HEAP_SIZE
+            bytes, MAX_HEAP_BYTES
         ));
     }
-    if bytes < 65_536 {
-        return Err("Invalid --heap-size: must be a number >= 65536".to_string());
+    if bytes < MIN_HEAP_BYTES {
+        return Err(minimum_heap_size_message());
     }
     Ok(bytes)
+}
+
+/// Reports the minimum heap size accepted by the CLI and the library API.
+fn minimum_heap_size_message() -> String {
+    format!("Invalid --heap-size: must be a number >= {}", elephc_memoir::memory::MIN_HEAP_BYTES)
 }
 
 /// Parse the required target argument at the given index, or fail if missing.

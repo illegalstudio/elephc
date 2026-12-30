@@ -205,17 +205,20 @@ pub(super) fn lower_load_static_local_ref_cell(
 /// address replaces it in the integer result register.
 fn emit_move_result_into_new_ref_cell(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
     abi::emit_push_result_value(ctx.emitter, ty);
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_arg_reg_name(ctx.emitter.target, 0),
-        crate::codegen_support::runtime::reference_cells::payload_tag(ty),
-    );
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
-    let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
-    abi::emit_reg_move(ctx.emitter, cell_reg, abi::int_result_reg(ctx.emitter));
-    super::core_closures::pop_result_value(ctx, ty);
-    super::core_closures::store_current_result_to_ref_cell(ctx, cell_reg, ty);
-    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), cell_reg);
+    use elephc_memoir::reference_cells::{self, PushedPayload};
+    let payload = match ty.codegen_repr() {
+        PhpType::Void | PhpType::Never => {
+            reference_cells::emit_allocate_managed(ctx.emitter,
+                crate::codegen_support::runtime::reference_cells::payload_tag(ty));
+            return;
+        }
+        PhpType::Str => PushedPayload::String,
+        PhpType::TaggedScalar => PushedPayload::TaggedScalar,
+        PhpType::Float => PushedPayload::Float { tagged: false },
+        _ => PushedPayload::Word(None),
+    };
+    reference_cells::emit_allocate_from_staged_payload(ctx.emitter,
+        crate::codegen_support::runtime::reference_cells::payload_tag(ty), payload);
 }
 
 /// Resolves a local-slot immediate into static-local symbol metadata.
@@ -232,8 +235,14 @@ fn resolve_static_local_slot(
     let is_ref_cell = local.kind == LocalKind::StaticLocalCell;
     let symbol = crate::names::static_local_symbol(&ctx.function.name, &name);
     let init_symbol = crate::names::static_local_init_symbol(&ctx.function.name, &name);
-    ctx.data.add_comm(symbol.clone(), 16);
-    ctx.data.add_comm(init_symbol.clone(), 8);
+    ctx.data.add_dynamic_storage(
+        symbol.clone(),
+        elephc_memoir::data::DynamicStorage::VALUE_PAIR,
+    );
+    ctx.data.add_dynamic_storage(
+        init_symbol.clone(),
+        elephc_memoir::data::DynamicStorage::WORD,
+    );
     // Record this static so the `--web` `__rt_web_reset` routine can release and
     // zero it between requests. Deduped by symbol inside the recorder, so the
     // repeated resolves on every load/store/init of this static cost nothing.

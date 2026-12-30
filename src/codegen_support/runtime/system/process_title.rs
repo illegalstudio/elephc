@@ -29,6 +29,7 @@ use crate::codegen_support::{abi, emit::Emitter, platform::{Platform, Target}};
 
 use super::super::io::include_open::{finish, send, send_strerror, send_symbol};
 use super::time_sleep::load_errno;
+use elephc_memoir::buffers::native_words;
 
 /// Set once `__rt_ps_title_init` ran.
 const READY: &str = "_rt_ps_title_ready";
@@ -273,47 +274,10 @@ fn extend_end(a: &mut Asm<'_>, string: &str) {
     a.store(t0, I_END);
 }
 
-/// Builds in slot `I_COPY` a NULL-terminated vector of `strdup()` copies of the `count` strings
-/// of the vector in slot `vector`; a failed allocation leaves the title uninitialized.
+/// Keep the process vector alive for libc once published.
 fn copy_vector(a: &mut Asm<'_>, vector: usize, count: usize) {
-    let ret = a.ret;
-    let [t0, t1, t2, ..] = a.t;
-    let (copy, done) = (a.fresh("copy"), a.fresh("copied"));
-    let size = a.arg(0);
-    a.load(size, count);
-    a.addi(size, 1);
-    a.shl(size, 3);
-    a.e.bl_c("malloc");
     let failed = a.local("done");
-    a.branch_const(Cond::Eq, ret, 0, &failed);
-    a.store(ret, I_COPY);
-    a.li(t0, 0);
-    a.store(t0, I_INDEX);
-    a.bind(&copy);
-    a.load(t0, I_INDEX);
-    a.load(t1, count);
-    a.branch(Cond::Ge, t0, t1, &done);
-    element(a, t2, vector, t0, t1);
-    let string = a.arg(0);
-    a.mov(string, t2);
-    a.e.bl_c("strdup");
-    a.branch_const(Cond::Eq, ret, 0, &failed);
-    a.load(t0, I_INDEX);
-    a.load(t1, I_COPY);
-    a.shl(t0, 3);
-    a.add(t1, t0);
-    a.store_word(ret, t1, 0);
-    a.load(t0, I_INDEX);
-    a.addi(t0, 1);
-    a.store(t0, I_INDEX);
-    abi::emit_jump(a.e, &copy);
-    a.bind(&done);
-    a.load(t0, count);
-    a.load(t1, I_COPY);
-    a.shl(t0, 3);
-    a.add(t1, t0);
-    a.li(t2, 0);
-    a.store_word(t2, t1, 0);
+    native_words::emit_copy_c_vector(a, vector, count, I_COPY, I_INDEX, &failed);
 }
 
 /// Returns whether the compiled php version copies the title as a C string instead of refusing
@@ -431,7 +395,7 @@ fn emit_get_process_title(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(a.e, low, BUFFER, 0);
     abi::emit_load_symbol_to_reg(a.e, high, LENGTH, 0);
     a.li(tag, TAG_STRING);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.jmp("done");
 
     for (label, reason) in [
@@ -447,7 +411,7 @@ fn emit_get_process_title(emitter: &mut Emitter) {
     a.li(low, 0);
     a.li(high, 0);
     a.li(tag, TAG_NULL);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.label("done");
     abi::emit_frame_restore(a.e, 16);
     abi::emit_return(a.e);
@@ -475,21 +439,8 @@ fn emit_chroot(emitter: &mut Emitter) {
     a.store(path, C_PATH);
     a.store(length, C_LENGTH);
     a.note("-- the path as a C string --");
-    let size = a.arg(0);
-    a.load(size, C_LENGTH);
-    a.addi(size, 1);
-    a.e.bl_c("malloc");
-    a.bri(Cond::Eq, ret, 0, "failed");
-    a.store(ret, C_STRING);
-    let (destination, source, count) = (a.arg(0), a.arg(1), a.arg(2));
-    a.mov(destination, ret);
-    a.load(source, C_PATH);
-    a.load(count, C_LENGTH);
-    a.e.bl_c("memcpy");
-    a.load(t0, C_STRING);
-    a.load(t1, C_LENGTH);
-    a.li(t2, 0);
-    a.strb(t2, t0, t1);
+    let failed = a.local("failed");
+    native_words::emit_copy_c_string(&mut a, C_PATH, C_LENGTH, C_STRING, &failed);
 
     a.note("-- chroot(), as php-src calls it --");
     let directory = a.arg(0);
@@ -501,9 +452,7 @@ fn emit_chroot(emitter: &mut Emitter) {
     load_errno(&mut a, t0);
     a.store(ret, C_ERRNO);
     a.label("release");
-    let block = a.arg(0);
-    a.load(block, C_STRING);
-    a.e.bl_c("free");
+    native_words::emit_free_c_buffer(&mut a, C_STRING);
     a.load(t0, C_ERRNO);
     a.bri(Cond::Ne, t0, 0, "warn");
 
@@ -565,6 +514,11 @@ mod tests {
             ] {
                 assert!(assembly.contains(helper), "{name}: {helper}");
             }
+            // Both the argv and environment copies must roll back a failed strdup.
+            let init = assembly.split("__rt_ps_title_init:").nth(1).unwrap()
+                .split("__rt_cli_set_process_title:").next().unwrap();
+            assert_eq!(init.lines().filter(|l| l.contains("_rollback_") && l.ends_with(':')).count(), 2, "{name}");
+            assert_eq!(init.lines().filter(|l| l.trim_end().ends_with("free")).count(), 4, "{name}");
             let apple = target.platform != Platform::Linux;
             assert_eq!(assembly.contains("_NSGetEnviron"), apple, "{name}: environ accessor");
             assert_eq!(assembly.contains("_NSGetArgv"), apple, "{name}: argv accessor");

@@ -144,6 +144,30 @@ fn test_range_oversized_span_uncaught_is_fatal() {
     );
 }
 
+/// Shared formatting retains existing caller semantics and frees all intermediate strings.
+#[test]
+fn test_core_range_shared_message_preserves_call_sites_and_owned_strings() {
+    let (out, asm) = compile_and_run_with_heap_debug_and_asm(r#"<?php
+function firstOversizedRange(): void {
+    range(1, 3000000000);
+}
+function secondOversizedRange(): void {
+    range(3000000000, 1, 2);
+}
+for ($i = 0; $i < 16; $i++) {
+    try { firstOversizedRange(); }
+    catch (ValueError $error) { if ($i === 0) echo $error->getLine(), ':', $error->getMessage(), "\n"; }
+    try { secondOversizedRange(); }
+    catch (ValueError $error) { if ($i === 0) echo $error->getLine(), ':', $error->getMessage(), "\n"; }
+}
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout,
+        "0:The supplied range exceeds the maximum array size: start=1 end=3000000000 step=1\n0:The supplied range exceeds the maximum array size: start=1 end=3000000000 step=2\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    assert_eq!(asm.lines().filter(|line| *line == "__elephc_range_size_message:").count(), 1);
+}
+
 /// Regression: php-src checks `range()`'s three `$step` `ValueError`s before it sizes the result,
 /// so an oversized range with a bad step must still report the step wording.
 ///

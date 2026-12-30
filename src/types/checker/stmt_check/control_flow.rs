@@ -499,6 +499,15 @@ impl Checker {
                 let bound_views = self.bind_foreach_views(
                     &arr_ty, key_var.as_deref(), value_var, *value_by_ref, env,
                 );
+                // A recursive traversal can revisit an untyped parameter with a child
+                // array whose elements have a different layout. Its first caller cannot
+                // prove that every boxed loop value is itself a container.
+                if matches!(env.get(value_var), Some(PhpType::Array(_) | PhpType::AssocArray { .. }))
+                    && matches!(&array.kind, ExprKind::Variable(name)
+                        if self.boxed_parameter_locals.contains(name))
+                {
+                    self.end_local_proof(value_var);
+                }
                 // FFI CData and FFI context objects accept `foreach (... as &$value)`: the
                 // prelude iterator keeps a writable CData view (CData) or iterates the empty
                 // aggregate (FFI), so there is no engine reference binding to reject.

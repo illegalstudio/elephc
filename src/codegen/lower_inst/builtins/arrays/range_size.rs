@@ -23,6 +23,33 @@ use crate::codegen::abi;
 use crate::codegen::context::FunctionContext;
 use crate::codegen::platform::Arch;
 
+/// A module-local formatter returns one owned message; throwing stays at the PHP call site.
+const RANGE_SIZE_MESSAGE_HELPER: &str = "__elephc_range_size_message";
+
+/// Emits the requested formatter once after all module bodies and wrappers have been lowered.
+pub(in crate::codegen) fn emit_range_size_message_helper(
+    module: &crate::ir::Module,
+    emitter: &mut crate::codegen::emit::Emitter,
+    data: &mut crate::codegen::data_section::DataSection,
+    shared: &mut crate::codegen::shared_state::SharedCodegenState,
+    regalloc_linear: bool,
+) -> crate::codegen::Result<()> {
+    if !shared.range_size_message { return Ok(()); }
+    crate::codegen::shared_helper::emit_global_shared_helper(
+        module, emitter, data, shared, regalloc_linear, RANGE_SIZE_MESSAGE_HELPER,
+        crate::types::PhpType::Str, "--- oversized range diagnostic formatter ---",
+        |ctx| {
+            let normalized = NormalizedRange {
+                low: abi::int_arg_reg_name(ctx.emitter.target, 0),
+                high: abi::int_arg_reg_name(ctx.emitter.target, 1),
+                step: abi::int_arg_reg_name(ctx.emitter.target, 2),
+            };
+            emit_range_size_message(ctx, normalized);
+            Ok(())
+        },
+    )
+}
+
 /// `HT_MAX_SIZE - 1`: the element-count-minus-one php-src refuses to build a `range()` for.
 ///
 /// php-src rejects when `(high - low) / |step| >= HT_MAX_SIZE - 1`, so the largest range it
@@ -122,13 +149,24 @@ fn emit_span_check_x86_64(ctx: &mut FunctionContext<'_>, ok_label: &str) -> Norm
     }
 }
 
-/// Builds php-src's oversized-range message from the normalized interval and throws it.
+/// Shares formatting while keeping the Throwable's line, file and frame at the range call site.
+fn emit_range_size_value_error(ctx: &mut FunctionContext<'_>, normalized: NormalizedRange) {
+    ctx.shared.range_size_message = true;
+    for (index, source) in [normalized.low, normalized.high, normalized.step].into_iter().enumerate() {
+        let destination = abi::int_arg_reg_name(ctx.emitter.target, index);
+        abi::emit_reg_move(ctx.emitter, destination, source);
+    }
+    abi::emit_call_label(ctx.emitter, RANGE_SIZE_MESSAGE_HELPER);
+    crate::codegen::lower_inst::exceptions::emit_value_error_from_string_result(ctx);
+}
+
+/// Builds the owned oversized-range message from normalized integer ABI arguments.
 ///
 /// The three integers are parked in one 32-byte temporary first, because `__rt_itoa` and
 /// `__rt_concat` both clobber every caller-saved register. The partially built message is parked
 /// the same way across each following `__rt_itoa`, so only one concat result is ever live in
-/// registers at a time. Control never returns from here.
-fn emit_range_size_value_error(ctx: &mut FunctionContext<'_>, normalized: NormalizedRange) {
+/// registers at a time. Memoir retires each consumed intermediate before the next stage.
+fn emit_range_size_message(ctx: &mut FunctionContext<'_>, normalized: NormalizedRange) {
     // Temporary layout after both pushes: [0]=|step|, [16]=low, [24]=high.
     abi::emit_push_reg_pair(ctx.emitter, normalized.low, normalized.high);
     abi::emit_push_reg(ctx.emitter, normalized.step);
@@ -140,7 +178,6 @@ fn emit_range_size_value_error(ctx: &mut FunctionContext<'_>, normalized: Normal
     emit_concat_temporary_slot_integer(ctx, 16);
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     abi::emit_call_label(ctx.emitter, "__rt_str_persist");
-    crate::codegen::lower_inst::exceptions::emit_value_error_from_string_result(ctx);
 }
 
 /// Converts the integer parked at `offset` in the temporary stack to its decimal digits.
@@ -155,23 +192,28 @@ fn emit_itoa_from_temporary_slot(ctx: &mut FunctionContext<'_>, offset: usize) {
 
 /// Prepends a static fragment to the string currently held in the string-result registers.
 fn emit_concat_static_prefix(ctx: &mut FunctionContext<'_>, prefix: &str) {
-    let (text_ptr, text_len) = abi::string_result_regs(ctx.emitter);
     let (right_ptr, right_len) = concat_right_operand_regs(ctx);
     let (prefix_label, prefix_len) = ctx.data.add_string(prefix.as_bytes());
-    ctx.emitter.instruction(&format!("mov {}, {}", right_ptr, text_ptr));       // move the built text into the concat right operand
-    ctx.emitter.instruction(&format!("mov {}, {}", right_len, text_len));       // move its length into the concat right operand
-    abi::emit_symbol_address(ctx.emitter, text_ptr, &prefix_label);
-    abi::emit_load_int_immediate(ctx.emitter, text_len, prefix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_prepend_static(
+        ctx.emitter,
+        &prefix_label,
+        prefix_len,
+        right_ptr,
+        right_len,
+    );
 }
 
 /// Appends a static fragment to the string currently held in the string-result registers.
 fn emit_concat_static_suffix(ctx: &mut FunctionContext<'_>, suffix: &str) {
     let (right_ptr, right_len) = concat_right_operand_regs(ctx);
     let (suffix_label, suffix_len) = ctx.data.add_string(suffix.as_bytes());
-    abi::emit_symbol_address(ctx.emitter, right_ptr, &suffix_label);
-    abi::emit_load_int_immediate(ctx.emitter, right_len, suffix_len as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_append_static(
+        ctx.emitter,
+        &suffix_label,
+        suffix_len,
+        right_ptr,
+        right_len,
+    );
 }
 
 /// Appends the decimal digits of the integer parked at `offset` to the built message.
@@ -179,16 +221,16 @@ fn emit_concat_static_suffix(ctx: &mut FunctionContext<'_>, suffix: &str) {
 /// The message itself is parked in a fresh 16-byte temporary across `__rt_itoa`, so `offset` must
 /// already account for that push — the caller passes the deeper offset.
 fn emit_concat_temporary_slot_integer(ctx: &mut FunctionContext<'_>, offset: usize) {
-    let (text_ptr, text_len) = abi::string_result_regs(ctx.emitter);
     let (right_ptr, right_len) = concat_right_operand_regs(ctx);
-    abi::emit_push_reg_pair(ctx.emitter, text_ptr, text_len);
-    emit_itoa_from_temporary_slot(ctx, offset);
-    ctx.emitter.instruction(&format!("mov {}, {}", right_ptr, text_ptr));       // move the fresh digits into the concat right operand
-    ctx.emitter.instruction(&format!("mov {}, {}", right_len, text_len));       // move their length into the concat right operand
-    abi::emit_load_temporary_stack_slot(ctx.emitter, text_ptr, 0);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, text_len, 8);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
-    abi::emit_call_label(ctx.emitter, "__rt_concat");
+    elephc_memoir::strings::concat_owners::emit_append_temporary_fragment(
+        ctx.emitter,
+        right_ptr,
+        right_len,
+        |emitter| {
+            abi::emit_load_temporary_stack_slot(emitter, abi::int_result_reg(emitter), offset);
+            abi::emit_call_label(emitter, "__rt_itoa");
+        },
+    );
 }
 
 /// Returns the registers `__rt_concat` reads its right operand pointer/length from.
@@ -196,5 +238,39 @@ fn concat_right_operand_regs(ctx: &FunctionContext<'_>) -> (&'static str, &'stat
     match ctx.emitter.target.arch {
         Arch::AArch64 => ("x3", "x4"),
         Arch::X86_64 => ("rdi", "rsi"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen::{data_section::DataSection, emit::Emitter, platform::Target,
+        shared_state::SharedCodegenState};
+    use crate::ir::Module;
+
+    /// Every target shares formatting without moving the PHP throw into the synthetic frame.
+    #[test]
+    fn range_message_formatter_is_shared_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            for pic in [false, true] {
+                let target = Target::parse(name).unwrap();
+                let module = Module::new(target);
+                let mut emitter = Emitter::new(target);
+                emitter.pic_data_refs = pic;
+                let mut data = DataSection::new();
+                let mut shared = SharedCodegenState::default();
+                let mut unused = Emitter::new(target);
+                emit_range_size_message_helper(&module, &mut unused, &mut data, &mut shared, true).unwrap();
+                assert!(!unused.output().contains(RANGE_SIZE_MESSAGE_HELPER), "{name}, pic={pic}");
+                shared.range_size_message = true;
+                emit_range_size_message_helper(&module, &mut emitter, &mut data, &mut shared, true).unwrap();
+                let asm = emitter.output();
+                assert_eq!(asm.matches(&format!("{RANGE_SIZE_MESSAGE_HELPER}:\n")).count(), 1,
+                    "{name}, pic={pic}");
+                assert!(asm.contains("__rt_itoa") && asm.contains("__rt_heap_free"), "{name}, pic={pic}");
+                assert!(!asm.contains("__rt_throw_current") && !asm.contains("_spl_value_error_class_id"),
+                    "{name}, pic={pic}: the original caller constructs and throws the PHP error");
+            }
+        }
     }
 }

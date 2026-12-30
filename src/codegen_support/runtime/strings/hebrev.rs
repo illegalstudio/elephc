@@ -23,6 +23,8 @@
 //! - Both passes classify bytes through `_hebrev_class`; the masks used are contiguous
 //!   bit runs so that AArch64 can test them with a logical immediate.
 
+use elephc_memoir::buffers::owned_bytes;
+use elephc_memoir::strings::concat_scratch;
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -123,10 +125,10 @@ fn emit_hebrev_aarch64(e: &mut Emitter) {
     e.instruction("mov x20, x2");                                               // string length
     e.instruction("mov x21, x3");                                               // line limit
     e.instruction("mov x0, x20");                                               // the workspace is as long as the string
-    e.instruction("bl __rt_heap_alloc");                                        // allocate it
+    owned_bytes::emit_allocate(e);
     e.instruction("mov x22, x0");                                               // workspace pointer
     e.instruction("mov x0, x20");                                               // so is the result
-    e.instruction("bl __rt_concat_reserve");                                    // reserve it
+    concat_scratch::emit_reserve(e);                    // reserve it
     e.instruction("mov x23, x0");                                               // result pointer
     abi::emit_symbol_address(e, "x28", "_hebrev_class");
 
@@ -303,10 +305,10 @@ fn emit_hebrev_aarch64(e: &mut Emitter) {
 
     e.label(&format!("{p}_finish"));
     e.instruction("mov x0, x22");                                               // the workspace
-    e.instruction("bl __rt_heap_free");                                         // is released
+    owned_bytes::emit_release(e, "x0");
     e.instruction("mov x1, x23");                                               // result pointer
     e.instruction("sub x2, x26, x23");                                          // result length
-    e.instruction("bl __rt_concat_publish");                                    // publish the result
+    concat_scratch::emit_publish_reservation(e);        // publish the result
     e.instruction("ldp x19, x20, [sp]");                                        // restore the string registers
     e.instruction("ldp x21, x22, [sp, #16]");                                   // restore the limit and workspace registers
     e.instruction("ldp x23, x24, [sp, #32]");                                   // restore the result and index registers
@@ -346,10 +348,10 @@ fn emit_hebrev_linux_x86_64(e: &mut Emitter) {
     e.instruction("mov r14, rdx");                                              // string length
     e.instruction("mov r15, rdi");                                              // line limit
     e.instruction("mov rax, r14");                                              // the workspace is as long as the string
-    e.instruction("call __rt_heap_alloc");                                      // allocate it
+    owned_bytes::emit_allocate(e);
     e.instruction("mov r13, rax");                                              // workspace pointer
     e.instruction("mov rax, r14");                                              // so is the result
-    e.instruction("call __rt_concat_reserve");                                  // reserve it
+    concat_scratch::emit_reserve(e);                    // reserve it
     e.instruction("mov rbx, rax");                                              // result pointer
     abi::emit_symbol_address(e, "r8", "_hebrev_class");
     abi::emit_symbol_address(e, "r9", "_hebrev_mirror");
@@ -529,11 +531,11 @@ fn emit_hebrev_linux_x86_64(e: &mut Emitter) {
     e.label(&format!("{p}_finish{x}"));
     e.instruction("mov r12, r9");                                               // keep the result cursor across the release
     e.instruction("mov rax, r13");                                              // the workspace
-    e.instruction("call __rt_heap_free");                                       // is released
+    owned_bytes::emit_release(e, "rax");
     e.instruction("mov rax, rbx");                                              // result pointer
     e.instruction("mov rdx, r12");                                              // result end
     e.instruction("sub rdx, rbx");                                              // result length
-    e.instruction("call __rt_concat_publish");                                  // publish the result
+    concat_scratch::emit_publish_reservation(e);        // publish the result
     e.instruction("add rsp, 8");                                                // release the alignment slot
     e.instruction("pop r15");                                                   // restore the limit register
     e.instruction("pop r14");                                                   // restore the string length register

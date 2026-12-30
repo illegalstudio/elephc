@@ -57,7 +57,7 @@ fn emit_receiver_capture_descriptor(
 ) -> Result<()> {
     let result_reg = abi::int_result_reg(ctx.emitter);
     let descriptor_reg = abi::nested_call_reg(ctx.emitter);
-    let total_bytes = callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16;
+    let total_bytes = elephc_memoir::callables::layout::runtime_descriptor_bytes(1);
     if descriptor_label.is_none() {
         abi::emit_push_reg(ctx.emitter, result_reg);
     }
@@ -66,23 +66,15 @@ fn emit_receiver_capture_descriptor(
         abi::emit_incref_if_refcounted(ctx.emitter, receiver_ty);
     }
     abi::emit_push_reg(ctx.emitter, result_reg);
-    abi::emit_load_int_immediate(ctx.emitter, result_reg, total_bytes as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-    ctx.emitter
-        .instruction(&format!("mov {}, {}", descriptor_reg, result_reg)); // keep the runtime callable descriptor while copying its static header
-    if let Some(descriptor_label) = descriptor_label {
-        callable_descriptor::emit_copy_static_descriptor_to_runtime(
-            ctx.emitter,
-            descriptor_reg,
-            descriptor_label,
+    if let Some(template) = descriptor_label {
+        elephc_memoir::callables::storage::emit_new_from_static(
+            ctx.emitter, total_bytes, descriptor_reg, template,
+            elephc_memoir::callables::storage::ObjectHandle::Internal,
         );
     } else {
-        let template_reg = abi::symbol_scratch_reg(ctx.emitter);
-        abi::emit_load_temporary_stack_slot(ctx.emitter, template_reg, 16);
-        callable_descriptor::emit_copy_descriptor_header_to_runtime(
-            ctx.emitter,
-            descriptor_reg,
-            template_reg,
+        elephc_memoir::callables::storage::emit_new_from_staged_template(
+            ctx.emitter, total_bytes, descriptor_reg, 16,
+            elephc_memoir::callables::storage::ObjectHandle::Internal,
         );
     }
     abi::emit_pop_reg(ctx.emitter, result_reg);
@@ -110,17 +102,11 @@ pub(super) fn emit_runtime_descriptor_with_called_class_capture(
 ) -> Result<()> {
     let result_reg = abi::int_result_reg(ctx.emitter);
     let descriptor_reg = abi::nested_call_reg(ctx.emitter);
-    let total_bytes = callable_descriptor::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET + 16;
+    let total_bytes = elephc_memoir::callables::layout::runtime_descriptor_bytes(1);
     materialize_called_class_id(ctx, called_class_id)?;
     abi::emit_push_reg(ctx.emitter, result_reg);
-    abi::emit_load_int_immediate(ctx.emitter, result_reg, total_bytes as i64);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_alloc");
-    ctx.emitter
-        .instruction(&format!("mov {}, {}", descriptor_reg, result_reg)); // keep the runtime callable descriptor while copying its static header
-    callable_descriptor::emit_copy_static_descriptor_to_runtime(
-        ctx.emitter,
-        descriptor_reg,
-        descriptor_label,
+    elephc_memoir::callables::storage::emit_new_from_static(
+        ctx.emitter, total_bytes, descriptor_reg, descriptor_label, elephc_memoir::callables::storage::ObjectHandle::Internal,
     );
     abi::emit_pop_reg(ctx.emitter, result_reg);
     callable_descriptor::emit_store_current_result_to_runtime_capture(

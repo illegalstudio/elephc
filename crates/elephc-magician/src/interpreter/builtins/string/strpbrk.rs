@@ -27,9 +27,9 @@ pub(in crate::interpreter) fn eval_builtin_strpbrk(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let [subject, characters] = args else { return Err(EvalStatus::RuntimeFatal) };
-    let subject = eval_expr(subject, context, scope, values)?;
-    let characters = eval_expr(characters, context, scope, values)?;
-    eval_strpbrk_result(subject, characters, context, values)
+    with_eval_operands(&[subject, characters], context, scope, values, |args, context, _, values| {
+        eval_strpbrk_result(args[0], args[1], context, values)
+    })
 }
 
 /// Returns the suffix of `subject` starting at its first byte found in `characters`, or
@@ -43,12 +43,11 @@ pub(in crate::interpreter) fn eval_strpbrk_result(
     let subject = values.string_bytes(subject)?;
     let characters = values.string_bytes(characters)?;
     if characters.is_empty() {
-        let exception = values.new_object("ValueError")?;
-        let message = values.string("strpbrk(): Argument #2 ($characters) must be a non-empty string")?;
-        let code = values.int(0)?;
-        values.construct_object(exception, vec![message, code])?;
-        context.set_pending_throw(exception);
-        return Err(EvalStatus::UncaughtThrowable);
+        return eval_throw_builtin_value_error(
+            "strpbrk(): Argument #2 ($characters) must be a non-empty string",
+            context,
+            values,
+        );
     }
     let mut set = [false; 256];
     for &byte in characters.iter() { set[byte as usize] = true; }

@@ -44,16 +44,23 @@ pub(super) fn lower_boxed_array_unshift(
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), 4);
     abi::emit_call_label(ctx.emitter, "__rt_array_merge_boxed");
     abi::emit_push_reg(ctx.emitter, result);
-    super::boxed_mutation::install_boxed_array_payload(ctx, array, 5)?;
+    super::boxed_mutation::install_boxed_array_payload(
+        ctx,
+        array,
+        elephc_memoir::ValueTag::ASSOC_ARRAY,
+    )?;
     // The merged hash now owns every copied value, so neither release below
     // can run a destructor for a value still present in the receiver.
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
     abi::emit_call_label(ctx.emitter, "__rt_decref_array");
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => ctx.emitter.instruction("ldr x0, [x0]"),               // return the new logical entry count
-        Arch::X86_64 => ctx.emitter.instruction("mov rax, QWORD PTR [rax]"),    // return the new logical entry count
-    }
+    let hash = match ctx.emitter.target.arch { Arch::AArch64 => "x0", Arch::X86_64 => "rax" };
+    elephc_memoir::hash_layout::emit_load_header_field(
+        ctx.emitter,
+        hash,
+        hash,
+        elephc_memoir::hash_layout::HeaderField::Count,
+    );
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     store_if_result(ctx, inst)
 }
@@ -136,10 +143,13 @@ fn finish_assoc_unshift(
         abi::emit_call_label(ctx.emitter, "__rt_decref_array");
     }
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);                // return the merged table's logical entry count
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => ctx.emitter.instruction("ldr x0, [x0]"),               // read the new count from the published table
-        Arch::X86_64 => ctx.emitter.instruction("mov rax, QWORD PTR [rax]"),    // read the new count from the published table
-    }
+    let hash = match ctx.emitter.target.arch { Arch::AArch64 => "x0", Arch::X86_64 => "rax" };
+    elephc_memoir::hash_layout::emit_load_header_field(
+        ctx.emitter,
+        hash,
+        hash,
+        elephc_memoir::hash_layout::HeaderField::Count,
+    );
     abi::emit_release_temporary_stack(ctx.emitter, if has_prefix { 48 } else { 32 });
     store_if_result(ctx, inst)
 }
@@ -151,13 +161,11 @@ fn validate_receiver(ctx: &mut FunctionContext<'_>, array: ValueId) -> Result<()
     let valid = ctx.next_label("array_unshift_boxed_valid");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("sub x9, x0, #4");                          // accept only packed and associative array tags
-            ctx.emitter.instruction("cmp x9, #1");                              // scalar and null cells fail before allocation
+            elephc_memoir::emit_compare_value_tag_range(ctx.emitter, "x9", "x0", elephc_memoir::ARRAY_VALUE_TAGS); // accept only packed and associative array tags
             ctx.emitter.instruction(&format!("b.ls {valid}"));                  // both array layouts use the checked merge path
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("lea r10, [rax - 4]");                      // accept only packed and associative array tags
-            ctx.emitter.instruction("cmp r10, 1");                              // scalar and null cells fail before allocation
+            elephc_memoir::emit_compare_value_tag_range(ctx.emitter, "r10", "rax", elephc_memoir::ARRAY_VALUE_TAGS); // accept only packed and associative array tags
             ctx.emitter.instruction(&format!("jbe {valid}"));                   // both array layouts use the checked merge path
         }
     }

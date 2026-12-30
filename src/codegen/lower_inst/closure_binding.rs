@@ -117,10 +117,7 @@ fn lower_scoped_bind(
     abi::emit_call_label(ctx.emitter, "__rt_closure_bind");
     // -- retain the runtime helper's capture owners and replace only immutable entry metadata --
     abi::emit_load_temporary_stack_slot(ctx.emitter, candidate, 32);
-    for offset in (0..callable_descriptor::CALLABLE_DESC_STATIC_SIZE).step_by(8) {
-        abi::emit_load_from_address(ctx.emitter, entry, candidate, offset);
-        abi::emit_store_to_address(ctx.emitter, entry, result, offset);
-    }
+    elephc_memoir::callables::storage::emit_copy_runtime_header(ctx.emitter, result, candidate, entry);
     abi::emit_release_temporary_stack(ctx.emitter, 64);
     store_if_result(ctx, inst)
 }
@@ -136,10 +133,18 @@ fn emit_object_scope_class_id(ctx: &mut FunctionContext<'_>, scope: ValueId) -> 
     abi::emit_branch_if_int_result_zero(ctx.emitter, &global);
     if ctx.value_php_type(scope)?.codegen_repr() == PhpType::Mixed {
         abi::emit_load_from_address(ctx.emitter, scratch, result, 0);
-        abi::emit_load_int_immediate(ctx.emitter, abi::tertiary_scratch_reg(ctx.emitter), 8);
+        elephc_memoir::emit_load_value_tag(
+            ctx.emitter,
+            abi::tertiary_scratch_reg(ctx.emitter),
+            elephc_memoir::ValueTag::NULL,
+        );
         ctx.emitter.instruction(&format!("cmp {scratch}, {}", abi::tertiary_scratch_reg(ctx.emitter))); // a boxed null removes the explicit class scope
         abi::emit_branch_if_equal_wide(ctx.emitter, &global);
-        abi::emit_load_int_immediate(ctx.emitter, abi::tertiary_scratch_reg(ctx.emitter), 6);
+        elephc_memoir::emit_load_value_tag(
+            ctx.emitter,
+            abi::tertiary_scratch_reg(ctx.emitter),
+            elephc_memoir::ValueTag::OBJECT,
+        );
         ctx.emitter.instruction(&format!("cmp {scratch}, {}", abi::tertiary_scratch_reg(ctx.emitter))); // every supported non-null scope is an object
         let object = ctx.next_label("closure_scope_object");
         abi::emit_branch_if_equal_wide(ctx.emitter, &object);
@@ -165,11 +170,9 @@ fn unbox_receiver_slot(ctx: &mut FunctionContext<'_>, stack_bytes: usize) {
     abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 8);
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let result = abi::int_result_reg(ctx.emitter);
-    let scratch = abi::secondary_scratch_reg(ctx.emitter);
     let valid = ctx.next_label("closure_bind_receiver_valid");
-    for tag in [6, 8] {
-        abi::emit_load_int_immediate(ctx.emitter, scratch, tag);
-        ctx.emitter.instruction(&format!("cmp {result}, {scratch}"));           // binding accepts an object payload or PHP null
+    for tag in [elephc_memoir::ValueTag::OBJECT, elephc_memoir::ValueTag::NULL] {
+        elephc_memoir::emit_compare_value_tag(ctx.emitter, result, tag);         // binding accepts an object payload or PHP null
         abi::emit_branch_if_equal_wide(ctx.emitter, &valid);
     }
     abi::emit_release_temporary_stack(ctx.emitter, stack_bytes);

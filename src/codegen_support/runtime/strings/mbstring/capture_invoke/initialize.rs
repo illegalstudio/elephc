@@ -10,6 +10,10 @@
 //! - Deferred ownership is published before status returns and survives coordinator cleanup.
 
 use super::*;
+use elephc_builtin_contract::mbstring_abi::invoke::MbCaptureReferenceInitV1;
+use elephc_memoir::reference_cells::capture_publish;
+
+const STAGED_DISCARDED: RecordOffset = RecordOffset::new(std::mem::offset_of!(MbCaptureReferenceInitV1, discarded));
 
 const NAME: &str = "__rt_mbstring_capture_initialize";
 
@@ -19,7 +23,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.label_global(NAME);
     if arm {
         emitter.instruction(&format!("cbz x2, {NAME}_invalid"));                // require the coordinator's writable sixteen-byte output
-        emitter.instruction("stp xzr, xzr, [x2]");                              // expose no writer or readiness until initialization completes
+        capture_publish::emit_initialize_output(emitter, "x2");
         emitter.instruction(&format!("cbz x0, {NAME}_invalid"));                // require this invocation's wrapped native context
         emitter.instruction("ldr x9, [x0, #8]");                                // recover borrowed capture mode and deferred ownership storage
         emitter.instruction(&format!("cbz x9, {NAME}_invalid"));                // a supplied output reference requires capture state
@@ -33,8 +37,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     } else {
         emitter.instruction("test rdx, rdx");                                   // require writable coordinator output
         emitter.instruction(&format!("jz {NAME}_invalid"));                     // reject missing output before reading host metadata
-        emitter.instruction("mov QWORD PTR [rdx], 0");                          // initialize readiness before validating the native context
-        emitter.instruction("mov QWORD PTR [rdx + 8], 0");                      // initialize optional writer ownership
+        capture_publish::emit_initialize_output(emitter, "rdx");
         emitter.instruction("test rdi, rdi");                                   // require a wrapped native host context
         emitter.instruction(&format!("jz {NAME}_invalid"));                     // reject missing context without touching the reference
         emitter.instruction("mov r10, QWORD PTR [rdi + 8]");                    // read borrowed capture state
@@ -52,22 +55,16 @@ pub(super) fn emit(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_mbstring_capture_reference_begin");
     if arm {
         emitter.instruction("ldr x9, [sp, #24]");                               // recover the coordinator's output buffer
-        emitter.instruction("ldp x10, x11, [sp]");                              // transfer readiness and writer ownership together
-        emitter.instruction("stp x10, x11, [x9]");                              // publish the writer even when old-value destruction left a throwable
+        capture_publish::emit_transfer_output(emitter, "x9");
         emitter.instruction("ldr x9, [sp, #32]");                               // recover caller-owned deferred storage
-        emitter.instruction("ldr x10, [sp, #16]");                              // transfer any overwritten reentrant PHP value
-        emitter.instruction("str x10, [x9, #8]");                               // separate its lifetime from writer and argument retirement
+        capture_publish::emit_transfer_displaced(emitter, "x9", DISCARDED, STAGED_DISCARDED);
         emitter.instruction("ldp x29, x30, [sp, #48]");                         // restore linkage without clobbering pending status
         emitter.instruction("add sp, sp, #64");                                 // retire internal result storage after transferring its owners
     } else {
         emitter.instruction("mov r10, QWORD PTR [rsp + 24]");                   // recover the coordinator's output buffer
-        for offset in [0, 8] {
-            emitter.instruction(&format!("mov r11, QWORD PTR [rsp + {offset}]"));// read readiness or its accompanying writer owner
-            emitter.instruction(&format!("mov QWORD PTR [r10 + {offset}], r11"));// publish independently of the returned pending status
-        }
+        capture_publish::emit_transfer_output(emitter, "r10");
         emitter.instruction("mov r10, QWORD PTR [rsp + 32]");                   // recover caller-owned deferred storage
-        emitter.instruction("mov r11, QWORD PTR [rsp + 16]");                   // transfer the overwritten reentrant owner
-        emitter.instruction("mov QWORD PTR [r10 + 8], r11");                    // preserve request lifetime beyond coordinator cleanup
+        capture_publish::emit_transfer_displaced(emitter, "r10", DISCARDED, STAGED_DISCARDED);
         emitter.instruction("leave");                                           // retire internal result storage while preserving status in rax
     }
     emitter.instruction("ret");                                                 // return ready/success, ready/pending, or initialization failure

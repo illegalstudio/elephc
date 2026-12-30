@@ -25,11 +25,7 @@ pub(super) fn push_owned_boxed_value(
         &PhpType::Mixed, target_ty, owner_index, emitter, ctx, data,
     );
     // The managed cell has replaced the temporary box in the cleanup ledger.
-    abi::emit_load_temporary_stack_slot(emitter, result, 16);
-    abi::emit_call_label(emitter, "__rt_decref_mixed");
-    abi::emit_pop_reg(emitter, result);
-    abi::emit_release_temporary_stack(emitter, 16);
-    abi::emit_push_reg(emitter, result);
+    elephc_memoir::reference_cells::emit_retire_box_under_pushed_cell(emitter);
 }
 
 /// Transfers a pushed value into a managed reference cell and records the invocation's cell lease.
@@ -39,11 +35,10 @@ pub(super) fn push_owned_cell(
     owner_index: usize,
     ty: &PhpType,
 ) {
-    abi::emit_load_int_immediate(
-        emitter, abi::int_arg_reg_name(emitter.target, 0),
+    elephc_memoir::reference_cells::emit_allocate_managed(
+        emitter,
         crate::codegen_support::runtime::reference_cells::payload_tag(ty),
     );
-    abi::emit_call_label(emitter, "__rt_reference_cell_new");
     let cell = abi::symbol_scratch_reg(emitter);
     abi::emit_reg_move(emitter, cell, abi::int_result_reg(emitter));
     super::store_pushed_value_to_ref_cell(emitter, cell, ty);

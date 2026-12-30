@@ -34,16 +34,14 @@ use crate::codegen_support::{abi, emit::Emitter};
 
 use super::ini_config::{branch_if_space, branch_unless_digit};
 
-/// The runtime words of the time limit: the owned directive text and its length, the armed
-/// seconds the fatal error reports, and the timer selection.
-pub(crate) const TIME_LIMIT_WORDS: [&str; 4] =
-    ["_time_limit_ptr", "_time_limit_len", "_time_limit_seconds", "_time_limit_mode"];
+use elephc_memoir::persistent_text::*;
+pub(crate) use elephc_memoir::persistent_text::TIME_LIMIT_WORDS;
 
 /// Address of the hosted-extension engine's deferral hook, `i64 hook(i32 signal)`, or zero. The
 /// `--web` entry of a program hosting extensions stores it; the handler returns when it answers
 /// nonzero, and the engine raises the signal again once the extension released its lock. Called
 /// with the negated signal, it forgets that deferral: `__rt_time_limit_arm` replaced the limit.
-pub(crate) const TIME_LIMIT_DEFER_HOOK: &str = "_time_limit_defer_hook";
+pub(crate) use elephc_memoir::persistent_text::TIME_LIMIT_DEFER_HOOK;
 
 /// The fixed pieces of php-src's timeout fatal error.
 pub(crate) const TIME_LIMIT_TEXTS: [(&str, &str); 4] = [
@@ -64,9 +62,7 @@ pub(crate) const MODE_VIRTUAL: i64 = 2;
 
 /// Appends the data directives of this module: the words and the fatal error texts.
 pub(crate) fn emit_time_limit_data(out: &mut String, target: crate::codegen_support::platform::Target) {
-    for symbol in TIME_LIMIT_WORDS.into_iter().chain([TIME_LIMIT_DEFER_HOOK]) {
-        out.push_str(&crate::codegen_support::data_section::comm_directive(symbol, 8, target));
-    }
+    elephc_memoir::persistent_text::emit_time_limit_storage(out, &target);
     for (symbol, value) in TIME_LIMIT_TEXTS {
         let escaped = value.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{escaped}\"\n"));
@@ -91,13 +87,6 @@ const A_TIMER: usize = 64;
 const A_FRAME: usize = 80;
 
 // Frame of the directive readers and writers.
-const D_NEW: usize = 8;
-const D_NEW_LEN: usize = 16;
-const D_STARTUP: usize = 24;
-const D_STARTUP_LEN: usize = 32;
-const D_OLD: usize = 40;
-const D_OLD_LEN: usize = 48;
-const D_NEGATIVE: usize = 56;
 const D_FRAME: usize = 80;
 
 // Frame of `__rt_set_time_limit`: the startup text and the decimal digits of the argument.
@@ -255,26 +244,7 @@ fn emit_set(emitter: &mut Emitter) {
     }
     let [pointer, length] = a.text;
 
-    a.note("-- the previous text: the owned copy changes hands, the startup text is copied --");
-    abi::emit_load_symbol_to_reg(a.e, t0, TIME_LIMIT_WORDS[0], 0);
-    a.bri(Cond::Eq, t0, 0, "startup");
-    a.store(t0, D_OLD);
-    abi::emit_load_symbol_to_reg(a.e, t0, TIME_LIMIT_WORDS[1], 0);
-    a.store(t0, D_OLD_LEN);
-    a.jmp("install");
-    a.label("startup");
-    a.load(pointer, D_STARTUP);
-    a.load(length, D_STARTUP_LEN);
-    a.call("__rt_str_persist");
-    a.store(pointer, D_OLD);
-    a.store(length, D_OLD_LEN);
-
-    a.label("install");
-    a.load(pointer, D_NEW);
-    a.load(length, D_NEW_LEN);
-    a.call("__rt_str_persist");
-    abi::emit_store_reg_to_symbol(a.e, pointer, TIME_LIMIT_WORDS[0], 0);
-    abi::emit_store_reg_to_symbol(a.e, length, TIME_LIMIT_WORDS[1], 0);
+    replace_time_limit(&mut a);
 
     a.note("-- strtol(): spaces, an optional sign, then decimal digits --");
     // The persisted copy is still in the text registers: reloading it from the words would
@@ -371,7 +341,7 @@ fn emit_set_time_limit(emitter: &mut Emitter) {
     let [pointer, _] = a.text;
     let ret = a.ret;
     a.mov(ret, pointer);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(a.e);
     a.li(ret, 1);
     abi::emit_frame_restore(a.e, S_FRAME);
     abi::emit_return(a.e);
@@ -385,11 +355,7 @@ fn emit_release(emitter: &mut Emitter) {
     emitter.label_global("__rt_time_limit_release");
     abi::emit_frame_prologue(emitter, 16);
     let mut a = Asm::new(emitter, "__rt_time_limit_release");
-    let block = a.ret;
-    abi::emit_load_symbol_to_reg(a.e, block, TIME_LIMIT_WORDS[0], 0);
-    a.call("__rt_heap_free_safe");
-    abi::emit_store_zero_to_symbol(a.e, TIME_LIMIT_WORDS[0], 0);
-    abi::emit_store_zero_to_symbol(a.e, TIME_LIMIT_WORDS[1], 0);
+    clear_time_limit(&mut a);
     let seconds = a.arg(0);
     a.li(seconds, 0);
     a.call("__rt_time_limit_arm");

@@ -262,11 +262,8 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_pdo_statement_constructor_ca
 
 /// Materializes the EIR void sentinel after an internal side-effect-only constructor call.
 fn emit_void_sentinel(ctx: &mut FunctionContext<'_>) {
-    abi::emit_load_int_immediate(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        RUNTIME_NULL_SENTINEL,
-    );
+    let result = abi::int_result_reg(ctx.emitter);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
 }
 
 /// Resolves PDO's effective user constructor, including private ancestor constructors retained by
@@ -325,7 +322,6 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_pdo_statement_initialize(
         &inst.operands,
         &params,
         &refs,
-        crate::codegen::lower_inst::RefArgCellLifetime::CallOnly,
     )?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);

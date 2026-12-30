@@ -776,8 +776,8 @@ fn generics_non_array_union_writes_preserve_scalars() {
 #[test]
 fn generics_string_union_offset_writes_preserve_strings() {
     assert_eq!(run(&[
-        "array<int>|string $items = 'keep'; $original = $items; $alias =& $items; $items[0] = 9; $alias[-1] = 'X'; $items['01'] = 'Y'; echo $items, '|', $original, '|', $alias; try { $items[] = 1; } catch (Error $e) { echo '|append'; } try { $items['bad'] = 1; } catch (TypeError $e) { echo '|key'; } try { $items[0] = ''; } catch (Error $e) { echo '|empty'; } echo '|', $items; $items[6] = 'Z'; echo '|', $items;",
-    ]), "9YeX|keep|9YeX|append|key|empty|9YeX|9YeX  Z");
+        "array<int>|string $items = 'keep'; $original = $items; $alias =& $items; $items[0] = 9; $alias[-1] = 'X'; $items['01'] = 'Y'; echo $items, '|', $original, '|', $alias; try { $items[] = 1; } catch (Error $e) { echo '|append'; } try { $items['bad'] = 1; } catch (TypeError $e) { echo '|key'; } try { $items[0] = ''; } catch (Error $e) { echo '|empty'; } echo '|', $items; $items[6] = 'Z'; echo '|', $items; $items = 'AB'; $items[true] = 'Q'; echo '|', $items;",
+    ]), "9YeX|keep|9YeX|append|key|empty|9YeX|9YeX  Z|AQ");
 }
 
 /// Offset writes observe replacements made by either operand before choosing receiver semantics.

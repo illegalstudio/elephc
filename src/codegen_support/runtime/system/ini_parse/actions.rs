@@ -401,7 +401,7 @@ fn adopt_heap_string(a: &mut Asm<'_>, source_slot: usize, count_slot: usize) {
     a.load(t2, count_slot);
     a.append_bytes(t0, t1, t3, t2, [t4, t5]);
     a.load(ret, source_slot);
-    a.call("__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(a.e, a.ret);
     a.load(t0, ROW);
     a.load(t1, count_slot);
     set_string(a, t0, t1, [t2, t3]);
@@ -682,7 +682,7 @@ fn runtime_value(a: &mut Asm<'_>, k: u32, n: u32) {
     let [pointer, length] = a.text;
     a.load_word(length, t0, V_B);
     a.load_word(pointer, t0, V_A);
-    a.call("__rt_str_persist");
+    elephc_memoir::strings::str_persist::emit_persist_prepared(a.e);
     a.store(pointer, LOW);
     a.store(length, HIGH);
     a.li(t2, TAG_STRING);

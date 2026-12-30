@@ -124,15 +124,15 @@ pub(crate) const K_ARRAY: i64 = 2;
 pub(crate) const K_BINARY: i64 = 3;
 
 // Runtime value tags.
-pub(super) const TAG_INT: i64 = 0;
-pub(super) const TAG_STRING: i64 = 1;
-pub(super) const TAG_FLOAT: i64 = 2;
-pub(super) const TAG_BOOL: i64 = 3;
-pub(super) const TAG_HASH: i64 = 5;
-pub(super) const TAG_NULL: i64 = 8;
+pub(super) const TAG_INT: i64 = elephc_memoir::ValueTag::INT.abi_i64();
+pub(super) const TAG_STRING: i64 = elephc_memoir::ValueTag::STRING.abi_i64();
+pub(super) const TAG_FLOAT: i64 = elephc_memoir::ValueTag::FLOAT.abi_i64();
+pub(super) const TAG_BOOL: i64 = elephc_memoir::ValueTag::BOOL.abi_i64();
+pub(super) const TAG_HASH: i64 = elephc_memoir::ValueTag::ASSOC_ARRAY.abi_i64();
+pub(super) const TAG_NULL: i64 = elephc_memoir::ValueTag::NULL.abi_i64();
 /// The payload of a boxed `null`.
-pub(super) const NULL_PAYLOAD: i64 = 0x7fff_ffff_ffff_fffe;
+pub(super) const NULL_PAYLOAD: i64 = elephc_memoir::layout::NULL_SENTINEL;
 /// The hash value type of an array of boxed or mixed values.
-pub(super) const HASH_VALUE_MIXED: i64 = 7;
+pub(super) const HASH_VALUE_MIXED: i64 = elephc_memoir::ValueTag::MIXED.abi_i64();
 /// The key length `__rt_hash_set` reads as "the key is an integer".
 pub(super) const INT_KEY: i64 = -1;

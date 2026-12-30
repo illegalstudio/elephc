@@ -27,18 +27,12 @@ pub(in crate::interpreter) fn eval_builtin_explode(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let (separator, string, limit) = match args {
-        [separator, string] => (separator, string, None),
-        [separator, string, limit] => (separator, string, Some(limit)),
-        _ => return Err(EvalStatus::RuntimeFatal),
-    };
-    let separator = eval_expr(separator, context, scope, values)?;
-    let string = eval_expr(string, context, scope, values)?;
-    let limit = match limit {
-        Some(limit) => Some(eval_expr(limit, context, scope, values)?),
-        None => None,
-    };
-    eval_explode_result(separator, string, limit, values)
+    if !(2..=3).contains(&args.len()) {
+        return Err(EvalStatus::RuntimeFatal);
+    }
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, _, _, values| {
+        eval_explode_declared_values_result(operands, values)
+    })
 }
 
 /// Splits one PHP byte string into an indexed array using a non-empty separator.

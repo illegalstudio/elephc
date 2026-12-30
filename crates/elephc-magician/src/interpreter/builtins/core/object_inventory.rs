@@ -10,7 +10,7 @@
 //! - Eval storage markers and native storage markers are checked on their respective paths.
 
 use super::super::super::*;
-use super::super::collection_builder::EvalArrayBuilder;
+use super::super::collection_builder::{EvalArrayBuilder, with_collection_cells};
 use super::super::{eval_runtime_property_access_metadata, eval_runtime_string_array_to_vec};
 use std::collections::HashSet;
 
@@ -74,7 +74,9 @@ pub(super) fn eval_get_mangled_object_vars(
         storage_names.insert(entry.storage.clone());
         let shared_native_owner = if !entry.native {
             match native_class.as_deref() {
-                Some(class) => eval_runtime_property_access_metadata(class, &entry.storage, result.values())?
+                Some(class) => result.with_values(|values| {
+                    eval_runtime_property_access_metadata(class, &entry.storage, values)
+                })?
                     .filter(|(_, visibility, is_static)| *visibility != EvalVisibility::Private && !is_static)
                     .map(|(owner, _, _)| owner),
                 None => None,
@@ -82,8 +84,10 @@ pub(super) fn eval_get_mangled_object_vars(
         } else { None };
         let access_scope = shared_native_owner.as_deref().unwrap_or(&entry.owner);
         let initialized = if entry.native || shared_native_owner.is_some() {
-            eval_with_native_bridge_scope(access_scope, context, result.values(), |values| {
-                values.property_is_initialized(*object, &entry.storage)
+            result.with_values(|values| {
+                eval_with_native_bridge_scope(access_scope, context, values, |values| {
+                    values.property_is_initialized(*object, &entry.storage)
+                })
             })?
         } else {
             context.dynamic_property_is_initialized(identity, &entry.storage)
@@ -104,12 +108,15 @@ pub(super) fn eval_get_mangled_object_vars(
             })
         })?;
     }
-    let property_count = result.values().object_property_len(*object)?;
+    let property_count = result.with_values(|values| values.object_property_len(*object))?;
     for position in 0..property_count {
-        let key = result.values().object_property_iter_key(*object, position)?;
-        let bytes = result.values().string_bytes(key);
-        result.values().release(key)?;
-        let name = String::from_utf8(bytes?).map_err(|_| EvalStatus::RuntimeFatal)?;
+        let bytes = result.with_values(|values| {
+            let key = values.object_property_iter_key(*object, position)?;
+            crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+                key, values, RuntimeValueOps::string_bytes, RuntimeValueOps::release,
+            )
+        })?;
+        let name = String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
         if storage_names.insert(name.clone()) {
             result.string(&name, |values| values.property_get(*object, &name))?;
         }
@@ -145,10 +152,11 @@ fn collect_native_entries(
         chain.push(name);
     }
     for name in chain.into_iter().rev() {
-        let names = values.reflection_property_names(&name)?;
-        let decoded = eval_runtime_string_array_to_vec(names, values);
-        values.release(names)?;
-        for property in decoded? {
+        let decoded = with_collection_cells(values, |values, owners| {
+            let names = owners.stage(values.reflection_property_names(&name)?);
+            eval_runtime_string_array_to_vec(names.borrowed(), values)
+        })?;
+        for property in decoded {
             let Some((owner, visibility, is_static)) =
                 eval_runtime_property_access_metadata(&name, &property, values)?
             else { continue; };
@@ -169,12 +177,11 @@ fn native_parent_name(
     name: &str,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<String>, EvalStatus> {
-    let class = values.string(name)?;
-    let parent = values.parent_class_name(class);
-    values.release(class)?;
-    let parent = parent?;
-    let bytes = values.string_bytes(parent);
-    values.release(parent)?;
-    let name = String::from_utf8(bytes?).map_err(|_| EvalStatus::RuntimeFatal)?;
-    Ok((!name.is_empty()).then_some(name))
+    with_collection_cells(values, |values, owners| {
+        let class = owners.stage(values.string(name)?);
+        let parent = owners.stage(values.parent_class_name(class.borrowed())?);
+        let bytes = values.string_bytes(parent.borrowed())?;
+        let name = String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
+        Ok((!name.is_empty()).then_some(name))
+    })
 }

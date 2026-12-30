@@ -21,7 +21,7 @@ pub(super) fn evaluate(
         | EvalExpr::ArrayGet { .. }) { return Ok(None); }
     let (object, nullsafe) = receiver(arg).ok_or(EvalStatus::RuntimeFatal)?;
     let Some(object) = evaluate_receiver(object, context, scope, values)? else { return Ok(Some(true)); };
-    let result = (|| {
+    let result = with_consumed_eval_cell(object, context, values, |object, context, values| {
         if nullsafe && values.is_null(object)? { return Ok(true); }
         match arg {
             EvalExpr::PropertyGet { property, .. } | EvalExpr::NullsafePropertyGet { property, .. } =>
@@ -32,20 +32,19 @@ pub(super) fn evaluate(
             }
             EvalExpr::ArrayGet { index, .. } => {
                 let index = eval_owned_expr(index, context, scope, values)?;
-                let result = if values.type_tag(object)? == EVAL_TAG_OBJECT {
-                    super::eval_array_access_empty_result(object, index, context, values)
-                } else {
-                    values.array_get(object, index)
-                        .and_then(|value| empty_value(value, context, values))
-                };
-                let cleanup = release_expr_result(index, context, values);
-                result.and_then(|result| cleanup.map(|()| result))
+                with_consumed_eval_cell(index, context, values, |index, context, values| {
+                    if values.type_tag(object)? == EVAL_TAG_OBJECT {
+                        super::eval_array_access_empty_result(object, index, context, values)
+                    } else {
+                        values.array_get(object, index)
+                            .and_then(|value| empty_value(value, context, values))
+                    }
+                })
             }
             _ => Err(EvalStatus::RuntimeFatal),
         }
-    })();
-    let cleanup = release_expr_result(object, context, values);
-    result.and_then(|result| cleanup.map(|()| Some(result)))
+    });
+    result.map(Some)
 }
 
 /// Finds only postfix receivers, keeping keys and arguments outside the chain's structure.
@@ -75,7 +74,7 @@ fn evaluate_receiver(
         return eval_owned_expr(expr, context, scope, values).map(Some);
     };
     let Some(object) = evaluate_receiver(object, context, scope, values)? else { return Ok(None); };
-    let result = (|| {
+    with_eval_cell_replacement(object, context, values, |object, context, values| {
         if nullsafe && values.is_null(object)? { return Ok(None); }
         let result = match expr {
             EvalExpr::PropertyGet { property, .. } | EvalExpr::NullsafePropertyGet { property, .. } =>
@@ -86,8 +85,9 @@ fn evaluate_receiver(
             }
             EvalExpr::ArrayGet { index, .. } => {
                 let index = eval_owned_expr(index, context, scope, values)?;
-                let result = eval_array_get_result(object, index, context, values);
-                finish_eval_argument_values(result, [index], context, values)
+                return with_eval_cell_replacement(index, context, values, |index, context, values| {
+                    eval_array_get_result(object, index, context, values).map(Some)
+                });
             }
             EvalExpr::MethodCall { method, args, .. } | EvalExpr::NullsafeMethodCall { method, args, .. } =>
                 with_eval_object_method_arguments(args, object, method, context, scope, values, |args, context, _, values| {
@@ -102,15 +102,6 @@ fn evaluate_receiver(
             EvalExpr::DynamicCall { args, .. } => eval_dynamic_call_with_callback(object, args, context, scope, values),
             _ => Err(EvalStatus::RuntimeFatal),
         };
-        result.and_then(|value| if value.is_borrowed() { values.retain(value) } else { Ok(value) }).map(Some)
-    })();
-    let cleanup = release_expr_result(object, context, values);
-    match (result, cleanup) {
-        (Ok(value), Ok(())) => Ok(value),
-        (Err(status), _) => Err(status),
-        (Ok(value), Err(status)) => {
-            if let Some(value) = value { let _ = release_expr_result(value, context, values); }
-            Err(status)
-        }
-    }
+        result.map(Some)
+    })
 }

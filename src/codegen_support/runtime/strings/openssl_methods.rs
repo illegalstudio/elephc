@@ -91,7 +91,7 @@ fn emit_openssl_get_cipher_methods(emitter: &mut Emitter) {
     emitter.instruction("b.lt __rt_openssl_methods_empty");                     // failed bridge yields the empty list
     emitter.instruction("add x9, sp, #4096");                                   // address the state area after the bridge call
     emitter.instruction("str x0, [x9, #8]");                                    // retain method count across array allocation
-    emitter.instruction("mov x1, #16");                                         // string array element size = ptr + len
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     abi::emit_call_label(emitter, "__rt_array_new");
     emitter.instruction("add x9, sp, #4096");                                   // address the state area after array allocation
     emitter.instruction("str x0, [x9, #16]");                                   // save the result array across pushes
@@ -101,7 +101,7 @@ fn emit_openssl_get_cipher_methods(emitter: &mut Emitter) {
 
     emitter.label("__rt_openssl_methods_empty");
     emitter.instruction("mov x0, #0");                                          // create an empty string array on bridge failure
-    emitter.instruction("mov x1, #16");                                         // string array element size = ptr + len
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     abi::emit_call_label(emitter, "__rt_array_new");
     emitter.instruction("b __rt_openssl_methods_done");                         // return the empty array
 
@@ -163,7 +163,9 @@ fn emit_openssl_get_cipher_methods_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // negative values are stable bridge failures
     emitter.instruction("js __rt_openssl_methods_empty_linux_x86_64");          // failed bridge yields the empty list
     emitter.instruction("mov edi, eax");                                        // initial array capacity = method count
-    emitter.instruction("mov esi, 16");                                         // string array element size = ptr + len
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     abi::emit_call_label(emitter, "__rt_array_new");
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save result array across pushes
     emitter.instruction("lea r10, [rbp - 4144]");                               // packed-name buffer start
@@ -172,7 +174,9 @@ fn emit_openssl_get_cipher_methods_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_openssl_methods_empty_linux_x86_64");
     emitter.instruction("xor edi, edi");                                        // create an empty string array on bridge failure
-    emitter.instruction("mov esi, 16");                                         // string array element size = ptr + len
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     abi::emit_call_label(emitter, "__rt_array_new");
     emitter.instruction("jmp __rt_openssl_methods_done_linux_x86_64");          // return the empty array
 

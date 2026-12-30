@@ -54,7 +54,7 @@
 /// One typed, normalized directive default value as `opcache_get_configuration()`
 /// reports it. The variants cover exactly the reported PHP scalar shapes.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum DirectiveValue {
+pub enum DirectiveValue<'a> {
     /// A PHP boolean (`OnUpdateBool` directive), reported as `true`/`false`.
     Bool(bool),
     /// A PHP integer (counts, byte sizes, bitmasks), reported as an `int`.
@@ -62,7 +62,7 @@ pub enum DirectiveValue {
     /// A PHP float (`opcache.max_wasted_percentage`, `opcache.jit_prof_threshold`).
     Float(f64),
     /// A PHP string directive (paths, `opcache.jit` mode, empty defaults).
-    Str(&'static str),
+    Str(&'a str),
 }
 
 /// The OPcache product name reported under `['version']['opcache_product_name']`,
@@ -91,7 +91,7 @@ pub fn opcache_version_string(version_id: u32) -> &'static str {
 /// differs before 8.5; `opcache.jit_max_trace_length` is absent before 8.3;
 /// `opcache.file_cache_read_only` is present only from 8.5; and
 /// `opcache.jit_prof_threshold` is reported as an INT before 8.3 (see [`JIT_PROF_THRESHOLD`]).
-pub fn opcache_directives(version_id: u32) -> Vec<(&'static str, DirectiveValue)> {
+pub fn opcache_directives(version_id: u32) -> Vec<(&'static str, DirectiveValue<'static>)> {
     use DirectiveValue::{Bool, Float, Int, Str};
 
     // Per-version default flips (see the OPCACHE_DIRECTIVE_MATRIX delta summary).
@@ -107,7 +107,7 @@ pub fn opcache_directives(version_id: u32) -> Vec<(&'static str, DirectiveValue)
         Float(0.005)
     };
 
-    let mut directives: Vec<(&'static str, DirectiveValue)> = Vec::with_capacity(54);
+    let mut directives: Vec<(&'static str, DirectiveValue<'static>)> = Vec::with_capacity(54);
     directives.push(("opcache.enable", Bool(true)));
     directives.push(("opcache.enable_cli", Bool(false)));
     directives.push(("opcache.use_cwd", Bool(true)));
@@ -924,10 +924,7 @@ pub fn ini_override_warnings(version_id: u32, overrides: &[(String, String)]) ->
 ///   range (see [`parse_ini_max_wasted_percentage`]); every other float directive
 ///   (`opcache.jit_prof_threshold`) is read with `zend_strtod` LEADING-PREFIX semantics and
 ///   therefore NEVER fails (see [`parse_ini_float_prefix`]).
-/// - Str: taken verbatim. Because `DirectiveValue::Str` holds a `&'static str` (the table's
-///   defaults are static), a user override — which is not static — is intern-leaked once with
-///   `Box::leak`. The compiler is a short-lived one-shot process and the number of `--ini`
-///   string overrides is tiny, so this leak is bounded and deliberate.
+/// - String overrides borrow their scanner input. Defaults remain static.
 /// - `opcache.jit` is the one VALIDATED string directive: php-src's `OnUpdateJit` handler parses
 ///   the value before storing it and refuses the store on a parse failure, so an invalid spelling
 ///   leaves both `ini_get('opcache.jit')` and `opcache_get_configuration()` reporting the compiled
@@ -936,7 +933,7 @@ pub fn ini_override_warnings(version_id: u32, overrides: &[(String, String)]) ->
 ///   predicate; note that the engine's `kind`/`opt_level`/`opt_flags` are NOT simply reset by the
 ///   rejection — see [`effective_jit_config`].
 #[allow(dead_code)]
-pub fn parse_ini_override(name: &str, raw: &str, base: &DirectiveValue) -> Option<DirectiveValue> {
+pub fn parse_ini_override<'a>(name: &str, raw: &'a str, base: &DirectiveValue<'_>) -> Option<DirectiveValue<'a>> {
     // php-src's INI SCANNER rewrites the boolean-alias barewords before any handler runs, for
     // every directive type. Doing it here — once, ahead of the dispatch — is what keeps the
     // typed value and the `ini_get` string (which re-applies the same rewrite in
@@ -970,8 +967,8 @@ pub fn parse_ini_override(name: &str, raw: &str, base: &DirectiveValue) -> Optio
             if name == JIT_DIRECTIVE && parse_jit_mode(raw).is_none() {
                 return None;
             }
-            let leaked: &'static str = Box::leak(raw.to_string().into_boxed_str());
-            Some(DirectiveValue::Str(leaked))
+
+            Some(DirectiveValue::Str(raw))
         }
     }
 }
@@ -1116,10 +1113,10 @@ fn parse_ini_float_prefix(raw: &str) -> f64 {
 /// `effective_directive_ini_string` — `ini_get`). With no overrides it is byte-identical to
 /// `opcache_directives`.
 #[allow(dead_code)]
-pub fn effective_opcache_directives(
+pub fn effective_opcache_directives<'a>(
     version_id: u32,
-    overrides: &[(String, String)],
-) -> Vec<(&'static str, DirectiveValue)> {
+    overrides: &'a [(String, String)],
+) -> Vec<(&'static str, DirectiveValue<'a>)> {
     let mut directives = opcache_directives(version_id);
     if overrides.is_empty() {
         return directives;
@@ -1832,11 +1829,11 @@ mod tests {
     /// as 16. On 8.3+ the same overrides yield the untruncated float.
     #[test]
     fn jit_prof_threshold_override_truncates_only_in_the_82_profile() {
-        let parse82 = |raw: &str| parse_ini_override(JIT_PROF_THRESHOLD, raw, &base(80200, JIT_PROF_THRESHOLD));
+        let parse82 = |raw| parse_ini_override(JIT_PROF_THRESHOLD, raw, &base(80200, JIT_PROF_THRESHOLD));
         for (raw, expected) in [("2.7", 2i64), ("0.5", 0), ("-1.9", -1), ("0x10", 0), ("abc", 0)] {
             assert_eq!(parse82(raw), Some(DirectiveValue::Int(expected)), "8.2 {raw}");
         }
-        let parse85 = |raw: &str| parse_ini_override(JIT_PROF_THRESHOLD, raw, &base(80500, JIT_PROF_THRESHOLD));
+        let parse85 = |raw| parse_ini_override(JIT_PROF_THRESHOLD, raw, &base(80500, JIT_PROF_THRESHOLD));
         assert_eq!(parse85("2.7"), Some(DirectiveValue::Float(2.7)));
         assert_eq!(parse85("0x10"), Some(DirectiveValue::Float(0.0)));
     }
@@ -1894,7 +1891,7 @@ mod tests {
     #[test]
     fn max_accelerated_files_uses_atoi_not_the_quantity_parser() {
         let files = base(80500, MAX_ACCELERATED_FILES);
-        let parse = |raw: &str| parse_ini_override(MAX_ACCELERATED_FILES, raw, &files);
+        let parse = |raw| parse_ini_override(MAX_ACCELERATED_FILES, raw, &files);
         assert_eq!(parse("8K"), None, "atoi reads 8, below the 200 floor");
         assert_eq!(parse("0x1000"), None, "atoi reads 0, below the 200 floor");
         // A suffix on an IN-RANGE leading run is simply dropped.
@@ -2100,7 +2097,7 @@ mod tests {
     }
 
     /// Resolves a directive's default typed value for a version by name (test helper).
-    fn base(version: u32, key: &str) -> DirectiveValue {
+    fn base(version: u32, key: &str) -> DirectiveValue<'static> {
         opcache_directives(version)
             .into_iter()
             .find(|(name, _)| *name == key)
@@ -2398,7 +2395,7 @@ mod tests {
     #[test]
     fn parse_ini_override_memory_consumption_mib_semantics() {
         let mem = base(80500, "opcache.memory_consumption");
-        let parse = |raw: &str| parse_ini_override("opcache.memory_consumption", raw, &mem);
+        let parse = |raw| parse_ini_override("opcache.memory_consumption", raw, &mem);
         assert_eq!(
             parse("256"),
             Some(DirectiveValue::Int(268_435_456)),
@@ -2433,6 +2430,9 @@ mod tests {
     /// takes the raw override verbatim.
     #[test]
     fn parse_ini_override_float_and_string() {
+        let raw = String::from("cache-path");
+        let Some(DirectiveValue::Str(value)) = parse_ini_override("opcache.file_cache", &raw, &DirectiveValue::Str("")) else { panic!("expected borrowed path") };
+        assert!(std::ptr::eq(value, raw.as_str()));
         let pct = base(80500, "opcache.max_wasted_percentage");
         // In range: divided by 100 into the normalized fraction.
         assert_eq!(
@@ -2496,7 +2496,7 @@ mod tests {
     #[test]
     fn max_wasted_percentage_uses_atoi_truncation() {
         let pct = base(80500, "opcache.max_wasted_percentage");
-        let parse = |raw: &str| parse_ini_override("opcache.max_wasted_percentage", raw, &pct);
+        let parse = |raw| parse_ini_override("opcache.max_wasted_percentage", raw, &pct);
         // Truncating reads (verified: 2.5 → 0.02, 1.9 → 0.01, 50.9 → 0.5, 3e1 → 0.03).
         assert_eq!(parse("2.5"), Some(DirectiveValue::Float(0.02)));
         assert_eq!(parse("1.9"), Some(DirectiveValue::Float(0.01)));
@@ -2520,7 +2520,7 @@ mod tests {
     #[test]
     fn plain_float_uses_strtod_prefix() {
         let threshold = base(80500, "opcache.jit_prof_threshold");
-        let parse = |raw: &str| parse_ini_override("opcache.jit_prof_threshold", raw, &threshold);
+        let parse = |raw| parse_ini_override("opcache.jit_prof_threshold", raw, &threshold);
         assert_eq!(parse("0.5"), Some(DirectiveValue::Float(0.5)));
         assert_eq!(parse("1e-3"), Some(DirectiveValue::Float(0.001)));
         assert_eq!(parse("3"), Some(DirectiveValue::Float(3.0)));
@@ -2710,12 +2710,13 @@ mod tests {
             opcache_directives(80500)
         );
 
-        let value = |directives: &[(&'static str, DirectiveValue)], key: &str| {
+        /// Read a value without extending the override lifetime.
+        fn value<'a>(directives: &[(&str, DirectiveValue<'a>)], key: &str) -> Option<DirectiveValue<'a>> {
             directives
                 .iter()
                 .find(|(name, _)| *name == key)
                 .map(|(_, v)| *v)
-        };
+        }
 
         let overrides = vec![
             ("opcache.enable_cli".to_string(), "1".to_string()),
@@ -2939,12 +2940,13 @@ mod tests {
 
         let bad = vec![("opcache.jit".to_string(), "garbage".to_string())];
         // The reported directive value falls back to the compiled default…
-        let value = |version: u32, overrides: &[(String, String)]| {
+        /// Read the effective JIT setting for this input.
+        fn value(version: u32, overrides: &[(String, String)]) -> Option<DirectiveValue<'_>> {
             effective_opcache_directives(version, overrides)
                 .into_iter()
                 .find(|(name, _)| *name == "opcache.jit")
                 .map(|(_, v)| v)
-        };
+        }
         assert_eq!(value(80500, &bad), Some(DirectiveValue::Str("disable")));
         assert_eq!(value(80200, &bad), Some(DirectiveValue::Str("tracing")));
         // …and so does the raw INI string.

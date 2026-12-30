@@ -27,9 +27,9 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
     emitter.label_global(label);
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("ldr x1, [x0]");                                // x1 = element count from the array header
-            emitter.instruction("lsl x1, x1, #3");                              // x1 = payload size in bytes (8-byte slots)
-            emitter.instruction("add x0, x0, #24");                             // x0 = first payload slot, past the array header
+            elephc_memoir::values::packed_slots::emit_packed_sort_range(
+                emitter, "x0", "x1", "x0", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
             emitter.instruction("mov x2, #8");                                  // element size in bytes
             abi::emit_symbol_address(emitter, "x3", thunk);
             emitter.instruction("mov x4, #0");                                  // no user comparator for a plain sort
@@ -37,9 +37,9 @@ pub fn emit_sort_int(emitter: &mut Emitter, reverse: bool) {
             emitter.instruction("b __rt_merge_sort");                           // tail-call the shared stable merge sort
         }
         Arch::X86_64 => {
-            emitter.instruction("mov rsi, QWORD PTR [rdi]");                    // rsi = element count from the array header
-            emitter.instruction("shl rsi, 3");                                  // rsi = payload size in bytes (8-byte slots)
-            emitter.instruction("add rdi, 24");                                 // rdi = first payload slot, past the array header
+            elephc_memoir::values::packed_slots::emit_packed_sort_range(
+                emitter, "rdi", "rsi", "rdi", elephc_memoir::values::packed_slots::PackedSlotWidth::Word,
+            );
             emitter.instruction("mov edx, 8");                                  // element size in bytes
             abi::emit_symbol_address(emitter, "rcx", thunk);
             emitter.instruction("xor r8d, r8d");                                // no user comparator for a plain sort

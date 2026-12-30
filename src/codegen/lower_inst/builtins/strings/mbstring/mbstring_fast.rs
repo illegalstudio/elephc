@@ -12,6 +12,8 @@
 //! - Every fallback stores its result through the same `store_if_result()` path, so the fast
 //!   and bridge branches converge on one SSA destination.
 
+use elephc_memoir::values::result_projection;
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use super::*;
 use elephc_builtin_contract::RuntimeBuiltinId;
 
@@ -442,16 +444,14 @@ fn try_lower_ord(
             ctx.emitter.instruction(&format!("cbz x2, {fallback}"));            // an empty subject raises the bridge's ValueError
             ctx.emitter.instruction("ldrb w1, [x1]");                           // the first ASCII byte is the codepoint
             ctx.emitter.instruction("mov x2, xzr");                             // integer payloads have no high word
-            ctx.emitter.instruction("mov x0, xzr");                             // runtime tag 0 = integer
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word64);
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("test rdx, rdx");                           // is the subject empty?
             ctx.emitter.instruction(&format!("jz {fallback}"));                 // an empty subject raises the bridge's ValueError
             ctx.emitter.instruction("movzx edi, BYTE PTR [rax]");               // the first ASCII byte is the codepoint
             ctx.emitter.instruction("xor esi, esi");                            // integer payloads have no high word
-            ctx.emitter.instruction("xor eax, eax");                            // runtime tag 0 = integer
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::INT, TagWidth::Word32);
         }
     }
     finish_fast_path(ctx, inst, operation, fallback)
@@ -532,7 +532,7 @@ pub(super) fn lower_position_int(
         (false, None)
     };
     super::lower_mbstring_impl(ctx, inst, source, false)?;
-    emit_unbox_boxed_int(ctx);
+    result_projection::emit_unbox_boxed_int(ctx.emitter);
     if let Some(done) = done {
         ctx.emitter.label(&done);
     }
@@ -549,7 +549,7 @@ pub(super) fn lower_ord_int(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
         && ctx.value_php_type(inst.operands[0])?.codegen_repr() == PhpType::Str;
     if !fast {
         super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbOrd, false)?;
-        emit_unbox_boxed_int(ctx);
+        result_projection::emit_unbox_boxed_int(ctx.emitter);
         store_if_result(ctx, inst)?;
         return Ok(());
     }
@@ -572,7 +572,7 @@ pub(super) fn lower_ord_int(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&fallback);
     super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbOrd, false)?;
-    emit_unbox_boxed_int(ctx);
+    result_projection::emit_unbox_boxed_int(ctx.emitter);
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)?;
     Ok(())
@@ -618,16 +618,10 @@ fn try_lower_string_setting_bool(
     // The setting functions return bool|string, so the accepted boolean becomes one Mixed cell.
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x1, x0");                              // pass the boolean payload
-            ctx.emitter.instruction("mov x2, xzr");                             // boolean payloads have no high word
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = boolean
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_scalar(ctx.emitter, elephc_memoir::ValueTag::BOOL);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the boolean payload
-            ctx.emitter.instruction("xor esi, esi");                            // boolean payloads have no high word
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 = boolean
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_scalar_with_width(ctx.emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word32);
         }
     }
     abi::emit_jump(ctx.emitter, &done);
@@ -675,16 +669,10 @@ fn try_lower_substitute_character(
     // The setting functions return bool|string, so the accepted boolean becomes one Mixed cell.
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x1, x0");                              // pass the boolean payload
-            ctx.emitter.instruction("mov x2, xzr");                             // boolean payloads have no high word
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = boolean
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_scalar(ctx.emitter, elephc_memoir::ValueTag::BOOL);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the boolean payload
-            ctx.emitter.instruction("xor esi, esi");                            // boolean payloads have no high word
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 = boolean
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_scalar_with_width(ctx.emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word32);
         }
     }
     abi::emit_jump(ctx.emitter, &done);
@@ -805,14 +793,24 @@ fn try_lower_ereg_search_pos(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
             ctx.emitter.instruction(&format!("b.lt {fallback}_pop"));           // bridge preserves unexpected diagnostics
             ctx.emitter.instruction(&format!("cbz w0, {no_match}_pop"));        // no retained match returns false
             ctx.emitter.instruction("mov x0, #2");                              // the result carries start and length
-            ctx.emitter.instruction("mov x1, #8");                              // indexed int slots are eight bytes
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
             ctx.emitter.instruction("ldr x9, [sp]");                            // load the match start
-            ctx.emitter.instruction("str x9, [x0, #24]");                       // append the match start
+            elephc_memoir::values::packed_slots::emit_store_packed_word(
+                ctx.emitter,
+                "x0",
+                "x9",
+                0,
+            );
             ctx.emitter.instruction("ldr x9, [sp, #8]");                        // load the match length
-            ctx.emitter.instruction("str x9, [x0, #32]");                       // append the match length
+            elephc_memoir::values::packed_slots::emit_store_packed_word(
+                ctx.emitter,
+                "x0",
+                "x9",
+                1,
+            );
             ctx.emitter.instruction("mov x9, #2");                              // publish both integer elements
-            ctx.emitter.instruction("str x9, [x0]");                            // set the logical array length
+            elephc_memoir::values::packed_slots::emit_publish_length(ctx.emitter, "x0", "x9"); // set the logical array length
             ctx.emitter.instruction("add sp, sp, #32");                         // release the output slots
             crate::codegen::emit_box_current_owned_value_as_mixed(
                 ctx.emitter,
@@ -836,13 +834,27 @@ fn try_lower_ereg_search_pos(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
             ctx.emitter.instruction(&format!("js {fallback}_pop"));             // bridge preserves unexpected diagnostics
             ctx.emitter.instruction(&format!("jz {no_match}_pop"));             // no retained match returns false
             ctx.emitter.instruction("mov rdi, 2");                              // the result carries start and length
-            ctx.emitter.instruction("mov rsi, 8");                              // indexed int slots are eight bytes
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
             ctx.emitter.instruction("mov r10, QWORD PTR [rsp]");                // load the match start
-            ctx.emitter.instruction("mov QWORD PTR [rax + 24], r10");           // append the match start
+            elephc_memoir::values::packed_slots::emit_store_packed_word(
+                ctx.emitter,
+                "rax",
+                "r10",
+                0,
+            );
             ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 8]");            // load the match length
-            ctx.emitter.instruction("mov QWORD PTR [rax + 32], r10");           // append the match length
-            ctx.emitter.instruction("mov QWORD PTR [rax], 2");                  // publish both integer elements
+            elephc_memoir::values::packed_slots::emit_store_packed_word(
+                ctx.emitter,
+                "rax",
+                "r10",
+                1,
+            );
+            elephc_memoir::values::packed_slots::emit_publish_length_immediate(
+                ctx.emitter,
+                "rax",
+                2,
+            );
             ctx.emitter.instruction("add rsp, 32");                             // release the output slots
             crate::codegen::emit_box_current_owned_value_as_mixed(
                 ctx.emitter,
@@ -894,7 +906,7 @@ fn try_lower_ereg_search_regs(
             ctx.emitter.instruction(&format!("b.lt {fallback}_pop"));           // bridge preserves unexpected diagnostics
             ctx.emitter.instruction(&format!("cbz w0, {no_match}_pop"));        // no match returns false
             ctx.emitter.instruction("mov x0, #1");                              // the result carries one match
-            ctx.emitter.instruction("mov x1, #16");                             // string slots carry pointer and length
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
             ctx.emitter.instruction("ldr x1, [sp]");                            // load the borrowed match pointer
             ctx.emitter.instruction("ldr x2, [sp, #8]");                        // load the borrowed match length
@@ -922,7 +934,7 @@ fn try_lower_ereg_search_regs(
             ctx.emitter.instruction(&format!("js {fallback}_pop"));             // bridge preserves unexpected diagnostics
             ctx.emitter.instruction(&format!("jz {no_match}_pop"));             // no match returns false
             ctx.emitter.instruction("mov rdi, 1");                              // the result carries one match
-            ctx.emitter.instruction("mov rsi, 16");                             // string slots carry pointer and length
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
             abi::emit_call_label(ctx.emitter, "__rt_array_new");
             ctx.emitter.instruction("mov rdi, rax");                            // append into the new array
             ctx.emitter.instruction("mov rsi, QWORD PTR [rsp]");                // load the borrowed match pointer
@@ -1037,7 +1049,7 @@ pub(super) fn lower_setting_int(
     }
     ctx.emitter.label(&fallback);
     super::lower_mbstring_impl(ctx, inst, source, false)?;
-    emit_unbox_boxed_int(ctx);
+    result_projection::emit_unbox_boxed_int(ctx.emitter);
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)?;
     Ok(())
@@ -1067,19 +1079,7 @@ fn try_lower_output_handler(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     load_string_arg_to_regs(ctx, inst, 0, "mb_output_handler", pointer, length)?;
     // UTF-8 to UTF-8 output handling is value-preserving, so return the borrowed subject
     // with one retained reference instead of copying its bytes.
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("stp x1, x2, [sp, #-16]!");                 // preserve the returned string pair across the retain
-            ctx.emitter.instruction("mov x0, x1");                              // pass the string payload to the retain helper
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
-            ctx.emitter.instruction("ldp x1, x2, [sp], #16");                   // restore the retained string pair
-        }
-        Arch::X86_64 => {
-            abi::emit_push_reg_pair(ctx.emitter, "rax", "rdx");               // preserve the returned string pair across the retain
-            abi::emit_call_label(ctx.emitter, "__rt_incref");
-            abi::emit_pop_reg_pair(ctx.emitter, "rax", "rdx");                // restore the retained string pair
-        }
-    }
+    result_projection::emit_retain_string_result(ctx.emitter);
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&fallback);
     super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbOutputHandler, false)?;
@@ -1196,16 +1196,10 @@ pub(super) fn lower_detect_order_single(
     } else {
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
-                ctx.emitter.instruction("mov x1, x0");                          // pass the boolean payload
-                ctx.emitter.instruction("mov x2, xzr");                         // boolean payloads have no high word
-                ctx.emitter.instruction("mov x0, #3");                          // runtime tag 3 = boolean
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+                mixed_boxing::emit_scalar(ctx.emitter, elephc_memoir::ValueTag::BOOL);
             }
             Arch::X86_64 => {
-                ctx.emitter.instruction("mov rdi, rax");                        // pass the boolean payload
-                ctx.emitter.instruction("xor esi, esi");                        // boolean payloads have no high word
-                ctx.emitter.instruction("mov eax, 3");                          // runtime tag 3 = boolean
-                abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+                mixed_boxing::emit_scalar_with_width(ctx.emitter, elephc_memoir::ValueTag::BOOL, TagWidth::Word32);
             }
         }
     }
@@ -1335,7 +1329,7 @@ pub(super) fn lower_detect_encoding_len(
         && ctx.value_php_type(inst.operands[0])?.codegen_repr() == PhpType::Str;
     if !fast {
         super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbDetectEncoding, false)?;
-        emit_boxed_string_length(ctx);
+        result_projection::emit_boxed_string_length(ctx.emitter);
         store_if_result(ctx, inst)?;
         return Ok(());
     }
@@ -1367,7 +1361,7 @@ pub(super) fn lower_chr_len(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
         && super::explicit_utf8_encoding(ctx, inst.operands[1])?;
     if !fast {
         super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbChr, false)?;
-        emit_boxed_string_length(ctx);
+        result_projection::emit_boxed_string_length(ctx.emitter);
         store_if_result(ctx, inst)?;
         return Ok(());
     }
@@ -1508,31 +1502,10 @@ pub(super) fn lower_strimwidth_len(
     }
     ctx.emitter.label(&fallback);
     super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbStrimwidth, false)?;
-    emit_string_length_and_release(ctx);
+    result_projection::emit_string_length_and_release(ctx.emitter);
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)?;
     Ok(())
-}
-
-/// Releases a native string pair after moving its length into the integer result register.
-fn emit_string_length_and_release(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("sub sp, sp, #32");                         // reserve the string pair across the release
-            ctx.emitter.instruction("stp x1, x2, [sp, #0]");                    // save the produced string pointer and length
-            ctx.emitter.instruction("mov x0, x1");                              // pass the produced string to the uniform release
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // return the measured string length
-            ctx.emitter.instruction("add sp, sp, #32");                         // release the measurement frame
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("sub rsp, 32");                             // reserve the string length across the release
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rdx");                // save the produced string length
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // return the measured string length
-            ctx.emitter.instruction("add rsp, 32");                             // release the measurement frame
-        }
-    }
 }
 
 /// Moves a native string pair's length into the integer result register.
@@ -1558,7 +1531,7 @@ pub(super) fn lower_convert_encoding_len(
         && ctx.value_php_type(inst.operands[0])?.codegen_repr() == PhpType::Str;
     if !fast {
         super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbConvertEncoding, false)?;
-        emit_boxed_string_length(ctx);
+        result_projection::emit_boxed_string_length(ctx.emitter);
         store_if_result(ctx, inst)?;
         return Ok(());
     }
@@ -1581,7 +1554,7 @@ pub(super) fn lower_convert_encoding_len(
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&fallback);
     super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbConvertEncoding, false)?;
-    emit_boxed_string_length(ctx);
+    result_projection::emit_boxed_string_length(ctx.emitter);
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)?;
     Ok(())
@@ -1646,7 +1619,7 @@ fn lower_numericentity_len(
     }
     ctx.emitter.label(&fallback);
     super::lower_mbstring_impl(ctx, inst, source, false)?;
-    emit_string_length_and_release(ctx);
+    result_projection::emit_string_length_and_release(ctx.emitter);
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)?;
     Ok(())
@@ -1665,26 +1638,46 @@ fn verify_full_decimal_map(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.load_value_to_reg(map, "x9")?;
-            ctx.emitter.instruction("ldr x10, [x9, #-8]");                      // load the packed array metadata
-            ctx.emitter.instruction("and w11, w10, #0xff");                     // isolate the top-level heap kind
-            ctx.emitter.instruction("cmp w11, #2");                             // is this a packed indexed array?
+            elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "x10", "x9");
+            elephc_memoir::heap_kind::emit_extract_kind_byte(ctx.emitter, "w11", "w10");
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "w11", elephc_memoir::layout::ARRAY_KIND);                             // is this a packed indexed array?
             ctx.emitter.instruction(&format!("b.ne {fallback}"));               // other array shapes use the bridge
-            ctx.emitter.instruction("ubfx x10, x10, #8, #7");                   // isolate the packed element type
+            elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(ctx.emitter, "x10", "x10");
             ctx.emitter.instruction(&format!("cbnz x10, {fallback}"));          // non-int arrays use the bridge
-            ctx.emitter.instruction("ldr x10, [x9]");                           // load the map entry count
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x10", "x9");
             ctx.emitter.instruction("cmp x10, #4");                             // does the map contain four bounds?
             ctx.emitter.instruction(&format!("b.ne {fallback}"));               // other maps use the bridge
-            ctx.emitter.instruction("ldr x10, [x9, #24]");                      // load the first map bound
+            elephc_memoir::values::packed_slots::emit_load_packed_word(
+                ctx.emitter,
+                "x10",
+                "x9",
+                0,
+            );
             ctx.emitter.instruction("cmp x10, #0x80");                          // is the start the full non-ASCII range?
             ctx.emitter.instruction(&format!("b.ne {fallback}"));               // other maps use the bridge
-            ctx.emitter.instruction("ldr x10, [x9, #32]");                      // load the second map bound
+            elephc_memoir::values::packed_slots::emit_load_packed_word(
+                ctx.emitter,
+                "x10",
+                "x9",
+                1,
+            );
             ctx.emitter.instruction("movz w11, #0xFFFF");                       // low half of the last Unicode codepoint
             ctx.emitter.instruction("movk w11, #0x10, lsl #16");                // high half of the last Unicode codepoint
             ctx.emitter.instruction("cmp x10, x11");                            // is the end the full Unicode range?
             ctx.emitter.instruction(&format!("b.ne {fallback}"));               // other maps use the bridge
-            ctx.emitter.instruction("ldr x10, [x9, #40]");                      // load the map offset
+            elephc_memoir::values::packed_slots::emit_load_packed_word(
+                ctx.emitter,
+                "x10",
+                "x9",
+                2,
+            );
             ctx.emitter.instruction(&format!("cbnz x10, {fallback}"));          // nonzero offsets use the bridge
-            ctx.emitter.instruction("ldr x10, [x9, #48]");                      // load the map format mask
+            elephc_memoir::values::packed_slots::emit_load_packed_word(
+                ctx.emitter,
+                "x10",
+                "x9",
+                3,
+            );
             ctx.emitter.instruction("movz w11, #0xFFFF");                       // low half of the decimal full-range mask
             ctx.emitter.instruction("movk w11, #0x1F, lsl #16");                // high half of the decimal full-range mask
             ctx.emitter.instruction("cmp x10, x11");                            // is this the decimal full-range map?
@@ -1692,22 +1685,46 @@ fn verify_full_decimal_map(
         }
         Arch::X86_64 => {
             ctx.load_value_to_reg(map, "r10")?;
-            ctx.emitter.instruction("mov r11, QWORD PTR [r10 - 8]");            // load the packed array metadata
+            elephc_memoir::heap_kind::emit_load_metadata(ctx.emitter, "r11", "r10");
             ctx.emitter.instruction("movzx eax, r11b");                         // isolate the top-level heap kind
-            ctx.emitter.instruction("cmp eax, 2");                              // is this a packed indexed array?
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "eax", elephc_memoir::layout::ARRAY_KIND);                              // is this a packed indexed array?
             ctx.emitter.instruction(&format!("jne {fallback}"));                // other array shapes use the bridge
-            ctx.emitter.instruction("shr r11, 8");                              // move the packed element type down
-            ctx.emitter.instruction("and r11d, 0x7f");                          // isolate the element type
+            elephc_memoir::values::array_header::emit_extract_value_tag_x86_64(ctx.emitter, "r11", "r11d");
             ctx.emitter.instruction(&format!("jnz {fallback}"));                // non-int arrays use the bridge
-            ctx.emitter.instruction("cmp QWORD PTR [r10], 4");                  // does the map contain four bounds?
+            elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r11", "r10");
+            ctx.emitter.instruction("cmp r11, 4");                              // does the map contain four bounds?
             ctx.emitter.instruction(&format!("jne {fallback}"));                // other maps use the bridge
-            ctx.emitter.instruction("cmp QWORD PTR [r10 + 24], 0x80");          // is the start the full non-ASCII range?
+            elephc_memoir::values::packed_slots::emit_load_packed_word(
+                ctx.emitter,
+                "r11",
+                "r10",
+                0,
+            );
+            ctx.emitter.instruction("cmp r11, 0x80");                           // is the start the full non-ASCII range?
             ctx.emitter.instruction(&format!("jne {fallback}"));                // other maps use the bridge
-            ctx.emitter.instruction("cmp QWORD PTR [r10 + 32], 0x10FFFF");      // is the end the full Unicode range?
+            elephc_memoir::values::packed_slots::emit_load_packed_word(
+                ctx.emitter,
+                "r11",
+                "r10",
+                1,
+            );
+            ctx.emitter.instruction("cmp r11, 0x10FFFF");                       // is the end the full Unicode range?
             ctx.emitter.instruction(&format!("jne {fallback}"));                // other maps use the bridge
-            ctx.emitter.instruction("cmp QWORD PTR [r10 + 40], 0");             // is the map offset zero?
+            elephc_memoir::values::packed_slots::emit_load_packed_word(
+                ctx.emitter,
+                "r11",
+                "r10",
+                2,
+            );
+            ctx.emitter.instruction("cmp r11, 0");                              // is the map offset zero?
             ctx.emitter.instruction(&format!("jne {fallback}"));                // nonzero offsets use the bridge
-            ctx.emitter.instruction("cmp QWORD PTR [r10 + 48], 0x1FFFFF");      // is this the decimal full-range map?
+            elephc_memoir::values::packed_slots::emit_load_packed_word(
+                ctx.emitter,
+                "r11",
+                "r10",
+                3,
+            );
+            ctx.emitter.instruction("cmp r11, 0x1FFFFF");                       // is this the decimal full-range map?
             ctx.emitter.instruction(&format!("jne {fallback}"));                // other maps use the bridge
         }
     }
@@ -1782,53 +1799,13 @@ pub(super) fn lower_split_count(ctx: &mut FunctionContext<'_>, inst: &Instructio
     Ok(())
 }
 
-/// Counts an owned array result or releases false before raising PHP count's TypeError.
+/// Counts a split result with Memoir while keeping PHP's type error at the builtin boundary.
 fn emit_boxed_array_length_and_release(ctx: &mut FunctionContext<'_>) {
     let countable = ctx.next_label("mb_split_count_array");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("sub sp, sp, #32");                         // reserve the cell and its count
-            ctx.emitter.instruction("str x0, [sp, #0]");                        // save the boxed array-or-false result
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("cmp x0, #4");                              // is the split result an array container?
-            ctx.emitter.instruction(&format!("b.eq {countable}"));              // array results proceed to the count
-            ctx.emitter.instruction("cmp x0, #5");                              // is the split result an array container?
-            ctx.emitter.instruction(&format!("b.eq {countable}"));              // array results proceed to the count
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // release the owned false cell before throwing
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.instruction("add sp, sp, #32");                         // restore the stack before the exception path
-            crate::codegen::lower_inst::builtins::count_empty::emit_count_type_error(ctx, "false");
-            ctx.emitter.label(&countable);
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the countable cell after tag inspection
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_count");
-            ctx.emitter.instruction("str x0, [sp, #8]");                        // save the count across the cell release
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the boxed cell
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // return the count
-            ctx.emitter.instruction("add sp, sp, #32");                         // release the count frame
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("sub rsp, 32");                             // reserve the cell and its count
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // save the boxed array-or-false result
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("cmp rax, 4");                              // is the split result an array container?
-            ctx.emitter.instruction(&format!("je {countable}"));                // array results proceed to the count
-            ctx.emitter.instruction("cmp rax, 5");                              // is the split result an array container?
-            ctx.emitter.instruction(&format!("je {countable}"));                // array results proceed to the count
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // release the owned false cell before throwing
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.instruction("add rsp, 32");                             // restore the stack before the exception path
-            crate::codegen::lower_inst::builtins::count_empty::emit_count_type_error(ctx, "false");
-            ctx.emitter.label(&countable);
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // reload the countable cell after tag inspection
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_count");
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rax");            // save the count across the cell release
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // reload the boxed cell
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 8]");            // return the count
-            ctx.emitter.instruction("add rsp, 32");                             // release the count frame
-        }
-    }
+    result_projection::emit_boxed_array_length_and_release(
+        ctx, |ctx| ctx.emitter, &countable,
+        |ctx| crate::codegen::lower_inst::builtins::count_empty::emit_count_type_error(ctx, "false"),
+    );
 }
 
 /// Lowers `strlen(mb_ereg_replace(...))` for the `[0-9]+` pattern and `#` replacement.
@@ -1931,7 +1908,7 @@ pub(super) fn lower_ereg_replace_len(
     }
     ctx.emitter.label(&fallback);
     super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbEregReplace, false)?;
-    emit_boxed_string_length(ctx);
+    result_projection::emit_boxed_string_length(ctx.emitter);
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)?;
     Ok(())
@@ -1988,7 +1965,7 @@ pub(super) fn lower_preferred_mime_name_len(
         }
     }
     super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbPreferredMimeName, false)?;
-    emit_boxed_string_length(ctx);
+    result_projection::emit_boxed_string_length(ctx.emitter);
     store_if_result(ctx, inst)?;
     Ok(())
 }
@@ -2039,13 +2016,13 @@ pub(super) fn lower_encoding_aliases_count(
         abi::emit_jump(ctx.emitter, &done);
         ctx.emitter.label(&fallback);
         super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbEncodingAliases, false)?;
-        emit_array_length_and_release(ctx);
+        result_projection::emit_array_length_and_release(ctx.emitter);
         ctx.emitter.label(&done);
         store_if_result(ctx, inst)?;
         return Ok(());
     }
     super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbEncodingAliases, false)?;
-    emit_array_length_and_release(ctx);
+    result_projection::emit_array_length_and_release(ctx.emitter);
     store_if_result(ctx, inst)?;
     Ok(())
 }
@@ -2098,13 +2075,13 @@ pub(super) fn lower_regex_set_options_len(
         abi::emit_jump(ctx.emitter, &done);
         ctx.emitter.label(&fallback);
         super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbRegexSetOptions, false)?;
-        emit_string_length_and_release(ctx);
+        result_projection::emit_string_length_and_release(ctx.emitter);
         ctx.emitter.label(&done);
         store_if_result(ctx, inst)?;
         return Ok(());
     }
     super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbRegexSetOptions, false)?;
-    emit_string_length_and_release(ctx);
+    result_projection::emit_string_length_and_release(ctx.emitter);
     store_if_result(ctx, inst)?;
     Ok(())
 }
@@ -2144,13 +2121,13 @@ pub(super) fn lower_http_input_len(
         abi::emit_jump(ctx.emitter, &done);
         ctx.emitter.label(&fallback);
         super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbHttpInput, false)?;
-        emit_boxed_string_length(ctx);
+        result_projection::emit_boxed_string_length(ctx.emitter);
         ctx.emitter.label(&done);
         store_if_result(ctx, inst)?;
         return Ok(());
     }
     super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbHttpInput, false)?;
-    emit_boxed_string_length(ctx);
+    result_projection::emit_boxed_string_length(ctx.emitter);
     store_if_result(ctx, inst)?;
     Ok(())
 }
@@ -2179,7 +2156,7 @@ pub(super) fn lower_get_info_len(ctx: &mut FunctionContext<'_>, inst: &Instructi
                 abi::emit_jump(ctx.emitter, &done);
                 ctx.emitter.label(&fallback);
                 super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbGetInfo, false)?;
-                emit_boxed_string_length(ctx);
+                result_projection::emit_boxed_string_length(ctx.emitter);
                 ctx.emitter.label(&done);
                 store_if_result(ctx, inst)?;
                 return Ok(());
@@ -2187,35 +2164,9 @@ pub(super) fn lower_get_info_len(ctx: &mut FunctionContext<'_>, inst: &Instructi
         }
     }
     super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbGetInfo, false)?;
-    emit_boxed_string_length(ctx);
+    result_projection::emit_boxed_string_length(ctx.emitter);
     store_if_result(ctx, inst)?;
     Ok(())
-}
-
-/// Unboxes a boxed `int|false` result and releases its temporary Mixed cell.
-fn emit_unbox_boxed_int(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("sub sp, sp, #32");                         // reserve the cell and payload across unboxing
-            ctx.emitter.instruction("str x0, [sp, #0]");                        // save the boxed cell before unboxing
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("str x1, [sp, #8]");                        // save the integer payload before releasing the cell
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the cell for its final release
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // return the unboxed integer payload
-            ctx.emitter.instruction("add sp, sp, #32");                         // release the unboxing spill slots
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("sub rsp, 32");                             // reserve the cell and payload across unboxing
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // save the boxed cell before unboxing
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rdi");            // save the integer payload before releasing the cell
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // reload the cell for its final release
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 8]");            // return the unboxed integer payload
-            ctx.emitter.instruction("add rsp, 32");                             // release the unboxing spill slots
-        }
-    }
 }
 
 /// Normalizes a not-found signed position to PHP's `(int)false` zero.
@@ -2275,7 +2226,7 @@ pub(super) fn lower_strstr_len(
         && ctx.value_php_type(inst.operands[1])?.codegen_repr() == PhpType::Str;
     if !fast {
         super::lower_mbstring_impl(ctx, inst, source, false)?;
-        emit_boxed_string_length(ctx);
+        result_projection::emit_boxed_string_length(ctx.emitter);
         store_if_result(ctx, inst)?;
         return Ok(());
     }
@@ -2322,45 +2273,10 @@ pub(super) fn lower_strstr_len(
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&fallback);
     super::lower_mbstring_impl(ctx, inst, source, false)?;
-    emit_boxed_string_length(ctx);
+    result_projection::emit_boxed_string_length(ctx.emitter);
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)?;
     Ok(())
-}
-
-/// Unboxes a `string|false` cell and returns the byte length of a string, or zero for false.
-fn emit_boxed_string_length(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("sub sp, sp, #32");                         // reserve the cell, tag, and length
-            ctx.emitter.instruction("str x0, [sp, #0]");                        // save the boxed cell before unboxing
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("str x0, [sp, #8]");                        // save the runtime tag
-            ctx.emitter.instruction("str x2, [sp, #16]");                       // save the string byte length
-            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the cell for its final release
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.instruction("ldr x0, [sp, #16]");                       // start with the string byte length
-            ctx.emitter.instruction("ldr x9, [sp, #8]");                        // reload the runtime tag
-            ctx.emitter.instruction("cmp x9, #1");                              // is this a boxed string?
-            ctx.emitter.instruction("csel x0, xzr, x0, ne");                    // false and null have length zero
-            ctx.emitter.instruction("add sp, sp, #32");                         // release the unboxing spill slots
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("sub rsp, 32");                             // reserve the cell, tag, and length
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // save the boxed cell before unboxing
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rax");            // save the runtime tag
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rdx");           // save the string byte length
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // reload the cell for its final release
-            abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");           // start with the string byte length
-            ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 8]");            // reload the runtime tag
-            ctx.emitter.instruction("cmp r10, 1");                              // is this a boxed string?
-            ctx.emitter.instruction("mov r11, 0");                              // materialize the zero length for false and null
-            ctx.emitter.instruction("cmovne rax, r11");                         // false and null have length zero
-            ctx.emitter.instruction("add rsp, 32");                             // release the unboxing spill slots
-        }
-    }
 }
 
 /// Lowers `count(mb_str_split(...))` through the allocation-free ASCII chunk count.
@@ -2374,7 +2290,7 @@ pub(super) fn lower_str_split_count(
         && ctx.value_php_type(inst.operands[0])?.codegen_repr() == PhpType::Str;
     if !fast {
         super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbStrSplit, false)?;
-        emit_array_length_and_release(ctx);
+        result_projection::emit_array_length_and_release(ctx.emitter);
         store_if_result(ctx, inst)?;
         return Ok(());
     }
@@ -2419,34 +2335,10 @@ pub(super) fn lower_str_split_count(
     }
     ctx.emitter.label(&fallback);
     super::lower_mbstring_impl(ctx, inst, RuntimeBuiltinId::MbStrSplit, false)?;
-    emit_array_length_and_release(ctx);
+    result_projection::emit_array_length_and_release(ctx.emitter);
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)?;
     Ok(())
-}
-
-/// Reads an indexed array's length header and releases the temporary array.
-fn emit_array_length_and_release(ctx: &mut FunctionContext<'_>) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("sub sp, sp, #32");                         // reserve the array pointer and its length
-            ctx.emitter.instruction("str x0, [sp, #0]");                        // save the array before reading its length
-            ctx.emitter.instruction("ldr x9, [x0]");                            // load the indexed-array length header
-            ctx.emitter.instruction("str x9, [sp, #8]");                        // save the length across the array release
-            ctx.emitter.instruction("bl __rt_decref_any");                      // release the temporary split array
-            ctx.emitter.instruction("ldr x0, [sp, #8]");                        // return the array length
-            ctx.emitter.instruction("add sp, sp, #32");                         // release the length spill slots
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("sub rsp, 32");                             // reserve the array pointer and its length
-            ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                // save the array before reading its length
-            ctx.emitter.instruction("mov r10, QWORD PTR [rax]");                // load the indexed-array length header
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 8], r10");            // save the length across the array release
-            ctx.emitter.instruction("call __rt_decref_any");                    // release the temporary split array
-            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 8]");            // return the array length
-            ctx.emitter.instruction("add rsp, 32");                             // release the length spill slots
-        }
-    }
 }
 
 /// Emits a branch to `fallback` when the ASCII predicate in the result register is false.

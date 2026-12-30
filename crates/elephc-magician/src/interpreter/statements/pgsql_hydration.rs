@@ -40,34 +40,29 @@ pub(in crate::interpreter) fn eval_pgsql_fetch_object(
 
     // libpq still advances the cursor and reports exhaustion before class allocation.
     let row = eval_host_prelude_values_result("__elephc_pg_object_row", &args[..2], context, values)?;
-    let result = (|| {
+    with_eval_cell_replacement(row, context, values, |row, context, values| {
         if !values.is_array_like(row)? {
-            return values.retain(row);
+            return Ok(Some(row));
         }
         if let Some(message) = refused {
             return eval_throw_error(&message, context, values);
         }
         let class = class.ok_or(EvalStatus::RuntimeFatal)?;
-        let object = eval_dynamic_class_allocate_object(&class, context, &mut ElephcEvalScope::new(), values)?;
-        let initialized = (|| {
+        let object = eval_dynamic_class_allocate_object(
+            &class, context, &mut ElephcEvalScope::new(), values,
+        )?;
+        with_initialized_dynamic_object(object, context, values, |object, context, values| {
             write_fields(class.name(), object, row, context, values)?;
-            if let Some(&parameters) = args.get(3) {
-                let returned = with_eval_array_call_arguments(parameters, context, values, |args, context, values| {
+            let returned = if let Some(&parameters) = args.get(3) {
+                with_eval_array_call_arguments(parameters, context, values, |args, context, values| {
                     call_constructor(class.name(), object, args, context, values)
-                })?;
-                release_expr_result(returned, context, values)
+                })?
             } else {
-                let returned = call_constructor(class.name(), object, Vec::new(), context, values)?;
-                release_expr_result(returned, context, values)
-            }
-        })();
-        if let Err(status) = initialized {
-            discard_failed_dynamic_object(object, context, values);
-            return Err(status);
-        }
-        Ok(object)
-    })();
-    finish_eval_argument_values(result, [row], context, values).map(Some)
+                call_constructor(class.name(), object, Vec::new(), context, values)?
+            };
+            release_expr_result(returned, context, values)
+        }).map(Some)
+    })
 }
 
 /// Writes the physical row before invoking any constructor, preserving property hook semantics.

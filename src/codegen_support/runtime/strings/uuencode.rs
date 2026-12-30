@@ -17,6 +17,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits `__rt_convert_uuencode` for the active target.
 pub fn emit_convert_uuencode(emitter: &mut Emitter) {
@@ -54,7 +55,7 @@ fn emit_convert_uuencode_aarch64(e: &mut Emitter) {
     e.instruction("b.cs __rt_convert_uuencode_overflow");                       // reject a wrapped size
     e.instruction("adds x0, x0, #16");                                          // room for the short line and the terminator
     e.instruction("b.cs __rt_convert_uuencode_overflow");                       // reject a wrapped size
-    e.instruction("bl __rt_concat_reserve");                                    // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);                    // reserve scratch or heap storage for the result
     e.instruction("mov x9, x0");                                                // destination cursor
     e.instruction("mov x10, x0");                                               // result start
     e.instruction("ldp x1, x2, [sp]");                                          // reload the source
@@ -112,7 +113,7 @@ fn emit_convert_uuencode_aarch64(e: &mut Emitter) {
     e.instruction("strb w6, [x9], #1");                                         // terminate it
     e.instruction("mov x1, x10");                                               // result pointer
     e.instruction("sub x2, x9, x10");                                           // result length
-    e.instruction("bl __rt_concat_publish");                                    // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);        // advance the scratch offset for a scratch-backed result
     e.instruction("ldp x29, x30, [sp, #16]");                                   // restore the frame pointer and return address
     e.instruction("add sp, sp, #32");                                           // release the helper frame
     e.instruction("ret");                                                       // return the encoded text
@@ -150,7 +151,7 @@ fn emit_convert_uuencode_linux_x86_64(e: &mut Emitter) {
     e.instruction("jc __rt_convert_uuencode_overflow_linux_x86_64");            // reject a wrapped size
     e.instruction("add rax, 16");                                               // room for the short line and the terminator
     e.instruction("jc __rt_convert_uuencode_overflow_linux_x86_64");            // reject a wrapped size
-    e.instruction("call __rt_concat_reserve");                                  // reserve scratch or heap storage for the result
+    concat_scratch::emit_reserve(e);                    // reserve scratch or heap storage for the result
     e.instruction("mov r9, rax");                                               // destination cursor
     e.instruction("mov rsi, QWORD PTR [rbp - 8]");                              // source cursor
     e.instruction("mov rdi, QWORD PTR [rbp - 16]");                             // source length
@@ -221,7 +222,7 @@ fn emit_convert_uuencode_linux_x86_64(e: &mut Emitter) {
     e.instruction("mov rax, QWORD PTR [rbp - 8]");                              // result pointer
     e.instruction("mov rdx, r9");                                               // copy the destination cursor
     e.instruction("sub rdx, rax");                                              // result length
-    e.instruction("call __rt_concat_publish");                                  // advance the scratch offset for a scratch-backed result
+    concat_scratch::emit_publish_reservation(e);        // advance the scratch offset for a scratch-backed result
     e.instruction("add rsp, 16");                                               // release the spill slots
     e.instruction("pop rbp");                                                   // restore the caller frame pointer
     e.instruction("ret");                                                       // return the encoded text

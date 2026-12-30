@@ -28,6 +28,7 @@
 //!   parenthesized body and the recursion guard, and is reached both from here
 //!   (base indent 0) and from the tag-6 branch of `__rt_print_r_value`.
 
+use elephc_memoir::values::mixed_boxing::{self, TagWidth};
 use crate::codegen::abi;
 use crate::codegen::data_section::DataSection;
 use crate::codegen::emit::Emitter;
@@ -35,6 +36,7 @@ use crate::codegen::platform::Arch;
 use crate::codegen::{CodegenIrError, Result};
 use crate::ir::{Instruction, ValueId};
 use crate::types::PhpType;
+use elephc_memoir::values::container_header;
 
 use super::super::super::context::FunctionContext;
 use super::{expect_operand, store_if_result};
@@ -58,14 +60,14 @@ pub(crate) fn lower_print_r(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     match inst.result_php_type.codegen_repr() {
         PhpType::Str | PhpType::Bool => {
             let ty = save_print_r_operand(ctx, value)?;
-            begin_print_r_capture(ctx);
+            elephc_memoir::strings::capture_buffer::emit_begin(ctx.emitter);
             reload_print_r_operand(ctx, &ty);
             emit_print_r_loaded_value(ctx, &ty)?;
             abi::emit_call_label(ctx.emitter, "__rt_pr_finish");
             abi::emit_pop_call_operand_owner(ctx.emitter);
             abi::emit_release_temporary_stack(ctx.emitter, 16);
             if inst.result_php_type.codegen_repr() == PhpType::Bool {
-                echo_owned_print_r_capture(ctx);
+                elephc_memoir::strings::capture_buffer::emit_write_owned(ctx.emitter, "__rt_stdout_write");
                 let result = abi::int_result_reg(ctx.emitter);
                 abi::emit_load_int_immediate(ctx.emitter, result, 1);
             }
@@ -107,38 +109,6 @@ fn reload_print_r_operand(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
     }
 }
 
-/// Publishes the raw capture owner before rendering can invoke PHP debug hooks.
-fn begin_print_r_capture(ctx: &mut FunctionContext<'_>) {
-    let address = abi::tertiary_scratch_reg(ctx.emitter);
-    abi::emit_symbol_address(ctx.emitter, address, "_print_r_ptr");
-    abi::emit_push_call_operand_owner(ctx.emitter, address, false);
-    abi::emit_symbol_address(ctx.emitter, address, "__rt_cleanup_print_r_capture");
-    abi::emit_store_to_sp(ctx.emitter, address, 8);
-    abi::emit_call_label(ctx.emitter, "__rt_pr_abort");
-    let result = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_int_immediate(ctx.emitter, result, 1);
-    abi::emit_store_reg_to_symbol(ctx.emitter, result, "_print_r_mode", 0);
-}
-
-/// Writes the completed string once, retaining an unwind owner across output-buffer callbacks.
-fn echo_owned_print_r_capture(ctx: &mut FunctionContext<'_>) {
-    let (pointer, length) = abi::string_result_regs(ctx.emitter);
-    abi::emit_reserve_temporary_stack(ctx.emitter, 16);
-    abi::emit_store_to_sp(ctx.emitter, pointer, 0);
-    abi::emit_store_to_sp(ctx.emitter, length, 8);
-    let address = abi::tertiary_scratch_reg(ctx.emitter);
-    abi::emit_temporary_stack_address(ctx.emitter, address, 0);
-    abi::emit_push_call_operand_owner(ctx.emitter, address, false);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), 48);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), 56);
-    abi::emit_call_label(ctx.emitter, "__rt_stdout_write");
-    abi::emit_pop_call_operand_owner(ctx.emitter);
-    let result = abi::int_result_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
-}
-
 /// Captures both runtime flag modes before returning a string or echoing and boxing true.
 fn lower_print_r_runtime_flag(
     ctx: &mut FunctionContext<'_>, inst: &Instruction, value: ValueId,
@@ -156,7 +126,7 @@ fn lower_print_r_runtime_flag(
     abi::emit_reserve_temporary_stack(ctx.emitter, 16);
     abi::emit_store_to_sp(ctx.emitter, result, 0);
     let ty = save_print_r_operand(ctx, value)?;
-    begin_print_r_capture(ctx);
+    elephc_memoir::strings::capture_buffer::emit_begin(ctx.emitter);
     reload_print_r_operand(ctx, &ty);
     emit_print_r_loaded_value(ctx, &ty)?;
     abi::emit_call_label(ctx.emitter, "__rt_pr_finish");
@@ -172,12 +142,11 @@ fn lower_print_r_runtime_flag(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("str x1, [sp, #-16]!");                     // spill the capture string pointer across the boxing call
-            ctx.emitter.instruction("mov x0, #1");                              // runtime tag 1 = string for the captured bytes
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_string(ctx.emitter);
             ctx.emitter.instruction("ldr x1, [sp]");                            // reload the capture string pointer
             ctx.emitter.instruction("str x0, [sp]");                            // park the boxed Mixed result across the free helper
             ctx.emitter.instruction("mov x0, x1");                              // pass the capture string to the validating heap-free helper
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+            elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
             ctx.emitter.instruction("ldr x0, [sp], #16");                       // restore the boxed Mixed result and drop the spill slot
         }
         Arch::X86_64 => {
@@ -185,31 +154,30 @@ fn lower_print_r_runtime_flag(
             ctx.emitter.instruction("mov rsi, rdx");                            // captured string length → Mixed high payload word
             ctx.emitter.instruction("sub rsp, 16");                             // reserve an aligned spill slot pair
             ctx.emitter.instruction("mov QWORD PTR [rsp], rdi");                // spill the capture string pointer across the boxing call
-            ctx.emitter.instruction("mov eax, 1");                              // runtime tag 1 = string for the captured bytes
-            abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+            mixed_boxing::emit_tagged(ctx.emitter, elephc_memoir::ValueTag::STRING, TagWidth::Word32);
             ctx.emitter.instruction("mov QWORD PTR [rsp+8], rax");              // park the boxed Mixed result across the free helper
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // pass the capture string to the validating heap-free helper
-            abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+            elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp+8]");              // restore the boxed Mixed result
             ctx.emitter.instruction("add rsp, 16");                             // release the spill slot pair
         }
     }
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&echo_label);
-    echo_owned_print_r_capture(ctx);
+    elephc_memoir::strings::capture_buffer::emit_write_owned(ctx.emitter, "__rt_stdout_write");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, #1");                              // PHP echo mode always returns true
             ctx.emitter.instruction("mov x2, #0");                              // bool Mixed payloads do not use a high word
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov edi, 1");                              // PHP echo mode always returns true
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "edi", elephc_memoir::ValueTag::STRING);                              // PHP echo mode always returns true
             ctx.emitter.instruction("xor esi, esi");                            // bool Mixed payloads do not use a high word
-            ctx.emitter.instruction("mov eax, 3");                              // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "eax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
         }
     }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(ctx.emitter);
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
@@ -308,17 +276,17 @@ fn emit_debug_zval_string(ctx: &mut FunctionContext<'_>) {
     let scratch = abi::secondary_scratch_reg(ctx.emitter);
     let null_label = ctx.next_label("debug_zval_null_string");
     let done_label = ctx.next_label("debug_zval_string_done");
-    abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, scratch);
     ctx.emitter
         .instruction(&format!("cmp {}, {}", ptr_reg, scratch));               // is this the in-band missing-string marker?
     abi::emit_branch_if_equal_wide(ctx.emitter, &null_label);                   // missing typed array entries dump as NULL
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #1");                              // runtime value tag 1 = string (x1/x2 already hold ptr/len)
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                              // runtime value tag 1 = string (x1/x2 already hold ptr/len)
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rsi, rax");                            // string pointer → the renderer's low payload word
-            ctx.emitter.instruction("mov edi, 1");                              // runtime value tag 1 = string
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "edi", elephc_memoir::ValueTag::STRING);                              // runtime value tag 1 = string
         }
     }
     emit_debug_zval_call(ctx);
@@ -349,10 +317,10 @@ fn emit_debug_zval_container(ctx: &mut FunctionContext<'_>, tag: Option<u8>) {
         }
         (Arch::AArch64, None) => {
             ctx.emitter.instruction("mov x1, x0");                              // container pointer → the renderer's low payload word
-            ctx.emitter.instruction("ldrb w9, [x0, #-8]");                      // heap kind: 2 indexed array, 3 hash
-            ctx.emitter.instruction("cmp w9, #3");                              // is the iterable a hash?
-            ctx.emitter.instruction("mov x9, #4");                              // runtime value tag 4 = indexed array
-            ctx.emitter.instruction("mov x10, #5");                             // runtime value tag 5 = hash
+            elephc_memoir::heap_kind::emit_load_kind_byte(ctx.emitter, "x9", "x0");                      // heap kind: 2 indexed array, 3 hash
+            elephc_memoir::heap_kind::emit_compare_kind(ctx.emitter, "x9", elephc_memoir::layout::HASH_KIND);                              // is the iterable a hash?
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // runtime value tag 4 = indexed array
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x10", elephc_memoir::ValueTag::ASSOC_ARRAY);                             // runtime value tag 5 = hash
             ctx.emitter.instruction("csel x0, x10, x9, eq");                    // pick the walker the block's layout needs
         }
         (Arch::X86_64, Some(tag)) => {
@@ -361,9 +329,9 @@ fn emit_debug_zval_container(ctx: &mut FunctionContext<'_>, tag: Option<u8>) {
         }
         (Arch::X86_64, None) => {
             ctx.emitter.instruction("mov rsi, rax");                            // container pointer → the renderer's low payload word
-            ctx.emitter.instruction("mov edi, 4");                              // runtime value tag 4 = indexed array
-            ctx.emitter.instruction("mov ecx, 5");                              // runtime value tag 5 = hash
-            ctx.emitter.instruction("cmp BYTE PTR [rax - 8], 3");               // heap kind: 2 indexed array, 3 hash
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "edi", elephc_memoir::ValueTag::INDEXED_ARRAY);                              // runtime value tag 4 = indexed array
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "ecx", elephc_memoir::ValueTag::ASSOC_ARRAY);                              // runtime value tag 5 = hash
+            elephc_memoir::heap_kind::emit_compare_kind_x86_64(ctx.emitter, "rax", elephc_memoir::layout::HASH_KIND);               // heap kind: 2 indexed array, 3 hash
             ctx.emitter.instruction("cmove edi, ecx");                          // pick the walker the block's layout needs
         }
     }
@@ -534,13 +502,13 @@ fn emit_print_r_mixed(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // boxed Mixed cell pointer → value low argument
-            ctx.emitter.instruction("mov x0, #7");                              // tag 7 = boxed Mixed cell
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::MIXED);                              // tag 7 = boxed Mixed cell
             ctx.emitter.instruction("mov x2, #0");                              // high word unused for the cell pointer
             ctx.emitter.instruction("mov x3, #0");                              // nested base indent = 0
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rsi, rax");                            // boxed Mixed cell pointer → value low argument
-            ctx.emitter.instruction("mov edi, 7");                              // tag 7 = boxed Mixed cell
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "edi", elephc_memoir::ValueTag::MIXED);                              // tag 7 = boxed Mixed cell
             ctx.emitter.instruction("mov edx, 0");                              // high word unused for the cell pointer
             ctx.emitter.instruction("mov ecx, 0");                              // nested base indent = 0
         }
@@ -594,15 +562,15 @@ fn emit_var_dump_mixed(ctx: &mut FunctionContext<'_>) -> Result<()> {
     let null_case = ctx.next_label("var_dump_mixed_null");
     let done = ctx.next_label("var_dump_mixed_done");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    emit_branch_on_mixed_tag(ctx, 0, &int_case);
-    emit_branch_on_mixed_tag(ctx, 1, &string_case);
-    emit_branch_on_mixed_tag(ctx, 2, &float_case);
-    emit_branch_on_mixed_tag(ctx, 3, &bool_case);
-    emit_branch_on_mixed_tag(ctx, 9, &resource_case);
-    emit_branch_on_mixed_tag(ctx, 4, &array_case);
-    emit_branch_on_mixed_tag(ctx, 5, &assoc_case);
-    emit_branch_on_mixed_tag(ctx, 6, &object_case);
-    emit_branch_on_mixed_tag(ctx, 10, &callable_case);
+    emit_branch_on_mixed_tag(ctx, elephc_memoir::ValueTag::INT, &int_case);
+    emit_branch_on_mixed_tag(ctx, elephc_memoir::ValueTag::STRING, &string_case);
+    emit_branch_on_mixed_tag(ctx, elephc_memoir::ValueTag::FLOAT, &float_case);
+    emit_branch_on_mixed_tag(ctx, elephc_memoir::ValueTag::BOOL, &bool_case);
+    emit_branch_on_mixed_tag(ctx, elephc_memoir::ValueTag::RESOURCE, &resource_case);
+    emit_branch_on_mixed_tag(ctx, elephc_memoir::ValueTag::INDEXED_ARRAY, &array_case);
+    emit_branch_on_mixed_tag(ctx, elephc_memoir::ValueTag::ASSOC_ARRAY, &assoc_case);
+    emit_branch_on_mixed_tag(ctx, elephc_memoir::ValueTag::OBJECT, &object_case);
+    emit_branch_on_mixed_tag(ctx, elephc_memoir::ValueTag::CALLABLE, &callable_case);
     abi::emit_jump(ctx.emitter, &null_case);
 
     ctx.emitter.label(&int_case);
@@ -672,7 +640,7 @@ fn emit_var_dump_int(ctx: &mut FunctionContext<'_>) -> Result<()> {
     let done = ctx.next_label("var_dump_done");
     let result_reg = abi::int_result_reg(ctx.emitter);
     let scratch_reg = abi::symbol_scratch_reg(ctx.emitter);
-    abi::emit_load_int_immediate(ctx.emitter, scratch_reg, crate::codegen::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, scratch_reg);
     emit_compare_regs(ctx, result_reg, scratch_reg);
     emit_branch_if_ne(ctx, &not_null);
     emit_var_dump_null(ctx);
@@ -728,7 +696,7 @@ fn emit_var_dump_string(ctx: &mut FunctionContext<'_>) -> Result<()> {
     let scratch = abi::secondary_scratch_reg(ctx.emitter);
     let null_label = ctx.next_label("var_dump_null_string");
     let done_label = ctx.next_label("var_dump_string_done");
-    abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::sentinels::NULL_SENTINEL);
+    elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, scratch);
     ctx.emitter
         .instruction(&format!("cmp {}, {}", ptr_reg, scratch));               // is this the in-band missing-string marker?
     abi::emit_branch_if_equal_wide(ctx.emitter, &null_label);                   // missing typed array entries dump as NULL
@@ -882,14 +850,7 @@ fn emit_var_dump_array(ctx: &mut FunctionContext<'_>, ty: &PhpType) -> Result<()
     emit_write_literal(ctx, b"array(");
     abi::emit_pop_reg(ctx.emitter, result_reg);
     abi::emit_push_reg(ctx.emitter, result_reg);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction("ldr x0, [x0]");                            // load the array or hash element count from the heap header
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, QWORD PTR [rax]");                // load the array or hash element count from the heap header
-        }
-    }
+    container_header::emit_load_count(ctx.emitter, result_reg, result_reg);
     abi::emit_call_label(ctx.emitter, "__rt_itoa");
     emit_write_current_string(ctx);
     emit_write_literal(ctx, b") {\n");
@@ -976,12 +937,12 @@ fn emit_var_dump_dynamic_object(ctx: &mut FunctionContext<'_>) -> Result<()> {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // object pointer → the value renderer's low payload word
             ctx.emitter.instruction("mov x2, #0");                              // objects carry no high payload word
-            ctx.emitter.instruction("mov x0, #6");                              // runtime value tag 6 = object
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // runtime value tag 6 = object
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rsi, rax");                            // object pointer → the value renderer's low payload word
             ctx.emitter.instruction("xor rdx, rdx");                            // objects carry no high payload word
-            ctx.emitter.instruction("mov rdi, 6");                              // runtime value tag 6 = object
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rdi", elephc_memoir::ValueTag::OBJECT);                              // runtime value tag 6 = object
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_var_dump_value");
@@ -1016,17 +977,13 @@ fn emit_write_current_string(ctx: &mut FunctionContext<'_>) {
 }
 
 /// Branches to `label` when the unboxed Mixed tag equals `tag`.
-fn emit_branch_on_mixed_tag(ctx: &mut FunctionContext<'_>, tag: u8, label: &str) {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp x0, #{}", tag));              // compare the unboxed Mixed runtime tag against this formatter case
-            ctx.emitter.instruction(&format!("b.eq {}", label));                // branch to the matching Mixed formatter case
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp rax, {}", tag));              // compare the unboxed Mixed runtime tag against this formatter case
-            ctx.emitter.instruction(&format!("je {}", label));                  // branch to the matching Mixed formatter case
-        }
-    }
+fn emit_branch_on_mixed_tag(
+    ctx: &mut FunctionContext<'_>,
+    tag: elephc_memoir::ValueTag,
+    label: &str,
+) {
+    elephc_memoir::emit_compare_value_tag(ctx.emitter, abi::int_result_reg(ctx.emitter), tag);
+    abi::emit_branch_if_equal_wide(ctx.emitter, label);
 }
 
 /// Moves the unboxed Mixed low payload word into the integer result register.

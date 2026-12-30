@@ -14,9 +14,11 @@
 //! - `__rt_hash_project_spread` preserves integer keys and normalizes numeric
 //!   string property names to the integer keys produced by PHP array casts.
 
+use elephc_memoir::values::hash_payload::HashPayloadSlots;
 use crate::codegen_support::runtime::arrays::hash_layout;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use elephc_memoir::hash_layout::{EntryField, HeaderField};
 
 /// Emits `__rt_hash_spread` and `__rt_hash_project_spread` for the active target.
 ///
@@ -74,22 +76,21 @@ pub fn emit_hash_spread(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #72]");                                   // save the selected key transformation mode
 
     // -- derive the starting next integer key by scanning the destination for its largest integer key --
-    emitter.instruction("ldr x5, [x0, #8]");                                    // load the destination hash capacity as the scan bound
+    hash_layout::emit_load_header_field(emitter, "x5", "x0", HeaderField::Capacity);
     emitter.instruction("mov x6, #0");                                          // initialize the slot cursor
     emitter.instruction("mov x7, #0");                                          // track whether any integer key has been observed
     emitter.instruction("mov x8, #0");                                          // initialize the maximum integer key placeholder
     emitter.label("__rt_hash_spread_key_scan");
     emitter.instruction("cmp x6, x5");                                          // has every destination slot been inspected?
     emitter.instruction("b.ge __rt_hash_spread_key_scan_done");                 // finish scanning once the cursor reaches capacity
-    emitter.instruction("mov x9, #64");                                         // x9 = hash entry size in bytes
     hash_layout::emit_entry_address(emitter, "x10", "x0", "x6");
-    emitter.instruction("ldr x11, [x10]");                                      // load the occupied marker for this slot
+    hash_layout::emit_load_entry_field(emitter, "x11", "x10", EntryField::Occupied);
     emitter.instruction("cmp x11, #1");                                         // is this slot a live entry?
     emitter.instruction("b.ne __rt_hash_spread_key_scan_next");                 // ignore empty or tombstone slots while deriving the next key
-    emitter.instruction("ldr x11, [x10, #16]");                                 // load the normalized key length or integer sentinel
+    hash_layout::emit_load_entry_field(emitter, "x11", "x10", EntryField::KeyHigh);
     emitter.instruction("cmn x11, #1");                                         // check whether the key length is the integer-key sentinel
     emitter.instruction("b.ne __rt_hash_spread_key_scan_next");                 // string keys do not affect PHP's next automatic integer key
-    emitter.instruction("ldr x12, [x10, #8]");                                  // load the stored integer key payload
+    hash_layout::emit_load_entry_field(emitter, "x12", "x10", EntryField::KeyLow);
     emitter.instruction("cbz x7, __rt_hash_spread_key_scan_take");              // the first integer key seeds the maximum tracker
     emitter.instruction("cmp x12, x8");                                         // compare the candidate key against the current maximum
     emitter.instruction("b.le __rt_hash_spread_key_scan_next");                 // keep scanning if the candidate key is not larger
@@ -124,54 +125,7 @@ pub fn emit_hash_spread(emitter: &mut Emitter) {
     emitter.instruction("str x5, [sp, #64]");                                   // save the borrowed source value runtime tag
 
     // -- retain the source value so the destination owns an independent copy --
-    emitter.instruction("ldr x5, [sp, #64]");                                   // reload the source value runtime tag
-    emitter.instruction("cmp x5, #11");                                         // is the source value a managed PHP reference cell?
-    emitter.instruction("b.eq __rt_hash_spread_value_reference");               // retain the shared cell instead of copying its value
-    emitter.instruction("cmp x5, #1");                                          // is the source value a string payload?
-    emitter.instruction("b.eq __rt_hash_spread_value_str");                     // strings need a persisted copy for the destination owner
-    emitter.instruction("cmp x5, #4");                                          // is the source value a refcounted indexed array?
-    emitter.instruction("b.eq __rt_hash_spread_value_ref");                     // refcounted children need a reference bump
-    emitter.instruction("cmp x5, #5");                                          // is the source value a refcounted associative array?
-    emitter.instruction("b.eq __rt_hash_spread_value_ref");                     // refcounted children need a reference bump
-    emitter.instruction("cmp x5, #6");                                          // is the source value a refcounted object?
-    emitter.instruction("b.eq __rt_hash_spread_value_ref");                     // refcounted children need a reference bump
-    emitter.instruction("cmp x5, #7");                                          // is the source value a boxed mixed cell?
-    emitter.instruction("b.eq __rt_hash_spread_value_ref");                     // refcounted children need a reference bump
-    emitter.instruction("ldr x3, [sp, #48]");                                   // reload the scalar value low word
-    emitter.instruction("ldr x4, [sp, #56]");                                   // reload the scalar value high word
-    emitter.instruction("ldr x5, [sp, #64]");                                   // reload the scalar value runtime tag
-    emitter.instruction("b __rt_hash_spread_insert");                           // scalars are ready to insert
-
-    emitter.label("__rt_hash_spread_value_reference");
-    emitter.instruction("ldr x0, [sp, #48]");                                   // load the borrowed managed reference cell pointer
-    emitter.instruction("bl __rt_reference_cell_clone");                        // separate an unaliased cell, share a live reference
-    emitter.instruction("str xzr, [sp, #56]");                                  // reference entries carry no high payload word
-    emitter.instruction("mov x3, x0");                                          // use the cloned or shared cell as the entry value
-    emitter.instruction("mov x4, xzr");                                         // clear the reference entry's high payload word
-    emitter.instruction("ldr x5, [sp, #64]");                                   // reload the managed reference runtime tag
-    emitter.instruction("b __rt_hash_spread_insert");                           // insert the retained reference cell
-
-    emitter.label("__rt_hash_spread_value_str");
-    emitter.instruction("ldr x1, [sp, #48]");                                   // load the borrowed source string pointer
-    emitter.instruction("ldr x2, [sp, #56]");                                   // load the borrowed source string length
-    emitter.instruction("bl __rt_str_persist");                                 // duplicate the string payload for the destination owner
-    emitter.instruction("str x1, [sp, #48]");                                   // save the owned string pointer
-    emitter.instruction("str x2, [sp, #56]");                                   // save the owned string length
-    emitter.instruction("ldr x3, [sp, #48]");                                   // reload the owned string value low word
-    emitter.instruction("ldr x4, [sp, #56]");                                   // reload the owned string value high word
-    emitter.instruction("ldr x5, [sp, #64]");                                   // reload the string value runtime tag
-    emitter.instruction("b __rt_hash_spread_insert");                           // insert the owned string payload
-
-    emitter.label("__rt_hash_spread_value_ref");
-    emitter.instruction("ldr x0, [sp, #48]");                                   // load the borrowed refcounted child pointer
-    emitter.instruction("bl __rt_incref");                                      // retain the child for the destination owner
-    emitter.instruction("str xzr, [sp, #56]");                                  // canonicalize the retained reference's unused high payload word
-    emitter.instruction("ldr x3, [sp, #48]");                                   // reload the retained child value low word
-    emitter.instruction("mov x4, xzr");                                         // refcounted hash values store only the low payload word
-    emitter.instruction("ldr x5, [sp, #64]");                                   // reload the refcounted value runtime tag
-
-    // -- select the destination key: reindex integer keys, preserve string keys --
-    emitter.label("__rt_hash_spread_insert");
+    HashPayloadSlots { low: 48, reload_later: true }.emit_acquire_for_insert(emitter, "__rt_hash_spread");
     emitter.instruction("ldr x2, [sp, #40]");                                   // reload the source key length / integer sentinel
     emitter.instruction("cmn x2, #1");                                          // is this an inline integer source key?
     emitter.instruction("b.eq __rt_hash_spread_int_key");                       // integer source keys are reindexed to the running counter
@@ -255,7 +209,7 @@ fn emit_hash_spread_linux_x86_64(emitter: &mut Emitter) {
 
     // -- derive the starting next integer key by scanning the destination for its largest integer key --
     emitter.instruction("mov r10, rdi");                                        // keep the destination hash pointer stable across the scan
-    emitter.instruction("mov r11, QWORD PTR [r10 + 8]");                        // load the destination hash capacity as the scan bound
+    hash_layout::emit_load_header_field(emitter, "r11", "r10", HeaderField::Capacity);
     emitter.instruction("xor r8d, r8d");                                        // initialize the slot cursor
     emitter.instruction("xor r9d, r9d");                                        // track whether any integer key has been observed
     emitter.instruction("xor eax, eax");                                        // initialize the maximum integer key placeholder
@@ -263,11 +217,13 @@ fn emit_hash_spread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r8, r11");                                         // has every destination slot been inspected?
     emitter.instruction("jge __rt_hash_spread_x86_key_scan_done");              // finish scanning once the cursor reaches capacity
     hash_layout::emit_entry_address(emitter, "rcx", "r10", "r8");
-    emitter.instruction("cmp QWORD PTR [rcx], 1");                              // is this slot a live entry?
+    hash_layout::emit_load_entry_field(emitter, "rdx", "rcx", EntryField::Occupied);
+    emitter.instruction("cmp rdx, 1");                                          // is this slot a live entry?
     emitter.instruction("jne __rt_hash_spread_x86_key_scan_next");              // ignore empty or tombstone slots while deriving the next key
-    emitter.instruction("cmp QWORD PTR [rcx + 16], -1");                        // is the normalized key an integer key?
+    hash_layout::emit_load_entry_field(emitter, "rdx", "rcx", EntryField::KeyHigh);
+    emitter.instruction("cmp rdx, -1");                                         // is the normalized key an integer key?
     emitter.instruction("jne __rt_hash_spread_x86_key_scan_next");              // string keys do not affect PHP's next automatic integer key
-    emitter.instruction("mov rdx, QWORD PTR [rcx + 8]");                        // load the stored integer key payload
+    hash_layout::emit_load_entry_field(emitter, "rdx", "rcx", EntryField::KeyLow);
     emitter.instruction("test r9, r9");                                         // has any integer key seeded the maximum tracker?
     emitter.instruction("je __rt_hash_spread_x86_key_scan_take");               // the first integer key becomes the current maximum
     emitter.instruction("cmp rdx, rax");                                        // compare the candidate key against the current maximum
@@ -303,54 +259,7 @@ fn emit_hash_spread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 72], r9");                        // save the borrowed source value runtime tag
 
     // -- retain the source value so the destination owns an independent copy --
-    emitter.instruction("mov r9, QWORD PTR [rbp - 72]");                        // reload the source value runtime tag
-    emitter.instruction("cmp r9, 11");                                          // is the source value a managed PHP reference cell?
-    emitter.instruction("je __rt_hash_spread_x86_value_reference");             // retain the shared cell instead of copying its value
-    emitter.instruction("cmp r9, 1");                                           // is the source value a string payload?
-    emitter.instruction("je __rt_hash_spread_x86_value_str");                   // strings need a persisted copy for the destination owner
-    emitter.instruction("cmp r9, 4");                                           // is the source value a refcounted indexed array?
-    emitter.instruction("je __rt_hash_spread_x86_value_ref");                   // refcounted children need a reference bump
-    emitter.instruction("cmp r9, 5");                                           // is the source value a refcounted associative array?
-    emitter.instruction("je __rt_hash_spread_x86_value_ref");                   // refcounted children need a reference bump
-    emitter.instruction("cmp r9, 6");                                           // is the source value a refcounted object?
-    emitter.instruction("je __rt_hash_spread_x86_value_ref");                   // refcounted children need a reference bump
-    emitter.instruction("cmp r9, 7");                                           // is the source value a boxed mixed cell?
-    emitter.instruction("je __rt_hash_spread_x86_value_ref");                   // refcounted children need a reference bump
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 56]");                       // reload the scalar value low word
-    emitter.instruction("mov r8, QWORD PTR [rbp - 64]");                        // reload the scalar value high word
-    emitter.instruction("mov r9, QWORD PTR [rbp - 72]");                        // reload the scalar value runtime tag
-    emitter.instruction("jmp __rt_hash_spread_x86_insert");                     // scalars are ready to insert
-
-    emitter.label("__rt_hash_spread_x86_value_reference");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // load the borrowed managed reference cell pointer
-    emitter.instruction("call __rt_reference_cell_clone");                      // separate an unaliased cell, share a live reference
-    emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // reference entries carry no high payload word
-    emitter.instruction("mov rcx, rax");                                        // use the cloned or shared cell as the entry value
-    emitter.instruction("xor r8d, r8d");                                        // clear the reference entry's high payload word
-    emitter.instruction("mov r9, QWORD PTR [rbp - 72]");                        // reload the managed reference runtime tag
-    emitter.instruction("jmp __rt_hash_spread_x86_insert");                     // insert the retained reference cell
-
-    emitter.label("__rt_hash_spread_x86_value_str");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // load the borrowed source string pointer
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // load the borrowed source string length
-    emitter.instruction("call __rt_str_persist");                               // duplicate the string payload for the destination owner
-    emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // save the owned string pointer
-    emitter.instruction("mov QWORD PTR [rbp - 64], rdx");                       // save the owned string length
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 56]");                       // reload the owned string value low word
-    emitter.instruction("mov r8, QWORD PTR [rbp - 64]");                        // reload the owned string value high word
-    emitter.instruction("mov r9, QWORD PTR [rbp - 72]");                        // reload the string value runtime tag
-    emitter.instruction("jmp __rt_hash_spread_x86_insert");                     // insert the owned string payload
-
-    emitter.label("__rt_hash_spread_x86_value_ref");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // load the borrowed refcounted child pointer
-    emitter.instruction("call __rt_incref");                                    // retain the child for the destination owner
-    emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // canonicalize the retained reference's unused high payload word
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 56]");                       // reload the retained child value low word
-    emitter.instruction("xor r8d, r8d");                                        // refcounted hash values store only the low payload word
-    emitter.instruction("mov r9, QWORD PTR [rbp - 72]");                        // reload the refcounted value runtime tag
-
-    // -- select the destination key: reindex integer keys, preserve string keys --
-    emitter.label("__rt_hash_spread_x86_insert");
+    HashPayloadSlots { low: 56, reload_later: true }.emit_acquire_for_insert(emitter, "__rt_hash_spread_x86");
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // reload the source key length / integer sentinel
     emitter.instruction("cmp rdx, -1");                                         // is this an inline integer source key?
     emitter.instruction("je __rt_hash_spread_x86_int_key");                     // integer source keys are reindexed to the running counter
@@ -398,4 +307,27 @@ fn emit_hash_spread_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 96");                                         // release the spread walk spill slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning
     emitter.instruction("ret");                                                 // return to generated code
+}
+
+/// Key normalization must reload the acquired reference cell after clobbering the argument registers.
+#[test]
+fn memoir_project_spread_stages_the_cloned_reference_before_normalizing_keys() {
+    use crate::codegen_support::platform::Target;
+
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        let mut emitter = Emitter::new(target);
+        emit_hash_spread(&mut emitter);
+        let asm = emitter.output();
+        let (prefix, save, reload) = match target.arch {
+            Arch::AArch64 => ("__rt_hash_spread", "str x0, [sp, #48]", "ldr x3, [sp, #48]"),
+            Arch::X86_64 => ("__rt_hash_spread_x86", "mov QWORD PTR [rbp - 56], rax", "mov rcx, QWORD PTR [rbp - 56]"),
+        };
+        let reference = asm.split_once(&format!("{prefix}_value_reference:")).unwrap().1;
+        let (clone, rest) = reference.split_once(&format!("{prefix}_value_str:")).unwrap();
+        let acquired = clone.split_once("__rt_reference_cell_clone").unwrap().1;
+        assert!(acquired.contains(save), "{name} reload would recover the borrowed cell");
+        let normalized = rest.split_once("__rt_hash_normalize_key").unwrap().1;
+        assert!(normalized.split_once(&format!("{prefix}_int_key:")).unwrap().0.contains(reload), "{name}");
+    }
 }

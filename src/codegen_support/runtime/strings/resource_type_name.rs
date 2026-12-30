@@ -37,6 +37,7 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
+use elephc_memoir::ResourceKind;
 
 /// Byte length of the open-resource type name `"stream"`.
 const RESOURCE_TYPE_STREAM_LEN: i64 = 6;
@@ -49,12 +50,6 @@ const RESOURCE_TYPE_UNKNOWN_LEN: i64 = 7;
 
 /// Byte length of the `proc_open()` resource type name `"process"`.
 const RESOURCE_TYPE_PROCESS_LEN: i64 = 7;
-
-/// The Mixed high-word kind of a `proc_open()` process resource. It has no scope-exit
-/// destructor in `__rt_mixed_free_deep`; the word only selects the `process` type name.
-/// It sits past the PostgreSQL legacy subtypes 11..=14, which `__rt_mixed_free_deep` treats
-/// as object-backed.
-pub const PROCESS_RESOURCE_KIND: u64 = 15;
 
 use elephc_builtin_contract::PGSQL_LEGACY_RESOURCE_TYPES;
 
@@ -82,7 +77,7 @@ fn emit_pgsql_names(e: &mut Emitter) {
 ///
 /// # Inputs
 /// - `x0` / `rax`: native resource payload, or the `-id` sentinel of a closed handle.
-/// - `x3` / `rcx`: resource subtype, where 9 identifies a stream filter and 11 a process.
+/// - `x3` / `rcx`: resource subtype in the boxed value's high word.
 ///
 /// # Outputs
 /// - `x1` / `rax`: pointer to the type-name bytes (the target's string-result pointer register)
@@ -92,9 +87,9 @@ fn emit_pgsql_names(e: &mut Emitter) {
 /// - Leaf helper: no nested `bl`/`call`, so it ends with `ret` on both targets.
 /// - Clobbers the string-result register pair and the target scratch register.
 /// - Reads the subtype input without modifying it.
-pub fn emit_resource_type_name(emitter: &mut Emitter, pgsql: bool) {
+pub fn emit_resource_type_name(emitter: &mut Emitter, pgsql: bool, process: bool) {
     if emitter.target.arch == Arch::X86_64 {
-        emit_resource_type_name_x86_64(emitter, pgsql);
+        emit_resource_type_name_x86_64(emitter, pgsql, process);
         return;
     }
 
@@ -106,10 +101,12 @@ pub fn emit_resource_type_name(emitter: &mut Emitter, pgsql: bool) {
     emitter.instruction("cmp x0, x9");                                          // recognize PHP's implicit default stream context
     emitter.instruction("b.eq __rt_resource_type_name_context");                // the reserved context has its own type label
     emitter.instruction("tbnz x0, #63, __rt_resource_type_name_closed");        // a negative payload is the -id sentinel an explicit close stamped
-    emitter.instruction("cmp x3, #9");                                          // stream-filter resources carry subtype 9 in their Mixed cell
+    elephc_memoir::emit_compare_resource_kind(emitter, "x3", elephc_memoir::ResourceKind::STREAM_FILTER); // stream-filter resource subtype
     emitter.instruction("b.eq __rt_resource_type_name_filter");                 // preserve PHP's distinct stream filter resource name
-    emitter.instruction(&format!("cmp x3, #{PROCESS_RESOURCE_KIND}"));          // proc_open() resources carry the process kind
-    emitter.instruction("b.eq __rt_resource_type_name_process");                // report PHP's process resource name
+    if process {
+        elephc_memoir::emit_compare_resource_kind(emitter, "x3", ResourceKind::PROCESS); // proc_open() resources carry the process kind
+        emitter.instruction("b.eq __rt_resource_type_name_process");            // report PHP's process resource name
+    }
     if pgsql {
         emit_pgsql_names(emitter);
     }
@@ -132,17 +129,19 @@ pub fn emit_resource_type_name(emitter: &mut Emitter, pgsql: bool) {
     abi::emit_load_int_immediate(emitter, "x2", 14);                           // byte length of stream-context
     emitter.instruction("ret");                                                 // return the implicit context type name
 
-    emitter.label("__rt_resource_type_name_process");
-    abi::emit_symbol_address(emitter, "x1", "_resource_type_process");
-    abi::emit_load_int_immediate(emitter, "x2", RESOURCE_TYPE_PROCESS_LEN);     // byte length of process
-    emitter.instruction("ret");                                                 // return the open process type name
+    if process {
+        emitter.label("__rt_resource_type_name_process");
+        abi::emit_symbol_address(emitter, "x1", "_resource_type_process");
+        abi::emit_load_int_immediate(emitter, "x2", RESOURCE_TYPE_PROCESS_LEN); // byte length of process
+        emitter.instruction("ret");                                             // return the open process type name
+    }
 }
 
 /// x86_64 counterpart of `emit_resource_type_name`.
 ///
 /// The sign test must run BEFORE the symbol load, because `rax` is both the payload
 /// input and the string-result pointer output on this target.
-fn emit_resource_type_name_x86_64(emitter: &mut Emitter, pgsql: bool) {
+fn emit_resource_type_name_x86_64(emitter: &mut Emitter, pgsql: bool, process: bool) {
     emitter.blank();
     emitter.comment("--- runtime: resource_type_name (PHP type label for a resource payload) ---");
     emitter.label_global("__rt_resource_type_name");
@@ -152,10 +151,12 @@ fn emit_resource_type_name_x86_64(emitter: &mut Emitter, pgsql: bool) {
     emitter.instruction("je __rt_resource_type_name_context_x86");              // the reserved context has its own type label
     emitter.instruction("test rax, rax");                                       // inspect the payload sign before rax is reused as the result pointer
     emitter.instruction("js __rt_resource_type_name_closed_x86");               // a negative payload is the -id sentinel an explicit close stamped
-    emitter.instruction("cmp rcx, 9");                                          // stream-filter resources carry subtype 9 in their Mixed cell
+    elephc_memoir::emit_compare_resource_kind(emitter, "rcx", elephc_memoir::ResourceKind::STREAM_FILTER); // stream-filter resource subtype
     emitter.instruction("je __rt_resource_type_name_filter_x86");               // preserve PHP's distinct stream filter resource name
-    emitter.instruction(&format!("cmp rcx, {PROCESS_RESOURCE_KIND}"));          // proc_open() resources carry the process kind
-    emitter.instruction("je __rt_resource_type_name_process_x86");              // report PHP's process resource name
+    if process {
+        elephc_memoir::emit_compare_resource_kind(emitter, "rcx", ResourceKind::PROCESS); // proc_open() resources carry the process kind
+        emitter.instruction("je __rt_resource_type_name_process_x86");          // report PHP's process resource name
+    }
     if pgsql {
         emit_pgsql_names(emitter);
     }
@@ -178,10 +179,12 @@ fn emit_resource_type_name_x86_64(emitter: &mut Emitter, pgsql: bool) {
     abi::emit_load_int_immediate(emitter, "rdx", 14);                           // byte length of stream-context
     emitter.instruction("ret");                                                 // return the implicit context type name
 
-    emitter.label("__rt_resource_type_name_process_x86");
-    abi::emit_symbol_address(emitter, "rax", "_resource_type_process");
-    abi::emit_load_int_immediate(emitter, "rdx", RESOURCE_TYPE_PROCESS_LEN);    // byte length of process
-    emitter.instruction("ret");                                                 // return the open process type name
+    if process {
+        emitter.label("__rt_resource_type_name_process_x86");
+        abi::emit_symbol_address(emitter, "rax", "_resource_type_process");
+        abi::emit_load_int_immediate(emitter, "rdx", RESOURCE_TYPE_PROCESS_LEN); // byte length of process
+        emitter.instruction("ret");                                             // return the open process type name
+    }
 }
 
 #[cfg(test)]
@@ -207,7 +210,7 @@ mod tests {
             Target::new(Platform::Linux, Arch::X86_64),
         ] {
             let mut emitter = Emitter::new(target);
-            emit_resource_type_name(&mut emitter, true);
+            emit_resource_type_name(&mut emitter, true, false);
             let asm = emitter.output();
             for (code, symbol, name) in PGSQL_LEGACY_RESOURCE_TYPES {
                 let jump = match target.arch {
@@ -228,7 +231,7 @@ mod tests {
     #[test]
     fn aarch64_emits_the_full_open_and_closed_arms() {
         let mut emitter = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
-        emit_resource_type_name(&mut emitter, false);
+        emit_resource_type_name(&mut emitter, false, true);
         let asm = emitter.output();
         let expected = concat!(
             "__rt_resource_type_name:\n",
@@ -276,7 +279,7 @@ mod tests {
     #[test]
     fn x86_64_emits_the_full_open_and_closed_arms() {
         let mut emitter = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
-        emit_resource_type_name(&mut emitter, false);
+        emit_resource_type_name(&mut emitter, false, true);
         let asm = emitter.output();
         let expected = concat!(
             "__rt_resource_type_name:\n",
@@ -328,7 +331,7 @@ mod tests {
             ),
         ] {
             let mut emitter = Emitter::new(target);
-            emit_resource_type_name(&mut emitter, false);
+            emit_resource_type_name(&mut emitter, false, true);
             let asm = emitter.output();
             let (open_arm, closed_and_context) = asm
                 .split_once(closed_label)
@@ -380,7 +383,7 @@ mod tests {
     #[test]
     fn aarch64_stays_a_leaf_helper() {
         let mut emitter = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
-        emit_resource_type_name(&mut emitter, false);
+        emit_resource_type_name(&mut emitter, false, true);
         let asm = emitter.output();
         assert!(!asm.contains("    bl "), "must contain no nested call:\n{asm}");
         assert!(asm.contains("    ret\n"), "must return with ret:\n{asm}");
@@ -396,7 +399,7 @@ mod tests {
             Target::new(Platform::Linux, Arch::X86_64),
         ] {
             let mut emitter = Emitter::new(target);
-            emit_resource_type_name(&mut emitter, false);
+            emit_resource_type_name(&mut emitter, false, true);
             let asm = emitter.output();
             assert!(
                 !asm.contains("_resource_id_next")

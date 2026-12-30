@@ -27,8 +27,9 @@ pub(in crate::interpreter) fn eval_builtin_hash_copy(
     let [hash_context] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let hash_context = eval_expr(hash_context, context, scope, values)?;
-    eval_hash_copy_result(hash_context, context, values)
+    with_eval_operands(&[hash_context], context, scope, values, |arguments, context, _, values| {
+        eval_hash_copy_result(arguments[0], context, values)
+    })
 }
 
 /// Clones a materialized incremental hash context into a new resource.
@@ -43,10 +44,13 @@ pub(in crate::interpreter) fn eval_hash_copy_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let id =
         super::hash_support::eval_hash_live_context("hash_copy", hash_context, context, values)?;
-    match context.stream_resources_mut().copy_hash_context(id) {
-        Some(copy_id) => values.hash_context(copy_id),
-        None => Err(EvalStatus::RuntimeFatal),
-    }
+    let copy = context
+        .resource_context(id)
+        .stream_resources()
+        .clone_hash_context(id)
+        .ok_or(EvalStatus::RuntimeFatal)?;
+    let copy_id = context.stream_resources_mut().insert_hash_context(copy);
+    super::hash_init::box_eval_hash_context(copy_id, context, values)
 }
 
 /// Dispatches evaluated `hash_copy()` calls through the builtin leaf.

@@ -26,11 +26,9 @@ pub(in crate::interpreter) fn eval_builtin_openssl_decrypt(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let mut evaluated_args = Vec::with_capacity(args.len());
-    for arg in args {
-        evaluated_args.push(eval_expr(arg, context, scope, values)?);
-    }
-    eval_openssl_decrypt_values_result(&evaluated_args, values)
+    with_eval_operand_iter(None, args.iter(), context, scope, values, |operands, _, _, values| {
+        eval_openssl_decrypt_values_result(operands, values)
+    })
 }
 
 /// Decrypts already evaluated PHP arguments through the raw `elephc-crypto` ABI.

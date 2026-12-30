@@ -9,6 +9,7 @@
 //! - String updates return an independent byte string for COW and reference-aware writeback.
 
 use super::*;
+use crate::runtime_hooks::owner_frames::with_consumed_runtime_cell;
 
 /// Allocates an array only for PHP's writable empty receivers after operand evaluation.
 pub(super) fn eval_array_autovivification(
@@ -41,9 +42,11 @@ pub(super) fn eval_string_offset_write(
         return values.retain(current);
     };
     let string_value = eval_string_context_value(value, context, values)?;
-    let inserted = values.string_bytes(string_value);
-    let released = if string_value != value { eval_release_value(context, values, string_value) } else { Ok(()) };
-    let inserted = inserted.and_then(|bytes| released.map(|()| bytes))?;
+    let inserted = if string_value == value {
+        values.string_bytes(string_value)?
+    } else {
+        with_consumed_eval_cell(string_value, context, values, |string, _, values| values.string_bytes(string))?
+    };
     let Some(byte) = inserted.first().copied() else {
         return eval_throw_error("Cannot assign an empty string to a string offset", context, values);
     };
@@ -68,9 +71,8 @@ fn eval_string_write_offset(
         EVAL_TAG_NULL | EVAL_TAG_BOOL | EVAL_TAG_FLOAT => {
             values.warning("Warning: String offset cast occurred")?;
             let integer = values.cast_int(index)?;
-            let offset = eval_int_value(integer, values);
-            let released = values.release(integer);
-            offset.and_then(|offset| released.map(|()| offset))
+            with_consumed_runtime_cell(integer, values, |values, integer| eval_int_value(integer, values),
+                RuntimeValueOps::release)
         }
         EVAL_TAG_STRING => {
             let bytes = values.string_bytes(index)?;

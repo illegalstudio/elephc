@@ -6,10 +6,12 @@
 //! - `super::run_until_baseline()` to unwind a failed activation.
 //!
 //! Key details:
-//! - Boxed scopes keep backtrace argument pointers stable as the VM stack grows.
+//! - Memoir-owned scopes keep backtrace argument pointers stable as the VM stack grows.
 //! - Slow calls keep source arguments for the shared dispatcher and its reference modes.
 
 use super::*;
+use crate::interpreter::release_expr_result;
+use crate::runtime_hooks::owner_frames::{ResultErrorPrecedence, finish_runtime_result};
 
 /// Resolves a call before argument effects, retaining a fast body or dispatching source arguments.
 pub(super) fn prepare_call(
@@ -64,37 +66,56 @@ pub(super) fn call(
 fn push_fast_call(
     vm: &mut Vm,
     body: Arc<CompiledBody>,
-    args: Vec<RuntimeCellHandle>,
+    args: crate::runtime_hooks::owner_frames::RuntimeOwnerBatch,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let mut function_scope = Box::new(ElephcEvalScope::new());
-    let mut pending = args.into_iter();
-    for name in body.params.iter() {
-        let Some(value) = pending.next() else { break };
-        if let Err(status) = store_into(&mut function_scope, name, value, context, values) {
-            let _ = release_cells(&pending.collect::<Vec<_>>(), context, values);
-            let _ = finish_activation_scope(&mut function_scope, Err(status), context, values);
-            return Err(status);
+    with_runtime_owners(&args, || {
+        let mut function_scope =
+            elephc_memoir::runtime_opaque_owner::allocate(ElephcEvalScope::new());
+        for (index, name) in body.params.iter().enumerate() {
+            let Some(value) = args.take_at(index) else {
+                let _ = finish_activation_scope(
+                    &mut function_scope,
+                    Err(EvalStatus::RuntimeFatal),
+                    context,
+                    values,
+                );
+                return Err(EvalStatus::RuntimeFatal);
+            };
+            if let Err(status) = store_into(&mut function_scope, name, value, context, values) {
+                let _ = args.release(
+                    elephc_memoir::runtime_owners::ReleaseOrder::Forward,
+                    elephc_memoir::runtime_owners::CleanupErrorPolicy::First,
+                    |cell| eval_release_value(context, values, cell),
+                );
+                let _ = finish_activation_scope(&mut function_scope, Err(status), context, values);
+                return Err(status);
+            }
         }
-    }
-    context.push_function(&body.name);
-    context.push_class_scope(String::new());
-    context.push_called_class_scope(String::new());
-    let mut arguments = EvalFunctionArgsFrame::new(body.params.clone(), body.params.len(), Vec::new());
-    arguments.bind_scope(&function_scope);
-    context.push_function_args(arguments);
-    let scope_slot = vm.scopes.len();
-    vm.scopes.push(function_scope);
-    let stack_base = vm.stack.len();
-    vm.push_frame(Frame {
-        body,
-        ip: 0,
-        stack_base,
-        scope_slot: Some(scope_slot),
-        pushed_activation: true,
-    });
-    Ok(())
+        debug_assert!(args.iter().next().is_none());
+        context.push_function(&body.name);
+        context.push_class_scope(String::new());
+        context.push_called_class_scope(String::new());
+        let mut arguments = EvalFunctionArgsFrame::new(
+            body.params.clone(),
+            body.params.len(),
+            elephc_memoir::runtime_owners::RuntimeOwnerBatch::empty(),
+        );
+        arguments.bind_scope(&function_scope);
+        context.push_function_args(arguments);
+        let scope_slot = vm.scopes.len();
+        vm.scopes.push(function_scope);
+        let stack_base = vm.stack.len();
+        vm.push_frame(Frame {
+            body,
+            ip: 0,
+            stack_base,
+            scope_slot: Some(scope_slot),
+            pushed_activation: true,
+        });
+        Ok(())
+    })
 }
 
 /// Defines a compiled function: at program entry for a top-level declaration, otherwise when
@@ -127,13 +148,14 @@ pub(super) fn leave_frame(
     _scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    let stack_base = vm.frames.last().ok_or(EvalStatus::RuntimeFatal)?.stack_base;
-    if let Err(status) = release_span(&mut vm.stack, stack_base, context, values) {
-        if let Some(value) = value {
-            let _ = eval_release_value(context, values, value);
-        }
-        return Err(status);
-    }
+    let value = finish_runtime_result(
+        Ok(value), ResultErrorPrecedence::Operation, &mut (&mut *context, &mut *values),
+        |(context, values)| {
+            let stack_base = vm.frames.last().ok_or(EvalStatus::RuntimeFatal)?.stack_base;
+            release_span(&mut vm.stack, stack_base, context, *values)
+        },
+        |(context, values), value| value.map_or(Ok(()), |value| release_expr_result(value, context, *values)),
+    )?;
     let frame = vm.frames.pop().ok_or(EvalStatus::RuntimeFatal)?;
     let returned = if frame.pushed_activation {
         let mut function_scope = vm.scopes.pop().ok_or(EvalStatus::RuntimeFatal)?;

@@ -28,10 +28,12 @@ pub(in crate::interpreter) fn eval_builtin_strncmp(
     let [left, right, length] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let left = eval_expr(left, context, scope, values)?;
-    let right = eval_expr(right, context, scope, values)?;
-    let length = eval_expr(length, context, scope, values)?;
-    eval_strncmp_result(left, right, length, context, values)
+    with_eval_operands(&[left, right, length], context, scope, values, |operands, context, _, values| {
+        let left = operands[0];
+        let right = operands[1];
+        let length = operands[2];
+        eval_strncmp_result(left, right, length, context, values)
+    })
 }
 
 /// Applies PHP `strncmp(...)` to already evaluated values.

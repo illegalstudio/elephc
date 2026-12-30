@@ -88,14 +88,14 @@ fn live_local(ctx: &FunctionContext<'_>, slot: LocalSlotId, visiting: &mut HashS
 
 /// Creates the reviewed untyped publication state after all other native call inputs are staged.
 pub(super) fn stage_state(ctx: &mut FunctionContext<'_>, offset: usize) {
+    elephc_memoir::reference_cells::capture_publish::emit_initialize_stack_state(
+        ctx.emitter, elephc_memoir::RecordOffset::new(offset),
+    );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("stp xzr, xzr, [sp, #{offset}]")); // select untyped initialization and clear displaced ownership
             ctx.emitter.instruction(&format!("add x5, sp, #{offset}"));         // pass the native capture state as the sixth C input
         },
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("mov QWORD PTR [rsp + {offset}], 0")); // select untyped capture publication
-            ctx.emitter.instruction(&format!("mov QWORD PTR [rsp + {}], 0", offset + 8)); // initialize displaced ownership before callbacks
             ctx.emitter.instruction(&format!("lea r9, [rsp + {offset}]"));      // pass capture state without changing the first five C inputs
         },
     }

@@ -729,11 +729,11 @@ fn emit_builtin_call_value_with_target(
             let stabilizes_evaluation_pin = matches!(
                 def.spec.semantics.lowering,
                 crate::builtins::semantics::BuiltinLowering::Runtime(
-                    crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::Substr
+                    crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::Basename | crate::ir::RuntimeFnId::Substr
                         | crate::ir::RuntimeFnId::Trim | crate::ir::RuntimeFnId::Ltrim
                         | crate::ir::RuntimeFnId::Rtrim | crate::ir::RuntimeFnId::Chop)
                         | crate::ir::RuntimeCallTarget::ProfiledFunction {
-                            target: crate::ir::RuntimeFnId::Substr | crate::ir::RuntimeFnId::Trim
+                            target: crate::ir::RuntimeFnId::Basename | crate::ir::RuntimeFnId::Substr | crate::ir::RuntimeFnId::Trim
                                 | crate::ir::RuntimeFnId::Ltrim | crate::ir::RuntimeFnId::Rtrim
                                 | crate::ir::RuntimeFnId::Chop,
                             ..

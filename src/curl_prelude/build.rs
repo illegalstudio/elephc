@@ -2561,9 +2561,22 @@ fn decl_fn_curl_multi_remove_handle() -> Stmt {
                 vec![],
                 None,
             ),
+            s_return(e_call("__elephc_detach_curl_handle", vec![e_var("multi_handle"), e_var("handle"), e_bool(true)])),
+        ])
+        .build()
+}
+
+/// Builds `__elephc_detach_curl_handle`.
+fn decl_fn_elephc_detach_curl_handle() -> Stmt {
+    function("__elephc_detach_curl_handle")
+        .param("multi_handle", t_class("CurlMultiHandle"))
+        .param("handle", t_class("CurlHandle"))
+        .param("report_error", TypeExpr::Bool)
+        .returns(TypeExpr::Int)
+        .body(vec![
             s_assign("multiRaw", e_prop(e_var("multi_handle"), "__elephc_handle")),
             s_assign("easyRaw", e_prop(e_var("handle"), "__elephc_handle")),
-            s_assign("code", e_call("__elephc_curl_multi_remove", vec![e_var("multiRaw"), e_var("easyRaw")])),
+            s_assign("code", e_call("__elephc_curl_multi_remove", vec![e_var("multiRaw"), e_var("easyRaw"), e_var("report_error")])),
             s_if(
                 e_binop(e_var("code"), BinOp::StrictEq, e_int(0)),
                 vec![
@@ -2718,8 +2731,23 @@ fn decl_fn_curl_multi_info_read() -> Stmt {
 fn decl_fn_curl_multi_close() -> Stmt {
     function("curl_multi_close")
         .param("multi_handle", t_class("CurlMultiHandle"))
-        .keep_unread_params()
         .returns(TypeExpr::Void)
+        .body(vec![
+            s_assign("owned", e_prop(e_var("multi_handle"), "__elephc_handles")),
+            s_foreach(e_static_prop("CurlHandle", "__elephc_pushed"), None, "pushed", vec![
+                s_if(
+                    e_binop(e_prop(e_var("pushed"), "__elephc_multi_id"), BinOp::StrictEq, e_prop(e_var("multi_handle"), "__elephc_multi_id")),
+                    vec![
+                        s_array_push("owned", e_var("pushed")),
+                    ],
+                    vec![],
+                    None,
+                ),
+            ]),
+            s_foreach(e_var("owned"), None, "handle", vec![
+                s_expr(e_call("__elephc_detach_curl_handle", vec![e_var("multi_handle"), e_var("handle"), e_bool(false)])),
+            ]),
+        ])
         .build()
 }
 
@@ -3336,6 +3364,7 @@ pub(super) fn curl_declarations(php_version: PhpVersion) -> Program {
             decl_fn_curl_multi_init(),
             decl_fn_curl_multi_add_handle(),
             decl_fn_curl_multi_remove_handle(),
+            decl_fn_elephc_detach_curl_handle(),
             decl_fn_curl_multi_exec(),
             decl_fn_curl_multi_select(),
             decl_fn_curl_multi_info_read(),

@@ -42,11 +42,11 @@ pub(super) fn coerce(emitter: &mut Emitter, ctx: &mut InvokerEmitContext, source
     let done = ctx.next_label("nullable_argument_done");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #8");                                  // distinguish a null box before the integer cast erases its tag
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                  // distinguish a null box before the integer cast erases its tag
             emitter.instruction(&format!("b.eq {null}"));                       // materialize the canonical nullable integer null representation
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 8");                                  // distinguish a null box before the integer cast erases its tag
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::NULL);                                  // distinguish a null box before the integer cast erases its tag
             emitter.instruction(&format!("je {null}"));                         // materialize the canonical nullable integer null representation
         }
     }

@@ -91,9 +91,10 @@ fn eval_object_static_method_class(
 ) -> Result<Option<String>, EvalStatus> {
     // An object of an eval-declared class names its class through the eval context.
     let class_name = eval_get_class_result(object, context, values)?;
-    let bytes = values.string_bytes(class_name);
-    values.release(class_name)?;
-    let class_name = String::from_utf8(bytes?).map_err(|_| EvalStatus::RuntimeFatal)?;
+    let bytes = crate::runtime_hooks::owner_frames::with_consumed_runtime_cell(
+        class_name, values, |values, cell| values.string_bytes(cell), |values, cell| values.release(cell),
+    )?;
+    let class_name = String::from_utf8(bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
     let is_static = match native_class {
         None => context
             .class_method(&class_name, method)
@@ -108,26 +109,20 @@ fn eval_object_static_method_class(
 
 /// Returns whether class `source` is class `target` or one of its descendants, for eval and
 /// generated classes alike (`is_a($source, $target, true)`).
-fn eval_class_name_is_a(
+pub(in crate::interpreter) fn eval_class_name_is_a(
     source: &str,
     target: &str,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
-    let mut operands = Vec::with_capacity(3);
-    let result = (|| {
-        operands.push(values.string(source)?);
-        operands.push(values.string(target)?);
-        operands.push(values.bool_value(true)?);
+    crate::interpreter::builtins::collection_builder::with_collection_cells(values, |values, owners| {
+        let source = owners.stage(values.string(source)?);
+        let target = owners.stage(values.string(target)?);
+        let allow_string = owners.stage(values.bool_value(true)?);
+        let operands = [source.borrowed(), target.borrowed(), allow_string.borrowed()];
         let relation = eval_is_a_relation_result("is_a", &operands, context, values)?;
-        let is_a = values.truthy(relation);
-        values.release(relation)?;
-        is_a
-    })();
-    for operand in operands {
-        values.release(operand)?;
-    }
-    result
+        crate::interpreter::operands::consume_eval_truthiness(relation, values)
+    })
 }
 
 /// Runs `invoke` in the frame php-src calls the callback of `function_name` from.

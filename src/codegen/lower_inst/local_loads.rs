@@ -52,15 +52,57 @@ pub(super) fn lower_load_local(ctx: &mut FunctionContext<'_>, inst: &Instruction
         // arms reads it back typed `null`. The null store provably reaches this load, so it
         // materializes PHP's null sentinel. Without that proof the `null` view may be a stale
         // fact over a live pointer, and the coercion below keeps refusing it.
-        abi::emit_load_int_immediate(
-            ctx.emitter,
-            abi::int_result_reg(ctx.emitter),
-            crate::codegen::NULL_SENTINEL,
-        );
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result_reg);
         return ctx.store_result_value(result);
     }
-    coerce_loaded_local_to_result_type(ctx, &source_ty, &result_ty)?;
+    if source_ty.codegen_repr() == PhpType::Mixed
+        && projection_can_borrow(ctx, result, &result_ty.codegen_repr())
+    {
+        coerce_borrowed_ref_cell_local(ctx, &source_ty, &result_ty)?;
+    } else {
+        coerce_loaded_local_to_result_type(ctx, &source_ty, &result_ty)?;
+    }
     ctx.store_result_value(result)
+}
+
+/// A short-lived projection can borrow when the consumer retains it, only compares it,
+/// or replaces it with a fresh projection from the receiver place. Never extend that
+/// borrow past a branch or an operation that can replace the source slot.
+fn projection_can_borrow(ctx: &FunctionContext<'_>, result: ValueId, ty: &PhpType) -> bool {
+    use crate::ir::{Op, RuntimeCallTarget, RuntimeFnId};
+    if !matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Object(_)) {
+        return false;
+    }
+    let function = ctx.function;
+    let Some(mut tail) = function.blocks.iter().find_map(|block| {
+        let mut instructions = block.instructions.iter().filter_map(|id| function.instruction(*id));
+        instructions.find(|inst| inst.result == Some(result))?;
+        Some(instructions)
+    }) else { return false; };
+    let Some(first) = tail.find(|inst| !matches!(inst.op, Op::Nop | Op::ConstI64 | Op::ConstStr)) else {
+        return false;
+    };
+    if !first.operands.contains(&result) { return false; }
+    let reload = matches!(ty, PhpType::AssocArray { .. })
+        && first.operands.first() == Some(&result)
+        && (first.op == Op::LoadArrayElemRefCell || matches!(first.immediate,
+            Some(Immediate::RuntimeCall(
+                RuntimeCallTarget::Function(RuntimeFnId::ArrayUnshift)
+                | RuntimeCallTarget::ProfiledFunction { target: RuntimeFnId::ArrayUnshift, .. }
+            ))
+        ));
+    let compare = matches!(ty, PhpType::Object(_)) && matches!(first.op, Op::StrictEq | Op::StrictNotEq | Op::InstanceOf | Op::IsNull | Op::TypePredicate);
+    let acquire = first.op == Op::Acquire;
+    if matches!(ty, PhpType::Object(_))
+        && function.instructions.iter().filter(|i| i.op != Op::Nop && i.operands.contains(&result)).count() != 1
+    { return false; }
+    if !(reload || compare || acquire) { return false; }
+    if function.blocks.iter().any(|block| block.terminator.as_ref()
+        .is_some_and(|term| term.used_values().contains(&result))) { return false; }
+    function.instructions.iter().filter(|inst| inst.op != Op::Nop && inst.operands.contains(&result)).all(|inst| {
+        std::ptr::eq(inst, first) || (acquire && inst.op == Op::Acquire) || (reload && inst.op == Op::Release)
+    })
 }
 
 /// Lowers `LoadLocalRefCellPtr`: reads the raw managed-cell pointer from a ref-cell owner slot.
@@ -135,7 +177,7 @@ pub(super) fn emit_reference_read(
         clone_raw_mixed_read(ctx, &source_ty, owned);
         return Ok(());
     }
-    let state_offset = ctx.ref_cell_state_offset(slot).ok_or_else(|| {
+    let state_offset = ctx.ref_cell_state(slot).ok_or_else(|| {
         CodegenIrError::invalid_module(format!(
             "dynamic ref-cell slot {} has no representation flag",
             slot.as_raw()
@@ -144,20 +186,7 @@ pub(super) fn emit_reference_read(
     let ref_cell = ctx.next_label("dynamic_load_ref_cell");
     let done = ctx.next_label("dynamic_load_ref_cell_done");
     let state_reg = abi::secondary_scratch_reg(ctx.emitter);
-    abi::load_at_offset(ctx.emitter, state_reg, state_offset);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter.instruction(                                            // select the alias representation after runtime promotion
-                &format!("cbnz {}, {}", state_reg, ref_cell)
-            );
-        }
-        Arch::X86_64 => {
-            ctx.emitter.instruction(                                            // test the slot's runtime representation flag
-                &format!("test {}, {}", state_reg, state_reg)
-            );
-            ctx.emitter.instruction(&format!("jne {}", ref_cell));              // select the alias representation after runtime promotion
-        }
-    }
+    state_offset.emit_branch_if_attached(ctx.emitter, state_reg, &ref_cell);
     let source_ty = ctx.load_raw_local_to_result(slot)?;
     coerce_borrowed_ref_cell_local(ctx, &source_ty, result_ty)?;
     clone_raw_mixed_read(ctx, &source_ty, owned);
@@ -278,11 +307,8 @@ pub(in crate::codegen) fn coerce_loaded_local_to_result_type(
         (PhpType::Mixed | PhpType::Pointer(_) | PhpType::Packed(_)
             | PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Object(_)
             | PhpType::Iterable | PhpType::Buffer(_) | PhpType::Callable, PhpType::Void) => {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                crate::codegen::sentinels::NULL_SENTINEL,
-            );
+            let result = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
             Ok(())
         }
         (_, PhpType::TaggedScalar) => {
@@ -295,11 +321,8 @@ pub(in crate::codegen) fn coerce_loaded_local_to_result_type(
         // tag word is the cell's second half), so the concrete view needs no conversion.
         (PhpType::TaggedScalar, PhpType::Int | PhpType::Bool) => Ok(()),
         (PhpType::TaggedScalar, PhpType::Void | PhpType::Never) => {
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                crate::codegen::sentinels::NULL_SENTINEL,
-            );
+            let result = abi::int_result_reg(ctx.emitter);
+            elephc_memoir::values::scalar_storage::emit_load_null_sentinel(ctx.emitter, result);
             Ok(())
         }
         // A `?ptr<T>` source keeps its union, so address 0 is PHP null.

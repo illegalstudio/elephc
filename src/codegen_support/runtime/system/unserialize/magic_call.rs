@@ -8,6 +8,7 @@
 //! - The decoder owns one data slot, containing either its original hash or an acquired box.
 //! - The parser context retains hydration data until all wire back-references have been decoded.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Invokes the hydration hook after transferring its typed data argument to parser-context ownership.
@@ -37,8 +38,8 @@ pub(super) fn emit_unserialize_magic_call(emitter: &mut Emitter) {
     };
     abi::load_at_offset(emitter, lo, data);
     abi::emit_load_int_immediate(emitter, hi, 0);
-    abi::emit_load_int_immediate(emitter, result, 5);
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    elephc_memoir::emit_load_value_tag(emitter, result, elephc_memoir::ValueTag::ASSOC_ARRAY);
+    mixed_boxing::emit_prepared(emitter);
     abi::store_at_offset(emitter, result, temporary);
     abi::load_at_offset(emitter, result, data);
     abi::emit_call_label(emitter, "__rt_decref_hash");

@@ -2074,9 +2074,13 @@ function curl_multi_remove_handle(CurlMultiHandle $multi_handle, mixed $handle):
         $given = is_object($handle) ? get_class($handle) : (is_null($handle) ? "null" : gettype($handle));
         throw new \TypeError("curl_multi_remove_handle(): Argument #2 (\$handle) must be of type CurlHandle, " . $given . " given");
     }
+    return __elephc_detach_curl_handle($multi_handle, $handle, true);
+}
+
+function __elephc_detach_curl_handle(CurlMultiHandle $multi_handle, CurlHandle $handle, bool $report_error): int {
     $multiRaw = $multi_handle->__elephc_handle;
     $easyRaw = $handle->__elephc_handle;
-    $code = __elephc_curl_multi_remove($multiRaw, $easyRaw);
+    $code = __elephc_curl_multi_remove($multiRaw, $easyRaw, $report_error);
     if ($code === 0) {
         $id = __elephc_curl_easy_id($easyRaw);
         $multi_handle->__elephc_detach($id);
@@ -2186,11 +2190,19 @@ function curl_multi_info_read(CurlMultiHandle $multi_handle, &$queued_messages =
     return ["msg" => $msg, "result" => $result, "handle" => $handle];
 }
 
-// `$multi_handle` is unused for the same reason `curl_close()`'s `$handle` is (see its
-// comment): the function is a no-op in PHP 8 and the parameter name is PHP-visible
-// named-argument surface that cannot be renamed to `_multi_handle`. The checker's
-// empty-body exemption keeps it from warning.
-function curl_multi_close(CurlMultiHandle $multi_handle): void {}
+// PHP detaches every easy handle while leaving the multi handle available for reuse.
+// The snapshot keeps the detached wrappers alive until the whole batch has been removed.
+function curl_multi_close(CurlMultiHandle $multi_handle): void {
+    $owned = $multi_handle->__elephc_handles;
+    foreach (CurlHandle::$__elephc_pushed as $pushed) {
+        if ($pushed->__elephc_multi_id === $multi_handle->__elephc_multi_id) {
+            $owned[] = $pushed;
+        }
+    }
+    foreach ($owned as $handle) {
+        __elephc_detach_curl_handle($multi_handle, $handle, false);
+    }
+}
 
 // `curl_multi_getcontent()` READS THE CAPTURE BUFFER WITHOUT CONSUMING IT, because
 // php-src's `RETURN_STR_COPY(ch->handlers.write->buf.s)` copies and leaves the buffer in

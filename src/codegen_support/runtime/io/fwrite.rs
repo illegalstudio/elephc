@@ -26,7 +26,7 @@
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
 
-const FILTER_BUF_SIZE: i64 = 65536;
+use elephc_memoir::buffers::stream_scratch::CAPACITY as FILTER_BUF_SIZE;
 
 /// Runtime word holding the errno of the last failed raw descriptor write (0 = none).
 pub(crate) const WRITE_ERRNO_SYMBOL: &str = "_rt_stream_write_errno";
@@ -101,8 +101,7 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload the payload length
 
     // -- look up the write filter for this descriptor --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::WriteFilters, "x0", "x9", "x10");
-    emitter.instruction("ldrb w3, [x9]");                                       // write filter id for this descriptor (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::WriteFilters, "x0", "w3", "x9", "x10");
     emitter.instruction("cbz w3, __rt_fwrite_direct");                          // no filter: write the payload directly
     emitter.instruction("cmp w3, #128");                                        // user-filter id range (>= USER_FILTER_ID_BASE)?
     emitter.instruction("b.ge __rt_fwrite_user_filter");                        // dispatch through the user filter method, then write the result
@@ -117,7 +116,7 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     emitter.instruction("b.gt __rt_fwrite_direct");                             // oversized payloads are written unfiltered
 
     // -- copy the payload into the filter scratch --
-    abi::emit_symbol_address(emitter, "x4", "_stream_filter_buf");
+    elephc_memoir::buffers::stream_scratch::emit_input_address(emitter, "x4");
     emitter.instruction("mov x5, #0");                                          // copy index
     emitter.label("__rt_fwrite_copy");
     emitter.instruction("cmp x5, x2");                                          // copied every byte?
@@ -193,8 +192,7 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #16]");                                   // payload length
     // -- TLS dispatch: route through elephc_tls_write when fd has an
     //    attached session (Phase 11 B3). --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "x0", "x13", "x14");
-    emitter.instruction("ldr x14, [x13]");                                      // _tls_sessions[fd] handle (0 = plain TCP or past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "x0", "x14", "x13", "x14");
     emitter.instruction("cbz x14, __rt_fwrite_syscall");                        // no TLS attached → write syscall
     emitter.instruction("mov x0, x14");                                         // handle as first arg
     abi::emit_symbol_address(emitter, "x9", "_elephc_tls_write_fn");
@@ -229,9 +227,7 @@ pub fn emit_fwrite(emitter: &mut Emitter) {
     emitter.instruction("neg x0, x0");                                          // report the failure as a negative result on every target
     emitter.label("__rt_fwrite_return");
     emitter.instruction("str x0, [sp, #16]");                                   // preserve the byte count or failure across output retirement
-    emitter.instruction("ldr x0, [sp, #24]");                                   // load the independent user-filter output owner
-    emitter.instruction("cbz x0, __rt_fwrite_output_retired");                  // direct writes and borrowed filter results need no retirement
-    emitter.instruction("bl __rt_heap_free_safe");                              // release owned output while ignoring static filter scratch
+    elephc_memoir::strings::owned_handoff::emit_retire_optional_string(emitter, 24, "__rt_fwrite_output_retired", false);
     emitter.label("__rt_fwrite_output_retired");
     emitter.instruction("ldr x0, [sp, #16]");                                   // restore the original write result
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
@@ -276,8 +272,7 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the payload length
 
     // -- look up the write filter for this descriptor --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::WriteFilters, "rdi", "r9", "rcx");
-    emitter.instruction("movzx ecx, BYTE PTR [r9]");                            // write filter id for this descriptor (0 past the table)
+    fd_tables::emit_load_fd_byte(emitter, FdTable::WriteFilters, "rdi", "ecx", "r9", "rcx");
     emitter.instruction("test rcx, rcx");                                       // is a write filter attached?
     emitter.instruction("jz __rt_fwrite_direct_x86");                           // no filter: write the payload directly
     emitter.instruction("cmp rcx, 128");                                        // user-filter id range (>= USER_FILTER_ID_BASE)?
@@ -292,7 +287,7 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jg __rt_fwrite_direct_x86");                           // oversized payloads are written unfiltered
 
     // -- copy the payload into the filter scratch --
-    abi::emit_symbol_address(emitter, "r8", "_stream_filter_buf");              // filter scratch base
+    elephc_memoir::buffers::stream_scratch::emit_input_address(emitter, "r8");              // filter scratch base
     emitter.instruction("xor r9, r9");                                          // copy index
     emitter.label("__rt_fwrite_copy_x86");
     emitter.instruction("cmp r9, rdx");                                         // copied every byte?
@@ -363,8 +358,7 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // payload pointer (original or filtered)
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // payload length
     // -- TLS dispatch (Phase 11 B3) --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::TlsSessions, "rdi", "r10", "r11");
-    emitter.instruction("mov r11, QWORD PTR [r10]");                            // _tls_sessions[fd] handle (0 = plain TCP or past the table)
+    fd_tables::emit_load_fd_word(emitter, FdTable::TlsSessions, "rdi", "r11", "r10", "r11");
     emitter.instruction("test r11, r11");                                       // check whether the runtime value is zero
     emitter.instruction("jz __rt_fwrite_syscall_x86");                          // plain TCP → libc write
     emitter.instruction("mov rdi, r11");                                        // handle as first arg
@@ -394,10 +388,7 @@ fn emit_fwrite_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "r10", WRITE_FD_SYMBOL, 0);
     emitter.label("__rt_fwrite_return_x86");
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the byte count or failure across output retirement
-    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // load the independent user-filter output owner
-    emitter.instruction("test rax, rax");                                       // direct writes and borrowed filter results have no output owner
-    emitter.instruction("jz __rt_fwrite_output_retired_x86");                   // skip retirement when no independent output was produced
-    emitter.instruction("call __rt_heap_free_safe");                            // release owned output while ignoring static filter scratch
+    elephc_memoir::strings::owned_handoff::emit_retire_optional_string(emitter, 32, "__rt_fwrite_output_retired_x86", false);
     emitter.label("__rt_fwrite_output_retired_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // restore the original write result
     emitter.instruction("add rsp, 32");                                         // release the frame

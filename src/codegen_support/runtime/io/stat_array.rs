@@ -81,7 +81,7 @@ pub fn emit_stat_array(emitter: &mut Emitter) {
     let emit_build_hash = |emitter: &mut Emitter| {
         // -- create hash table --
         emitter.instruction("mov x0, #32");                                     // capacity = 32 (room for 13 fields with low load factor)
-        emitter.instruction("mov x1, #0");                                      // value type = Int
+        elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::INT);                                      // value type = Int
         emitter.instruction("bl __rt_hash_new");                                // returns hash pointer in x0
         emitter.instruction(&format!("str x0, [sp, #{}]", hash_slot));          // save hash pointer
 
@@ -93,7 +93,7 @@ pub fn emit_stat_array(emitter: &mut Emitter) {
             emitter.instruction(load_instr);                                    // load value from stat buffer
             emitter.instruction("mov x3, x9");                                  // value_lo = loaded value
             emitter.instruction("mov x4, #0");                                  // value_hi = 0
-            emitter.instruction("mov x5, #0");                                  // value tag = Int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = Int
             emitter.instruction("bl __rt_hash_set");                            // insert entry; x0 = updated hash
             emitter.instruction(&format!("str x0, [sp, #{}]", hash_slot));      // persist updated hash pointer
 
@@ -104,7 +104,7 @@ pub fn emit_stat_array(emitter: &mut Emitter) {
             emitter.instruction(load_instr);                                    // re-load value (registers were clobbered by the prior call)
             emitter.instruction("mov x3, x9");                                  // value_lo
             emitter.instruction("mov x4, #0");                                  // value_hi
-            emitter.instruction("mov x5, #0");                                  // value tag = Int
+            elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::INT);                                  // value tag = Int
             emitter.instruction("bl __rt_hash_set");                            // insert entry
             emitter.instruction(&format!("str x0, [sp, #{}]", hash_slot));      // persist updated hash pointer
         }
@@ -235,7 +235,7 @@ fn emit_stat_array_linux_x86_64(emitter: &mut Emitter) {
 
     let emit_build_hash = |emitter: &mut Emitter, entries: &[(i64, &str, i64, String)]| {
         emitter.instruction("mov rdi, 32");                                     // first hash_new argument: capacity
-        emitter.instruction("mov rsi, 0");                                      // second hash_new argument: value type = Int
+        elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::INT);                                      // second hash_new argument: value type = Int
         emitter.instruction("call __rt_hash_new");                              // returns hash pointer in rax
         emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", hash_slot_neg)); // save hash pointer
         for (idx, key_sym, key_len, load_instr) in entries {
@@ -246,7 +246,7 @@ fn emit_stat_array_linux_x86_64(emitter: &mut Emitter) {
             emitter.instruction(load_instr);                                    // load value into rax
             emitter.instruction("mov rcx, rax");                                // value_lo
             emitter.instruction("mov r8, 0");                                   // value_hi
-            emitter.instruction("mov r9, 0");                                   // value tag = Int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = Int
             emitter.instruction("call __rt_hash_set");                          // insert
             emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", hash_slot_neg)); // persist hash
 
@@ -257,7 +257,7 @@ fn emit_stat_array_linux_x86_64(emitter: &mut Emitter) {
             emitter.instruction(load_instr);                                    // reload value
             emitter.instruction("mov rcx, rax");                                // value_lo
             emitter.instruction("mov r8, 0");                                   // value_hi
-            emitter.instruction("mov r9, 0");                                   // value tag = Int
+            elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT);                                   // value tag = Int
             emitter.instruction("call __rt_hash_set");                          // insert
             emitter.instruction(&format!("mov QWORD PTR [rbp - {}], rax", hash_slot_neg)); // persist hash
         }

@@ -15,6 +15,7 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::STR_REPEAT_TIMES_MSG;
+use elephc_memoir::strings::concat_scratch;
 
 
 /// Emits the `__rt_str_repeat` runtime helper for repeating a string N times.
@@ -70,7 +71,7 @@ pub fn emit_str_repeat(emitter: &mut Emitter) {
     emitter.instruction("mul x4, x2, x3");                                      // compute result length = source length * repetition count
     emitter.instruction("str x4, [sp, #24]");                                   // save result length for finalization
     emitter.instruction("mov x0, x4");                                          // request storage for the full repeated payload
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage for the repeated string
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the repeated string
     emitter.instruction("str x0, [sp, #32]");                                   // save result start pointer for the return pair
     emitter.instruction("mov x9, x0");                                          // initialize the destination cursor at the reserved payload start
 
@@ -130,7 +131,7 @@ pub fn emit_str_repeat(emitter: &mut Emitter) {
     emitter.label("__rt_str_repeat_done");
     emitter.instruction("ldr x1, [sp, #32]");                                   // return the repeated string pointer
     emitter.instruction("ldr x2, [sp, #24]");                                   // return the precomputed repeated string length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("b __rt_str_repeat_return");                            // skip the empty-string return setup
 
     // -- empty result: return null pointer with zero length --
@@ -189,7 +190,7 @@ fn emit_str_repeat_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jo __rt_str_repeat_size_overflow_linux_x86_64");       // a wrapped product cannot describe the bytes the copy loop would write
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // save result length for finalization
     emitter.instruction("mov rax, rcx");                                        // request storage for the full repeated payload
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage for the repeated string
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage for the repeated string
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the repeated-string start pointer for the return pair
     emitter.instruction("mov r11, rax");                                        // initialize the destination cursor at the reserved payload start
 
@@ -261,7 +262,7 @@ fn emit_str_repeat_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_str_repeat_done_linux_x86_64");
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the repeated string pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // return the precomputed repeated string length
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat scratch offset only for scratch-backed results
     emitter.instruction("jmp __rt_str_repeat_return_linux_x86_64");             // skip the empty-string return setup
 
     // -- empty result: return null pointer with zero length --

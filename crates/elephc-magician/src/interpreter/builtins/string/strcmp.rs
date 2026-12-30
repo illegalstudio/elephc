@@ -46,9 +46,9 @@ pub(in crate::interpreter) fn eval_builtin_string_compare_named(
     let [left, right] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let left = eval_expr(left, context, scope, values)?;
-    let right = eval_expr(right, context, scope, values)?;
-    eval_string_compare_named_result(name, left, right, values)
+    with_eval_operands(&[left, right], context, scope, values, |operands, _, _, values| {
+        eval_string_compare_named_result(name, operands[0], operands[1], values)
+    })
 }
 
 /// Compares two converted strings and returns PHP's raw first-byte difference.

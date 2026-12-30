@@ -52,7 +52,11 @@ fn eval_scope_scalar_proof_covers_all_supported_targets() {
         emit_branch_if_mixed_numeric_scalar(&mut emitter, "scalar_ok", false);
         let asm = emitter.output();
         assert!(asm.contains("__rt_mixed_unbox"), "{target}: {asm}");
-        for tag in [0, 2, 3] {
+        for tag in [
+            elephc_memoir::ValueTag::INT,
+            elephc_memoir::ValueTag::FLOAT,
+            elephc_memoir::ValueTag::BOOL,
+        ] {
             let compare = if target == "linux-x86_64" {
                 format!("cmp rax, {tag}")
             } else {

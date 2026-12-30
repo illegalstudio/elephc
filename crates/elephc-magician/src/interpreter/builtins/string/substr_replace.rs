@@ -25,17 +25,21 @@ pub(in crate::interpreter) fn eval_builtin_substr_replace(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match args {
         [value, replace, offset] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let replace = eval_expr(replace, context, scope, values)?;
-            let offset = eval_expr(offset, context, scope, values)?;
-            eval_substr_replace_result(value, replace, offset, None, values)
+            with_eval_operands(&[value, replace, offset], context, scope, values, |operands, _, _, values| {
+                let value = operands[0];
+                let replace = operands[1];
+                let offset = operands[2];
+                eval_substr_replace_result(value, replace, offset, None, values)
+            })
         }
         [value, replace, offset, length] => {
-            let value = eval_expr(value, context, scope, values)?;
-            let replace = eval_expr(replace, context, scope, values)?;
-            let offset = eval_expr(offset, context, scope, values)?;
-            let length = eval_expr(length, context, scope, values)?;
-            eval_substr_replace_result(value, replace, offset, Some(length), values)
+            with_eval_operands(&[value, replace, offset, length], context, scope, values, |operands, _, _, values| {
+                let value = operands[0];
+                let replace = operands[1];
+                let offset = operands[2];
+                let length = operands[3];
+                eval_substr_replace_result(value, replace, offset, Some(length), values)
+            })
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }

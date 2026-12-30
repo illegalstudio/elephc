@@ -403,7 +403,7 @@ fn main_eval_local_supplies_global(ctx: &FunctionContext<'_>, name: &str) -> boo
 pub(super) fn load_global_to_result(ctx: &mut FunctionContext<'_>, global: &EvalSyncGlobal) {
     let symbol = ir_global_symbol(&global.name);
     let ty = global.ty.codegen_repr();
-    ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
+    ctx.data.add_value_storage(symbol.clone(), &ty);
     abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
 }
 

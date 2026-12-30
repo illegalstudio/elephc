@@ -11,6 +11,7 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::abi;
+use elephc_memoir::strings::concat_scratch;
 
 /// __rt_json_encode_float: encode a float as JSON, rejecting Inf/NaN.
 ///
@@ -90,7 +91,7 @@ pub(crate) fn emit_json_encode_float(emitter: &mut Emitter) {
     emitter.instruction("mov w13, #48");                                        // ASCII '0'
     emitter.instruction("strb w13, [x12, #1]");                                 // emit the trailing zero
     emitter.instruction("add x2, x2, #2");                                      // grow the result length to cover the appended `.0`
-    emitter.instruction("bl __rt_concat_publish");                              // advance the concat offset past the longer slice when it sits in the scratch
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat offset past the longer slice when it sits in the scratch
 
     emitter.label("__rt_json_encode_float_done");
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore frame pointer and link register
@@ -161,7 +162,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov BYTE PTR [r10], 46");                              // emit the decimal point
     emitter.instruction("mov BYTE PTR [r10 + 1], 48");                          // emit the trailing zero
     emitter.instruction("add rdx, 2");                                          // grow the result length to cover the appended `.0`
-    emitter.instruction("call __rt_concat_publish");                            // advance the concat offset past the longer slice when it sits in the scratch
+    concat_scratch::emit_publish_reservation(emitter);  // advance the concat offset past the longer slice when it sits in the scratch
 
     emitter.label("__rt_json_encode_float_done_x");
     emitter.instruction("mov rsp, rbp");                                        // unwind the helper frame

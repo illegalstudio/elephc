@@ -10,18 +10,30 @@
 //! - Returned aliases are retained before receiver cleanup; earlier failures keep precedence.
 
 use super::*;
+use crate::runtime_hooks::owner_frames::{
+    ResultErrorPrecedence, RuntimeOwnerSlot, finish_runtime_result, with_runtime_owners,
+};
 
 /// A normalized callback plus the receiver owner acquired by an array read.
 #[must_use = "finish the callable scope or transfer its receiver owner"]
 pub(in crate::interpreter) struct ResolvedEvalCallable {
     pub(super) callable: EvaluatedCallable,
-    receiver_owner: Option<RuntimeCellHandle>,
+    receiver_owner: RuntimeOwnerSlot,
 }
 
 impl ResolvedEvalCallable {
     /// Transfers a successful resolver's receiver lease into the invocation scope.
     pub(super) fn new(callable: EvaluatedCallable, receiver_owner: Option<RuntimeCellHandle>) -> Self {
+        let receiver_owner = receiver_owner.map_or_else(RuntimeOwnerSlot::empty, RuntimeOwnerSlot::new);
         Self { callable, receiver_owner }
+    }
+
+    /// Keeps the acquired receiver visible while validation or a probe can call the runtime.
+    pub(super) fn with_rooted_callback<R>(&self, inspect: impl FnOnce(&EvaluatedCallable) -> R) -> R {
+        if self.receiver_owner.is_empty() {
+            return inspect(&self.callable);
+        }
+        with_runtime_owners(&self.receiver_owner, || inspect(&self.callable))
     }
 
     /// Runs a complete invocation region, then retires its acquired receiver on every status.
@@ -32,18 +44,36 @@ impl ResolvedEvalCallable {
         invoke: impl FnOnce(&EvaluatedCallable, &mut ElephcEvalContext, &mut V)
             -> Result<RuntimeCellHandle, EvalStatus>,
     ) -> Result<RuntimeCellHandle, EvalStatus> {
-        let result = invoke(&self.callable, context, values);
-        finish_eval_argument_values(result, self.receiver_owner, context, values)
+        with_runtime_owners(&self.receiver_owner, || {
+            let result = invoke(&self.callable, context, values);
+            let result = finish_eval_argument_values(
+                result,
+                self.receiver_owner.take_optional(),
+                context,
+                values,
+            );
+            if !matches!(self.callable, EvaluatedCallable::ForeignContext { .. }) {
+                return result;
+            }
+            finish_runtime_result(
+                result,
+                ResultErrorPrecedence::Operation,
+                &mut (context, values),
+                |(context, _)| finish_callable_contexts(self.callable, context),
+                |(context, values), result| eval_release_value(context, *values, result),
+            )
+        })
     }
 
     /// Ends a normalization-only probe without transferring its temporary receiver.
     pub(in crate::interpreter) fn release(
         self, context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
     ) -> Result<(), EvalStatus> {
-        match self.receiver_owner {
+        let released = match self.receiver_owner.take_optional() {
             Some(owner) => release_expr_result(owner, context, values),
             None => Ok(()),
-        }
+        };
+        released.and(finish_callable_contexts(self.callable, context))
     }
 
     /// Validates a registration callback while balancing its temporary receiver on failure too.
@@ -51,7 +81,7 @@ impl ResolvedEvalCallable {
         self, context: &mut ElephcEvalContext, values: &mut V,
         probe: impl FnOnce(&EvaluatedCallable, &mut ElephcEvalContext, &mut V) -> Result<bool, EvalStatus>,
     ) -> Result<bool, EvalStatus> {
-        let result = probe(&self.callable, context, values);
+        let result = self.with_rooted_callback(|callback| probe(callback, context, values));
         let cleanup = self.release(context, values);
         result.and_then(|exists| cleanup.map(|()| exists))
     }
@@ -59,12 +89,32 @@ impl ResolvedEvalCallable {
     /// Transfers the lease to a transfer frame that performs several callback invocations.
     #[cfg(feature = "curl")]
     pub(in crate::interpreter) fn into_parts(self) -> (EvaluatedCallable, Option<RuntimeCellHandle>) {
-        (self.callable, self.receiver_owner)
+        (self.callable, self.receiver_owner.take_optional())
     }
 
-    /// Hands the receiver to Closure::fromCallable's existing target ownership transfer.
-    pub(in crate::interpreter) fn into_callable_transferring_receiver(self) -> EvaluatedCallable {
-        self.callable
+    /// Roots the original receiver until Closure::fromCallable installs its own runtime edge.
+    pub(in crate::interpreter) fn transfer_to_closure<V: RuntimeValueOps>(
+        self,
+        context: &mut ElephcEvalContext,
+        values: &mut V,
+        materialize: impl FnOnce(EvaluatedCallable, &mut ElephcEvalContext, &mut V)
+            -> Result<RuntimeCellHandle, EvalStatus>,
+    ) -> Result<RuntimeCellHandle, EvalStatus> {
+        with_runtime_owners(&self.receiver_owner, || {
+            let result = materialize(self.callable, context, values);
+            finish_eval_argument_values(result, self.receiver_owner.take_optional(), context, values)
+        })
+    }
+}
+
+/// Releases nested foreign contexts before their enclosing invocation metadata.
+fn finish_callable_contexts(callable: EvaluatedCallable, context: &mut ElephcEvalContext) -> Result<(), EvalStatus> {
+    match callable {
+        EvaluatedCallable::ForeignContext { callback, owner } => {
+            let nested = finish_callable_contexts(*callback, context);
+            nested.and(owner.finish(context))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -76,7 +126,13 @@ pub(in crate::interpreter) fn with_optional_evaluated_callable<V: RuntimeValueOp
     invoke: impl FnOnce(Option<&EvaluatedCallable>, &mut ElephcEvalContext, &mut V)
         -> Result<RuntimeCellHandle, EvalStatus>,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let result = invoke(callback.as_ref().map(|callback| &callback.callable), context, values);
-    let owners = callback.as_ref().and_then(|callback| callback.receiver_owner);
-    finish_eval_argument_values(result, owners, context, values)
+    match callback {
+        Some(callback) => callback.with_values(context, values, |callback, context, values| {
+            invoke(Some(callback), context, values)
+        }),
+        None => {
+            let result = invoke(None, context, values);
+            finish_eval_argument_values(result, None, context, values)
+        }
+    }
 }

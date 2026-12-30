@@ -257,9 +257,9 @@ pub(super) fn lower_logical_xor(
     let (lhs, rhs) = if native_boolean {
         // XOR evaluates both operands before either native conversion can throw.
         let lhs = lower_expr(ctx, left);
-        let (lhs, left_pins) = object_operators::capture_left_operand(ctx, lhs, right, left.span);
+        let (lhs, left_pins) = object_operators::capture_left_operand(ctx, lhs, right, left.span, false);
         let rhs = lower_expr(ctx, right);
-        let (rhs, right_pins) = object_operators::capture_left_operand(ctx, rhs, expr, right.span);
+        let (rhs, right_pins) = object_operators::capture_left_operand(ctx, rhs, expr, right.span, false);
         let left_input = LoweredValue {
             value: pinned_transfer_owner(ctx, &left_pins, left.span).unwrap_or(lhs.value),
             ..lhs

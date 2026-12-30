@@ -16,15 +16,16 @@
 //!   bracket payload is what `__rt_inet_addr_parse` resolved, and rustls accepts
 //!   a bracketless form via the peer-name path; an IP SNI is simply ignored by a
 //!   server, which is the safe PHP-compatible outcome.
-//! - The host bytes are persisted with `__rt_str_persist` (heap-owned, never
-//!   freed — one slot per fd, overwritten on the next connect to the same fd) and
+//! - Memoir persists the host bytes and retires them when the descriptor closes; the
+//!   destination table slot is reserved before persistence can allocate. They are
 //!   stored as the `(ptr, len)` entry of `_stream_connect_host[fd]`, a growable
 //!   per-fd table (`crate::codegen_support::fd_tables`), so any descriptor number works.
 //! - The fd passes through unchanged (in on arg0, out in the result register) so
 //!   the builtin can wrap the call transparently.
 
-use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
-use crate::codegen_support::fd_tables::{self, FdTable};
+use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::fd_tables;
+use elephc_memoir::{buffers::native_fd_owner::NativeFdOwner, strings::str_persist};
 
 /// Emits `__rt_stash_connect_host(fd, addr_ptr, addr_len) -> fd`.
 ///
@@ -42,16 +43,19 @@ pub fn emit_stash_connect_host(emitter: &mut Emitter) {
     emitter.comment("--- runtime: stash_connect_host ---");
     emitter.label_global("__rt_stash_connect_host");
 
-    // Frame: 48 bytes. [sp,#0] fd, [sp,#8] host ptr, [sp,#16] host len,
-    //   [sp,#32..48] saved x29/x30.
-    emitter.instruction("sub sp, sp, #48");                                     // helper frame for the connect-host stash
+    // Frame: 112 bytes. [sp,#0] fd, [sp,#8] host ptr, [sp,#16] host len,
+    //   [sp,#32..48] saved x29/x30, [sp,#48..112] descriptor owner.
+    emitter.instruction("sub sp, sp, #112");                                    // helper frame and native descriptor owner
     emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #32");                                    // establish the helper frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the fd for the table index and return value
+    emitter.instruction("stp x1, x2, [sp, #8]");                                // preserve the address across owner activation
 
     // -- a failed connect (negative fd) records nothing --
     emitter.instruction("cmp x0, #0");                                          // is the fd negative (failed connect)?
     emitter.instruction("b.lt __rt_sch_done");                                  // negative fd → passthrough, no stash
+    NativeFdOwner::emit_adopt_at(emitter, 48);
+    emitter.instruction("ldp x1, x2, [sp, #8]");                                // restore the address after owner activation
 
     // -- strip a leading "scheme://" by scanning for "://" --
     emitter.instruction("mov x9, #0");                                          // host start offset within the address
@@ -99,19 +103,21 @@ pub fn emit_stash_connect_host(emitter: &mut Emitter) {
     emitter.instruction("add x10, x10, #1");                                    // advance the colon scan index
     emitter.instruction("b __rt_sch_port");                                     // keep scanning for the last ':'
     emitter.label("__rt_sch_persist");
-    emitter.instruction("mov x2, x11");                                         // x2 = host length (trimmed of any :port)
+    emitter.instruction("str x1, [sp, #8]");                                    // save the host slice pointer for Memoir
+    emitter.instruction("str x11, [sp, #16]");                                  // save the host length without its port
 
     // -- persist the host bytes (heap-owned) and store (ptr, len) in the table --
-    abi::emit_call_label(emitter, "__rt_str_persist");                          // x1 = persisted host ptr, x2 = len (unchanged)
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the fd for the table index
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::ConnectHost, "x9", "x10");
-    emitter.instruction("str x1, [x10, #0]");                                   // _stream_connect_host[fd].ptr = persisted host
-    emitter.instruction("str x2, [x10, #8]");                                   // _stream_connect_host[fd].len = host length
+    fd_tables::emit_reserve_connect_host(emitter, "x9", "x10");
+    str_persist::emit_persist_from_frame(emitter, 8);
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the fd after persistence
+    fd_tables::emit_publish_connect_host(emitter, "x9", "x1", "x2", "x10");
+    NativeFdOwner::emit_transfer_at(emitter, 48);
 
     emitter.label("__rt_sch_done");
     emitter.instruction("ldr x0, [sp, #0]");                                    // return the fd unchanged
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
+    emitter.instruction("add sp, sp, #112");                                    // release the helper frame
     emitter.instruction("ret");                                                 // return to the stream_socket_client emitter
 }
 
@@ -121,16 +127,22 @@ fn emit_stash_connect_host_linux_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: stash_connect_host ---");
     emitter.label_global("__rt_stash_connect_host");
 
-    // Frame: [rbp-8] fd, [rbp-16] host ptr (scratch). push rbp + sub 16 stays
-    //   16-aligned for the inner __rt_str_persist call.
+    // Frame: [rbp-8] fd, [rbp-16] host ptr, [rbp-24] host len,
+    //   [rsp..rsp+64) descriptor owner. push rbp + sub 96 stays 16-aligned.
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 16");                                         // spill slot for the fd across str_persist
+    emitter.instruction("sub rsp, 96");                                         // spill slots and native descriptor owner
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the fd for the table index and return value
+    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // preserve the address across owner activation
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // preserve the address length across activation
 
     // -- a failed connect (negative fd) records nothing --
     emitter.instruction("cmp rdi, 0");                                          // is the fd negative (failed connect)?
     emitter.instruction("jl __rt_sch_done_x86");                                // negative fd → passthrough, no stash
+    emitter.instruction("mov rax, rdi");                                        // owner activation takes the descriptor as its result
+    NativeFdOwner::emit_adopt_at(emitter, 0);
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // restore the address after owner activation
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // restore the address length
 
     // -- strip a leading "scheme://" by scanning for "://" (rsi=ptr, rdx=len) --
     emitter.instruction("xor r9, r9");                                          // host start offset within the address
@@ -174,18 +186,19 @@ fn emit_stash_connect_host_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_sch_port_x86");                               // keep scanning for the last ':'
     emitter.label("__rt_sch_persist_x86");
 
-    // -- persist the host bytes; __rt_str_persist takes rax=ptr, rdx=len --
-    emitter.instruction("mov rax, rsi");                                        // str_persist source pointer = host pointer
-    emitter.instruction("mov rdx, r11");                                        // str_persist length = trimmed host length
-    abi::emit_call_label(emitter, "__rt_str_persist");                          // rax = persisted host ptr, rdx = len (unchanged)
+    // -- reserve the pair, then persist its bytes while the socket remains guarded --
+    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the host slice pointer for Memoir
+    emitter.instruction("mov QWORD PTR [rbp - 24], r11");                       // save the host length without its port
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the fd for the table index
-    fd_tables::emit_fd_slot_grow_address(emitter, FdTable::ConnectHost, "r9", "r10");
-    emitter.instruction("mov QWORD PTR [r10 + 0], rax");                        // _stream_connect_host[fd].ptr = persisted host
-    emitter.instruction("mov QWORD PTR [r10 + 8], rdx");                        // _stream_connect_host[fd].len = host length
+    fd_tables::emit_reserve_connect_host(emitter, "r9", "r10");
+    str_persist::emit_persist_from_frame(emitter, 16);
+    emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the fd after persistence
+    fd_tables::emit_publish_connect_host(emitter, "r9", "rax", "rdx", "r10");
+    NativeFdOwner::emit_transfer_at(emitter, 0);
 
     emitter.label("__rt_sch_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // return the fd unchanged
-    emitter.instruction("add rsp, 16");                                         // release the helper frame
+    emitter.instruction("add rsp, 96");                                         // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return to the stream_socket_client emitter
 }

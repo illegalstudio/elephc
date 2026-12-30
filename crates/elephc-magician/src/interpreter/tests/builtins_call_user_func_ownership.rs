@@ -51,6 +51,33 @@ fn call_user_func_releases_partial_operands_and_failed_dispatch() {
     }
 }
 
+/// A receiver cleanup failure still retires the temporary callback array.
+#[test]
+fn callback_probe_failure_retires_temporary_callback() {
+    for array_call in [false, true] {
+        let mut values = FakeOps::default();
+        let mut context = ElephcEvalContext::new();
+        let mut scope = ElephcEvalScope::new();
+        let receiver = values.alloc(FakeValue::Object(Vec::new()));
+        let method = values.string("unused").unwrap();
+        let callback = values.alloc(FakeValue::Array(vec![receiver, method]));
+        scope.set("callback", callback, ScopeCellOwnership::Owned);
+        // The resolver releases its two keys and the method read before the receiver lease.
+        values.fail_release_call = Some(3);
+        let argument = EvalExpr::DeferredDefaultError("must not evaluate after probe failure".into());
+        let args = [EvalExpr::LoadVar("callback".into()), argument];
+        let result = if array_call {
+            eval_builtin_call_user_func_array(&args, &mut context, &mut scope, &mut values)
+        } else {
+            eval_builtin_call_user_func(&args, &mut context, &mut scope, &mut values)
+        };
+        assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
+        assert_eq!(values.releases[3], receiver);
+        assert_eq!(values.cell_owners[&(callback.as_ptr() as usize)], 1);
+        assert_eq!(values.cell_owners.values().sum::<usize>(), 3, "array call: {array_call}");
+    }
+}
+
 /// A borrowed callback and argument preserve their scope owners after successful dispatch.
 #[test]
 fn call_user_func_preserves_borrowed_scope_operands() {

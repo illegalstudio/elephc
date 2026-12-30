@@ -27,6 +27,7 @@
 //!   payload uses, so reloading the out-parameter slot as an integer and changing the tag
 //!   from 0 to 2 is the entire difference — no floating-point register is involved.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -40,7 +41,7 @@ pub(crate) fn emit_curl_easy_getinfo_long(emitter: &mut Emitter) {
         "__rt_curl_easy_getinfo_long",
         "_elephc_curl_easy_getinfo_long_fn",
         "curl_easy_getinfo_long (read a long-typed CURLINFO field)",
-        0,
+        elephc_memoir::ValueTag::INT,
     );
 }
 
@@ -52,7 +53,7 @@ pub(crate) fn emit_curl_easy_getinfo_double(emitter: &mut Emitter) {
         "__rt_curl_easy_getinfo_double",
         "_elephc_curl_easy_getinfo_double_fn",
         "curl_easy_getinfo_double (read a double-typed CURLINFO field)",
-        2,
+        elephc_memoir::ValueTag::FLOAT,
     );
 }
 
@@ -64,7 +65,7 @@ fn emit_typed_getinfo(
     label: &str,
     slot: &str,
     description: &str,
-    tag: u8,
+    tag: elephc_memoir::ValueTag,
 ) {
     let false_label = format!("{label}_false");
     let false_label_x86 = format!("{label}_false_x86");
@@ -94,9 +95,10 @@ fn emit_typed_getinfo(
 
             emitter.instruction("mov x2, #0");                                  // scalars carry no high payload word
 
-            emitter.instruction(&format!("mov x0, #{tag}"));                    // runtime tag 0 = int, 2 = float
+            elephc_memoir::emit_load_value_tag(emitter, "x0", tag);            // select the requested scalar result tag
 
-            emitter.instruction("bl __rt_mixed_from_value");                    // box the fetched value
+            // Box the fetched value
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore frame pointer and return address
 
@@ -109,9 +111,10 @@ fn emit_typed_getinfo(
 
             emitter.instruction("mov x2, #0");                                  // booleans carry no high payload word
 
-            emitter.instruction("mov x0, #3");                                  // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::BOOL);                                  // runtime tag 3 = boolean
 
-            emitter.instruction("bl __rt_mixed_from_value");                    // box PHP false, the failure answer curl_getinfo() gives
+            // Box PHP false, the failure answer curl_getinfo() gives
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore frame pointer and return address
 
@@ -142,9 +145,10 @@ fn emit_typed_getinfo(
 
             emitter.instruction("xor esi, esi");                                // scalars carry no high payload word
 
-            emitter.instruction(&format!("mov eax, {tag}"));                    // runtime tag 0 = int, 2 = float
+            elephc_memoir::emit_load_value_tag(emitter, "eax", tag);           // select the requested scalar result tag
 
-            emitter.instruction("call __rt_mixed_from_value");                  // box the fetched value
+            // Box the fetched value
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("mov rsp, rbp");                                // release the frame
 
@@ -157,9 +161,10 @@ fn emit_typed_getinfo(
 
             emitter.instruction("xor esi, esi");                                // booleans carry no high payload word
 
-            emitter.instruction("mov eax, 3");                                  // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::BOOL);                                  // runtime tag 3 = boolean
 
-            emitter.instruction("call __rt_mixed_from_value");                  // box PHP false, the failure answer curl_getinfo() gives
+            // Box PHP false, the failure answer curl_getinfo() gives
+            mixed_boxing::emit_prepared(emitter);
 
             emitter.instruction("mov rsp, rbp");                                // release the frame
 

@@ -39,11 +39,15 @@ pub(crate) struct GeneratedRuntimeFeatures {
     /// A generated wrapper calls `opendir()` or `dir()`, whose boxed resource needs
     /// `__rt_mixed_free_deep`'s directory arm.
     pub(crate) directory_resource: bool,
+    /// A generated wrapper returns an owned process resource.
+    pub(crate) process_resource: bool,
 }
 
 /// Module-wide artifacts emitted once and reused by every function lowering context.
 #[derive(Default)]
 pub(crate) struct SharedCodegenState {
+    /// Oversized range guards share one owned diagnostic-string formatter.
+    pub(super) range_size_message: bool,
     /// Immutable source-body facts shared with literal-only wrapper snapshots.
     module_runtime_facts: std::cell::OnceCell<module_runtime::ModuleRuntimeFacts>,
     /// Immutable function, extern and public include-group names shared by all contexts.
@@ -267,6 +271,9 @@ impl SharedCodegenState {
                         }
                         Some(ResourceCleanupKind::Directory) => {
                             self.generated_runtime_features.directory_resource = true
+                        }
+                        Some(ResourceCleanupKind::Process) => {
+                            self.generated_runtime_features.process_resource = true
                         }
                         Some(ResourceCleanupKind::StreamFd) | None => {}
                     }

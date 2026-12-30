@@ -51,8 +51,6 @@ pub(crate) const HIGHLIGHT: &str = "__rt_highlight";
 pub(crate) const SCAN_FN: &str = "_elephc_highlight_scan_fn";
 /// The slot a call site publishes the tokenizer bridge's scan release into.
 pub(crate) const RELEASE_FN: &str = "_elephc_highlight_release_fn";
-/// The texts the program set: an owned pointer (or zero) and a length per directive.
-const TEXTS_STORE: &str = "_highlight_texts";
 /// The startup texts, in the program's data: a pointer and a length per directive.
 const STARTUP_TEXTS: &str = "_highlight_startup_texts";
 
@@ -70,64 +68,7 @@ pub(crate) const FLAG_RETURN: i64 = 1;
 /// The result is a boxed `Mixed`.
 pub(crate) const FLAG_BOX: i64 = 2;
 
-// The frame of `__rt_highlight`, shared by its sections.
-/// The builtin (`KIND_SOURCE` ...).
-const KIND: usize = 8;
-/// `highlight_string()`'s source pointer, or the name record of the file builtins.
-const ARG_A: usize = 16;
-/// `highlight_string()`'s source length.
-const ARG_B: usize = 24;
-const FLAGS: usize = 32;
-/// The startup `include_path`: pointer and length.
-const INC: usize = 40;
-const INC_LEN: usize = 48;
-/// The bytes the scanner reads: pointer and length.
-const SOURCE: usize = 56;
-const SOURCE_LEN: usize = 64;
-/// The owned file bytes, or zero.
-const BUFFER: usize = 72;
-/// The scan, or zero, and its words and counts.
-const SCAN: usize = 80;
-const WORDS: usize = 88;
-const TOKENS: usize = 96;
-const WARNINGS: usize = 104;
-/// The token being written and the next warning to raise.
-const TOKEN: usize = 112;
-const WARNING: usize = 120;
-/// The colour of the open span (`KIND_HTML` when none is open).
-const LAST: usize = 128;
-/// The internal output level this call started, or zero.
-const LEVEL: usize = 136;
-/// The `error_reporting` mask `highlight_string()` set aside, and whether it did.
-const REPORTING: usize = 144;
-const SWAPPED: usize = 152;
-/// The `ValueError` an open failure leaves pending (`PENDING_*`).
-const PENDING: usize = 160;
-/// The colour the current token needs.
-const NEXT: usize = 168;
-/// The end of the current token: warnings before it are raised first.
-const END: usize = 176;
-/// The warning being raised.
-const WARN_AT: usize = 184;
-/// The returned text, or bytes on their way to the parent output level.
-const RESULT: usize = 192;
-const RESULT_LEN: usize = 200;
-/// Whether the strip's last write was a space.
-const PREV_SPACE: usize = 208;
-/// Whether this call's body counts in `_ob_hold`: an output callback's exception is held
-/// then, and discarded when the body ends, as `zend_highlight()` and `zend_strip()` do.
-const HOLD: usize = 216;
-/// The caller record the include reader names in its diagnostics.
-const CALLER: usize = 232;
-/// The include reader's out record: the buffer and its byte count.
-const OUT: usize = 248;
-/// The cleanup record: the previous activation, the callback, its data (this frame's
-/// pointer), two unused words and the GC owner visitor.
-const GUARD: usize = 296;
-/// The word the scanner fills with the byte count of a refused `memory_limit` charge; beyond
-/// the single-instruction slot range, so it is reached through its address.
-const REFUSED: usize = 304;
-const FRAME: usize = 320;
+use elephc_memoir::buffers::reader_frames::highlight::*;
 
 /// No `ValueError` is pending.
 const PENDING_NONE: i64 = 0;
@@ -184,7 +125,10 @@ fn text_len(symbol: &str) -> usize {
 
 /// Appends the data directives of this module.
 pub(crate) fn emit_highlight_data(out: &mut String, target: Target) {
-    out.push_str(&comm_directive(TEXTS_STORE, 16 * crate::codegen_support::HIGHLIGHT_DIRECTIVES.len(), target));
+    out.push_str(&comm_directive(
+        elephc_memoir::persistent_text::HIGHLIGHT_TEXTS,
+        elephc_memoir::persistent_text::highlight_bytes(crate::codegen_support::HIGHLIGHT_DIRECTIVES.len()), target,
+    ));
     out.push_str(&comm_directive(SCAN_FN, 8, target));
     out.push_str(&comm_directive(RELEASE_FN, 8, target));
     for (symbol, text) in TEXTS.iter().chain(NEGATIVE_TEXTS.iter()) {
@@ -203,27 +147,12 @@ pub(crate) fn emit_highlight(emitter: &mut Emitter) {
 /// Links the cleanup record at `guard` into the exception activation chain, with `callback`
 /// and this frame's pointer as its data.
 fn link_guard(a: &mut Asm<'_>, guard: usize, callback: &str) {
-    let [t0, t1, t2, ..] = a.t;
-    let frame = if a.e.target.arch == Arch::X86_64 { "rbp" } else { "x29" };
-    a.area(t0, guard);
-    a.symbol(t2, "_exc_call_frame_top");
-    a.load_word(t1, t2, 0);
-    a.store_word(t1, t0, 0);
-    a.symbol(t1, callback);
-    a.store_word(t1, t0, 8);
-    a.store_word(frame, t0, 16);
-    a.li(t1, 0);
-    for offset in [24, 32, 40] {
-        a.store_word(t1, t0, offset);
-    }
-    a.store_word(t0, t2, 0);
+    elephc_memoir::buffers::owned_bytes::emit_reader_guard(a.e, guard, callback);
 }
 
 /// Unlinks the cleanup record at `guard`.
 fn unlink_guard(a: &mut Asm<'_>, guard: usize) {
-    let record = a.arg(0);
-    a.area(record, guard);
-    a.call("__rt_exception_unguard_owned");
+    elephc_memoir::buffers::owned_bytes::emit_detach_reader(a.e, guard);
 }
 
 /// Writes `count` bytes of the data symbol `symbol` as one output write.

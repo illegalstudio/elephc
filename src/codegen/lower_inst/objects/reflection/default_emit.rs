@@ -168,11 +168,11 @@ pub(super) fn emit_reflection_mixed_array_allocation(ctx: &mut FunctionContext<'
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 8);
+            elephc_memoir::values::packed_slots::emit_array_new_word_slot_width(ctx.emitter);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");
@@ -248,10 +248,10 @@ pub(super) fn emit_reflection_assoc_array_default_insert(
             ctx.emitter.instruction("mov x4, xzr");                             // boxed Mixed hash payloads do not use the high word
             abi::emit_pop_reg(ctx.emitter, "x0");
             emit_reflection_default_array_key_aarch64(ctx, key);
-            abi::emit_load_int_immediate(
+            elephc_memoir::emit_load_value_tag(
                 ctx.emitter,
                 "x5",
-                runtime_value_tag(&PhpType::Mixed) as i64,
+                runtime_value_tag(&PhpType::Mixed),
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         }
@@ -260,10 +260,10 @@ pub(super) fn emit_reflection_assoc_array_default_insert(
             ctx.emitter.instruction("xor r8, r8");                              // boxed Mixed hash payloads do not use the high word
             abi::emit_pop_reg(ctx.emitter, "rdi");
             emit_reflection_default_array_key_x86_64(ctx, key);
-            abi::emit_load_int_immediate(
+            elephc_memoir::emit_load_value_tag(
                 ctx.emitter,
                 "r9",
-                runtime_value_tag(&PhpType::Mixed) as i64,
+                runtime_value_tag(&PhpType::Mixed),
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         }
@@ -318,10 +318,10 @@ pub(super) fn emit_reflection_constant_hash_insert(ctx: &mut FunctionContext<'_>
             abi::emit_pop_reg(ctx.emitter, "x0");
             abi::emit_symbol_address(ctx.emitter, "x1", &key_label);
             abi::emit_load_int_immediate(ctx.emitter, "x2", key_len as i64);
-            abi::emit_load_int_immediate(
+            elephc_memoir::emit_load_value_tag(
                 ctx.emitter,
                 "x5",
-                runtime_value_tag(&PhpType::Mixed) as i64,
+                runtime_value_tag(&PhpType::Mixed),
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         }
@@ -331,10 +331,10 @@ pub(super) fn emit_reflection_constant_hash_insert(ctx: &mut FunctionContext<'_>
             abi::emit_pop_reg(ctx.emitter, "rdi");
             abi::emit_symbol_address(ctx.emitter, "rsi", &key_label);
             abi::emit_load_int_immediate(ctx.emitter, "rdx", key_len as i64);
-            abi::emit_load_int_immediate(
+            elephc_memoir::emit_load_value_tag(
                 ctx.emitter,
                 "r9",
-                runtime_value_tag(&PhpType::Mixed) as i64,
+                runtime_value_tag(&PhpType::Mixed),
             );
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         }

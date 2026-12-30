@@ -27,21 +27,26 @@ const LIFECYCLE_ENTRIES: [&str; 3] = ["elephc_init", "elephc_shutdown", "elephc_
 /// Runtime entries that Rust bridges call through `extern "C"` and that reach runtime code,
 /// with the runtime helper each one may tail-jump into (the helper's `ret` lands in the shim).
 ///
-/// The mbstring bridge's live-variable callbacks (`elephc-mbstring`) and the filter bridge's
-/// PCRE2 match (`elephc-filter`). Of the other globals Rust declares as externs, the eval
+/// The mbstring bridge's live-variable callbacks, the filter bridge's PCRE2 match, and
+/// SQLite user callbacks. Of the other globals Rust declares as externs, the eval
 /// bridge's keep their own shim (`__elephc_eval_*`), `__elephc_runtime_builtin_call_v1`
 /// saves rbx and r12-r15 itself, and `__rt_filter_pcre2_compile_check` tail-jumps straight
 /// into C. Not covered yet: the callback tables Rust reaches through function pointers
 /// (`__rt_mbstring_*` host callbacks, `__rt_reference_validation_*` ops).
-const RUST_CALLED_RUNTIME_ENTRIES: [(&str, &[&str]); 8] = [
-    ("elephc_mbstring_variable_array_unique_v1", &["__rt_array_ensure_unique"]),
-    ("elephc_mbstring_variable_hash_unique_v1", &["__rt_hash_ensure_unique"]),
+const RUST_CALLED_RUNTIME_ENTRIES: [(&str, &[&str]); 13] = [
+    ("elephc_mbstring_variable_make_unique_v1", &[]),
+    ("elephc_mbstring_variable_replace_pointer_v1", &["__rt_decref_any"]),
+    ("elephc_mbstring_variable_replace_string_v1", &["__rt_decref_any"]),
     ("elephc_mbstring_variable_reference_new_v1", &["__rt_reference_cell_new"]),
     ("elephc_mbstring_variable_box_v1", &["__rt_mixed_from_value"]),
     ("elephc_mbstring_variable_clone_v1", &["__rt_mixed_clone"]),
     ("elephc_mbstring_variable_persist_v1", &["__rt_str_persist"]),
     ("elephc_mbstring_variable_release_v1", &["__rt_decref_any"]),
     ("__rt_filter_preg_match", &[]),
+    ("__rt_pdo_call_collation", &[]),
+    ("__rt_pdo_call_scalar", &[]),
+    ("__rt_pdo_call_agg_step", &[]),
+    ("__rt_pdo_call_agg_final", &[]),
 ];
 
 /// Builds one export fixture with the given C name, parameter types and return type.
@@ -138,7 +143,7 @@ fn lines_after<'a>(asm: &'a str, label: &str) -> Vec<&'a str> {
     let start = asm
         .lines()
         .position(|line| line.trim() == header)
-        .unwrap_or_else(|| panic!("{label} is not emitted:\n{asm}"));
+        .unwrap_or_else(|| panic!("missing assembly label {label}"));
     asm.lines()
         .skip(start + 1)
         .map(str::trim)
@@ -328,7 +333,7 @@ fn x86_64_eval_callable_invokers_keep_their_own_convention() {
 }
 
 /// Rust bridges call these runtime entries, which reach helpers that use r12-r15 as
-/// scratch, so on SysV x86_64 each one carries the shim (eval bridge, mbstring, filter).
+/// scratch, so on SysV x86_64 each one carries the shim.
 #[test]
 fn x86_64_rust_called_runtime_entries_preserve_sysv_callee_saved_registers() {
     let target = Target::new(Platform::Linux, Arch::X86_64);
@@ -339,6 +344,7 @@ fn x86_64_rust_called_runtime_entries_preserve_sysv_callee_saved_registers() {
             mbstring: true,
             filter: true,
             regex: true,
+            pdo_udf: true,
             ..crate::codegen_support::RuntimeFeatures::none()
         },
     );

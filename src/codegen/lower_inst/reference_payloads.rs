@@ -28,10 +28,9 @@ pub(super) fn lower_mutation_layout(
         return store_if_result(ctx, inst);
     }
     if ctx.local_ref_cell_representation_is_dynamic(slot) {
-        let state = ctx.ref_cell_state_offset(slot).ok_or_else(||
+        let state = ctx.ref_cell_state(slot).ok_or_else(||
             CodegenIrError::invalid_module("native mutation reference has no layout state"))?;
-        abi::load_at_offset(ctx.emitter, result, state);
-        abi::emit_branch_if_int_result_zero(ctx.emitter, &detached);
+        state.emit_branch_if_raw_result(ctx.emitter, &detached);
     }
     let offset = ctx.local_offset(slot)?;
     abi::load_at_offset(ctx.emitter, result, offset);

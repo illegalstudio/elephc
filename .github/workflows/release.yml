@@ -799,7 +799,7 @@ jobs:
   # build checks bundles against checksums it carries.
   #
   # Off until the repository variable ELEPHC_PUBLISH_CRATES is `true`: crates.io must first
-  # hold the ten crates with this workflow as their trusted publisher.
+  # hold all compiler crates with this workflow as their trusted publisher.
   publish-crates:
     name: Publish crates
     permissions:

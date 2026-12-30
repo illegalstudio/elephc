@@ -155,7 +155,7 @@ fn emit_getter(
     let mut refs = vec![false];
     refs.extend(target.ref_params.iter().copied());
     let args = materialize_method_call_args_with_receiver_reg_and_refs(ctx, &receiver, &receiver_ty,
-        &[object, name], &params, &refs, RefArgCellLifetime::CallOnly)?;
+        &[object, name], &params, &refs)?;
     let pad = direct_call_stack_pad_bytes(ctx, args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, pad);
     emit_resolved_method_call(ctx, &target)?;

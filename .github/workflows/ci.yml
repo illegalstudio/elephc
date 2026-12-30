@@ -2385,6 +2385,34 @@ jobs:
             echo "::warning::The compiler package is $mib MiB; split the crate before it reaches 9.5 MiB"
           fi
 
+  memoir-semantic:
+    name: Memoir semantic ownership
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install isolated compiler driver toolchain
+        run: rustup toolchain install "$(cat scripts/ci/memoir-audit/semantic/channel)" --profile minimal --component rustc-dev,llvm-tools-preview,miri,rust-src
+      - name: Install the integer solver and fuzzing tools
+        run: sudo bash "$GITHUB_WORKSPACE/scripts/ci/apt_install.sh" --no-install-recommends z3 clang libclang-rt-dev
+      - name: Verify mutation diagnostics and production crates
+        run: scripts/ci/memoir-audit/semantic/check.sh
+      - name: Exercise runtime ownership under Miri and AddressSanitizer
+        run: scripts/ci/memoir-audit/semantic/runtime.sh
+      - name: Run coverage-guided ownership mutations
+        run: scripts/ci/memoir-audit/semantic/fuzz.sh 10000
+      - name: Save ownership reproducer
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: memoir-reproducers
+          path: target/memoir-fuzz/failures
+          if-no-files-found: ignore
+
   security-audit:
     name: RustSec advisory audit
     runs-on: ubuntu-latest
@@ -2958,6 +2986,7 @@ jobs:
       - managed-native-smoke-linux-aarch64
       - curl-feature-contract
       - security-audit
+      - memoir-semantic
       - action-pins
       - crate-package
       - frame-assertions-release
@@ -2992,7 +3021,7 @@ jobs:
             *) echo '::error::Missing or invalid tier outputs'; exit 1 ;;
           esac
           always="plan build phpext-host-sdk image-api-sync generated-docs-untouched security-audit action-pins crate-package upstream-watch-tests benchmark-tooling"
-          run_tier="gmp-php-src-corpus sodium-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
+          run_tier="memoir-semantic gmp-php-src-corpus sodium-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
             build-archive-linux-aarch64 builtins-docs-sync tokenizer-tests tokenizer-native-smoke differential-tests difffuzz
             curl-feature-contract frame-assertions-release
             non-codegen-tests-linux-x86_64 non-codegen-tests-linux-aarch64

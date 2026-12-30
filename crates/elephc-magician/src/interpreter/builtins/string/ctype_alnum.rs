@@ -32,8 +32,9 @@ pub(in crate::interpreter) fn eval_builtin_ctype_named(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_ctype_named_result(name, value, context, values)
+    with_eval_operands(&[value], context, scope, values, |operands, context, _, values| {
+        eval_ctype_named_result(name, operands[0], context, values)
+    })
 }
 
 /// Returns the PHP boolean result for one named `ctype_*` check.
@@ -86,12 +87,7 @@ pub(in crate::interpreter) fn eval_ctype_type_name(
         EVAL_TAG_ARRAY | EVAL_TAG_ASSOC => "array".to_string(),
         EVAL_TAG_RESOURCE => "resource".to_string(),
         EVAL_TAG_CALLABLE => "Closure".to_string(),
-        EVAL_TAG_OBJECT => {
-            let class = values.object_class_name(value)?;
-            let bytes = values.string_bytes(class);
-            values.release(class)?;
-            String::from_utf8_lossy(&bytes?).into_owned()
-        }
+        EVAL_TAG_OBJECT => runtime_object_class_name(value, values)?,
         _ => "unknown".to_string(),
     })
 }

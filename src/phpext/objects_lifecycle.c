@@ -4,8 +4,7 @@ static void ep_object_free(zend_object *object)
     ep_object_request *request = EP_GLOBAL(objects);
     ep_object_lease *lease = request ? ep_object_index_find(&request->wrappers, (uintptr_t)object) : NULL;
     if (lease) {
-        ep_object_index_remove(&request->wrappers, (uintptr_t)object);
-        lease->wrapper = NULL;
+        ep_unbind_object_wrapper(lease);
         lease->pending_release = true;
     }
     zend_object_std_dtor(object);

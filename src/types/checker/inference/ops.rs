@@ -1741,7 +1741,8 @@ fn is_array_operand_type(ty: &PhpType) -> bool {
 fn is_numeric_operand_type(checker: &Checker, ty: &PhpType) -> bool {
     matches!(
         ty,
-        PhpType::Int
+        PhpType::Never
+            | PhpType::Int
             | PhpType::Float
             | PhpType::Bool
             | PhpType::False

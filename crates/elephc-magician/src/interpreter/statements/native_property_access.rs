@@ -29,25 +29,21 @@ pub(in crate::interpreter) fn eval_native_magic_property_set(
     let owner = values
         .reflection_method_declaring_class(object_class, "__set")?
         .unwrap_or_else(|| object_class.to_string());
-    let mut native_node = std::pin::pin!([0_u64; 4]);
-    if !values.native_magic_set_guard_push(identity, property, native_node.as_mut().get_mut())? {
+    let native_node = std::pin::pin!(elephc_memoir::owner_layout::MagicSetGuard::default());
+    if !values.native_magic_set_guard_push(identity, property, native_node.as_ref())? {
         return Ok(false);
     }
     let result = (|| {
         let name = values.string(property)?;
-        let call = eval_native_method_with_evaluated_args(
-            object,
-            &owner,
-            "__set",
-            positional_args(vec![name.borrowed(), value.borrowed()]),
-            context,
-            values,
-        );
-        let call = call.and_then(|result| release_expr_result(result, context, values));
-        let released = release_expr_result(name, context, values);
-        call.and(released)
+        with_consumed_eval_cell(name, context, values, |name, context, values| {
+            let result = eval_native_method_with_evaluated_args(
+                object, &owner, "__set", positional_args(vec![name, value.borrowed()]),
+                context, values,
+            )?;
+            release_expr_result(result, context, values)
+        })
     })();
-    let popped = values.native_magic_set_guard_pop(native_node.as_mut().get_mut());
+    let popped = values.native_magic_set_guard_pop(native_node.as_ref());
     result.and(popped).map(|()| true)
 }
 

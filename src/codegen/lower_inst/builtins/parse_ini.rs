@@ -247,7 +247,7 @@ pub(crate) fn lower_parse_ini_file(ctx: &mut FunctionContext<'_>, inst: &Instruc
     abi::emit_store_to_sp(ctx.emitter, result, ARG_SECTIONS);
     abi::emit_unguard_owned_at_stack(ctx.emitter, ARG_RECORD);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_OWNER);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_SECTIONS);
     abi::emit_release_temporary_stack(ctx.emitter, ARG_AREA);
     store_if_result(ctx, inst)

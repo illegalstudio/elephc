@@ -11,19 +11,18 @@
 //! - Numeric-deferral counters stay activation-local and never enter the shared catalog.
 
 use super::*;
-use std::collections::VecDeque;
 use std::rc::Rc;
 
-mod shared;
-pub(crate) use shared::SharedNative;
+use elephc_memoir::runtime_shared_storage::GenerationCache;
+pub(crate) use elephc_memoir::runtime_shared_storage::SharedStorage as SharedNative;
 
 const CATALOG_CACHE_LIMIT: usize = 8;
 // Bound repeated proof work while retaining the cold-activation benefit for short numeric evals.
 const MAX_NATIVE_CATALOG_DEFERRALS: u16 = 512;
 
 thread_local! {
-    static NATIVE_CATALOGS: RefCell<VecDeque<(u64, NativeCatalog)>> =
-        const { RefCell::new(VecDeque::new()) };
+    static NATIVE_CATALOGS: RefCell<GenerationCache<NativeCatalog, CATALOG_CACHE_LIMIT>> =
+        const { RefCell::new(GenerationCache::new()) };
 }
 
 /// Frozen generated metadata; cloning shares allocations without cloning descriptors.
@@ -55,14 +54,7 @@ impl ElephcEvalContext {
     /// Attaches cached native metadata while retaining this context's fresh runtime state.
     pub(crate) fn use_native_catalog(&mut self, generation: u64) {
         self.native_catalog_generation = generation;
-        let catalog = NATIVE_CATALOGS.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            let index = cache.iter().position(|(key, _)| *key == generation)?;
-            let entry = cache.remove(index)?;
-            let catalog = entry.1.clone();
-            cache.push_back(entry);
-            Some(catalog)
-        });
+        let catalog = NATIVE_CATALOGS.with(|cache| cache.borrow_mut().get(generation).cloned());
         if let Some(catalog) = catalog {
             self.declared_class_names = SharedNative::from_shared(catalog.declared_class_names);
             self.declared_interface_names = SharedNative::from_shared(catalog.declared_interface_names);
@@ -141,10 +133,7 @@ impl ElephcEvalContext {
             native_property_attributes: self.native_property_attributes.share(),
         };
         NATIVE_CATALOGS.with(|cache| {
-            let mut cache = cache.borrow_mut();
-            cache.retain(|(key, _)| *key != self.native_catalog_generation);
-            if cache.len() == CATALOG_CACHE_LIMIT { cache.pop_front(); }
-            cache.push_back((self.native_catalog_generation, catalog));
+            cache.borrow_mut().insert(self.native_catalog_generation, catalog);
         });
         self.native_catalog_ready = true;
         true

@@ -9,6 +9,7 @@
 //! - Escaping, UTF-8 validation, numeric-check, and flag handling are PHP-visible byte-for-byte behavior.
 
 use crate::codegen_support::emit::Emitter;
+use elephc_memoir::strings::concat_scratch;
 
 /// Emits the AArch64 runtime helper for PHP's JSON string escaping.
 ///
@@ -73,7 +74,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("b __rt_json_str_numeric_copy");                        // continue copying
     emitter.label("__rt_json_str_numeric_done");
     emitter.instruction("ldr x1, [sp, #16]");                                   // x1 = output start (the copied slice)
-    emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off past a scratch-backed slice (x1/x2 preserved)
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past a scratch-backed slice (x1/x2 preserved)
     // x2 already holds the source length; reuse it as the result length.
     emitter.instruction("ldr x19, [sp, #56]");                                  // restore the callee-saved register
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
@@ -133,7 +134,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("strb w12, [x11]");                                     // write closing "
     emitter.instruction("ldr x1, [sp, #16]");                                   // x1 = output start (the copied slice)
     emitter.instruction("add x2, x2, #2");                                      // result length includes both quotes
-    emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off past a scratch-backed slice (x1/x2 preserved)
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past a scratch-backed slice (x1/x2 preserved)
     emitter.instruction("ldr x19, [sp, #56]");                                  // restore the callee-saved register
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // deallocate the scratch frame
@@ -824,7 +825,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("sub x2, x11, x1");                                     // x2 = total length
 
     // -- update concat_off --
-    emitter.instruction("bl __rt_concat_publish");                              // advance _concat_off past a scratch-backed result (x1/x2 preserved)
+    concat_scratch::emit_publish_reservation(emitter);  // advance _concat_off past a scratch-backed result (x1/x2 preserved)
 
     // -- tear down and return --
     emitter.instruction("ldr x19, [sp, #56]");                                  // restore the callee-saved register

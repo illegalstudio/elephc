@@ -40,7 +40,7 @@ pub fn emit_str_split(emitter: &mut Emitter) {
 
     // -- create array --
     emitter.instruction("mov x0, #16");                                         // initial capacity
-    emitter.instruction("mov x1, #16");                                         // elem_size = 16 (str ptr+len)
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate new array
     emitter.instruction("str x0, [sp, #24]");                                   // save array pointer
     emitter.instruction("str xzr, [sp, #32]");                                  // current position = 0
@@ -99,7 +99,9 @@ fn emit_str_split_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve the source string length across array allocation and push helper calls
     emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // preserve the requested chunk length across array allocation and push helper calls
     emitter.instruction("mov edi, 16");                                         // seed the result array with the same initial capacity used by the AArch64 str_split() helper
-    emitter.instruction("mov esi, 16");                                         // use 16-byte string slots (ptr + len) for the str_split() result array payload
+    elephc_memoir::values::packed_slots::emit_load_slot_width(
+        emitter, "esi", elephc_memoir::values::packed_slots::PackedSlotWidth::Pair,
+    );
     emitter.instruction("call __rt_array_new");                                 // allocate the result array that will hold the fixed-size string chunks
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // preserve the result array pointer across later push helper calls and possible growth
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // start scanning the source string from byte offset zero

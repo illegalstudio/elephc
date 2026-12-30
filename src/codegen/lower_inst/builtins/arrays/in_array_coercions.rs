@@ -36,16 +36,19 @@ pub(super) fn lower_in_array_int_needle_string_array_aarch64(
     ctx.load_value_to_reg(needle, "x11")?;
     ctx.emitter.instruction("scvtf d1, x11");                                   // promote the integer needle for PHP numeric-string comparison
     ctx.load_value_to_reg(array, "x10")?;
-    ctx.emitter.instruction("ldr x9, [x10]");                                   // load indexed string-array length before scanning payload slots
-    ctx.emitter.instruction("add x10, x10, #24");                               // point at the first indexed string payload slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x10"); // load indexed string-array length before scanning payload slots
     ctx.emitter.instruction("mov x12, #0");                                     // start the numeric-string membership scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp x12, x9");                                     // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("b.ge {}", end_label));                    // finish with false after all string elements are scanned
-    ctx.emitter.instruction("lsl x13, x12, #4");                                // scale the element index by the 16-byte string slot width
-    ctx.emitter.instruction("ldr x1, [x10, x13]");                              // load the current string element pointer for parsing
-    ctx.emitter.instruction("add x14, x13, #8");                                // compute the current string element length-slot offset
-    ctx.emitter.instruction("ldr x2, [x10, x14]");                              // load the current string element length for parsing
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        ctx.emitter,
+        "x10",
+        "x12",
+        "x1",
+        "x2",
+        "x13",
+    );
     abi::emit_push_reg_pair(ctx.emitter, "x9", "x10");
     abi::emit_push_reg(ctx.emitter, "x12");
     abi::emit_push_float_reg(ctx.emitter, "d1");
@@ -85,17 +88,19 @@ pub(super) fn lower_in_array_int_needle_string_array_x86_64(
     ctx.load_value_to_reg(needle, "r10")?;
     ctx.emitter.instruction("cvtsi2sd xmm1, r10");                              // promote the integer needle for PHP numeric-string comparison
     ctx.load_value_to_reg(array, "r11")?;
-    ctx.emitter.instruction("mov r12, QWORD PTR [r11]");                        // load indexed string-array length before scanning payload slots
-    ctx.emitter.instruction("lea r11, [r11 + 24]");                             // point at the first indexed string payload slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r12", "r11"); // load indexed string-array length before scanning payload slots
     ctx.emitter.instruction("xor r13d, r13d");                                  // start the numeric-string membership scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp r13, r12");                                    // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("jge {}", end_label));                     // finish with false after all string elements are scanned
-    ctx.emitter.instruction("mov rcx, r13");                                    // copy the scan index before scaling it to a byte offset
-    ctx.emitter.instruction("shl rcx, 4");                                      // scale the element index by the 16-byte string slot width
-    ctx.emitter.instruction("mov rax, QWORD PTR [r11 + rcx]");                  // load the current string element pointer for parsing
-    ctx.emitter
-        .instruction("mov rdx, QWORD PTR [r11 + rcx + 8]"); // load the current string element length for parsing
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        ctx.emitter,
+        "r11",
+        "r13",
+        "rax",
+        "rdx",
+        "rcx",
+    );
     abi::emit_push_reg_pair(ctx.emitter, "r11", "r12");
     abi::emit_push_reg(ctx.emitter, "r13");
     abi::emit_push_float_reg(ctx.emitter, "xmm1");
@@ -182,16 +187,19 @@ pub(super) fn lower_in_array_bool_needle_string_array_aarch64(
     ctx.load_value_to_reg(needle, "x11")?;
     emit_reg_nonzero_bool(ctx, "x11");
     ctx.load_value_to_reg(array, "x10")?;
-    ctx.emitter.instruction("ldr x9, [x10]");                                   // load indexed string-array length before scanning payload slots
-    ctx.emitter.instruction("add x10, x10, #24");                               // point at the first indexed string payload slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "x9", "x10"); // load indexed string-array length before scanning payload slots
     ctx.emitter.instruction("mov x12, #0");                                     // start the string truthiness scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp x12, x9");                                     // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("b.ge {}", end_label));                    // finish with false after all string elements are scanned
-    ctx.emitter.instruction("lsl x13, x12, #4");                                // scale the element index by the 16-byte string slot width
-    ctx.emitter.instruction("ldr x1, [x10, x13]");                              // load the current string element pointer
-    ctx.emitter.instruction("add x14, x13, #8");                                // compute the current string element length-slot offset
-    ctx.emitter.instruction("ldr x2, [x10, x14]");                              // load the current string element length
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        ctx.emitter,
+        "x10",
+        "x12",
+        "x1",
+        "x2",
+        "x13",
+    );
     emit_string_regs_truthiness_to_reg(ctx, "x1", "x2", "x13");
     ctx.emitter.instruction("cmp x13, x11");                                    // compare element truthiness against needle truthiness
     ctx.emitter.instruction(&format!("b.eq {}", found_label));                  // stop as soon as a loosely equal string is found
@@ -220,17 +228,19 @@ pub(super) fn lower_in_array_bool_needle_string_array_x86_64(
     ctx.load_value_to_reg(needle, "r10")?;
     emit_reg_nonzero_bool(ctx, "r10");
     ctx.load_value_to_reg(array, "r11")?;
-    ctx.emitter.instruction("mov r12, QWORD PTR [r11]");                        // load indexed string-array length before scanning payload slots
-    ctx.emitter.instruction("lea r11, [r11 + 24]");                             // point at the first indexed string payload slot
+    elephc_memoir::values::packed_slots::emit_load_length(ctx.emitter, "r12", "r11"); // load indexed string-array length before scanning payload slots
     ctx.emitter.instruction("xor r13d, r13d");                                  // start the string truthiness scan at index zero
     ctx.emitter.label(&loop_label);
     ctx.emitter.instruction("cmp r13, r12");                                    // compare the scan index against indexed-array length
     ctx.emitter.instruction(&format!("jge {}", end_label));                     // finish with false after all string elements are scanned
-    ctx.emitter.instruction("mov rcx, r13");                                    // copy the scan index before scaling it to a byte offset
-    ctx.emitter.instruction("shl rcx, 4");                                      // scale the element index by the 16-byte string slot width
-    ctx.emitter.instruction("mov rax, QWORD PTR [r11 + rcx]");                  // load the current string element pointer
-    ctx.emitter
-        .instruction("mov rdx, QWORD PTR [r11 + rcx + 8]"); // load the current string element length
+    elephc_memoir::values::packed_slots::emit_load_indexed_pair(
+        ctx.emitter,
+        "r11",
+        "r13",
+        "rax",
+        "rdx",
+        "rcx",
+    );
     emit_string_regs_truthiness_to_reg(ctx, "rax", "rdx", "r14");
     ctx.emitter.instruction("cmp r14, r10");                                    // compare element truthiness against needle truthiness
     ctx.emitter.instruction(&format!("je {}", found_label));                    // stop as soon as a loosely equal string is found

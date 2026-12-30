@@ -466,11 +466,6 @@ fn statement(stmt: &Stmt, depth: usize) -> String {
             "{indent}global ${};",
             vars.join(", $")
         ),
-        StmtKind::NestedArrayAssign { target, value } => format!(
-            "{indent}{} = {};",
-            expression(target),
-            expression(value)
-        ),
         StmtKind::StaticPropertyAssign {
             receiver,
             property,

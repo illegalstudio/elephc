@@ -94,7 +94,7 @@ pub(crate) fn lower_dir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
     abi::emit_store_to_sp(ctx.emitter, result, ARG_RESULT);
     abi::emit_unguard_owned_at_stack(ctx.emitter, ARG_RECORD);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_OWNER);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_RESULT);
     abi::emit_release_temporary_stack(ctx.emitter, ARG_AREA);
     store_if_result(ctx, inst)
@@ -150,8 +150,8 @@ fn check_runtime_context(ctx: &mut FunctionContext<'_>, context: crate::ir::Valu
     let resource = ctx.next_label("dir_context_resource");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let tag = abi::int_result_reg(ctx.emitter);
-    crate::codegen::lower_inst::enums::emit_mixed_tag_branch(ctx, tag, 8, &accepted);
-    crate::codegen::lower_inst::enums::emit_mixed_tag_branch(ctx, tag, 9, &resource);
+    crate::codegen::lower_inst::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::NULL, &accepted);
+    crate::codegen::lower_inst::enums::emit_mixed_tag_branch(ctx, tag, elephc_memoir::ValueTag::RESOURCE, &resource);
     crate::codegen::lower_inst::scalar_param_guard::emit_rejected_type_name(ctx, context, &null_name)?;
     crate::codegen::lower_inst::scalar_param_guard::emit_throw_with_name(
         ctx, CONTEXT_REFUSAL, " given", &[], false,

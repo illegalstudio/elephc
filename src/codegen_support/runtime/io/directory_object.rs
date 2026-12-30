@@ -30,14 +30,10 @@ use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, compile_php_version, emit::Emitter, platform::{Arch, Target}, sentinels};
 use crate::php_version::PhpVersion;
 
-/// Offset of `$path` in the object: after the class id, the first property slot.
-pub(crate) const PATH_SLOT: usize = 8;
-/// Offset of `$handle` in the object: the second property slot.
-pub(crate) const HANDLE_SLOT: usize = 24;
-/// Payload size of a `Directory` object: the class id and two 16-byte property slots.
-pub(crate) const OBJECT_SIZE: i64 = 40;
+use elephc_memoir::values::{directory_object, mixed_boxing, throwable_storage};
+
 /// The resource kind a directory handle carries in its box's high word.
-const DIRECTORY_KIND: i64 = 4;
+const DIRECTORY_KIND: i64 = elephc_memoir::ResourceKind::DIRECTORY.abi_i64();
 
 /// The texts the helpers use: their symbols and contents, as of PHP 8.5.
 const TEXTS: [(&str, &str); 6] = [
@@ -101,18 +97,6 @@ fn text_length(symbol: &str) -> usize {
     text_of(symbol, compile_php_version()).len()
 }
 
-/// Stamps the heap kind `kind` into the header of the block in the result register.
-fn stamp_heap_kind(a: &mut Asm<'_>, kind: u32) {
-    if a.e.target.arch == Arch::X86_64 {
-        let word = sentinels::x86_64_heap_kind_word(kind);
-        a.e.instruction(&format!("mov r10, 0x{word:x}"));                       // materialize the x86_64 heap kind word
-        a.e.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp the kind in the uniform heap header
-    } else {
-        a.e.instruction(&format!("mov x9, #{kind}"));                           // select the heap kind of the new block
-        a.e.instruction("str x9, [x0, #-8]");                                   // stamp the kind in the uniform heap header
-    }
-}
-
 /// Emits `__rt_dir(path)`, which answers an owned boxed `Directory` object, or an owned boxed
 /// false after php-src's warning when the directory does not open.
 fn emit_dir(emitter: &mut Emitter) {
@@ -136,21 +120,15 @@ fn emit_dir(emitter: &mut Emitter) {
     a.store(ret, D_HANDLE);
 
     a.note("-- the object: a fresh internal Directory --");
-    a.li(ret, OBJECT_SIZE);
-    a.call("__rt_heap_alloc");
-    stamp_heap_kind(&mut a, 4);
-    a.call("__rt_object_handle_acquire");
+    directory_object::emit_allocate(&mut a, "_directory_class_id");
     a.store(ret, D_OBJECT);
-    abi::emit_load_symbol_to_reg(a.e, t0, "_directory_class_id", 0);
-    a.store_word(t0, ret, 0);
 
     a.note("-- $path: an owned copy of the path --");
     a.load(pointer, D_PATH);
     a.load(length, D_LENGTH);
-    a.call("__rt_str_persist");
+    elephc_memoir::strings::str_persist::emit_persist_prepared(a.e);
     a.load(t0, D_OBJECT);
-    a.store_word(pointer, t0, PATH_SLOT);
-    a.store_word(length, t0, PATH_SLOT + 8);
+    directory_object::emit_store_path(a.e, t0, pointer, length);
 
     a.note("-- $handle: the handle under a fresh resource id, boxed as a directory stream --");
     a.load(ret, D_HANDLE);
@@ -158,23 +136,13 @@ fn emit_dir(emitter: &mut Emitter) {
     let [tag, low, high] = a.boxed;
     a.mov(low, ret);
     a.li(high, DIRECTORY_KIND);
-    a.li(tag, 9);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::emit_load_value_tag(a.e, tag, elephc_memoir::ValueTag::RESOURCE);
+    mixed_boxing::emit_prepared(a.e);
     a.load(t0, D_OBJECT);
-    a.store_word(ret, t0, HANDLE_SLOT);
-    a.li(t1, 0);
-    a.store_word(t1, t0, HANDLE_SLOT + 8);
+    directory_object::emit_store_handle(a.e, t0, ret);
 
     a.note("-- the result: the object's reference moves into a Mixed cell --");
-    a.li(ret, 24);
-    a.call("__rt_heap_alloc");
-    stamp_heap_kind(&mut a, 5);
-    a.li(t0, 6);
-    a.store_word(t0, ret, 0);
-    a.load(t0, D_OBJECT);
-    a.store_word(t0, ret, 8);
-    a.li(t0, 0);
-    a.store_word(t0, ret, 16);
+    directory_object::emit_box_owned_object(&mut a, D_OBJECT);
     a.jmp("done");
 
     a.label("failed");
@@ -196,8 +164,8 @@ fn emit_dir(emitter: &mut Emitter) {
     let [tag, low, high] = a.boxed;
     a.li(low, 0);
     a.li(high, 0);
-    a.li(tag, 3);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::emit_load_value_tag(a.e, tag, elephc_memoir::ValueTag::BOOL);
+    mixed_boxing::emit_prepared(a.e);
 
     a.label("done");
     abi::emit_frame_restore(a.e, DIR_FRAME);
@@ -220,16 +188,16 @@ fn emit_directory_handle(emitter: &mut Emitter) {
     let second = if x86 { "rdx" } else { "x1" };
 
     a.note("-- an uninitialized $handle, or one that is not a directory resource, was altered --");
-    a.load_word(t0, ret, HANDLE_SLOT + 8);
+    directory_object::emit_load_handle_metadata(a.e, ret, t0);
     a.li(t1, sentinels::UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
     a.br(Cond::Eq, t0, t1, "altered");
-    a.load_word(t0, ret, HANDLE_SLOT);
+    directory_object::emit_load_handle(a.e, ret, t0);
     a.bri(Cond::Eq, t0, 0, "altered");
-    a.load_word(t1, t0, 0);
-    a.bri(Cond::Ne, t1, 9, "altered");
-    a.load_word(t2, t0, 8);
+    elephc_memoir::layout::emit_load_mixed_tag(a.e, t1, t0);
+    a.bri(Cond::Ne, t1, elephc_memoir::ValueTag::RESOURCE.abi_i64(), "altered");
+    elephc_memoir::layout::emit_load_mixed_low(a.e, t2, t0);
     a.bri(Cond::Lt, t2, 0, "closed");
-    a.load_word(t1, t0, 16);
+    elephc_memoir::layout::emit_load_mixed_high(a.e, t1, t0);
     a.bri(Cond::Ne, t1, DIRECTORY_KIND, "altered");
     a.mov(ret, t2);
     a.mov(second, t0);
@@ -257,21 +225,17 @@ fn emit_directory_handle(emitter: &mut Emitter) {
     a.store(t0, T_CLASS);
     a.store(t1, T_MESSAGE);
     a.store(t2, T_LENGTH);
-    a.li(ret, 56);
-    a.call("__rt_heap_alloc");
-    stamp_heap_kind(&mut a, 6);
-    a.call("__rt_object_handle_acquire");
+    throwable_storage::emit_allocate(a.e);
     a.load(t0, T_CLASS);
-    a.store_word(t0, ret, 0);
+    elephc_memoir::values::object_storage::emit_store_class_id(a.e, t0, ret);
     a.load(t0, T_MESSAGE);
-    a.store_word(t0, ret, 8);
-    a.load(t0, T_LENGTH);
-    a.store_word(t0, ret, 16);
+    a.load(t1, T_LENGTH);
+    throwable_storage::emit_store_message_pair(a.e, ret, t0, t1);
     a.li(t0, 0);
-    a.store_word(t0, ret, 24);
-    a.store_word(t0, ret, 40);
+    throwable_storage::emit_store_code(a.e, ret, t0);
+    throwable_storage::emit_store_previous(a.e, ret, t0);
     sentinels::emit_throwable_creation_line_from_call_site(a.e, ret);
-    abi::emit_store_reg_to_symbol(a.e, ret, "_exc_value", 0);
+    elephc_memoir::exception_state::ACTIVE_EXCEPTION.emit_publish(a.e, ret);
     abi::emit_frame_restore(a.e, THROW_FRAME);
     abi::emit_jump(a.e, "__rt_throw_current");
 }

@@ -252,6 +252,7 @@ pub(super) fn lower_guarded_cdata_method_call(
     // the store MOVEs it. The release at the merge then leaves the caller's variable intact.
     let retained = crate::ir_lower::ownership::acquire_if_refcounted(ctx, object, Some(expr.span));
     ctx.store_local(&object_local, retained, object_ty, Some(expr.span));
+    release_owning_receiver_temporary(ctx, object, expr.span);
     let class = ctx.intern_class_name("FFI\\CData");
     let probe = ctx.load_local(&object_local, Some(expr.span));
     let is_cdata = ctx.emit_value(

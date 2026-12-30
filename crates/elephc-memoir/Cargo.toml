@@ -1,0 +1,19 @@
+[package]
+name = "elephc-memoir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Shared memory-management emitters and eval ownership protocols for Elephc"
+
+[lib]
+crate-type = ["rlib"]
+
+[features]
+default = []
+codegen = []
+runtime = ["dep:libc"]
+
+[dependencies]
+libc = { version = "0.2", optional = true }

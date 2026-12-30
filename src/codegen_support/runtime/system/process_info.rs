@@ -30,6 +30,7 @@
 //! - The `struct stat` field offsets differ between Linux x86_64, Linux AArch64 and Darwin;
 //!   `struct rusage` has the same layout on every supported target.
 
+use elephc_memoir::buffers::native_words;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter, platform::{Arch, Platform, Target}};
 
@@ -289,7 +290,7 @@ fn emit_script_identity(emitter: &mut Emitter) {
     a.li(high, 0);
     a.li(tag, TAG_BOOL);
     a.label("box");
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     abi::emit_frame_restore(a.e, IDENTITY_FRAME);
     abi::emit_return(a.e);
 }
@@ -302,7 +303,6 @@ fn emit_get_current_user(emitter: &mut Emitter) {
     emitter.label_global("__rt_get_current_user");
     abi::emit_frame_prologue(emitter, USER_FRAME);
     let target = emitter.target;
-    let (malloc, free) = (target.extern_symbol("malloc"), target.extern_symbol("free"));
     let (getpwuid_r, strlen) = (target.extern_symbol("getpwuid_r"), target.extern_symbol("strlen"));
     let mut a = Asm::new(emitter, "__rt_get_current_user");
     let [t0, ..] = a.t;
@@ -315,11 +315,8 @@ fn emit_get_current_user(emitter: &mut Emitter) {
     a.store(t0, U_SIZE);
 
     a.label("lookup");
-    let size = a.arg(0);
-    a.load(size, U_SIZE);
-    a.call(&malloc);
+    native_words::emit_try_allocate_frame_bytes(a.e, U_SIZE, U_BUFFER);
     a.bri(Cond::Eq, ret, 0, "empty");
-    a.store(ret, U_BUFFER);
     let (uid, entry, buffer, buffer_size, found) = (a.arg(0), a.arg(1), a.arg(2), a.arg(3), a.arg(4));
     abi::emit_load_symbol_to_reg(a.e, uid, IDENTITY, SCRIPT_UID as usize * 8);
     a.area(entry, U_PASSWD);
@@ -331,9 +328,7 @@ fn emit_get_current_user(emitter: &mut Emitter) {
     a.bri(Cond::Eq, ret, 0, "answered");
     a.bri(Cond::Ne, ret, ERANGE, "release");
     a.note("-- the entry did not fit: double the buffer, as php-src does --");
-    let block = a.arg(0);
-    a.load(block, U_BUFFER);
-    a.call(&free);
+    native_words::emit_release_frame_vector(a.e, U_BUFFER);
     a.load(t0, U_SIZE);
     a.shl(t0, 1);
     a.store(t0, U_SIZE);
@@ -353,17 +348,13 @@ fn emit_get_current_user(emitter: &mut Emitter) {
     a.call("__rt_str_persist");
     a.store(pointer, U_TEXT);
     a.store(length, U_TEXT_LEN);
-    let block = a.arg(0);
-    a.load(block, U_BUFFER);
-    a.call(&free);
+    native_words::emit_release_frame_vector(a.e, U_BUFFER);
     a.load(pointer, U_TEXT);
     a.load(length, U_TEXT_LEN);
     a.jmp("done");
 
     a.label("release");
-    let block = a.arg(0);
-    a.load(block, U_BUFFER);
-    a.call(&free);
+    native_words::emit_release_frame_vector(a.e, U_BUFFER);
     a.label("empty");
     a.area(pointer, U_PASSWD);
     a.li(length, 0);
@@ -484,7 +475,7 @@ pub(super) fn box_hash(a: &mut Asm<'_>, hash: usize, result: usize) {
     a.load(low, hash);
     a.li(high, 0);
     a.li(tag, TAG_HASH);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
     a.store(ret, result);
     a.load(ret, hash);
     a.call("__rt_decref_hash");
@@ -497,7 +488,7 @@ pub(super) fn box_bool(a: &mut Asm<'_>, value: bool) {
     a.li(low, i64::from(value));
     a.li(high, 0);
     a.li(tag, TAG_BOOL);
-    a.call("__rt_mixed_from_value");
+    elephc_memoir::values::mixed_boxing::emit_prepared(a.e);
 }
 
 #[cfg(test)]
@@ -524,6 +515,18 @@ mod tests {
             }
             for helper in ["stat", "getuid", "getgid", "getpwuid_r", "getrusage", "getloadavg", "__rt_hash_set"] {
                 assert!(assembly.contains(helper), "{name}: {helper}");
+            }
+            for (symbol, count) in [("malloc", 1), ("free", 3), ("__rt_mixed_from_value", 5)] {
+                let name_in_asm = if symbol.starts_with("__rt") {
+                    symbol.to_string()
+                } else {
+                    target.extern_symbol(symbol)
+                };
+                let calls = assembly.lines().filter(|line| {
+                    let mut parts = line.split_whitespace();
+                    matches!(parts.next(), Some("call" | "bl")) && parts.next() == Some(name_in_asm.as_str())
+                }).count();
+                assert_eq!(calls, count, "{name}: {symbol}");
             }
             let apple = target.platform == Platform::MacOS;
             assert_eq!(assembly.contains("_NSGetExecutablePath"), apple, "{name}");

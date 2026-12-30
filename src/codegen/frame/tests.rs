@@ -14,6 +14,39 @@ use crate::codegen::platform::{Arch, Platform, Target};
 use crate::ir::{Builder, FunctionParam, IrType, LocalKind, Module, Ownership, Terminator};
 use crate::types::FunctionSig;
 
+/// Executable shutdown shares its callback even with PHP callbacks; host libraries remain separate.
+#[test]
+fn executable_main_shutdown_shares_owner_retirement_on_every_target() {
+    use crate::codegen::{data_section::DataSection, emit::Emitter,
+        shared_helper::helper_function, shared_state::SharedCodegenState};
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let target = Target::parse(name).unwrap();
+        for callbacks in [false, true] {
+            for mode in 0..8 {
+                let mut module = Module::new(target);
+                module.required_runtime_features.eval_bridge = callbacks;
+                let function = helper_function("shutdown_policy", PhpType::Void);
+                let layout = layout_for_function(&function, target, false, false, false);
+                let mut emitter = Emitter::new(target);
+                emitter.cdylib_boundary = mode & 1 != 0;
+                emitter.phpext_output = mode & 2 != 0;
+                let callback = format!("{}__cdylib_exception_cleanup", emitter.entry_symbol());
+                let mut data = DataSection::new();
+                let mut shared = SharedCodegenState::default();
+                let mut ctx = FunctionContext::new(&module, &function, &mut emitter, &mut data,
+                    &mut shared, layout, true, false, false, None);
+                ctx.exception_cleanup_activation = true;
+                ctx.web = mode & 4 != 0;
+                emit_main_terminal_cleanup_body(&mut ctx);
+                drop(ctx);
+                let asm = emitter.output();
+                assert_eq!(asm.contains(&callback), mode == 0, "{name}, mode {mode}");
+                assert_eq!(asm.contains("__rt_ob_flush_all"), mode != 0, "{name}, mode {mode}");
+            }
+        }
+    }
+}
+
 /// Pending reference-return guards occupy distinct full activation records outside owner slots.
 #[test]
 fn return_lease_guards_have_distinct_fixed_storage_on_every_target() {
@@ -114,6 +147,58 @@ fn resource_inventory_cleanup_is_pay_for_use() {
     assert!(!module_uses_resource_inventory_cleanup(&module));
     module.required_runtime_features.descriptor_invoker = true;
     assert!(module_uses_resource_inventory_cleanup(&module), "a run-time name can reach dir()");
+}
+
+/// Main publishes an unwindable activation and converges eval and native owner roots before free.
+#[test]
+fn main_terminal_cleanup_converges_eval_owners_on_every_target() {
+    for name in [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64",
+    ] {
+        let target = Target::parse(name).unwrap();
+        let mut module = Module::new(target);
+        module.required_runtime_features.eval_bridge = true;
+        let mut main = Function::new("main".to_string(), IrType::Void, PhpType::Void);
+        main.flags.is_main = true;
+        main.add_local(
+            Some("__eval_context".to_string()),
+            IrType::I64,
+            PhpType::Pointer(None),
+            LocalKind::EvalContext,
+        );
+        {
+            let mut builder = Builder::new(&mut main);
+            let entry = builder.create_named_block("entry", Vec::new());
+            builder.set_entry(entry);
+            builder.position_at_end(entry);
+            builder.terminate(Terminator::Return { value: None });
+        }
+        module.add_function(main);
+
+        let assembly = generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{name}: {error:?}"));
+        let activation = assembly.find(elephc_memoir::exception_state::CALL_FRAME_CHAIN.symbol()).expect("main activation");
+        let callback = assembly
+            .find("__cdylib_exception_cleanup:")
+            .expect("main cleanup callback");
+        let drain = assembly
+            .find(&target.extern_symbol("__elephc_eval_context_drain_owners_v1"))
+            .expect("eval owner drain");
+        let rescan = assembly
+            .find(&target.extern_symbol("__elephc_eval_context_has_owners_v1"))
+            .expect("eval owner rescan");
+        let free = assembly
+            .find(&target.extern_symbol("__elephc_eval_context_free"))
+            .expect("eval context free");
+        assert!(activation < callback, "{name}: {assembly}");
+        assert!(drain < rescan && rescan < free, "{name}: {assembly}");
+        assert!(assembly[drain..rescan].contains("__rt_gc_collect_cycles_explicit"),
+            "{name}: {assembly}");
+    }
 }
 
 /// Descriptor-only backtrace reachability is carried by the frontend's hidden frame snapshot.

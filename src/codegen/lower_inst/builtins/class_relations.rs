@@ -215,17 +215,16 @@ pub(super) fn collect_interface_parents(
 /// Allocates and fills an associative string hash in the target result register.
 fn emit_string_hash(ctx: &mut FunctionContext<'_>, names: &[String]) {
     let capacity = (names.len() * 2).max(16);
-    let value_tag = runtime_str_tag();
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", value_tag);
+            elephc_memoir::emit_load_array_value_type(ctx.emitter, "x1", elephc_memoir::ValueTag::STRING);
             abi::emit_call_label(ctx.emitter, "__rt_hash_new");
             emit_string_hash_entries_aarch64(ctx, names);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", value_tag);
+            elephc_memoir::emit_load_array_value_type(ctx.emitter, "rsi", elephc_memoir::ValueTag::STRING);
             abi::emit_call_label(ctx.emitter, "__rt_hash_new");
             emit_string_hash_entries_x86_64(ctx, names);
         }
@@ -251,7 +250,7 @@ fn emit_string_hash_entries_aarch64(ctx: &mut FunctionContext<'_>, names: &[Stri
         ctx.emitter.instruction("mov x4, x2");                                  // pass the relation name length as the hash value high word
         abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
         ctx.emitter.instruction("ldr x0, [sp]");                                // reload the current class-relation hash pointer
-        abi::emit_load_int_immediate(ctx.emitter, "x5", runtime_str_tag());
+        elephc_memoir::emit_load_array_value_type(ctx.emitter, "x5", elephc_memoir::ValueTag::STRING);
         abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         ctx.emitter.instruction("str x0, [sp]");                                // preserve the possibly-grown class-relation hash
     }
@@ -278,17 +277,12 @@ fn emit_string_hash_entries_x86_64(ctx: &mut FunctionContext<'_>, names: &[Strin
         ctx.emitter.instruction("mov r8, rdx");                                 // pass the relation name length as the hash value high word
         abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
         ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 8]");                // reload the current class-relation hash pointer
-        abi::emit_load_int_immediate(ctx.emitter, "r9", runtime_str_tag());
+        elephc_memoir::emit_load_array_value_type(ctx.emitter, "r9", elephc_memoir::ValueTag::STRING);
         abi::emit_call_label(ctx.emitter, "__rt_hash_set");
         ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rax");                // preserve the possibly-grown class-relation hash
     }
     ctx.emitter.instruction("add rsp, 8");                                      // drop the temporary alignment slot
     ctx.emitter.instruction("pop rax");                                         // restore the final class-relation hash as the result
-}
-
-/// Returns the runtime tag for string hash values.
-fn runtime_str_tag() -> i64 {
-    crate::codegen::runtime_value_tag(&PhpType::Str) as i64
 }
 
 /// Looks up a class by PHP-style case-insensitive name.

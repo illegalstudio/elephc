@@ -108,7 +108,7 @@ fn lower_string_call(
     abi::emit_store_to_sp(ctx.emitter, result, ARG_RESULT);
     abi::emit_unguard_owned_at_stack(ctx.emitter, ARG_RECORD);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_OWNER);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe(ctx.emitter, result);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_RESULT);
     abi::emit_release_temporary_stack(ctx.emitter, ARG_AREA);
     store_if_result(ctx, inst)

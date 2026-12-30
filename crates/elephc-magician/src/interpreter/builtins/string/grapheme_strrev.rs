@@ -27,8 +27,9 @@ pub(in crate::interpreter) fn eval_builtin_grapheme_strrev(
     let [value] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let value = eval_expr(value, context, scope, values)?;
-    eval_grapheme_strrev_result(value, values)
+    with_eval_operands(&[value], context, scope, values, |operands, _, _, values| {
+        eval_grapheme_strrev_result(operands[0], values)
+    })
 }
 
 /// Reverses a materialized PHP string by grapheme cluster or returns false for invalid UTF-8.

@@ -17,10 +17,16 @@ use crate::ir::value::{Ownership, Value, ValueDef, ValueId};
 use crate::span::Span;
 use crate::types::PhpType;
 
+mod constructor_guards;
+mod operand_owners;
+mod vacant_guards;
+
 /// Mutator API for constructing one EIR function.
 pub struct Builder<'f> {
     func: &'f mut Function,
     current: Option<BlockId>,
+    /// Guard-only leases for local reads whose final representation may remain borrowed.
+    provisional_operand_owners: std::collections::HashMap<LocalSlotId, (ValueId, ValueId)>,
 }
 
 impl<'f> Builder<'f> {
@@ -29,6 +35,7 @@ impl<'f> Builder<'f> {
         Self {
             func,
             current: None,
+            provisional_operand_owners: std::collections::HashMap::new(),
         }
     }
 
@@ -224,7 +231,8 @@ impl<'f> Builder<'f> {
     /// any slot named by an unknown op.
     pub fn prune_untracked_release_local_slot_ops(&mut self) {
         for inst in &mut self.func.instructions {
-            if inst.op != Op::ReleaseLocalSlot {
+            let replacing = inst.replaces_local_owner();
+            if inst.op != Op::ReleaseLocalSlot && !replacing {
                 continue;
             }
             let Some(Immediate::LocalSlot(slot)) = inst.immediate else {
@@ -232,6 +240,10 @@ impl<'f> Builder<'f> {
             };
             let storage_type = &self.func.locals[slot.as_raw() as usize].php_type;
             if Ownership::php_type_needs_lifetime_tracking(storage_type) {
+                continue;
+            }
+            if replacing {
+                inst.effects = Op::StoreLocal.default_effects();
                 continue;
             }
             // The slot's final storage is a plain scalar: the deferred release
@@ -334,6 +346,7 @@ impl<'f> Builder<'f> {
     /// unwind guard would consume the frame's reference. Guard-chain anchors are rewired before
     /// the matching guard and unguard operations are erased.
     pub fn prune_borrowed_local_load_guard_ops(&mut self) {
+        self.prune_provisional_operand_owners();
         let mut prune = Vec::new();
         for (index, inst) in self.func.instructions.iter().enumerate() {
             if inst.immediate
@@ -835,7 +848,8 @@ fn widened_local_storage_type(current: &PhpType, incoming: &PhpType) -> PhpType 
 /// the associative logical type; cleanup remains safe because array decref dispatches by heap kind.
 /// Pointers and packed record addresses are one raw address word too, so a pointer-word slot
 /// (see `pointer_word_storage`) reads as a record address or as another pointer type as is.
-/// Object class/interface names likewise refine the checked view of the same object pointer.
+/// Named object class/interface names likewise refine the checked view of the same object pointer;
+/// generic `object` is excluded because its tagged storage also admits Closure descriptors.
 ///
 /// Codegen consumes this predicate too, so its no-coercion path and EIR release
 /// pruning cannot classify an ordinary borrowed local view differently.

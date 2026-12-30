@@ -14,7 +14,6 @@ use std::fmt::Write;
 use super::platform::{Arch, Platform, Target};
 
 mod row_capture;
-pub(crate) use row_capture::{EVAL_REGISTER_ROWS_ROUTINE, EVAL_REGISTER_ROW_WORDS};
 
 /// Returns how many stack-passed argument words a Rust-called x86_64 export takes, or `None`
 /// when the label is not called from Rust and keeps the emitter's own register convention.
@@ -57,6 +56,9 @@ fn is_eval_bridge_name(target: Target, name: &str) -> bool {
 
 /// Assembly emitter.
 pub struct Emitter {
+    /// Entry points emitted through Memoir during a runtime verification pass.
+    #[cfg(test)]
+    pub(crate) memoir_entries: HashSet<String>,
     buf: String,
     pub target: Target,
     pub platform: Platform,
@@ -123,6 +125,8 @@ impl Emitter {
     pub fn new(target: Target) -> Self {
         Self {
             buf: String::with_capacity(4096),
+            #[cfg(test)]
+            memoir_entries: HashSet::new(),
             target,
             platform: target.platform,
             pic_data_refs: false,

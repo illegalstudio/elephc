@@ -48,6 +48,7 @@ mod lower_term;
 mod machine_peephole;
 mod parallel_moves;
 mod runtime_callable_invoker;
+pub(crate) use runtime_callable_invoker::reference_return::emit_boxed_reference_return;
 #[cfg(test)]
 pub(crate) use runtime_callable_invoker::function_returns_owned_string;
 mod rotated_loops;
@@ -70,9 +71,7 @@ use runtime_metadata::*;
 pub(crate) use crate::codegen_support::collect_constants;
 pub use crate::codegen_support::platform;
 pub use crate::codegen_support::sentinels::{set_null_repr, NullRepr};
-pub(crate) use crate::codegen_support::sentinels::{
-    NULL_SENTINEL, UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
-};
+pub(crate) use crate::codegen_support::sentinels::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 pub(crate) use crate::codegen_support::{
     abi, bcmath, callable_descriptor, callable_dispatch, callable_invoker_args, cdylib,
     curl, data_section, emit, hash_crypto, iconv_bridge, interface_wrappers, phar_stream,
@@ -87,7 +86,7 @@ pub(crate) use crate::codegen_support::{
     emit_box_current_value_as_mixed, emit_box_runtime_payload_as_mixed, emit_callback_wrapper,
     emit_extern_callback_trampoline, emit_fiber_wrapper,
     emit_release_pushed_refcounted_temp_after_array_push, emit_write_current_string_stderr,
-    emit_write_literal_stderr, runtime_value_tag, container_value_tag, REFERENCE_CELL_VALUE_TAG,
+    emit_write_literal_stderr, runtime_value_tag, container_value_tag,
 };
 #[allow(unused_imports)]
 pub use crate::codegen_support::{
@@ -346,6 +345,8 @@ pub struct GeneratedUserAsm {
     pub popen_resource: bool,
     /// Whether generated wrappers box an `opendir()`/`dir()` directory resource.
     pub directory_resource: bool,
+    /// Whether generated wrappers return an owned process resource.
+    pub process_resource: bool,
 }
 
 impl GeneratedUserAsm {
@@ -359,6 +360,7 @@ impl GeneratedUserAsm {
         features.addcslashes |= self.addcslashes;
         features.popen_resource |= self.popen_resource;
         features.directory_resource |= self.directory_resource;
+        features.process_resource |= self.process_resource;
     }
 }
 
@@ -596,11 +598,14 @@ fn finalize_user_asm(
             );
         }
     }
+    lower_inst::builtins::arrays::emit_range_size_message_helper(
+        module, &mut emitter, &mut data, &mut shared, regalloc_linear,
+    )?;
     let property_initializer_ids = module.functions.iter()
         .filter(|function| function.flags.is_synthetic)
         .filter_map(|function| function.name.strip_prefix("_class_propinit_")?.parse::<u64>().ok())
         .collect();
-    let user_data = runtime::emit_runtime_data_user(
+    let mut user_data = runtime::emit_runtime_data_user(
         &empty_globals,
         &empty_static_vars,
         &user_functions,
@@ -625,6 +630,11 @@ fn finalize_user_asm(
         module.target,
     )
     .map_err(CodegenIrError::invalid_module)?;
+
+    elephc_memoir::cleanup_fast_paths::program::append_policy(
+        &mut user_data,
+        emit == Emit::Executable && shared.module_runtime_facts(module).cleanup_cannot_call_php,
+    );
 
     let data_output = data.emit(module.target);
     let mut user_asm = emitter.output();
@@ -682,6 +692,7 @@ fn finalize_user_asm(
         addcslashes: generated_runtime_features.addcslashes,
         popen_resource: generated_runtime_features.popen_resource,
         directory_resource: generated_runtime_features.directory_resource,
+        process_resource: generated_runtime_features.process_resource,
     })
 }
 

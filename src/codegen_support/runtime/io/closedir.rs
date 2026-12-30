@@ -12,6 +12,7 @@
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::fd_tables::{self, FdTable};
+use elephc_memoir::interop::glob_storage;
 
 /// closedir: close a directory stream opened by `opendir()`.
 /// Input:  AArch64 x0 = directory descriptor / x86_64 rdi = directory descriptor
@@ -30,23 +31,19 @@ pub fn emit_closedir(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
 
     // -- glob:// path takes precedence: probe _glob_handles[fd] first --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::GlobHandles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // glob_state* = _glob_handles[fd] (NULL past the table)
+    fd_tables::emit_take_fd_word(emitter, FdTable::GlobHandles, "x0", "x10", "x9", "x11");
     emitter.instruction("cbz x10, __rt_closedir_libc");                         // no glob handle: fall through to libc closedir
-    emitter.instruction("str xzr, [x9]");                                       // clear the fd → glob_state entry
     emitter.instruction("str x0, [sp, #16]");                                   // stash the fd across the libc calls
-    emitter.instruction("add x0, x10, #24");                                    // &struct.glob_t lives at offset 24
-    emitter.bl_c("globfree");                                                   // free the kernel/libc-allocated gl_pathv entries
+    emitter.instruction("str x10, [sp, #24]");                                  // keep the envelope across the libc release
+    glob_storage::emit_release(emitter, 24);
     emitter.instruction("ldr x0, [sp, #16]");                                   // reload the dup-minted fd
     emitter.bl_c("close");                                                      // close the synthetic fd that opendir_glob handed out
     emitter.instruction("b __rt_closedir_done");                                // skip the libc DIR* path
 
     emitter.label("__rt_closedir_libc");
     // -- look up the DIR* recorded for this descriptor --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::DirHandles, "x0", "x9", "x10");
-    emitter.instruction("ldr x10, [x9]");                                       // DIR* = _dir_handles[fd] (NULL past the table)
+    fd_tables::emit_take_fd_word(emitter, FdTable::DirHandles, "x0", "x10", "x9", "x11");
     emitter.instruction("cbz x10, __rt_closedir_done");                         // nothing recorded: nothing to close
-    emitter.instruction("str xzr, [x9]");                                       // clear the fd->DIR* table entry
     emitter.instruction("mov x0, x10");                                         // DIR* argument for closedir
     emitter.bl_c("closedir");
 
@@ -67,25 +64,21 @@ fn emit_closedir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 16");                                         // scratch slot for the glob fd
 
     // -- glob:// path takes precedence: probe _glob_handles[fd] first --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::GlobHandles, "rdi", "r9", "r10");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // glob_state* = _glob_handles[fd] (NULL past the table)
+    fd_tables::emit_take_fd_word(emitter, FdTable::GlobHandles, "rdi", "r10", "r9", "r11");
     emitter.instruction("test r10, r10");                                       // glob handle present?
     emitter.instruction("jz __rt_closedir_libc_x86");                           // no glob handle: fall through to libc closedir
-    emitter.instruction("mov QWORD PTR [r9], 0");                               // clear the fd → glob_state entry
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // stash the fd across the libc calls
-    emitter.instruction("lea rdi, [r10 + 24]");                                 // &struct.glob_t lives at offset 24
-    emitter.instruction("call globfree");                                       // free the kernel/libc-allocated gl_pathv entries
+    emitter.instruction("mov QWORD PTR [rbp - 16], r10");                       // keep the envelope across the libc release
+    glob_storage::emit_release(emitter, 16);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the dup-minted fd
     emitter.instruction("call close");                                          // close the synthetic fd that opendir_glob handed out
     emitter.instruction("jmp __rt_closedir_done_x86");                          // skip the libc DIR* path
 
     emitter.label("__rt_closedir_libc_x86");
     // -- look up the DIR* recorded for this descriptor --
-    fd_tables::emit_fd_slot_address(emitter, FdTable::DirHandles, "rdi", "r9", "r10");
-    emitter.instruction("mov r10, QWORD PTR [r9]");                             // DIR* = _dir_handles[fd] (NULL past the table)
+    fd_tables::emit_take_fd_word(emitter, FdTable::DirHandles, "rdi", "r10", "r9", "r11");
     emitter.instruction("test r10, r10");                                       // was a DIR* recorded for this descriptor?
     emitter.instruction("jz __rt_closedir_done_x86");                           // nothing recorded: nothing to close
-    emitter.instruction("mov QWORD PTR [r9], 0");                               // clear the fd->DIR* table entry
     emitter.instruction("mov rdi, r10");                                        // DIR* argument for closedir
     emitter.bl_c("closedir");
 

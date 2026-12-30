@@ -7,6 +7,9 @@
 //! Key details:
 //! - Option values are normalized into owned direct-string arrays before object hydration.
 
+use elephc_memoir::scoped_owners::{self, UnserializeStateField as State};
+use elephc_memoir::values::packed_slots;
+
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::runtime::data::{
     UNSER_ALLOWED_CLASSES_ENTRY_PREFIX, UNSER_ALLOWED_CLASSES_POLICY_PREFIX,
@@ -21,16 +24,16 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cbnz x0, __rt_unser_options_mixed_nonnull");           // keep the conditional branch inside the mixed-options entry atom
     emitter.instruction("b __rt_unser_options_type_error");                     // route null through the shared TypeError path unconditionally
     emitter.label("__rt_unser_options_mixed_nonnull");
-    emitter.instruction("ldr x9, [x0]");                                        // inspect the Mixed runtime tag before any payload dereference
-    emitter.instruction("cmp x9, #4");                                          // Mixed(indexed array) is valid default options
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x9", "x0");
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // Mixed(indexed array) is valid default options
     emitter.instruction("b.ne __rt_unser_options_mixed_assoc");                 // keep the conditional branch on an assembler-local target
     emitter.instruction("b __rt_unserialize_set_options_indexed");              // enter the exported indexed-options helper unconditionally
     emitter.label("__rt_unser_options_mixed_assoc");
-    emitter.instruction("cmp x9, #5");                                          // Mixed(assoc array) can represent the options map
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY); // Mixed(assoc array) can represent the options map
     emitter.instruction("b.eq __rt_unser_options_mixed_assoc_valid");           // keep the conditional branch inside the mixed-options entry atom
     emitter.instruction("b __rt_unser_options_type_error");                     // route scalar/object shapes through the shared TypeError path
     emitter.label("__rt_unser_options_mixed_assoc_valid");
-    emitter.instruction("ldr x0, [x0, #8]");                                    // unwrap the validated associative-hash payload
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x0", "x0");
     emitter.instruction("b __rt_unserialize_set_options");                      // scan a trusted options hash
 
     emitter.label_global("__rt_unserialize_set_options_indexed");
@@ -46,92 +49,82 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov x0, x9");                                          // hash_get receiver
     emitter.instruction("bl __rt_hash_get");                                    // x0=found, x1=payload, x3=tag
     emitter.instruction("cbz x0, __rt_unser_options_done");                     // absent option preserves default allow-all policy
-    emitter.instruction("cmp x3, #7");                                          // heterogeneous option hashes store a boxed Mixed value
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::MIXED);                                          // heterogeneous option hashes store a boxed Mixed value
     emitter.instruction("b.ne __rt_unser_options_unboxed");                     // direct typed payload needs no unwrap
-    emitter.instruction("ldr x3, [x1]");                                        // recover boxed value tag
-    emitter.instruction("ldr x1, [x1, #8]");                                    // recover boxed value payload
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x3", "x1");
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x1");
     emitter.label("__rt_unser_options_unboxed");
-    emitter.instruction("cmp x3, #3");                                          // boolean option?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::BOOL);                                          // boolean option?
     emitter.instruction("b.ne __rt_unser_options_list");                        // arrays are allow-lists
     emitter.instruction("cbnz x1, __rt_unser_options_done");                    // true preserves allow-all policy
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_mode");
     emitter.instruction("mov x10, #1");                                         // mode 1 = no class hydration
-    emitter.instruction("str x10, [x9]");                                       // block every serialized object
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedMode, "x10");
     emitter.instruction("b __rt_unser_options_done");                           // restore the helper frame through the shared return path
     emitter.label("__rt_unser_options_list");
-    emitter.instruction("cmp x3, #4");                                          // indexed array allow-list?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // indexed array allow-list?
     emitter.instruction("b.eq __rt_unser_options_indexed_list_setup");          // normalize packed values in index order
-    emitter.instruction("cmp x3, #5");                                          // associative array allow-list?
+    elephc_memoir::emit_compare_value_tag(emitter, "x3", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // associative array allow-list?
     emitter.instruction("b.eq __rt_unser_options_assoc_list");                  // keep the conditional branch inside the options-decoder atom
     emitter.instruction("b __rt_unser_allowed_classes_policy_type_error");      // reject non-array policies through the shared TypeError path
     emitter.label("__rt_unser_options_assoc_list");
     emitter.instruction("str x1, [sp]");                                        // preserve associative source hash across allocation
     emitter.instruction("mov x0, x1");                                          // hash_count receiver
     emitter.instruction("bl __rt_hash_count");                                  // capacity equals the number of values to normalize
-    emitter.instruction("mov x9, #5");                                          // source kind 5 = associative hash
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY);                                          // source kind 5 = associative hash
     emitter.instruction("b __rt_unser_options_list_allocate");                  // share normalized string-array allocation
     emitter.label("__rt_unser_options_indexed_list_setup");
     emitter.instruction("str x1, [sp]");                                        // preserve indexed source array across allocation
-    emitter.instruction("ldr x0, [x1]");                                        // capacity equals the packed logical length
-    emitter.instruction("mov x9, #4");                                          // source kind 4 = indexed array
+    packed_slots::emit_load_length(emitter, "x0", "x1");
+    elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                          // source kind 4 = indexed array
     emitter.label("__rt_unser_options_list_allocate");
     emitter.instruction("str x9, [sp, #24]");                                   // remember source shape for the iterator dispatch
-    emitter.instruction("mov x1, #16");                                         // normalized entries are direct string pointer/length pairs
+    elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(emitter);
     emitter.instruction("bl __rt_array_new");                                   // allocate the context-owned normalized allow-list
     emitter.instruction("str x0, [sp, #8]");                                    // retain normalized owner across validation calls
     emitter.instruction("str xzr, [sp, #16]");                                  // start packed index/hash cursor at zero
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list_mixed");
-    emitter.instruction("str xzr, [x9]");                                       // direct string pointer/length cells
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_mode");
+    scoped_owners::emit_clear_unserialize_state(emitter, State::AllowedListMixed);
     emitter.instruction("mov x10, #2");                                         // mode 2 = named allow-list
-    emitter.instruction("str x10, [x9]");                                       // publish policy before validation so error cleanup owns the partial list
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list");
-    emitter.instruction("str x0, [x9]");                                        // publish the fresh normalized array owner
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedMode, "x10");
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedList, "x0");
     emitter.instruction("ldr x9, [sp, #24]");                                   // select packed or associative value traversal
-    emitter.instruction("cmp x9, #5");                                          // associative source?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::ASSOC_ARRAY); // associative source?
     emitter.instruction("b.eq __rt_unser_options_hash_list_loop");              // hash keys are ignored; values supply class names
 
     emitter.label("__rt_unser_options_indexed_list_loop");
     emitter.instruction("ldr x9, [sp]");                                        // indexed source array
     emitter.instruction("ldr x10, [sp, #16]");                                  // packed element index
-    emitter.instruction("ldr x11, [x9]");                                       // packed logical length
+    packed_slots::emit_load_length(emitter, "x11", "x9");
     emitter.instruction("cmp x10, x11");                                        // normalized every packed value?
     emitter.instruction("b.hs __rt_unser_options_done");                        // publish is already complete
     emitter.instruction("add x11, x10, #1");                                    // advance index before any nested helper call
     emitter.instruction("str x11, [sp, #16]");                                  // preserve next index across conversion helpers
-    emitter.instruction("ldr x11, [x9, #-8]");                                  // packed array metadata precedes the payload header
-    emitter.instruction("ubfx x11, x11, #8, #7");                               // extract the runtime element tag
-    emitter.instruction("cmp x11, #1");                                         // direct string payload?
+    elephc_memoir::heap_kind::emit_load_metadata(emitter, "x11", "x9");
+    elephc_memoir::values::array_header::emit_extract_value_tag_aarch64(emitter, "x11", "x11");
+    elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::STRING); // direct string payload?
     emitter.instruction("b.eq __rt_unser_options_indexed_string");              // direct strings append without conversion
-    emitter.instruction("cmp x11, #6");                                         // direct object pointer payload?
+    elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::OBJECT); // direct object pointer payload?
     emitter.instruction("b.eq __rt_unser_options_indexed_object");              // objects convert through __toString
-    emitter.instruction("cmp x11, #7");                                         // heterogeneous packed values use boxed Mixed cells
+    elephc_memoir::emit_compare_value_tag(emitter, "x11", elephc_memoir::ValueTag::MIXED);                                         // heterogeneous packed values use boxed Mixed cells
     emitter.instruction("b.eq __rt_unser_options_indexed_mixed");               // keep the conditional branch inside the options-decoder atom
     emitter.instruction("b __rt_unser_allowed_classes_entry_metadata_error");   // reject other homogeneous types through the shared error path
     emitter.label("__rt_unser_options_indexed_mixed");
-    emitter.instruction("add x12, x9, #24");                                    // skip indexed header to the packed payload base
-    emitter.instruction("ldr x12, [x12, x10, lsl #3]");                         // read the selected boxed Mixed pointer
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x12", "x13");
     emitter.instruction("cbnz x12, __rt_unser_options_indexed_cell_ready");     // keep the conditional branch inside the options-decoder atom
     emitter.instruction("b __rt_unser_allowed_classes_entry_null_error");       // report a malformed/null cell through the shared error path
     emitter.label("__rt_unser_options_indexed_cell_ready");
-    emitter.instruction("ldr x13, [x12]");                                      // boxed runtime tag
-    emitter.instruction("ldr x1, [x12, #8]");                                   // boxed low payload
-    emitter.instruction("ldr x2, [x12, #16]");                                  // boxed high payload
-    emitter.instruction("cmp x13, #1");                                         // boxed string entry?
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x13", "x12");
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x1", "x2", "x12");
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::STRING); // boxed string entry?
     emitter.instruction("b.eq __rt_unser_options_append_borrowed");             // append the boxed string's borrowed bytes
-    emitter.instruction("cmp x13, #6");                                         // boxed object entry?
+    elephc_memoir::emit_compare_value_tag(emitter, "x13", elephc_memoir::ValueTag::OBJECT); // boxed object entry?
     emitter.instruction("b.eq __rt_unser_options_boxed_object");                // unwrap the object for __toString conversion
     emitter.instruction("mov x3, x13");                                         // forward invalid boxed runtime tag
     emitter.instruction("b __rt_unser_allowed_classes_entry_type_error");       // other boxed types are invalid class names
     emitter.label("__rt_unser_options_indexed_string");
-    emitter.instruction("add x9, x9, #24");                                     // direct payload begins after indexed header
-    emitter.instruction("lsl x10, x10, #4");                                    // string pair stride is sixteen bytes
-    emitter.instruction("add x9, x9, x10");                                     // select the current direct string pair
-    emitter.instruction("ldp x1, x2, [x9]");                                    // borrow source string pointer and length
+    packed_slots::emit_load_indexed_pair(emitter, "x9", "x10", "x1", "x2", "x12");
     emitter.instruction("b __rt_unser_options_append_borrowed");                // append the borrowed string as an allowed name
     emitter.label("__rt_unser_options_indexed_object");
-    emitter.instruction("add x12, x9, #24");                                    // skip indexed header to direct object slots
-    emitter.instruction("ldr x0, [x12, x10, lsl #3]");                          // load selected direct object pointer
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x10", "x0", "x12");
     emitter.instruction("cbnz x0, __rt_unser_options_indexed_object_ready");    // keep the conditional branch inside the options-decoder atom
     emitter.instruction("b __rt_unser_allowed_classes_entry_null_error");       // report a null object slot through the shared error path
     emitter.label("__rt_unser_options_indexed_object_ready");
@@ -147,19 +140,18 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp x0, #-1");                                         // exhausted every associative value?
     emitter.instruction("b.eq __rt_unser_options_done");                        // normalized policy is ready
     emitter.instruction("str x0, [sp, #16]");                                   // preserve next iterator cursor
-    emitter.instruction("cmp x5, #7");                                          // boxed Mixed hash value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // boxed Mixed hash value?
     emitter.instruction("b.ne __rt_unser_options_hash_unboxed");                // direct typed values skip the unwrap
     emitter.instruction("cbnz x3, __rt_unser_options_hash_cell_ready");         // keep the conditional branch inside the options-decoder atom
     emitter.instruction("b __rt_unser_allowed_classes_entry_null_error");       // reject a null boxed hash cell through the shared error path
     emitter.label("__rt_unser_options_hash_cell_ready");
     emitter.instruction("mov x12, x3");                                         // preserve boxed cell pointer for payload reads
-    emitter.instruction("ldr x5, [x12]");                                       // unwrap actual value tag
-    emitter.instruction("ldr x3, [x12, #8]");                                   // unwrap low payload
-    emitter.instruction("ldr x4, [x12, #16]");                                  // unwrap high payload
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x5", "x12");
+    elephc_memoir::layout::emit_load_mixed_pair(emitter, "x3", "x4", "x12");
     emitter.label("__rt_unser_options_hash_unboxed");
-    emitter.instruction("cmp x5, #1");                                          // string hash value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::STRING); // string hash value?
     emitter.instruction("b.eq __rt_unser_options_hash_string");                 // strings append without conversion
-    emitter.instruction("cmp x5, #6");                                          // object hash value?
+    elephc_memoir::emit_compare_value_tag(emitter, "x5", elephc_memoir::ValueTag::OBJECT); // object hash value?
     emitter.instruction("b.eq __rt_unser_options_hash_object");                 // objects convert through __toString
     emitter.instruction("mov x1, x3");                                          // forward invalid value payload for dynamic type naming
     emitter.instruction("mov x3, x5");                                          // forward invalid value runtime tag
@@ -185,21 +177,14 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #8]");                                    // normalized destination array
     emitter.instruction("bl __rt_array_push_str");                              // persist and append the converted class name
     emitter.instruction("str x0, [sp, #8]");                                    // retain possibly-grown destination
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list");
-    emitter.instruction("str x0, [x9]");                                        // keep cleanup owner current after a possible growth
-    emitter.instruction("ldr x9, [sp, #56]");                                   // recover original method-return heap kind
-    emitter.instruction("cmp x9, #7");                                          // did push_str take over a concat temporary in place?
-    emitter.instruction("b.eq __rt_unser_options_list_continue");               // transferred storage is now owned by the normalized array
-    emitter.instruction("ldr x0, [sp, #40]");                                   // recover transient __toString return owner
-    emitter.instruction("bl __rt_heap_free_safe");                              // release it after array_push_str copied the bytes
-    emitter.instruction("b __rt_unser_options_list_continue");                  // process the next source value
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedList, "x0");
+    packed_slots::emit_retire_copied_string_append(emitter, 40, 56, "__rt_unser_options_list_continue");
 
     emitter.label("__rt_unser_options_append_borrowed");
     emitter.instruction("ldr x0, [sp, #8]");                                    // normalized destination array
     emitter.instruction("bl __rt_array_push_str");                              // persist and append borrowed source bytes
     emitter.instruction("str x0, [sp, #8]");                                    // retain possibly-grown destination
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list");
-    emitter.instruction("str x0, [x9]");                                        // keep cleanup owner current after a possible growth
+    scoped_owners::emit_store_unserialize_state(emitter, State::AllowedList, "x0");
     emitter.label("__rt_unser_options_list_continue");
     emitter.instruction("ldr x9, [sp, #24]");                                   // resume the matching source traversal
     emitter.instruction("cmp x9, #5");                                          // associative source?
@@ -216,15 +201,13 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #48");                                    // establish stable frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // class name pointer
     emitter.instruction("str x1, [sp, #8]");                                    // class name byte length
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_mode");
-    emitter.instruction("ldr x9, [x9]");                                        // current policy mode
+    scoped_owners::emit_load_unserialize_state(emitter, State::AllowedMode, "x9");
     emitter.instruction("cbz x9, __rt_unser_class_allowed_yes");                // mode 0 = allow all
     emitter.instruction("cmp x9, #1");                                          // mode 1 = block all
     emitter.instruction("b.eq __rt_unser_class_allowed_no");                    // never hydrate blocked classes
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_allowed_list");
-    emitter.instruction("ldr x9, [x9]");                                        // indexed string-array payload
+    scoped_owners::emit_load_unserialize_state(emitter, State::AllowedList, "x9");
     emitter.instruction("cbz x9, __rt_unser_class_allowed_no");                 // malformed list fails closed
-    emitter.instruction("ldr x10, [x9]");                                       // list length
+    packed_slots::emit_load_length(emitter, "x10", "x9");
     emitter.instruction("str x9, [sp, #16]");                                   // save list base across strcasecmp
     emitter.instruction("str x10, [sp, #24]");                                  // save list length
     emitter.instruction("mov x11, #0");                                         // list cursor
@@ -233,23 +216,17 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp x11, x10");                                        // exhausted every allowed name?
     emitter.instruction("b.ge __rt_unser_class_allowed_no");                    // no exact match means incomplete object
     emitter.instruction("ldr x9, [sp, #16]");                                   // list base
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x12", "_unser_allowed_list_mixed");
-    emitter.instruction("ldr x12, [x12]");                                      // heterogeneous allow-list representation?
+    scoped_owners::emit_load_unserialize_state(emitter, State::AllowedListMixed, "x12");
     emitter.instruction("cbnz x12, __rt_unser_class_allowed_mixed_cell");       // boxed cells need an extra dereference
-    emitter.instruction("add x9, x9, #24");                                     // skip indexed-array header
-    emitter.instruction("lsl x10, x11, #4");                                    // direct string element stride = pointer + length
-    emitter.instruction("add x9, x9, x10");                                     // select the current direct-string pair
+    packed_slots::emit_indexed_pair_address(emitter, "x9", "x9", "x11");
     emitter.instruction("b __rt_unser_class_allowed_compare");                  // compare against the requested class name
     emitter.label("__rt_unser_class_allowed_mixed_cell");
-    emitter.instruction("add x9, x9, #24");                                     // skip the indexed-array header to the cell slots
-    emitter.instruction("lsl x10, x11, #3");                                    // boxed Mixed elements are pointers
-    emitter.instruction("ldr x9, [x9, x10]");                                   // load the validated boxed string cell
-    emitter.instruction("add x9, x9, #8");                                      // string payload pair follows Mixed tag
+    packed_slots::emit_load_indexed_word(emitter, "x9", "x11", "x9", "x10");
+    elephc_memoir::layout::emit_mixed_low_address(emitter, "x9", "x9");
     emitter.label("__rt_unser_class_allowed_compare");
     emitter.instruction("ldr x1, [sp, #0]");                                    // requested class-name pointer
     emitter.instruction("ldr x2, [sp, #8]");                                    // requested class-name length
-    emitter.instruction("ldr x3, [x9]");                                        // allow-list string pointer
-    emitter.instruction("ldr x4, [x9, #8]");                                    // allow-list string length
+    packed_slots::emit_load_slot_pair(emitter, "x3", "x4", "x9");
     emitter.instruction("str x11, [sp, #32]");                                  // preserve cursor across the string helper
     emitter.instruction("bl __rt_strcasecmp");                                  // PHP class names compare case-insensitively
     emitter.instruction("cbz x0, __rt_unser_class_allowed_yes");                // matching allow-list entry grants hydration
@@ -268,11 +245,11 @@ pub(super) fn emit(emitter: &mut Emitter) {
 
     emitter.label_shared("__rt_unser_options_type_error");
     emitter.instruction("cbz x0, __rt_unser_options_type_null_error");          // a null Mixed pointer reports null
-    emitter.instruction("ldr x1, [x0, #8]");                                    // rejected runtime payload
-    emitter.instruction("ldr x0, [x0]");                                        // rejected runtime tag
+    elephc_memoir::layout::emit_load_mixed_low(emitter, "x1", "x0");
+    elephc_memoir::layout::emit_load_mixed_tag(emitter, "x0", "x0");
     emitter.instruction("b __rt_unser_options_type_dispatch");                  // compose the options TypeError message
     emitter.label("__rt_unser_options_type_null_error");
-    emitter.instruction("mov x0, #8");                                          // runtime null tag
+    elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::NULL);                                          // runtime null tag
     emitter.instruction("mov x1, #0");                                          // null has no payload
     emitter.label("__rt_unser_options_type_dispatch");
     crate::codegen_support::abi::emit_symbol_address(emitter, "x2", "_unser_options_type_prefix");
@@ -284,7 +261,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("b __rt_unser_throw_type_error");                       // helper closes context and throws exactly once
 
     emitter.label_shared("__rt_unser_allowed_classes_entry_null_error");
-    emitter.instruction("mov x3, #8");                                          // invalid list entry is null
+    elephc_memoir::emit_load_value_tag(emitter, "x3", elephc_memoir::ValueTag::NULL); // invalid list entry is null
     emitter.instruction("mov x1, #0");                                          // null has no payload
     emitter.instruction("b __rt_unser_allowed_classes_entry_type_error");       // share the entry TypeError cleanup path
     emitter.label_shared("__rt_unser_allowed_classes_entry_metadata_error");
@@ -319,4 +296,35 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov x6, #0");                                          // argument diagnostics spell bool as `bool`
     emitter.instruction("mov x7, #0");                                          // argument diagnostics own no rejected value box
     emitter.instruction("b __rt_unser_throw_type_error");                       // helper closes context and throws exactly once
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::codegen_support::platform::Target;
+
+    /// Loading the representation flag must not overwrite the live allow-list base in x9.
+    #[test]
+    fn allowed_list_representation_load_preserves_list_base_in_every_mode() {
+        for mode in 0..6 {
+            let mut emitter = Emitter::new(Target::parse("linux-aarch64").unwrap());
+            emitter.pic_data_refs = mode == 1 || mode == 2;
+            emitter.cdylib_boundary = mode == 2 || mode == 3;
+            emitter.phpext_output = mode == 4;
+            emitter.dead_strip = mode == 5;
+            emit(&mut emitter);
+            let assembly = emitter.output();
+            let block = assembly
+                .split_once("__rt_unser_class_allowed_loop:")
+                .unwrap()
+                .1
+                .split_once("cbnz x12, __rt_unser_class_allowed_mixed_cell")
+                .unwrap()
+                .0;
+            let load = block.split_once("ldr x9, [sp, #16]").unwrap().1;
+            assert!(load.contains("adrp x12"), "mode={mode}: state address must use x12");
+            assert!(load.contains("ldr x12, [x12]"), "mode={mode}: state value must use x12");
+            assert!(!load.contains("adrp x9"), "mode={mode}: live list base was clobbered");
+        }
+    }
 }

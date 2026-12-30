@@ -54,23 +54,23 @@ pub fn emit_sprintf_pack_mixed(emitter: &mut Emitter) {
     emitter.instruction("mov x9, x0");                                          // concrete cell runtime tag
     emitter.instruction("mov x10, x1");                                         // concrete cell low payload word
     emitter.instruction("mov x11, x2");                                         // concrete cell high payload word
-    emitter.instruction("cmp x9, #0");                                          // integer cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::INT); // integer cell?
     emitter.instruction("b.eq __rt_spm_int");                                   // build an integer record
-    emitter.instruction("cmp x9, #1");                                          // string cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::STRING); // string cell?
     emitter.instruction("b.eq __rt_spm_str");                                   // build a string record
-    emitter.instruction("cmp x9, #2");                                          // float cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::FLOAT);                                          // float cell?
     emitter.instruction("b.eq __rt_spm_float");                                 // build a float record
-    emitter.instruction("cmp x9, #3");                                          // bool cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::BOOL);                                          // bool cell?
     emitter.instruction("b.eq __rt_spm_bool");                                  // build a bool record
-    emitter.instruction("cmp x9, #8");                                          // canonical boxed PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "x9", elephc_memoir::ValueTag::NULL);                                          // canonical boxed PHP null?
     emitter.instruction("b.eq __rt_spm_null");                                  // → empty-string record, never the raw sentinel
     emitter.instruction("ldr x0, [sp, #8]");                                    // preserve the boxed value for conversion-specific coercion
-    emitter.instruction("mov x1, #7");                                          // tag 7 = deferred boxed Mixed operand
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // tag 7 = deferred boxed Mixed operand
     emitter.instruction("b __rt_spm_done");                                     // return the box pointer, never its raw payload
 
     emitter.label("__rt_spm_int");
     emitter.instruction("mov x0, x10");                                         // payload = the concrete integer value
-    emitter.instruction("mov x1, #0");                                          // tag 0 = integer operand
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::INT);                                          // tag 0 = integer operand
     emitter.instruction("b __rt_spm_done");                                     // return payload/tag
 
     emitter.label("__rt_spm_str");
@@ -82,12 +82,12 @@ pub fn emit_sprintf_pack_mixed(emitter: &mut Emitter) {
 
     emitter.label("__rt_spm_float");
     emitter.instruction("mov x0, x10");                                         // payload = the double's bit pattern
-    emitter.instruction("mov x1, #2");                                          // tag 2 = float operand
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::FLOAT);                                          // tag 2 = float operand
     emitter.instruction("b __rt_spm_done");                                     // return payload/tag
 
     emitter.label("__rt_spm_bool");
     emitter.instruction("mov x0, x10");                                         // payload = the boolean value
-    emitter.instruction("mov x1, #3");                                          // tag 3 = bool operand
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::BOOL);                                          // tag 3 = bool operand
     emitter.instruction("b __rt_spm_done");                                     // return payload/tag
 
     emitter.label("__rt_spm_null");
@@ -116,23 +116,23 @@ fn emit_sprintf_pack_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, rax");                                         // concrete cell runtime tag
     emitter.instruction("mov r10, rdi");                                        // concrete cell low payload word
     emitter.instruction("mov r11, rdx");                                        // concrete cell high payload word
-    emitter.instruction("cmp r9, 0");                                           // integer cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::INT); // integer cell?
     emitter.instruction("je __rt_spm_int");                                     // build an integer record
-    emitter.instruction("cmp r9, 1");                                           // string cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::STRING); // string cell?
     emitter.instruction("je __rt_spm_str");                                     // build a string record
-    emitter.instruction("cmp r9, 2");                                           // float cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::FLOAT);                                           // float cell?
     emitter.instruction("je __rt_spm_float");                                   // build a float record
-    emitter.instruction("cmp r9, 3");                                           // bool cell?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::BOOL);                                           // bool cell?
     emitter.instruction("je __rt_spm_bool");                                    // build a bool record
-    emitter.instruction("cmp r9, 8");                                           // canonical boxed PHP null?
+    elephc_memoir::emit_compare_value_tag(emitter, "r9", elephc_memoir::ValueTag::NULL);                                           // canonical boxed PHP null?
     emitter.instruction("je __rt_spm_null");                                    // → empty-string record, never the raw sentinel
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // preserve the boxed value for conversion-specific coercion
-    emitter.instruction("mov rdx, 7");                                          // tag 7 = deferred boxed Mixed operand
+    elephc_memoir::emit_load_value_tag(emitter, "rdx", elephc_memoir::ValueTag::MIXED);                                          // tag 7 = deferred boxed Mixed operand
     emitter.instruction("jmp __rt_spm_done");                                   // return the box pointer, never its raw payload
 
     emitter.label("__rt_spm_int");
     emitter.instruction("mov rax, r10");                                        // payload = the concrete integer value
-    emitter.instruction("mov rdx, 0");                                          // tag 0 = integer operand
+    elephc_memoir::emit_load_value_tag(emitter, "rdx", elephc_memoir::ValueTag::INT);                                          // tag 0 = integer operand
     emitter.instruction("jmp __rt_spm_done");                                   // return payload/tag
 
     emitter.label("__rt_spm_str");
@@ -144,12 +144,12 @@ fn emit_sprintf_pack_mixed_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_spm_float");
     emitter.instruction("mov rax, r10");                                        // payload = the double's bit pattern
-    emitter.instruction("mov rdx, 2");                                          // tag 2 = float operand
+    elephc_memoir::emit_load_value_tag(emitter, "rdx", elephc_memoir::ValueTag::FLOAT);                                          // tag 2 = float operand
     emitter.instruction("jmp __rt_spm_done");                                   // return payload/tag
 
     emitter.label("__rt_spm_bool");
     emitter.instruction("mov rax, r10");                                        // payload = the boolean value
-    emitter.instruction("mov rdx, 3");                                          // tag 3 = bool operand
+    elephc_memoir::emit_load_value_tag(emitter, "rdx", elephc_memoir::ValueTag::BOOL);                                          // tag 3 = bool operand
     emitter.instruction("jmp __rt_spm_done");                                   // return payload/tag
 
     emitter.label("__rt_spm_null");

@@ -99,7 +99,7 @@ fn call_and_release(ctx: &mut FunctionContext<'_>, inst: &Instruction, runtime_l
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_unguard_owned_at_stack(ctx.emitter, ARG_RECORD);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_OWNER);
-    abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
+    elephc_memoir::buffers::owned_bytes::emit_release_safe_result(ctx.emitter);
     abi::emit_release_temporary_stack(ctx.emitter, ARG_AREA);
     abi::emit_load_int_immediate(ctx.emitter, result, 1);
     store_if_result(ctx, inst)

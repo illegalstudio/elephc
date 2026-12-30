@@ -443,16 +443,17 @@ pub(super) fn retire_call_argument_intermediates(
     }
 }
 
-/// Retains a managed element cell before a later argument can replace its parent container.
+/// Selects and retains a managed element before a later argument can replace its container.
 ///
 /// Calls that use the argument-evaluation ledger retire the lease immediately after their call
 /// and ordinary writebacks. Legacy call surfaces receive the bare `AcquireRefCell` result, which
 /// lets their shared ABI materializer identify and retire the already-published lease. Acquiring
 /// here is essential because later argument evaluation can replace the parent container before
 /// backend call materialization begins.
-pub(super) fn lease_managed_call_argument_ref_cell(
+pub(super) fn lower_managed_array_element_argument(
     ctx: &mut LoweringContext<'_, '_>,
-    cell_ptr: LoweredValue,
+    receiver: LoweredValue,
+    index: LoweredValue,
     span: Span,
 ) -> LoweredValue {
     // Ref-place preparation may lower synthetic receiver expressions below the depth at which
@@ -460,7 +461,18 @@ pub(super) fn lease_managed_call_argument_ref_cell(
     // authoritative: a nested call pushes and retires its own scope before returning here.
     let has_evaluation_scope = !ctx.call_argument_evaluation_scopes.is_empty();
     let (temp_name, owner) = ctx.predeclare_returned_ref_cell_staging();
+    // The slot starts empty. Link its record first so retiring the receiver pops the
+    // receiver's record and leaves the pending argument protected through the call.
     register_owned_call_operand(ctx, owner, span);
+    let (receiver, receiver_owner) = prepare_array_reference_receiver(ctx, receiver, span);
+    let cell_ptr = ctx.emit_value(
+        Op::LoadArrayElemRefCell,
+        vec![receiver.value, index.value],
+        None,
+        PhpType::Pointer(None),
+        Op::LoadArrayElemRefCell.default_effects(),
+        Some(span),
+    );
     let captured = ctx.emit_value(
         Op::AcquireRefCell,
         vec![cell_ptr.value],
@@ -469,6 +481,7 @@ pub(super) fn lease_managed_call_argument_ref_cell(
         Op::AcquireRefCell.default_effects(),
         Some(span),
     );
+    retire_array_reference_receiver(ctx, receiver_owner, span);
     if !has_evaluation_scope {
         return captured;
     }
@@ -874,7 +887,9 @@ pub(super) fn publish_constructed_container(
     container: LoweredValue,
     span: Span,
 ) -> crate::ir::LocalSlotId {
-    let (_, owner) = root_owned_call_operand(ctx, container, span);
+    // The enclosing write may borrow its RHS, but this freshly built container owns its
+    // partially inserted children independently and must remain visible to the unwinder.
+    let (_, owner) = ctx.with_independent_write_receiver(|ctx| root_owned_call_operand(ctx, container, span));
     owner.expect("a fresh container must have a managed owner")
 }
 
@@ -936,6 +951,9 @@ pub(crate) fn root_value_for_later_use(
     ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span,
 ) -> (LoweredValue, Option<crate::ir::LocalSlotId>) {
     let (value, owner) = root_owned_call_operand(ctx, value, span);
+    if let Some(slot) = owner {
+        ctx.builder.preserve_operand_owner(slot);
+    }
     let ty = ctx.builder.value_php_type(value.value);
     if owner.is_some() || !Ownership::php_type_needs_lifetime_tracking(&ty)
         || matches!(ty.codegen_repr(), PhpType::Buffer(_))
@@ -951,6 +969,24 @@ pub(crate) fn root_value_for_later_use(
     let slot = ctx.local_slots[&name];
     register_owned_call_operand(ctx, slot, span);
     (pinned, Some(slot))
+}
+
+/// Moves a fresh allocation's source lease into its store guard without changing its lifetime.
+/// Other producers keep the normal retain/release protocol, including provisional local loads.
+pub(crate) fn root_owned_store_source(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span,
+) -> Option<crate::ir::LocalSlotId> {
+    if ctx.builder.value_defining_op(value.value) != Some(Op::ObjectNew)
+        || !ctx.value_is_owning_temporary(value)
+    {
+        return root_owned_call_operand(ctx, value, span).1;
+    }
+    let ty = ctx.builder.value_php_type(value.value);
+    let name = ctx.declare_hidden_temp(ty.clone());
+    ctx.store_local(&name, value, ty, Some(span));
+    let slot = ctx.local_slots[&name];
+    register_owned_call_operand(ctx, slot, span);
+    Some(slot)
 }
 
 /// Publishes a temporary owner in a frame slot and returns its stable invocation operand.
@@ -978,6 +1014,9 @@ pub(crate) fn root_owned_call_operand(
     let rooted = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
     ctx.store_local(&name, rooted, ty, Some(span));
     let slot = ctx.local_slots[&name];
+    if !explicit_lifetime_pin {
+        ctx.builder.record_provisional_operand_owner(value.value, rooted.value, slot);
+    }
     register_owned_call_operand(ctx, slot, span);
     crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     (rooted, Some(slot))

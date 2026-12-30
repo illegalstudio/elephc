@@ -18,6 +18,7 @@
 //! - `preg_split()` forces boxed Mixed element slots so dynamic flags cannot mismatch layout.
 //! - Every call clears and then updates the `preg_last_error()` state (`regex_errors`).
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen::platform::Arch;
 use crate::codegen::{abi, callable_descriptor};
 use crate::codegen::{CodegenIrError, Result};
@@ -709,17 +710,17 @@ pub(super) fn box_count_or_false(ctx: &mut FunctionContext<'_>) -> Result<()> {
 fn emit_box_false(ctx: &mut FunctionContext<'_>) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, #3");                              // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
             ctx.emitter.instruction("mov x1, #0");                              // bool(false) payload
             ctx.emitter.instruction("mov x2, #0");                              // bool has no high payload word
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, 3");                              // runtime tag 3 = boolean
+            elephc_memoir::emit_load_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 = boolean
             ctx.emitter.instruction("xor edi, edi");                            // bool(false) payload
             ctx.emitter.instruction("xor esi, esi");                            // bool has no high payload word
         }
     }
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(ctx.emitter);
 }
 
 /// Boxes the `preg_split` array result as PHP `array|false`.
@@ -876,19 +877,10 @@ fn store_matches_array(ctx: &mut FunctionContext<'_>, slot: LocalSlotId, raw_cap
     let raw = dynamic.then(|| ctx.next_label("preg_matches_raw_slot"));
     let stored = dynamic.then(|| ctx.next_label("preg_matches_published"));
     if let Some(raw) = &raw {
-        let state = ctx.ref_cell_state_offset(slot).ok_or_else(||
+        let state = ctx.ref_cell_state(slot).ok_or_else(||
             CodegenIrError::invalid_module("dynamic regex capture slot has no representation flag"))?;
         let scratch = abi::secondary_scratch_reg(ctx.emitter);
-        abi::load_at_offset(ctx.emitter, scratch, state);
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction(&format!("cbz {scratch}, {raw}"));      // only raw storage uses ordinary local writeback
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction(&format!("test {scratch}, {scratch}")); // inspect the slot's current representation
-                ctx.emitter.instruction(&format!("jz {raw}"));                  // only raw storage uses ordinary local writeback
-            }
-        }
+        state.emit_branch_if_raw(ctx.emitter, scratch, raw);
     }
     if ctx.local_stores_ref_cell_pointer(slot) {
         let payload = ctx.ref_cell_payload_type(slot)?.codegen_repr();

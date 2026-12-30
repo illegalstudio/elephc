@@ -72,10 +72,10 @@ pub(super) fn emit_reflection_property_hook_array_property_by_name(
     let assoc_type = reflection_property_hook_map_type();
     abi::emit_pop_reg(ctx.emitter, object_reg);
     abi::emit_store_to_address(ctx.emitter, result_reg, object_reg, low_offset);
-    abi::emit_load_int_immediate(
+    elephc_memoir::emit_load_value_tag(
         ctx.emitter,
         abi::secondary_scratch_reg(ctx.emitter),
-        runtime_value_tag(&assoc_type) as i64,
+        runtime_value_tag(&assoc_type),
     );
     abi::emit_store_to_address(
         ctx.emitter,

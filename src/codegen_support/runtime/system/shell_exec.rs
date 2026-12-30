@@ -8,6 +8,8 @@
 //! Key details:
 //! - The helper crosses libc process I/O and must copy command output into runtime-owned string storage.
 
+use elephc_memoir::strings::str_new_owned;
+use elephc_memoir::strings::concat_scratch;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Emits the `__rt_shell_exec` runtime helper.
@@ -54,7 +56,7 @@ pub fn emit_shell_exec(emitter: &mut Emitter, web: bool) {
 
     // -- reserve a growable output buffer before reading the pipe --
     emitter.instruction("mov x0, #4096");                                       // start with a small scratch-backed capacity
-    emitter.instruction("bl __rt_concat_reserve");                              // reserve concat scratch or owned heap storage
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage
     emitter.instruction("str x0, [sp, #8]");                                    // save buffer start ptr
     emitter.instruction("str xzr, [sp, #16]");                                  // bytes written counter = 0
     emitter.instruction("mov x9, #4096");                                       // initial capacity
@@ -77,9 +79,7 @@ pub fn emit_shell_exec(emitter: &mut Emitter, web: bool) {
     emitter.instruction("mov x0, x9");                                          // current buffer pointer
     emitter.instruction("mov x1, x10");                                         // bytes to preserve
     emitter.instruction("lsl x2, x11, #1");                                     // double the capacity
-    emitter.instruction("bl __rt_concat_grow");                                 // move the output into a larger owned block
-    emitter.instruction("mov x9, #1");                                          // shell output is an owned call result, not a concat operand
-    emitter.instruction("str x9, [x0, #-8]");                                   // retag the grown block so persistence copies instead of adopting it
+    str_new_owned::emit_grow_owned_string(emitter, "r10");
     emitter.instruction("str x0, [sp, #8]");                                    // publish the grown buffer pointer
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the old capacity
     emitter.instruction("lsl x9, x9, #1");                                      // double it in the tracking slot
@@ -103,7 +103,7 @@ pub fn emit_shell_exec(emitter: &mut Emitter, web: bool) {
     // -- publish the output string --
     emitter.instruction("ldr x1, [sp, #8]");                                    // x1 = output buffer start
     emitter.instruction("ldr x2, [sp, #16]");                                   // x2 = output length
-    emitter.instruction("bl __rt_concat_publish");                              // advance the scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the scratch offset only for scratch-backed results
 
     // -- tear down stack frame --
     emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
@@ -136,7 +136,7 @@ fn emit_shell_exec_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("je __rt_shell_exec_empty");                            // failed pipes map to the empty PHP string result
 
     emitter.instruction("mov rax, 4096");                                       // start with a small scratch-backed capacity
-    emitter.instruction("call __rt_concat_reserve");                            // reserve concat scratch or owned heap storage
+    concat_scratch::emit_reserve(emitter);              // reserve concat scratch or owned heap storage
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the growable output buffer pointer for the read loop
     emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // initialize the shell output length counter at zero bytes
     emitter.instruction("mov QWORD PTR [rbp - 40], 4096");                      // initialize the current capacity
@@ -155,9 +155,7 @@ fn emit_shell_exec_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // bytes to preserve
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // current capacity
     emitter.instruction("shl rsi, 1");                                          // double the capacity
-    emitter.instruction("call __rt_concat_grow");                               // move the output into a larger owned block
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(1))); // materialize the owned-string kind word
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // retag the grown block so persistence copies instead of adopting it
+    str_new_owned::emit_grow_owned_string(emitter, "r10");
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // publish the grown buffer pointer
     emitter.instruction("shl QWORD PTR [rbp - 40], 1");                         // record the doubled capacity
     emitter.instruction("mov al, BYTE PTR [rbp - 48]");                         // restore the pending output byte
@@ -175,7 +173,7 @@ fn emit_shell_exec_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.bl_c("pclose");                                                     // close the pipe after the full command output has been read
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the output buffer pointer as the PHP string pointer result
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // return the measured command output length as the PHP string length result
-    emitter.instruction("call __rt_concat_publish");                            // advance the scratch offset only for scratch-backed results
+    concat_scratch::emit_publish_reservation(emitter);  // advance the scratch offset only for scratch-backed results
     emitter.instruction("add rsp, 48");                                         // release the x86_64 shell helper's aligned local frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the captured shell output
     emitter.instruction("ret");                                                 // return to the caller with the captured shell output ptr/len

@@ -8,6 +8,7 @@
 //! - No PHP code runs while these fresh arrays are constructed.
 //! - Every acquired child transfers through the standard refcounted array and Mixed helpers.
 
+use elephc_memoir::values::mixed_boxing;
 use super::*;
 
 /// Emits the one-argument capture container and the two-element callable-array adapter.
@@ -32,13 +33,13 @@ fn array(emitter: &mut Emitter, label: &str, count: usize, element: fn(&mut Emit
         abi::emit_call_label(emitter, "__rt_array_push_refcounted");
         save_result(emitter, 24);
         load_result(emitter, 32);
-        abi::emit_call_label(emitter, "__rt_decref_any");
+        elephc_memoir::reference_count::release(emitter);
     }
     load_result(emitter, 24);
     box_container(emitter, false);
     save_result(emitter, 40);
     load_result(emitter, 24);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     load_result(emitter, 40);
     leave(emitter, 64);
 }
@@ -52,7 +53,7 @@ fn captures(emitter: &mut Emitter, _index: usize) {
     box_container(emitter, true);
     save_result(emitter, 56);
     load_result(emitter, 48);
-    abi::emit_call_label(emitter, "__rt_decref_any");
+    elephc_memoir::reference_count::release(emitter);
     load_result(emitter, 56);
 }
 
@@ -70,28 +71,32 @@ fn box_container(emitter: &mut Emitter, dynamic: bool) {
     if dynamic { abi::emit_push_reg(emitter, abi::int_result_reg(emitter)); abi::emit_call_label(emitter, "__rt_heap_kind"); }
     if arm(emitter) {
         if dynamic {
-            emitter.instruction("cmp x0, #2");                                  // distinguish indexed captures from a named-capture hash
-            emitter.instruction("mov x9, #4");                                  // use the indexed-array runtime tag
-            emitter.instruction("mov x10, #5");                                 // use the associative-array runtime tag
+            elephc_memoir::heap_kind::emit_compare_kind(emitter, "x0", elephc_memoir::layout::ARRAY_KIND);                                  // distinguish indexed captures from a named-capture hash
+            elephc_memoir::emit_load_value_tag(emitter, "x9", elephc_memoir::ValueTag::INDEXED_ARRAY);                                  // use the indexed-array runtime tag
+            elephc_memoir::emit_load_value_tag(emitter, "x10", elephc_memoir::ValueTag::ASSOC_ARRAY);                                 // use the associative-array runtime tag
             emitter.instruction("csel x0, x9, x10, eq");                        // select the Mixed representation from the actual heap kind
             abi::emit_pop_reg(emitter, "x1");
         } else {
             emitter.instruction("mov x1, x0");                                  // borrow the completed indexed array
-            emitter.instruction("mov x0, #4");                                  // box the indexed-array runtime representation
+            elephc_memoir::emit_load_value_tag(emitter, "x0", elephc_memoir::ValueTag::INDEXED_ARRAY); // box the indexed-array runtime representation
         }
         emitter.instruction("mov x2, #0");                                      // array payloads have no high word
     } else {
         if dynamic {
-            emitter.instruction("cmp rax, 2");                                  // distinguish indexed and associative capture storage
-            emitter.instruction("mov eax, 4");                                  // prepare the indexed-array tag
-            emitter.instruction("mov r10d, 5");                                 // prepare the associative-array tag
+            elephc_memoir::heap_kind::emit_compare_kind(
+                emitter,
+                "rax",
+                elephc_memoir::layout::ARRAY_KIND,
+            );                                                                  // distinguish indexed and associative capture storage
+            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                  // prepare the indexed-array tag
+            elephc_memoir::emit_load_value_tag(emitter, "r10d", elephc_memoir::ValueTag::ASSOC_ARRAY);                                 // prepare the associative-array tag
             emitter.instruction("cmovne rax, r10");                             // select the tag without changing the retained container
             abi::emit_pop_reg(emitter, "rdi");
         } else {
             emitter.instruction("mov rdi, rax");                                // borrow the completed indexed array
-            emitter.instruction("mov eax, 4");                                  // select the indexed-array Mixed tag
+            elephc_memoir::emit_load_value_tag(emitter, "eax", elephc_memoir::ValueTag::INDEXED_ARRAY);                                  // select the indexed-array Mixed tag
         }
         emitter.instruction("xor edx, edx");                                    // clear the unused payload word
     }
-    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    mixed_boxing::emit_prepared(emitter);
 }

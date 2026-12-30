@@ -14,7 +14,7 @@
 
 use super::compile::CompileGap;
 use crate::eval_ir::CompiledModule;
-use std::cell::Cell;
+use elephc_memoir::runtime_bytes::ScopedBorrowedBytes;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -22,37 +22,18 @@ const EXECUTABLE_CACHE_CAPACITY: usize = 256;
 const MAX_CACHEABLE_FRAGMENT_BYTES: usize = 64 * 1024;
 
 thread_local! {
-    /// Source bytes of the eval currently executing, installed by a drop guard.
-    static CACHE_KEY: Cell<Option<(*const u8, usize)>> = const { Cell::new(None) };
-}
-
-/// Restores the previous source key, including when the guarded call panics.
-struct CacheKeyGuard(Option<(*const u8, usize)>);
-
-impl Drop for CacheKeyGuard {
-    /// Puts back the key that was current before this guard.
-    fn drop(&mut self) {
-        let previous = self.0.take();
-        CACHE_KEY.with(|key| key.set(previous));
-    }
+    /// Source bytes of the eval currently executing.
+    static CACHE_KEY: ScopedBorrowedBytes = const { ScopedBorrowedBytes::new() };
 }
 
 /// Runs `body` with `code` as the executable-cache key.
 pub(crate) fn with_executable_cache_key<T>(code: &[u8], body: impl FnOnce() -> T) -> T {
-    let previous = CACHE_KEY.with(|key| key.replace(Some((code.as_ptr(), code.len()))));
-    let _guard = CacheKeyGuard(previous);
-    body()
+    CACHE_KEY.with(|key| key.with_source(code, body))
 }
 
 /// Copies the active source key when it is small enough to cache.
 pub(super) fn copy_current_key() -> Option<Vec<u8>> {
-    let (ptr, len) = CACHE_KEY.with(|key| key.get())?;
-    if len > MAX_CACHEABLE_FRAGMENT_BYTES {
-        return None;
-    }
-    // The guard in `with_executable_cache_key` keeps these bytes alive for this call.
-    let code = unsafe { std::slice::from_raw_parts(ptr, len) };
-    Some(code.to_vec())
+    CACHE_KEY.with(|key| key.copy_if_within(MAX_CACHEABLE_FRAGMENT_BYTES))
 }
 
 /// Returns a cached module or gap for the exact source bytes.

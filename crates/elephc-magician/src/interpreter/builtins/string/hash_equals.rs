@@ -26,9 +26,9 @@ pub(in crate::interpreter) fn eval_builtin_hash_equals(
     let [known, user] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let known = eval_expr(known, context, scope, values)?;
-    let user = eval_expr(user, context, scope, values)?;
-    eval_hash_equals_result(known, user, values)
+    with_eval_operands(&[known, user], context, scope, values, |operands, _, _, values| {
+        eval_hash_equals_result(operands[0], operands[1], values)
+    })
 }
 
 /// Compares two converted strings with PHP `hash_equals()` semantics.

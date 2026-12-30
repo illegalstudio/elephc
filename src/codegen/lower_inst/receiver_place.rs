@@ -450,47 +450,9 @@ fn branch_if_array_unique(ctx: &mut FunctionContext<'_>, value: ValueId) -> Resu
     let scratch = abi::secondary_scratch_reg(ctx.emitter);
     ctx.load_value_to_reg(value, array_reg)?;
     // -- skip the split and its store-back when the array has no other owner --
-    match ctx.emitter.target.arch {
-        crate::codegen::platform::Arch::AArch64 => {
-            ctx.emitter.instruction(                                            // a null array is already unique
-                &format!("cbz {}, {}", array_reg, unique)
-            );
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                scratch,
-                crate::codegen_support::sentinels::NULL_SENTINEL,
-            );
-            ctx.emitter.instruction(                                            // is this the null-container sentinel?
-                &format!("cmp {}, {}", array_reg, scratch)
-            );
-            ctx.emitter.instruction(&format!("b.eq {}", unique));               // the sentinel has no header to split
-            ctx.emitter.instruction(                                            // load the array refcount from its header
-                &format!("ldr w10, [{}, #-12]", array_reg)
-            );
-            ctx.emitter.instruction("cmp w10, #1");                             // does anything besides the cell own it?
-            ctx.emitter.instruction(&format!("b.ls {}", unique));               // a sole owner is mutated in place
-        }
-        crate::codegen::platform::Arch::X86_64 => {
-            ctx.emitter.instruction(                                            // a null array is already unique
-                &format!("test {}, {}", array_reg, array_reg)
-            );
-            ctx.emitter.instruction(&format!("je {}", unique));                 // skip the split for a null array
-            abi::emit_load_int_immediate(
-                ctx.emitter,
-                scratch,
-                crate::codegen_support::sentinels::NULL_SENTINEL,
-            );
-            ctx.emitter.instruction(                                            // is this the null-container sentinel?
-                &format!("cmp {}, {}", array_reg, scratch)
-            );
-            ctx.emitter.instruction(&format!("je {}", unique));                 // the sentinel has no header to split
-            ctx.emitter.instruction(                                            // load the array refcount from its header
-                &format!("mov r10d, DWORD PTR [{} - 12]", array_reg)
-            );
-            ctx.emitter.instruction("cmp r10d, 1");                             // does anything besides the cell own it?
-            ctx.emitter.instruction(&format!("jbe {}", unique));                // a sole owner is mutated in place
-        }
-    }
+    elephc_memoir::values::array_ensure_unique::emit_branch_if_unique(
+        ctx.emitter, array_reg, scratch, &unique,
+    );
     Ok(unique)
 }
 
@@ -499,7 +461,7 @@ fn branch_if_array_unique(ctx: &mut FunctionContext<'_>, value: ValueId) -> Resu
 /// Returns the label to place after the ref-cell-only code. The slot's representation flag is
 /// non-zero once a reference binding promoted it, as `store_value_through_ref_cell_slot` reads it.
 fn branch_if_raw_at_runtime(ctx: &mut FunctionContext<'_>, slot: LocalSlotId) -> Result<String> {
-    let state_offset = ctx.ref_cell_state_offset(slot).ok_or_else(|| {
+    let state = ctx.ref_cell_state(slot).ok_or_else(|| {
         CodegenIrError::invalid_module(format!(
             "dynamic ref-cell slot {} has no representation flag",
             slot.as_raw()
@@ -508,20 +470,7 @@ fn branch_if_raw_at_runtime(ctx: &mut FunctionContext<'_>, slot: LocalSlotId) ->
     let raw = ctx.next_label("consuming_storeback_raw_slot");
     let state_reg = abi::secondary_scratch_reg(ctx.emitter);
     // -- skip the helper's extra owner while the slot is still raw at runtime --
-    abi::load_at_offset(ctx.emitter, state_reg, state_offset);
-    match ctx.emitter.target.arch {
-        crate::codegen::platform::Arch::AArch64 => {
-            ctx.emitter.instruction(                                            // a raw slot keeps its own owner
-                &format!("cbz {}, {}", state_reg, raw)
-            );
-        }
-        crate::codegen::platform::Arch::X86_64 => {
-            ctx.emitter.instruction(                                            // test the slot's runtime representation flag
-                &format!("test {}, {}", state_reg, state_reg)
-            );
-            ctx.emitter.instruction(&format!("je {}", raw));                    // a raw slot keeps its own owner
-        }
-    }
+    state.emit_branch_if_raw(ctx.emitter, state_reg, &raw);
     Ok(raw)
 }
 

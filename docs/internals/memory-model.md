@@ -7,7 +7,650 @@ sidebar:
 
 elephc manages memory without calling `malloc`/`free` for PHP values directly. Storage lives on the **stack** (automatic, per-function), in fixed BSS regions, or in a compiler-managed **heap buffer** with a free-list allocator, reference counting, and a targeted cycle collector for array/hash/object graphs. The final binary still links the target platform's system C library for OS and libc services.
 
-This page explains where every value lives in memory at runtime.
+The compiler-side `elephc-memoir` crate centralizes the Rust code that emits
+heap allocation, reference counting, cycle collection, graph traversal, COW,
+cloning, deep release, owned strings, growable string buffers, consuming append,
+callable capture release, hash ownership guards, buffers, Mixed boxing, persistent
+references, unboxing, protected cleanup, temporary-owner transfers,
+reference acquisition,
+identity pinning, object-handle recycling, guarded stack allocation/free, byte-string
+concatenation, C-string copies, raw capture buffers, zval storage retirement,
+Mixed-array slot conversion, reference-wrapper promotion and child-slot selection,
+scalar/empty-array cleanup eligibility checks, static binding storage, guarded
+owner slots, depth-stamped temporary owner lists, abandoned activation cleanup
+and hydrated-property owner transfers, non-owning observer caches, hash-entry
+reference promotion and borrowed payload views, temporary/fixed-frame owner record
+publication, exact chain unlink, consuming container boxing, Mixed symbol publication,
+external record publication, contained foreign-owner release and conditional
+helper-owner retirement. Memoir also owns associative-array header and entry
+geometry, including field access, entry addressing and borrowed value-slot
+addresses. The logical-count word shared by indexed arrays and hashes, plus
+the indexed-array element stride, are exposed through Memoir layout helpers so
+consumers do not repeat physical offsets. Hash algorithms and PHP key/value
+policy remain compiler-owned. Slicing and spreading share the same staged
+payload acquisition in Memoir. A reference entry shares its cell when an
+alias survives and gets a separate cell otherwise.
+The canonical `ValueTag` type owns the numeric identities shared by AOT and
+eval. Mixed cells, packed-container headers, callable descriptor captures,
+callback environments and callable-binding tags are accessed through Memoir
+geometry helpers. Memoir publishes and reads compact Throwable messages, codes
+and previous-error owners. It also owns the packed trace reference in the
+creation-line word. Reading a source location masks out the reference, and
+updating a scanned location preserves it. Trace capture borrows variadic
+arguments and restores the output state before returning. Deep object
+release retires the captured trace cell. The compiler chooses the PHP diagnostic and target
+ABI frame placement. Magician uses Memoir owner slots, detached batches and an
+owner-aware operand stack, while retaining evaluation order and error policy.
+Displaced scope owners and temporary call receivers remain detached Memoir
+batches until their explicit retirement, so those cleanup inventories never
+fall back to generic value vectors.
+The process-wide object-child registry follows the same rule at its public
+boundary, while its mutex-protected Memoir implementation alone erases cells to
+Send-safe addresses.
+It also owns fixed heap/GC/buffer state, handle tables and string-scratch
+declarations. Output-buffer slots and control words, stream-context owner slots,
+fixed stream side tables, growable descriptor tables and the active serializer
+stream are addressed only through Memoir facades. Typed descriptor operations own
+EOF/filter/marker bytes, scalar words, single-word native handles, connect-host
+pairs, user-filter instance pairs, filtered read-ahead blocks and request-wide
+clearing. Memoir retires read-ahead blocks on descriptor reuse and before web
+requests clear the descriptor tables. Its portable assembler also emits the
+getopt unwind guard, tick and shutdown queues, assertion bindings and persistent
+diagnostic and timeout strings. The compiler continues
+to choose output behavior, stream operations and serialization semantics. The
+compiler enables Memoir's
+`codegen` feature to emit the
+assembly `__rt_*` helpers. Magician enables `runtime` for the eval buffer registry,
+cell retirement observers, allocation-bound weak metadata, stable owner slots,
+detached-batch cleanup, owned object edges and output handlers. The Rust code is
+linked through the Magician archive when a program needs the bridge. Eval
+buffer slots and their libc allocations are independent of the emitted buffer
+table and heap. EIR ownership analysis and optimization remain in the compiler,
+together with PHP type/reference validation, resource identity policy,
+class-specific layout inputs, PHP formatting and output routing, zval pack/unpack,
+platform mapping flags, semantic runtime data, helper ordering and linking. The
+compiler emitter adapter supplies target ABI operations and layout facts to Memoir. Capture cleanup receives a compiler callback for its mode reset. Zval
+storage cleanup releases copied strings/arrays and leaves borrowed native
+object/resource payloads untouched. The compiler supplies the scalar-tag eligibility
+policy and an optional type-source association callback after Mixed promotion;
+static retirement receives its weak-source unbind callback, and guard layout and
+scoped-list symbols come from the compiler. Frame-local cleanup boundaries use
+Memoir to park the current Throwable, publish the native handler record and
+restore the enclosing handler and diagnostic depth. The compiler still selects
+the caught label, frame placement and cleanup policy. Memoir owns the physical
+active-Throwable slot, handler-chain head and call-frame-chain head, including
+compound take, chain, restore and republish transactions. It also owns the frame
+geometry used by exception-contained C callbacks, so callback bodies recover
+their arguments through typed slots, including after reserving additional stack space.
+The same try-record layout supplies jump-buffer and surviving-activation addresses
+to native bridge handlers. Resumable cleanup roots the newest Throwable before
+consuming the displaced one, including when chaining can reenter cleanup. Failed-
+constructor destructor policy, parser completion and diagnostic selection remain
+compiler-owned.
+
+Packed callable writes use the same replacement transaction as other managed
+array slots. The replacement is published before the old callable descriptor is
+released. EIR keeps the caller's independent descriptor lease visible to unwind
+cleanup during that release. A Generator stages the explicit key as a GC and unwind owner while
+retiring the old yielded value, then transfers it to the Generator's key slot.
+The eval property-write bridge holds the receiver and the outgoing result or
+Throwable in Memoir owner slots. The native caller installs a returned Throwable
+before retiring its temporary RHS inside protected cleanup. Independent unpacked
+argument leases retain their source order even when several refer to the same cell.
+
+Memoir owns the borrowed builtin diagnostic snapshot, including the owner
+identity check and invalidation on object release. The compiler selects which
+call site to capture and how to format it. Regex callback replacement uses a
+private output window that can grow across callback invocations. Its activation
+retirement uses separate release operations for the matches array, managed heap
+blocks, native offset vector, and opaque PCRE handle.
+
+The compiler also selects the surviving activation during unwinding. Memoir walks
+the supplied cleanup chain and detaches each abandoned record before its callback
+can release user objects or reenter the runtime.
+Hydration owner helpers receive the compiler's uninitialized marker, box deferral
+entry and tagged-payload release entry. Reused boxes preserve live registry
+back-references while replaced owners are retired; parsing, property validation
+and context completion remain compiler-owned.
+Weak observer caches receive the compiler's wrapper class-id symbol and invalidate
+both directions before referent or wrapper storage can be reused. They never
+retain the referent. Hash-entry reference promotion separates shared Mixed boxes
+before transferring the entry's existing owner into a managed cell. Borrowed reads,
+including inline reads using caller-selected registers, allocate nothing and
+change no refcounts. PHP class/method policy and hash iterator cursor/successor
+semantics remain compiler-owned.
+Temporary call owners and fixed return leases share Memoir's six-word record
+contract. Publication receives the compiler-selected chain, cleanup and visitor;
+exact unlink preserves newer records and live argument registers without runtime
+calls. The compiler chooses frame placement and owner discipline, and its target
+ABI supplies stack addressing and scratch storage operations. Fresh-container
+boxing acquires the Mixed payload owner before retiring the builder's original
+owner. The JSON parser retains flag handling, failure propagation and throwing policy.
+Mixed symbol publication receives the compiler's storage symbol, initialization
+offset, release policy, optional transferred-owner frame slot and label prefix.
+It follows an existing persistent wrapper before replacing its child owner.
+Transferred temporary ownership and initialization metadata are cleared before
+the displaced value can run a destructor. The compiler retains static-property
+type validation, layout selection and EIR ownership decisions.
+Extended activations, validation pins and pending argument pins use three
+distinct layouts shared by the Rust storage and Memoir's emitted instructions.
+Memoir initializes an external activation before linking it to the supplied
+chain, and visits its actual pointer fields while the owning frame is stable.
+The compiler retains versioned C ABI wrappers and selects which slots to visit.
+The magic-setter guard and staged invoker slots also share their native sizes
+and field offsets. A staged invoker slot reserves two words even for a scalar
+because a native variadic writer can publish a complete pair. A borrowed scalar
+slot is accessed at its actual width. Magician selects the argument's PHP
+representation and the writeback target.
+Foreign release receives optional staging-owner transfer and exception
+boxing/unboxing hooks. It contains destructor throws below Rust, updates the
+caller's owned nullable exception accumulator and returns the new-throw status.
+An eval output buffer retains both its callable and the context needed to run
+it after the opening frame returns. Buffer close detaches both leases before
+cleanup. Web request discard snapshots and retires remaining eval registrations
+before reusing request storage.
+Conditional helper-owner retirement receives typed mode/payload offsets and an
+ownership flag bit, preserving the pending exception. The compiler still creates
+and propagates PHP assignment-refusal errors.
+Byte-string copies share the concat reservation protocol or allocate independent
+owned storage. The two reusable C-string destinations start with separate 4 KiB
+inline buffers and can grow into owned heap blocks. Their pointers are borrowed
+until the next overwrite or reset. Memoir emits the declarations and reset, while
+the compiler selects request cleanup timing and arena policy. An already owned
+string or pointer can be adopted directly by a new Mixed cell. Callback cleanup
+loads an owner from its frame slot and clears the slot before releasing the value,
+so reentrant destruction cannot retire the same slot twice.
+Boxed-array storage helpers separate shared cells, create an empty indexed
+payload when the caller requests one, and install a promoted hash before
+releasing the displaced array. Eval argument lists own staged callable descriptors
+and expose their actual slots to GC.
+The common eval argument cleanup keeps the result visible to GC until its
+arguments have been released. It preserves the call error or the first cleanup
+error and detaches a result that cleanup prevents from being returned.
+Persistent eval values use the same runtime ownership contract. Stream-context
+options and cURL private values publish independent owners through
+`RuntimeOwnerSlot`; replacement detaches the predecessor before any release can
+reenter Magician. Context teardown first removes constants, enum values, static
+storage, handler stacks, stream wrappers, stream contexts and cURL callback roots,
+then releases the complete detached batch. Array cursor metadata uses the exact
+observed cell lifetime, so an allocator-reused address cannot inherit the retired
+cell's cursor. Compiler-side Mixed mutation uses Memoir's tag, payload and cleared
+high-word publication helpers while the compiler retains PHP layout decisions.
+A native reference commit publishes the validated owner before it retires the
+displaced value and any snapshot lease, reporting cleanup exceptions through the
+caller's context. String writes can use
+a private snapshot and an unwind guard to keep their input valid while a warning
+handler runs. The compiler supplies the layouts and controls when these
+operations run.
+AOT assignment and eval writeback share Mixed payload transfer and displaced-owner
+release. The compiler supplies the destination and chooses when to publish. Native
+destructor dispatch and the cycle collector share the same heap header flags.
+Replacing a frame, symbol or declared property owner publishes the new value
+before retiring the previous one. A destructor can therefore observe the new
+value or assign another replacement, and a destructor exception leaves the
+completed assignment visible to its catch.
+
+Persistent root cleanup keeps a direct object owner published while its
+destructor runs, with a temporary lease to keep the receiver alive across
+reentrant writes. The drain checks which owner is still published after the
+callback and repeats for replacements. The compiler supplies the root inventory
+and the initialization markers for globals, static locals and static properties.
+
+Memoir drains resource inventory nodes after the compiler-selected handle cleanup.
+For glob directories it releases libc results with `globfree` and returns the
+envelope to the native heap, including when a directory fails to open. Fixed SPL
+backing arrays and declared object payload geometry also use Memoir storage helpers.
+Memoir also publishes native heap limits, packed Mixed element headers, scalar
+frame cells, refcount transitions, and the main and active stack floors. It
+owns the layout of the weak observer table and range checks used before a
+compiler adapter reads managed storage. The compiler supplies PHP decisions
+and the operating system's stack bounds.
+
+Host-side lifetimes that do not expose PHP values use Memoir runtime leases as
+well. Magician's opaque ABI owner count and PCNTL active/detached context registry
+share overflow-safe retain/release and deferred-reclamation mechanics, while
+Magician retains signal registration and teardown policy. Magician FFI operations
+that transfer a runtime-cell owner publish through Memoir's validated output-slot
+wrapper, which clears stale output before the fallible operation. Native eval-scope
+traversal and emitted scope traversal share Memoir's owner-visitor callback type
+and descriptor identity. Eval result records either transfer one value or Throwable
+owner or return the owner for retirement when the caller omits the output. Native
+debug snapshots share a cleanup inventory and trace only their PHP owners.
+
+Compiled libraries use a Memoir-owned fixed diagnostic channel: one presence
+word, one length word and one bounded 4 KiB process-lifetime buffer. The compiler
+still selects boundary status and lifecycle policy, while Memoir declares,
+clears, publishes and returns the borrowed diagnostic storage.
+
+Memoir also owns the saved register image used to switch Fiber stacks and the
+nested export checkpoints for hosted PHP exception replacement pins.
+
+Memoir source changes also participate in runtime-object cache identity.
+
+The host API composes assembly output, target ABI and memory-context capabilities.
+Heap storage kinds and runtime value tags have distinct types. Owner-record and
+frame offsets are separate aligned contracts, paired in validated guard layouts;
+scoped owner-list symbols are named fields. These checks run in the compiler and
+preserve emitted instructions. Host CI audits the Cargo production-consumer graph
+and source boundary, runs the crate's layout contracts and compile-fail examples,
+and retains the compiler's bridge-catalog guard against target-program linkage.
+
+The source audit checks repeated delegations against
+`scripts/ci/memoir_calls.txt`. Each indented row names a function followed by
+its ownership calls in source order. Keep repeated entries for separate cleanup
+paths. The companion inventory in `scripts/ci/memoir_operands.txt` records the
+enclosing function, branch context and arguments for critical ownership calls.
+For reference-count helpers with an implicit argument, the audit also checks
+up to four preceding preparation statements, including formatted loads and
+null checks. This bounded check does not perform register dataflow analysis.
+Memoir loads a directory stream or process pipe from its guarded slot for both
+descriptor lookup and publication. It validates reader frame alignment and slot
+extents at compile time. It also owns the two-word include result, the persistent
+highlight directive rows, the scan destructor, held exceptions and temporary
+buffers on normal and exceptional exits.
+
+The standalone Rust tool in `scripts/ci/memoir-audit` uses a separate Cargo
+workspace and lockfile. It runs only on the host. Its `contracts.json` catalog
+pairs consumer paths with typed requirements. Duplicate consumers and unknown
+fields fail the audit. The scanner preserves byte offsets for diagnostics and
+`syn` visits complete Rust files to check imports, indirect reference-count
+operations, discarded closures, constant branches and computed pointer writes.
+This source pass also sees inactive target branches and unexpanded macro inputs.
+
+CI runs a second, isolated tool on Linux x86_64. Its pinned Rust compiler
+expands macros and resolves function and method definitions in the compiler,
+Magician and Memoir libraries. It also checks Magician with curl enabled and
+Memoir in runtime-only mode. To reproduce it from the workspace root, run
+
+```bash
+rustup toolchain install "$(cat scripts/ci/memoir-audit/semantic/channel)" --profile minimal --component rustc-dev,llvm-tools-preview,miri,rust-src
+scripts/ci/memoir-audit/semantic/check.sh
+scripts/ci/memoir-audit/semantic/runtime.sh
+```
+
+### Independent native memory inventory
+
+Before selecting MIR bodies, the driver inventories expanded Rust expressions
+and ABI signatures in each active library. `inventory.tsv` keys each row by
+feature variant, crate, caller, operation and resolved target. Counts must
+match exactly. Review additions and removals together, including changes
+inside closures and macro expansions. Regenerating a baseline without
+review would hide unexpected ownership changes. Run
+`MEMOIR_PRINT=1 scripts/ci/memoir-audit/semantic/check.sh` to print the
+observed rows alongside diagnostics. The same checks still run.
+
+The inventory includes raw borrows, dereferences, casts, inline assembly,
+unsafe function references, raw conversion primitives, foreign function
+values, callback invocations
+and native entry points. ABI shapes use `r` for constant pointers, `w` for
+mutable pointers and `-` for other arguments. These describe Rust types,
+not permission to mutate memory. A pointer result is marked `ptr`.
+Scalar boundaries are included to keep integer handles visible. Two
+compiler-generated patterns are excluded, the internal format argument
+constructor and argument-free inventory registration constructors,
+including their call to `inventory::ErasedNode::submit`.
+
+Each native row requires a role. Acquisition, retirement and transfer
+describe an ownership transition. Borrow, runtime-cell, callback and
+adapter describe the responsible interface. Scalar and handle distinguish
+non-pointer operations. These rows are review contracts, not evidence that
+an external implementation honors them. The driver also applies executable
+MIR rules to the protocols below. Ordinary safe Rust allocations managed
+entirely by RAII are outside the inventory.
+
+### Ownership flow and runtime verification
+
+The driver follows raw Box and opaque handle publication through MIR copies,
+casts, local references, tuple and struct fields, enum payloads and known
+array indices. The checker tracks vector and deque ends, full drains, consuming
+iterators, sets, nested sequences and maps. Replacing a map entry returns
+the old obligation. Dropping or clearing raw pointers cannot discharge it.
+A constant `retain` predicate filters a sequence. Other predicates and
+partial drains require review. Scalar arguments retain their identity as
+map keys. Distinct symbolic keys that might alias produce a diagnostic.
+For a vector index masked with a constant up to 15 the driver explores
+each possible index separately. Larger ranges require review. The worklist
+deduplicates equivalent states at loop headers.
+
+The checker follows normal transfers separately from allocation unwind
+paths. An owner written through a foreign output slot requires review.
+Pointer offsets use byte units and can retain one scaled symbolic argument.
+A matching subtraction restores the base pointer. Narrowing casts lose
+the original scalar identity. The driver checks direct typed loads and
+stores against known Box layouts and constant calloc sizes. For a symbolic
+calloc count and constant stride it rejects access at the matching end
+offset. For a recognized unsigned index guard such as `i < n`, the driver
+asks Z3 whether a scaled index plus a constant can cross the allocation
+boundary, exceed the address range or violate alignment. A proof requires
+an unsatisfiable counterexample query. Solver failure, timeout and
+unsupported symbolic bounds require review. The calculation assumes the
+successful allocation edge on the Linux x86-64 audit host. Unbounded
+displacements and insufficient alignment information on tracked allocations
+require review. Retirement through an interior or unproven offset is rejected.
+Each path maintains its own bindings. Copying an aggregate
+copies its tracked fields, while overwriting a field invalidates that field
+and its descendants. Known function pointers, closure arguments and captures
+participate in call summaries. Rust resolves trait calls when the receiver
+can be recovered, including simple concrete types coerced to trait objects.
+
+The rules in `semantic/src/flow/protocols.rs` bind native shapes to roles.
+Each modeled external ABI use in the inventory requires a matching MIR
+call or adopted release callback in the same body. The gate checks
+allocator families, null branches and the independent ownership of a
+crypto clone. Both curl output slots lend storage until the next handle
+operation. Magician copies the bytes immediately. The checker requires
+the matching length from the same output operation and conservatively
+expires these loans on any subsequent curl bridge operation.
+
+The stable gate also parses selected producer and consumer functions in
+Memoir, Magician, PCNTL, Crypto and curl. Its ordered syntax summaries
+cover registration rollback, release, cloning and borrowed buffer publication.
+For the eval buffer registry, the summary checks the handoff from the
+raw calloc wrapper to the integer handle registry. This structural check
+does not infer all control paths in a bridge or inspect external C code.
+
+The contracts distinguish the PCNTL builder allocation, argument and
+environment borrows, adoption into a foreign owner, transfer to the run
+operation and explicit release. Summaries distinguish normal returns from
+unwind paths that can leave an argument unconsumed. The driver visits
+explicit cleanup blocks and checks for live owners at implicit unwind exits.
+Analysis stops with a diagnostic if its state budget is exceeded.
+
+The coverage report counts distinct modeled MIR sites by function and span.
+A violation blocks CI. An unknown, such as a tracked owner passed to an
+unresolved callback, also blocks CI unless its crate, body, line, column
+and reason have an exact entry with a review justification in `unknown.tsv`.
+CI rejects stale exceptions. The reviewed floors in `coverage.tsv` apply
+per function and feature variant. Check the `memoir-site` lines before
+changing a floor when a function moves or a protocol changes.
+
+A verified site passed the modeled checks on the explored paths. The
+inventory covers the selected ownership protocols, not every memory access.
+Arbitrary heap containers, complex pointer arithmetic, external code and unknown
+dispatch targets can still hide aliases outside the model. The driver
+runs only during the audit. Separate Miri and AddressSanitizer runs exercise
+the opaque owner tests, including generated sequences of registration,
+republication and retirement. A seeded trace generator moves owners between
+a vector, a map and the foreign release callback, checks live counts at
+each step and alternates normal return with unwinding. To reproduce a trace
+set `MEMOIR_FUZZ_SEED` to its starting seed for the native test.
+Instrumented objects stay in an isolated
+target directory.
+
+The `memoir_flow` library tests check the call operand guard stack across
+a branching EIR fixture before and after optimization. They also trace
+`popen` and `opendir` handles through register and stack moves to table
+publication or close on all supported targets. The assembly worklist visits
+both unlink paths and the backward search loop, keeping register and stack
+state separate at branches. Mutations corrupt the saved handle on the slow
+path as well as the final reload. Additional instruction sequence tests
+check table removal before `pclose`, fiber stack mapping and publication,
+and both zero guards before `munmap`. These focused checks cover
+specific protocols. They do not model arbitrary assembly or all EIR programs.
+
+The `memoir_cow_gc_mutations` test traces array and clone identities in
+registers and spill slots through copy-on-write. It verifies the ordered
+retain and collector calls on all five targets and removes or duplicates
+each required call to test the detector. The generated PHP regression
+`test_memoir_generated_cow_traces` keeps mutations covering new transitions
+in a model of array sharing. The compiled program must match the model
+after every operation and report a clean debug heap. This measures model
+transitions, independently of native instruction coverage.
+
+### Additional verification layers
+
+The pinned driver also checks provider MIR in Crypto, PCNTL and curl against
+the ABI roles used by the caller. It follows selected returns, null guards,
+Box adoption and destruction, and output stores in the two curl closures.
+The build requires a report from each provider. These summaries cover the
+selected normal call edges. They do not prove the behavior of native code
+behind an unresolved FFI call.
+
+The expanded HIR inventory covers every bridge in the linker catalog. Each
+provider's ABI calls, pointer casts, dereferences and manual ownership primitives
+must match the recorded multiplicities in `semantic/bridges.tsv`. An added
+bridge, operation or removed operation fails closed. These inventory entries
+record existing operations. Only the selected provider protocols above carry
+a MIR proof of the ownership transition.
+
+The driver also scans bridge MIR for a second Box adoption or libc free
+reachable through the same pointer, including copies, pointer casts and direct
+struct fields. Straight-line local retirement wrappers contribute argument
+summaries. Distinct fields stay distinct and a replacement ends the displaced
+aliases. Conditional wrappers, dereferenced fields and foreign implementations
+still require separate models.
+
+The shared-allocation pass distinguishes allocation sites by local call string
+and follows local helpers, captured closures, custom destructors and vector
+updates. It keeps alternative paths separate. Empty aliases are canonicalized
+before state comparison. It reports an error after 32768 steps or twelve nested
+local calls. Standard weak references do not retain nodes. Unknown library
+callbacks, arbitrary collection algorithms and type-erased custom destructors
+still require additional models. This pass is separate from the manual ownership
+coverage report.
+
+Symbolic displacement supports two independently guarded indices and transitive
+unsigned comparisons. Unsupported expressions still fail closed at tracked
+pointer accesses. It is not a general symbolic execution engine.
+
+The `memoir_gc_cfg` emitter test decodes branch, call and stack operations
+for the ordinary collector on all five targets. It follows both branch edges,
+including retries after destructors and weak observers. It checks stack
+alignment, balanced early returns and pin release before rethrow. It injects
+a jump around cleanup and an unbalanced stack operation on each target.
+The model is specific to the collector and the selected instruction classes.
+
+The primitive control-flow baseline discovers entry points through the Memoir
+emitter adapter. It records branch targets, stack/frame operations, calls and
+returns, including their instruction positions, in minimal and full feature
+profiles on all five targets. It tests a deleted control transfer per helper.
+This baseline detects changes but does not establish semantic correctness of
+every helper. The GC path test independently explores its lifecycle protocol.
+
+The pipeline harness generates PHP array alias and mutation sequences from
+input bytes and compares output with an independent Rust value model. It runs
+each sequence through compilation, assembly, linking and execution, with IR
+optimization on and off, and requires a clean heap report. The initial operation
+seed covers every generator action. Saved byte inputs can be replayed as command
+arguments. Generation is deterministic per commit and is not guided by LLVM
+feedback across the compiler process.
+
+Another trace family combines object aliases, references, captures, caught
+exceptions, generators and literal eval. The string return test interprets
+the emitted status and pointer branches on all five targets. It verifies
+that only a non-null borrowed string is persisted, including a mutation
+that flips the ownership status without changing the branch sequence.
+
+Native diagnostics sample process peak RSS at quarantine points. It includes
+instrumentation and all resident mappings, so it cannot be added to PHP
+heap bytes. Memoir’s runtime `eval_buffers::native_usage()` separately
+reports requested live payload bytes and retained slot and free-list
+capacity for the calling thread. It excludes allocator rounding, unrelated
+FFI allocations and allocations in other threads.
+
+Run `python3 scripts/ci/memoir-audit/semantic/benchmark.py` after building
+the compiler to save five runs in `target/memoir-benchmark.json`. The
+native smoke jobs save the report per host. The benchmark records debug
+heap counts, usage and peak, time for allocation churn and cycle collection
+latencies. With a fixed 1 MiB heap, the benchmark also searches for the
+largest successful string request in 1 KiB steps after clearing either
+alternating or adjacent slots. This is a workload-specific fragmentation probe.
+Allocation diagnostics use heap debugging. Seven additional timing runs compile
+without it. The benchmark accepts `--compiler`, `--output` and `--baseline` so
+both compiler revisions can generate the same fixture on the same host. A
+comparison rejects median regressions above `--max-ratio` (default 1.20) plus
+the observed range of the samples. Allocation count, live bytes, peak bytes and
+maximum successful requests are compared with the same configurable tolerance.
+PR jobs download a retained successful `main` compiler build, verify its
+checksum, revision and target, and generate both reports on the same runner.
+The main branch saves its own report without a comparison. These samples do not establish
+performance for every PHP workload.
+
+`semantic/throughput.py` adds separate scalar, string, packed/associative COW,
+object, destructor callback, reference, exception, cycle, literal/dynamic eval and reflection workloads, including
+object/string/COW storage inside Magician. Both IR modes
+run without heap debugging. With `--baseline-compiler`, the runner calibrates
+one iteration count, warms both binaries, checks their output checksums and
+alternates 25 execution pairs calibrated toward 200 milliseconds. Both binaries
+receive the same `argv[0]`, so their paths cannot change PHP argument allocations.
+It records every sample and a bootstrap interval
+for the median paired ratio in `target/memoir-throughput.json`. A workload fails
+when the lower 95% confidence limit exceeds `--max-ratio` (default 1.03).
+One workload's improvement never offsets another workload's slowdown. Each
+compiler uses its own runtime cache and bridge archives. Timing failures retain
+the partial report. Shared-runner noise and synthetic workloads still limit what
+a passing result establishes.
+
+For standalone closed programs, the compiler can prove that managed owner
+retirement cannot invoke PHP. Eval, callable dispatch, coroutines, FFI, external
+declarations, user stream wrappers, resource values, signal callbacks and class
+destructors decline this proof. Memoir uses the program's policy only for exact
+managed-owner release entry points. Other cleanup callbacks retain their handler.
+Shared and static libraries always retain protection because their host can
+supply owners outside the compiler's closed program. The original release
+dispatcher still owns refcounts, deferred deep release and GC bookkeeping.
+The same proof lets persistent global/static drains omit PHP destructor discovery
+and the final callback-driven root rescan. They still clear each published owner,
+run its original release dispatcher and perform terminal cycle collection.
+
+Destructor cleanup walkers also carry a proof for each owner step. Frame-only numeric
+slots are cleared inline, statically numeric owners and raw string storage use direct
+steps, and ordinary Mixed slots inspect their current tag before choosing a direct
+scalar step or a protected step. Reference-bearing locals are excluded from that
+inspection because the preceding reference cleanup can invalidate their mirrored
+pointer. Boxed strings, objects, containers, references and eval owners retain their
+protected cleanup. Direct steps leave the walker's accumulated exception status intact.
+
+Executables reuse the abandoned-main-frame cleanup body for normal shutdown,
+including when retirement can invoke PHP. Both paths borrow the same PHP frame and
+retire owners in the same order; the normal caller performs the pending-exception
+check afterwards. Host libraries and web handlers keep their existing shutdown emission.
+This sharing changes code placement, independently of the closed-program release proof.
+
+Cold diagnostic formatters can share their owned string-building sequence too.
+The oversized-range formatter retires intermediate strings through Memoir and
+returns the final message; the original PHP caller still constructs and throws
+the exception. Static method-metadata scans keep the current row in a register
+on a mismatch, parking and restoring it only across actual string comparisons.
+Memoir continues to supply the row stride and field offsets on every target.
+An immutable 64-bucket class-name-length index narrows method-flag lookups to
+candidate row pointers. It adds 1024 bytes plus eight bytes per method row,
+preserves the original table and relative row order, and stores no runtime string
+pointers. Colliding lengths still undergo the original length and case-insensitive
+name checks; empty buckets return without dereferencing their row list.
+
+Associative-array construction clears occupied markers in batches of eight entries,
+then handles the exact remainder. Arbitrary nonnegative capacities remain valid;
+unused key/value payload bytes stay untouched until insertion.
+
+Associative-array deep release skips heap-tag dispatch for unboxed integer values.
+Keys still retire first, and every managed value tag retains its original release path.
+
+Private cleanup temporaries whose every writer is proven numeric also use direct
+steps. Reference, iterator and escaping-slot accesses decline that proof. When every
+destructor owner is statically nonthrowing, normal return emits the same retirements
+inline; the abandoned-frame callback remains available for exceptional exits.
+
+Weak native-cell observers keep per-shard occupancy counts alongside their locked
+address map. A free whose shard has no registered address avoids the map lock;
+collisions still use the full address lookup. Expired tokens count until removal,
+and re-registering the same address does not increment occupancy twice. Retirement
+queues publish a nonempty flag under their own mutex; drains clear it under that
+same mutex, allowing empty polls to avoid locking without losing notifications.
+
+Final frame types can also prove that a provisional local-read owner only guards
+a borrowed value. The builder removes its complete retain/store/activation/release
+protocol together and excludes the empty slot from owning frame cleanup. Static
+locals, references, owning conversions, observable parked results and leases that
+must survive replacement of their lending local keep their original protocol.
+For a freshly allocated object, a retained store's source guard takes the
+allocation's original lease directly. Its unwind record stays live throughout
+retirement of the displaced local owner; only the redundant retain/release pair
+disappears. Other producers keep the existing acquisition protocol.
+
+The PHP pipeline retains successful byte inputs in `target/memoir-pipeline-corpus`.
+CI restores that corpus and rotates a bounded set of historical inputs on each
+commit. `semantic/minimize.py SOURCE OUTPUT` reduces a heap leak by deleting PHP source lines, requiring each
+candidate to have the same stdout as its PHP execution. It
+rejects compiler failures, crashes and PHP diagnostics as replacement witnesses.
+This does not add coverage feedback across the compiler process.
+
+`runtime_foreign_owner::NativeAllocationAccount` tracks requested bytes in an
+explicit ownership domain, including concurrent owners. Magician uses it for
+the known allocation size of transient reflection contexts. Child collections,
+allocator rounding and opaque FFI allocations are excluded. Existing unaccounted
+owners retain their original size and allocation behavior.
+
+The ninth Kani property checks the production per-slot retirement operation
+with arbitrary payload, length, generation and liveness. It has no loop or
+registry-length bound. Vector bookkeeping and whole-program execution retain
+their separate bounded checks.
+
+From the workspace root on Linux x86-64, use the following checks separately.
+
+```bash
+audit=scripts/ci/memoir-audit/semantic
+"$audit/check.sh"
+"$audit/fuzz.sh" 10000
+"$audit/fuzz.sh" replay path/to/input
+"$audit/fuzz.sh" minimize path/to/crash
+"$audit/native.sh" "$PWD/target/debug/elephc"
+"$audit/prove.sh"
+"$audit/pipeline.sh"
+```
+
+- The semantic check needs Z3 on PATH and the pinned Rust toolchain.
+- Fuzzing uses Clang's libFuzzer, LLVM edge counters and AddressSanitizer.
+  Its isolated harness compiles the production registry and owner modules.
+  The corpus and crash inputs live under `target/memoir-fuzz`. Each input
+  ends by retiring every live allocation. Replay a minimized input and
+  preserve the failing operation sequence as a regression test.
+- The native check needs GCC, GNU objcopy and Valgrind with its headers.
+  It runs the original compiled COW fixture and a separately linked diagnostic
+  copy. The latter guards both ends of the arena, quarantines and poisons
+  freed payloads, and marks them inaccessible to Memcheck. The test verifies
+  that an intentional stale read fails and forces exhaustion at each
+  allocation in the trace. Undefined-value reports are disabled for static
+  libc startup. Invalid-address reports remain enabled. Linux ARM64 additionally runs a direct allocator lifecycle probe.
+  Darwin ARM64 uses AddressSanitizer client poisoning and guard pages for
+  that probe. x86-64 interposes the allocator in the complete PHP fixture.
+  These test binaries are separate from product builds.
+- The nightly job runs one million fuzz inputs and nine Kani harnesses.
+  Changes to the registry, owner or proof sources also run the proofs and
+  ten thousand runtime fuzz inputs on the PR.
+  Kani checks the production handle encoding, canonical decoding,
+  one-slot removal and generation reuse, and exactly-once foreign release
+  through Drop or explicit transfer. The registry proof excludes system
+  allocation calls and bounds loop unwinding to six. It does not prove the
+  behavior of an unbounded registry. The workflow pins Kani 0.69.0 and
+  verifies its archive digest before use.
+
+Two harnesses verify rejection of arbitrary unrelated handles and reuse of both slots in either removal order. Other Kani checks establish independence of two registry slots and a
+symbolic generation transition for an arbitrary prior generation. They are
+bounded checks of the transition used by an induction argument. They do not
+prove an unbounded execution of the whole allocator or compiler.
+
+
+When changing a lifetime, review each affected backend and exit before
+updating the corresponding row. Run both commands from the workspace root.
+
+```bash
+cargo test --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml
+cargo run --locked --release --manifest-path scripts/ci/memoir-audit/Cargo.toml
+```
+
+Pass `-- --archive-only --magician-archive PATH` to the second command to
+inspect a built Magician archive. Repeat `--magician-archive` for another variant.
+The mutation tests remove
+or disable individual calls and substitute operands in memory. Executable heap
+tests still check the paths taken at runtime. Select assembly fingerprint tests
+from the compiled library test list so the web and eval helpers in `src/codegen/`
+run alongside the runtime helpers in `src/codegen_support/`.
+
+Magician publishes an owned result through a single-use `RuntimeOwnerOut`.
+The called-class query publishes its borrowed pointer and length together
+through `BorrowedBytesOut`. During native snapshot cleanup, Memoir takes the pending exception, clears the
+slot before invoking cleanup and publishes the surviving owner once.
 
 For `--emit phpext`, each PHP request owns a snapshot of these native writable
 regions. The adapter restores snapshots at stable addresses under a module-local
@@ -412,7 +1055,7 @@ reference counting: nested records and padding are bytes, while pointer fields r
 addresses. Typed pointer sources use the null guard and require caller-managed liveness.
 Resolved packed stores remain call-clobbering for register allocation, unlike scalar stores.
 
-Buffers created inside `eval()` do not use `_buffer_registry`. Magician keeps its own thread-local registry (`crates/elephc-magician/src/interpreter/builtins/raw_memory/buffer_registry.rs`) with the same lifecycle: `buffer_new()` publishes a zeroed `calloc` payload of `length * 8` bytes in a slot and answers the handle `(generation << 32) | (1 << 31) | slot`, `buffer_len()` and `buffer_ptr()` resolve the handle before reading the slot, and `buffer_free()` unpublishes the slot before freeing the payload, so a stale alias dies with the same `use of buffer after buffer_free()` fatal. Bit 31 keeps eval handles disjoint from compiled descriptor indices, generations stop at `2^31 - 1` so every handle is a positive PHP integer, and a slot that reaches that generation is retired.
+Buffers created inside `eval()` do not use `_buffer_registry`. Magician uses Memoir's thread-local registry (`crates/elephc-memoir/src/eval_buffers.rs`) with the same lifecycle: `buffer_new()` publishes a zeroed `calloc` payload of `length * 8` bytes in a slot and answers the handle `(generation << 32) | (1 << 31) | slot`, `buffer_len()` and `buffer_ptr()` resolve the handle before reading the slot, and `buffer_free()` unpublishes the slot before freeing the payload, so a stale alias dies with the same `use of buffer after buffer_free()` fatal. Bit 31 keeps eval handles disjoint from compiled descriptor indices, generations stop at `2^31 - 1` so every handle is a positive PHP integer, and a slot that reaches that generation is retired.
 
 ### Fiber stacks and scheduler state
 
@@ -521,7 +1164,30 @@ never need to be scanned.
 
 ### Outgrowing the buffer
 
-The shared arena is where results *prefer* to live, not a ceiling on how large one can be. Every runtime producer reserves its destination through `__rt_concat_reserve`, which hands back scratch while the result still fits and an owned heap block when it does not; `__rt_concat_publish` then advances `_concat_off` only for the scratch case, deciding which it was from the pointer's own address rather than a flag. A producer whose size is not known until it has run — `implode()`, `stream_get_contents()` — starts in scratch and moves the bytes it has already written into a larger owned block with `__rt_concat_grow` when the next piece no longer fits.
+Sized producers reserve a destination through `__rt_concat_reserve`. It
+returns scratch while the result fits and a heap block when it does not.
+`__rt_concat_publish` advances the cursor only for scratch-backed results.
+`chr()` reserves one byte before storing it. The IPv4 and platform formatters
+stage their output and copy the measured length through the same reservation
+path. Integer and float formatting have dedicated spill rings, so they can
+render during allocation failures. Incremental producers such as `implode()`
+and `stream_get_contents()` can move their existing bytes into a larger heap
+block through `__rt_concat_grow`.
+
+A builder that concatenates three or more fragments replaces one transient result with the
+next through Memoir's concat-owner transactions. The static-fragment form protects the new pair,
+retires the superseded heap fallback, and ignores a predecessor that still lives in scratch. The
+temporary-fragment form additionally retires formatter output such as `__rt_itoa` digits after
+the concatenation consumes them. Diagnostic builders, including Throwable messages, must not
+reproduce either spill and release sequence in compiler emitters.
+
+The printf-family ownership descriptors match that storage boundary. `sprintf()` and
+`vsprintf()` return bytes from a formatter reservation that is independent of every argument;
+the output variants return only a non-heap byte count. This lets EIR publish fresh value
+arguments in Memoir's exceptional owner ledger while `%s` dispatches user `__toString()` code
+or rejects a non-stringable object. A caught conversion error therefore retires the direct
+object, or the temporary values array and its children, through the same cleanup protocol as
+other throwing runtime calls.
 
 A `.` result (and the `__rt_concat_grow` producers) that outgrows the buffer is stamped `CONCAT_TEMP_HEAP_KIND` instead of heap kind 1: like a scratch slice it has no owner that frees it, and the first consumer that persists it, a store or an `Acquire`, adopts the block in place by retagging it as an owned string rather than copying it, which is what keeps `$s .= ...` from duplicating a large accumulator on every append. That takeover is only safe while nothing else will release the same block. A user function that may return its argument hands the block back as its call result, an owning temporary the caller releases, so before such a call the caller claims a fresh transient argument (a `.`, interpolation or scalar-to-string result, never a builtin view such as `substr($s, 0)` or `$s[0]`, which points into a live string) with `EnsureOwned` (`__rt_str_claim`): the block is retagged as owned without a copy, every later persist duplicates it, and the argument is released after the call unless the callee returned it (`ReleaseUnlessAliases`). Without the claim, `$x = id($big . "b")` stored a block that the release of the call result then freed.
 
@@ -667,8 +1333,15 @@ its high word or string length. Class GC descriptor tag `11` identifies these
 owned cells. Exact `mixed` constructor-promoted references acquire an object owner
 for the actual caller cell. Borrowed eval argument slots first share a persistent
 PHP reference wrapper with a new owned native cell. The constructor publishes the
-retained binding before releasing its allocation-time placeholder. Other typed
-constructor reference payloads retain their separate borrowed representation.
+retained binding before releasing its allocation-time placeholder. For other
+constructor-promoted references, class GC descriptor tag `12` indicates a
+conditional owner. The low word always holds the original argument address.
+The high word equals `1` only when Memoir verified and retained a managed
+reference cell. Borrowed frame and array addresses keep a zero marker.
+Cloning, cycle collection and destruction check that marker before treating
+the address as a cell. An omitted argument uses a managed cell whose caller
+lease ends on return or unwind. The property's lease ends when it is rebound
+or the object is destroyed.
 When eval stages an existing PHP reference for a native boxed reference parameter,
 an unconstrained binding uses a managed descriptor-`7` cell retaining that same
 wrapper. Duplicate arguments share one cell lease. Native reference returns and
@@ -2090,6 +2763,7 @@ borrowed pointers rather than a second copy of the runtime heap.
 | `_assert_callback`, `_assert_callback_pending`, `_assert_deferred_throw` | 8 bytes each | The installed `assert.callback` as an owned `Mixed` cell, the flag telling that it changed since it was bound, and an exception an error handler threw for its deprecation, held until the new callback is bound |
 | `_rt_tick_head`, `_rt_tick_tail`, `_rt_tick_count` | 8 bytes each | The `register_tick_function()` list (40-byte raw heap entries) and the program-wide `declare(ticks=N)` counter |
 | `_time_limit_ptr`, `_time_limit_len`, `_time_limit_seconds`, `_time_limit_mode` | 8 bytes each | Owned `max_execution_time` text once the program changed it, the armed seconds the fatal error reports, and the timer selection (0 none, 1 `ITIMER_PROF`, 2 `ITIMER_VIRTUAL`) |
+| `_time_limit_defer_hook` | 8 bytes | Hosted-extension timeout callback. Memoir declares it separately from the four request-reset words so the process retains its callback between requests. |
 | `_include_path_ptr`, `_include_path_len` | 8 bytes each | Owned copy of `include_path` once the program changed it; a zero pointer means the startup value is live |
 | `_rt_getopt_optind` | 8 bytes | The argument index `getopt()` stopped at, read by the lowering for `$rest_index` |
 | `_rt_stdout_aborted` | 8 bytes | Set once a stdout write fails for good; the checked write then drops every later byte |
@@ -2265,7 +2939,7 @@ read the same uniform heap header, including on the iOS targets.
 | Fill element count | `array_fill()` sizes its result from `$count` | A `$count` past `INT_MAX` (2147483647) never reaches the allocator: the lowering guard raises reference PHP's catchable `ValueError` ("array_fill(): Argument #2 ($count) is too large"). Counts at or below the bound whose payload does not fit the heap still report "Fatal error: heap memory exhausted", which is what reference PHP reports as a memory-limit fatal too |
 | Buffer length | Fixed at `buffer_new<T>()` | A negative length, a `length * stride` that does not fit in a non-negative machine word, or a runtime-converted length (int arithmetic, `mixed`, `int\|float`) that is not a whole number in the `int` range, aborts with "Fatal error: buffer_new() length is negative or exceeds the maximum buffer size" |
 | C-string buffers | `_cstr_buf`, `_cstr_buf2` = 4KB inline each; `_cstr_base`/`_cstr_cap` and `_cstr2_base`/`_cstr2_cap` track the current block; `_empty_str` = 1 byte | A path, pattern, or command longer than 4KB grows into an owned block through `__rt_cstr_grow`/`__rt_cstr2_grow` instead of being truncated or overwriting adjacent runtime state; `_empty_str` is a safe zero-length string pointer |
-| File descriptor state | No fixed limit: `_eof_flags`, `_stream_read_filters`, `_stream_write_filters`, `_php_wrapper_fds` (1 byte per fd); `_popen_files`, `_dir_handles`, `_glob_handles`, `_zstream_handles`, `_bzstream_handles`, `_iconv_handles`, `_tls_sessions`, `_stream_chunk_size`, `_stream_read_ahead` (8 bytes per fd); `_stream_connect_host`, `_user_filter_instances` (16 bytes per fd); on Apple targets only, `_iconv_write_options` (1 byte per fd). Each symbol is a 40-byte descriptor (block pointer, capacity, 16-byte zero entry, stride) whose libc-`realloc` block grows to the next power of two (at least 64 fds) on the first non-zero write past its capacity; `_php_wrapper_fds` starts on a 256-fd inline block that follows its descriptor, so marking the standard streams allocates nothing (a `--emit phpext` module resets its data, and re-marks fds 0-2, on every request) | Per-fd stream, process, directory, compression, iconv, TLS, chunk-size, connect-host, user-filter, and `php://` descriptor-wrapper bookkeeping for any descriptor number below the synthetic wrapper range (`0x40000000`). Reads past the capacity see the zero entry ("nothing attached") without growing; the blocks are process-lifetime metadata outside the PHP heap, so `--heap-debug` does not count them. `_stream_read_ahead` points at a libc block holding a filtered stream's unread bytes and its logical position; it is freed on close, on descriptor reuse, and by the web request reset. `_stream_last_raw_read` (8 bytes) records the pre-filter size of the last raw read so a refill can tell a chunk a filter swallowed from EOF. `_iconv_write_options` holds each `convert.iconv` write filter's own `//TRANSLIT`/`//IGNORE` bits; `_php_wrapper_fds` marks fds 0-2 (at startup and after each web request reset) and `php://stdin`/`php://fd/N`-style duplicates so a short `fread()` on them does not take PHP's greedy plain-file read |
+| File descriptor state | Memoir-owned, with no fixed limit: `_eof_flags`, `_stream_read_filters`, `_stream_write_filters`, `_php_wrapper_fds`, `_stream_origin` (1 byte per fd); `_popen_files`, `_dir_handles`, `_glob_handles`, `_zstream_handles`, `_bzstream_handles`, `_iconv_handles`, `_tls_sessions`, `_stream_chunk_size`, `_stream_read_ahead` (8 bytes per fd); `_stream_connect_host`, `_user_filter_instances` (16 bytes per fd); on Apple targets only, `_iconv_write_options` (1 byte per fd). Each symbol is a 40-byte descriptor (block pointer, capacity, 16-byte zero entry, stride) whose libc-`realloc` block grows to the next power of two (at least 64 fds) on the first non-zero write past its capacity; `_php_wrapper_fds` starts on a 256-fd inline block that follows its descriptor, so marking the standard streams allocates nothing (a `--emit phpext` module resets its data, and re-marks fds 0-2, on every request) | Per-fd stream, process, directory, compression, iconv, TLS, chunk-size, connect-host, user-filter, and `php://` descriptor-wrapper bookkeeping for any descriptor number below the synthetic wrapper range (`0x40000000`). Reads past the capacity see the zero entry ("nothing attached") without growing; the blocks are process-lifetime metadata outside the PHP heap, so `--heap-debug` does not count them. `_stream_read_ahead` points at a libc block holding a filtered stream's unread bytes and its logical position; it is freed on close, on descriptor reuse, and by the web request reset. `_stream_last_raw_read` (8 bytes) records the pre-filter size of the last raw read so a refill can tell a chunk a filter swallowed from EOF. `_iconv_write_options` holds each `convert.iconv` write filter's own `//TRANSLIT`/`//IGNORE` bits; `_php_wrapper_fds` marks fds 0-2 (at startup and after each web request reset) and `php://stdin`/`php://fd/N`-style duplicates so a short `fread()` on them does not take PHP's greedy plain-file read |
 | Stream filter scratch | `_stream_filter_buf`, `_stream_grow_scratch` = 64KB each | Scratch space for stream filters, including length-growing filters such as base64 and quoted-printable encoders |
 | Stream context and callbacks | `_stream_context_options`, `_stream_notification_callback`, `_stream_open_opened_path_scratch`, `_url_stat_matched` | Current stream-context options hash, notification callback, wrapper opened-path scratch, and wrapper url_stat match flag (the per-fd TLS peer host lives in the growable `_stream_connect_host` table above) |
 | TLS, compression, iconv, curl, crypto, and BCMath function slots | `_elephc_tls_*_fn`, `_zlib_*_fn`, `_bz2_*_fn`, `_iconv_*_fn`, `_elephc_iconv_*_fn`, `_elephc_curl_*_fn`, `_elephc_crypto_*_fn`, `_elephc_bcmath_*_fn` = 8 bytes per slot | Late-bound function pointers keep optional native support pay-for-use and are published only when the corresponding bridge is linked |
@@ -2275,7 +2949,7 @@ read the same uniform heap header, including on the iOS targets.
 | Protocol/service lookup buffers | `_protoent_buf` = 32KB, `_servent_buf` = 1MB | Scratch buffers for protocol and service database lookups |
 | Principal lookup buffers | `_principal_lookup_buf` = 4KB, `_etc_passwd_path`, `_etc_group_path`, `_principal_lookup_read_mode` | Scratch line buffer and fixed literals for `/etc/passwd` / `/etc/group` scans used by `chown()` / `chgrp()` string-name resolution without NSS |
 | User wrapper and filter registries | `_user_wrappers`, `_user_wrapper_handles` = 2048 bytes each; `_user_filter_registry` = 4096 bytes | Registered stream wrappers, active wrapper handles, and user filter definitions (attached filter instances live in the growable per-fd `_user_filter_instances` table) |
-| PHAR writer state | `_phar_write_len`, `_phar_write_tpl_len`, `_phar_write_path_ptr`, `_phar_write_path_len`, `_phar_write_entry_ptr`, `_phar_write_entry_len`, `_phar_write_url_ptr`, `_phar_write_url_len` = 8 bytes each | State paired with the 1MB `_phar_write_out` archive buffer |
+| PHAR writer state | `_phar_write_len`, `_phar_write_tpl_len`, `_phar_write_path_ptr`, `_phar_write_path_len`, `_phar_write_entry_ptr`, `_phar_write_entry_len` = 8 bytes each | State paired with the 1MB `_phar_write_out` archive buffer |
 | Data section | No fixed limit | Grows with number of unique literals |
 
 ## Memory management strategy
@@ -2303,6 +2977,23 @@ elephc uses a **free-list allocator with reference counting plus a targeted cycl
 9. **Generator frame release** — Generator frames participate in object refcounting, with a custom deep-free branch for their frame slots and delegated iterator
 10. **Resource scope-cleanup** — Mixed-boxed resources (tag 9) carry a resource-kind subtype in the high payload word, and `__rt_mixed_free_deep` runs the matching destructor when the box is released: kind 1 = native stream fd (`close()`), kind 2 = HashContext handle (`elephc_crypto_free` through `__rt_hash_ctx_free`), kind 3 = `popen` pipe (`__rt_pclose`, which closes the `FILE*` and reaps the child), kind 4 = `opendir` stream (`__rt_closedir`). Kind 0 resources (generic resources) are skipped, and every fd-backed kind also skips handles `>= 0x40000000` — synthetic wrapper handles and the `-1` sentinel that an explicit `fclose`/`pclose`/`closedir` stamps into the box so the descriptor is never released twice (even if its fd number was reused). Alias safety comes from the Mixed box refcount — `$b = $a` increfs the box, so only the last release triggers the destructor
 11. **Process exit** — all memory reclaimed by the OS
+
+### Temporary owners during native callbacks
+
+Memoir allocates and retires the native work buffers used by string and file
+helpers. When a buffer supplies bytes to a PHP warning handler, the runtime
+registers its raw owner before dispatch. Ordinary return detaches the guard
+and frees the buffer. Exception unwinding takes and frees the same owner.
+
+The temporary receiver for a user stream wrapper path operation is a managed
+object. Its Memoir guard keeps it live through the callback and releases it
+during unwinding if the wrapper throws. Partial results from `unpack()` and
+`array_count_values()` use the same guard while a warning handler can
+interrupt array construction.
+
+The mbstring and iconv adapters guard their foreign result records while
+delivering diagnostics. On unwind, Memoir passes each record to its bridge's
+release entry to retire the foreign buffers and any associated lease.
 
 ### JSON decoder construction owners
 
@@ -2344,7 +3035,7 @@ That makes it an owning temporary, and `LoweringContext::value_is_owning_tempora
 
 The shape to watch for when adding another unbox site: an acquire is only correct on top of a BORROW. Ask what the producing op's lowering already did before pairing one with it.
 
-The property-write caller has a leak of its own that this does not reach — three blocks per `$obj->untypedProp = $mixed;` where the property is refined to an object type, measured identically with the predicate on and off (#1115).
+The native pipeline checks the mixed assignment to an object-refined property (#1115), repeated ReflectionClass construction (#1114) and property arguments passed to substr wrappers (#1208) with heap diagnostics in both IR modes.
 
 ### What is NOT freed
 

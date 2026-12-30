@@ -556,18 +556,18 @@ pub(crate) fn lower_class_name_lookup(
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #6");                      // runtime tag 6 is an object, native or eval-declared
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                      // runtime tag 6 is an object, native or eval-declared
                     ctx.emitter.instruction(&format!("b.eq {eval_object}"));    // the eval bridge knows every object's class
                     if name != "get_class" {
-                        ctx.emitter.instruction("cmp x0, #10");                 // runtime tag 10 is a callable descriptor
+                        elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                 // runtime tag 10 is a callable descriptor
                         ctx.emitter.instruction(&format!("b.ne {eval_object}")); // a class name may name an eval-declared class
                     }
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 6");                      // runtime tag 6 is an object, native or eval-declared
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                      // runtime tag 6 is an object, native or eval-declared
                     ctx.emitter.instruction(&format!("je {eval_object}"));      // the eval bridge knows every object's class
                     if name != "get_class" {
-                        ctx.emitter.instruction("cmp rax, 10");                 // runtime tag 10 is a callable descriptor
+                        elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                 // runtime tag 10 is a callable descriptor
                         ctx.emitter.instruction(&format!("jne {eval_object}")); // a class name may name an eval-declared class
                     }
                 }
@@ -654,7 +654,7 @@ fn emit_object_hash_projection(
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
                     let object_label = ctx.next_label("object_hash_mixed_object");
-                    ctx.emitter.instruction("cmp x0, #6");                      // require the boxed Mixed object tag
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                      // require the boxed Mixed object tag
                     ctx.emitter
                         .instruction(&format!("b.eq {}", object_label));         // branch to the object payload extraction path
                     emit_dynamic_non_object_projection_fatal(ctx, cast_mode);
@@ -663,7 +663,7 @@ fn emit_object_hash_projection(
                 }
                 Arch::X86_64 => {
                     let object_label = ctx.next_label("object_hash_mixed_object_x");
-                    ctx.emitter.instruction("cmp rax, 6");                      // require the boxed Mixed object tag
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                      // require the boxed Mixed object tag
                     ctx.emitter
                         .instruction(&format!("je {}", object_label));           // branch to the object payload extraction path
                     emit_dynamic_non_object_projection_fatal(ctx, cast_mode);
@@ -1017,12 +1017,12 @@ pub(crate) fn lower_is_resource(ctx: &mut FunctionContext<'_>, inst: &Instructio
             abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
             match ctx.emitter.target.arch {
                 Arch::AArch64 => {
-                    ctx.emitter.instruction("cmp x0, #9");                      // a live resource must have the resource tag
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::RESOURCE);
                     ctx.emitter.instruction("cset x0, eq");                     // normalize the tag predicate to a boolean
                     ctx.emitter.instruction("bic x0, x0, x1, lsr #63");         // negative payloads belong to explicitly closed resources
                 }
                 Arch::X86_64 => {
-                    ctx.emitter.instruction("cmp rax, 9");                      // a live resource must have the resource tag
+                    elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::RESOURCE);
                     ctx.emitter.instruction("sete al");                         // record whether this is a resource
                     ctx.emitter.instruction("test rdi, rdi");                   // closed resource payloads carry a negative display id
                     ctx.emitter.instruction("setns r10b");                      // identify the open handle
@@ -1142,11 +1142,11 @@ fn emit_boxed_resource_type_name_asm(
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #9");                                  // check whether the boxed operand carries the resource tag
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::RESOURCE);                                  // check whether the boxed operand carries the resource tag
             emitter.instruction(&format!("b.eq {}", resource_label));           // only a genuine resource payload gets a computed type name
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 9");                                  // check whether the boxed operand carries the resource tag
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::RESOURCE);                                  // check whether the boxed operand carries the resource tag
             emitter.instruction(&format!("je {}", resource_label));             // only a genuine resource payload gets a computed type name
         }
     }
@@ -1255,23 +1255,43 @@ fn emit_implicit_callable_class_lookup_errors(
 pub(super) fn emit_branch_to_invokable_receiver(ctx: &mut FunctionContext<'_>, descriptor_reg: &str, receiver_label: &str) {
     use crate::codegen_support::callable_descriptor as desc;
     let invoke = desc::CALLABLE_DESC_KIND_OBJECT_INVOKE;
-    let receiver = desc::CALLABLE_DESC_RUNTIME_CAPTURE_OFFSET;
     let skip = ctx.next_label("get_class_not_invokable");
     // A missed read leaves no descriptor whose kind could be read.
     desc::emit_branch_if_missing_descriptor(ctx.emitter, descriptor_reg, &skip);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("ldr x9, [{descriptor_reg}]"));    // load the callable descriptor kind
+            elephc_memoir::callables::layout::emit_load_kind(
+                ctx.emitter,
+                "x9",
+                descriptor_reg,
+            );
             ctx.emitter.instruction(&format!("cmp x9, #{invoke}"));             // is this an invokable object's descriptor?
             ctx.emitter.instruction(&format!("b.ne {skip}"));                   // any other callable reports Closure
-            ctx.emitter.instruction(&format!("ldr x1, [{descriptor_reg}, #{receiver}]")); // load the captured receiver object
+            elephc_memoir::callables::layout::emit_load_runtime_capture_word(
+                ctx.emitter,
+                "x1",
+                descriptor_reg,
+                0,
+                0,
+            );
             ctx.emitter.instruction(&format!("b {receiver_label}"));            // report the receiver object's class
             ctx.emitter.label(&skip);
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp QWORD PTR [{descriptor_reg}], {invoke}")); // is this an invokable object's descriptor?
+            elephc_memoir::callables::layout::emit_load_kind(
+                ctx.emitter,
+                "r10",
+                descriptor_reg,
+            );
+            ctx.emitter.instruction(&format!("cmp r10, {invoke}"));             // is this an invokable object's descriptor?
             ctx.emitter.instruction(&format!("jne {skip}"));                    // any other callable reports Closure
-            ctx.emitter.instruction(&format!("mov rdi, QWORD PTR [{descriptor_reg} + {receiver}]")); // load the captured receiver object
+            elephc_memoir::callables::layout::emit_load_runtime_capture_word(
+                ctx.emitter,
+                "rdi",
+                descriptor_reg,
+                0,
+                0,
+            );
             ctx.emitter.instruction(&format!("jmp {receiver_label}"));          // report the receiver object's class
             ctx.emitter.label(&skip);
         }
@@ -1305,15 +1325,15 @@ fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str, class
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("cmp x0, #6");                              // runtime tag 6 identifies boxed object payloads
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 identifies boxed object payloads
             ctx.emitter.instruction(&format!("b.eq {}", object_label));         // resolve a valid object's concrete class metadata
-            ctx.emitter.instruction("cmp x0, #10");                             // runtime tag 10 identifies boxed Closure values
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::CALLABLE);                             // runtime tag 10 identifies boxed Closure values
             ctx.emitter.instruction(&format!("b.eq {}", closure_label));        // closures are objects for both lookup builtins
             if name == "get_parent_class" {
-                ctx.emitter.instruction("cmp x0, #1");                          // runtime tag 1 identifies a possible class-name string
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::STRING);                          // runtime tag 1 identifies a possible class-name string
                 ctx.emitter.instruction(&format!("b.eq {}", string_label));     // validate and resolve the dynamic class name
             }
-            ctx.emitter.instruction("cmp x0, #3");                              // runtime tag 3 identifies a boolean payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "x0", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 identifies a boolean payload
             ctx.emitter.instruction(&format!("b.eq {}", bool_label));           // PHP names the rejected boolean value
             for (tag, _, label) in &error_labels {
                 ctx.emitter.instruction(&format!("cmp x0, #{}", tag));          // identify the rejected Mixed payload kind
@@ -1322,15 +1342,15 @@ fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str, class
             ctx.emitter.instruction(&format!("b {}", fallback_error_label));    // reject every remaining non-object runtime tag
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("cmp rax, 6");                              // runtime tag 6 identifies boxed object payloads
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::OBJECT);                              // runtime tag 6 identifies boxed object payloads
             ctx.emitter.instruction(&format!("je {}", object_label));           // resolve a valid object's concrete class metadata
-            ctx.emitter.instruction("cmp rax, 10");                             // runtime tag 10 identifies boxed Closure values
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::CALLABLE);                             // runtime tag 10 identifies boxed Closure values
             ctx.emitter.instruction(&format!("je {}", closure_label));          // closures are objects for both lookup builtins
             if name == "get_parent_class" {
-                ctx.emitter.instruction("cmp rax, 1");                          // runtime tag 1 identifies a possible class-name string
+                elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::STRING);                          // runtime tag 1 identifies a possible class-name string
                 ctx.emitter.instruction(&format!("je {}", string_label));       // validate and resolve the dynamic class name
             }
-            ctx.emitter.instruction("cmp rax, 3");                              // runtime tag 3 identifies a boolean payload
+            elephc_memoir::emit_compare_value_tag(ctx.emitter, "rax", elephc_memoir::ValueTag::BOOL);                              // runtime tag 3 identifies a boolean payload
             ctx.emitter.instruction(&format!("je {}", bool_label));             // PHP names the rejected boolean value
             for (tag, _, label) in &error_labels {
                 ctx.emitter.instruction(&format!("cmp rax, {}", tag));          // identify the rejected Mixed payload kind
@@ -1527,29 +1547,25 @@ fn emit_dynamic_object_class_name_aarch64(
 ) {
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     ctx.emitter.instruction(&format!("cbz x0, {}", empty_label));               // null object pointers produce an empty class name
-    ctx.emitter.instruction("ldr x9, [x0]");                                    // load the object's concrete runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "x9", "x0");
     if name == "get_class" {
         let incomplete_label = ctx.next_label("get_class_incomplete");
         ctx.emitter.instruction("cmn x9, #2");                                  // reserved id -2 denotes an incomplete unserialized object
         ctx.emitter.instruction(&format!("b.eq {}", incomplete_label));         // expose PHP's required incomplete-class name
         // The ordinary class lookup below remains the only path for real ids.
-        abi::emit_symbol_address(ctx.emitter, "x10", "_class_name_count");
-        ctx.emitter.instruction("ldr x10, [x10]");                              // load dense class-name lookup bound
+        elephc_memoir::values::class_metadata::emit_load_class_name_count(ctx.emitter, "x10"); // load dense class-name lookup bound
         ctx.emitter.instruction("cmp x9, x10");                                 // validate the object class id before indexing metadata
         ctx.emitter.instruction(&format!("b.hs {}", empty_label));              // invalid ids produce an empty class name
-        abi::emit_symbol_address(ctx.emitter, "x11", "_class_name_entries");
-        ctx.emitter.instruction("lsl x12, x9, #4");                             // scale class id by the 16-byte metadata row
-        ctx.emitter.instruction("add x11, x11, x12");                           // select the class-name metadata row
-        ctx.emitter.instruction(&format!("ldr {}, [x11]", ptr_reg));            // load the real class-name pointer
-        ctx.emitter.instruction(&format!("ldr {}, [x11, #8]", len_reg));        // load the real class-name length
+        elephc_memoir::values::class_metadata::emit_class_name_table_address(ctx.emitter, "x11");
+        elephc_memoir::values::class_metadata::emit_class_name_row_address(ctx.emitter, "x11", "x11", "x9", "x12");
+        elephc_memoir::values::class_metadata::emit_load_class_name_pair(ctx.emitter, ptr_reg, len_reg, "x11");
         ctx.emitter.instruction(&format!("b {}", done_label));                  // skip empty fallback after successful lookup
         ctx.emitter.label(&incomplete_label);
         abi::emit_symbol_address(ctx.emitter, ptr_reg, "_incomplete_class_name");
         abi::emit_load_int_immediate(ctx.emitter, len_reg, 22);
         ctx.emitter.instruction(&format!("b {}", done_label));                  // incomplete class name is final
     }
-    abi::emit_symbol_address(ctx.emitter, "x10", "_class_name_count");
-    ctx.emitter.instruction("ldr x10, [x10]");                                  // load the number of dense class-name lookup rows
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(ctx.emitter, "x10"); // load the number of dense class-name lookup rows
     if name == "get_parent_class" {
         ctx.emitter.instruction("cmp x9, x10");                                 // validate the object class id before reading its parent id
         ctx.emitter.instruction(&format!("b.hs {}", empty_label));              // reject unknown object class ids as parentless
@@ -1562,15 +1578,13 @@ fn emit_dynamic_object_class_name_aarch64(
     }
     ctx.emitter.instruction("cmp x9, x10");                                     // validate the class id before indexing class-name metadata
     ctx.emitter.instruction(&format!("b.hs {}", empty_label));                  // invalid class ids produce an empty class name
-    abi::emit_symbol_address(ctx.emitter, "x11", "_class_name_entries");
-    ctx.emitter.instruction("lsl x12, x9, #4");                                 // scale the class id by the 16-byte class-name row size
-    ctx.emitter.instruction("add x11, x11, x12");                               // point at the selected class-name metadata row
-    ctx.emitter.instruction(&format!("ldr {}, [x11]", ptr_reg));                // load the concrete class-name string pointer
-    ctx.emitter.instruction(&format!("ldr {}, [x11, #8]", len_reg));            // load the concrete class-name string length
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(ctx.emitter, "x11");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(ctx.emitter, "x11", "x11", "x9", "x12");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(ctx.emitter, ptr_reg, len_reg, "x11");
     ctx.emitter.instruction(&format!("b {}", done_label));                      // skip the empty-string fallback after a successful lookup
 
     ctx.emitter.label(empty_label);
-    abi::emit_symbol_address(ctx.emitter, ptr_reg, "_class_name_missing");
+    elephc_memoir::values::class_metadata::emit_missing_class_name_address(ctx.emitter, ptr_reg);
     abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
 
     ctx.emitter.label(done_label);
@@ -1585,25 +1599,24 @@ fn emit_dynamic_object_class_name_x86_64(
 ) {
     ctx.emitter.instruction("test rax, rax");                                   // test whether the object pointer is null
     ctx.emitter.instruction(&format!("je {}", empty_label));                    // null object pointers produce an empty class name
-    ctx.emitter.instruction("mov r8, QWORD PTR [rax]");                         // load the object's concrete runtime class id
+    elephc_memoir::values::object_storage::emit_load_class_id(ctx.emitter, "r8", "rax");
     if name == "get_class" {
         let incomplete_label = ctx.next_label("get_class_incomplete_x");
         ctx.emitter.instruction("cmp r8, -2");                                  // reserved id -2 denotes an incomplete unserialized object
         ctx.emitter.instruction(&format!("je {}", incomplete_label));           // expose PHP's required incomplete-class name
-        ctx.emitter.instruction("mov r9, QWORD PTR [rip + _class_name_count]"); // load dense class-name lookup bound
+        elephc_memoir::values::class_metadata::emit_load_class_name_count(ctx.emitter, "r9"); // load dense class-name lookup bound
         ctx.emitter.instruction("cmp r8, r9");                                  // validate the object class id before indexing metadata
         ctx.emitter.instruction(&format!("jae {}", empty_label));               // invalid ids produce an empty class name
-        ctx.emitter.instruction("lea r10, [rip + _class_name_entries]");        // materialize class-name metadata table base
-        ctx.emitter.instruction("shl r8, 4");                                   // scale class id by 16-byte row size
-        ctx.emitter.instruction("mov rax, QWORD PTR [r10 + r8]");               // load the real class-name pointer
-        ctx.emitter.instruction("mov rdx, QWORD PTR [r10 + r8 + 8]");           // load the real class-name length
+        elephc_memoir::values::class_metadata::emit_class_name_table_address(ctx.emitter, "r10");
+        elephc_memoir::values::class_metadata::emit_class_name_row_address(ctx.emitter, "r10", "r10", "r8", "r11");
+        elephc_memoir::values::class_metadata::emit_load_class_name_pair(ctx.emitter, "rax", "rdx", "r10");
         ctx.emitter.instruction(&format!("jmp {}", done_label));                // skip empty fallback after successful lookup
         ctx.emitter.label(&incomplete_label);
         ctx.emitter.instruction("lea rax, [rip + _incomplete_class_name]");     // return PHP incomplete-class name
         ctx.emitter.instruction("mov rdx, 22");                                 // byte length of __PHP_Incomplete_Class
         ctx.emitter.instruction(&format!("jmp {}", done_label));                // incomplete class name is final
     }
-    ctx.emitter.instruction("mov r9, QWORD PTR [rip + _class_name_count]");     // load the number of dense class-name lookup rows
+    elephc_memoir::values::class_metadata::emit_load_class_name_count(ctx.emitter, "r9"); // load the number of dense class-name lookup rows
     if name == "get_parent_class" {
         ctx.emitter.instruction("cmp r8, r9");                                  // validate the object class id before reading its parent id
         ctx.emitter.instruction(&format!("jae {}", empty_label));               // reject unknown object class ids as parentless
@@ -1614,14 +1627,13 @@ fn emit_dynamic_object_class_name_x86_64(
     }
     ctx.emitter.instruction("cmp r8, r9");                                      // validate the class id before indexing class-name metadata
     ctx.emitter.instruction(&format!("jae {}", empty_label));                   // invalid class ids produce an empty class name
-    ctx.emitter.instruction("lea r10, [rip + _class_name_entries]");            // materialize the class-name metadata table base pointer
-    ctx.emitter.instruction("shl r8, 4");                                       // scale the class id by the 16-byte class-name row size
-    ctx.emitter.instruction("mov rax, QWORD PTR [r10 + r8]");                   // load the concrete class-name string pointer
-    ctx.emitter.instruction("mov rdx, QWORD PTR [r10 + r8 + 8]");               // load the concrete class-name string length
+    elephc_memoir::values::class_metadata::emit_class_name_table_address(ctx.emitter, "r10");
+    elephc_memoir::values::class_metadata::emit_class_name_row_address(ctx.emitter, "r10", "r10", "r8", "r11");
+    elephc_memoir::values::class_metadata::emit_load_class_name_pair(ctx.emitter, "rax", "rdx", "r10");
     ctx.emitter.instruction(&format!("jmp {}", done_label));                    // skip the empty-string fallback after a successful lookup
 
     ctx.emitter.label(empty_label);
-    ctx.emitter.instruction("lea rax, [rip + _class_name_missing]");            // return the shared empty class-name string pointer
+    elephc_memoir::values::class_metadata::emit_missing_class_name_address(ctx.emitter, "rax"); // return the shared empty class-name string pointer
     ctx.emitter.instruction("xor edx, edx");                                    // return zero bytes for the empty class name
 
     ctx.emitter.label(done_label);
@@ -1806,11 +1818,11 @@ pub(in crate::codegen::lower_inst) fn emit_string_array(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 16);
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
         }
         Arch::X86_64 => {
             abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 16);
+            elephc_memoir::values::packed_slots::emit_array_new_pair_slot_width(ctx.emitter);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_new");

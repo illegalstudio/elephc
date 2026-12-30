@@ -21,11 +21,11 @@ pub(super) fn emit_borrowed_eval_string_argument(emitter: &mut Emitter, label_pr
     abi::emit_call_label(emitter, "__rt_mixed_unbox");
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("cmp x0, #1");                                  // inspect the dereferenced Mixed tag
+            elephc_memoir::emit_compare_value_tag(emitter, "x0", elephc_memoir::ValueTag::STRING);                                  // inspect the dereferenced Mixed tag
             emitter.instruction(&format!("b.eq {borrowed}"));                   // borrow bytes from the argument array's string owner
         }
         Arch::X86_64 => {
-            emitter.instruction("cmp rax, 1");                                  // inspect the dereferenced Mixed tag
+            elephc_memoir::emit_compare_value_tag(emitter, "rax", elephc_memoir::ValueTag::STRING);                                  // inspect the dereferenced Mixed tag
             emitter.instruction(&format!("je {borrowed}"));                     // borrow bytes from the argument array's string owner
         }
     }

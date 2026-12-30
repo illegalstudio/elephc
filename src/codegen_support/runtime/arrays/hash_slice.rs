@@ -22,6 +22,9 @@
 //!   copied inline. A PHP reference entry (tag 11) shares its live cell, or gets its own copy
 //!   when nothing else aliases it. A renumbered integer key needs no ownership at all.
 
+use elephc_memoir::hash_layout::{self, HeaderField};
+use elephc_memoir::values::hash_payload::HashPayloadSlots;
+use elephc_memoir::incref;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -87,7 +90,7 @@ pub fn emit_hash_slice(emitter: &mut Emitter) {
     emitter.instruction("mov x9, #16");                                         // x9 = minimum destination bucket count
     emitter.instruction("cmp x0, x9");                                          // compare the derived capacity against the runtime minimum
     emitter.instruction("csel x0, x9, x0, lt");                                 // clamp small windows up to the minimum bucket count
-    emitter.instruction("ldr x1, [x19, #16]");                                  // x1 = source runtime value_type tag; the window holds the same values
+    hash_layout::emit_load_header_field(emitter, "x1", "x19", HeaderField::ValueType);
     emitter.instruction("bl __rt_hash_new");                                    // allocate the destination hash table
     emitter.instruction("mov x20, x0");                                         // x20 = destination hash pointer, updated after every insertion
     emitter.instruction("str xzr, [sp, #0]");                                   // iterator cursor = 0 (start from header.head)
@@ -128,57 +131,11 @@ pub fn emit_hash_slice(emitter: &mut Emitter) {
     emitter.instruction("b __rt_hash_slice_key_ready");                         // the renumbered integer key needs no ownership
 
     emitter.label("__rt_hash_slice_key_str");
-    emitter.instruction("ldr x0, [sp, #8]");                                    // x0 = source string key pointer for incref
-    emitter.instruction("bl __rt_incref");                                      // retain the shared key for the destination table
+    incref::emit_retain_staged_pointer(emitter, 8);
     emitter.label("__rt_hash_slice_key_ready");
 
     // -- duplicate or retain the entry value according to this entry's runtime tag --
-    emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = source entry value_tag
-    emitter.instruction("cmp x5, #1");                                          // is this entry's value a string?
-    emitter.instruction("b.eq __rt_hash_slice_value_str");                      // string values need fresh persisted payloads
-    emitter.instruction("cmp x5, #11");                                         // is this entry a member of a PHP reference set?
-    emitter.instruction("b.eq __rt_hash_slice_value_reference");                // reference cells carry their own ownership rule
-    emitter.instruction("cmp x5, #4");                                          // is this entry's value an indexed array?
-    emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // nested refcounted values need retains
-    emitter.instruction("cmp x5, #5");                                          // is this entry's value an associative array?
-    emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // nested refcounted values need retains
-    emitter.instruction("cmp x5, #6");                                          // is this entry's value an object?
-    emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // nested refcounted values need retains
-    emitter.instruction("cmp x5, #7");                                          // is this entry's value a boxed mixed cell?
-    emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // nested refcounted values need retains
-    emitter.instruction("cmp x5, #10");                                         // is this entry's value a callable descriptor?
-    emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // runtime descriptors need retains; static descriptors are ignored by incref
-    emitter.instruction("ldr x3, [sp, #24]");                                   // x3 = scalar/float value_lo copied as-is
-    emitter.instruction("ldr x4, [sp, #32]");                                   // x4 = scalar/float value_hi copied as-is
-    emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = scalar/float/null value_tag copied as-is
-    emitter.instruction("b __rt_hash_slice_insert");                            // scalars are ready to insert immediately
-
-    emitter.label("__rt_hash_slice_value_str");
-    emitter.instruction("ldr x1, [sp, #24]");                                   // x1 = source string value pointer
-    emitter.instruction("ldr x2, [sp, #32]");                                   // x2 = source string value length
-    emitter.instruction("bl __rt_str_persist");                                 // duplicate the string value for the destination table
-    emitter.instruction("mov x3, x1");                                          // x3 = owned string value pointer
-    emitter.instruction("mov x4, x2");                                          // x4 = owned string value length
-    emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = string value_tag copied as-is
-    emitter.instruction("b __rt_hash_slice_insert");                            // insert the copied string value
-
-    emitter.label("__rt_hash_slice_value_reference");
-    emitter.instruction("ldr x0, [sp, #24]");                                   // x0 = borrowed managed reference cell
-    emitter.instruction("bl __rt_reference_cell_clone");                        // separate an unaliased cell, share a live reference
-    emitter.instruction("mov x3, x0");                                          // x3 = owned reference cell for the destination entry
-    emitter.instruction("mov x4, xzr");                                         // reference entries carry no high payload word
-    emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = reference value_tag copied as-is
-    emitter.instruction("b __rt_hash_slice_insert");                            // insert the owned reference cell
-
-    emitter.label("__rt_hash_slice_value_ref");
-    emitter.instruction("ldr x0, [sp, #24]");                                   // x0 = source refcounted child pointer
-    emitter.instruction("bl __rt_incref");                                      // retain the shared child pointer for the destination table
-    emitter.instruction("ldr x3, [sp, #24]");                                   // reload the retained child pointer after the helper call
-    emitter.instruction("mov x4, xzr");                                         // refcounted hash values store only value_lo
-    emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = refcounted value_tag copied as-is
-
-    // -- insert the fully owned entry into the destination table --
-    emitter.label("__rt_hash_slice_insert");
+    HashPayloadSlots { low: 24, reload_later: false }.emit_acquire_for_insert(emitter, "__rt_hash_slice");
     emitter.instruction("mov x0, x20");                                         // x0 = destination hash pointer
     emitter.instruction("ldr x1, [sp, #8]");                                    // x1 = owned key pointer or inline integer key
     emitter.instruction("ldr x2, [sp, #16]");                                   // x2 = owned key length (-1 for an integer key)
@@ -249,7 +206,7 @@ fn emit_hash_slice_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jge __rt_hash_slice_cap_ready_x86");                   // keep a capacity that already clears the minimum
     emitter.instruction("mov rdi, 16");                                         // clamp small windows up to the minimum bucket count
     emitter.label("__rt_hash_slice_cap_ready_x86");
-    emitter.instruction("mov rsi, QWORD PTR [r12 + 16]");                       // rsi = source runtime value_type tag; the window holds the same values
+    hash_layout::emit_load_header_field(emitter, "rsi", "r12", HeaderField::ValueType);
     emitter.instruction("call __rt_hash_new");                                  // allocate the destination hash table
     emitter.instruction("mov r13, rax");                                        // keep the destination hash pointer in a callee-saved register across the walk
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the destination pointer in the spill area for the return path
@@ -290,59 +247,11 @@ fn emit_hash_slice_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_hash_slice_key_ready");                       // the renumbered integer key needs no ownership
 
     emitter.label("__rt_hash_slice_key_str");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // load the shared source key pointer into the incref helper's input register
-    emitter.instruction("call __rt_incref");                                    // retain the shared key for the destination table
+    incref::emit_retain_staged_pointer(emitter, 24);
     emitter.label("__rt_hash_slice_key_ready");
 
     // -- duplicate or retain the entry value according to this entry's runtime tag --
-    emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // r10 = source entry value_tag
-    emitter.instruction("cmp r10, 1");                                          // is this entry's value a string?
-    emitter.instruction("je __rt_hash_slice_value_str");                        // string values need fresh persisted payloads
-    emitter.instruction("cmp r10, 11");                                         // is this entry a member of a PHP reference set?
-    emitter.instruction("je __rt_hash_slice_value_reference");                  // reference cells carry their own ownership rule
-    emitter.instruction("cmp r10, 4");                                          // is this entry's value an indexed array?
-    emitter.instruction("je __rt_hash_slice_value_ref");                        // nested refcounted values need retains
-    emitter.instruction("cmp r10, 5");                                          // is this entry's value an associative array?
-    emitter.instruction("je __rt_hash_slice_value_ref");                        // nested refcounted values need retains
-    emitter.instruction("cmp r10, 6");                                          // is this entry's value an object?
-    emitter.instruction("je __rt_hash_slice_value_ref");                        // nested refcounted values need retains
-    emitter.instruction("cmp r10, 7");                                          // is this entry's value a boxed mixed cell?
-    emitter.instruction("je __rt_hash_slice_value_ref");                        // nested refcounted values need retains
-    emitter.instruction("cmp r10, 10");                                         // is this entry's value a callable descriptor?
-    emitter.instruction("je __rt_hash_slice_value_ref");                        // runtime descriptors need retains; static descriptors are ignored by incref
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // rcx = scalar/float value_lo copied as-is
-    emitter.instruction("mov r8, QWORD PTR [rbp - 48]");                        // r8 = scalar/float value_hi copied as-is
-    emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // r9 = scalar/float/null value_tag copied as-is
-    emitter.instruction("jmp __rt_hash_slice_insert");                          // scalars are ready to insert immediately
-
-    emitter.label("__rt_hash_slice_value_str");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // move the source string value pointer into the string helper's input register
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // move the source string value length into the paired helper register
-    emitter.instruction("call __rt_str_persist");                               // duplicate the string value so the destination owns independent storage
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the copied string pointer for the destination insert
-    emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // save the copied string length for the destination insert
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // rcx = owned string value pointer
-    emitter.instruction("mov r8, QWORD PTR [rbp - 48]");                        // r8 = owned string value length
-    emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // r9 = string value_tag copied as-is
-    emitter.instruction("jmp __rt_hash_slice_insert");                          // insert the copied string value
-
-    emitter.label("__rt_hash_slice_value_reference");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // rax = borrowed managed reference cell
-    emitter.instruction("call __rt_reference_cell_clone");                      // separate an unaliased cell, share a live reference
-    emitter.instruction("mov rcx, rax");                                        // rcx = owned reference cell for the destination entry
-    emitter.instruction("xor r8d, r8d");                                        // reference entries carry no high payload word
-    emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // r9 = reference value_tag copied as-is
-    emitter.instruction("jmp __rt_hash_slice_insert");                          // insert the owned reference cell
-
-    emitter.label("__rt_hash_slice_value_ref");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // load the shared refcounted child pointer into the incref helper's input register
-    emitter.instruction("call __rt_incref");                                    // retain the shared child pointer for the destination table
-    emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // rcx = retained child pointer
-    emitter.instruction("xor r8d, r8d");                                        // refcounted hash values store only value_lo
-    emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // r9 = refcounted value_tag copied as-is
-
-    // -- insert the fully owned entry into the destination table --
-    emitter.label("__rt_hash_slice_insert");
+    HashPayloadSlots { low: 40, reload_later: false }.emit_acquire_for_insert(emitter, "__rt_hash_slice");
     emitter.instruction("mov rdi, r13");                                        // rdi = destination hash pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // rsi = owned key pointer or inline integer key
     emitter.instruction("mov rdx, QWORD PTR [rbp - 32]");                       // rdx = owned key length (-1 for an integer key)

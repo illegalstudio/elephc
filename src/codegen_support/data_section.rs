@@ -95,10 +95,10 @@ impl StaticLocalRecord {
     /// when the static holds a plain word.
     pub fn release_helper(&self) -> Option<&'static str> {
         if self.is_ref_cell {
-            return Some("__rt_reference_cell_release");
+            return Some(elephc_memoir::cleanup::NativeOwnerRelease::ReferenceCell.entry());
         }
         match self.php_type.codegen_repr() {
-            PhpType::Str => Some("__rt_heap_free_safe"),
+            PhpType::Str => Some(elephc_memoir::cleanup::NativeOwnerRelease::String.entry()),
             ty => crate::codegen_support::abi::refcount_release_helper(&ty),
         }
     }
@@ -257,6 +257,30 @@ impl DataSection {
         self.comm_dedup.insert(label.clone(), label.clone());
         self.comm_entries.push((label.clone(), size));
         label
+    }
+
+    /// Adds one fixed native storage shape declared by Memoir.
+    pub fn add_static_storage(
+        &mut self,
+        storage: elephc_memoir::data::StaticStorage,
+    ) -> String {
+        self.add_comm(storage.symbol.to_owned(), storage.bytes)
+    }
+
+    /// Adds one program-dependent native storage shape owned by Memoir.
+    pub fn add_dynamic_storage(
+        &mut self,
+        label: String,
+        storage: elephc_memoir::data::DynamicStorage,
+    ) -> String {
+        self.add_comm(label, storage.bytes())
+    }
+
+    /// Adds one program value slot using the codegen representation selected by the compiler.
+    pub fn add_value_storage(&mut self, label: String, ty: &PhpType) -> String {
+        let bytes = ty.codegen_repr().stack_size().max(8);
+        debug_assert_eq!(bytes % 8, 0);
+        self.add_dynamic_storage(label, elephc_memoir::data::DynamicStorage::words(bytes / 8))
     }
 
     /// Returns true when common storage has been declared for `label`.

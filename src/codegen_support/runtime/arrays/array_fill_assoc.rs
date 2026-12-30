@@ -12,6 +12,7 @@
 //!   `__rt_mixed_from_value` (persists strings, increfs refcounted children), so per-slot
 //!   PHP copy/share semantics are correct; the hash stores Mixed-tagged values.
 
+use elephc_memoir::values::mixed_boxing;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 
@@ -43,7 +44,7 @@ pub fn emit_array_fill_assoc(emitter: &mut Emitter) {
 
     // -- create a Mixed-valued hash sized to the element count --
     emitter.instruction("mov x0, x1");                                          // hash capacity = element count
-    emitter.instruction("mov x1, #7");                                          // value_type_tag 7 = Mixed (each slot stores a boxed value)
+    elephc_memoir::emit_load_value_tag(emitter, "x1", elephc_memoir::ValueTag::MIXED);                                          // value_type_tag 7 = Mixed (each slot stores a boxed value)
     emitter.instruction("bl __rt_hash_new");                                    // allocate the destination hash table
     emitter.instruction("str x0, [sp, #40]");                                   // save the hash table pointer
     emitter.instruction("mov x9, #0");                                          // loop index i = 0
@@ -59,7 +60,8 @@ pub fn emit_array_fill_assoc(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #32]");                                   // value runtime tag
     emitter.instruction("ldr x1, [sp, #16]");                                   // value low word
     emitter.instruction("ldr x2, [sp, #24]");                                   // value high word
-    emitter.instruction("bl __rt_mixed_from_value");                            // x0 = freshly owned boxed Mixed cell for this slot
+    // X0 = freshly owned boxed Mixed cell for this slot
+    mixed_boxing::emit_prepared(emitter);
 
     // -- insert key = start + i with the boxed Mixed value --
     emitter.instruction("mov x3, x0");                                          // value_lo = boxed Mixed pointer
@@ -69,7 +71,7 @@ pub fn emit_array_fill_assoc(emitter: &mut Emitter) {
     emitter.instruction("add x1, x11, x9");                                     // key_lo = start + i
     emitter.instruction("mov x2, #-1");                                         // key_hi = -1 marks an integer key
     emitter.instruction("mov x4, #0");                                          // value_hi = 0 (the boxed pointer uses only the low word)
-    emitter.instruction("mov x5, #7");                                          // value_tag 7 = Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "x5", elephc_memoir::ValueTag::MIXED);                                          // value_tag 7 = Mixed
     emitter.instruction("bl __rt_hash_set");                                    // insert; x0 = hash table pointer (may have been reallocated)
     emitter.instruction("str x0, [sp, #40]");                                   // save the possibly-reallocated hash table pointer
 
@@ -101,7 +103,7 @@ fn emit_array_fill_assoc_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], r8");                        // save the fill value runtime tag
 
     emitter.instruction("mov rdi, rsi");                                        // hash capacity = element count
-    emitter.instruction("mov rsi, 7");                                          // value_type_tag 7 = Mixed (each slot stores a boxed value)
+    elephc_memoir::emit_load_value_tag(emitter, "rsi", elephc_memoir::ValueTag::MIXED);                                          // value_type_tag 7 = Mixed (each slot stores a boxed value)
     emitter.instruction("call __rt_hash_new");                                  // allocate the destination hash table
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the hash table pointer
     emitter.instruction("mov QWORD PTR [rbp - 56], 0");                         // loop index i = 0
@@ -114,7 +116,8 @@ fn emit_array_fill_assoc_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // value runtime tag
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // value low word
     emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // value high word
-    emitter.instruction("call __rt_mixed_from_value");                          // rax = freshly owned boxed Mixed cell for this slot
+    // Rax = freshly owned boxed Mixed cell for this slot
+    mixed_boxing::emit_prepared(emitter);
 
     emitter.instruction("mov rcx, rax");                                        // value_lo = boxed Mixed pointer
     emitter.instruction("mov rdi, QWORD PTR [rbp - 48]");                       // hash table pointer
@@ -122,7 +125,7 @@ fn emit_array_fill_assoc_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsi, QWORD PTR [rbp - 56]");                       // key_lo = start + i
     emitter.instruction("mov rdx, -1");                                         // key_hi = -1 marks an integer key
     emitter.instruction("mov r8, 0");                                           // value_hi = 0 (the boxed pointer uses only the low word)
-    emitter.instruction("mov r9, 7");                                           // value_tag 7 = Mixed
+    elephc_memoir::emit_load_value_tag(emitter, "r9", elephc_memoir::ValueTag::MIXED);                                           // value_tag 7 = Mixed
     emitter.instruction("call __rt_hash_set");                                  // insert; rax = hash table pointer (may have been reallocated)
     emitter.instruction("mov QWORD PTR [rbp - 48], rax");                       // save the possibly-reallocated hash table pointer
 

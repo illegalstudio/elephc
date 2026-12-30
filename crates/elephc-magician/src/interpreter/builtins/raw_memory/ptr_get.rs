@@ -5,11 +5,11 @@
 //! - `crate::interpreter::builtins::hooks`.
 //!
 //! Key details:
-//! - Owns shared pointer read-width handling for read variants.
-
-use std::ptr;
+//! - Memoir owns the physical unaligned read after Magician validates the PHP pointer.
 
 use super::super::super::*;
+
+pub(super) use elephc_memoir::runtime_pointer::RawIntegerWidth as PointerReadWidth;
 
 
 eval_builtin! {
@@ -59,24 +59,6 @@ pub(super) fn eval_pointer_read_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let address = super::ptr::eval_non_null_pointer(pointer, values)?;
-    let value = unsafe {
-        match width {
-            PointerReadWidth::Byte => i64::from(ptr::read_unaligned(address.cast::<u8>())),
-            PointerReadWidth::Half => i64::from(ptr::read_unaligned(address.cast::<u16>())),
-            PointerReadWidth::Word32 => i64::from(ptr::read_unaligned(address.cast::<u32>())),
-            PointerReadWidth::Word64 => {
-                let word = ptr::read_unaligned(address.cast::<u64>());
-                i64::from_ne_bytes(word.to_ne_bytes())
-            }
-        }
-    };
+    let value = unsafe { elephc_memoir::runtime_pointer::read_integer(address, width) };
     values.int(value)
-}
-
-/// Widths supported by pointer read helpers.
-pub(super) enum PointerReadWidth {
-    Byte,
-    Half,
-    Word32,
-    Word64,
 }
