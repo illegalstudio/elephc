@@ -269,9 +269,16 @@ fn emit_mixed_array_set_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #0");                                          // integer keys have no high payload
     emitter.instruction("b __rt_mixed_array_set_spl_fixed_box_key");            // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_spl_fixed_null_key");
-    emitter.instruction("mov x0, #8");                                          // runtime tag 8 represents PHP null
-    emitter.instruction("mov x1, #0");                                          // null has no low payload
-    emitter.instruction("mov x2, #0");                                          // null has no high payload
+    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the owned boxed value consumed by the rejected append
+    emitter.instruction("bl __rt_decref_mixed");                                // release it before constructing the Error
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #80");                                     // release the setter frame before throwing
+    crate::codegen_support::runtime::arrays::value_error::emit_throw_static_message_aarch64(
+        emitter,
+        "_spl_error_class_id",
+        "_spl_fixed_append_unsupported_msg",
+        SPL_FIXED_APPEND_UNSUPPORTED_MSG_LEN,
+    );
     emitter.label("__rt_mixed_array_set_spl_fixed_box_key");
     emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed ArrayAccess offset
     emitter.instruction("mov x1, x0");                                          // pass boxed offset as argument 1
@@ -604,9 +611,16 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor esi, esi");                                        // integer keys have no high payload
     emitter.instruction("jmp __rt_mixed_array_set_spl_fixed_box_key");          // integer offsets use the common boxing call
     emitter.label("__rt_mixed_array_set_spl_fixed_null_key");
-    emitter.instruction("mov rax, 8");                                          // runtime tag 8 represents PHP null
-    emitter.instruction("xor edi, edi");                                        // null has no low payload
-    emitter.instruction("xor esi, esi");                                        // null has no high payload
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the owned boxed value consumed by the rejected append
+    emitter.instruction("call __rt_decref_mixed");                              // release it before constructing the Error
+    emitter.instruction("mov rsp, rbp");                                        // release the setter frame before throwing
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    crate::codegen_support::runtime::arrays::value_error::emit_throw_static_message_x86_64(
+        emitter,
+        "_spl_error_class_id",
+        "_spl_fixed_append_unsupported_msg",
+        SPL_FIXED_APPEND_UNSUPPORTED_MSG_LEN,
+    );
     emitter.label("__rt_mixed_array_set_spl_fixed_box_key");
     emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed ArrayAccess offset
     emitter.instruction("mov rsi, rax");                                        // pass boxed offset as argument 1
@@ -731,6 +745,8 @@ fn emit_mixed_array_set_x86_64(emitter: &mut Emitter) {
 
 const STRING_OFFSET_TYPE_ERROR_MSG_LEN: usize =
     "Cannot access offset of type string on string".len();
+const SPL_FIXED_APPEND_UNSUPPORTED_MSG_LEN: usize =
+    "[] operator not supported for SplFixedArray".len();
 
 /// Emits the ARM64 string-payload arm of `__rt_mixed_array_set`: PHP's `$s[$i] = $v` when `$s`
 /// is a boxed Mixed cell holding a string (a `mixed` parameter, a `global`, or a string local

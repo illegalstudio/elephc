@@ -1205,6 +1205,10 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_spl_fixed_offset_type_suffix", " on SplFixedArray"),
         ("_spl_fixed_offset_range_msg", "Index invalid or out of range"),
         (
+            "_spl_fixed_append_unsupported_msg",
+            "[] operator not supported for SplFixedArray",
+        ),
+        (
             "_spl_fixed_from_array_keys_msg",
             "array must contain only positive integer keys",
         ),
