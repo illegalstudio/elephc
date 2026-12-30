@@ -132,8 +132,10 @@ pub(super) fn stabilize_loop_storage(
             _ => None,
         }
     };
+    let raw_int_elements = super::super::loop_storage::raw_int_static_elements(
+        body, update, &evidence.values, &snapshot, &shared.borrow().static_local_names);
     let objects = super::super::loop_storage::ObjectRelations {
-        is_a: &object_is_a, common: &object_common,
+        is_a: &object_is_a, common: &object_common, raw_int_elements: &raw_int_elements,
     };
     let analysis = super::super::loop_storage::analyze_loop_storage(body, update, condition,
         &snapshot, packed_counter, &tagged_integer_locals, &promotable_candidates,
@@ -229,10 +231,6 @@ pub(super) fn stabilize_loop_storage(
         }
     }
     let mut contracts = analysis.contracts;
-    // A static array of raw ints keeps the storage its initializer gave it: the next call reads it
-    // with that type, and lowering stores ints into it (`lower_local_assignment_value`).
-    contracts.retain(|(name, _)| !(checker.static_local_names.contains(name)
-        && snapshot.get(name).is_some_and(|ty| crate::types::checker::raw_int_array_depth(ty) > 0)));
     // The scalar slot cannot hold that `null`, so the loop head boxes the local, as it does for
     // one that enters holding `null`. A local narrowed from nullable storage already has room for it.
     nullable_scalars.retain(|name| !narrowed.contains(name)

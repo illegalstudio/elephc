@@ -64,33 +64,11 @@ fn with_raw_int_elements<R>(
 ) -> R {
     let outer = ctx.raw_int_elements.len();
     if depth > 0 {
-        collect_literal_element_spans(value, depth, &mut ctx.raw_int_elements);
+        crate::types::checker::collect_literal_element_spans(value, depth, &mut ctx.raw_int_elements);
     }
     let lowered = lower(ctx);
     ctx.raw_int_elements.truncate(outer);
     lowered
-}
-
-/// Collects the spans of the elements `depth` array levels into a literal, and of the branches they
-/// choose from. An array literal elsewhere, such as in a call's argument, keeps its usual storage.
-fn collect_literal_element_spans(value: &Expr, depth: usize, spans: &mut Vec<Span>) {
-    if depth == 0 {
-        spans.push(value.span);
-    }
-    for arm in crate::types::checker::branch_arms(value) {
-        collect_literal_element_spans(arm, depth, spans);
-    }
-    if depth == 0 {
-        return;
-    }
-    let items: Vec<&Expr> = match &value.kind {
-        ExprKind::ArrayLiteral(items) => items.iter().collect(),
-        ExprKind::ArrayLiteralAssoc(pairs) => pairs.iter().map(|(_, item)| item).collect(),
-        _ => return,
-    };
-    for item in items {
-        collect_literal_element_spans(item, depth - 1, spans);
-    }
 }
 
 /// Lowers a plain PHP local assignment.

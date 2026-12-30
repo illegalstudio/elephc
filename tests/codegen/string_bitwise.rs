@@ -459,3 +459,35 @@ $a = new A; echo $a->f(7, 3), $a->rows[0][0] + 1, "\n";
     );
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
+
+/// Element writes of a bitwise result in a loop: a static int array stores the int, and a static
+/// property that holds an untyped array releases the box it copied from.
+#[test]
+fn test_loop_element_writes_of_bitwise_results() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class P { public static $s = [0]; }
+function f(mixed $m, mixed $n, int $i, bool $c): void {
+    static $q = [0];
+    for ($j = 0; $j < 2; $j++) { $q = [$i ^ $j]; $q[0] = $m | $n; echo json_encode($q); $q[0] = $c ? $m & $n : 5; }
+    echo json_encode($q), "\n";
+}
+f(12, 10, 1, true); f(7, 2, 3, false);
+function p(mixed $m, mixed $n, array $a): void {
+    for ($j = 0; $j < 2; $j++) { P::$s = $a; P::$s[0] = $m | $n; P::$s[1] = $m; }
+    echo json_encode(P::$s), "\n";
+}
+p(12, 10, [1, 2]); p("a", "b", ["x", 1]);
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "[14][14][8]\n",
+            "[7][7][5]\n",
+            "[14,12]\n",
+            "[\"c\",\"a\"]\n",
+        )
+    );
+}

@@ -232,6 +232,12 @@ pub(super) fn lower_static_property_array_push(
             Some(span),
         );
         store_static_property(ctx, receiver, property, property_value.value, span);
+        // The element is stored boxed or as the payload in the box, never as this box itself.
+        if matches!(ctx.builder.value_php_type(value.value).codegen_repr(), PhpType::Mixed)
+            && ctx.value_is_owning_temporary(value)
+        {
+            crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+        }
         return;
     }
 
@@ -585,6 +591,12 @@ pub(crate) fn lower_static_property_array_assign_with_diagnosed_key(
     );
     crate::ir_lower::expr::unpin_in_flight_owners(ctx, index_pins, span);
     release_persisted_string_operand(ctx, index, span);
+    // The write takes its own reference to a box, so an owned one is retired here.
+    if matches!(ctx.builder.value_php_type(value.value).codegen_repr(), PhpType::Mixed)
+        && ctx.value_is_owning_temporary(value)
+    {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+    }
 }
 
 /// Binds mixed-element static storage through a hash-aware relocating write alias.
