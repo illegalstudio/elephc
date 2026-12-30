@@ -406,7 +406,7 @@ impl Checker {
     /// `function grow($arr) { … ; return $arr; }` called as `$arr = grow($arr);` would record
     /// `mixed`, the caller's local would become `mixed`, the next call would re-specialize the
     /// parameter to `mixed`, and `array_push($arr, …)` inside the body would stop type-checking.
-    pub(super) fn widen_dynamic_only_passthrough_returns(&mut self) {
+    pub(in crate::types::checker) fn widen_dynamic_only_passthrough_returns(&mut self) {
         let candidates: Vec<String> = self
             .fn_decls
             .keys()

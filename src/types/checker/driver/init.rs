@@ -80,6 +80,7 @@ impl Checker {
             in_flight_variadic_tails: HashMap::new(),
             function_return_readers: HashMap::new(),
             placeholder_return_readers: HashMap::new(),
+            storage_reads: Default::default(),
             stale_in_flight_return_readers: HashSet::new(),
             class_children_index: None,
             method_impl_users_index: None,

@@ -1,6 +1,7 @@
 //! Purpose:
 //! Regression tests for untyped properties and `static` locals whose default is a scalar and
 //! which later hold a value of another type: PHP declares no type there, so nothing is cast.
+//! Also covers functions whose inferred return reads such a property.
 //!
 //! Called from:
 //! - `cargo test` through Rust's test harness.
@@ -132,5 +133,102 @@ function g(string $v) { static $s = "a"; $r = $s; $s = $v; return $r; }
 g("b" . $argc); var_dump(g("c"));
 "#,
         "int(5)\nstring(2) \"b1\"\n",
+    );
+}
+
+/// A function checked before a method widens the property returns the stored value, also through a
+/// subclass writer, a redeclared default, an untyped receiver and recursion.
+#[test]
+fn test_function_return_follows_property_widened_by_a_method() {
+    assert_clean_output(
+        r#"<?php
+class P { public $i = 1; function set(string $v) { $this->i = $v; } }
+class Q extends P { function put(mixed $v) { $this->i = $v; } }
+class R extends P { public $i = 7; }
+function rd(P $p) { return $p->i; }
+function untyped($p) { $x = $p->i; return $x; }
+function rec(P $p, int $n) { if ($n > 0) { return rec($p, $n - 1); } return $p->i; }
+$p = new P; $q = new Q; $r = new R;
+var_dump(rd($p), rd($q), rd($r));
+$p->set("z" . $argc); $q->put([$argc]); $r->set("r" . $argc);
+var_dump(rd($p), rd($q), rd($r), untyped($p), rec($r, 3));
+"#,
+        "int(1)\nint(1)\nint(7)\nstring(2) \"z1\"\narray(1) {\n  [0]=>\n  int(1)\n}\nstring(2) \"r1\"\nstring(2) \"z1\"\nstring(2) \"r1\"\n",
+    );
+}
+
+/// A store in a later function widens what earlier functions return from a property, a static
+/// property and the methods that read them.
+#[test]
+fn test_function_return_follows_storage_widened_by_a_function() {
+    assert_clean_output(
+        r#"<?php
+class P {
+    public $i = 1; public static $k = 1;
+    function get() { return $this->i; }
+    static function sget() { return self::$k; }
+}
+function rd(P $p) { return $p->i; }
+function rs() { return P::$k; }
+function viaGet(P $p) { return $p->get(); }
+function viaStatic() { return P::sget(); }
+$p = new P;
+var_dump(rd($p), rs(), viaGet($p), viaStatic());
+function wr(P $p, mixed $v) { $p->i = $v; P::$k = $v; }
+wr($p, 2.5);
+var_dump(rd($p), rs(), viaGet($p), viaStatic());
+wr($p, "s" . $argc);
+var_dump(rd($p), rs(), viaGet($p), viaStatic());
+"#,
+        "int(1)\nint(1)\nint(1)\nint(1)\nfloat(2.5)\nfloat(2.5)\nfloat(2.5)\nfloat(2.5)\nstring(2) \"s1\"\nstring(2) \"s1\"\nstring(2) \"s1\"\nstring(2) \"s1\"\n",
+    );
+}
+
+/// The wider return reaches callers, methods, an untyped parameter and a second property that
+/// stores it.
+#[test]
+fn test_widened_property_return_reaches_transitive_readers() {
+    assert_clean_output(
+        r#"<?php
+class P { public $i = 1; public $j = 1; public $l = 1; function getL() { return $this->l; } }
+class U { function relay(P $p) { return outer($p); } }
+function rd(P $p) { return $p->i; }
+function outer(P $p) { return rd($p); }
+function same($v) { return $v; }
+function passed(P $p) { return same($p->i); }
+function copy1(P $p) { $p->j = outer($p); }
+function rj(P $p) { return $p->j; }
+$p = new P; $u = new U;
+copy1($p); $p->l = rj($p);
+var_dump(outer($p), $u->relay($p), passed($p), rj($p), $p->getL());
+function wr(P $p, mixed $v) { $p->i = $v; }
+wr($p, "t" . $argc);
+copy1($p); $p->l = rj($p);
+var_dump(outer($p), $u->relay($p), passed($p), rj($p), $p->getL());
+"#,
+        "int(1)\nint(1)\nint(1)\nint(1)\nint(1)\nstring(2) \"t1\"\nstring(2) \"t1\"\nstring(2) \"t1\"\nstring(2) \"t1\"\nstring(2) \"t1\"\n",
+    );
+}
+
+/// First-class callables, callbacks and closures read the wider return, a declared `int` return
+/// still checks, and values overwritten in a loop are released.
+#[test]
+fn test_widened_property_return_reaches_callable_paths() {
+    assert_clean_output(
+        r#"<?php
+class P { public $i = 1; public $n; function set(mixed $v) { $this->i = $v; } }
+function rd(P $p) { return $p->i; }
+function typed(P $p): int { return $p->i; }
+function rn(P $p) { return $p->n; }
+function lazy(P $p) { return function () use ($p) { return $p->i; }; }
+$p = new P; $first = rd(...);
+var_dump(typed($p), rn($p));
+$p->set("c" . $argc);
+$p->n = "n" . $argc;
+var_dump($first($p), array_map('rd', [$p, $p]), call_user_func('rd', $p), lazy($p)(), rn($p));
+for ($n = 0; $n < 3; $n++) { $p->set("k" . $n); echo rd($p), "\n"; }
+$p->set(9); var_dump(typed($p), rd($p) + 1);
+"#,
+        "int(1)\nNULL\nstring(2) \"c1\"\narray(2) {\n  [0]=>\n  string(2) \"c1\"\n  [1]=>\n  string(2) \"c1\"\n}\nstring(2) \"c1\"\nstring(2) \"c1\"\nstring(2) \"n1\"\nk0\nk1\nk2\nint(9)\nint(10)\n",
     );
 }

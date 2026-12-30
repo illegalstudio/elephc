@@ -4,6 +4,7 @@
 //! Called from:
 //! - `crate::types::checker::functions::resolution::{call, specialization, signature}`.
 //! - `crate::types::checker::driver::functions` for include variant groups.
+//! - `crate::types::checker::storage_readers` for functions that read widened class storage.
 //!
 //! Key details:
 //! - A later call can re-specialize a function and change its inferred return type. A caller that
@@ -117,6 +118,55 @@ impl Checker {
             }
         }
         self.require_rewalked_variants_agree(&walks)
+    }
+
+    /// Walks `stale` functions again from their stored parameter types, then the readers of every
+    /// function whose return type changed, and returns whether any return did.
+    ///
+    /// Unlike `rewalk_return_readers`, a failed walk restores the previous signature: these
+    /// functions already checked, and a store elsewhere must not refuse them.
+    pub(in crate::types::checker) fn refresh_function_signatures(
+        &mut self,
+        stale: BTreeSet<String>,
+    ) -> Result<bool, CompileError> {
+        let mut walks: HashMap<String, usize> = HashMap::new();
+        let mut returns_changed = false;
+        let mut pending = vec![stale];
+        while let Some(names) = pending.pop() {
+            for name in names {
+                if !self.completed_function_signatures.contains(&name) {
+                    continue;
+                }
+                let (Some(decl), Some(sig)) =
+                    (self.fn_decls.get(&name).cloned(), self.functions.get(&name).cloned())
+                else {
+                    continue;
+                };
+                let spent = walks.entry(name.clone()).or_default();
+                if *spent == MAX_READER_WALKS {
+                    continue;
+                }
+                *spent += 1;
+                let previous = sig.return_type.clone();
+                match self.resolve_function_signature(&name, &decl, sig.params.clone()) {
+                    Ok(refreshed) if refreshed != previous => {
+                        returns_changed = true;
+                        for group in self.republish_groups_of_variant(&name) {
+                            pending.push(self.return_readers_of(&group));
+                        }
+                        pending.push(self.return_readers_of(&name));
+                    }
+                    Ok(_) => {}
+                    Err(_) => {
+                        self.failed_function_body_errors.remove(&name);
+                        self.publish_function_signature(name.clone(), sig);
+                        self.completed_function_signatures.insert(name);
+                    }
+                }
+            }
+        }
+        self.require_rewalked_variants_agree(&walks)?;
+        Ok(returns_changed)
     }
 
     /// Refuses a completed include group whose variants no longer share one signature after the

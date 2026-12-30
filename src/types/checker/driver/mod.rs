@@ -52,6 +52,10 @@ use super::schema::{
 use super::yield_validation::validate_yield_contexts;
 use super::{CheckOptions, Checker};
 
+/// Times the final top-level pass may be repeated because it widened storage a function or method
+/// reads. Each repetition starts from wider storage, so one is normally enough.
+const MAX_FINAL_TOP_LEVEL_REPEATS: usize = 3;
+
 mod constants;
 mod declaration_metadata;
 mod externs;
@@ -664,12 +668,27 @@ fn check_types_pass(
     // into method-checkable units here — their signatures already live in `checker.classes`.
     let mut methods_to_check = flattened_classes.clone();
     methods_to_check.extend(flatten_enum_methods(program, &flattened_enums));
-    checker.type_check_methods_until_stable(&methods_to_check, &mut errors)?;
+    let mut method_errors = Vec::new();
+    checker.type_check_methods_until_stable(&methods_to_check, &mut method_errors)?;
+    // A function walked before a later store widened a property still returns the old type.
+    checker.settle_storage_readers(&methods_to_check, &mut method_errors, &mut errors)?;
     patch_builtin_spl_storage_signatures(&mut checker);
     apply_implicit_stringable_interfaces(&mut checker.classes);
     let failed_body_errors = checker.recheck_failed_function_bodies(&initial_top_level_errors);
 
-    let (final_global_env, final_top_level_errors) = checker.check_top_level_program(program);
+    let (mut final_global_env, mut final_top_level_errors) =
+        checker.check_top_level_program(program);
+    // The final pass can itself widen a property, from a function return that settled above. Its
+    // environment and errors have to come from a pass that read settled returns.
+    for _ in 0..MAX_FINAL_TOP_LEVEL_REPEATS {
+        if !checker.settle_storage_readers(&methods_to_check, &mut method_errors, &mut errors)? {
+            break;
+        }
+        patch_builtin_spl_storage_signatures(&mut checker);
+        apply_implicit_stringable_interfaces(&mut checker.classes);
+        (final_global_env, final_top_level_errors) = checker.check_top_level_program(program);
+    }
+    errors.extend(method_errors);
     for (initial_errors, final_errors) in initial_top_level_errors
         .into_iter()
         .zip(final_top_level_errors.into_iter())

@@ -95,6 +95,7 @@ impl Checker {
         self.completed_function_signatures.remove(name);
         // This walk replaces whatever a previous failed walk of the body recorded.
         self.failed_function_body_errors.remove(name);
+        self.forget_storage_reads(Some(name));
         // A first-call resolution builds `param_types` from the declaration or the call site;
         // normalize it before the body and its callers share one ABI contract. Only the
         // injected fileinfo prelude widens: a userland function that happens to be named

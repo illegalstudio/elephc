@@ -701,6 +701,7 @@ impl Checker {
             args,
             expr.span,
         )?;
+        self.record_method_return_read(class_name, &method_key);
         let late_static_return_type = self
             .instance_method_late_static_return(class_name, &method_key)
             .map(|return_type| {
@@ -1380,6 +1381,7 @@ impl Checker {
                 .check_enum_static_call(&enum_info, class_name, method, args, env, expr.span);
         }
         let method_key = php_symbol_key(method);
+        self.record_method_return_read(class_name, &method_key);
         let late_static_receiver_type = if parent_call {
             self.current_class
                 .clone()

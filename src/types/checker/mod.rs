@@ -57,6 +57,7 @@ mod array_layout_changes;
 pub(crate) mod null_probe;
 mod schema;
 mod static_local_storage;
+mod storage_readers;
 mod stmt_check;
 mod type_compat;
 /// yield_validation
@@ -218,6 +219,10 @@ pub(crate) struct Checker {
     /// before its signature was complete, keyed by callee. They are walked again when the
     /// completed return is another type.
     pub placeholder_return_readers: HashMap<String, BTreeSet<String>>,
+    /// Class storage and inferred method returns each body read, with the types it read. A
+    /// function whose reads changed since is walked again (`storage_readers`). Interior mutability
+    /// lets the shared-reference property lookup record.
+    pub storage_reads: std::cell::RefCell<storage_readers::StorageReads>,
     /// Functions that read a return which changed while their own body was being walked.
     pub stale_in_flight_return_readers: HashSet<String>,
     /// Direct subclasses of every class, keyed by parent name, plus the `classes.len()` it was

@@ -383,6 +383,14 @@ value fits it unchanged (`Checker::type_contains_values`, which does not count P
   widens, so reads above the store see it too. `CheckResult::widened_static_locals` tells EIR lowering
   to box the static from its initializer.
 
+An inferred return type depends on that storage. `function rd(P $p) { return $p->i; }` can be walked
+before the store that widens `P::$i`, so `src/types/checker/storage_readers.rs` records the type of
+every property, static property and inferred method return a body reads. After the method pass, and
+again after the final top-level pass, `settle_storage_readers()` walks each function whose recorded
+types are no longer current, then the callers of every return that changed, then the methods. The
+top-level pass is repeated when its own stores made a reader stale. A repeated walk that fails keeps
+the function's previous signature.
+
 ### Element value views
 
 A value can be one type to the checker and a boxed `Mixed` cell to EIR. The

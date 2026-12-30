@@ -12,6 +12,7 @@ use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind, StaticReceiver};
 use crate::types::{PhpType, TypeEnv};
 
+use super::super::super::storage_readers::StorageRead;
 use super::super::super::Checker;
 
 impl Checker {
@@ -320,6 +321,7 @@ impl Checker {
                     .unwrap_or(class_name);
                 if !self.can_access_member(declaring_class, visibility) {
                     if let Some(getter) = class_info.methods.get("__get") {
+                        self.record_method_return_read(class_name, "__get");
                         // Inaccessible declared properties use the same magic read as missing ones.
                         return Ok(getter.return_type.clone());
                     }
@@ -340,6 +342,13 @@ impl Checker {
                 return Ok(ty);
             }
             if let Some((_, (_, ty))) = class_info.visible_property(property) {
+                self.record_storage_read(
+                    StorageRead::Property {
+                        class: class_name.to_string(),
+                        name: property.to_string(),
+                    },
+                    ty,
+                );
                 return Ok(ty.clone());
             }
             if super::super::super::scope_dynamic_storage::magic_set_reentry_property_is_readable(
@@ -361,6 +370,7 @@ impl Checker {
                 {
                     return Ok(PhpType::Mixed);
                 }
+                self.record_method_return_read(class_name, "__get");
                 return Ok(sig.return_type.clone());
             }
             if class_info.allow_dynamic_properties {
@@ -575,7 +585,14 @@ impl Checker {
             .static_properties
             .iter()
             .find(|(name, _)| name == property)
-            .map(|(_, ty)| ty.clone())
+            .map(|(_, ty)| {
+                let read = StorageRead::StaticProperty {
+                    class: class_name.clone(),
+                    name: property.to_string(),
+                };
+                self.record_storage_read(read, ty);
+                ty.clone()
+            })
             .ok_or_else(|| {
                 CompileError::new(
                     expr.span,

@@ -117,6 +117,7 @@ impl Checker {
         let mut method_passes_remaining = (flattened_classes.len().max(1) * 2) + 1;
         loop {
             self.method_property_refinements = Some(std::collections::HashSet::new());
+            self.forget_storage_reads(None);
             let classes_before_pass = self.classes.clone();
             // A pass that denies a method local the promotable `?int` read view needs another
             // pass, whose walk then keeps that local's reads `mixed`.
