@@ -561,22 +561,27 @@ fn infer_array_literal_element_storage(
 }
 
 /// Returns the storage of an expression that takes its operand's type
-/// (`types::checker::follows_numeric_operand`).
-///
-/// A result that may be null has no tagged slot in a literal, which boxes it.
+/// (`types::checker::follows_numeric_operand`), by the rule lowering applies: int operands keep a
+/// raw int slot.
 fn numeric_operand_storage_type(
     expr: &Expr,
     env: &TypeEnv,
     infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
 ) -> PhpType {
+    let operands: Vec<&Expr> = match &expr.kind {
+        ExprKind::Negate(inner) => vec![inner.as_ref()],
+        ExprKind::BinaryOp { left, right, .. } => vec![left.as_ref(), right.as_ref()],
+        // A step may box the local it reads from, so its value is not proven to be a raw int.
+        _ => Vec::new(),
+    };
+    if !operands.is_empty() && operands.into_iter().all(|operand| matches!(
+        infer_value(operand, env).map(|ty| ty.codegen_repr()),
+        Some(PhpType::Int | PhpType::Bool | PhpType::TaggedScalar)
+    )) {
+        return PhpType::Int;
+    }
     match infer_value(expr, env).map(|ty| ty.codegen_repr()) {
-        // The value `$x++` gives back is read from a local whose storage the step itself boxes.
-        Some(PhpType::Int)
-            if matches!(expr.kind, ExprKind::PostIncrement(_) | ExprKind::PostDecrement(_)) =>
-        {
-            PhpType::Mixed
-        }
-        Some(ty @ (PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)) => ty,
+        Some(ty @ (PhpType::Float | PhpType::Str | PhpType::Bool)) => ty,
         _ => PhpType::Mixed,
     }
 }
@@ -1915,7 +1920,7 @@ mod tests {
     }
 
     /// `-$x`, `+$x` and `$x--` take the operand's storage, alone and as a branch arm, where the
-    /// syntactic answer is `int`. An int local that `--` may overflow is boxed.
+    /// syntactic answer is `int`. The local `--` steps may be boxed, so its value is as well.
     #[test]
     fn numeric_operand_elements_follow_the_environment() {
         let env = TypeEnv::from([
@@ -1936,8 +1941,9 @@ mod tests {
             else_expr: Box::new(Expr::int_lit(1)),
         }, Span::dummy());
         // The checker's answer for each operand.
-        let mut infer = |expr: &Expr, _: &TypeEnv| match &expr.kind {
-            ExprKind::PostDecrement(_) => Some(PhpType::Int),
+        let mut infer = |expr: &Expr, env: &TypeEnv| match &expr.kind {
+            ExprKind::Variable(name) => env.get(name).cloned(),
+            ExprKind::PostDecrement(_) | ExprKind::IntLiteral(_) => Some(PhpType::Int),
             ExprKind::BinaryOp { right, .. } if matches!(&right.kind, ExprKind::Variable(name) if name == "num") => {
                 Some(PhpType::Int)
             }
@@ -1946,6 +1952,7 @@ mod tests {
         let post = Expr::new(ExprKind::PostDecrement("num".to_string()), Span::dummy());
         for (item, expected) in [
             (negated("mix"), PhpType::Mixed),
+            (negated("num"), PhpType::Int),
             (plus("mix"), PhpType::Mixed),
             (branch, PhpType::Mixed),
             (post, PhpType::Mixed),

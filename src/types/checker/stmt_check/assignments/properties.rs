@@ -748,39 +748,6 @@ pub(super) fn refined_untyped_property_assignment_type(
     definitely_initialized: bool,
     already_refined_in_pass: bool,
 ) -> Option<PhpType> {
-    untyped_property_storage_after_write(
-        checker, current, val_ty, definitely_initialized, already_refined_in_pass,
-    )
-    .map(box_numeric_union_elements)
-    .filter(|refined| refined != current)
-}
-
-/// Boxes the elements of an `array<int|float>`, which `[$i++, $i]` and `[-$i]` give the checker:
-/// lowering stores them as `mixed` cells, and the slot has to name the same storage. Nested arrays
-/// follow the same rule.
-fn box_numeric_union_elements(ty: PhpType) -> PhpType {
-    let boxed = |element: Box<PhpType>| {
-        Box::new(if element.is_int_float_union() {
-            PhpType::Mixed
-        } else {
-            box_numeric_union_elements(*element)
-        })
-    };
-    match ty {
-        PhpType::Array(element) => PhpType::Array(boxed(element)),
-        PhpType::AssocArray { key, value } => PhpType::AssocArray { key, value: boxed(value) },
-        other => other,
-    }
-}
-
-/// Applies the rules of [`refined_untyped_property_assignment_type`] to one write.
-fn untyped_property_storage_after_write(
-    checker: &Checker,
-    current: &PhpType,
-    val_ty: &PhpType,
-    definitely_initialized: bool,
-    already_refined_in_pass: bool,
-) -> Option<PhpType> {
     match current {
         PhpType::Void => {
             if *val_ty == PhpType::Void {
@@ -830,14 +797,6 @@ fn untyped_property_storage_after_write(
             if is_empty_array_placeholder(val_ty) && Checker::is_generic_array_hint(current) {
                 return None;
             }
-            // Narrowing `array<mixed>` to the `array<int>` of a later `[7]` would leave the earlier
-            // writer without a slot that fits, so both share a boxed array. A hash of boxed values
-            // takes concrete ones as they are, but not nested arrays of another storage.
-            let takes_concrete_values = matches!(current, PhpType::AssocArray { value, .. }
-                if value.codegen_repr() == PhpType::Mixed);
-            if !takes_concrete_values && needs_boxed_array_slot(val_ty, current) {
-                return Some(PhpType::php_array());
-            }
             let refined_ty = Checker::specialize_generic_array_hint(current, val_ty);
             if refined_ty != *current {
                 return Some(refined_ty);
@@ -856,29 +815,8 @@ fn untyped_property_storage_after_write(
             {
                 return Some(val_ty.clone());
             }
-            // `array<int>` accepts `array<mixed>` as a PHP type, but its slot cannot hold boxed
-            // elements: a later `[$n + 1]` gives `public $p = [0]` the slot of a declared `array`,
-            // which holds any keys and elements and separates nested writes.
-            if needs_boxed_array_slot(current, val_ty) {
-                return Some(PhpType::php_array());
-            }
             (!checker.type_accepts(current, val_ty)).then_some(PhpType::Mixed)
         }
-    }
-}
-
-/// Returns whether an array value holds boxed elements, at any depth, where the slot it is written
-/// to, of the same array kinds, holds concrete ones.
-fn needs_boxed_array_slot(current: &PhpType, val_ty: &PhpType) -> bool {
-    let (slot, value) = match (current, val_ty) {
-        (PhpType::Array(slot), PhpType::Array(value)) => (slot, value),
-        (PhpType::AssocArray { value: slot, .. }, PhpType::AssocArray { value, .. }) => (slot, value),
-        _ => return false,
-    };
-    match (slot.codegen_repr(), value.codegen_repr()) {
-        (PhpType::Mixed, _) => false,
-        (_, PhpType::Mixed) => true,
-        (slot, value) => needs_boxed_array_slot(&slot, &value),
     }
 }
 
@@ -996,9 +934,6 @@ fn update_inherited_property_slot_type(
                 && (info.visible_property_index(property) != Some(slot)
                     || info.property_declaring_classes.get(property) == Some(&declaring_class)
                     || info.properties[slot].1 == old_ty
-                    // A redeclared `[1.5]` shares the slot an inherited method now writes boxed.
-                    || (ty.is_php_array()
-                        && matches!(info.properties[slot].1, PhpType::Array(_) | PhpType::AssocArray { .. }))
                     || matches!(
                         (&ty, &info.properties[slot].1),
                         (PhpType::AssocArray { .. }, PhpType::Array(_) | PhpType::AssocArray { .. })

@@ -664,18 +664,19 @@ fn int_pow_result_fits(base: i64, exponent: i64) -> bool {
     true
 }
 
-/// Returns how many array levels lead to the raw ints a static local of type `ty` stores: 1 for
+/// Returns how many array levels lead to the raw ints a slot of type `ty` stores: 1 for
 /// `static $q = [0]`, 2 for `static $q = [[0]]`, and 0 for storage without raw ints.
 ///
-/// The initializer decides that storage and later calls read it with that type, so an assignment
-/// cannot give it the boxed elements `[-$n]` holds elsewhere.
+/// An `int|float` element, which `$n++` gives the checker, is stored as an int as well.
+/// The initializer of a static local or a property decides that storage, so an assignment cannot
+/// give it the boxed elements `[-$mixed]` holds elsewhere.
 pub fn raw_int_array_depth(ty: &PhpType) -> usize {
     let element = match ty {
         PhpType::Array(element) => element,
         PhpType::AssocArray { value, .. } => value,
         _ => return 0,
     };
-    if **element == PhpType::Int {
+    if **element == PhpType::Int || element.is_int_float_union() {
         return 1;
     }
     match raw_int_array_depth(element) {

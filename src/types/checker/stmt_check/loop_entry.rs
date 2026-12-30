@@ -230,7 +230,7 @@ pub(super) fn stabilize_loop_storage(
     }
     let mut contracts = analysis.contracts;
     // A static array of raw ints keeps the storage its initializer gave it: the next call reads it
-    // with that type, and lowering stores ints into it (`lower_static_array_value`).
+    // with that type, and lowering stores ints into it (`lower_local_assignment_value`).
     contracts.retain(|(name, _)| !(checker.static_local_names.contains(name)
         && snapshot.get(name).is_some_and(|ty| crate::types::checker::raw_int_array_depth(ty) > 0)));
     // The scalar slot cannot hold that `null`, so the loop head boxes the local, as it does for

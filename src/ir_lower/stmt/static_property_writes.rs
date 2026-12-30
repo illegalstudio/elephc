@@ -61,7 +61,7 @@ pub(super) fn lower_static_property_assign(
         }
     }
     let source = match static_property_type(ctx, receiver, property) {
-        Some(slot_ty) => crate::ir_lower::expr::lower_expr_for_destination(ctx, value, &slot_ty),
+        Some(slot_ty) => super::local_assignments::lower_property_assignment_value(ctx, value, &slot_ty),
         None => lower_expr(ctx, value),
     };
     if has_deferred_default_error(ctx, receiver) {

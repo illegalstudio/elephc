@@ -213,7 +213,7 @@ fn lower_ordinary_assignment_expr(
         .and_then(|_| callable_array.as_ref().map(|assignment| assignment.value))
         .or_else(|| assigned_name.and_then(|name| lower_closure_for_assignment(ctx, name, value)))
         .unwrap_or_else(|| match assigned_name {
-            Some(name) => crate::ir_lower::stmt::lower_static_array_value(ctx, name, value),
+            Some(name) => crate::ir_lower::stmt::lower_local_assignment_value(ctx, name, value),
             None => lower_expr(ctx, value),
         });
     let mut result = lowered;

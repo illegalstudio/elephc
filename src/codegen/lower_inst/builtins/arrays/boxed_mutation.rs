@@ -272,34 +272,6 @@ pub(super) fn lower_boxed_array_sort(
     Ok(())
 }
 
-/// Shuffles a boxed array, list or hash, by relinking its hash form and renumbering the keys.
-///
-/// The entries keep their payloads and reference cells, as in the shuffle of a concrete hash.
-pub(super) fn lower_boxed_array_shuffle(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    array: ValueId,
-) -> Result<()> {
-    prepare_boxed_array_receiver(ctx, array, "shuffle")?;
-    let arg0 = abi::int_arg_reg_name(ctx.emitter.target, 0);
-    let result = abi::int_result_reg(ctx.emitter);
-    ctx.load_value_to_reg(array, arg0)?;
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_cell_promote_to_hash");
-    require_valid_array_result(ctx, "shuffle");
-    // Publishing the random functions uses scratch registers, so the table is loaded after it.
-    crate::codegen::random::publish_elephc_random_function_pointers(ctx.emitter);
-    load_boxed_hash_payload(ctx, array)?;
-    abi::emit_reg_move(ctx.emitter, arg0, result);
-    abi::emit_call_label(ctx.emitter, "__rt_hash_shuffle_links");
-    load_boxed_hash_payload(ctx, array)?;
-    abi::emit_call_label(ctx.emitter, "__rt_hash_reindex_dense");
-    abi::emit_push_reg(ctx.emitter, result);
-    install_boxed_array_payload(ctx, array, 5)?;
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
-    abi::emit_load_int_immediate(ctx.emitter, result, 1);
-    store_if_result(ctx, inst)
-}
-
 /// Promotes the published unique cell to hash storage and relinks keys without moving values.
 pub(super) fn lower_boxed_array_key_sort(
     ctx: &mut FunctionContext<'_>,
