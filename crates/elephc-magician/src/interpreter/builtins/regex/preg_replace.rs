@@ -58,16 +58,24 @@ pub(in crate::interpreter) fn eval_preg_replace_result(
             values,
         );
     }
-    if !replacement_array && replacement_tag != EVAL_TAG_STRING {
-        let given = eval_given_type_name(replacement, context, values)?;
-        return eval_throw_type_error(
-            &format!(
-                "preg_replace(): Argument #2 ($replacement) must be of type array|string, {given} given"
-            ),
-            context,
-            values,
-        );
-    }
+    // php-src's weak mode coerces a scalar replacement to string; only non-scalars
+    // (objects, resources, arrays handled above) raise the TypeError.
+    let replacement = if !replacement_array && replacement_tag != EVAL_TAG_STRING {
+        if matches!(replacement_tag, EVAL_TAG_INT | EVAL_TAG_FLOAT | EVAL_TAG_BOOL) {
+            values.cast_string(replacement)?
+        } else {
+            let given = eval_given_type_name(replacement, context, values)?;
+            return eval_throw_type_error(
+                &format!(
+                    "preg_replace(): Argument #2 ($replacement) must be of type array|string, {given} given"
+                ),
+                context,
+                values,
+            );
+        }
+    } else {
+        replacement
+    };
     if is_eval_array_tag(values.type_tag(subject)?)? {
         return eval_preg_replace_array_subject(
             pattern,
@@ -107,7 +115,9 @@ fn eval_preg_replace_subject(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     if !pattern_array {
-        let regex = eval_preg_regex(pattern, values)?;
+        let Some(regex) = eval_preg_regex_or_false(pattern, values)? else {
+            return values.null();
+        };
         let replacement = values.string_bytes(replacement)?;
         return eval_preg_replace_one(&regex, &replacement, subject, values);
     }
@@ -118,7 +128,14 @@ fn eval_preg_replace_subject(
         with_eval_value_lease(key, context, values, |key, context, values| {
             let entry = values.array_get(pattern, key)?;
             with_eval_value_lease(entry, context, values, |entry, context, values| {
-                let regex = eval_preg_regex(entry, values)?;
+                // php-src warns and skips a pattern entry that is not a valid regex.
+                if values.type_tag(entry)? != EVAL_TAG_STRING {
+                    return Ok(());
+                }
+                let Some(regex) = eval_preg_regex_or_false(entry, values)? else {
+                    eval_preg_set_last_error(0);
+                    return Ok(());
+                };
                 let replacement = if replacement_array {
                     let replacement_entry = values.array_get(replacement, key)?;
                     let mut bytes = Vec::new();

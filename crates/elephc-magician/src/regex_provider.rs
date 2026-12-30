@@ -159,9 +159,21 @@ mod test_provider {
     const PCRE2_ANCHORED: u32 = 0x80000000;
     const PCRE2_NO_AUTO_CAPTURE: u32 = 0x00002000;
     const PCRE2_UCP: u32 = 0x00020000;
+    const PCRE2_EXTRA_CASELESS_RESTRICT: u32 = 0x00000080;
+    const PCRE2_NEVER_BACKSLASH_C: u32 = 0x00100000;
+    const PCRE2_INFO_ALLOPTIONS: u32 = 0;
+    const PCRE2_INFO_HASBACKSLASHC: u32 = 23;
     const PCRE2_UNGREEDY: u32 = 0x00040000;
     const PCRE2_UTF: u32 = 0x00080000;
     const PCRE2_INFO_CAPTURECOUNT: u32 = 4;
+
+    /// Returns the PCRE2 extra options for private flags, set through a compile context
+    /// like the managed shim's `pcre2_set_compile_extra_options`.
+    fn pcre2_extra_options(flags: u32) -> u32 {
+        let mut extra = 0;
+        if flags & 0x80000 != 0 { extra |= PCRE2_EXTRA_CASELESS_RESTRICT; }
+        extra
+    }
 
     /// Translates engine compile flags into PCRE2 options like the managed shim does.
     fn pcre2_options(flags: u32) -> u32 {
@@ -169,7 +181,7 @@ mod test_provider {
         if flags & 0x0001 != 0 { options |= PCRE2_CASELESS; }
         if flags & 0x0002 != 0 { options |= PCRE2_MULTILINE; }
         if flags & 0x0010 != 0 { options |= PCRE2_DOTALL; }
-        if flags & 0x0040 != 0 { options |= PCRE2_UTF; }
+        if flags & 0x0040 != 0 { options |= PCRE2_UTF | PCRE2_NEVER_BACKSLASH_C; }
         if flags & 0x0400 != 0 { options |= PCRE2_UCP; }
         if flags & 0x0200 != 0 { options |= PCRE2_UNGREEDY; }
         if flags & 0x2000 != 0 { options |= PCRE2_EXTENDED; }
@@ -194,6 +206,12 @@ mod test_provider {
         fn pcre2_match_data_free_8(data: *mut c_void);
         /// Reads one pattern info item (capture count).
         fn pcre2_pattern_info_8(code: *const c_void, what: u32, out: *mut c_void) -> c_int;
+        /// Creates a compile context.
+        fn pcre2_compile_context_create_8(gctx: *mut c_void) -> *mut c_void;
+        /// Releases a compile context.
+        fn pcre2_compile_context_free_8(cctx: *mut c_void);
+        /// Sets extra compile options on a compile context.
+        fn pcre2_set_compile_extra_options_8(cctx: *mut c_void, options: u32) -> c_int;
         /// Executes against the original subject instead of the POSIX wrapper's sliced range.
         fn pcre2_match_8(
             code: *const c_void, subject: *const u8, length: usize, start: usize,
@@ -240,6 +258,17 @@ mod test_provider {
         };
         let mut errorcode: c_int = 0;
         let mut erroroffset: usize = 0;
+        let extra_options = pcre2_extra_options(flags);
+        let cctx = if extra_options != 0 {
+            let cctx = unsafe { pcre2_compile_context_create_8(std::ptr::null_mut()) };
+            if cctx.is_null() {
+                return REG_ESPACE;
+            }
+            unsafe { pcre2_set_compile_extra_options_8(cctx, extra_options) };
+            cctx
+        } else {
+            std::ptr::null_mut()
+        };
         let code = unsafe {
             pcre2_compile_8(
                 pattern.cast(),
@@ -247,9 +276,27 @@ mod test_provider {
                 pcre2_options(flags),
                 &mut errorcode,
                 &mut erroroffset,
-                std::ptr::null_mut(),
+                cctx,
             )
         };
+        if !cctx.is_null() {
+            unsafe { pcre2_compile_context_free_8(cctx) };
+        }
+        // php-src rejects \C under UTF mode even when an in-pattern verb enabled it.
+        if !code.is_null() {
+            let mut has_backslash_c: u32 = 0;
+            let mut all_options: u32 = 0;
+            let reject = unsafe {
+                pcre2_pattern_info_8(code, PCRE2_INFO_HASBACKSLASHC, &mut has_backslash_c as *mut u32 as *mut c_void) >= 0
+                    && has_backslash_c != 0
+                    && pcre2_pattern_info_8(code, PCRE2_INFO_ALLOPTIONS, &mut all_options as *mut u32 as *mut c_void) >= 0
+                    && all_options & PCRE2_UTF != 0
+            };
+            if reject {
+                unsafe { pcre2_code_free_8(code) };
+                return REG_BADPAT;
+            }
+        }
         if code.is_null() {
             return REG_BADPAT;
         }

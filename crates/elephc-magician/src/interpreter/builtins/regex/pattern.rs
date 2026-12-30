@@ -26,6 +26,22 @@ pub(in crate::interpreter) fn eval_preg_regex(
     Regex::compile(&body, modifiers)
 }
 
+/// Compiles one pattern, mapping a compile failure to PHP's `false`-with-`PREG_INTERNAL_ERROR`
+/// outcome instead of propagating a runtime fatal.
+pub(in crate::interpreter) fn eval_preg_regex_or_false(
+    pattern: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<Regex>, EvalStatus> {
+    match eval_preg_regex(pattern, values) {
+        Ok(regex) => Ok(Some(regex)),
+        Err(status) => {
+            eval_preg_set_last_error(EVAL_PREG_INTERNAL_ERROR);
+            let _ = status;
+            Ok(None)
+        }
+    }
+}
+
 /// Splits a PHP delimited regex into body bytes and supported modifiers.
 pub(in crate::interpreter) fn eval_preg_pattern_parts(
     pattern: &[u8],
@@ -184,6 +200,7 @@ fn eval_preg_callback_modifiers(
             b'u' => parsed.unicode = true,
             b'x' => parsed.extended = true,
             b'J' => parsed.dup_names = true,
+            b'r' => parsed.caseless_restrict = true,
             b'S' | b'X' | b' ' | b'\n' | b'\r' => {}
             b'A' | b'D' | b'n' => unsupported = true,
             _ => return Err(EvalPregCallbackPattern::Invalid),
@@ -213,6 +230,7 @@ pub(in crate::interpreter) fn eval_preg_modifiers(
             b'u' => parsed.unicode = true,
             b'x' => parsed.extended = true,
             b'J' => parsed.dup_names = true,
+            b'r' => parsed.caseless_restrict = true,
             b'S' | b'X' | b' ' | b'\n' | b'\r' => {}
             _ => return Err(EvalStatus::RuntimeFatal),
         }

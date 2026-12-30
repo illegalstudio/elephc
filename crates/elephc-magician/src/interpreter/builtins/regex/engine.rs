@@ -34,6 +34,7 @@ const REG_UNGREEDY: c_int = 0x0200;
 const ELEPHC_PCRE2_EXTENDED: c_int = 0x2000;
 /// Private compile flag for the `J` modifier; the shim maps it to `PCRE2_DUPNAMES`.
 const ELEPHC_PCRE2_DUPNAMES: c_int = 0x40000;
+const ELEPHC_PCRE2_CASELESS_RESTRICT: c_int = 0x80000;
 const REG_UCP: c_int = 0x0400;
 const REG_UTF: c_int = 0x0040;
 const REG_NOMATCH: c_int = elephc_builtin_contract::pcre_errors::PCRE2_SHIM_NOMATCH;
@@ -86,6 +87,7 @@ pub(in crate::interpreter) struct EvalPregModifiers {
     pub(in crate::interpreter) unicode: bool,
     pub(in crate::interpreter) extended: bool,
     pub(in crate::interpreter) dup_names: bool,
+    pub(in crate::interpreter) caseless_restrict: bool,
 }
 
 /// A compiled regex plus its registered opaque provider.
@@ -264,6 +266,9 @@ impl EvalPregModifiers {
         }
         if self.dup_names {
             flags |= ELEPHC_PCRE2_DUPNAMES;
+        }
+        if self.caseless_restrict {
+            flags |= ELEPHC_PCRE2_CASELESS_RESTRICT;
         }
         flags
     }

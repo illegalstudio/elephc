@@ -58,6 +58,51 @@ fn eval_preg_replace_callback_result_from_scope(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    let pattern_tag = values.type_tag(pattern)?;
+    if pattern_tag == EVAL_TAG_ARRAY || pattern_tag == EVAL_TAG_ASSOC {
+        // php-src applies each pattern entry in order and skips invalid ones.
+        let subject_tag = values.type_tag(subject)?;
+        if subject_tag == EVAL_TAG_ARRAY || subject_tag == EVAL_TAG_ASSOC {
+            let len = values.array_len(subject)?;
+            let mut result = values.assoc_new(len)?;
+            for position in 0..len {
+                let key = values.array_iter_key(subject, position)?;
+                with_eval_value_lease(key, context, values, |key, context, values| {
+                    let entry = values.array_get(subject, key)?;
+                    with_eval_value_lease(entry, context, values, |entry, context, values| {
+                        let replaced = eval_preg_replace_callback_result_from_scope(
+                            pattern, callback, entry, lexical_scope, context, values,
+                        )?;
+                        result = values.array_set(result, key, replaced)?;
+                        Ok(())
+                    })
+                })?;
+            }
+            return Ok(result);
+        }
+        let mut current = subject;
+        let len = values.array_len(pattern)?;
+        for position in 0..len {
+            let key = values.array_iter_key(pattern, position)?;
+            with_eval_value_lease(key, context, values, |key, context, values| {
+                let entry = values.array_get(pattern, key)?;
+                with_eval_value_lease(entry, context, values, |entry, context, values| {
+                    if matches!(
+                        eval_preg_callback_pattern(entry, values)?,
+                        EvalPregCallbackPattern::Invalid
+                    ) {
+                        return Ok(());
+                    }
+                    let next = eval_preg_replace_callback_result_from_scope(
+                        entry, callback, current, lexical_scope, context, values,
+                    )?;
+                    current = next;
+                    Ok(())
+                })
+            })?;
+        }
+        return Ok(current);
+    }
     let callback = eval_callable_with_optional_scope(callback, context, lexical_scope, values)?;
     callback.with_values(context, values, |callback, context, values| {
         eval_validate_preg_replace_callback(callback, context, values)?;

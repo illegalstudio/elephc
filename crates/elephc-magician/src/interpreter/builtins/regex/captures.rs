@@ -125,6 +125,31 @@ pub(in crate::interpreter) fn eval_preg_offset_value(
 ///
 /// A negative offset counts back from the end and clamps at the subject start. An offset
 /// past the end records `PREG_INTERNAL_ERROR`, as php-src does before returning `false`.
+/// Raises PHP's `ValueError` when a negative `$offset` reaches before the subject start.
+pub(in crate::interpreter) fn eval_preg_check_offset(
+    offset: i64,
+    subject_len: usize,
+    function: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if offset >= 0 {
+        return Ok(());
+    }
+    let before_start = match i64::try_from(subject_len) {
+        Ok(len) => len + offset < 0,
+        Err(_) => true,
+    };
+    if before_start {
+        return eval_throw_builtin_value_error(
+            &format!("{function}(): Argument #5 ($offset) must be greater than the negative subject length"),
+            context,
+            values,
+        );
+    }
+    Ok(())
+}
+
 pub(in crate::interpreter) fn eval_preg_start_offset(offset: i64, subject_len: usize) -> Option<usize> {
     let start = i64::try_from(subject_len).ok().and_then(|len| {
         let start = if offset < 0 { (len + offset).max(0) } else { offset };

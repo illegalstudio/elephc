@@ -52,6 +52,13 @@ pub(in crate::interpreter) fn eval_preg_replace_callback_array_values_result(
         for position in 0..len {
             let key = values.array_iter_key(pattern, position)?;
             with_eval_value_lease(key, context, values, |key, context, values| {
+                if values.type_tag(key)? != EVAL_TAG_STRING {
+                    return eval_throw_type_error(
+                        "preg_replace_callback_array(): Argument #1 ($pattern) must contain only string patterns as keys",
+                        context,
+                        values,
+                    );
+                }
                 let callback = values.array_get(pattern, key)?;
                 with_eval_value_lease(callback, context, values, |callback, context, values| {
                     let next = eval_preg_replace_callback_values_result(
@@ -80,6 +87,13 @@ pub(in crate::interpreter) fn eval_preg_replace_callback_array_values_result(
                 for p in 0..plen {
                     let pkey = values.array_iter_key(pattern, p)?;
                     with_eval_value_lease(pkey, context, values, |pkey, context, values| {
+                        if values.type_tag(pkey)? != EVAL_TAG_STRING {
+                            return eval_throw_type_error(
+                                "preg_replace_callback_array(): Argument #1 ($pattern) must contain only string patterns as keys",
+                                context,
+                                values,
+                            );
+                        }
                         let callback = values.array_get(pattern, pkey)?;
                         with_eval_value_lease(callback, context, values, |callback, context, values| {
                             let next = eval_preg_replace_callback_values_result(
