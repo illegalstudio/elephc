@@ -672,7 +672,7 @@ echo "done\n";
 /// including a read-only php://memory handle (`rb`) being refused.
 #[test]
 fn curl_prelude_writable_check_matches_php_src_mode_test() {
-    let prelude = include_str!("../../../src/curl_prelude.rs");
+    let prelude = include_str!("../../fixtures/preludes/curl.php");
     let start = prelude
         .find("function __elephc_curl_check_stream_option(")
         .expect("prelude defines the stream option check");
