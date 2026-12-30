@@ -42,7 +42,10 @@ pub(super) fn lower_null_coalesce(
         {
             null_coalesce_merge_type(ctx, checker, default)
         }
-        _ => null_coalesce_result_type(ctx, value.value, default),
+        _ => match suppressed_scalar_element_type(ctx, value_expr, value) {
+            Some(element) => null_coalesce_merge_type(ctx, element, default),
+            None => null_coalesce_result_type(ctx, value.value, default),
+        },
     };
     let temp_name = ctx.declare_owned_hidden_temp(result_type.clone());
     let split_initialized = ctx.initialized_slots_snapshot();
@@ -89,6 +92,21 @@ pub(super) fn lower_null_coalesce(
     take_owned_temp(ctx, &temp_name, expr.span)
 }
 
+/// Returns the element type of a `@$a[$k]` that `??` boxed only to see its miss.
+///
+/// The value path holds a present element, so the merge keeps the type the checker gave it.
+fn suppressed_scalar_element_type(
+    ctx: &LoweringContext<'_, '_>, value_expr: &Expr, value: LoweredValue,
+) -> Option<PhpType> {
+    if !crate::types::null_reads::is_suppressed_element_read(value_expr)
+        || ctx.builder.value_php_type(value.value) != PhpType::Mixed
+    {
+        return None;
+    }
+    Some(strip_void_from_union(materialized_expr_type_for_merge(ctx, value_expr)).codegen_repr())
+        .filter(|element| matches!(element, PhpType::Float | PhpType::Bool))
+}
+
 /// Returns true when the value side of `??` assigns through a local that keeps its own slot type
 /// (static or reference-bound), so the reloaded value carries that type rather than the call's.
 ///
@@ -131,6 +149,11 @@ pub(super) fn lower_null_coalesce_value(ctx: &mut LoweringContext<'_, '_>, value
             return lower_array_access_object_probe(ctx, array, index, value);
         }
         return lower_array_access_with_missing_warning(ctx, array, index, value, false);
+    }
+    // `@$a[$k] ?? $d` is an ordinary read whose warning PHP still hands to an error handler. It is
+    // boxed where the raw element could not show the miss.
+    if crate::types::null_reads::is_suppressed_element_read(value) {
+        return lower_null_observed_expr(ctx, value);
     }
     // A typed property with no default starts UNINITIALIZED, and an ordinary read of one is
     // fatal in PHP. `??` is precisely the construct that must not raise there, so a property

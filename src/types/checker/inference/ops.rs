@@ -39,6 +39,17 @@ impl Checker {
         }
         let lt = self.infer_type(left, env)?;
         let rt = self.infer_type(right, env)?;
+        let (lt, rt) = if crate::types::null_reads::arithmetic_keeps_int(op)
+            && !is_array_operand_type(&lt)
+            && !is_array_operand_type(&rt)
+        {
+            (
+                self.arithmetic_operand_type(left, lt.clone(), Some((right, &rt)), env),
+                self.arithmetic_operand_type(right, rt.clone(), Some((left, &lt)), env),
+            )
+        } else {
+            (lt, rt)
+        };
         if let Some(plan) = crate::types::object_operators::binary_plan_with_classes(op, &lt, &rt, &self.classes) {
             return Ok(plan.result_type(op));
         }

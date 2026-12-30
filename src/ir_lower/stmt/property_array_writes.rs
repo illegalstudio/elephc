@@ -564,13 +564,23 @@ fn lower_property_write_operands(
     }
 }
 
-/// Lowers one operand into an unwind-visible owner and lends a borrowed view to the writer.
+/// Lowers the key of a property-array write into an unwind-visible owner, as a plain read.
+fn lower_rooted_property_write_key(
+    ctx: &mut LoweringContext<'_, '_>,
+    index: &Expr,
+    roots: &mut Vec<LocalSlotId>,
+) -> LoweredValue {
+    let value = lower_expr(ctx, index);
+    root_property_write_value(ctx, value, index.span, roots)
+}
+
+/// Lowers the value of a property-array write into an unwind-visible owner and lends a borrowed view to the writer.
 fn lower_rooted_property_write_operand(
     ctx: &mut LoweringContext<'_, '_>,
     expr: &Expr,
     roots: &mut Vec<LocalSlotId>,
 ) -> LoweredValue {
-    let value = lower_expr(ctx, expr);
+    let value = lower_stored_element(ctx, expr);
     root_property_write_value(ctx, value, expr.span, roots)
 }
 
@@ -620,9 +630,9 @@ fn lower_rooted_property_write_key_then<'m, 'f, T>(
 ) -> (LoweredValue, T) {
     if matches!(index.kind, ExprKind::Variable(_)) {
         let value = lower_value(ctx, roots);
-        return (lower_rooted_property_write_operand(ctx, index, roots), value);
+        return (lower_rooted_property_write_key(ctx, index, roots), value);
     }
-    let index = lower_rooted_property_write_operand(ctx, index, roots);
+    let index = lower_rooted_property_write_key(ctx, index, roots);
     let value = lower_value(ctx, roots);
     (index, value)
 }
@@ -725,7 +735,7 @@ fn lower_property_array_assign_value_direct(
         // the same source line.
         let index =
             coerce_array_key_to_int_at_span(ctx, index, Some(span), key_already_diagnosed);
-        let value = coerce_indexed_array_set_value(ctx, &property_ty, value, Some(span));
+        let value = coerce_property_array_set_value(ctx, &property_ty, value, Some(span));
         // The key and value conversions can warn, and a warning handler can replace the
         // property, so the container is fetched last, with nothing between it and the write.
         lower_property_element_write(ctx, object, property, &property_ty, value, span, |ctx, container| {

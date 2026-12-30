@@ -622,6 +622,11 @@ pub(super) fn lower_return_expr(ctx: &mut LoweringContext<'_, '_>, value_expr: &
     }
     let observed = !ctx.by_ref_return
         && crate::types::null_reads::parameter_observes_null(&ctx.return_php_type);
+    if observed && ctx.return_php_type == PhpType::Mixed
+        && crate::types::null_reads::is_suppressed_element_read(value_expr)
+    {
+        return lower_stored_element(ctx, value_expr);
+    }
     crate::ir_lower::expr::lower_expr_observing_null(ctx, value_expr, observed)
 }
 

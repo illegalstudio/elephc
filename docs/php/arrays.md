@@ -89,25 +89,29 @@ still evaluates the remaining keys and returns the assigned value on private sto
 A missing element reads as `null` with PHP's `Undefined array key` warning, which `@` silences.
 Arrays of `float` and `bool` keep their elements unboxed, and a missing one still reads as `null`
 wherever PHP can tell it from zero: as an argument, in `echo` and string conversions, in `===`,
-`match` and `??`, in an undeclared or nullable `return`, and through a local variable.
+`match` and `??`, in an array literal, in an undeclared or nullable `return`, and through a local
+variable. A read under `@` also keeps the `null` when it is stored with `[]=` or `[$k] =`, used in
+arithmetic, or returned undeclared from an array of `int` or `string`.
 
 ```php
 <?php
 $prices = [1.5, 2.5];
 $price = @$prices[7];
-var_dump($price);      // NULL
-var_dump($prices[1]);  // float(2.5)
+var_dump($price);           // NULL
+var_dump([@$prices[7]]);    // [NULL]
+var_dump(@$prices[7] + 1);  // int(1)
+var_dump($prices[1]);       // float(2.5)
 ```
 
 Known incompatibilities:
 
-- Arithmetic reads a missing float element as `0.0`, so `@$prices[7] + 1` is `float(1)` where PHP
-  gives `int(1)`.
-- A missing element stored directly in an array literal or appended with `[]=` is stored as zero or
-  `false`. Assign it to a variable first.
-- A missing `int` element returned by a function without a declared return type is `int(0)`.
-- A missing `bool` element tested directly as a condition can count as true. Compare it with
-  `=== true`.
+- Without `@`, an ordinary `float`, `bool` or `int` read keeps its unboxed type in three places, so
+  that numeric loops and accessors do not allocate: `$prices[7] + 1` is `float(1)` where PHP gives
+  `int(1)`, `$list[] = $prices[7]` and `$list[$k] = $prices[7]` store zero or `false`, and an
+  undeclared `return $ints[7]` gives `int(0)`. PHP's warning is still printed. Write the `@` on the
+  read itself (`$list[] = @$prices[7]`) or use `??` where a miss is expected.
+- A missing `int` or `string` element that is one branch of a returned `?:` gives `int(0)` or `""`,
+  also with the `@`: `return $n > 3 ? 1 : @$ints[7]`. Return the read on its own instead.
 
 ## String arrays
 ```php

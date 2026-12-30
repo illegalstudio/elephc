@@ -106,3 +106,69 @@ echo floats()[0], ints()[0];
         }
     });
 }
+
+/// Returns the element type of the first array literal in `function`.
+fn literal_element(function: &Function) -> Option<PhpType> {
+    function.instructions.iter().find(|inst| inst.op == Op::ArrayNew).and_then(|inst| {
+        match &inst.result_php_type {
+            PhpType::Array(element) => Some((**element).clone()),
+            _ => None,
+        }
+    })
+}
+
+/// `[++$k]` over an int can overflow to a float, so its slots are boxed.
+#[test]
+fn pre_step_int_literal_elements_hold_an_overflow() {
+    let source = r#"<?php
+function up(int $k) { $a = [++$k]; return $a; }
+function down(int $k) { $a = [--$k, 1]; return $a; }
+echo count(up($argc)), count(down($argc));
+"#;
+    for_each_target(source, |target, module| {
+        for name in ["up", "down"] {
+            assert_eq!(literal_element(function(module, name)), Some(PhpType::Mixed), "{target}: {name}");
+        }
+    });
+}
+
+/// `@` on a read boxes it where the value is stored, added to an int or returned undeclared.
+#[test]
+fn suppressed_reads_are_boxed_where_a_miss_is_kept() {
+    let source = r#"<?php
+function appended(int $i) { $a = [1.5]; $q = []; $q[] = @$a[$i]; return count($q); }
+function keyed(int $i) { $a = [1.5]; $q = [2.5]; $q[0] = @$a[$i]; return count($q); }
+function added(int $i) { $a = [1.5]; return @$a[$i] + 1; }
+function text(int $i) { $a = ["x"]; return @$a[$i]; }
+function whole(int $i) { $a = [1, 2]; return @$a[$i]; }
+echo appended($argc), keyed($argc), added($argc), text($argc), whole($argc);
+"#;
+    for_each_target(source, |target, module| {
+        for name in ["appended", "keyed", "added", "text"] {
+            assert_eq!(element_reads(function(module, name)), [PhpType::Mixed], "{target}: {name}");
+        }
+        for name in ["added", "text", "whole"] {
+            assert_eq!(function(module, name).return_php_type, PhpType::Mixed, "{target}: {name}");
+        }
+    });
+}
+
+/// Loops that copy or sum numbers keep raw reads and raw arrays, also under an `@` beside a
+/// float, and a plain int accessor returns a raw int.
+#[test]
+fn numeric_loops_and_int_accessors_stay_unboxed() {
+    let source = r#"<?php
+function copied(int $n) { $a = [1.5, 2.5]; $q = [0.5]; for ($i = 0; $i < $n; $i++) { $q[] = $a[$i]; } return count($q); }
+function summed(int $n) { $a = [1.5, 2.5]; $s = 0.0; for ($i = 0; $i < $n; $i++) { $s += $a[$i] * 2; } return $s; }
+function quiet(int $n) { $a = [1.5, 2.5]; $s = 0.0; for ($i = 0; $i < $n; $i++) { $s = $s + @$a[$i]; } return $s; }
+function cell(int $i) { $a = [1, 2]; return $a[$i]; }
+echo copied($argc), summed($argc), quiet($argc), cell($argc);
+"#;
+    for_each_target(source, |target, module| {
+        for name in ["copied", "summed", "quiet"] {
+            assert_eq!(element_reads(function(module, name)), [PhpType::Float], "{target}: {name}");
+        }
+        assert_eq!(literal_element(function(module, "copied")), Some(PhpType::Float), "{target}");
+        assert_eq!(function(module, "cell").return_php_type, PhpType::Int, "{target}");
+    });
+}

@@ -251,6 +251,7 @@ impl Checker {
             native_defined_constants: HashSet::new(),
             mixed_storage_locals: HashSet::new(),
             null_observed_element_locals: HashSet::new(),
+            suppressed_stored_locals: HashSet::new(),
             guarded_union_types: HashMap::new(),
             pending_ref_capture_invalidations: HashSet::new(),
             mixed_storage_store_sites: HashMap::new(),

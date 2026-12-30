@@ -3018,6 +3018,11 @@ fn direct_closure_return_expr_type(
     // through them too: `fn() => @filesize($p)` fell to the syntactic fallback, which knows
     // `filesize` only as `int`, and lost the `false` of the checked `int|false`.
     match &expr.kind {
+        ExprKind::ErrorSuppress(inner)
+            if direct_closure_returns_nullable_element(inner, captures, params, ctx) =>
+        {
+            return PhpType::Mixed;
+        }
         ExprKind::ErrorSuppress(inner) | ExprKind::Clone(inner) => {
             return direct_closure_return_expr_type(inner, captures, params, ctx);
         }
@@ -3221,6 +3226,25 @@ fn direct_closure_return_expr_type(
         }
     }
     crate::types::checker::infer_expr_type_syntactic(expr)
+}
+
+/// Returns whether `read`, found under `@`, is an element read of an array with unboxed scalar
+/// elements. The checker types that return `mixed`, so that a miss reaches the caller as `null`.
+fn direct_closure_returns_nullable_element(
+    read: &crate::parser::ast::Expr,
+    captures: &[(String, PhpType, bool)],
+    params: &[(String, PhpType)],
+    ctx: &LoweringContext<'_, '_>,
+) -> bool {
+    let ExprKind::ArrayAccess { array, .. } = &crate::types::null_reads::peel_read(read).kind else {
+        return false;
+    };
+    match direct_closure_return_expr_type(array, captures, params, ctx) {
+        PhpType::Array(element) | PhpType::AssocArray { value: element, .. } => {
+            crate::types::null_reads::element_is_unboxed_scalar(&element)
+        }
+        _ => false,
+    }
 }
 
 /// Returns literal storage for a closure return, resolving elements and spread keys

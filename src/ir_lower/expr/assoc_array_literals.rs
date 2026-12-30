@@ -63,8 +63,9 @@ pub(super) fn lower_assoc_array_literal_as(
             ctx.end_quiet_undefined_reads();
             value
         } else {
+            let slot_ty = container_element_type(&hash_ty);
             lower_reference_literal_value(ctx, value_expr)
-                .unwrap_or_else(|| lower_expr(ctx, value_expr))
+                .unwrap_or_else(|| lower_literal_item(ctx, value_expr, slot_ty.as_ref()))
         };
         // A packed record address or `null` stored as a pointer value is the pointer word.
         let value_operand = match &hash_ty {
@@ -423,6 +424,7 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
                 .cloned())
                 .unwrap_or_else(|| infer_expr_type_syntactic(value)),
         ),
+        ExprKind::ErrorSuppress(inner) => assoc_array_literal_value_type_for_ir_unboxed(ctx, inner),
         ExprKind::PreIncrement(name)
         | ExprKind::PostIncrement(name)
         | ExprKind::PreDecrement(name)

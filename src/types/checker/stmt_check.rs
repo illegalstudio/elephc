@@ -233,10 +233,12 @@ impl Checker {
                         self.record_scalar_guard_arg_site(e.span);
                     }
                     // `return $floats[$i];` without a declared type hands a missing key on as
-                    // `null`, which only a boxed return carries.
+                    // `null`, which only a boxed return carries. An `int` or `string` accessor is
+                    // too common to box on every call, so it needs the `@` that expects a miss.
                     let returned = if crate::optimize::active_return_is_undeclared()
                         && !self.current_by_ref_return
-                        && self.element_read_loses_missing_null(e, env)
+                        && (self.element_read_loses_missing_null(e, env)
+                            || self.suppressed_read_is_nullable(e, env))
                     {
                         PhpType::Mixed
                     } else {

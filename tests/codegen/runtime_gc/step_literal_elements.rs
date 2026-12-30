@@ -50,3 +50,18 @@ var_dump(ints()); text(); none();
         "int(4)\nstring(1) \"9\"\nint(11)\nNULL\nint(2)\n",
     );
 }
+
+/// `[++$k]` and `[--$k]` store the float an overflowing int step becomes.
+#[test]
+fn test_overflowing_int_step_in_array_literal() {
+    assert_clean(
+        r#"<?php
+function up(int $k) { $a = [++$k]; var_dump($a); }
+function down(int $k) { $a = ["d" => --$k, "k" => $k]; var_dump($a["d"], $a["k"]); }
+function pair(int $k) { $a = [++$k, 1, $k++]; var_dump($a[0], $a[1], $a[2]); }
+up(PHP_INT_MAX); down(PHP_INT_MIN); pair($argc);
+"#,
+        "array(1) {\n  [0]=>\n  float(9.223372036854776E+18)\n}\n\
+         float(-9.223372036854776E+18)\nfloat(-9.223372036854776E+18)\nint(2)\nint(1)\nint(2)\n",
+    );
+}

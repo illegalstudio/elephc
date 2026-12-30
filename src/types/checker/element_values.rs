@@ -103,6 +103,14 @@ impl Checker {
         }
     }
 
+    /// Returns the type a property array's elements take from `value`: `mixed` for a scalar
+    /// element read under `@`, unless the property declares its element type.
+    pub(crate) fn property_element_type(
+        &mut self, value: &Expr, ty: PhpType, declared: bool, env: &TypeEnv,
+    ) -> PhpType {
+        if !declared && self.suppressed_read_is_nullable(value, env) { PhpType::Mixed } else { ty }
+    }
+
     /// Returns the view lowering may project a boxed operand to, if this value has one.
     ///
     /// A scalar is projected with a cast and a concrete array or hash is extracted from its
@@ -238,7 +246,12 @@ impl Checker {
     ///
     /// Only the payloads a boxed operand is otherwise projected to are affected: scalars and
     /// concrete arrays. An object keeps its class, which member access on the elements reads.
-    pub(crate) fn element_storage_type(&self, value: &Expr, ty: PhpType) -> PhpType {
+    ///
+    /// A scalar element read under `@` is `mixed` as well, so that a miss is stored as `null`.
+    pub(crate) fn element_storage_type(&mut self, value: &Expr, ty: PhpType, env: &TypeEnv) -> PhpType {
+        if self.suppressed_read_is_nullable(value, env) {
+            return PhpType::Mixed;
+        }
         let raw_payload = matches!(
             ty,
             PhpType::Int

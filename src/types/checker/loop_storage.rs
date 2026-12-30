@@ -326,7 +326,9 @@ fn apply_array_write_evidence(
             && matches!(incoming,
                 PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str
                     | PhpType::Array(_) | PhpType::AssocArray { .. });
-        let incoming = if boxed_volatile { PhpType::Mixed } else { incoming };
+        let suppressed_read = crate::types::null_reads::is_suppressed_element_read(write.value)
+            && crate::types::null_reads::element_is_unboxed_scalar(&incoming);
+        let incoming = if boxed_volatile || suppressed_read { PhpType::Mixed } else { incoming };
         let integer_append = write.index.is_none()
             && element_storage.integer_appends.contains(&(write.value as *const Expr));
         let incoming = if integer_append { PhpType::Int } else { incoming };
@@ -499,6 +501,9 @@ fn infer_array_literal_element_storage(
             .or_else(|| infer_value(item, env))
             .unwrap_or(PhpType::Mixed)
             .codegen_repr(),
+        ExprKind::ErrorSuppress(inner) => {
+            infer_array_literal_element_storage(inner, env, infer_value, objects)
+        }
         ExprKind::ArrayAccess { array, .. } => {
             let source = infer_storage_value_type(array, env, infer_value, objects)
                 .or_else(|| infer_value(array, env))

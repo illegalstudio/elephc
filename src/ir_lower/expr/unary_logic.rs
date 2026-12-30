@@ -17,7 +17,7 @@ pub(super) fn lower_numeric_unary(
     float_op: Op,
     expr: &Expr,
 ) -> LoweredValue {
-    let value = lower_expr(ctx, inner);
+    let value = lower_arithmetic_operand(ctx, inner, None);
     let operand_type = ctx.builder.value_php_type(value.value);
     let number_class = crate::types::object_operators::binary_plan_with_classes(
         &BinOp::Mul, &PhpType::Int, &operand_type, ctx.classes,

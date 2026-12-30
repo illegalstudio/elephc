@@ -10,8 +10,11 @@
 //! Key details:
 //! - An `array<float>` or `array<bool>` element has no spare bit pattern a later consumer checks,
 //!   so a read has to be boxed to carry the miss. `int` and `string` reads already carry one.
-//! - Arithmetic, ordering, truth tests and numeric casts treat `null` as zero or `false`, so
-//!   they never need the box.
+//! - Ordering, truth tests and numeric casts treat `null` as zero or `false`, so they never need
+//!   the box.
+//! - An `@` on the read says a miss is expected. Only then does a position box that would slow
+//!   every ordinary read down or change its type: an element store, arithmetic beside an integer,
+//!   and the undeclared return of an `int` or `string` element.
 //! - The checker and lowering share these answers. A position that only one of them boxed would
 //!   leave a local typed `float` over a boxed slot.
 
@@ -27,6 +30,28 @@ pub(crate) fn peel_read(expr: &Expr) -> &Expr {
         current = inner;
     }
     current
+}
+
+/// Returns whether `expr` is an element read under `@` (`@$a[$k]`), which expects a miss.
+pub(crate) fn is_suppressed_element_read(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::NamedArg { value, .. } => is_suppressed_element_read(value),
+        ExprKind::ErrorSuppress(inner) => matches!(peel_read(inner).kind, ExprKind::ArrayAccess { .. }),
+        _ => false,
+    }
+}
+
+/// Returns whether a container keeps an element of this type in a slot with no room for `null`.
+pub(crate) fn element_is_unboxed_scalar(element: &PhpType) -> bool {
+    element_loses_missing_null(element)
+        || matches!(element.codegen_repr(), PhpType::Int | PhpType::Str)
+}
+
+/// Returns whether `op` gives an int for `null` beside an int, and a float for a missing float.
+///
+/// Division is typed `float` whatever its operands are, and `%` and the bitwise operators `int`.
+pub(crate) fn arithmetic_keeps_int(op: &BinOp) -> bool {
+    matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Pow)
 }
 
 /// Returns whether an unboxed read of an element of this type loses a missing key.

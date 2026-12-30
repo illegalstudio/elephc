@@ -988,6 +988,9 @@ pub(crate) struct Checker {
     /// missing element's `null` shows. A store of an `array<float>` or `array<bool>` element into
     /// one is boxed (`Checker::missing_element_store_type`). Per-body, like the set above.
     pub null_observed_element_locals: HashSet<String>,
+    /// Locals of the current body that hold an element read under `@` and are then stored in an
+    /// element or returned untyped. An `int` or `string` element read into one is boxed too.
+    pub suppressed_stored_locals: HashSet<String>,
     /// Union storage contracts retained while guards narrow reads of a local in the current body.
     pub guarded_union_types: HashMap<String, GuardedLocalStorage>,
     /// Reference captures discovered during immutable inference and awaiting the caller's effects walk.
@@ -1092,6 +1095,7 @@ pub(crate) struct SavedLocalBindingScope {
     typed: HashMap<String, PhpType>,
     mixed_storage: HashSet<String>,
     null_observed_elements: HashSet<String>,
+    suppressed_stored: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
@@ -1327,6 +1331,7 @@ impl Checker {
             // box a callee local the pre-scan never marked.
             mixed_storage: std::mem::take(&mut self.mixed_storage_locals),
             null_observed_elements: std::mem::take(&mut self.null_observed_element_locals),
+            suppressed_stored: std::mem::take(&mut self.suppressed_stored_locals),
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
@@ -1376,6 +1381,7 @@ impl Checker {
         self.typed_local_names = saved.typed;
         self.mixed_storage_locals = saved.mixed_storage;
         self.null_observed_element_locals = saved.null_observed_elements;
+        self.suppressed_stored_locals = saved.suppressed_stored;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;

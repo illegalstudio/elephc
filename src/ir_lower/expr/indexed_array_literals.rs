@@ -32,7 +32,9 @@ pub(super) fn lower_array_literal(ctx: &mut LoweringContext<'_, '_>, items: &[Ex
     let mut lowered: Vec<SpreadItem> = Vec::with_capacity(items.len());
     let mut roots = Vec::new();
     let mut any_assoc_spread = false;
-    let pointer_elem = literal_pointer_element_type(&array_literal_type_for_ir(ctx, items, expr));
+    let literal_ty = array_literal_type_for_ir(ctx, items, expr);
+    let pointer_elem = literal_pointer_element_type(&literal_ty);
+    let slot_ty = container_element_type(&literal_ty);
     for item in items {
         match &item.kind {
             ExprKind::Spread(inner) => {
@@ -52,7 +54,7 @@ pub(super) fn lower_array_literal(ctx: &mut LoweringContext<'_, '_>, items: &[Ex
                 lowered.push(SpreadItem::Spread(source));
             }
             _ => {
-                let value = lower_expr(ctx, item);
+                let value = lower_literal_item(ctx, item, slot_ty.as_ref());
                 let value = retype_pointer_literal_value(ctx, value, pointer_elem.as_ref(), item.span);
                 let value = root_array_literal_item(ctx, value, item.span, &mut roots);
                 lowered.push(SpreadItem::Element(value));
@@ -261,7 +263,7 @@ pub(super) fn lower_array_literal_without_spread(
     let owner = crate::ir_lower::function::contains_deferred_error(expr)
         .then(|| publish_constructed_container(ctx, array, expr.span));
     for item in items {
-        let value = lower_expr(ctx, item);
+        let value = lower_literal_item(ctx, item, elem_ty.as_ref());
         let value = coerce_array_literal_element_to_storage_type(ctx, value, elem_ty.as_ref(), item);
         let array = owner.map(|slot| load_published_container(ctx, slot, result_ty.clone(), item.span))
             .unwrap_or(array);
@@ -455,7 +457,7 @@ pub(super) fn lower_mixed_array_literal(
                     crate::ir_lower::expr::assoc_array_literals::lower_reference_literal_value(
                         ctx, value_expr,
                     )
-                    .unwrap_or_else(|| lower_expr(ctx, value_expr))
+                    .unwrap_or_else(|| lower_literal_item(ctx, value_expr, Some(&value_ty)))
                 };
                 let value = retype_pointer_literal_value(ctx, value, pointer_elem.as_ref(), value_span);
                 ctx.emit_void(
@@ -480,7 +482,7 @@ pub(super) fn lower_mixed_array_literal(
             }
             ArrayEntry::Value(value) => {
                 let span = value.span;
-                let value = lower_expr(ctx, value);
+                let value = lower_literal_item(ctx, value, Some(&value_ty));
                 let value = retype_pointer_literal_value(ctx, value, pointer_elem.as_ref(), span);
                 ctx.emit_void(
                     Op::RuntimeCall,
@@ -1057,14 +1059,16 @@ pub(in crate::ir_lower) fn box_tagged_scalar_element(element: PhpType) -> PhpTyp
 /// Types a `++`/`--` literal element by the value the step yields.
 ///
 /// The syntactic fallback answers `int` for every step, so `[$x++]` on a float cast the stored
-/// value, or kept its raw bits under an `array<int>` stamp. An `int` keeps its unboxed element.
+/// value, or kept its raw bits under an `array<int>` stamp. `[$i++]` keeps an unboxed `int`, as
+/// the old value is one. `[++$i]` is a float past `PHP_INT_MAX`, so it is `mixed` like `[$i + 1]`,
+/// unless `$i` is a declared `int` local, which refuses that step.
 pub(super) fn step_literal_element_type(
     ctx: &LoweringContext<'_, '_>,
     name: &str,
     step: &Expr,
 ) -> PhpType {
     let operand = ctx.local_type(name);
-    if operand == PhpType::Int {
+    if operand == PhpType::Int && ctx.declared_scalar_store(name, step.span) == Some(PhpType::Int) {
         return PhpType::Int;
     }
     ir_array_storage_type(step_result_type(step, &operand))
@@ -1142,6 +1146,8 @@ fn array_literal_element_type_for_ir_unboxed(
                 .map(materializable_array_element_type)
                 .unwrap_or(PhpType::Mixed)
         }
+        // `@` changes no value: `[@$names[1]]` was cast to the syntactic `int`.
+        ExprKind::ErrorSuppress(inner) => array_literal_element_type_for_ir_unboxed(ctx, inner),
         ExprKind::PreIncrement(name)
         | ExprKind::PostIncrement(name)
         | ExprKind::PreDecrement(name)

@@ -264,7 +264,7 @@ pub(super) fn lower(ctx: &mut LoweringContext<'_, '_>, group: &NestedAppendGroup
 
     if matches!(group.base, BaseKind::Property { .. }) {
         let StmtKind::ArrayPush { array, value } = &group.push.kind else { unreachable!() };
-        let rhs = lower_expr(ctx, value);
+        let rhs = crate::ir_lower::expr::lower_stored_element(ctx, value);
         if ctx.builder.insertion_block_is_terminated() { return; }
         let mut sources = Vec::new();
         let value = super::nested_write_sources::capture_lowered(ctx, rhs, value.span, &mut sources);

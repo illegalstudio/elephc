@@ -84,17 +84,20 @@ fn lower_pinned_write_key_and_value(
     span: Span,
 ) -> (LoweredValue, LoweredValue, Vec<LocalSlotId>) {
     let mut slots = Vec::new();
-    let mut lower_pinned = |ctx: &mut LoweringContext<'_, '_>, expr: &Expr| {
-        let lowered = lower_expr(ctx, expr);
+    let mut pin = |ctx: &mut LoweringContext<'_, '_>, lowered: LoweredValue| {
         let (pinned, slot) = crate::ir_lower::expr::root_call_operand(ctx, lowered, span);
         slots.extend(slot);
         pinned
     };
     if matches!(index.kind, ExprKind::Variable(_)) {
-        let value_value = lower_pinned(ctx, value);
-        (lower_pinned(ctx, index), value_value, slots)
+        let value_value = lower_stored_element(ctx, value);
+        let value_value = pin(ctx, value_value);
+        let index_value = lower_expr(ctx, index);
+        (pin(ctx, index_value), value_value, slots)
     } else {
-        let index_value = lower_pinned(ctx, index);
-        (index_value, lower_pinned(ctx, value), slots)
+        let index_value = lower_expr(ctx, index);
+        let index_value = pin(ctx, index_value);
+        let value_value = lower_stored_element(ctx, value);
+        (index_value, pin(ctx, value_value), slots)
     }
 }

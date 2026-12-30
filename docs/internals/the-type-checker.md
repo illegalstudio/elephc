@@ -266,6 +266,20 @@ such a read and is later used where `null` shows is found by the `mixed_storage_
 (`null_observed_element_locals`), and its store site joins `mixed_storage_store_sites`. No warning
 is printed, because the program does not change the variable's type.
 
+Some positions would make ordinary code slower or change its type if every read were boxed: an
+element store (`$q[] = $a[$i]`), arithmetic that stays an int beside `null`, and the undeclared
+return of an `int` or `string` element. Typing the last one `?int` was rejected too, because each
+caller that passes the result to an `int` parameter would stop compiling. These positions box only
+when the read carries `@` (`is_suppressed_element_read`), which says a miss is expected. The checker
+types the container, sum or return `mixed` there (`suppressed_read_is_nullable`,
+`arithmetic_operand_type`), and lowering boxes the same read (`lower_stored_element`,
+`lower_arithmetic_operand`). A local that carries such a read into one of these positions is boxed
+as well (`suppressed_stored_locals`). Beside a `float` operand the sum is a float either way, so
+`$total + @$a[$i]` stays raw. A property with a declared element type keeps that type.
+
+An array literal made of element reads already has `mixed` slots, so its items keep a miss without
+the `@`.
+
 ### By-reference captures that change type later
 
 A by-reference capture shares one cell with the enclosing scope, so the cell must hold whatever that

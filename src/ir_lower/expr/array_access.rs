@@ -8,6 +8,7 @@
 //! - Preserves source-order evaluation, EIR typing, effects, and ownership contracts.
 
 use super::*;
+use crate::ir_lower::context::MissingElementRead;
 
 /// Lowers array, hash, string, or ArrayAccess indexing; silently when the context asks for one
 /// quiet array read, which this read takes so that its receiver and key still warn.
@@ -18,14 +19,15 @@ pub(super) fn lower_array_access(
     expr: &Expr,
 ) -> LoweredValue {
     let warn_on_missing = !ctx.take_quiet_array_read();
-    let null_observed = ctx.take_null_observed_array_read();
-    if null_observed && warn_on_missing
+    let missing = ctx.take_missing_element_read();
+    if missing != MissingElementRead::Raw && warn_on_missing
         && !matches!(&array.kind, ExprKind::Variable(root) if root == "GLOBALS")
     {
         let receiver = lower_element_receiver(ctx, array);
         let loses_missing_null = match ctx.builder.value_php_type(receiver.value).codegen_repr() {
             PhpType::Array(element) | PhpType::AssocArray { value: element, .. } => {
                 crate::types::null_reads::element_loses_missing_null(&element)
+                    || (missing == MissingElementRead::Stored && element.codegen_repr() == PhpType::Str)
             }
             _ => false,
         };

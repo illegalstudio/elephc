@@ -2454,7 +2454,9 @@ fn lower_array_get_aarch64(
         emit_array_offset_on_null_warning_at(ctx, inst);
     }
     ctx.emitter.label(&fallback_label);
-    emit_array_get_null_fallback(ctx, result_ty, !warn_on_missing);
+    if !emit_missing_bool_as_false(ctx, result_ty, warn_on_missing) {
+        emit_array_get_null_fallback(ctx, result_ty, !warn_on_missing);
+    }
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
@@ -2608,7 +2610,9 @@ fn lower_array_get_x86_64(
         emit_array_offset_on_null_warning_at(ctx, inst);
     }
     ctx.emitter.label(&fallback_label);
-    emit_array_get_null_fallback(ctx, result_ty, !warn_on_missing);
+    if !emit_missing_bool_as_false(ctx, result_ty, warn_on_missing) {
+        emit_array_get_null_fallback(ctx, result_ty, !warn_on_missing);
+    }
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
@@ -3209,6 +3213,23 @@ pub(super) fn emit_array_offset_on_null_warning_at(
 ) {
     super::core_builtins::publish_diagnostic_site(ctx, inst);
     emit_array_offset_on_null_warning(ctx);
+}
+
+/// Emits `false` for a warned read of a missing raw bool element, and reports whether it did.
+///
+/// The null sentinel word is not 0 or 1, so a truth test of it answered true and an int cast
+/// printed it. A silent read keeps the sentinel, because `??`, `isset()` and `empty()` compare
+/// against it. A read whose `null` can show is boxed and never gets here.
+pub(super) fn emit_missing_bool_as_false(
+    ctx: &mut FunctionContext<'_>,
+    result_ty: &PhpType,
+    warn_on_missing: bool,
+) -> bool {
+    let raw_bool = warn_on_missing && matches!(result_ty, PhpType::Bool | PhpType::False);
+    if raw_bool {
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    }
+    raw_bool
 }
 
 /// Emits the null/miss fallback in the result shape expected by the array element type.

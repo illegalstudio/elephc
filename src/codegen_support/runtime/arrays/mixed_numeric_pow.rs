@@ -12,11 +12,9 @@
 //!   path is a square-and-multiply loop with a mid-loop promotion, so it lives here
 //!   instead of inside `__rt_mixed_numeric_common`. The integer case simply reuses
 //!   `__rt_int_pow_checked`, which already returns a boxed Mixed cell.
-//! - The integer path is taken only when BOTH payload tags are exactly `0` (integer).
-//!   Every other combination — a double payload, a numeric string, a bool, null — falls
-//!   through to `pow((double) l, (double) r)`, which is what this operator did for all
-//!   Mixed operands before the integer path existed. Narrowing the fast path this way is
-//!   what keeps `"2.5" ** 2` a float while making `$i ** $j` an int.
+//! - The integer path is taken when both payloads are integers to PHP: an int, a bool or null.
+//!   A double payload or a numeric string falls through to `pow((double) l, (double) r)`, which
+//!   keeps `"2.5" ** 2` a float while `$i ** $j` and `null ** 2` are ints.
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -43,14 +41,12 @@ pub fn emit_mixed_numeric_pow(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // save the boxed left operand pointer
     emitter.instruction("str x1, [sp, #8]");                                    // save the boxed right operand pointer
 
-    // -- integer exponentiation only when both payloads are genuine integers --
+    // -- integer exponentiation only when neither payload is a double or a string --
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the left boxed payload tag
-    emitter.instruction("cmp x0, #0");                                          // runtime tag 0 = integer
-    emitter.instruction("b.ne __rt_mixed_numeric_pow_float");                   // any other payload uses the double path
+    emit_branch_unless_integer_payload(emitter, "__rt_mixed_numeric_pow_float");
     emitter.instruction("ldr x0, [sp, #8]");                                    // load the boxed right operand pointer
     emitter.instruction("bl __rt_mixed_unbox");                                 // inspect the right boxed payload tag
-    emitter.instruction("cmp x0, #0");                                          // runtime tag 0 = integer
-    emitter.instruction("b.ne __rt_mixed_numeric_pow_float");                   // any other payload uses the double path
+    emit_branch_unless_integer_payload(emitter, "__rt_mixed_numeric_pow_float");
 
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed left operand before casting to integer
     emitter.instruction("bl __rt_mixed_cast_int");                              // coerce the base to an integer
@@ -83,6 +79,22 @@ pub fn emit_mixed_numeric_pow(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to generated code with boxed Mixed result in x0
 }
 
+/// Branches to `target` unless the tag `__rt_mixed_unbox` just returned is an int, bool or null.
+///
+/// Keeps the tag register; only the flags and, on x86_64, `rcx` are clobbered.
+fn emit_branch_unless_integer_payload(emitter: &mut Emitter, target: &str) {
+    if emitter.target.arch == Arch::X86_64 {
+        emitter.instruction("mov ecx, 265");                                    // bit set of the tags 0 = int, 3 = bool and 8 = null
+        emitter.instruction("bt ecx, eax");                                     // carry when PHP raises this payload as an integer
+        emitter.instruction(&format!("jnc {target}"));                          // any other payload uses the double path
+        return;
+    }
+    emitter.instruction("cmp x0, #0");                                          // runtime tag 0 = integer
+    emitter.instruction("ccmp x0, #3, #4, ne");                                 // otherwise accept runtime tag 3 = bool, raised as 0 or 1
+    emitter.instruction("ccmp x0, #8, #4, ne");                                 // otherwise accept runtime tag 8 = null, raised as 0
+    emitter.instruction(&format!("b.ne {target}"));                             // any other payload uses the double path
+}
+
 /// Emits the Linux x86_64 variant of `__rt_mixed_numeric_pow`.
 ///
 /// Mirrors the AArch64 helper with the mixed-helper x86_64 convention: `rax` = left
@@ -99,12 +111,10 @@ fn emit_mixed_numeric_pow_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // save the boxed right operand pointer
 
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the left boxed payload tag
-    emitter.instruction("cmp rax, 0");                                          // runtime tag 0 = integer
-    emitter.instruction("jne __rt_mixed_numeric_pow_float_x");                  // any other payload uses the double path
+    emit_branch_unless_integer_payload(emitter, "__rt_mixed_numeric_pow_float_x");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // load the boxed right operand pointer
     emitter.instruction("call __rt_mixed_unbox");                               // inspect the right boxed payload tag
-    emitter.instruction("cmp rax, 0");                                          // runtime tag 0 = integer
-    emitter.instruction("jne __rt_mixed_numeric_pow_float_x");                  // any other payload uses the double path
+    emit_branch_unless_integer_payload(emitter, "__rt_mixed_numeric_pow_float_x");
 
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the boxed left operand before casting to integer
     emitter.instruction("call __rt_mixed_cast_int");                            // coerce the base to an integer

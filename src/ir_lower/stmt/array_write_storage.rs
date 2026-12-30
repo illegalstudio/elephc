@@ -168,7 +168,7 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
     let receiver = Expr::new(ExprKind::Variable(array.into()), span);
     if crate::ir_lower::expr::lower_weak_map_denied_append(ctx, &receiver, value, span) { return; }
     let value_span = value.span;
-    let value = lower_expr(ctx, value);
+    let value = lower_stored_element(ctx, value);
     // PHP selects the current append target after RHS effects, including reference writes.
     // Loading here also gives the ordinary parent guards the RHS-updated storage type.
     // Append's final-storage normalization mutates a bound box directly. Other indexed
@@ -267,6 +267,14 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
     }
     emit_array_append_operation(ctx, op, array_value, value, span);
     finish_hash_local_write(ctx, array, array_value, hash_storeback, span);
+    // The boxed append retains a boxed operand, so a fresh box is retired here.
+    if op == Op::MixedArrayAppend
+        && ctx.value_is_owning_temporary(value)
+        && ctx.builder.value_php_type(value.value).codegen_repr() == PhpType::Mixed
+    {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+        return;
+    }
     release_persisted_string_operand(ctx, value, span);
 }
 
@@ -400,6 +408,44 @@ pub(super) fn coerce_indexed_array_set_value(
         }
         _ => value,
     }
+}
+
+/// Coerces a keyed write into a typed property, whose declared elements never widen to `mixed`.
+///
+/// A boxed read of a missing element (`$o->floats[0] = @$a[$k]`) becomes the zero value of
+/// the declared element type there.
+pub(super) fn coerce_property_array_set_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    property_ty: &PhpType,
+    value: LoweredValue,
+    span: Option<Span>,
+) -> LoweredValue {
+    let element = match property_ty.codegen_repr() {
+        PhpType::Array(element)
+            if ctx.builder.value_php_type(value.value).codegen_repr() == PhpType::Mixed =>
+        {
+            element.codegen_repr()
+        }
+        _ => return coerce_indexed_array_set_value(ctx, property_ty, value, span),
+    };
+    let stored = match element {
+        PhpType::Float => coerce_to_float(ctx, value, span),
+        PhpType::Str => coerce_to_string(ctx, value, span),
+        PhpType::Bool => ctx.emit_value(
+            Op::IsTruthy,
+            vec![value.value],
+            None,
+            PhpType::Bool,
+            Op::IsTruthy.default_effects(),
+            span,
+        ),
+        _ => return coerce_indexed_array_set_value(ctx, property_ty, value, span),
+    };
+    // The conversion copies the payload out, so a fresh box ends here; a rooted one is borrowed.
+    if ctx.value_needs_release_after_use(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, span);
+    }
+    stored
 }
 
 /// Returns true when a refcounted indexed-array assignment should use Mixed slots.

@@ -97,7 +97,7 @@ pub(super) fn lower_write_key_and_value(
     LoweredValue,
     Vec<crate::ir_lower::expr::PinnedInFlightOwner>,
 ) {
-    lower_write_key_then(ctx, index, |ctx| lower_expr(ctx, value))
+    lower_write_key_then(ctx, index, |ctx| lower_stored_element(ctx, value))
 }
 
 /// Lowers an element write's key and then its value, in the order of `lower_write_key_and_value`.
@@ -780,7 +780,15 @@ pub(super) fn finish_array_local_set(
             ctx, index_value, Some(index.span), key_already_diagnosed,
         );
         let array_ty = ctx.builder.value_php_type(array_value.value);
-        value_value = coerce_indexed_array_set_value(ctx, &array_ty, value_value, Some(value.span));
+        // `$ints[$k] = @$other[$j]` stores a miss as null: the checker typed the elements
+        // `mixed`, so the tagged read is boxed instead of being cast to the packed array's int.
+        value_value = if value_value.ir_type == IrType::TaggedScalar
+            && crate::types::null_reads::is_suppressed_element_read(value)
+        {
+            ctx.box_value_as_mixed(value_value, PhpType::Mixed, Some(value.span))
+        } else {
+            coerce_indexed_array_set_value(ctx, &array_ty, value_value, Some(value.span))
+        };
     }
     if op == Op::BufferSet {
         crate::ir_lower::expr::unpin_in_flight_owners(
@@ -865,19 +873,22 @@ pub(super) fn lower_boxed_array_set(
     let array = boxed_invalid_scalar_receiver(ctx, array, span);
     let (array, receiver_owner) = super::nested_array_writes::root_static_update_receiver(ctx, array, span);
     if let Some(owner) = receiver_owner { roots.push(owner); }
-    let mut lower_operand = |ctx: &mut LoweringContext<'_, '_>, expr: &Expr| {
-        let value = lower_expr(ctx, expr);
-        let (value, root) = crate::ir_lower::expr::root_owned_call_operand(ctx, value, expr.span);
+    let mut rooted = |ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span| {
+        let (value, root) = crate::ir_lower::expr::root_owned_call_operand(ctx, value, span);
         if let Some(root) = root { roots.push(root); }
         value
     };
     // Preserve the existing PHP ordering for bare variable keys versus computed keys.
     let (index, value) = if matches!(index.kind, ExprKind::Variable(_)) {
-        let value = lower_operand(ctx, value);
-        (lower_operand(ctx, index), value)
+        let stored = lower_stored_element(ctx, value);
+        let stored = rooted(ctx, stored, value.span);
+        let key = lower_expr(ctx, index);
+        (rooted(ctx, key, index.span), stored)
     } else {
-        let index = lower_operand(ctx, index);
-        (index, lower_operand(ctx, value))
+        let key = lower_expr(ctx, index);
+        let key = rooted(ctx, key, index.span);
+        let stored = lower_stored_element(ctx, value);
+        (key, rooted(ctx, stored, value.span))
     };
     string_offset_writes::lower_boxed_set(
         ctx, array, index, value, span, key_already_diagnosed,

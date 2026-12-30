@@ -57,7 +57,7 @@ pub(in crate::ir_lower) fn lower_null_observed_expr(
     }
     ctx.request_null_observed_array_read();
     let value = lower_expr(ctx, expr);
-    ctx.take_null_observed_array_read();
+    ctx.take_missing_element_read();
     value
 }
 
@@ -68,6 +68,66 @@ pub(in crate::ir_lower) fn lower_expr_observing_null(
     observed: bool,
 ) -> LoweredValue {
     if observed { lower_null_observed_expr(ctx, expr) } else { lower_expr(ctx, expr) }
+}
+
+/// Lowers a value whose destination takes any type: an array element or an undeclared return.
+///
+/// A scalar element read under `@` is boxed so that a miss stays `null` there. Without the `@`
+/// the read keeps its element type, so a loop that copies numbers between arrays stays unboxed.
+pub(in crate::ir_lower) fn lower_stored_element(
+    ctx: &mut LoweringContext<'_, '_>,
+    expr: &Expr,
+) -> LoweredValue {
+    if crate::types::null_reads::is_suppressed_element_read(expr) {
+        lower_boxed_element_read(ctx, expr)
+    } else {
+        lower_expr(ctx, expr)
+    }
+}
+
+/// Lowers one array literal item for slots of type `storage`.
+///
+/// A literal built from element reads already has `mixed` slots, so boxing the read itself costs
+/// nothing more than boxing its result and keeps a miss as `null`.
+pub(super) fn lower_literal_item(
+    ctx: &mut LoweringContext<'_, '_>,
+    item: &Expr,
+    storage: Option<&PhpType>,
+) -> LoweredValue {
+    if storage.is_some_and(|storage| storage.codegen_repr() == PhpType::Mixed) {
+        lower_boxed_element_read(ctx, item)
+    } else {
+        lower_expr(ctx, item)
+    }
+}
+
+/// Lowers `expr`, boxing it when it is a direct read of a scalar element that may be missing.
+fn lower_boxed_element_read(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> LoweredValue {
+    if !is_split_array_read(crate::types::null_reads::peel_read(expr)) {
+        return lower_expr(ctx, expr);
+    }
+    ctx.request_stored_array_read();
+    let value = lower_expr(ctx, expr);
+    ctx.take_missing_element_read();
+    value
+}
+
+/// Lowers an arithmetic operand. `other` is the operand beside it, or `None` for a negation.
+///
+/// PHP adds a missing element as the int 0, so `@$floats[7] + 1` is an int. Only a read under `@`
+/// is boxed for that, and not beside a float, where the result is the same float either way.
+pub(super) fn lower_arithmetic_operand(
+    ctx: &mut LoweringContext<'_, '_>,
+    operand: &Expr,
+    other: Option<&Expr>,
+) -> LoweredValue {
+    let beside_float = |ctx: &LoweringContext<'_, '_>, other: &Expr| {
+        !crate::types::null_reads::is_suppressed_element_read(other)
+            && strip_void_from_union(materialized_expr_type_for_merge(ctx, other)) == PhpType::Float
+    };
+    let observed = crate::types::null_reads::is_suppressed_element_read(operand)
+        && other.is_none_or(|other| !beside_float(ctx, other));
+    lower_expr_observing_null(ctx, operand, observed)
 }
 
 /// Returns true for an array read whose receiver this module may lower on its own.

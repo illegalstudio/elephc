@@ -62,6 +62,9 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
         .unwrap_or_else(|| {
             // The checker boxes the local, so a missing element must reach it as null.
             let observed = ctx.is_recorded_mixed_storage_site(span, name);
+            if observed && crate::types::null_reads::is_suppressed_element_read(value) {
+                return lower_stored_element(ctx, value);
+            }
             crate::ir_lower::expr::lower_expr_observing_null(ctx, value, observed)
         });
     // The checker recorded this assignment as a RE-BINDING of `$name` (an incompatible retype, or

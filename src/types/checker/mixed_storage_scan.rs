@@ -35,7 +35,7 @@ use crate::parser::ast::{
     InstanceOfTarget, Stmt, StmtKind,
 };
 use crate::span::Span;
-use crate::types::null_reads::peel_read;
+use crate::types::null_reads::{is_suppressed_element_read, peel_read};
 use crate::types::PhpType;
 
 use super::null_observed_locals::{observe_expr, observe_stmt};
@@ -97,8 +97,14 @@ struct NameFacts {
     otherwise_written: bool,
     /// Whether some assignment stores an array element read (`$x = $a[$i]`).
     holds_element_read: bool,
+    /// Whether some assignment stores an element read under `@` (`$x = @$a[$i]`).
+    holds_suppressed_read: bool,
     /// Whether some read of the local can tell `null` from zero (`crate::types::null_reads`).
     null_observed: bool,
+    /// Whether the local is stored in an array element or returned without a declared type.
+    element_stored: bool,
+    /// Whether the local is an operand of arithmetic that keeps an int for `null`.
+    int_arithmetic: bool,
     /// Set when the bare local is an argument of a call that may bind it BY REFERENCE. Such a
     /// name is never marked for branch divergence, but a local that only ever holds `null` gets
     /// boxed storage so the callee can write any value through the reference (see
@@ -182,20 +188,32 @@ impl Checker {
         self.body_contains_eval = facts.contains_eval;
         self.program_contains_eval |= facts.contains_eval;
         self.reference_entry_locals = std::mem::take(&mut facts.reference_entry_receivers);
-        self.null_observed_element_locals = facts
+        let element_locals = facts
             .names
             .iter()
             .filter(|(name, name_facts)| {
                 name_facts.holds_element_read
-                    && name_facts.null_observed
                     && !name_facts.otherwise_written
                     && !name_facts.passed_by_ref
                     && !self.active_ref_params.contains(*name)
                     && !self.local_binding_depth.contains_key(*name)
                     && !self.name_is_seeded_program_storage(name)
             })
-            .map(|(name, _)| name.clone())
-            .collect();
+            .collect::<Vec<_>>();
+        let names = |keep: fn(&NameFacts) -> bool| {
+            element_locals
+                .iter()
+                .filter(|(_, name_facts)| keep(name_facts))
+                .map(|(name, _)| (*name).clone())
+                .collect::<HashSet<_>>()
+        };
+        let null_observed = names(|name| {
+            name.null_observed
+                || (name.holds_suppressed_read && (name.element_stored || name.int_arithmetic))
+        });
+        let suppressed_stored = names(|name| name.holds_suppressed_read && name.element_stored);
+        self.null_observed_element_locals = null_observed;
+        self.suppressed_stored_locals = suppressed_stored;
 
         // This visit RE-DECIDES every assignment site in this body, so a decision a SUPERSEDED
         // walk recorded for one of them is dropped first. The checker walks a body more than
@@ -663,6 +681,7 @@ fn record_assign(
         .map(|(_, region)| *region);
     let entry = facts.names.entry(name.to_string()).or_default();
     entry.holds_element_read |= matches!(peel_read(value).kind, ExprKind::ArrayAccess { .. });
+    entry.holds_suppressed_read |= is_suppressed_element_read(value);
     // A value this scan cannot type EXACTLY is not evidence, it is a guess.
     // `infer_expr_type_syntactic` answers `Int` for everything it does not recognise — a plain
     // `$a = $b`, a user function call, a property read — so trusting it here would mark locals in
@@ -734,6 +753,16 @@ fn disqualify(facts: &mut Facts, name: &str) {
 /// Records that some read of `name` can tell a missing element's `null` from zero.
 pub(super) fn record_null_observed(facts: &mut Facts, name: &str) {
     facts.names.entry(name.to_string()).or_default().null_observed = true;
+}
+
+/// Records that `name` is stored in an array element or returned without a declared type.
+pub(super) fn record_element_stored(facts: &mut Facts, name: &str) {
+    facts.names.entry(name.to_string()).or_default().element_stored = true;
+}
+
+/// Records that `name` is an operand of arithmetic that keeps an int for `null`.
+pub(super) fn record_int_arithmetic(facts: &mut Facts, name: &str) {
+    facts.names.entry(name.to_string()).or_default().int_arithmetic = true;
 }
 
 /// Disqualifies the local at the root of an lvalue/reference access chain.

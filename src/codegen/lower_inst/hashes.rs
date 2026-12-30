@@ -885,7 +885,9 @@ fn lower_hash_get_aarch64(
         super::arrays::emit_array_offset_on_null_warning(ctx);
     }
     ctx.emitter.label(&fallback);
-    emit_hash_get_miss(ctx, result_ty, !warn_on_missing);
+    if !super::arrays::emit_missing_bool_as_false(ctx, result_ty, warn_on_missing) {
+        emit_hash_get_miss(ctx, result_ty, !warn_on_missing);
+    }
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }
@@ -937,7 +939,9 @@ fn lower_hash_get_x86_64(
         super::arrays::emit_array_offset_on_null_warning(ctx);
     }
     ctx.emitter.label(&fallback);
-    emit_hash_get_miss(ctx, result_ty, !warn_on_missing);
+    if !super::arrays::emit_missing_bool_as_false(ctx, result_ty, warn_on_missing) {
+        emit_hash_get_miss(ctx, result_ty, !warn_on_missing);
+    }
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }

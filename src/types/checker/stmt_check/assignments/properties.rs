@@ -205,6 +205,7 @@ pub(super) fn check_property_array_push(
             refuse_scope_dynamic_element_write(checker, class_name, property, span)?;
             let (prop_ty, property_has_declared_type) =
                 resolve_object_array_property(checker, class_name, property, span)?;
+            let val_ty = checker.property_element_type(value, val_ty, property_has_declared_type, env);
             if property_supports_object_dimensions(checker, &prop_ty) {
                 return Ok(());
             }
@@ -325,6 +326,7 @@ pub(super) fn check_property_array_assign(
             refuse_scope_dynamic_element_write(checker, class_name, property, span)?;
             let (prop_ty, property_has_declared_type) =
                 resolve_object_array_property(checker, class_name, property, span)?;
+            let val_ty = checker.property_element_type(value, val_ty, property_has_declared_type, env);
             if prop_ty == PhpType::Str {
                 return Err(CompileError::new(
                     span,
