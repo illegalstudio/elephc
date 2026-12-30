@@ -160,7 +160,8 @@ echo implode(",", eval('return [ABDAY_1, CODESET, (int) defined("INT_CURR_SYMBOL
     assert_eq!(out, expected);
 }
 
-/// A German locale's separators and names reach both builtins.
+/// A German locale's separators and names reach both builtins. The day is the full name because
+/// libcs spell the short one differently: `So` in glibc, `So.` in Apple's locale data.
 #[test]
 fn test_locale_info_reads_a_german_locale() {
     if !locale_available(&["de_DE.ISO8859-1", "de_DE.ISO-8859-1", "de_DE"]) {
@@ -172,7 +173,7 @@ if (setlocale(LC_ALL, "de_DE.ISO8859-1", "de_DE.ISO-8859-1", "de_DE") === false)
 } else {
     $conv = localeconv();
     var_dump($conv["decimal_point"], $conv["thousands_sep"], $conv["grouping"][0], $conv["frac_digits"]);
-    var_dump(nl_langinfo(RADIXCHAR), nl_langinfo(ABDAY_1), nl_langinfo(MON_1));
+    var_dump(nl_langinfo(RADIXCHAR), nl_langinfo(DAY_1), nl_langinfo(MON_1));
 }
 "#);
     if out == "skip" && !test_locales_required() {
@@ -180,7 +181,7 @@ if (setlocale(LC_ALL, "de_DE.ISO8859-1", "de_DE.ISO-8859-1", "de_DE") === false)
     }
     assert_eq!(
         out,
-        "string(1) \",\"\nstring(1) \".\"\nint(3)\nint(2)\nstring(1) \",\"\nstring(2) \"So\"\nstring(6) \"Januar\"\n"
+        "string(1) \",\"\nstring(1) \".\"\nint(3)\nint(2)\nstring(1) \",\"\nstring(7) \"Sonntag\"\nstring(6) \"Januar\"\n"
     );
 }
 
