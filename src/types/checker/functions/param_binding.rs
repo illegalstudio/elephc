@@ -299,22 +299,11 @@ impl Checker {
                 // resolve its signature without invoking it, and let EIR materialize the
                 // corresponding descriptor.
                 if *expected == PhpType::Callable {
-                    let Some(target) = self.callable_array_param_target(arg, env)? else {
+                    let Some((_, sig)) = self.callable_array_param_target(arg, env)? else {
                         return self.require_compatible_arg_type(
                             expected, actual, arg.span, context,
                         );
                     };
-                    let sig = self
-                        .resolve_first_class_callable_sig(&target, arg.span, env)
-                        .map_err(|err| {
-                            Self::param_binding_error(
-                                expected,
-                                actual,
-                                arg,
-                                context,
-                                err.message.as_str(),
-                            )
-                        })?;
                     self.register_bound_callable_param_sig(owner, sig)?;
                     return Ok(());
                 }
@@ -808,7 +797,10 @@ impl Checker {
                 }
             }
             (PhpType::Array(_) | PhpType::AssocArray { .. }, _) => {
-                self.callable_array_param_target(arg, env)?
+                if let Some((_, sig)) = self.callable_array_param_target(arg, env)? {
+                    return self.register_bound_callable_param_sig(owner, sig);
+                }
+                None
             }
             _ => None,
         };
