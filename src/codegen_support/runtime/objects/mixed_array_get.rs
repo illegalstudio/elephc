@@ -341,6 +341,28 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mixed_array_get_php_offset_get");               // every other class goes through PHP ArrayAccess or raises
     emitter.label("__rt_mixed_array_get_spl_fixed");
     emitter.instruction("str x10, [sp, #0]");                                   // save unboxed SplFixedArray receiver while boxing the key
+    emitter.instruction("ldr x9, [sp, #40]");                                   // reload the quiet-probe flag (isset/empty/??)
+    emitter.instruction("cbnz x9, __rt_mixed_array_get_spl_fixed_read");       // ordinary reads go straight to offsetGet
+    // Quiet probes call offsetExists first: out-of-range indexes are absent (null),
+    // while a non-integer offset still throws, as PHP's offsetExists does.
+    emitter.instruction("ldr x11, [sp, #16]");                                  // reload normalized key high word
+    emitter.instruction("cmn x11, #1");                                         // does key_hi carry the integer-key sentinel?
+    emitter.instruction("b.eq __rt_mixed_array_get_spl_fixed_probe_int_key");   // integer keys box as Mixed int
+    emitter.instruction("mov x0, #1");                                          // tag = string for mixed_from_value
+    emitter.instruction("ldr x1, [sp, #8]");                                    // key string pointer
+    emitter.instruction("ldr x2, [sp, #16]");                                   // key string length
+    emitter.instruction("b __rt_mixed_array_get_spl_fixed_probe_box_key");      // share the offsetExists call after key boxing
+    emitter.label("__rt_mixed_array_get_spl_fixed_probe_int_key");
+    emitter.instruction("mov x0, #0");                                          // tag = int for mixed_from_value
+    emitter.instruction("ldr x1, [sp, #8]");                                    // key integer payload
+    emitter.instruction("mov x2, #0");                                          // integer keys have no high payload
+    emitter.label("__rt_mixed_array_get_spl_fixed_probe_box_key");
+    emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed probe offset
+    emitter.instruction("mov x1, x0");                                          // pass boxed offset as argument 1
+    emitter.instruction("ldr x0, [sp, #0]");                                    // pass unboxed SplFixedArray receiver as argument 0
+    emitter.instruction("bl __rt_spl_fixed_offset_exists");                     // offsetExists consumes the boxed key
+    emitter.instruction("cbz x0, __rt_mixed_array_get_null");                   // an absent offset reads as null without throwing
+    emitter.label("__rt_mixed_array_get_spl_fixed_read");
     emitter.instruction("ldr x11, [sp, #16]");                                  // reload normalized key high word
     emitter.instruction("cmn x11, #1");                                         // does key_hi carry the integer-key sentinel?
     emitter.instruction("b.eq __rt_mixed_array_get_spl_fixed_int_key");         // integer keys box as Mixed int
@@ -362,6 +384,28 @@ fn emit_mixed_array_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in x0
     emitter.label("__rt_mixed_array_get_spl_dll");
     emitter.instruction("str x10, [sp, #0]");                                   // save unboxed SPL list receiver while boxing the key
+    emitter.instruction("ldr x9, [sp, #40]");                                   // reload the quiet-probe flag (isset/empty/??)
+    emitter.instruction("cbnz x9, __rt_mixed_array_get_spl_dll_read");          // ordinary reads go straight to offsetGet
+    // Quiet probes call offsetExists first: out-of-range indexes are absent (null),
+    // while a non-integer offset still throws, as PHP's offsetExists does.
+    emitter.instruction("ldr x11, [sp, #16]");                                  // reload normalized key high word
+    emitter.instruction("cmn x11, #1");                                         // does key_hi carry the integer-key sentinel?
+    emitter.instruction("b.eq __rt_mixed_array_get_spl_dll_probe_int_key");       // integer keys box as Mixed int
+    emitter.instruction("mov x0, #1");                                          // tag = string for mixed_from_value
+    emitter.instruction("ldr x1, [sp, #8]");                                    // key string pointer
+    emitter.instruction("ldr x2, [sp, #16]");                                   // key string length
+    emitter.instruction("b __rt_mixed_array_get_spl_dll_probe_box_key");          // share the offsetExists call after key boxing
+    emitter.label("__rt_mixed_array_get_spl_dll_probe_int_key");
+    emitter.instruction("mov x0, #0");                                          // tag = int for mixed_from_value
+    emitter.instruction("ldr x1, [sp, #8]");                                    // key integer payload
+    emitter.instruction("mov x2, #0");                                          // integer keys have no high payload
+    emitter.label("__rt_mixed_array_get_spl_dll_probe_box_key");
+    emitter.instruction("bl __rt_mixed_from_value");                            // allocate the boxed probe offset
+    emitter.instruction("mov x1, x0");                                          // pass boxed offset as argument 1
+    emitter.instruction("ldr x0, [sp, #0]");                                    // pass unboxed SPL list receiver as argument 0
+    emitter.instruction("bl __rt_spl_dll_offset_exists");                        // offsetExists consumes the boxed key
+    emitter.instruction("cbz x0, __rt_mixed_array_get_null");                   // an absent offset reads as null without throwing
+    emitter.label("__rt_mixed_array_get_spl_dll_read");
     emitter.instruction("ldr x11, [sp, #16]");                                  // reload normalized key high word
     emitter.instruction("cmn x11, #1");                                         // does key_hi carry the integer-key sentinel?
     emitter.instruction("b.eq __rt_mixed_array_get_spl_dll_int_key");           // integer keys box as Mixed int
@@ -705,6 +749,29 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mixed_array_get_php_offset_get");             // every other class goes through PHP ArrayAccess or raises
     emitter.label("__rt_mixed_array_get_spl_fixed");
     emitter.instruction("mov QWORD PTR [rbp - 8], r10");                        // save unboxed SplFixedArray receiver while boxing the key
+    emitter.instruction("cmp QWORD PTR [rbp - 32], 0");                         // reload the quiet-probe flag (isset/empty/??)
+    emitter.instruction("jne __rt_mixed_array_get_spl_fixed_read");            // ordinary reads go straight to offsetGet
+    // Quiet probes call offsetExists first: out-of-range indexes are absent (null),
+    // while a non-integer offset still throws, as PHP's offsetExists does.
+    emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload normalized key high word
+    emitter.instruction("cmp r11, -1");                                         // does key_hi carry the integer-key sentinel?
+    emitter.instruction("je __rt_mixed_array_get_spl_fixed_probe_int_key");     // integer keys box as Mixed int
+    emitter.instruction("mov rax, 1");                                          // tag = string for mixed_from_value
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key string pointer
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // key string length
+    emitter.instruction("jmp __rt_mixed_array_get_spl_fixed_probe_box_key");    // share the offsetExists call after key boxing
+    emitter.label("__rt_mixed_array_get_spl_fixed_probe_int_key");
+    emitter.instruction("mov rax, 0");                                          // tag = int for mixed_from_value
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key integer payload
+    emitter.instruction("xor esi, esi");                                        // integer keys have no high payload
+    emitter.label("__rt_mixed_array_get_spl_fixed_probe_box_key");
+    emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed probe offset
+    emitter.instruction("mov rsi, rax");                                        // pass boxed offset as argument 1
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass unboxed SplFixedArray receiver as argument 0
+    emitter.instruction("call __rt_spl_fixed_offset_exists");                     // offsetExists consumes the boxed key
+    emitter.instruction("test rax, rax");                                         // did offsetExists report the offset present?
+    emitter.instruction("jz __rt_mixed_array_get_null");                         // an absent offset reads as null without throwing
+    emitter.label("__rt_mixed_array_get_spl_fixed_read");
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload normalized key high word
     emitter.instruction("cmp r11, -1");                                         // does key_hi carry the integer-key sentinel?
     emitter.instruction("je __rt_mixed_array_get_spl_fixed_int_key");           // integer keys box as Mixed int
@@ -726,6 +793,29 @@ fn emit_mixed_array_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return Mixed* in rax
     emitter.label("__rt_mixed_array_get_spl_dll");
     emitter.instruction("mov QWORD PTR [rbp - 8], r10");                        // save unboxed SPL list receiver while boxing the key
+    emitter.instruction("cmp QWORD PTR [rbp - 32], 0");                         // reload the quiet-probe flag (isset/empty/??)
+    emitter.instruction("jne __rt_mixed_array_get_spl_dll_read");              // ordinary reads go straight to offsetGet
+    // Quiet probes call offsetExists first: out-of-range indexes are absent (null),
+    // while a non-integer offset still throws, as PHP's offsetExists does.
+    emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload normalized key high word
+    emitter.instruction("cmp r11, -1");                                         // does key_hi carry the integer-key sentinel?
+    emitter.instruction("je __rt_mixed_array_get_spl_dll_probe_int_key");         // integer keys box as Mixed int
+    emitter.instruction("mov rax, 1");                                          // tag = string for mixed_from_value
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key string pointer
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 24]");                       // key string length
+    emitter.instruction("jmp __rt_mixed_array_get_spl_dll_probe_box_key");        // share the offsetExists call after key boxing
+    emitter.label("__rt_mixed_array_get_spl_dll_probe_int_key");
+    emitter.instruction("mov rax, 0");                                          // tag = int for mixed_from_value
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // key integer payload
+    emitter.instruction("xor esi, esi");                                        // integer keys have no high payload
+    emitter.label("__rt_mixed_array_get_spl_dll_probe_box_key");
+    emitter.instruction("call __rt_mixed_from_value");                          // allocate the boxed probe offset
+    emitter.instruction("mov rsi, rax");                                        // pass boxed offset as argument 1
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass unboxed SPL list receiver as argument 0
+    emitter.instruction("call __rt_spl_dll_offset_exists");                      // offsetExists consumes the boxed key
+    emitter.instruction("test rax, rax");                                       // did offsetExists report the offset present?
+    emitter.instruction("jz __rt_mixed_array_get_null");                         // an absent offset reads as null without throwing
+    emitter.label("__rt_mixed_array_get_spl_dll_read");
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload normalized key high word
     emitter.instruction("cmp r11, -1");                                         // does key_hi carry the integer-key sentinel?
     emitter.instruction("je __rt_mixed_array_get_spl_dll_int_key");             // integer keys box as Mixed int
