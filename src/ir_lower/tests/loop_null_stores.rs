@@ -1,5 +1,6 @@
 //! Purpose:
-//! Guards the frame storage of a loop-carried scalar local: raw unless the loop may store `null`.
+//! Guards the frame storage of a loop-carried scalar or object local: raw unless the loop may
+//! store `null`.
 //!
 //! Called from:
 //! - The AST-to-EIR library regression suite.
@@ -83,5 +84,44 @@ fn loops_that_never_store_null_keep_raw_storage() {
         "function probe(int $x) { $k = 0; while ($k++ < 9) { $y = next_int($k); if ($y === null) { break; } echo $x; $x = $y; } echo $x; }",
     ] {
         assert_x_loads(probe, IrType::I64);
+    }
+}
+
+/// Lowers a `probe(Node $x)` body and returns the `$x` loads for every target.
+fn object_loads(body: &str) -> Vec<Vec<IrType>> {
+    let source = format!(
+        "<?php\nclass Node {{ public ?Node $next = null; }}\nfunction probe(Node $x) {{ {body} }}\nprobe(new Node);\n"
+    );
+    TARGETS
+        .iter()
+        .map(|target| {
+            let module = super::lower_source_at_for_target(
+                &source,
+                std::path::Path::new("main.php"),
+                std::path::Path::new("."),
+                crate::codegen::platform::Target::parse(target).unwrap(),
+            );
+            let probe = module.functions.iter().find(|function| function.name == "probe");
+            x_loads(probe.expect("probe is lowered"))
+        })
+        .collect()
+}
+
+/// A linked-list cursor is boxed before the condition reads it, so `!== null` tests its value.
+#[test]
+fn nullable_object_store_boxes_the_loop_header_read() {
+    for step in ["$x->next", "$x->next ?? null"] {
+        for loads in object_loads(&format!("while ($x !== null) {{ $x = {step}; }}")) {
+            assert_eq!(loads.first(), Some(&IrType::Heap(IrHeapKind::Mixed)), "{step}");
+        }
+    }
+}
+
+/// An object local that the loop only replaces with other objects keeps its object pointer.
+#[test]
+fn object_loops_that_never_store_null_keep_the_pointer() {
+    for loads in object_loads("for ($k = 0; $k < 9; $k++) { echo $x::class; $x = new Node; }") {
+        assert!(!loads.is_empty());
+        assert!(loads.iter().all(|load| *load == IrType::Heap(IrHeapKind::Object)), "{loads:?}");
     }
 }

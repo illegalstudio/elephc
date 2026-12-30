@@ -1089,7 +1089,8 @@ pub(super) fn apply_null_entry_boxing(
     }
 }
 
-/// Boxes, before a loop, each local that enters it holding a raw scalar the loop may set to `null`.
+/// Boxes, before a loop, each local that enters it holding a raw scalar, an object or a callable
+/// the loop may set to `null`.
 ///
 /// The opposite shape of [`apply_null_entry_boxing`]: an `int`, `float`, `bool` or `string` slot
 /// holds both untagged, so `$t = 1; while ($n > 5) { $t = null; } var_dump($t);` read `null` when
@@ -1102,8 +1103,10 @@ pub(super) fn apply_null_entry_boxing(
 /// may be `null` (`LoopStorageContract::null_stores`: a `?T` call result or property), or when
 /// its final member type may be ([`settled_value_may_be_null`]). Without the
 /// box the loop condition is lowered against the entry's raw type, and `$x !== null` folds to a
-/// constant that never ends the loop. An array entry is boxed by the checker's `Mixed` contract
-/// instead, and an object entry is not boxed at all: its pointer word already carries `null`.
+/// constant that never ends the loop. An object entry becomes `?C` rather than `mixed`
+/// ([`null_store_storage_type`]): `while ($p !== null) { $p = $p->next; }` needs a runtime test,
+/// while the member accesses in the body still know the class. An array entry is boxed by the
+/// checker's `Mixed` contract instead.
 ///
 /// Called after `begin_loop_closure_facts`, which judges the loop's closure calls against the
 /// entry's raw scalar storage as it would without the box: a boxed argument takes the descriptor
@@ -1114,7 +1117,7 @@ pub(super) fn apply_null_store_boxing(
     body: &[Stmt],
     update: Option<&Stmt>,
     loop_span: Span,
-) -> Vec<String> {
+) -> Vec<(String, PhpType)> {
     let checked = ctx
         .loop_storage_types
         .get(&(ctx.loop_storage_scope.clone(), loop_span))
@@ -1150,12 +1153,10 @@ pub(super) fn apply_null_store_boxing(
     stored.extend(checked);
     let mut names = stored
         .into_iter()
-        .filter(|name| scalar_entry_local_needs_box(ctx, name))
+        .filter_map(|name| null_store_storage_type(ctx, &name).map(|ty| (name, ty)))
         .collect::<Vec<_>>();
-    names.sort();
-    for name in &names {
-        ctx.set_local_type(name, PhpType::Mixed);
-    }
+    names.sort_by(|left, right| left.0.cmp(&right.0));
+    finish_null_store_boxing(ctx, &names);
     names
 }
 
@@ -1257,12 +1258,17 @@ fn settled_value_may_be_null(
         ExprKind::Ternary { then_expr, else_expr, .. } => {
             forwards(then_expr) || forwards(else_expr)
         }
-        // Both forms yield their left side only when it is not null.
+        // Both forms yield their left side only when it is not null. The checker types
+        // `$p->next ?? null` over an object as the bare class, so its literal counts here.
         ExprKind::ShortTernary { default, .. } | ExprKind::NullCoalesce { default, .. } => {
-            forwards(default)
+            matches!(default.kind, ExprKind::Null) || forwards(default)
         }
         ExprKind::Match { arms, default, .. } => {
             arms.iter().any(|(_, arm)| forwards(arm)) || default.as_deref().is_some_and(forwards)
+        }
+        // Typed as the array's element by the checker, `null` once the array is empty.
+        ExprKind::FunctionCall { name, .. } => {
+            matches!(php_symbol_key(name.as_str()).as_str(), "array_pop" | "array_shift")
         }
         ExprKind::ArrayAccess { array, .. } => {
             settled_element_may_be_null(ctx, array, None, settled)
@@ -1272,13 +1278,16 @@ fn settled_value_may_be_null(
     }
 }
 
-/// Reads each scalar local [`apply_null_store_boxing`] boxed through its box after the loop.
+/// Reads each local [`apply_null_store_boxing`] boxed through its box after the loop.
 ///
 /// The exit keeps the body's facts, so a local whose last store in the body was `null` would be
 /// read as the constant `null` on the path that never ran the body.
-pub(super) fn finish_null_store_boxing(ctx: &mut LoweringContext<'_, '_>, names: &[String]) {
-    for name in names {
-        ctx.set_local_type(name, PhpType::Mixed);
+pub(super) fn finish_null_store_boxing(
+    ctx: &mut LoweringContext<'_, '_>,
+    names: &[(String, PhpType)],
+) {
+    for (name, ty) in names {
+        ctx.set_local_type(name, ty.clone());
     }
 }
 
@@ -1287,11 +1296,36 @@ fn null_entry_local_needs_box(ctx: &LoweringContext<'_, '_>, name: &str) -> bool
     entry_local_needs_box(ctx, name, |ty| ty == PhpType::Void)
 }
 
-/// Returns whether an initialized plain frame local enters the loop with a raw scalar fact
-/// that has no `null` of its own: `int`, `float`, `bool` or `string`.
-fn scalar_entry_local_needs_box(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
-    entry_local_needs_box(ctx, name, |ty| {
-        matches!(ty, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str)
+/// Returns the boxed type of a local that enters the loop with a fact that has no `null` of its
+/// own: `mixed` for an `int`, `float`, `bool` or `string`, `?T` for an object or a callable.
+///
+/// Besides plain frame locals this covers a `static` whose storage is boxed already (`static $p;
+/// $p = $head;`): only the fact of its last store has to give way to the box.
+fn null_store_storage_type(ctx: &LoweringContext<'_, '_>, name: &str) -> Option<PhpType> {
+    let has_raw_fact = |ty: PhpType| {
+        matches!(
+            ty,
+            PhpType::Int
+                | PhpType::Float
+                | PhpType::Bool
+                | PhpType::Str
+                | PhpType::Object(_)
+                | PhpType::Callable
+        )
+    };
+    let boxed_static = ctx.local_kinds.get(name) == Some(&LocalKind::StaticLocal)
+        && !ctx.is_ref_bound_local(name)
+        && ctx.local_slots.get(name).is_some_and(|slot| {
+            ctx.builder.local_php_type(*slot).codegen_repr() == PhpType::Mixed
+        })
+        && ctx.local_type_fact(name).is_some_and(|ty| has_raw_fact(ty.codegen_repr()));
+    (boxed_static || entry_local_needs_box(ctx, name, has_raw_fact)).then(|| {
+        match ctx.local_type(name) {
+            ty @ (PhpType::Object(_) | PhpType::Callable) => {
+                PhpType::Union(vec![ty, PhpType::Void])
+            }
+            _ => PhpType::Mixed,
+        }
     })
 }
 

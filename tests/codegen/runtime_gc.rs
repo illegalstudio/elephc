@@ -382,5 +382,7 @@ mod consuming_reference_cow;
 mod magic_call_argument_owners;
 #[path = "runtime_gc/formatter_argument_owners.rs"]
 mod formatter_argument_owners;
+#[path = "runtime_gc/loop_object_cursors.rs"]
+mod loop_object_cursors;
 #[path = "runtime_gc/scalar_default_storage.rs"]
 mod scalar_default_storage;

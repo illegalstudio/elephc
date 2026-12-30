@@ -358,6 +358,13 @@ property read whose final type may be `null`, because an inferred method return 
 an untyped property can settle after the function holding the loop was checked.
 The checker's own type of the local does not change.
 
+An object or callable local is boxed on the same evidence, as `?T` instead of
+`mixed`, so that a linked-list cursor (`$p = $head; while ($p !== null) { $p =
+$p->next; }`) tests its value on every iteration while `$p->next` still knows the
+class. For these locals lowering also counts stores the checker types without
+their `null`: `… ?? null` over an object, and `array_pop()` / `array_shift()`,
+which return `null` once the array is empty.
+
 A keyed write does not widen the value payload of a local **declared**
 `array<K, V>` with a concrete `V`. The fixed point runs before the body's guards
 are known, so it can only type a guarded value `mixed`:
