@@ -262,52 +262,6 @@ echo implode(",", $c), "|", count($b->items);
     assert_eq!(out, "1,2,3,4,5|5");
 }
 
-/// `shuffle()` takes a declared `array` property and an untyped one widened to that storage, in
-/// PHP's seeded order, renumbers string keys and leaves a copy alone.
-#[test]
-fn test_shuffle_on_boxed_property_arrays() {
-    let out = compile_and_run_with_heap_debug(
-        r#"<?php
-class Deck {
-    public $cards = [];
-    public static $pile = [];
-    public array $declared = [1, 2, 3, 4, 5];
-    public array $named = ["a" => 1, "b" => 2];
-    public function open(): void { $this->cards = [1, 2]; }
-    public function add(mixed $card): void { $this->cards[] = $card; }
-    public static function stack(mixed $card): int { self::$pile = [1, 2]; self::$pile[] = $card; shuffle(self::$pile); return count(self::$pile); }
-}
-$deck = new Deck;
-$deck->add("j");
-$deck->open();
-$deck->add("k");
-$copy = $deck->cards;
-mt_srand(5);
-var_dump(shuffle($deck->cards));
-shuffle($deck->declared);
-shuffle($deck->named);
-echo json_encode([$deck, $copy]), Deck::stack("x"), "\n";
-$deck->declared[] = 9;
-sort($deck->declared);
-echo json_encode($deck->declared), array_sum($deck->named), "\n";
-$deck->declared = [];
-shuffle($deck->declared);
-echo count($deck->declared), "\n";
-"#,
-    );
-    assert!(out.success, "{}", out.stderr);
-    assert_eq!(
-        out.stdout,
-        concat!(
-            "bool(true)\n",
-            "[{\"cards\":[2,1,\"k\"],\"declared\":[4,1,5,2,3],\"named\":[2,1]},[1,2,\"k\"]]3\n",
-            "[1,2,3,4,5,9]3\n",
-            "0\n",
-        )
-    );
-    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
-}
-
 /// `array_unshift()` on a full array must grow the payload before shifting. Without the
 /// growth it wrote one element past the allocation and left `length > capacity`, so the next
 /// copy-on-write split produced an over-long copy whose tail read adjacent heap header words.

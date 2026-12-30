@@ -9,25 +9,65 @@
 
 use super::*;
 
-/// Lowers an assigned value, keeping `int` elements for a static local that stores them raw.
-///
-/// The storage of a `static $q = [0]` comes from its initializer and later calls read it with that
-/// type, so it cannot take the boxed elements `[-$n]` and `[$n++]` hold elsewhere.
-pub(in crate::ir_lower) fn lower_static_array_value(
+/// Lowers a value assigned to a local. A static local's storage comes from its initializer, and
+/// later calls read it with that type.
+pub(in crate::ir_lower) fn lower_local_assignment_value(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
     value: &Expr,
 ) -> LoweredValue {
-    let mut raw = Vec::new();
-    if ctx.local_kinds.get(name) == Some(&LocalKind::StaticLocal) {
-        let depth = crate::types::checker::raw_int_array_depth(&ctx.local_type(name));
-        if depth > 0 {
-            collect_literal_element_spans(value, depth, &mut raw);
-        }
+    if ctx.local_kinds.get(name) != Some(&LocalKind::StaticLocal) {
+        return lower_expr(ctx, value);
     }
-    let outer = std::mem::replace(&mut ctx.raw_int_elements, raw);
-    let lowered = lower_expr(ctx, value);
-    ctx.raw_int_elements = outer;
+    let depth = crate::types::checker::raw_int_array_depth(&ctx.local_type(name));
+    with_raw_int_elements(ctx, value, depth, |ctx| lower_expr(ctx, value))
+}
+
+/// Lowers a value assigned to a property whose slot has type `slot`.
+pub(super) fn lower_property_assignment_value(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: &Expr,
+    slot: &PhpType,
+) -> LoweredValue {
+    let depth = crate::types::checker::raw_int_array_depth(slot);
+    with_raw_int_elements(ctx, value, depth, |ctx| {
+        crate::ir_lower::expr::lower_expr_for_destination(ctx, value, slot)
+    })
+}
+
+/// Runs `lower`, which writes `value` to an element of the local `name`. A row written to a static
+/// local (`$q[] = [-$x]`) keeps the element storage of the other rows.
+pub(super) fn with_local_element_storage(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    value: &Expr,
+    lower: impl FnOnce(&mut LoweringContext<'_, '_>),
+) {
+    let depth = if ctx.local_kinds.get(name) == Some(&LocalKind::StaticLocal) {
+        crate::types::checker::raw_int_array_depth(&ctx.local_type(name)).saturating_sub(1)
+    } else {
+        0
+    };
+    with_raw_int_elements(ctx, value, depth, lower);
+}
+
+/// Runs `lower` for a literal whose slot stores raw ints `depth` array levels in, keeping `int`
+/// elements there. A depth of 0 changes nothing.
+///
+/// Such a slot, chosen from an initializer like `[0]`, cannot take the boxed elements `[-$mixed]`
+/// holds elsewhere.
+fn with_raw_int_elements<R>(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: &Expr,
+    depth: usize,
+    lower: impl FnOnce(&mut LoweringContext<'_, '_>) -> R,
+) -> R {
+    let outer = ctx.raw_int_elements.len();
+    if depth > 0 {
+        collect_literal_element_spans(value, depth, &mut ctx.raw_int_elements);
+    }
+    let lowered = lower(ctx);
+    ctx.raw_int_elements.truncate(outer);
     lowered
 }
 
@@ -103,7 +143,7 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
                 .then(|| crate::ir_lower::expr::lower_bound_closure_for_assignment(ctx, value))
                 .flatten()
         })
-        .unwrap_or_else(|| lower_static_array_value(ctx, name, value));
+        .unwrap_or_else(|| lower_local_assignment_value(ctx, name, value));
     // The checker recorded this assignment as a RE-BINDING of `$name` (an incompatible retype, or
     // a storage-only split of two numeric bindings such as a reused loop counter): end the old
     // binding here, so the store below mints a fresh slot at the new type instead of widening a

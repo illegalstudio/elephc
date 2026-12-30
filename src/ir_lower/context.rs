@@ -590,8 +590,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Checker-recorded stores into declared scalar locals that bind like a parameter
     /// (`CheckResult::typed_scalar_store_sites`), keyed by local name and value span.
     pub typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
-    /// Elements of the literal being assigned to a static local that stores raw `int` elements,
-    /// by span: they are stored as ints whatever their operands hold.
+    /// Elements of the literal being assigned to a static local or a property that stores raw `int`
+    /// elements, by span: they are stored as ints whatever their operands hold.
     pub(in crate::ir_lower) raw_int_elements: Vec<Span>,
     /// Spans of the `unset()` ARGUMENTS whose local binding the CHECKER decided to kill
     /// (`CheckResult::local_bind_kill_sites`), each mapped to the SET of locals killed at that

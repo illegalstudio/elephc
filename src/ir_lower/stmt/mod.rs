@@ -87,7 +87,7 @@ mod string_offset_writes;
 
 use statement_basics::*;
 use local_assignments::*;
-pub(super) use local_assignments::lower_static_array_value;
+pub(super) use local_assignments::lower_local_assignment_value;
 pub(super) use local_assignments::lower_ref_assign;
 pub(super) use local_assignments::retype_value_for_pointer_local;
 pub(super) use local_assignments::union_local_storage_type;
@@ -240,12 +240,18 @@ fn lower_stmt_once(ctx: &mut LoweringContext<'_, '_>, stmt: &Stmt) {
             index,
             value,
         } => {
-            lower_array_assign(ctx, array, index, value, stmt.span);
+            with_local_element_storage(ctx, array, value, |ctx| {
+                lower_array_assign(ctx, array, index, value, stmt.span);
+            });
         }
         StmtKind::NestedArrayAssign { target, value } => {
             lower_nested_array_assign(ctx, target, value, stmt.span);
         }
-        StmtKind::ArrayPush { array, value } => lower_array_push(ctx, array, value, stmt.span),
+        StmtKind::ArrayPush { array, value } => {
+            with_local_element_storage(ctx, array, value, |ctx| {
+                lower_array_push(ctx, array, value, stmt.span);
+            });
+        }
         StmtKind::TypedAssign {
             type_expr,
             name,

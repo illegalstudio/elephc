@@ -35,7 +35,7 @@ use super::numeric_binary::{
     array_union_value_type, assoc_union_key_type, indexed_array_union_element_type,
     numeric_binary_identity, numeric_binary_result_type,
 };
-use super::unary_logic::{int_unary_result_type, negation_cannot_overflow};
+use super::unary_logic::int_unary_result_type;
 use super::{
     array_access_expr_value_type_for_ir, eir_user_function_return_type, method_call_expr_type_for_ir,
     property_access_expr_type_for_ir, static_method_call_expr_type_for_ir,
@@ -141,17 +141,27 @@ pub(super) fn array_cast_source_type_for_ir(
 /// Returns the storage a literal element or a branch takes from an expression that
 /// `types::checker::follows_numeric_operand` names.
 ///
-/// That is the lowered type, except that `+$x` and `$x * 1` of an `int|null` read (`$a[0] * 1`)
-/// are ints: the arithmetic turns the null into `0` and cannot overflow.
+/// Int operands keep the raw int slot: only the edge of the int range gives a float there, and a
+/// boxed slot would not fit the int arrays such a literal is merged with or assigned to. A null
+/// counts as the int `0`.
 pub(super) fn numeric_operand_storage_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> PhpType {
-    let is_integer = |operand: &Expr| matches!(
-        array_cast_source_type_for_ir(ctx, operand).codegen_repr(),
+    let is_integer = |ty: PhpType| matches!(
+        ty.codegen_repr(),
         PhpType::Int | PhpType::Bool | PhpType::TaggedScalar
     );
-    match &expr.kind {
-        ExprKind::BinaryOp { left, right, .. } if is_integer(left) && is_integer(right) => PhpType::Int,
-        _ => array_cast_source_type_for_ir(ctx, expr),
-    }
+    let keeps_int = match &expr.kind {
+        ExprKind::Negate(inner) => is_integer(array_cast_source_type_for_ir(ctx, inner)),
+        ExprKind::BinaryOp { left, right, .. } => {
+            is_integer(array_cast_source_type_for_ir(ctx, left))
+                && is_integer(array_cast_source_type_for_ir(ctx, right))
+        }
+        ExprKind::PreIncrement(name)
+        | ExprKind::PreDecrement(name)
+        | ExprKind::PostIncrement(name)
+        | ExprKind::PostDecrement(name) => is_integer(ctx.local_type(name)),
+        _ => false,
+    };
+    if keeps_int { PhpType::Int } else { array_cast_source_type_for_ir(ctx, expr) }
 }
 
 /// Returns the type of `clone`, which keeps an object's class and boxes anything else.
@@ -162,14 +172,14 @@ fn clone_source_type(ctx: &LoweringContext<'_, '_>, inner: &Expr) -> PhpType {
     }
 }
 
-/// Returns the type of numeric negation, using the same rule as `lower_numeric_unary`.
+/// Returns the type of numeric negation.
 ///
-/// A float stays a float and an integer literal stays an int. Any other int is boxed, because
-/// `-PHP_INT_MIN` is a float, and every other operand goes through the mixed numeric helper.
+/// A float stays a float and an int or bool stays an int. Every other operand goes through
+/// the mixed numeric helper, whose result is boxed.
 fn negate_source_type(ctx: &LoweringContext<'_, '_>, inner: &Expr) -> PhpType {
     match array_cast_source_type_for_ir(ctx, inner).codegen_repr() {
         PhpType::Float => PhpType::Float,
-        PhpType::Int if negation_cannot_overflow(inner) => PhpType::Int,
+        PhpType::Int | PhpType::Bool => PhpType::Int,
         _ => PhpType::Mixed,
     }
 }
