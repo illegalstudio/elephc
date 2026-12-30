@@ -136,3 +136,43 @@ readSorted();
         }
     }
 }
+
+/// Top-level references join or rebind the global's symbol, never the frame slot of its name.
+#[test]
+fn main_references_bind_the_program_global_symbol_on_all_targets() {
+    let source = r#"<?php
+function readShared() { global $shared; echo json_encode($shared); }
+$shared = [1, "b"];
+$alias = &$shared;
+foreach ($shared as &$value) { $value = 2; }
+unset($value);
+array_push($shared, 3);
+$local = 5;
+$shared = &$local;
+readShared();
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source, std::path::Path::new("main.php"), std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
+        assert!(main.instructions.iter().filter(|inst| inst.op == Op::LoadGlobalRefCell).count() >= 2,
+            "{target}: the assignment and the loop must each name global storage");
+        assert_eq!(main.instructions.iter().filter(|inst| inst.op == Op::BindGlobalReference).count(), 1,
+            "{target}: only the global on the left of =& is rebound");
+        for inst in main.instructions.iter().filter(|inst| inst.op == Op::PromoteLocalRefCell) {
+            let slot = match inst.immediate {
+                Some(crate::ir::Immediate::LocalSlot(slot))
+                | Some(crate::ir::Immediate::LocalSlotPair { first: slot, .. }) => slot,
+                _ => panic!("{target}: promotion without a slot"),
+            };
+            assert_ne!(main.locals[slot.as_raw() as usize].name.as_deref(), Some("shared"),
+                "{target}: the global's frame slot holds no value to promote");
+        }
+        let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+        for expected in ["__rt_reference_cell_promote_mixed", "global_reference_receiver_payload"] {
+            assert!(assembly.contains(expected), "{target}: missing {expected}");
+        }
+    }
+}

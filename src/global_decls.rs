@@ -6,6 +6,7 @@
 //! Called from:
 //! - `crate::types::checker::driver::check_types_impl` (once per check, before the first walk)
 //! - `crate::ir_lower::function::lower_main` and the per-body lowering entry points
+//! - Function body lowering, for the names a body rebinds by reference
 //!
 //! Key details:
 //! - `global $x;` inside a function/method/closure binds `$x` to the program-global cell the TOP
@@ -42,12 +43,19 @@ use std::collections::HashSet;
 use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
 use crate::span::Span;
 
-/// One shared walk's results: declared global names, names created through `$GLOBALS`, and the
-/// first dynamic `$GLOBALS` key that lowering cannot route.
+/// One shared walk's results: declared global names, names created through `$GLOBALS`, names
+/// bound as the target of a reference, and the first dynamic `$GLOBALS` key that lowering cannot route.
 #[derive(Default)]
 struct GlobalScan {
     names: HashSet<String>,
     writes: HashSet<String>,
+    /// Names bound by reference, and `(target, source)` pairs of `$target = &$source`, both only
+    /// for the scanned body itself (`nested_bodies == 0`).
+    reference_targets: HashSet<String>,
+    reference_edges: Vec<(String, String)>,
+    /// Names the scanned body itself declares `global`.
+    own_globals: HashSet<String>,
+    nested_bodies: usize,
     dynamic_key: Option<Span>,
 }
 
@@ -72,6 +80,47 @@ pub(crate) fn collect_global_write_names(statements: &[Stmt]) -> HashSet<String>
     scan.writes
 }
 
+/// The reference bindings one body makes itself, without those of nested function-like bodies.
+#[derive(Default)]
+pub(crate) struct BodyReferences {
+    /// Names bound as the target of `=&` or as a by-reference `foreach` value.
+    pub(crate) targets: HashSet<String>,
+    /// Names that can share a reference set with a program global somewhere in the body.
+    ///
+    /// A global stores a boxed `mixed` value, so every member of such a set has to be boxed too,
+    /// including an alias that joins an ordinary local on one path and the global on another.
+    pub(crate) shared_with_global: HashSet<String>,
+}
+
+/// Collects the names a body rebinds by reference, and those that can meet a program global.
+///
+/// `program_globals` lists the names this body reads from program storage besides the ones it
+/// declares `global` itself, which is every program global for the top level.
+pub(crate) fn collect_body_references(
+    statements: &[Stmt],
+    program_globals: &HashSet<String>,
+) -> BodyReferences {
+    let mut scan = GlobalScan::default();
+    collect_in_body(statements, &mut scan);
+    let mut shared = scan.own_globals;
+    shared.extend(program_globals.iter().cloned());
+    // `$x = &$GLOBALS['k']` records the superglobal's name as its source.
+    shared.insert("GLOBALS".to_string());
+    loop {
+        let before = shared.len();
+        for (target, source) in &scan.reference_edges {
+            if shared.contains(target) || shared.contains(source) {
+                shared.insert(target.clone());
+                shared.insert(source.clone());
+            }
+        }
+        if shared.len() == before {
+            break;
+        }
+    }
+    BodyReferences { targets: scan.reference_targets, shared_with_global: shared }
+}
+
 /// Returns the first `$GLOBALS[...]` access whose key is not a string literal.
 ///
 /// Program globals live in compile-time-named symbols, so a runtime key cannot address them.
@@ -89,6 +138,13 @@ fn collect_in_body(statements: &[Stmt], scan: &mut GlobalScan) {
     }
 }
 
+/// Scans the body of a nested function, method or closure, whose locals are a separate scope.
+fn collect_in_nested_body(statements: &[Stmt], scan: &mut GlobalScan) {
+    scan.nested_bodies += 1;
+    collect_in_body(statements, scan);
+    scan.nested_bodies -= 1;
+}
+
 /// Scans one statement, every statement body nested inside it, and every expression it holds.
 ///
 /// Exhaustive on `StmtKind`: a new statement that can carry a body or an expression has to be
@@ -97,6 +153,9 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
     match &stmt.kind {
         StmtKind::Global { vars } => {
             scan.names.extend(vars.iter().cloned());
+            if scan.nested_bodies == 0 {
+                scan.own_globals.extend(vars.iter().cloned());
+            }
         }
         StmtKind::If {
             condition,
@@ -128,7 +187,10 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
             collect_in_expr(condition, scan);
             collect_in_body(body, scan);
         }
-        StmtKind::Foreach { array, body, .. } => {
+        StmtKind::Foreach { array, value_var, value_by_ref, body, .. } => {
+            if *value_by_ref && scan.nested_bodies == 0 {
+                scan.reference_targets.insert(value_var.clone());
+            }
             collect_in_expr(array, scan);
             collect_in_body(body, scan);
         }
@@ -138,7 +200,7 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
                     collect_in_expr(default, scan);
                 }
             }
-            collect_in_body(body, scan);
+            collect_in_nested_body(body, scan);
         }
         StmtKind::NamespaceBlock { body, .. }
         | StmtKind::IncludeOnceGuard { body, .. }
@@ -198,7 +260,7 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         | StmtKind::TraitDecl { methods, .. }
         | StmtKind::EnumDecl { methods, .. } => {
             for method in methods {
-                collect_in_body(&method.body, scan);
+                collect_in_nested_body(&method.body, scan);
             }
         }
         // Statements whose children are EXPRESSIONS: a closure literal or an assignment prelude
@@ -215,7 +277,21 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         | StmtKind::ArrayPush { value, .. }
         | StmtKind::StaticPropertyAssign { value, .. }
         | StmtKind::StaticPropertyArrayPush { value, .. } => collect_in_expr(value, scan),
-        StmtKind::RefAssign { source, .. } => {
+        StmtKind::RefAssign { target, source } => {
+            if scan.nested_bodies == 0 {
+                scan.reference_targets.insert(target.clone());
+                let root = match &source.kind {
+                    ExprKind::Variable(name) => Some(name),
+                    ExprKind::ArrayAccess { array, .. } => match &array.kind {
+                        ExprKind::Variable(root) if root == "GLOBALS" => Some(root),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(root) = root {
+                    scan.reference_edges.push((target.clone(), root.clone()));
+                }
+            }
             collect_globals_write_root(source, scan);
             collect_in_expr(source, scan);
         }
@@ -348,7 +424,7 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
                     collect_in_expr(default, scan);
                 }
             }
-            collect_in_body(body, scan);
+            collect_in_nested_body(body, scan);
         }
         ExprKind::Assignment {
             target,

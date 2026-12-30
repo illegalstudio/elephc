@@ -2247,6 +2247,12 @@ fn lower_body_into_function(
     };
     ctx.eval_reference_snapshots = crate::ir_lower::body_contains_eval_call(body)
         || eval_scope_reads.is_some() || property_initializers.is_some();
+    let no_globals = std::collections::HashSet::new();
+    let references = crate::global_decls::collect_body_references(
+        body, if in_main { &ctx.all_global_var_names } else { &no_globals },
+    );
+    ctx.reference_target_names = references.targets;
+    ctx.names_sharing_global_references = references.shared_with_global;
     ctx.by_ref_return = function_by_ref_return;
     ctx.return_type_is_declared = return_type_is_declared;
     if let Some((scope_param, read_names, write_names, flush_names)) = eval_scope_reads {

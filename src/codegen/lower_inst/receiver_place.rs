@@ -47,9 +47,13 @@ pub(super) enum ReceiverPlace {
     /// helper handed back a DIFFERENT pointer — a growth or a copy-on-write split — and whether
     /// the previous pointer is then retired depends on the helper's convention
     /// (`RefCellStorePrevious`).
+    ///
+    /// `referenced` is set when a PHP reference may be bound to the global. The word can then hold
+    /// the persistent wrapper shared by the reference set, and the receiver is its child.
     Global {
         symbol: String,
         php_type: PhpType,
+        referenced: bool,
     },
 }
 
@@ -81,9 +85,13 @@ impl ReceiverPlace {
         if inst_ref.op == Op::LoadGlobal {
             if let Some(Immediate::GlobalName(data)) = inst_ref.immediate {
                 let name = ctx.global_name_data(data)?.to_string();
+                let php_type = ctx.value_php_type(value)?;
+                let referenced = php_type.codegen_repr() == PhpType::Mixed
+                    && ctx.shared.global_has_reference(ctx.module, &name);
                 return Ok(Self::Global {
                     symbol: crate::names::ir_global_symbol(&name),
-                    php_type: ctx.value_php_type(value)?,
+                    php_type,
+                    referenced,
                 });
             }
         }
@@ -250,8 +258,11 @@ impl ReceiverPlace {
         }
         let slot = match self {
             Self::Local(slot) | Self::RefCell(slot) => *slot,
-            Self::Global { symbol, php_type } => {
+            Self::Global { symbol, php_type, referenced } => {
                 abi::emit_load_symbol_to_result(ctx.emitter, symbol, php_type);
+                if *referenced {
+                    abi::emit_call_label(ctx.emitter, "__rt_mixed_deref");
+                }
                 return ctx.store_result_value(value);
             }
             Self::Opaque | Self::Property { .. } => return Ok(()),
@@ -286,10 +297,11 @@ impl ReceiverPlace {
             Self::Property { object, slot } => {
                 super::objects::store_mutated_container_property_owner(ctx, *object, slot, value)
             }
-            Self::Global { symbol, php_type } => emit_global_receiver_store_back(
+            Self::Global { symbol, php_type, referenced } => emit_global_receiver_store_back(
                 ctx,
                 symbol,
                 php_type,
+                *referenced,
                 value,
                 crate::codegen::lower_inst::local_stores::RefCellStorePrevious::Retire,
             ),
@@ -344,10 +356,11 @@ impl ReceiverPlace {
             Self::Opaque => Ok(()),
             Self::Local(slot) => ctx.store_mutated_container_writeback_to_local(*slot, value),
             Self::RefCell(_) | Self::Property { .. } => self.store_back_value(ctx, value),
-            Self::Global { symbol, php_type } => emit_global_receiver_store_back(
+            Self::Global { symbol, php_type, referenced } => emit_global_receiver_store_back(
                 ctx,
                 symbol,
                 php_type,
+                *referenced,
                 value,
                 crate::codegen::lower_inst::local_stores::RefCellStorePrevious::Keep,
             ),
@@ -382,10 +395,11 @@ impl ReceiverPlace {
         value: ValueId,
     ) -> Result<()> {
         match self {
-            Self::Global { symbol, php_type } => emit_global_receiver_store_back(
+            Self::Global { symbol, php_type, referenced } => emit_global_receiver_store_back(
                 ctx,
                 symbol,
                 php_type,
+                *referenced,
                 value,
                 crate::codegen::lower_inst::local_stores::RefCellStorePrevious::Keep,
             ),
@@ -533,17 +547,24 @@ fn branch_if_raw_at_runtime(ctx: &mut FunctionContext<'_>, slot: LocalSlotId) ->
 /// here (`Retire`, the mutating builtins' convention) or was already dropped by the helper
 /// (`Keep`, the element-write helpers' convention) is the caller's call — see
 /// [`ReceiverPlace::store_back_container_writeback`].
+///
+/// A `referenced` global is republished inside its persistent wrapper, so every alias observes
+/// the replacement and the symbol keeps its share of the reference set.
 fn emit_global_receiver_store_back(
     ctx: &mut FunctionContext<'_>,
     symbol: &str,
     php_type: &PhpType,
+    referenced: bool,
     value: ValueId,
     previous: crate::codegen::lower_inst::local_stores::RefCellStorePrevious,
 ) -> Result<()> {
-    let unchanged = ctx.next_label("global_receiver_unchanged");
     let result_reg = abi::int_result_reg(ctx.emitter);
     let old_reg = abi::secondary_scratch_reg(ctx.emitter);
     let new_reg = abi::tertiary_scratch_reg(ctx.emitter);
+    if referenced {
+        return emit_referenced_global_store_back(ctx, symbol, value, previous);
+    }
+    let unchanged = ctx.next_label("global_receiver_unchanged");
     ctx.load_value_to_reg(value, new_reg)?;
     abi::emit_load_symbol_to_reg(ctx.emitter, old_reg, symbol, 0);
     match ctx.emitter.target.arch {
@@ -560,6 +581,46 @@ fn emit_global_receiver_store_back(
     if previous == crate::codegen::lower_inst::local_stores::RefCellStorePrevious::Retire {
         abi::emit_reg_move(ctx.emitter, result_reg, old_reg);
         abi::emit_decref_if_refcounted(ctx.emitter, &php_type.codegen_repr());
+    }
+    ctx.emitter.label(&unchanged);
+    Ok(())
+}
+
+/// Republishes a boxed receiver into the storage a global's reference set shares.
+///
+/// Follows the persistent wrapper when the symbol holds one, then applies the same rules as
+/// [`emit_global_receiver_store_back`] to the cell found there.
+fn emit_referenced_global_store_back(
+    ctx: &mut FunctionContext<'_>,
+    symbol: &str,
+    value: ValueId,
+    previous: crate::codegen::lower_inst::local_stores::RefCellStorePrevious,
+) -> Result<()> {
+    use crate::codegen::platform::Arch;
+    let unchanged = ctx.next_label("global_reference_receiver_unchanged");
+    let payload = ctx.next_label("global_reference_receiver_payload");
+    let (address, old_reg, marker) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x9", "x10", "x12"),
+        Arch::X86_64 => ("r11", "r10", "r8"),
+    };
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    ctx.data.add_comm(symbol.to_string(), 16);
+    ctx.load_value_to_reg(value, result_reg)?;
+    abi::emit_symbol_address(ctx.emitter, address, symbol);
+    crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
+        ctx.emitter, address, old_reg, marker, &payload,
+    );
+    abi::emit_load_from_address(ctx.emitter, old_reg, address, 0);
+    ctx.emitter.instruction(&format!("cmp {result_reg}, {old_reg}"));           // did the helper hand back the cell the reference already holds?
+    let branch = match ctx.emitter.target.arch {
+        Arch::AArch64 => "b.eq",
+        Arch::X86_64 => "je",
+    };
+    ctx.emitter.instruction(&format!("{branch} {unchanged}"));                  // same cell: nothing to republish or retire
+    abi::emit_store_to_address(ctx.emitter, result_reg, address, 0);
+    if previous == crate::codegen::lower_inst::local_stores::RefCellStorePrevious::Retire {
+        abi::emit_reg_move(ctx.emitter, result_reg, old_reg);
+        abi::emit_decref_if_refcounted(ctx.emitter, &PhpType::Mixed);
     }
     ctx.emitter.label(&unchanged);
     Ok(())

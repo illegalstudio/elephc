@@ -108,6 +108,10 @@ fn lower_signature_argument(
         let variable = Expr::new(ExprKind::Variable(alias), arg.span);
         return lower_arg_with_signature(ctx, sig, index, &variable);
     }
+    if let Some(alias) = stage_global_reference_argument(ctx, sig, index, arg) {
+        let variable = Expr::new(ExprKind::Variable(alias), arg.span);
+        return lower_arg_with_signature(ctx, sig, index, &variable);
+    }
     if sig.ref_params.get(index).copied().unwrap_or(false)
         && is_native_selection_reference_argument(ctx, arg)
     {
@@ -386,6 +390,32 @@ fn lower_signature_argument(
     });
     record_pointer_reference_argument(ctx, sig, index, arg);
     coerce_scalar_arg_to_param_storage(ctx, sig, index, lowered, arg).value
+}
+
+/// Stages a program global passed to a boxed or array by-reference parameter as a live reference.
+///
+/// The callee has to write into the global's symbol. A load of the global is a detached value,
+/// so its temporary would receive the writes instead.
+fn stage_global_reference_argument(
+    ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, arg: &Expr,
+) -> Option<String> {
+    let live = sig.ref_params.get(index).copied().unwrap_or(false)
+        && index < crate::types::call_args::regular_param_count(sig)
+        && sig.params.get(index).is_some_and(|(_, ty)| matches!(ty.codegen_repr(),
+            PhpType::Mixed | PhpType::Array(_) | PhpType::AssocArray { .. }))
+        && ctx.call_argument_evaluation_scopes.last().is_some_and(|scope|
+            (scope.live_property_reference_arguments || scope.live_global_reference_arguments)
+                && scope.expression_depth == ctx.expression_depth);
+    if !live {
+        return None;
+    }
+    let ExprKind::Variable(name) = &ref_argument_place(arg).0.kind else { return None; };
+    let alias = ctx.stage_global_reference_alias(name, Some(arg.span))?;
+    if let Some(owner) = ctx.ref_cell_owner_slot(&alias) {
+        ctx.builder.mark_reference_argument_owner(owner);
+    }
+    publish_scoped_ref_receiver_alias(ctx, &alias, arg.span);
+    Some(alias)
 }
 
 /// Shares the checker's XML selection classification before any argument is evaluated.

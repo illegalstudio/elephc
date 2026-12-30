@@ -429,6 +429,33 @@ function test() {
 }
 ```
 
+References work on a global from both sides. At the top level, `$ref = &$x` and
+`foreach ($x as &$value)` change `$x` for every function that declares it `global`. In a
+function, `$x = &$other` after `global $x` rebinds only the function's own name, as in PHP:
+
+```php
+<?php
+$total = [1, 2];
+function show() {
+    global $total;
+    echo implode(",", $total), "\n";
+}
+$ref = &$total;
+$ref[] = 3;
+show();         // 1,2,3
+foreach ($total as &$item) {
+    $item *= 10;
+}
+unset($item);
+show();         // 10,20,30
+```
+
+A variable that some function declares `global` holds a boxed `mixed` value, so a reference
+between it and a property or variable with a declared concrete type (`int`, `string`, ...) is
+rejected at compile time. Binding a variable to a static property (`C::$slot = &$x`), or to an
+element of an array that is itself used with `global`, detaches references to `$x` made earlier;
+make that binding first when both are needed.
+
 ## Static variables
 
 ```php
@@ -559,8 +586,6 @@ union when the callee starts, after every argument was evaluated, and anything e
 
 Known gaps against PHP for these nullable by-reference parameters:
 
-- A `global` variable passed by reference to an `array`, `mixed` or nullable parameter does
-  not receive the callee's write: the variable keeps its previous value.
 - A `static` local passed to `?float &$f` or `?array &$a` is rejected at compile time
   ("requires a variable with mixed/union/nullable storage when passed by reference").
 - A `?Item` property passed to `?Item &$item` is rejected at compile time with the same

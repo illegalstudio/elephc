@@ -409,3 +409,33 @@ pub(super) fn lower_detach_global_reference(
     ctx.emitter.label(&done);
     Ok(())
 }
+
+/// Rebinds a program global to the PHP reference set of a Mixed reference cell.
+///
+/// The cell's payload is wrapped in place when it is not a reference yet, and the symbol takes
+/// its own share of that wrapper. The new storage is published before the previous share is
+/// dropped, because releasing the last share can run a destructor.
+pub(super) fn lower_bind_global_reference(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let data = expect_global_name(inst)?;
+    let name = ctx.global_name_data(data)?.to_string();
+    let symbol = ir_global_symbol(&name);
+    ctx.data.add_comm(symbol.clone(), 16);
+    let cell = expect_operand(inst, 0)?;
+    let result = abi::int_result_reg(ctx.emitter);
+    let previous = abi::secondary_scratch_reg(ctx.emitter);
+    ctx.load_value_to_reg(cell, result)?;
+    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_promote_mixed");
+    abi::emit_load_from_address(ctx.emitter, result, result, 0);
+    abi::emit_call_label(ctx.emitter, "__rt_incref");
+    abi::emit_load_symbol_to_reg(ctx.emitter, previous, &symbol, 0);
+    abi::emit_push_reg(ctx.emitter, previous);
+    abi::emit_store_reg_to_symbol(ctx.emitter, result, &symbol, 0);
+    abi::emit_store_zero_to_symbol(ctx.emitter, &symbol, 8);
+    emit_global_written_marker(ctx, &name, 1);
+    abi::emit_pop_reg(ctx.emitter, result);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+    Ok(())
+}

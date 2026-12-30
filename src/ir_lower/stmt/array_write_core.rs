@@ -334,6 +334,18 @@ fn lower_array_reference_assignment(
     incdec: Option<bool>,
     auto_viv: Option<PhpType>,
 ) {
+    // A program global shares its symbol through a hidden alias. The two-step path below moves
+    // that alias to the element's own cell, so the global then has to follow it.
+    if let Some(alias) = ctx.stage_global_reference_alias(source_name, Some(span)) {
+        let alias_source = Expr::new(ExprKind::Variable(alias.clone()), source.span);
+        lower_array_reference_assignment(
+            ctx, array, array_value, index, &alias_source, &alias, span,
+            key_already_diagnosed, incdec, auto_viv,
+        );
+        super::local_assignments::bind_program_global_or_refuse(ctx, source_name, &alias, span);
+        ctx.release_ref_cell_owner(&alias, Some(span));
+        return;
+    }
     let storage = array_set_op(array_value.ir_type);
     // A hash entry's tag-11 cell must own a boxed Mixed payload. A source local that is not
     // bound yet can be promoted directly to that layout; one already sharing a boxed-Mixed

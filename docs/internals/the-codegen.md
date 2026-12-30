@@ -82,8 +82,9 @@ follows PHP's accessor order. `isset()` and `empty()` consult `__isset`, while
 reusing the boxed receiver's accessor arm and retiring its owned cell after the
 concrete result cast.
 
-Function-local references to named globals borrow the process symbol address through
-`LoadGlobalRefCell`, rather than promoting an uninitialized GlobalAlias frame slot.
+References to named globals, from functions and from the main frame, borrow the process symbol
+address through `LoadGlobalRefCell`, rather than promoting the frame slot of the same name,
+which never holds the value.
 The boxed symbol owns its payload. A per-emission inventory over all function tables
 selects the existing persistent Mixed publisher for ordinary writes to referenced
 globals, keeping captured wrapper identity and publishing before payload retirement.
@@ -100,7 +101,15 @@ because the value lives in the symbol rather than a frame slot. Lowering stages 
 alias instead: `reference.cell_share_storage` turns the symbol's value into a persistent
 reference and returns a managed cell holding a share of it, which the element then binds.
 `DetachGlobalReference` drops the symbol's share when the global is unset, so the
-remaining aliases keep their value.
+remaining aliases keep their value. By-reference `foreach`, closure captures, boxed or array
+by-reference arguments, and property and element targets use the same kind of hidden alias.
+
+A global on the left of `=&` in the main frame has its symbol rebound by
+`BindGlobalReference`. The other side must store a boxed value: a plain local is boxed when
+the binding is made, and storage with a declared concrete type is refused. In a function,
+`=&` rebinds the local name only, so a name the body uses as a reference target is lowered
+as a reference local that starts on the global. In-place array builtins follow the wrapper
+when they reload and republish a referenced global's container.
 
 Finite string-callable analysis keeps CFG local states sparse. An absent slot
 means unknown; joins retain a finite fact only when both predecessors have it,

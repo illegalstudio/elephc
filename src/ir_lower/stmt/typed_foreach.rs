@@ -313,7 +313,16 @@ fn lower_foreach_selected(
         && !matches!(array.kind, ExprKind::PropertyAccess { .. }))
     .then(|| prepare_addressable_by_ref_foreach_source(ctx, array))
     .flatten();
+    let staged_global = match (&array.kind, prepared_source.as_ref().map(|source| &source.kind)) {
+        (ExprKind::Variable(name), Some(ExprKind::Variable(alias))) if name != alias => Some(alias.clone()),
+        _ => None,
+    };
     let array = prepared_source.as_ref().unwrap_or(array);
+    // The iterator binds a frame slot. A program global value variable is rebound from that
+    // hidden slot on every iteration, see `foreach_bindings::publish_global_value`.
+    let global_value = (value_by_ref && ctx.rebinds_program_global(value_var))
+        .then(|| (value_var, ctx.declare_synthetic_php_local(PhpType::Mixed)));
+    let value_var = global_value.as_ref().map_or(value_var, |(_, alias)| alias.as_str());
     // Promote a by-reference indexed source BEFORE it is loaded, so the loop iterates the hash
     // the rest of the program will see in that local.
     let by_ref_origin = promote_by_ref_foreach_source(ctx, array, value_by_ref);
@@ -525,6 +534,9 @@ fn lower_foreach_selected(
     super::foreach_bindings::bind_current(
         ctx, iterator, &source_ty, key_var, value_var, value_by_ref, array_source, array.span,
     );
+    if let Some((global, alias)) = &global_value {
+        super::foreach_bindings::publish_global_value(ctx, global, alias, array.span);
+    }
     lower_block(ctx, body);
     ctx.loop_stack.pop();
     ctx.pop_loop_carried_missing_strings();
@@ -570,6 +582,9 @@ fn lower_foreach_selected(
     if let Some(pin) = receiver_pin {
         crate::ir_lower::ownership::release_if_owned(ctx, pin.value, Some(pin.span));
     }
+    if let Some(alias) = staged_global {
+        ctx.release_ref_cell_owner(&alias, Some(array.span));
+    }
     finish_null_store_boxing(ctx, &boxed);
 }
 
@@ -589,7 +604,14 @@ fn prepare_addressable_by_ref_foreach_source(
     source: &Expr,
 ) -> Option<Expr> {
     match &source.kind {
-        ExprKind::Variable(_) => Some(source.clone()),
+        // A program global's value lives in its symbol, so the iterator origin has to be a
+        // reference local that shares it rather than the frame slot of the same name.
+        ExprKind::Variable(name) => Some(
+            ctx.stage_global_reference_alias(name, Some(source.span)).map_or_else(
+                || source.clone(),
+                |alias| Expr::new(ExprKind::Variable(alias), source.span),
+            ),
+        ),
         ExprKind::PropertyAccess { object, property }
             if crate::ir_lower::expr::by_ref_foreach_property_source_is_addressable(
                 ctx, object, property,

@@ -25,6 +25,7 @@ pub(super) fn begin_call_argument_evaluation(ctx: &mut LoweringContext<'_, '_>) 
             owners: Vec::new(),
             rooted_reference_value_views: std::collections::HashSet::new(),
             live_property_reference_arguments: false,
+            live_global_reference_arguments: false,
             pending_property_type_guards: Vec::new(),
         },
     );

@@ -1340,6 +1340,9 @@ fn lower_callable_value_args(
     sig: Option<&FunctionSig>,
     args: &[Expr],
 ) -> Vec<crate::ir::ValueId> {
+    if let Some(scope) = ctx.call_argument_evaluation_scopes.last_mut() {
+        scope.live_global_reference_arguments = !args.iter().any(is_spread_arg);
+    }
     ctx.scalar_guards_unrecorded = true;
     let operands = lower_args_with_signature(ctx, sig, args);
     ctx.scalar_guards_unrecorded = false;

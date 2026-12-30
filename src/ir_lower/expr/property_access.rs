@@ -388,10 +388,10 @@ pub(crate) fn lower_ref_assign_static_property(
     ctx.bind_local_ref_cell_ptr(target, cell_ptr, value_type, Some(span));
 }
 
-/// Lowers `$local = &$GLOBALS['name']`: binds the local to the program global's reference
-/// cell.
+/// Lowers `$local = &$GLOBALS['name']`: binds the local to a share of the program global's
+/// reference set.
 ///
-/// The cell is the same storage `global $name` uses, so writes through either name observe
+/// The set covers the same storage `global $name` uses, so writes through either name observe
 /// each other. An absent global gets the symbol's zero-initialized cell; the first write through
 /// the alias creates PHP's global value.
 pub(crate) fn lower_ref_assign_program_global(
@@ -400,16 +400,12 @@ pub(crate) fn lower_ref_assign_program_global(
     name: &str,
     span: Span,
 ) {
-    let data = ctx.intern_global_name(name);
-    let cell = ctx.emit_value(
-        Op::LoadGlobalRefCell,
-        Vec::new(),
-        Some(Immediate::GlobalName(data)),
-        PhpType::Pointer(None),
-        Op::LoadGlobalRefCell.default_effects(),
-        Some(span),
-    );
-    ctx.bind_local_ref_cell_ptr(target, cell, PhpType::Mixed, Some(span));
+    if target == name && ctx.local_uses_global_storage(target) {
+        return;
+    }
+    let staged = ctx.stage_program_global_symbol(name, Some(span));
+    ctx.alias_local_ref_cell(target, &staged, Some(span));
+    ctx.release_ref_cell_owner(&staged, Some(span));
 }
 
 /// Lowers `$target = &call()`: binds `$target` to the reference cell returned by a

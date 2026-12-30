@@ -81,6 +81,19 @@ pub(super) fn bind_current(
     }
 }
 
+/// Rebinds a program global value variable to the element the iterator just bound to `alias`.
+///
+/// The alias gives up its share at once, so after the loop only the global and the element
+/// are left in the reference set, exactly as if the iterator had bound the global itself.
+pub(super) fn publish_global_value(
+    ctx: &mut LoweringContext<'_, '_>, global: &str, alias: &str, span: Span,
+) {
+    super::local_assignments::bind_program_global_or_refuse(ctx, global, alias, span);
+    let null = ctx.emit_value(Op::ConstNull, Vec::new(), None, PhpType::Void,
+        Op::ConstNull.default_effects(), Some(span));
+    ctx.unset_local(alias, null, Some(span));
+}
+
 /// Fetches a by-value array key that may rewrite the cell its key variable still owns.
 ///
 /// Naming the key variable's slot lets the backend reuse that cell for an integer key instead

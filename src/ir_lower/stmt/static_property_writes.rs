@@ -54,9 +54,18 @@ pub(super) fn lower_static_property_assign(
                 },
                 span,
             );
-            let source_expr = Expr::new(ExprKind::Variable(name.clone()), span);
+            // The value moves into the property first, then the variable joins the property's
+            // storage. A program global joins it through a hidden alias, because its own frame
+            // slot is not where its value lives.
+            let alias = ctx.stage_global_reference_alias(name, Some(span));
+            let local = alias.as_ref().unwrap_or(name);
+            let source_expr = Expr::new(ExprKind::Variable(local.clone()), span);
             lower_static_property_assign(ctx, receiver, property, &source_expr, span);
-            crate::ir_lower::expr::lower_ref_assign_static_property(ctx, name, &target, span);
+            crate::ir_lower::expr::lower_ref_assign_static_property(ctx, local, &target, span);
+            if let Some(alias) = &alias {
+                super::local_assignments::bind_program_global_or_refuse(ctx, name, alias, span);
+                ctx.release_ref_cell_owner(alias, Some(span));
+            }
             return;
         }
     }

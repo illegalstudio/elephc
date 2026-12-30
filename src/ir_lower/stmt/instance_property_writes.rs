@@ -46,6 +46,11 @@ fn lower_reference_property_bind(
         crate::ir_lower::stmt::lower_throw_access_error_expr(ctx, &message, span);
         return;
     }
+    if let Some(alias) = ctx.stage_global_reference_alias(source, Some(span)) {
+        lower_reference_property_bind(ctx, object, property, &alias, span);
+        ctx.release_ref_cell_owner(&alias, Some(span));
+        return;
+    }
     let target = Expr::new(
         ExprKind::PropertyAccess {
             object: Box::new(object.clone()),

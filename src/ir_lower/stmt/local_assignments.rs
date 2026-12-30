@@ -430,7 +430,14 @@ pub(super) fn local_has_loop_storage_contract(
 /// - `$a = &$obj->prop` binds the local to the object's reference-property cell (write-through).
 /// - `$a = &call()` binds the local to the cell returned by a by-reference callee.
 /// - `$a = &$arr[idx]` binds the local to the indexed-array element's inline storage.
+///
+/// A program global in the target position is rebound through its symbol, see
+/// `lower_program_global_ref_assign`.
 pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, target: &str, source: &Expr, span: Span) {
+    if ctx.rebinds_program_global(target) {
+        lower_program_global_ref_assign(ctx, target, source, span);
+        return;
+    }
     match &source.kind {
         ExprKind::Variable(source_name) => {
             let fiber_start_sig = ctx.fiber_start_sig_for_local(source_name);
@@ -469,6 +476,52 @@ pub(in crate::ir_lower) fn lower_ref_assign(ctx: &mut LoweringContext<'_, '_>, t
             // evaluate for side effects to keep lowering total.
             lower_expr(ctx, source);
         }
+    }
+}
+
+/// Lowers `$global = &<source>` in the main frame, where the global's symbol joins the source.
+///
+/// A plain local source is boxed into a reference cell the symbol can share. Every other source
+/// is first bound to a hidden alias, which is released once the symbol holds its own share.
+fn lower_program_global_ref_assign(
+    ctx: &mut LoweringContext<'_, '_>, target: &str, source: &Expr, span: Span,
+) {
+    let (alias, staged) = match &source.kind {
+        ExprKind::Variable(name) if name == target => return,
+        ExprKind::Variable(name) => match ctx.stage_global_reference_alias(name, Some(span)) {
+            Some(alias) => (alias, true),
+            None => {
+                if ctx.local_can_own_reference_cell(name) && !ctx.is_ref_bound_local(name) {
+                    ctx.promote_local_mixed_ref_cell(name, Some(span));
+                }
+                (name.clone(), false)
+            }
+        },
+        _ => {
+            let alias = ctx.declare_synthetic_php_local(PhpType::Mixed);
+            lower_ref_assign(ctx, &alias, source, span);
+            (alias, true)
+        }
+    };
+    bind_program_global_or_refuse(ctx, target, &alias, span);
+    if staged {
+        ctx.release_ref_cell_owner(&alias, Some(span));
+    }
+}
+
+/// Rebinds a program global to `source`, reporting a reference whose storage is not boxed.
+pub(super) fn bind_program_global_or_refuse(
+    ctx: &mut LoweringContext<'_, '_>, global: &str, source: &str, span: Span,
+) {
+    if !ctx.bind_program_global_reference(global, source, Some(span)) {
+        crate::ir_lower::diagnostics::refuse(
+            span,
+            &format!(
+                "A reference between the program global ${global} and storage with a declared or \
+                 inferred concrete type is not supported: the global holds a boxed `mixed` value. \
+                 Use an untyped (`mixed`) variable or property"
+            ),
+        );
     }
 }
 

@@ -134,6 +134,16 @@ pub(super) fn lower_global(
 ) {
     for var in vars {
         let php_type = ctx.global_alias_type(var);
+        // `$x = &$other` after `global $x` rebinds the local name only. A name this body uses
+        // as a reference target is therefore a reference local that starts on the global.
+        if !ctx.in_main && ctx.reference_target_names.contains(var)
+            && php_type == PhpType::Mixed
+            && ctx.local_kinds.get(var).is_none_or(|kind| *kind == LocalKind::PhpLocal)
+            && !ctx.reads_from_eval_scope(var)
+        {
+            ctx.adopt_program_global_reference(var, var, Some(span));
+            continue;
+        }
         ctx.declare_local_with_kind(var, php_type, LocalKind::GlobalAlias);
         // `global $x` creates the symbol-table entry (with a null payload) even when no
         // assignment follows, so `$GLOBALS` lists it and a direct read does not warn.

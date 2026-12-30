@@ -467,6 +467,9 @@ pub(super) fn check_ref_assign(
         }
         ExprKind::PropertyAccess { object, property } => {
             let object_ty = checker.infer_type_with_assignment_effects(object, env)?;
+            if checker.top_level_binding_is_program_global(target) {
+                widen_undeclared_property_for_global_reference(checker, &object_ty, property);
+            }
             let target_ty = checker.infer_type(source, env)?;
             checker.record_operation_exception_flow(source, env);
             if let Some(class) =
@@ -748,6 +751,21 @@ fn check_ref_assign_variable(
     Ok(())
 }
 
+
+/// Boxes an undeclared property slot that is about to share a reference with a program global.
+///
+/// The global's symbol holds a boxed `mixed` value. A property without a declared type can hold
+/// any value in PHP, so its slot takes the same representation instead of its inferred one.
+fn widen_undeclared_property_for_global_reference(
+    checker: &mut Checker, object_ty: &PhpType, property: &str,
+) {
+    let Some(class) = crate::types::checker::single_object_class_name(object_ty) else { return; };
+    let Some(info) = checker.classes.get_mut(class.trim_start_matches('\\')) else { return; };
+    let Some(index) = info.visible_property_index(property) else { return; };
+    if !info.is_internal && !info.property_slot_is_declared(index, property) {
+        info.properties[index].1 = PhpType::Mixed;
+    }
+}
 
 /// Returns `true` if `value` is a closure that captures `name` both by value and by reference.
 ///

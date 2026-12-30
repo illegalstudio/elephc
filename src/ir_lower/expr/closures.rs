@@ -195,8 +195,16 @@ pub(super) fn lower_closure_with_context(
     let mut capture_params = Vec::with_capacity(captures.len());
     let mut logical_capture_params = Vec::with_capacity(captures.len());
     let mut by_value_capture_views = Vec::with_capacity(captures.len());
-    for capture in captures {
-        let by_ref = capture_refs.iter().any(|name| name == capture);
+    let mut global_aliases = Vec::new();
+    for source_name in captures {
+        let by_ref = capture_refs.iter().any(|name| name == source_name);
+        // A program global lives in its symbol, so the closure captures a hidden reference that
+        // shares it. The body keeps seeing the variable under its own name.
+        let global_alias = if by_ref { ctx.stage_global_reference_alias(source_name, Some(expr.span)) }
+            else { None };
+        global_aliases.extend(global_alias.clone());
+        let capture = global_alias.as_ref().unwrap_or(source_name);
+        let is_self_reference = self_ref_callable_capture == Some(source_name.as_str());
         let (captured, php_type) = if capture == "this" && !ctx.local_slots.contains_key("this") {
             // Top-level closure: no enclosing `$this`. Start with a null receiver
             // that `Closure::bind` overwrites; `Mixed` so members dispatch at
@@ -226,10 +234,10 @@ pub(super) fn lower_closure_with_context(
                 && ctx.local_load_php_type(capture).is_some_and(|ty|
                     crate::ir_lower::eval_reference_layouts::contains_unboxed_array(&ty));
             let widens_by_ref_capture = by_ref
-                && self_ref_callable_capture != Some(capture.as_str())
-                && (body_contains_eval || body_writes_local(body, capture))
+                && !is_self_reference
+                && (body_contains_eval || body_writes_local(body, source_name))
                 && !preserves_native_reference_layout;
-            let php_type_override = if by_ref && self_ref_callable_capture == Some(capture.as_str()) {
+            let php_type_override = if by_ref && is_self_reference {
                 Some(PhpType::Callable)
             } else if widens_by_ref_capture {
                 // A PHP reference has no type: whatever the closure stores through it is what
@@ -243,7 +251,7 @@ pub(super) fn lower_closure_with_context(
             } else {
                 None
             };
-            if by_ref && self_ref_callable_capture == Some(capture.as_str()) {
+            if by_ref && is_self_reference {
                 // The capture is created before the closure descriptor is assigned back to its
                 // own variable. Give that shared cell a stable boxed ABI now, while the closure
                 // body keeps the narrower callable view used for direct recursive dispatch.
@@ -287,15 +295,15 @@ pub(super) fn lower_closure_with_context(
         }
         captured_values.push(ClosureCapture {
             value: captured.value,
-            by_ref_local: by_ref.then(|| capture.clone()),
+            by_ref_local: by_ref.then(|| source_name.clone()),
         });
         let physical_php_type = if by_ref {
             ctx.local_reference_payload_type(capture)
         } else {
             php_type.clone()
         };
-        capture_params.push((capture.clone(), physical_php_type, by_ref));
-        logical_capture_params.push((capture.clone(), php_type, by_ref));
+        capture_params.push((source_name.clone(), physical_php_type, by_ref));
+        logical_capture_params.push((source_name.clone(), php_type, by_ref));
     }
     if ctx.current_class.is_some()
         && (ctx.local_slots.contains_key(CALLED_CLASS_ID_CAPTURE)
@@ -448,6 +456,10 @@ pub(super) fn lower_closure_with_context(
     // borrowed-load releases, and explicit releases prevent ClosureNew from stealing a view.
     for view in by_value_capture_views {
         crate::ir_lower::ownership::release_if_owned(ctx, view, Some(expr.span));
+    }
+    // The descriptor retained its own share of every captured cell.
+    for alias in &global_aliases {
+        ctx.release_ref_cell_owner(alias, Some(expr.span));
     }
     if let Some(capture) = self_ref_callable_capture {
         ctx.set_local_logical_type(capture, PhpType::Callable);

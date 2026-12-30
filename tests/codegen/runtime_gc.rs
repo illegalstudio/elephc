@@ -240,6 +240,7 @@ mod boxed_array_splice;
 mod boxed_array_slice;
 mod boxed_array_key_sort;
 mod boxed_array_usort;
+mod program_global_references;
 mod reference_cell_owners;
 mod callable_operand_owners;
 mod first_class_callable_condition_owners;
