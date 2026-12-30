@@ -57,6 +57,7 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     if cx.args.get(1).is_none_or(|callback| matches!(callback.kind, ExprKind::Null)) {
         return Ok(PhpType::php_array());
     }
+    let array = cx.checker.callback_source_type(&cx.args[0], &array);
     let types = crate::types::checker::builtins::array_filter_callback_arg_types(&array, cx.args.get(2));
     super::predicate::check_callback(cx, &types)?;
     Ok(PhpType::php_array())

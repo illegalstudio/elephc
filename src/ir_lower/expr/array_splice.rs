@@ -264,10 +264,22 @@ fn widen_array_splice_receiver_for_replacement(
         return;
     }
     let replacement_ty = ctx.builder.value_php_type(replacement).codegen_repr();
-    if array_splice_replacement_fits_receiver(&elem_ty, &replacement_ty) {
+    if crate::types::checker::array_element_growth::splice_replacement_keeps_storage(
+        &elem_ty,
+        &replacement_ty,
+    ) {
         return;
     }
     let array_ty = PhpType::Array(Box::new(PhpType::Mixed));
+    // The load taken before the other arguments ran is replaced below, so its owner ends here.
+    let stale = lowered_value_from_id(ctx, operands[0]);
+    crate::ir_lower::ownership::release_if_owned(ctx, stale, Some(span));
+    // A hash rebuilt from the receiver after the call takes the boxed entries as well.
+    if let Some(pending) = ctx.pending_receiver_layout.as_mut().filter(|pending| pending.local == name) {
+        if let PhpType::AssocArray { value, .. } = &mut pending.layout {
+            **value = PhpType::Mixed;
+        }
+    }
     let local = ctx.load_local(&name, Some(span));
     let converted = ctx.emit_value(
         Op::ArrayToMixed,
@@ -322,28 +334,4 @@ fn array_splice_receiver_local(
         return None;
     }
     Some((name.clone(), receiver.span))
-}
-
-/// Reports whether a `$replacement` can be written into the receiver's existing payload slots.
-///
-/// Mirrors the shapes the backend's `SpliceReplacement` classifier accepts, so a call this
-/// predicate passes never reaches the `unsupported` arm: an omitted/null/empty replacement
-/// inserts nothing, an array of the receiver's own element type is copied verbatim, an array of
-/// boxed `Mixed` cells is read back as plain integers for an `int`/`bool` receiver (the shape
-/// `[$x + 1]` produces), and a bare scalar of the element type becomes a one-element insertion.
-fn array_splice_replacement_fits_receiver(elem_ty: &PhpType, replacement_ty: &PhpType) -> bool {
-    if matches!(replacement_ty, PhpType::Void | PhpType::Never) {
-        return true;
-    }
-    if let PhpType::Array(inner) = replacement_ty {
-        let inner = inner.codegen_repr();
-        if matches!(inner, PhpType::Void | PhpType::Never) {
-            return true;
-        }
-        if &inner == elem_ty {
-            return true;
-        }
-        return inner == PhpType::Mixed && matches!(elem_ty, PhpType::Int | PhpType::Bool);
-    }
-    replacement_ty == elem_ty
 }

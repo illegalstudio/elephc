@@ -341,6 +341,7 @@ fn emit_splice_replacement_insert(
     // Temporary layout after both pushes: [0] = replacement array, [16] = removed array,
     // [24] = normalized insertion index.
     abi::emit_push_reg_pair(ctx.emitter, removed_reg, at_reg);
+    receiver.prepare_local_growth_after_publish(ctx, array)?;
     emit_splice_replacement_pointer(ctx, replacement)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     ctx.load_value_to_reg(array, dst_reg)?;

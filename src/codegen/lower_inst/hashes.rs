@@ -94,6 +94,14 @@ pub(super) fn lower_hash_to_mixed(ctx: &mut FunctionContext<'_>, inst: &Instruct
     let hash = expect_operand(inst, 0)?;
     require_hash(ctx.value_php_type(hash)?.codegen_repr(), inst)?;
     require_hash_to_mixed_result(&inst.result_php_type.codegen_repr(), inst)?;
+    if let Some(slot) = super::arrays::source_load_local_slot(ctx, hash)? {
+        // As for ArrayToHash: a local widened to Mixed storage after this conversion was lowered
+        // keeps a box that the converted hash is stored over. Only a conversion that is stored
+        // back may drop it, since any other one leaves the local readable.
+        if inst.result.is_some_and(|result| ctx.value_is_stored_to_local_later(result, slot)) {
+            ctx.prepare_mutated_source_local_owner(slot, hash)?;
+        }
+    }
     let helper = "__rt_hash_to_mixed";
     let done = ctx.next_label("hash_to_mixed_done");
     match ctx.emitter.target.arch {

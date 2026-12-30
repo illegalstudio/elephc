@@ -55,6 +55,7 @@ mod numeric_regions;
 mod packed_counter;
 mod promotable_arrays;
 mod array_layout_changes;
+pub(crate) mod array_element_growth;
 pub(crate) mod null_probe;
 mod schema;
 mod stmt_check;

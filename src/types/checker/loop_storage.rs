@@ -53,6 +53,8 @@ struct ArrayWrite<'a> {
     index: Option<&'a Expr>,
     /// Value stored in the array.
     value: &'a Expr,
+    /// Whether `value` is an `array_splice()` replacement: an array contributes its elements.
+    spliced: bool,
     /// Whether an iteration can reach the loop's end without performing this write.
     ///
     /// True under a branch or inside a nested loop. A counter only tracks an array's length while
@@ -333,6 +335,15 @@ fn apply_array_write_evidence(
         let Some(current) = env.get(write.name).cloned() else {
             continue;
         };
+        if write.spliced {
+            // The rule the body check and lowering apply; a kept element needs no contract.
+            if let PhpType::Array(element) = &current {
+                if !super::array_element_growth::splice_replacement_keeps_storage(element, &incoming) {
+                    env.insert(write.name.to_string(), PhpType::Array(Box::new(PhpType::Mixed)));
+                }
+            }
+            continue;
+        }
         let key_type = write.index.map(|index| {
             let inferred = infer_storage_value_type(index, env, infer_value, objects)
                 .or_else(|| precise_scalar_expr_type(index))
@@ -1314,6 +1325,7 @@ fn collect_array_write_stmt<'a>(
                 name: array,
                 index: None,
                 value,
+                spliced: false,
                 skippable,
             });
             collect_growth_calls_from_expr(value, out);
@@ -1327,6 +1339,7 @@ fn collect_array_write_stmt<'a>(
                 name: array,
                 index: Some(index),
                 value,
+                spliced: false,
                 skippable,
             });
             collect_growth_calls_from_expr(index, out);
@@ -1456,7 +1469,7 @@ fn collect_array_write_stmt<'a>(
     }
 }
 
-/// Collects `array_push($local, ...)` sites from an expression tree.
+/// Collects `array_push($local, ...)` and `array_splice($local, ...)` sites from an expression tree.
 fn collect_growth_calls_from_expr<'a>(expr: &'a Expr, out: &mut Vec<ArrayWrite<'a>>) {
     if let ExprKind::FunctionCall { name, args } = &expr.kind {
         if name.as_str().eq_ignore_ascii_case("array_push") {
@@ -1465,9 +1478,25 @@ fn collect_growth_calls_from_expr<'a>(expr: &'a Expr, out: &mut Vec<ArrayWrite<'
                     name: array_name,
                     index: None,
                     value: call_arg_value(argument),
+                    spliced: false,
                     // An append has no key, so `skippable` is never consulted for it.
                     skippable: false,
                 }));
+            }
+        } else if name.as_str().eq_ignore_ascii_case("array_splice") {
+            let argument = |index, name| {
+                super::array_element_growth::call_argument(args, index, name)
+            };
+            if let (Some(ExprKind::Variable(array_name)), Some(value)) =
+                (argument(0, "array").map(|array| &array.kind), argument(3, "replacement"))
+            {
+                out.push(ArrayWrite {
+                    name: array_name,
+                    index: None,
+                    value,
+                    spliced: true,
+                    skippable: false,
+                });
             }
         }
     }

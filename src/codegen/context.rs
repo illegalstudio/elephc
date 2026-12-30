@@ -1428,8 +1428,21 @@ impl<'a> FunctionContext<'a> {
         self.release_mutated_source_local_owner(slot, value)
     }
 
+    /// Returns whether an instruction after the current one stores exactly `value` into `slot`.
+    pub(super) fn value_is_stored_to_local_later(&self, value: ValueId, slot: LocalSlotId) -> bool {
+        let start = self
+            .current_inst
+            .map(|inst| inst.as_raw() as usize + 1)
+            .unwrap_or(0);
+        self.function.instructions.iter().skip(start).any(|inst| {
+            inst.op == Op::StoreLocal
+                && inst.operands.first() == Some(&value)
+                && inst.immediate == Some(Immediate::LocalSlot(slot))
+        })
+    }
+
     /// Returns whether an instruction after the current one releases exactly `value`.
-    fn value_is_released_later(&self, value: ValueId) -> bool {
+    pub(super) fn value_is_released_later(&self, value: ValueId) -> bool {
         let start = self
             .current_inst
             .map(|inst| inst.as_raw() as usize + 1)

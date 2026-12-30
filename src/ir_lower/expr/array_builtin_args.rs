@@ -65,7 +65,9 @@ pub(super) fn lower_static_array_push(
     if !matches!(ctx.local_type(array_name).codegen_repr(), PhpType::Array(_)) {
         return None;
     }
-    if ctx.load_local(array_name, Some(args[0].span)).ir_type != IrType::Heap(IrHeapKind::Array) {
+    let probe = ctx.load_local(array_name, Some(args[0].span));
+    crate::ir_lower::ownership::release_if_owned(ctx, probe, Some(args[0].span));
+    if probe.ir_type != IrType::Heap(IrHeapKind::Array) {
         return None;
     }
     // Every value is lowered BEFORE the first append. PHP evaluates a call's arguments and only
@@ -80,14 +82,16 @@ pub(super) fn lower_static_array_push(
     // PHP returns the new element count. Reading it from the final array rather than tracking it
     // across the appends also gives the value-less form its answer for free.
     let array_value = ctx.load_local(array_name, Some(args[0].span));
-    Some(ctx.emit_value(
+    let length = ctx.emit_value(
         Op::ArrayLen,
         vec![array_value.value],
         None,
         PhpType::Int,
         Op::ArrayLen.default_effects(),
         Some(expr.span),
-    ))
+    );
+    crate::ir_lower::ownership::release_if_owned(ctx, array_value, Some(expr.span));
+    Some(length)
 }
 
 /// Appends one value to an indexed local while preserving its evolving storage type.
@@ -744,7 +748,9 @@ fn lower_planned_builtin_call_args(
         crate::builtins::semantics::BuiltinArgumentLowering::UserValueSort
             if canonical == "uasort" =>
         {
-            lower_packed_key_preserving_sort_args(ctx, &canonical, sig, args)
+            let mut operands = lower_packed_key_preserving_sort_args(ctx, &canonical, sig, args);
+            box_mixed_hash_sort_values(ctx, sig, args, &mut operands);
+            operands
         }
         crate::builtins::semantics::BuiltinArgumentLowering::UserValueSort
             if canonical == "usort" =>

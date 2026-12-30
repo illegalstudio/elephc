@@ -28,7 +28,7 @@ pub(super) fn lower_args(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) -> Ve
 /// Boxes an array_walk receiver whose elements need the boxed walker.
 ///
 /// `array_walk()` and `array_walk_recursive()` take `mixed &$array`. Their static callback path
-/// handles one-word scalar elements, while object or nested-container elements are only
+/// handles one-word scalar elements, while object, nested-container or `mixed` elements are only
 /// representable through the boxed runtime walker. Widening the local to a boxed `Mixed` value
 /// keeps the same PHP value and lets the walker mutate it and publish the result back.
 pub(super) fn box_heap_element_array_local(
@@ -36,23 +36,35 @@ pub(super) fn box_heap_element_array_local(
     name: &str,
     span: crate::span::Span,
 ) {
-    if ctx.is_ref_bound_local(name) {
-        return;
-    }
     let source_ty = ctx.local_type(name).codegen_repr();
     let element_ty = match &source_ty {
         PhpType::Array(element) => element.codegen_repr(),
         PhpType::AssocArray { value: element, .. } => element.codegen_repr(),
         _ => return,
     };
-    if !matches!(
-        element_ty,
-        PhpType::Object(_)
-            | PhpType::Array(_)
-            | PhpType::AssocArray { .. }
-            | PhpType::Union(_)
-            | PhpType::Callable
-    ) {
+    // A hash with `mixed` values is boxed into a temporary by `lower_array_walk_args` instead.
+    let boxed_list = element_ty == PhpType::Mixed && matches!(source_ty, PhpType::Array(_));
+    if !boxed_list
+        && !matches!(
+            element_ty,
+            PhpType::Object(_)
+                | PhpType::Array(_)
+                | PhpType::AssocArray { .. }
+                | PhpType::Union(_)
+                | PhpType::Callable
+        )
+    {
+        return;
+    }
+    if ctx.is_ref_bound_local(name) {
+        // A cell that already holds boxed storage only needs its boxed view back. The other arm
+        // of an `if` may have promoted this local for its own copy of the walk. A cell typed
+        // for its concrete array is shared with other names and cannot change representation.
+        let slot = ctx.declare_local(name, ctx.local_type(name));
+        if ctx.builder.local_php_type(slot).codegen_repr() == PhpType::Mixed {
+            ctx.set_local_type(name, PhpType::Mixed);
+            ctx.set_local_logical_type(name, PhpType::Mixed);
+        }
         return;
     }
     let loaded = ctx.load_local(name, Some(span));
@@ -64,6 +76,8 @@ pub(super) fn box_heap_element_array_local(
         Op::MixedBox.default_effects(),
         Some(span),
     );
+    // The box retains the array itself, so a load that produced an owner gives it back here.
+    crate::ir_lower::ownership::release_if_owned(ctx, loaded, Some(span));
     let slot = ctx.declare_local(name, PhpType::Mixed);
     ctx.builder.widen_local_storage_type(slot, PhpType::Mixed);
     ctx.set_local_type(name, PhpType::Mixed);

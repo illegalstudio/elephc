@@ -322,6 +322,8 @@ pub(super) fn contextualize_local_assignment(
     if matches!(value.kind, ExprKind::ArrayLiteral(_))
         && matches!(source_repr, PhpType::Array(_))
         && matches!(contextual_repr, PhpType::AssocArray { .. })
+        // A program global is one boxed cell whose reads and writes test the layout it holds.
+        && !ctx.local_uses_global_storage(name)
     {
         let hash = ctx.emit_value(
             Op::ArrayToHash,

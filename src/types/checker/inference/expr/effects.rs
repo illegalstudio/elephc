@@ -511,6 +511,8 @@ impl Checker {
                 // A key-preserving sort of a packed local leaves an int-keyed hash, and a
                 // renumbering mutator turns an int-keyed hash back into a list.
                 self.apply_array_layout_change(builtin_name, &expanded_args, expr, env);
+                // A push or splice of another type leaves a heterogeneous list behind.
+                self.apply_array_element_growth(builtin_name, &expanded_args, env);
                 if builtin_name.eq_ignore_ascii_case("openssl_encrypt") {
                     if let Some(arg) = openssl_encrypt_tag_arg(&expanded_args) {
                         if let Some(name) = output_variable(arg) {
