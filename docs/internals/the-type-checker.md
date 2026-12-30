@@ -363,7 +363,8 @@ An object or callable local is boxed on the same evidence, as `?T` instead of
 $p->next; }`) tests its value on every iteration while `$p->next` still knows the
 class. For these locals lowering also counts stores the checker types without
 their `null`: `… ?? null` over an object, and `array_pop()` / `array_shift()`,
-which return `null` once the array is empty.
+which return `null` once the array is empty, directly or through a function without a
+return type (see below).
 
 A keyed write does not widen the value payload of a local **declared**
 `array<K, V>` with a concrete `V`. The fixed point runs before the body's guards
@@ -374,6 +375,24 @@ same write outside a loop is checked against the declaration. The body check
 decides instead: the value is the declared type at the write, or
 `check_array_assign` reports `cannot store … into $map declared as …`. Appends
 keep their widening rule.
+
+### A `null` the inferred type leaves out
+
+The checker types `$o->next ?? null` over an object or array as the bare class or array, and
+`array_pop()` / `array_shift()` as the bare element, so that the result still fits an `array`
+parameter or a `: Foo` return. Two rules keep the `null` observable:
+
+- An array, an object or a closure is one heap word, and that word can be null (`0`, or the
+  null-container sentinel of a missed read). Null-sensitive operations test the word whatever the
+  static type says: `=== null`, `is_null()`, `isset()`, `empty()`, `gettype()`, the `is_*()`
+  predicates, `json_encode()`, string casts, array identity and boxing into `mixed`
+  (`heap_word_carries_null`). A new operation that answers from the static type alone has to do the
+  same.
+- An `int`, `float`, `bool` or `string` has no spare value for `null`. When a function or method
+  without a return type can return the `null` of an emptied `array_pop()` / `array_shift()`,
+  directly, through a local or through another such function, `Checker::box_hidden_null_returns`
+  gives its signature a `mixed` return type once checking is done. Only lowering sees it, so a
+  caller that uses the result as an `int` still compiles.
 
 ### Scalar and null defaults of `static` locals and untyped properties
 

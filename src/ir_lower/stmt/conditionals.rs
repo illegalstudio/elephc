@@ -1269,6 +1269,10 @@ fn settled_value_may_be_null(
         // Typed as the array's element by the checker, `null` once the array is empty.
         ExprKind::FunctionCall { name, .. } => {
             matches!(php_symbol_key(name.as_str()).as_str(), "array_pop" | "array_shift")
+                // An un-hinted function that returns such a `null` (`hidden_null_returns`).
+                || ctx.functions.get(name.as_str()).is_some_and(|signature| {
+                    !signature.declared_return && signature.return_type == PhpType::Mixed
+                })
         }
         ExprKind::ArrayAccess { array, .. } => {
             settled_element_may_be_null(ctx, array, None, settled)

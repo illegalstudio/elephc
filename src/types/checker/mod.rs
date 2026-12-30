@@ -33,6 +33,7 @@ mod integer_locals;
 mod typed_scalar_locals;
 mod extern_decl;
 mod functions;
+mod hidden_null_returns;
 mod generic_bounds;
 mod generic_method;
 mod generic_new;
@@ -1913,6 +1914,8 @@ fn check_types_on_compiler_stack(
     // the bodies; this answers the ones it deferred, against the final interface lists.
     checker.verify_class_type_argument_bounds(&generics.class_type_argument_bounds)?;
 
+    // Abstract declarations copy their implementation's type, so this comes first.
+    checker.box_hidden_null_returns();
     propagate_abstract_return_types(&mut checker);
     apply_reference_property_promotions(&mut checker);
     clone_override_storage::widen_clone_override_property_storage(&mut checker);

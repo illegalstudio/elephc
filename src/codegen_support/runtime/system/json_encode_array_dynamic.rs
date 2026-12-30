@@ -34,6 +34,7 @@ pub(crate) fn emit_json_encode_array_dynamic(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: json_encode_array_dynamic ---");
     emitter.label_global("__rt_json_encode_array_dynamic");
+    super::json_encode_null::emit_null_container_entry(emitter, "__rt_json_encode_array_dynamic");
 
     // -- hand a run-time promoted array to the object-form encoder --
     // A statically `Array(...)` value can hold HASH storage at run time:
@@ -301,6 +302,7 @@ fn emit_json_encode_array_dynamic_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: json_encode_array_dynamic ---");
     emitter.label_global("__rt_json_encode_array_dynamic");
+    super::json_encode_null::emit_null_container_entry(emitter, "__rt_json_encode_array_dynamic");
 
     // -- hand a run-time promoted array to the object-form encoder --
     // Same runtime-promotion probe as the AArch64 path; `__rt_json_encode_assoc` takes the

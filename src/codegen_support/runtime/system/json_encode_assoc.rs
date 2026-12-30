@@ -41,6 +41,7 @@ pub(crate) fn emit_json_encode_assoc(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: json_encode_assoc ---");
     emitter.label_global("__rt_json_encode_assoc");
+    super::json_encode_null::emit_null_container_entry(emitter, "__rt_json_encode_assoc");
 
     // -- set up stack frame --
     // Frame layout (160 bytes):
@@ -560,6 +561,7 @@ fn emit_json_encode_assoc_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: json_encode_assoc ---");
     emitter.label_global("__rt_json_encode_assoc");
+    super::json_encode_null::emit_null_container_entry(emitter, "__rt_json_encode_assoc");
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer before reserving JSON-assoc scratch space
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for hash iteration state and concat-buffer cursors

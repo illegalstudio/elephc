@@ -86,14 +86,18 @@ pub fn dynamic_untyped_param_names(
 
 /// Recursively scans a body for returns that expose dynamic parameters.
 pub fn body_returns_dynamic_param(body: &[Stmt], dynamic_params: &HashSet<String>) -> bool {
-    body.iter()
-        .any(|stmt| stmt_returns_dynamic_param(stmt, dynamic_params))
+    body_returns_matching(body, &|value| expr_exposes_dynamic_param(value, dynamic_params))
 }
 
-/// Returns true when one statement can return a dynamic parameter directly.
-pub fn stmt_returns_dynamic_param(stmt: &Stmt, dynamic_params: &HashSet<String>) -> bool {
+/// Returns whether any `return <value>;` of a body, nested blocks included, satisfies `matches`.
+pub fn body_returns_matching(body: &[Stmt], matches: &dyn Fn(&Expr) -> bool) -> bool {
+    body.iter().any(|stmt| stmt_returns_matching(stmt, matches))
+}
+
+/// Returns whether one statement contains a `return <value>;` that satisfies `matches`.
+fn stmt_returns_matching(stmt: &Stmt, matches: &dyn Fn(&Expr) -> bool) -> bool {
     match &stmt.kind {
-        StmtKind::Return(Some(expr)) => expr_exposes_dynamic_param(expr, dynamic_params),
+        StmtKind::Return(Some(expr)) => matches(expr),
         StmtKind::Return(None) => false,
         StmtKind::If {
             then_body,
@@ -101,13 +105,13 @@ pub fn stmt_returns_dynamic_param(stmt: &Stmt, dynamic_params: &HashSet<String>)
             else_body,
             ..
         } => {
-            body_returns_dynamic_param(then_body, dynamic_params)
+            body_returns_matching(then_body, matches)
                 || elseif_clauses
                     .iter()
-                    .any(|(_, body)| body_returns_dynamic_param(body, dynamic_params))
+                    .any(|(_, body)| body_returns_matching(body, matches))
                 || else_body
                     .as_ref()
-                    .is_some_and(|body| body_returns_dynamic_param(body, dynamic_params))
+                    .is_some_and(|body| body_returns_matching(body, matches))
         }
         // `ifdef` is resolved before type checking — `check_stmt` rejects a surviving one with
         // "Unresolved ifdef statement" — so neither caller can reach this arm today. It recurses
@@ -119,47 +123,47 @@ pub fn stmt_returns_dynamic_param(stmt: &Stmt, dynamic_params: &HashSet<String>)
             else_body,
             ..
         } => {
-            body_returns_dynamic_param(then_body, dynamic_params)
+            body_returns_matching(then_body, matches)
                 || else_body
                     .as_ref()
-                    .is_some_and(|body| body_returns_dynamic_param(body, dynamic_params))
+                    .is_some_and(|body| body_returns_matching(body, matches))
         }
         StmtKind::While { body, .. }
         | StmtKind::DoWhile { body, .. }
         | StmtKind::Foreach { body, .. }
         | StmtKind::NamespaceBlock { body, .. }
         | StmtKind::IncludeOnceGuard { body, .. }
-        | StmtKind::Synthetic(body) => body_returns_dynamic_param(body, dynamic_params),
+        | StmtKind::Synthetic(body) => body_returns_matching(body, matches),
         StmtKind::For {
             init, update, body, ..
         } => {
             init.as_ref()
-                .is_some_and(|stmt| stmt_returns_dynamic_param(stmt.as_ref(), dynamic_params))
+                .is_some_and(|stmt| stmt_returns_matching(stmt.as_ref(), matches))
                 || update
                     .as_ref()
-                    .is_some_and(|stmt| stmt_returns_dynamic_param(stmt.as_ref(), dynamic_params))
-                || body_returns_dynamic_param(body, dynamic_params)
+                    .is_some_and(|stmt| stmt_returns_matching(stmt.as_ref(), matches))
+                || body_returns_matching(body, matches)
         }
         StmtKind::Switch { cases, default, .. } => {
             cases
                 .iter()
-                .any(|(_, body)| body_returns_dynamic_param(body, dynamic_params))
+                .any(|(_, body)| body_returns_matching(body, matches))
                 || default
                     .as_ref()
-                    .is_some_and(|body| body_returns_dynamic_param(body, dynamic_params))
+                    .is_some_and(|body| body_returns_matching(body, matches))
         }
         StmtKind::Try {
             try_body,
             catches,
             finally_body,
         } => {
-            body_returns_dynamic_param(try_body, dynamic_params)
+            body_returns_matching(try_body, matches)
                 || catches
                     .iter()
-                    .any(|catch| body_returns_dynamic_param(&catch.body, dynamic_params))
+                    .any(|catch| body_returns_matching(&catch.body, matches))
                 || finally_body
                     .as_ref()
-                    .is_some_and(|body| body_returns_dynamic_param(body, dynamic_params))
+                    .is_some_and(|body| body_returns_matching(body, matches))
         }
         _ => false,
     }

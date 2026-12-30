@@ -345,9 +345,9 @@ fn lower_foreach_selected(
     // Orthogonal to the borrowed fetch-for-write pin taken after `IterStart` below: that one
     // keeps a by-reference element or property container alive, while this one takes the loop's
     // reference on an object source. Borrowed fetch-for-write sources are containers, never
-    // objects, so `retain_object_foreach_source` returns them untouched and the flag still
+    // objects, so `retain_foreach_source` returns them untouched and the flag still
     // describes `source`.
-    let source = retain_object_foreach_source(ctx, source, array.span);
+    let source = retain_foreach_source(ctx, source, value_by_ref, array.span);
     // Iterator initialization can invoke user code before the loop frame exists.
     // Publish temporary sources first so a same-frame catch can unwind them.
     // Every by-reference source is deliberately excluded because retaining it
@@ -995,7 +995,7 @@ pub(super) fn initialize_foreach_mixed_local_if_needed(
     ctx.store_foreach_initializer_local_only(name, boxed, PhpType::Mixed, Some(span));
 }
 
-/// Takes the loop's own reference on an object `foreach` source.
+/// Takes the loop's own reference on an object or boxed `foreach` source.
 ///
 /// Iterating an object — a user `Iterator`/`IteratorAggregate`, or a `Generator` —
 /// must keep it alive for the whole loop even when the body drops every other
@@ -1011,18 +1011,36 @@ pub(super) fn initialize_foreach_mixed_local_if_needed(
 /// `foreach (make_iter() as $v)` temporary is still released exactly once — just
 /// before the loop rather than after it, which the acquire above makes safe.
 ///
-/// Non-object sources are returned untouched: the iterator aliases an array or
-/// hash source, so retaining one would change its refcount and therefore its
-/// copy-on-write behaviour inside the loop body.
-fn retain_object_foreach_source(
+/// A by-value loop over a boxed source (`mixed`, `?T`) that something else owns iterates its own
+/// clone of the box. The iterator reads the payload of that box, so a body that overwrites or
+/// unsets the variable (`foreach ($it as $v) { $it = null; }`) would free what the loop still
+/// reads. The clone shares the payload: an array written by the body is separated first, as PHP
+/// does.
+///
+/// Raw arrays and by-reference boxed sources are returned untouched: the iterator aliases them,
+/// so retaining one would change its refcount and therefore its copy-on-write behaviour inside
+/// the loop body.
+fn retain_foreach_source(
     ctx: &mut LoweringContext<'_, '_>,
     source: LoweredValue,
+    value_by_ref: bool,
     span: Span,
 ) -> LoweredValue {
-    if !matches!(
-        ctx.builder.value_php_type(source.value).codegen_repr(),
-        PhpType::Object(_)
-    ) {
+    let source_ty = ctx.builder.value_php_type(source.value);
+    if source.ir_type == IrType::Heap(crate::ir::IrHeapKind::Mixed) {
+        if value_by_ref || ctx.value_is_owning_temporary(source) {
+            return source;
+        }
+        return ctx.emit_owned_value(
+            Op::MixedClone,
+            vec![source.value],
+            None,
+            source_ty,
+            Op::MixedClone.default_effects(),
+            Some(span),
+        );
+    }
+    if !matches!(source_ty.codegen_repr(), PhpType::Object(_)) {
         return source;
     }
     let retained = crate::ir_lower::ownership::acquire_if_refcounted(ctx, source, Some(span));

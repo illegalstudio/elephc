@@ -45,6 +45,7 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: json_encode_object ---");
     emitter.label_global("__rt_json_encode_object");
+    super::json_encode_null::emit_null_container_entry(emitter, "__rt_json_encode_object");
     super::json_encode_enum::emit_dispatch(emitter);
 
     // -- set up stack frame --
@@ -560,6 +561,7 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: json_encode_object ---");
     emitter.label_global("__rt_json_encode_object");
+    super::json_encode_null::emit_null_container_entry(emitter, "__rt_json_encode_object");
     super::json_encode_enum::emit_dispatch(emitter);
 
     // Stack layout (rbp-relative, 240 bytes reserved):

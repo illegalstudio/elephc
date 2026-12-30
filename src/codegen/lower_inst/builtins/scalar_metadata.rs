@@ -131,6 +131,24 @@ pub(crate) fn lower_gettype(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
             ty
         )));
     };
+    if predicates::heap_word_carries_null(&ty) {
+        // The word can hold null while the static type names only the container or object.
+        let null_case = ctx.next_label("gettype_container_null");
+        let done = ctx.next_label("gettype_container_done");
+        ctx.load_value_to_result(value)?;
+        crate::codegen::sentinels::emit_branch_if_null_container(
+            ctx.emitter,
+            abi::int_result_reg(ctx.emitter),
+            abi::secondary_scratch_reg(ctx.emitter),
+            &null_case,
+        );
+        emit_type_name_result(ctx, type_name);
+        abi::emit_jump(ctx.emitter, &done);
+        ctx.emitter.label(&null_case);
+        emit_type_name_result(ctx, b"NULL");
+        ctx.emitter.label(&done);
+        return store_if_result(ctx, inst);
+    }
     emit_type_name_result(ctx, type_name);
     store_if_result(ctx, inst)
 }

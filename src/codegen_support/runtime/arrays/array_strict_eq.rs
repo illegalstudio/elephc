@@ -23,6 +23,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use crate::codegen_support::sentinels::emit_normalize_null_container_to_zero;
 
 /// Emits `__rt_array_strict_eq` and its private `__rt_array_iter_next` helper for the host target.
 ///
@@ -72,6 +73,13 @@ fn emit_array_strict_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x20, x1");                                         // x20 = right array/hash pointer
     emitter.instruction("cmp x0, x1");                                          // identical heap pointers are trivially strictly equal
     emitter.instruction("b.eq __rt_array_strict_eq_true");                      // short-circuit copy-on-write shared arrays
+    // -- an array-typed word can hold PHP null, which is identical only to another null --
+    emit_normalize_null_container_to_zero(emitter, "x0", "x9");
+    emit_normalize_null_container_to_zero(emitter, "x1", "x9");
+    emitter.instruction("cmp x0, x1");                                          // are both operands null?
+    emitter.instruction("b.eq __rt_array_strict_eq_true");                      // null is identical to null
+    emitter.instruction("cbz x0, __rt_array_strict_eq_false");                  // null is not identical to a live array
+    emitter.instruction("cbz x1, __rt_array_strict_eq_false");                  // a live array is not identical to null
     emitter.instruction("ldr x9, [x0]");                                        // x9 = left element count (header word 0)
     emitter.instruction("ldr x10, [x1]");                                       // x10 = right element count (header word 0)
     emitter.instruction("cmp x9, x10");                                         // arrays of different length are never strictly equal
@@ -233,6 +241,15 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r13, rsi");                                        // r13 = right array/hash pointer
     emitter.instruction("cmp rdi, rsi");                                        // identical heap pointers are trivially strictly equal
     emitter.instruction("je __rt_array_strict_eq_true");                        // short-circuit copy-on-write shared arrays
+    // -- an array-typed word can hold PHP null, which is identical only to another null --
+    emit_normalize_null_container_to_zero(emitter, "rdi", "r10");
+    emit_normalize_null_container_to_zero(emitter, "rsi", "r10");
+    emitter.instruction("cmp rdi, rsi");                                        // are both operands null?
+    emitter.instruction("je __rt_array_strict_eq_true");                        // null is identical to null
+    emitter.instruction("test rdi, rdi");                                       // is only the left operand null?
+    emitter.instruction("jz __rt_array_strict_eq_false");                       // null is not identical to a live array
+    emitter.instruction("test rsi, rsi");                                       // is only the right operand null?
+    emitter.instruction("jz __rt_array_strict_eq_false");                       // a live array is not identical to null
     emitter.instruction("mov rax, QWORD PTR [rdi]");                            // rax = left element count (header word 0)
     emitter.instruction("cmp rax, QWORD PTR [rsi]");                            // arrays of different length are never strictly equal
     emitter.instruction("jne __rt_array_strict_eq_false");                      // reject on count mismatch

@@ -10,6 +10,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use crate::codegen_support::sentinels::emit_branch_if_null_container;
 use crate::codegen_support::abi;
 
 /// Emits the `__rt_json_encode_null` runtime helper.
@@ -30,6 +31,24 @@ pub(crate) fn emit_json_encode_null(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x1", "_json_null");                      // load page of "null" string
     emitter.instruction("mov x2, #4");                                          // length of "null"
     emitter.instruction("ret");                                                 // return
+}
+
+/// Emits the entry check of a container encoder: a null container word encodes as `null`.
+///
+/// Arrays and hashes store a null element of a container type as the null word under the
+/// container's tag, so every nested encoder can receive one. `prefix` keeps the labels unique.
+pub(super) fn emit_null_container_entry(emitter: &mut Emitter, prefix: &str) {
+    let (value, scratch, jump) = match emitter.target.arch {
+        Arch::AArch64 => ("x0", "x9", "b"),
+        Arch::X86_64 => ("rax", "r10", "jmp"),
+    };
+    let null_label = format!("{prefix}_null_container");
+    let live_label = format!("{prefix}_live_container");
+    emit_branch_if_null_container(emitter, value, scratch, &null_label);
+    emitter.instruction(&format!("{jump} {live_label}"));                       // a live container takes the ordinary encoder path
+    emitter.label(&null_label);
+    emitter.instruction(&format!("{jump} __rt_json_encode_null"));              // tail-call the literal encoder, which returns the same slice registers
+    emitter.label(&live_label);
 }
 
 /// Emits the `__rt_json_encode_null` runtime helper for the x86_64 Linux ABI.

@@ -171,3 +171,42 @@ echo "\n";
     );
     assert_clean(out, "01201212\n");
 }
+
+/// A by-value `foreach` over a boxed (`mixed` or `?T`) source keeps its own owner, so a body that
+/// drops or rewrites the source variable neither ends the loop nor changes what it visits.
+#[test]
+fn test_foreach_boxed_source_survives_body_writes() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Counter implements Iterator {
+    private int $i = 0;
+    public function current(): mixed { return $this->i; }
+    public function key(): mixed { return $this->i; }
+    public function next(): void { $this->i++; }
+    public function rewind(): void { $this->i = 0; }
+    public function valid(): bool { return $this->i < 3; }
+}
+function gen() { yield 4; yield 5; }
+function mk(int $k): mixed {
+    return match ($k) { 0 => new Counter, 1 => gen(), 2 => [1, 2, 3], default => ["a" => 5, "b" => 6] };
+}
+function maybe(int $k): ?Counter { return $k > 0 ? new Counter : null; }
+function early(int $k) { $g = mk($k); foreach ($g as $v) { $g = null; if ($v == 2) { return "r" . $v; } } return "-"; }
+function thrown(int $k) { $g = mk($k); foreach ($g as $v) { $g = 1; if ($v == 2) { throw new Exception("t"); } } }
+$b = new Counter;
+foreach ($b as $v) { echo $v; $b = null; }
+$m = maybe(1);
+foreach ($m as $v) { echo $v; $m = null; }
+echo "|";
+foreach ([0, 1, 2, 3] as $k) { $g = mk($k); foreach ($g as $v) { echo $v; $g = null; } echo ","; }
+foreach ([0, 1, 2, 3] as $k) { echo early($k); try { thrown($k); } catch (Exception $e) { echo $e->getMessage(); } }
+$g = mk(2); foreach ($g as $k => $v) { $g[$k] = $v * 2; $g[] = 9; echo $v; } echo json_encode($g);
+$g = mk(3); foreach ($g as $k => $v) { $g[$k] = 0; $g["z"] = 3; echo $k, $v; } echo json_encode($g);
+echo "\n";
+"#,
+    );
+    assert_clean(
+        out,
+        "012012|012,45,123,56,r2t-r2t-123[2,4,6,9,9,9]a5b6{\"a\":0,\"b\":0,\"z\":3}\n",
+    );
+}

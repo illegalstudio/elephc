@@ -205,7 +205,7 @@ pub(super) fn emit_is_null_result(ctx: &mut FunctionContext<'_>, value: ValueId)
             emit_int_result_null_sentinel_bool(ctx);
             Ok(())
         }
-        PhpType::Int | PhpType::Callable => {
+        PhpType::Int => {
             if crate::codegen::sentinels::null_repr_is_tagged() {
                 abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
                 return Ok(());
@@ -214,9 +214,9 @@ pub(super) fn emit_is_null_result(ctx: &mut FunctionContext<'_>, value: ValueId)
             emit_int_result_null_sentinel_bool(ctx);
             Ok(())
         }
-        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Object(_) => {
+        ty if heap_word_carries_null(&ty) => {
             ctx.load_value_to_result(value)?;
-            emit_int_result_null_container_bool(ctx);
+            emit_int_result_null_container_bool(ctx, true);
             Ok(())
         }
         PhpType::Str => emit_string_null_bool(ctx, value),
@@ -247,10 +247,30 @@ fn emit_string_null_bool(ctx: &mut FunctionContext<'_>, value: ValueId) -> Resul
     Ok(())
 }
 
+/// Returns whether values of `ty` are one heap word that can stand for PHP null while the
+/// static type names only the container, object or closure (`$o->next ?? null`, a missed read).
+pub(super) fn heap_word_carries_null(ty: &PhpType) -> bool {
+    matches!(
+        ty,
+        PhpType::Array(_)
+            | PhpType::AssocArray { .. }
+            | PhpType::Iterable
+            | PhpType::Object(_)
+            | PhpType::Callable
+    )
+}
+
+/// Emits 1 when a container-typed value holds a live container and 0 when its word is null.
+pub(super) fn emit_container_is_live(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
+    ctx.load_value_to_result(value)?;
+    emit_int_result_null_container_bool(ctx, false);
+    Ok(())
+}
+
 /// Compares the loaded container pointer against PHP's null representations — a zero
 /// pointer or the in-band null-container sentinel produced by missed reads of refcounted
-/// slots — and materializes the boolean result.
-fn emit_int_result_null_container_bool(ctx: &mut FunctionContext<'_>) {
+/// slots — and materializes `answer_for_null` for them and its negation for a live container.
+fn emit_int_result_null_container_bool(ctx: &mut FunctionContext<'_>, answer_for_null: bool) {
     let null_label = ctx.next_label("is_null_container");
     let done_label = ctx.next_label("is_null_container_done");
     let result_reg = abi::int_result_reg(ctx.emitter);
@@ -261,10 +281,10 @@ fn emit_int_result_null_container_bool(ctx: &mut FunctionContext<'_>) {
         scratch_reg,
         &null_label,
     );
-    abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
+    abi::emit_load_int_immediate(ctx.emitter, result_reg, i64::from(!answer_for_null));
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&null_label);
-    abi::emit_load_int_immediate(ctx.emitter, result_reg, 1);
+    abi::emit_load_int_immediate(ctx.emitter, result_reg, i64::from(answer_for_null));
     ctx.emitter.label(&done_label);
 }
 

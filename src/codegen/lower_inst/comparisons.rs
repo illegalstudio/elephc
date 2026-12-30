@@ -113,6 +113,18 @@ pub(super) fn lower_strict_eq(
             return store_if_result(ctx, inst);
         }
     }
+    // An object, array or closure typed without `null` can still hold it in its heap word.
+    for (container, container_ty, other_ty) in [(lhs, &lhs_ty, &rhs_ty), (rhs, &rhs_ty, &lhs_ty)] {
+        if matches!(other_ty, PhpType::Void | PhpType::Never)
+            && super::predicates::heap_word_carries_null(container_ty)
+        {
+            super::predicates::emit_is_null_result(ctx, container)?;
+            if !is_equal {
+                super::builtins::emit_int_result_zero_bool(ctx);
+            }
+            return store_if_result(ctx, inst);
+        }
+    }
     let lhs_nullable_pointer = crate::types::is_nullable_pointer_type(&ctx.raw_value_php_type(lhs)?);
     let rhs_nullable_pointer = crate::types::is_nullable_pointer_type(&ctx.raw_value_php_type(rhs)?);
     let other_ty = if lhs_nullable_pointer { &rhs_ty } else { &lhs_ty };

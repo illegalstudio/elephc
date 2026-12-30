@@ -867,9 +867,24 @@ fn emit_missing_tostring_fatal(ctx: &mut FunctionContext<'_>, class_name: &str) 
     }
 }
 
-/// Lowers array-like PHP values to the literal string used by PHP casts.
+/// Lowers array-like PHP values to the literal string used by PHP casts, and a null word to `""`.
 fn lower_array_like_to_string(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let null_case = ctx.next_label("array_to_string_null");
+    let done = ctx.next_label("array_to_string_done");
+    ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+    crate::codegen::sentinels::emit_branch_if_null_container(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        abi::secondary_scratch_reg(ctx.emitter),
+        &null_case,
+    );
     emit_array_like_string_result(ctx);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&null_case);
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, ptr_reg, 0);
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
+    ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }
 

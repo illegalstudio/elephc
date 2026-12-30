@@ -621,8 +621,29 @@ fn load_json_encode_value(
     Ok(())
 }
 
-/// Dispatches a loaded PHP value to the appropriate JSON runtime encoder.
+/// Encodes a loaded PHP value, answering `null` for a container or object word that holds it.
 fn emit_json_encode_loaded_value(ctx: &mut FunctionContext<'_>, value_ty: &PhpType) {
+    if !super::super::predicates::heap_word_carries_null(value_ty) {
+        emit_json_encode_live_value(ctx, value_ty);
+        return;
+    }
+    let null_case = ctx.next_label("json_encode_container_null");
+    let done = ctx.next_label("json_encode_container_done");
+    crate::codegen::sentinels::emit_branch_if_null_container(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        abi::secondary_scratch_reg(ctx.emitter),
+        &null_case,
+    );
+    emit_json_encode_live_value(ctx, value_ty);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&null_case);
+    abi::emit_call_label(ctx.emitter, "__rt_json_encode_null");
+    ctx.emitter.label(&done);
+}
+
+/// Dispatches a loaded PHP value to the appropriate JSON runtime encoder.
+fn emit_json_encode_live_value(ctx: &mut FunctionContext<'_>, value_ty: &PhpType) {
     match value_ty {
         PhpType::Int => {
             abi::emit_call_label(ctx.emitter, "__rt_itoa");

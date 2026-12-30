@@ -503,6 +503,7 @@ pub(super) fn lower_mixed_to_mixed_indexed_array(ctx: &mut FunctionContext<'_>) 
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x0, x1");                              // pass the unboxed indexed-array payload to the Mixed conversion helper
+            ctx.emitter.instruction(&format!("cbz x0, {done}"));                // a null cell stays the null container word
             abi::emit_incref_if_refcounted(ctx.emitter, &mixed_array_ty);       // give the conversion its own owner before it consumes one
             ctx.emitter.instruction("ldr x1, [x0, #-8]");                       // load indexed-array metadata before Mixed-slot conversion
             ctx.emitter.instruction("and x9, x1, #0xff");                       // isolate the runtime storage kind
@@ -513,6 +514,8 @@ pub(super) fn lower_mixed_to_mixed_indexed_array(ctx: &mut FunctionContext<'_>) 
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rax, rdi");                            // move the unboxed indexed-array payload into the incref argument register
+            ctx.emitter.instruction("test rax, rax");                           // did the cell hold PHP null?
+            ctx.emitter.instruction(&format!("jz {done}"));                     // a null cell stays the null container word
             abi::emit_incref_if_refcounted(ctx.emitter, &mixed_array_ty);       // give the conversion its own owner before it consumes one
             ctx.emitter.instruction("mov rdi, rax");                            // pass the retained indexed-array payload to the conversion helper
             ctx.emitter.instruction("mov rsi, QWORD PTR [rdi - 8]");            // load indexed-array metadata before Mixed-slot conversion
@@ -575,6 +578,7 @@ fn emit_boxed_element_slots_fatal_guard(ctx: &mut FunctionContext<'_>) {
     let ok = ctx.next_label("unbox_slots_raw");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbz x0, {}", ok));                // a null cell stays the null container word
             ctx.emitter.instruction("ldr x9, [x0, #-8]");                       // load the unboxed array's packed kind word
             ctx.emitter.instruction("lsr x9, x9, #8");                          // shift the runtime value_type tag into the low bits
             ctx.emitter.instruction("and x9, x9, #0x7f");                       // isolate the value_type, dropping the COW bit
@@ -582,6 +586,8 @@ fn emit_boxed_element_slots_fatal_guard(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("b.ne {}", ok));                   // raw slots: the typed contract is exact
         }
         Arch::X86_64 => {
+            ctx.emitter.instruction("test rax, rax");                           // did the cell hold PHP null?
+            ctx.emitter.instruction(&format!("jz {}", ok));                     // a null cell stays the null container word
             ctx.emitter.instruction("mov r10, QWORD PTR [rax - 8]");            // load the unboxed array's packed kind word
             ctx.emitter.instruction("shr r10, 8");                              // shift the runtime value_type tag into the low bits
             ctx.emitter.instruction("and r10, 0x7f");                           // isolate the value_type, dropping the COW bit

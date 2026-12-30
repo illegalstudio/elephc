@@ -133,6 +133,14 @@ stores, so re-entering a counter loop does not box its seed. References, `eval`,
 retain ordinary heap storage. See
 [Frame-local checked numeric cells](the-codegen.md#frame-local-checked-numeric-cells).
 
+### Foreach source ownership
+
+A by-value `foreach` reads its source for the whole loop, so it needs an owner that the body
+cannot release. An object source is retained. A boxed source (`mixed`, `?T`) that a variable or
+property owns is cloned with `mixed_clone`: the new cell shares the payload, so
+`foreach ($it as $v) { $it = null; }` keeps iterating, and a body that writes to the array
+separates it from the one the loop visits.
+
 ### Reused foreach key cells
 
 The key variable of a by-value `foreach` is a boxed `mixed` cell, because a hash key can be

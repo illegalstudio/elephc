@@ -105,8 +105,15 @@ pub(crate) fn lower_is_iterable(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let value = expect_operand(inst, 0)?;
     let ty = ctx.value_php_type(value)?;
     let result = match ty {
-        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => true,
-        PhpType::Object(name) => object_type_is_php_iterable(ctx, &name),
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable => {
+            predicates::emit_container_is_live(ctx, value)?;
+            return store_if_result(ctx, inst);
+        }
+        PhpType::Object(name) if object_type_is_php_iterable(ctx, &name) => {
+            predicates::emit_container_is_live(ctx, value)?;
+            return store_if_result(ctx, inst);
+        }
+        PhpType::Object(_) => false,
         PhpType::Int
         | PhpType::Float
         | PhpType::Str
@@ -315,9 +322,11 @@ pub(crate) fn lower_is_countable(ctx: &mut FunctionContext<'_>, inst: &Instructi
     ensure_arg_count(inst, "is_countable", 1)?;
     let value = expect_operand(inst, 0)?;
     match ctx.value_php_type(value)? {
-        PhpType::Array(_) | PhpType::AssocArray { .. } => emit_static_bool(ctx, true),
+        PhpType::Array(_) | PhpType::AssocArray { .. } => {
+            predicates::emit_container_is_live(ctx, value)?
+        }
         PhpType::Object(name) if object_name_satisfies_interface(ctx, &name, "Countable") => {
-            emit_static_bool(ctx, true)
+            predicates::emit_container_is_live(ctx, value)?
         }
         PhpType::Object(_) => {
             ctx.load_value_to_reg(value, abi::int_arg_reg_name(ctx.emitter.target, 0))?;
@@ -454,7 +463,9 @@ pub(crate) fn lower_is_array(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
     ensure_arg_count(inst, "is_array", 1)?;
     let value = expect_operand(inst, 0)?;
     match ctx.value_php_type(value)? {
-        PhpType::Array(_) | PhpType::AssocArray { .. } => emit_static_bool(ctx, true),
+        PhpType::Array(_) | PhpType::AssocArray { .. } => {
+            predicates::emit_container_is_live(ctx, value)?
+        }
         PhpType::Mixed | PhpType::Union(_) => {
             predicates::emit_mixed_tag_membership(ctx, value, &[4, 5])?;
         }
