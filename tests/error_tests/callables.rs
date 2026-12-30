@@ -1348,3 +1348,17 @@ fn test_property_ref_argument_to_incompatible_typed_parameter_is_a_runtime_error
         "<?php class C { public array $a = []; public static function set(int &$n): void {} } $c = new C(); C::set($c->a);",
     );
 }
+
+/// Verifies an object callable array naming no method at all, instance or static, is still
+/// rejected when it is written directly for a `callable` parameter.
+#[test]
+fn test_error_object_callable_array_unknown_method_for_callable_parameter() {
+    expect_error(
+        r#"<?php
+class P { public static function who(): string { return "P"; } }
+function call(callable $c): string { return $c(); }
+echo call([new P, "missing"]);
+"#,
+        "Undefined method for first-class callable: P::missing",
+    );
+}

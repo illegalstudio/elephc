@@ -420,11 +420,14 @@ impl Checker {
     ///
     /// Stored arrays need tracked target metadata. A two-element literal is also safe because
     /// lowering consumes it directly at the parameter boundary and evaluates its receiver once.
+    ///
+    /// The signature is opaque when the receiver's runtime class may select a static override
+    /// that returns another type: the class known here then does not describe the callback.
     pub(crate) fn callable_array_param_target(
         &mut self,
         expr: &Expr,
         env: &TypeEnv,
-    ) -> Result<Option<CallableTarget>, CompileError> {
+    ) -> Result<Option<(CallableTarget, FunctionSig)>, CompileError> {
         let target = if let Some(target) = self.tracked_callable_array_target(expr) {
             target
         } else {
@@ -453,8 +456,56 @@ impl Checker {
                 }
             }
         };
-        self.resolve_first_class_callable_sig(&target, expr.span, env)?;
-        Ok(Some(target))
+        if let Some((class_name, method)) = self.object_static_method_target(&target, env)? {
+            // PHP resolves `[$object, 'staticMethod']` through the object's class.
+            self.promote_descriptor_variadic_containers_for_receiver(&class_name, &method);
+            let varies = self.static_override_changes_return(&class_name, &method);
+            let target = CallableTarget::StaticMethod {
+                receiver: StaticReceiver::Named(crate::names::Name::from(class_name)),
+                method,
+            };
+            let sig = self.resolve_first_class_callable_sig(&target, expr.span, env)?;
+            return Ok(Some((target, if varies { FunctionSig::opaque_callable() } else { sig })));
+        }
+        let sig = self.resolve_first_class_callable_sig(&target, expr.span, env)?;
+        Ok(Some((target, sig)))
+    }
+
+    /// Returns the receiver's class and the method when `target` names a static method through
+    /// an object, or `None` for an instance method, a class name or an unknown method.
+    fn object_static_method_target(
+        &mut self,
+        target: &CallableTarget,
+        env: &TypeEnv,
+    ) -> Result<Option<(String, String)>, CompileError> {
+        let CallableTarget::Method { object, method } = target else {
+            return Ok(None);
+        };
+        let receiver_ty = self.infer_type(object, env)?;
+        let Some(class_name) = self.invokable_class_for_type(&receiver_ty) else {
+            return Ok(None);
+        };
+        let key = php_symbol_key(method);
+        let is_static = self.classes.get(&class_name).is_some_and(|info| {
+            !info.methods.contains_key(&key) && info.static_methods.contains_key(&key)
+        });
+        Ok(is_static.then(|| (class_name, method.clone())))
+    }
+
+    /// Returns whether a descendant of `class_name` gives the static `method` another return type.
+    fn static_override_changes_return(&mut self, class_name: &str, method: &str) -> bool {
+        let key = php_symbol_key(method);
+        let returns = |checker: &Self, class: &str| {
+            checker
+                .classes
+                .get(class)
+                .and_then(|info| info.static_methods.get(&key))
+                .map(|sig| sig.return_type.clone())
+        };
+        let base = returns(self, class_name);
+        self.class_and_descendants(class_name)
+            .iter()
+            .any(|class| returns(self, class) != base)
     }
 
     /// Extracts the element callable signature from an expression that yields an array of callables.

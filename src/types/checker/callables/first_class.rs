@@ -555,7 +555,7 @@ impl Checker {
     /// `[$o, 'm']` may also name a static method, which the runtime class selects the same way.
     /// Object-argument variance lets a generic receiver hold a sibling instantiation, so those
     /// siblings are promoted too, matching the overrides descriptor selection considers.
-    fn promote_descriptor_variadic_containers_for_receiver(
+    pub(super) fn promote_descriptor_variadic_containers_for_receiver(
         &mut self,
         class_name: &str,
         method: &str,

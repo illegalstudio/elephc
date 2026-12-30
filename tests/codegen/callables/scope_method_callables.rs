@@ -344,3 +344,74 @@ echo call_user_func([new C, 'sh']), "\n";
          true A.sh/C true A.mix/C true A.rev/C B.sh/C\nB.sh/C\n"
     );
 }
+
+/// Verifies a static method named through an object binds to a `callable` parameter when the
+/// array is written in the call or first stored in a local: the receiver's runtime class selects
+/// the override and `static::class`, and the receiver is evaluated once (issue 3352).
+#[test]
+fn test_object_static_method_arrays_bind_to_callable_parameters() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class P { public static function who(string $x): string { return static::class . $x; } }
+class Q extends P {}
+class R extends P { public static function who(string $x): string { return "over:" . static::class . $x; } }
+class Box {
+    public function __construct(callable $c) { echo $c("ctor"), "\n"; }
+    public function run(callable $c): string { return $c("method"); }
+    public static function make(?callable $c): string { return $c("static"); }
+}
+function pick(int $i): P { echo "pick "; return $i === 0 ? new P : ($i === 1 ? new Q : new R); }
+function call(callable $c): string { return $c("fn"); }
+function named(int $i, callable $c): string { return $c((string) $i); }
+function each(callable ...$cs): void { foreach ($cs as $c) { echo $c("tail"), "\n"; } }
+for ($i = 0; $i < $argc + 2; $i++) {
+    echo call([pick($i), "who"]), "\n";
+    $o = pick($i);
+    $pair = [$o, "WHO"];
+    echo call($pair), "\n";
+    $box = new Box([$o, "who"]);
+    echo $box->run([$o, "who"]), "\n", Box::make([$o, "who"]), "\n";
+    echo named(c: [$o, "who"], i: 7), "\n";
+    each([$o, "who"], "strrev");
+    $f = function (callable $c): string { return $c("closure"); };
+    echo $f([$o, "who"]), "\n";
+}
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    let expected = ["P", "Q", "over:R"]
+        .map(|who| {
+            format!(
+                "pick {who}fn\npick {who}fn\n{who}ctor\n{who}method\n{who}static\n{who}7\n{who}tail\nliat\n{who}closure\n"
+            )
+        })
+        .concat();
+    assert_eq!(out.stdout, expected);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies the callback keeps the selected override's own return type and variadic tail when
+/// they differ from the method of the class the receiver is declared with.
+#[test]
+fn test_object_static_method_arrays_keep_the_override_signature() {
+    let out = compile_and_run(
+        r#"<?php
+class N { public static function n() { return 5; } public static function v(...$r) { return "N"; } }
+class S extends N {
+    public static function n() { return "five"; }
+    public static function v(...$r) { return count($r) . key($r) . implode("|", $r); }
+}
+abstract class A { abstract public static function f(string $x): string; }
+class B extends A { public static function f(string $x): string { return "B" . $x; } }
+enum E { case One; public static function f(string $x): string { return "E" . $x; } }
+function pick(int $i): N { return $i > 0 ? new S : new N; }
+function get(callable $c) { return $c(); }
+function tail(callable $c) { return $c(1, 2, z: 3); }
+function one(callable $c): string { return $c("x"); }
+function abs_of(A $a): string { return one([$a, "f"]); }
+var_dump(get([pick($argc), "n"]), get([pick($argc - 1), "n"]));
+echo tail([pick($argc), "v"]), tail([pick($argc - 1), "v"]), abs_of(new B), one([E::One, "f"]), "\n";
+"#,
+    );
+    assert_eq!(out, "string(4) \"five\"\nint(5)\n301|2|3NBxEx\n");
+}
