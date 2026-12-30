@@ -807,6 +807,9 @@ and `$a |> strval(...)` all leave a by-value argument fully eligible.
 None of the three applies to a name whose storage this body does not own: a name
 this body binds with `global`, a `static` name, or a superglobal or seeded name
 (`$argc`, `$argv`, and the extern C globals, seeded into the top-level scope).
+Inside a function, a straight-line `unset($x)` ends a `global $x` binding: the
+name is then an ordinary local that takes a value of any type, unless the body
+declares `global $x` again or calls `eval`.
 A **declared type** always stays strict in both modes: a typed local
 (`int $x = 5;`) and a class property never retype or box to `Mixed` —
 reassigning one incompatibly is a compile error exactly as before. A

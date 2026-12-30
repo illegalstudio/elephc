@@ -48,6 +48,7 @@ pub(super) mod eval;
 /// one, so `crate::codegen::frame` reaches it from the prologue. Re-exported here because
 /// `frame` sits a level above this module's parent, which `pub(super)` does not reach.
 pub(crate) use eval::configure_eval_opcache;
+pub(in crate::codegen::lower_inst) use eval::retire_eval_owner_with_entry;
 mod eval_facade;
 pub(crate) mod iconv;
 pub(crate) mod io;

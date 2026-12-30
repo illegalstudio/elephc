@@ -409,7 +409,7 @@ pub(super) fn lower_bind_ref_cell_ptr(ctx: &mut FunctionContext<'_>, inst: &Inst
         abi::store_at_offset(ctx.emitter, pointer_reg, owner_offset);
     }
     ctx.mark_promoted_ref_cell(target_slot);
-    Ok(())
+    super::global_references::publish_main_global_binding(ctx, inst)
 }
 
 /// Snapshots the returned cell address and replaces only this return site's previous managed lease.

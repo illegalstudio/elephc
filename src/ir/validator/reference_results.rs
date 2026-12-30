@@ -5,16 +5,11 @@
 //! - Function validation after structural, dominance, operand and effect checks.
 //!
 //! Key details:
+//! - A global's acquired cell is owned in the same way a transferred call result is.
 //! - Codegen uses these typed consumers to distinguish raw-cell calls from value calls.
 //! - Optimizers must remap the call and adopter together, without an intervening copy or phi.
 
 use super::*;
-
-/// Returns whether an instruction transfers a managed cell created over existing storage.
-fn produces_shared_cell(inst: &Instruction) -> bool {
-    inst.op == Op::RuntimeCall && inst.immediate == Some(Immediate::RuntimeCall(
-        crate::ir::RuntimeCallTarget::ReferenceCellShareStorage))
-}
 
 /// Rejects reference adopters whose operand no longer names its direct producer.
 pub(super) fn validate_transfers(function: &Function) -> Result<(), ValidationError> {
@@ -24,11 +19,11 @@ pub(super) fn validate_transfers(function: &Function) -> Result<(), ValidationEr
             if inst.op != Op::AdoptRefCellPtr { continue; }
             let operand = inst.operands[0];
             let valid = match function.values[operand.as_raw() as usize].def {
-                ValueDef::Instruction { inst, .. } => produces_shared_cell(&function.instructions[inst.as_raw() as usize])
-                    || matches!(function.instructions[inst.as_raw() as usize].op,
+                ValueDef::Instruction { inst, .. } => matches!(function.instructions[inst.as_raw() as usize].op,
                     Op::Call | Op::FunctionVariantCall | Op::MethodCall | Op::NullsafeMethodCall
                     | Op::StaticMethodCall | Op::EvalStaticMethodCall | Op::EvalFunctionCall
-                    | Op::ClosureCall | Op::ExprCall | Op::PipeCall),
+                    | Op::ClosureCall | Op::ExprCall | Op::PipeCall
+                    | Op::AcquireGlobalRefCell),
                 ValueDef::BlockParam { .. } => false,
             };
             if !valid {

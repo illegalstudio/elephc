@@ -83,6 +83,16 @@ pub(crate) const PROPERTY_REF_TYPE_BOOL: u8 = 4;
 pub(crate) const PROPERTY_REF_TYPE_FALSE: u8 = 5;
 pub(crate) const PROPERTY_REF_TYPE_ARRAY: u8 = 6;
 
+/// Explains why a program global cannot be bound to a by-reference parameter of type `param`.
+///
+/// The checker and the lowering backstop share this wording.
+pub(crate) fn typed_global_reference_message(name: &str, param: &PhpType) -> String {
+    format!(
+        "global ${name} is stored as `mixed` and cannot back a by-reference parameter of type \
+         `{param}`; declare the parameter `mixed`, or pass a separate variable and assign it back"
+    )
+}
+
 /// Returns the runtime acceptance class for a property that supports typed-reference writes.
 pub(crate) fn property_ref_type_code(ty: &PhpType) -> Option<u8> {
     if matches!(ty, PhpType::False) {

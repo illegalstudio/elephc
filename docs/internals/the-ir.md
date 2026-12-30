@@ -552,7 +552,9 @@ materializer, using target-aware runtime cleanup on every supported target.
 
 ### A reference cell must be as wide as what the callee may write
 
-`InvokerRefArg` aliases a caller local so a callee can write back through it. The
+`InvokerRefArg` aliases a caller local so a callee can write back through it. A program
+global is named by a `GlobalName` immediate instead of a slot, because its boxed value lives
+in the global symbol and the function's alias slot never holds it. For a local, the
 cell is the local's own frame storage, which keeps the write cheap and keeps every
 alias of the local in agreement — but it also means the callee writes at the
 slot's declared type. Whether that is sound depends on which by-reference form
@@ -773,15 +775,27 @@ Each instruction has:
 | `LoadRefCell(slot)` | none | value or address | `reads_local`, maybe `reads_heap` |
 | `StoreRefCell(slot, value)` | value | `Void` | `writes_local`, maybe `writes_heap`, `refcount_op` |
 | `LoadGlobal(name)` | none | declared type | `reads_global` |
-| `LoadGlobalRefCell(name)` | none | `Pointer` to the boxed global symbol | `reads_global` |
+| `AcquireGlobalRefCell(name)` | none | owned `Pointer` to the global's managed reference cell | `reads_global`, `writes_global`, `reads_heap`, `writes_heap`, `alloc_heap`, `refcount_op` |
+| `BindGlobalRefCell(name, cell)` | reference cell | `Void` | all |
 | `StoreGlobal(name, value)` | value | `Void` | `writes_global`, maybe `refcount_op` |
-| `DetachGlobalReference(name)` | none | `Void` | all; drops the global's share of a reference set before `unset` stores null |
 | `LoadStaticLocal(slot)` | none | slot type | `reads_global` |
 | `StoreStaticLocal(slot, value)` | value | `Void` | `writes_global`, maybe `refcount_op` |
 | `InitStaticLocal(slot, value)` | value | `Void` | `reads_global`, `writes_global`, maybe allocation/refcount effects; for a `StaticLocalCell` slot, moves the value into a new managed cell |
 | `LoadStaticLocalRefCell(slot)` | none | `Pointer` to the cell a `StaticLocalCell` symbol owns, borrowed | `reads_global` |
 | `LoadStaticProperty(class, property)` | none | property type | `reads_global`, maybe `may_deopt` for late static |
 | `StoreStaticProperty(class, property, value, mode?, owner?)` | original value, optional assignment-site Bool and borrowed unwind owner | `Void` | `writes_global`, maybe `refcount_op`, `may_deopt` |
+
+A program global that any body binds by reference does not store its box in the symbol. The
+symbol owns a managed `Mixed` reference cell instead, for the whole module: `LoadGlobal` and
+`StoreGlobal` go through the cell. `AcquireGlobalRefCell` returns a lease on it, which the body
+adopts as an ordinary reference-bound local, at the `global $x` declaration in a function and
+before the first statement in main. In main the name is the global, so rebinding it by reference
+also emits `BindGlobalRefCell`, and `unset($x)` emits `UnsetGlobal`, which detaches the
+symbol from the cell (and can run a destructor) before main acquires a new one. A function
+emits the same operation for `unset($GLOBALS['x'])`. Main then has to follow, so adopting the
+cell publishes the addresses of main's local and owner slots in `<symbol>_main_binding`, and
+`UnsetGlobal` moves both to a new cell before it releases the old one. Main withdraws the
+addresses before its frame cleanup.
 
 A `PromoteLocalRefCell` for a typed property carries the
 `Immediate::PropertyRefCell { slot, owner, suffix_and_type }` shape instead of a

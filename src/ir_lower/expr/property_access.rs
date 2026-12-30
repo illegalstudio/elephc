@@ -400,16 +400,13 @@ pub(crate) fn lower_ref_assign_program_global(
     name: &str,
     span: Span,
 ) {
-    let data = ctx.intern_global_name(name);
-    let cell = ctx.emit_value(
-        Op::LoadGlobalRefCell,
-        Vec::new(),
-        Some(Immediate::GlobalName(data)),
-        PhpType::Pointer(None),
-        Op::LoadGlobalRefCell.default_effects(),
-        Some(span),
-    );
-    ctx.bind_local_ref_cell_ptr(target, cell, PhpType::Mixed, Some(span));
+    ctx.adopt_global_ref_cell(target, name, Some(span));
+    // Taking the reference creates the symbol-table entry, even while the value stays null.
+    ctx.mark_global_written(name, Some(span));
+    if target != name {
+        // At the top level the target can itself name a global, whose symbol must follow.
+        ctx.settle_global_rebinding(target, &PhpType::Mixed, Some(span));
+    }
 }
 
 /// Lowers `$target = &call()`: binds `$target` to the reference cell returned by a
