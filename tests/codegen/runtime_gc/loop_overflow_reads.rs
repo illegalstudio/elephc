@@ -1,6 +1,7 @@
 //! Purpose:
 //! Verifies that integer arithmetic that overflows to a float in one loop iteration is read as that
-//! float by a later one, and that counters which cannot overflow stay raw integers.
+//! float by a later one, and that counters which cannot overflow stay raw integers. Also covers
+//! which stores reach a later iteration at all.
 //!
 //! Called from:
 //! - The runtime GC codegen integration suite.
@@ -106,10 +107,12 @@ function down(int $i) { while ($i >= 0) { if ($i < 5) { return $i; } $i--; } ret
 function flipped(int $n, bool $go) { $i = 0; while ($go && $n > $i) { if ($i > 5) { return $i; } ++$i; } return -1; }
 function member(Box $b) { $i = 0; while ($i < $b->n) { if ($i > 1) { return $i; } $i++; } return -1; }
 function tail(int $n) { $i = 0; do { if ($i > 5) { return $i; } $i++; } while ($i < $n); return -1; }
+function leaves(int $n, float $v) { $x = 5; $i = 0; while ($i < $n) { if ($i > 1) { $v = $x + $v; break; } $x = 6; $i++; } return $x; }
+function left(int $n, int $b) { $x = 5; $i = 0; while ($i < $n) { if ($i < 1) { return $x; } $x = $x * $b; break; } return -1; }
 function pair(int $n) { $i = 0; $j = 0; while ($j < $i || $i < $n) { if ($i > 5) { return $i; } $i++; $j++; } return -1; }
-echo up([4, 5, 6], $argc + 5), step($argc + 9), down($argc + 9), flipped($argc + 9, true), member(new Box()), tail($argc + 9), pair($argc + 9);
+echo up([4, 5, 6], $argc + 5), step($argc + 9), down($argc + 9), flipped($argc + 9, true), member(new Box()), tail($argc + 9), leaves(4, 1.5), left(4, 3), pair($argc + 9);
 "#;
-    assert_clean(source, "2646266");
+    assert_clean(source, "264626656");
     let dir = make_cli_test_dir("elephc_bounded_loop_counters");
     let path = dir.join("main.php");
     std::fs::write(&path, source).expect("write the fixture");
@@ -119,10 +122,187 @@ echo up([4, 5, 6], $argc + 5), step($argc + 9), down($argc + 9), flipped($argc +
     let _ = std::fs::remove_dir_all(&dir);
     for (name, result) in [
         ("up", "I64"), ("step", "I64"), ("down", "I64"), ("flipped", "I64"), ("member", "I64"),
-        ("tail", "I64"), ("pair", "Heap(Mixed)"),
+        ("tail", "I64"), ("leaves", "I64"), ("left", "I64"), ("pair", "Heap(Mixed)"),
     ] {
         let header = ir.lines().find(|line| line.contains(&format!("function {name}(")))
             .unwrap_or_else(|| panic!("no {name} in:\n{ir}"));
         assert!(header.contains(&format!("-> {result}")), "{header}");
     }
+}
+
+/// Only a store on a path to another iteration changes what the loop reads, through `break`,
+/// `continue 2`, `switch`, exceptions, `finally`, nested loops, conditions, short-circuits
+/// and `unset`.
+#[test]
+fn test_loop_store_is_judged_by_the_paths_to_another_iteration() {
+    assert_clean(
+        r#"<?php
+function brk(int $n, float $v) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; if ($i == 1) { $x = $x + $v; break; } } return [$x, $y]; }
+function over(int $n, float $v) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; $x = $x + $v; $x = 7; } return [$x, $y]; }
+function boom(int $q) { if ($q > 0) { throw new Exception("b"); } return 1; }
+function caught(int $n, float $v) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; try { $x = $x + $v; boom($n); $x = 1; } catch (Exception $e) { } } return [$x, $y]; }
+function rethrown(int $n, float $v) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; try { $x = $x * $v; if ($n > 0) { throw new Exception("a"); } $x = 1; } catch (Exception $e) { continue; } $x = 2; } return [$x, $y]; }
+function fin(int $n, float $v) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; try { if ($n > 1) { continue; } $x = 3; } finally { $x = $x + $v; } $x = 1; } return [$x, $y]; }
+function nested(int $n, float $v) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; for ($j = 0; $j < $n; $j++) { $x = $x + $v; break; } } return [$x, $y]; }
+function cont2(int $n, float $v) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; foreach ([1, 2] as $k) { $x = $x + $v; continue 2; } $x = 1; } return [$x, $y]; }
+function sw(int $n, float $v) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; switch ($i) { case 0: $x = $x + $v; break; case 1: $x = 9; continue 2; default: $x = 1; } } return [$x, $y]; }
+function cond(int $n, float $v) { $x = 5; $y = 0; $i = 0; do { $y = $x; $i++; } while (($x = $x + $v) < 100 && $i < $n); return [$x, $y]; }
+function wcond(int $n, float $v) { $x = 5; $y = 0; $i = 0; while (($y = $x) && $i < $n) { $i++; $x = $x + $v; } return [$x, $y]; }
+function guard(int $n, float $v) { $x = 5; while (is_int($x)) { if ($n > 9) { return 0; } $x = $x + $v; } return $x; }
+function guard2(int $n, float $v) { $x = 5; $s = ""; for ($i = 0; $i < $n; $i++) { $s .= is_int($x) ? "i" : "f"; $x = $x + $v; if (is_int($x)) { continue; } } return $s; }
+function eq(int $n, float $v) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; $x = $x + $v; if ($x == 7) { continue; } if ($x > 100) { continue; } return [$x, "r"]; } return [$x, $y]; }
+function obrk(int $n, int $b) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; if ($i == 1) { $x = $x * $b; break; } } return [$x, $y]; }
+function ocatch(int $n, int $b) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; try { $x = $x * $b; boom($n); $x = 1; } catch (Exception $e) { } } return [$x, $y]; }
+function ofin(int $n, int $b) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; try { continue; } finally { $x = $x * $b; } } return [$x, $y]; }
+function onest(int $n, int $b) { $x = 5; $y = 0; $i = 0; while ($i < $n) { $y = $x; $j = 0; while ($j < 1) { $x = $x * $b; $j++; } $i++; } return [$x, $y]; }
+function unsetter(int $n, float $v) { $x = 5; $r = []; for ($i = 0; $i < $n; $i++) { $r[] = $x ?? "none"; unset($x); if ($i == 0) { $x = $v; } } return $r; }
+function short(int $n, float $v) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; $n > 9 || ($x = $x + $v); } return [$x, $y]; }
+function wshort(int $n, int $b) { $x = 5; $y = 0; $i = 0; while ($i < 1 || ($x = $x * $b)) { $y = $x; if ($i == 2) { return [$x, $y]; } $i++; } return 0; }
+function arm(int $n, float $v) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; $z = match (true) { $n > 9 => 1, default => ($x = $x + $v) }; } return [$y, $z]; }
+function tern(int $n, int $b) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; $z = $n > 9 ? 1 : ($x = $x * $b); } return [$y, $z]; }
+function coal(int $n, ?float $q, float $v) { $x = 5; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; $z = $q ?? ($x = $x + $v); } return [$y, $z]; }
+function nul(int $n) { $x = 5; $r = []; for ($i = 0; $i < $n; $i++) { $r[] = $x; $x = null; if ($i > 5) { break; } } return $r; }
+function sinc(int $n) { $x = PHP_INT_MAX; $y = 0; for ($i = 0; $i < $n; $i++) { $y = $x; $n > 9 || $x++; } return $y; }
+$n = $argc + 1; $v = 1.5; $b = PHP_INT_MAX;
+foreach ([brk($n, $v), over($n, $v), caught($n, $v), rethrown($n, $v), fin($n, $v), nested($n, $v), cont2($n, $v), sw($n, $v), cond($n, $v), wcond($n, $v), guard($n, $v), guard2($n, $v), eq($n, 2.0), obrk($n, $b), ocatch($n, $b), ofin($n, $b), onest($n, $b), unsetter($n + 1, $v), short($n, $v), wshort($n, $b), arm($n, $v), tern($n, $b), coal($n, null, $v), nul($n), sinc($n)] as $k => $r) { echo $k, " "; var_dump($r); }
+"#,
+        r#"0 array(2) {
+  [0]=>
+  float(6.5)
+  [1]=>
+  int(5)
+}
+1 array(2) {
+  [0]=>
+  int(7)
+  [1]=>
+  int(7)
+}
+2 array(2) {
+  [0]=>
+  float(8)
+  [1]=>
+  float(6.5)
+}
+3 array(2) {
+  [0]=>
+  float(11.25)
+  [1]=>
+  float(7.5)
+}
+4 array(2) {
+  [0]=>
+  float(8)
+  [1]=>
+  float(6.5)
+}
+5 array(2) {
+  [0]=>
+  float(8)
+  [1]=>
+  float(6.5)
+}
+6 array(2) {
+  [0]=>
+  float(8)
+  [1]=>
+  float(6.5)
+}
+7 array(2) {
+  [0]=>
+  int(9)
+  [1]=>
+  float(6.5)
+}
+8 array(2) {
+  [0]=>
+  float(8)
+  [1]=>
+  float(6.5)
+}
+9 array(2) {
+  [0]=>
+  float(8)
+  [1]=>
+  float(8)
+}
+10 float(6.5)
+11 string(2) "if"
+12 array(2) {
+  [0]=>
+  float(9)
+  [1]=>
+  string(1) "r"
+}
+13 array(2) {
+  [0]=>
+  float(4.611686018427388E+19)
+  [1]=>
+  int(5)
+}
+14 array(2) {
+  [0]=>
+  float(4.253529586511731E+38)
+  [1]=>
+  float(4.611686018427388E+19)
+}
+15 array(2) {
+  [0]=>
+  float(4.253529586511731E+38)
+  [1]=>
+  float(4.611686018427388E+19)
+}
+16 array(2) {
+  [0]=>
+  float(4.253529586511731E+38)
+  [1]=>
+  float(4.611686018427388E+19)
+}
+17 array(3) {
+  [0]=>
+  int(5)
+  [1]=>
+  float(1.5)
+  [2]=>
+  string(4) "none"
+}
+18 array(2) {
+  [0]=>
+  float(8)
+  [1]=>
+  float(6.5)
+}
+19 array(2) {
+  [0]=>
+  float(4.253529586511731E+38)
+  [1]=>
+  float(4.253529586511731E+38)
+}
+20 array(2) {
+  [0]=>
+  float(6.5)
+  [1]=>
+  float(8)
+}
+21 array(2) {
+  [0]=>
+  float(4.611686018427388E+19)
+  [1]=>
+  float(4.253529586511731E+38)
+}
+22 array(2) {
+  [0]=>
+  float(6.5)
+  [1]=>
+  float(8)
+}
+23 array(2) {
+  [0]=>
+  int(5)
+  [1]=>
+  NULL
+}
+24 float(9.223372036854776E+18)
+"#,
+    );
 }

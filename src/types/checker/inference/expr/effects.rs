@@ -116,6 +116,7 @@ impl Checker {
                 prelude,
                 ..
             } => {
+                let store_marker = self.loop_event_log.len();
                 let ty = self.check_assignment_expression(
                     target,
                     value,
@@ -124,6 +125,7 @@ impl Checker {
                     expr.span,
                     env,
                 )?;
+                self.mark_expression_stores(store_marker);
                 // A write through to a property (directly or via one of its elements)
                 // invalidates every property narrowing.
                 match &target.kind {

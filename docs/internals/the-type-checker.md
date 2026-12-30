@@ -372,6 +372,10 @@ listed in `LoopStorageContract::boxed_stores`, not in the contracts, and EIR low
 where it boxes `null_stores`: after it judged the closure calls of the loop, which prove an
 argument numeric from the raw entry.
 
+A store counts only when an edge to another iteration (the end of the body or a `continue`)
+carries a changed type, so `$x = 2.5; break;` leaves the loop's reads alone. A store inside an expression always counts,
+because a short-circuit may skip it without the types after it saying so.
+
 Integer arithmetic counts as an `int` store here, although it is typed `mixed` because it may
 overflow to a float: counting loops keep their raw storage. That includes reading such a
 result back through a local and calling a closure that only returns arithmetic on its

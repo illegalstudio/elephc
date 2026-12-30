@@ -41,6 +41,8 @@ pub(crate) struct LoopMixedEntries {
     /// The type of each local that entered a loop being checked as a raw scalar, keyed by
     /// `(scope, loop span)` and removed when the loop's check ends.
     raw: HashMap<(String, Span), HashMap<String, PhpType>>,
+    /// The local types on each edge to another iteration of the loop checked last.
+    backedges: Vec<TypeEnv>,
     /// What gave each `(scope, local)` the type `mixed`.
     locals: HashMap<(String, String), MixedSources>,
     /// What calling the closures in each `(scope, local)` gives when its type is `mixed`.
@@ -281,13 +283,25 @@ impl Checker {
         if self.walks_loop_speculatively() {
             return;
         }
-        self.loop_event_log.push(LoopEvent::ScalarStore(name.to_string(), stored_type(scalar, ty)));
+        let view = Some(current.codegen_repr());
+        self.loop_event_log
+            .push(LoopEvent::ScalarStore(name.to_string(), stored_type(scalar, ty), view.clone()));
         if scalar == StoredScalar::Int && needs_boxed_cell(ty) {
             let directions = OverflowDirections::of_store(name, value);
-            self.loop_event_log.push(LoopEvent::OverflowStore(name.to_string(), directions));
+            self.loop_event_log.push(LoopEvent::OverflowStore(name.to_string(), directions, view));
         }
         if needs_boxed_cell(current) {
             self.record_boxed_source(name, scalar == StoredScalar::Int, previous);
+        }
+    }
+
+    /// Marks the stores logged since `marker` as made by an expression, which may skip them:
+    /// `$n > 0 || ($x = 1.5)` leaves `$x` typed as on the path without the store.
+    pub(super) fn mark_expression_stores(&mut self, marker: usize) {
+        for event in self.loop_event_log.iter_mut().skip(marker) {
+            if let LoopEvent::ScalarStore(_, _, view) | LoopEvent::OverflowStore(_, _, view) = event {
+                *view = None;
+            }
         }
     }
 
@@ -300,8 +314,9 @@ impl Checker {
     /// a float.
     pub(super) fn record_integer_step(&mut self, name: &str, previous: Option<&PhpType>, up: bool) {
         if !self.walks_loop_speculatively() {
+            let directions = OverflowDirections::step(up);
             self.loop_event_log
-                .push(LoopEvent::OverflowStore(name.to_string(), OverflowDirections::step(up)));
+                .push(LoopEvent::OverflowStore(name.to_string(), directions, None));
             self.record_boxed_source(name, true, previous);
         }
     }
@@ -379,6 +394,11 @@ impl Checker {
         (recorded, overflows)
     }
 
+    /// Keeps the local types on each edge to another iteration for `publish_loop_mixed_entries`.
+    pub(super) fn note_loop_backedges<'a>(&mut self, edges: impl Iterator<Item = &'a TypeEnv>) {
+        self.loop_mixed.backedges = edges.cloned().collect();
+    }
+
     /// Records the raw scalar entries of the loop at `loop_span` that a store logged since
     /// `marker` gives another type.
     pub(super) fn publish_loop_mixed_entries(&mut self, loop_span: Span, marker: usize) {
@@ -387,16 +407,29 @@ impl Checker {
         if self.walks_loop_speculatively() || !loop_span.identifies_a_node() {
             return;
         }
+        let backedges = std::mem::take(&mut self.loop_mixed.backedges);
+        // A store followed by `break`, or overwritten, reaches no later iteration: no edge to one
+        // shows another type. A store that left the type as it was (`$x = null` can) shows on no
+        // edge either, so it always counts. So does one inside an expression.
+        let is_carried = |name: &str, entry: &PhpType, view: &Option<PhpType>| {
+            view.as_ref().is_none_or(|view| view == entry) || backedges.iter().any(|views| {
+                views.get(name).is_none_or(|ty| ty.codegen_repr() != *entry)
+            })
+        };
         let start = marker.min(self.loop_event_log.len());
         for event in &self.loop_event_log[start..] {
-            if let LoopEvent::OverflowStore(name, directions) = event {
-                if raw.get(name) == Some(&PhpType::Int) {
+            if let LoopEvent::OverflowStore(name, directions, view) = event {
+                if raw.get(name).is_some_and(|entry| {
+                    *entry == PhpType::Int && is_carried(name, entry, view)
+                }) {
                     let key = (scope.clone(), loop_span, name.clone());
                     self.loop_mixed.overflows.entry(key).or_default().add(*directions);
                 }
             }
-            if let LoopEvent::ScalarStore(name, stored) = event {
-                if raw.get(name).is_some_and(|entry| entry != stored) {
+            if let LoopEvent::ScalarStore(name, stored, view) = event {
+                if raw.get(name).is_some_and(|entry| {
+                    entry != stored && is_carried(name, entry, view)
+                }) {
                     self.loop_mixed.entries.insert((scope.clone(), loop_span, name.clone()));
                 }
             }
