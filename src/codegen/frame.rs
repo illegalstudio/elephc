@@ -355,8 +355,14 @@ fn module_uses_gc_timing(module: &Module) -> bool {
 }
 
 /// Returns whether process shutdown can own an OS resource that needs explicit release.
+///
+/// Opaque eval and the runtime callable table a dynamic call dispatches through (the descriptor
+/// invoker, which can reach `dir()` by a name known only at run time) open resources from
+/// wrappers codegen generates after this scan, so either one keeps the cleanup.
 fn module_uses_resource_inventory_cleanup(module: &Module) -> bool {
-    if module.required_runtime_features.eval_bridge {
+    if module.required_runtime_features.eval_bridge
+        || module.required_runtime_features.descriptor_invoker
+    {
         return true;
     }
     module
@@ -967,6 +973,7 @@ fn emit_main_terminal_cleanup_body_inline(ctx: &mut FunctionContext<'_>) {
     emit_terminal_cleanup_call(ctx.emitter, "__rt_time_limit_release");
     emit_terminal_cleanup_call(ctx.emitter, "__rt_assert_reset");
     emit_terminal_cleanup_call(ctx.emitter, "__rt_highlight_release");
+    emit_terminal_cleanup_call(ctx.emitter, "__rt_syslog_release");
     if !ctx.module.web_application {
         emit_terminal_cleanup_call(ctx.emitter, "__rt_assert_callback_release_startup");
     }
@@ -1079,7 +1086,9 @@ fn emit_main_static_local_cleanup(ctx: &mut FunctionContext<'_>) {
     let static_locals = ctx.data.static_locals().to_vec();
     for record in static_locals {
         let ty = record.php_type.codegen_repr();
-        if !(matches!(ty, PhpType::Str | PhpType::Callable) || ty.is_refcounted()) {
+        if !record.is_ref_cell
+            && !(matches!(ty, PhpType::Str | PhpType::Callable) || ty.is_refcounted())
+        {
             continue;
         }
         let done = ctx.next_label("static_local_cleanup_done");
@@ -1093,8 +1102,9 @@ fn emit_main_static_local_cleanup(ctx: &mut FunctionContext<'_>) {
         );
         abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
         let drain = ctx.next_label("drain_static_local");
-        abi::emit_drain_static_owner_with_cleanup_proof(
+        abi::emit_drain_static_owner_with_release(
             ctx.emitter, &record.symbol, &ty, &drain, Some(0), ctx.cleanup_cannot_call_php,
+            record.is_ref_cell.then_some(elephc_memoir::cleanup::NativeOwnerRelease::ReferenceCell),
         );
         abi::emit_store_zero_to_symbol(ctx.emitter, &record.init_symbol, 0);
         ctx.emitter.label(&done);
@@ -1175,7 +1185,7 @@ fn emit_main_persistent_root_stabilization(
                 );
             }
             for record in static_locals.iter().filter(|record| {
-                cleanup_tracked_codegen_type(&record.php_type.codegen_repr())
+                record.release_helper().is_some()
             }) {
                 let empty = ctx.next_label("static_local_root_empty");
                 elephc_memoir::symbol_owners::emit_branch_if_published_owner(
@@ -1647,6 +1657,8 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
         // binds it again in a reset heap arena.
         abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
         abi::emit_call_label(ctx.emitter, "__rt_highlight_release");
+        // The system logger stays open here: `__rt_web_reset` closes it once it has collected
+        // this request's cycles, whose destructors may still log.
         abi::emit_call_label(ctx.emitter, "__rt_assert_callback_release_startup");
     }
     // The Intl bridge keeps a default locale and a last-error text per worker thread; clear

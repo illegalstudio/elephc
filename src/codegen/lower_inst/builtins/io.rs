@@ -47,6 +47,7 @@ mod stream_file_ops;
 mod csv;
 mod stream_file_dispatch;
 mod host_directory_process;
+mod directory_object;
 mod proc_resources;
 mod phar_write;
 mod phar_metadata;
@@ -140,6 +141,7 @@ pub(crate) use stream_file_dispatch::{
     lower_ftruncate, lower_fsync, lower_fflush, lower_fdatasync,
     lower_flock,
 };
+pub(crate) use directory_object::{lower_dir, lower_directory_method};
 pub(crate) use host_directory_process::{
     lower_disk_free_space, lower_disk_total_space, lower_gethostname, lower_gethostbyname,
     lower_gethostbyaddr, lower_getprotobyname, lower_getprotobynumber, lower_getservbyname,

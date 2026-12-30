@@ -42,3 +42,4 @@ pub mod mbstring_catalog;
 pub mod regex_callback_storage;
 pub mod tokenizer_state;
 pub mod query_owners;
+pub mod syslog_owners;

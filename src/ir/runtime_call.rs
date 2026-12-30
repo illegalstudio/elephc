@@ -83,6 +83,19 @@ pub enum RuntimeCallTarget {
     WeakObjectId,
     /// Returns a freshly boxed nullable referent without retaining it in the wrapper.
     WeakReferenceGet,
+    /// `Directory::read()`: the next entry of the object's directory handle, boxed `string|false`.
+    DirectoryRead,
+    /// `Directory::rewind()`: rewinds the object's directory handle.
+    DirectoryRewind,
+    /// `Directory::close()`: closes the object's directory handle and marks its resource closed.
+    DirectoryClose,
+    /// Whether a dynamic class name names the internal `Directory`: 1 for a string equal to
+    /// `Directory` or `\Directory` in any case, 0 for any other value. Reads only.
+    DirectoryClassName,
+    /// `new $class(...)` of the internal `Directory`: throws php-src's construction `Error` when
+    /// the class name is a string naming it, as `DirectoryClassName` decides, and does nothing
+    /// otherwise.
+    DirectoryRefuseNew,
     /// Tests whether a concrete object has a trusted attached internal SPL getter.
     SplStorageHasAttachedWriteFetch,
     /// Snapshots whether a selected callable parameter binds by reference before argument effects.
@@ -251,6 +264,22 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Heap(IrHeapKind::Object)],
                 result: IrType::Heap(IrHeapKind::Mixed),
             }),
+            RuntimeCallTarget::DirectoryRead => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::Heap(IrHeapKind::Object)],
+                result: IrType::Heap(IrHeapKind::Mixed),
+            }),
+            RuntimeCallTarget::DirectoryRewind | RuntimeCallTarget::DirectoryClose => {
+                Some(RuntimeCallSignature::Fixed {
+                    parameters: &[IrType::Heap(IrHeapKind::Object)],
+                    result: IrType::Void,
+                })
+            }
+            // The class name is a `string` or a boxed `mixed`, as at `new $class`.
+            RuntimeCallTarget::DirectoryClassName
+            | RuntimeCallTarget::DirectoryRefuseNew => Some(RuntimeCallSignature::Polymorphic {
+                min_operands: 1,
+                max_operands: Some(1),
+            }),
             RuntimeCallTarget::ExecutablePath => Some(RuntimeCallSignature::Fixed {
                 parameters: &[],
                 result: IrType::Str,
@@ -402,6 +431,11 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::WeakObjectId => "object.weak_identity",
             RuntimeCallTarget::WeakReferenceCreate => "object.weak_reference_create",
             RuntimeCallTarget::WeakReferenceGet => "object.weak_reference_get",
+            RuntimeCallTarget::DirectoryRead => "object.directory_read",
+            RuntimeCallTarget::DirectoryRewind => "object.directory_rewind",
+            RuntimeCallTarget::DirectoryClose => "object.directory_close",
+            RuntimeCallTarget::DirectoryClassName => "object.directory_class_name",
+            RuntimeCallTarget::DirectoryRefuseNew => "object.directory_refuse_new",
             RuntimeCallTarget::ExecutablePath => "process.executable_path",
             RuntimeCallTarget::ThrowableInitialize => "object.throwable_initialize",
             RuntimeCallTarget::ThrowableToString => "object.throwable_to_string",

@@ -246,6 +246,49 @@ pub(super) fn eval_new_object_result(
     })
 }
 
+/// Refuses `new Directory` before its arguments are evaluated, as php-src's
+/// `get_constructor` handler does: only `dir()` builds a `Directory`. `ReflectionClass`'s
+/// `newInstance()` and `newInstanceArgs()` reach the same refusal.
+pub(in crate::interpreter) fn eval_refuse_directory_new(
+    class_name: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if class_name.trim_start_matches('\\').eq_ignore_ascii_case("Directory")
+        && context.class(class_name).is_none()
+    {
+        return eval_throw_error("Cannot directly construct Directory, use dir() instead", context, values);
+    }
+    Ok(())
+}
+
+/// Refuses `ReflectionClass::newInstance*()` of the compiled internal `Directory` as php-src does.
+///
+/// The arguments are already evaluated. Without any, the construction `Error` propagates; with
+/// some, php-src's `newInstance*()` throws its `ReflectionException` for a class without a
+/// constructor, with that `Error` as the previous throwable.
+pub(in crate::interpreter) fn eval_refuse_directory_reflection_new(
+    class_name: &str,
+    has_arguments: bool,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let refused = eval_refuse_directory_new(class_name, context, values);
+    if !has_arguments || !matches!(refused, Err(EvalStatus::UncaughtThrowable)) {
+        return refused;
+    }
+    let previous = context.take_pending_throw().ok_or(EvalStatus::RuntimeFatal)?;
+    with_eval_value_lease(previous, context, values, |previous, context, values| {
+        crate::interpreter::throwables::eval_throw_builtin_exception_with_previous(
+            "ReflectionException",
+            "Class Directory does not have a constructor, so you cannot pass any constructor arguments",
+            Some(previous),
+            context,
+            values,
+        )
+    })
+}
+
 /// Resolves special class names used by `new` while preserving AOT fallback names.
 pub(super) fn eval_new_object_class_name(
     class_name: &str,

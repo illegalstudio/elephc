@@ -183,6 +183,8 @@ pub(in crate::codegen::lower_inst) mod throwable_new;
 mod fiber_dynamic_entry;
 mod constructorless_refusals;
 mod dynamic_mixed_candidates;
+mod directory_class_name;
+pub(super) use directory_class_name::{lower_directory_class_name, lower_directory_refuse_new};
 mod dynamic_factory;
 mod reflection_constructor;
 // The one stderr-and-exit sequence for the whole lowering tree. Every caller names it rather than

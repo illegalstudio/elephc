@@ -90,6 +90,28 @@ pub(crate) fn has_native_dimensions(name: &str, classes: &HashMap<String, super:
     false
 }
 
+/// Returns whether a user class below `class_name` supplies its own body for `method_key`.
+///
+/// A receiver typed as an internal class can then hold an object whose method is not the
+/// internal one, so a call through the internal implementation needs runtime dispatch.
+pub(crate) fn user_subclass_overrides_method(
+    class_name: &str, method_key: &str, classes: &HashMap<String, super::ClassInfo>,
+) -> bool {
+    let ancestor = class_name.trim_start_matches('\\');
+    classes.iter().any(|(name, info)| {
+        let overrides = !info.is_internal && info.method_impl_classes.get(method_key)
+            .and_then(|owner| classes.get(owner)).is_some_and(|owner| !owner.is_internal);
+        if !overrides || name == ancestor { return false; }
+        let mut current = info.parent.as_deref();
+        for _ in 0..=classes.len() {
+            let Some(parent) = current.map(|parent| parent.trim_start_matches('\\')) else { return false; };
+            if parent == ancestor { return true; }
+            current = classes.get(parent).and_then(|info| info.parent.as_deref());
+        }
+        false
+    })
+}
+
 /// Recognizes non-null object sinks which can receive a nullable native XML property read.
 pub(crate) fn native_object_sink_needs_null_guard(
     ty: &super::PhpType, classes: &HashMap<String, super::ClassInfo>,

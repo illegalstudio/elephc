@@ -45,19 +45,28 @@ pub(super) fn eval_reflection_class_new_instance_result(
     };
     if direct_new_instance {
         let arguments = eval_reflection_constructor_by_value_args(evaluated_args);
-        return eval_reflection_class_instantiate(&reflected_name, arguments, context, values);
+        // php-src's `newInstance()` tests `ZEND_NUM_ARGS()`, which counts positional arguments
+        // only: named ones, spread string keys included, do not make it an argument call.
+        let counted = arguments.iter().any(|argument| argument.name.is_none());
+        return eval_reflection_class_instantiate(&reflected_name, arguments, counted, context, values);
     }
     let array = eval_reflection_class_new_instance_args(evaluated_args)?;
     with_eval_array_call_arguments(array, context, values, |arguments, context, values| {
-        eval_reflection_class_instantiate(&reflected_name, arguments, context, values)?
+        // `newInstanceArgs()` counts every element of its array, named ones too.
+        let counted = !arguments.is_empty();
+        eval_reflection_class_instantiate(&reflected_name, arguments, counted, context, values)?
             .ok_or(EvalStatus::RuntimeFatal)
     }).map(Some)
 }
 
 /// Instantiates an already identified reflected class while its caller owns constructor arguments.
+///
+/// `counted_arguments` says whether php-src counts the call as passing constructor arguments,
+/// which turns a constructorless class's refusal into its `ReflectionException`.
 fn eval_reflection_class_instantiate(
     reflected_name: &str,
     constructor_args: Vec<EvaluatedCallArg>,
+    counted_arguments: bool,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
@@ -100,6 +109,7 @@ fn eval_reflection_class_instantiate(
     let class_name = context
         .resolve_class_name(reflected_name)
         .unwrap_or_else(|| reflected_name.to_string());
+    eval_refuse_directory_reflection_new(&class_name, counted_arguments, context, values)?;
     if let Some(error) = eval_reflection_aot_class_public_instantiation_error(&class_name, values)?
     {
         return eval_throw_reflection_instantiation_error(error, context, values);

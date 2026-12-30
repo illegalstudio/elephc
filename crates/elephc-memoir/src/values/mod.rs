@@ -137,3 +137,4 @@ pub mod array_pad_str;
 pub mod array_reverse_str;
 
 pub mod shuffle_str;
+pub mod directory_object;

@@ -34,16 +34,26 @@ pub(crate) fn emit_drain_static_owner_with_cleanup_proof(
     emitter: &mut Emitter, symbol: &str, ty: &PhpType, label: &str, high_word: Option<i64>,
     cannot_call_php: bool,
 ) {
+    emit_drain_static_owner_with_release(emitter, symbol, ty, label, high_word, cannot_call_php, None);
+}
+
+/// Drains the physical owner when persistent storage differs from its logical PHP value.
+pub(crate) fn emit_drain_static_owner_with_release(
+    emitter: &mut Emitter, symbol: &str, ty: &PhpType, label: &str, high_word: Option<i64>,
+    cannot_call_php: bool, physical: Option<elephc_memoir::cleanup::NativeOwnerRelease>,
+) {
     use elephc_memoir::symbol_owners::{PublishedDestructor, emit_drain_symbol_owner};
     let cannot_call_php = cannot_call_php && !emitter.cdylib_boundary && !emitter.phpext_output;
-    let release = if *ty == PhpType::Str {
+    let release = if let Some(physical) = physical {
+        physical.entry()
+    } else if *ty == PhpType::Str {
         elephc_memoir::cleanup::NativeOwnerRelease::String.entry()
     } else if let Some(entry) = refcount_release_helper(ty) {
         entry
     } else {
         return;
     };
-    let destructor = if *ty == PhpType::Str || cannot_call_php {
+    let destructor = if (physical.is_none() && *ty == PhpType::Str) || cannot_call_php {
         PublishedDestructor::None
     } else {
         PublishedDestructor::Graph
@@ -74,6 +84,25 @@ pub(crate) fn emit_drain_static_owner_with_cleanup_proof(
 mod cleanup_policy_tests {
     use super::*;
     use crate::codegen_support::platform::Target;
+
+    /// Scalar and string static cells retire their managed owner and retain graph discovery.
+    #[test]
+    fn static_reference_cells_retire_the_physical_owner_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            for ty in [PhpType::Int, PhpType::Str, PhpType::Mixed] {
+                let mut emitter = Emitter::new(Target::parse(name).unwrap());
+                emit_drain_static_owner_with_release(&mut emitter, "_test_static_cell", &ty,
+                    "drain_cell", Some(0), false,
+                    Some(elephc_memoir::cleanup::NativeOwnerRelease::ReferenceCell));
+                let assembly = emitter.output();
+                assert!(assembly.contains("__rt_reference_cell_release"), "{name}: {ty:?}");
+                assert!(assembly.contains("__rt_shutdown_destruct_graph"), "{name}: {ty:?}");
+                assert!(assembly.contains("__rt_cleanup_preserve_exception"), "{name}: {ty:?}");
+                assert!(!assembly.contains("__rt_heap_free_safe"), "{name}: {ty:?}");
+                assert!(!assembly.contains("__rt_decref_mixed"), "{name}: {ty:?}");
+            }
+        }
+    }
 
     /// Persistent roots skip callback discovery only in a proven standalone executable.
     #[test]

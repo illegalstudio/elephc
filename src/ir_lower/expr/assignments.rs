@@ -892,10 +892,15 @@ pub(super) fn lower_inc_dec(
         };
         let one = lower_int_literal(ctx, 1, expr);
         let op = if increment { BinOp::Add } else { BinOp::Sub };
-        let new = object_operators::lower_dynamic_object_binary(ctx, old, &op, one, expr, true,
+        let new = object_operators::lower_dynamic_object_binary(ctx, old, &op, one, expr, false,
             |ctx| object_operators::lower_with_pinned_operands(ctx, old, one, expr.span,
                 |ctx| lower_str_inc_dec(ctx, old, increment, expr)))
             .unwrap_or_else(|| lower_str_inc_dec(ctx, old, increment, expr));
+        // A raw reference cell is read into a fresh box. No path above consumes it, so that it
+        // is released once here whether or not an operator class took the step.
+        if ctx.value_is_owning_temporary(old) {
+            crate::ir_lower::ownership::release_if_owned(ctx, old, Some(expr.span));
+        }
         ctx.store_local(name, new, PhpType::Mixed, Some(expr.span));
         return if post {
             return_old

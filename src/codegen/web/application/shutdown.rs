@@ -43,8 +43,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     if module.required_runtime_features.directory_resource {
         scope.call(emitter, elephc_memoir::buffers::directory_owner::SHUTDOWN, false);
     }
-    let end = emitter.target.extern_symbol("elephc_web_application_request_end");
-    scope.call(emitter, &end, false);
+    scope.call(emitter, REQUEST_CLEANUP, false);
     scope.call(emitter, "__rt_stream_registry_cleanup", false);
     let releases_extern_callbacks = crate::codegen::frame::module_binds_extern_callbacks(module);
     if releases_extern_callbacks {
@@ -65,6 +64,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     scope.call(emitter, "__rt_time_limit_release", false);
     scope.call(emitter, "__rt_assert_reset", false);
     scope.call(emitter, "__rt_highlight_release", false);
+    scope.call(emitter, "__rt_syslog_release", false);
     // The bootstrap's `{main}` bound the startup `assert.callback` once for every request.
     scope.call(emitter, "__rt_assert_callback_release_startup", false);
     scope.call(emitter, "__rt_error_clear_last", false);
@@ -117,12 +117,14 @@ fn emit_root_stabilization(
                     0,
                 );
                 abi::emit_branch_if_int_result_zero(emitter, &skip);
-                abi::emit_drain_static_owner(
+                abi::emit_drain_static_owner_with_release(
                     emitter,
                     &record.symbol,
                     &record.php_type.codegen_repr(),
                     &format!("{skip}_drain"),
                     Some(0),
+                    false,
+                    record.is_ref_cell.then_some(elephc_memoir::cleanup::NativeOwnerRelease::ReferenceCell),
                 );
                 abi::emit_store_zero_to_symbol(emitter, &record.init_symbol, 0);
                 emitter.label(&skip);
@@ -172,9 +174,7 @@ fn emit_root_stabilization(
                 .iter()
                 .chain(properties.iter().map(|(symbol, _)| symbol))
                 .chain(data.static_locals().iter().filter_map(|record| {
-                    let ty = record.php_type.codegen_repr();
-                    (ty == PhpType::Str || abi::refcount_release_helper(&ty).is_some())
-                        .then_some(&record.symbol)
+                    record.release_helper().map(|_| &record.symbol)
                 }));
             for (index, symbol) in symbols.enumerate() {
                 elephc_memoir::symbol_owners::emit_branch_if_published_owner(

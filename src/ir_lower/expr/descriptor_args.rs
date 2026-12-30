@@ -193,6 +193,66 @@ pub(super) fn lower_named_descriptor_invoker_arg_container(
     boxed
 }
 
+/// Evaluates the arguments of a call php-src refuses once they are bound, a runtime spread among
+/// them, and answers whether the call counts as passing arguments: with `counts_named`, whether
+/// any value was bound (`newInstanceArgs()` counts every element of its array), otherwise whether
+/// any binds positionally, as php-src's `ZEND_NUM_ARGS()` counts. A spread binds its integer keys
+/// positionally and its string keys by name, through the shared unpack walk that also throws
+/// PHP's unpacking `Error`s. Every value stays in the published container until the count was
+/// read, then the container is released. Answers `None` when an argument left the block (it
+/// threw).
+pub(super) fn lower_discarded_args_count(
+    ctx: &mut LoweringContext<'_, '_>,
+    args: &[Expr],
+    counts_named: bool,
+    span: Span,
+) -> Option<LoweredValue> {
+    let hash_ty = PhpType::AssocArray {
+        key: Box::new(PhpType::Mixed),
+        value: Box::new(PhpType::Mixed),
+    };
+    let hash = ctx.emit_value(
+        Op::HashNew,
+        Vec::new(),
+        Some(Immediate::Capacity(args.len() as u32)),
+        hash_ty.clone(),
+        Op::HashNew.default_effects(),
+        Some(span),
+    );
+    let owner = publish_constructed_container(ctx, hash, span);
+    let state = begin_descriptor_unpack(ctx, owner, hash_ty, span);
+    for arg in args {
+        if ctx.builder.insertion_block_is_terminated() {
+            return None;
+        }
+        match &arg.kind {
+            ExprKind::Spread(inner) => {
+                let source = lower_expr(ctx, inner);
+                lower_descriptor_unpack_source(ctx, &state, source, arg.span, None);
+            }
+            ExprKind::NamedArg { name, value } => {
+                let key = lower_string_literal(ctx, name, arg);
+                let value = lower_expr(ctx, value);
+                bind_descriptor_unpack_named(ctx, &state, key, value, None, arg.span);
+            }
+            _ => {
+                let value = lower_expr(ctx, arg);
+                bind_descriptor_unpack_positional(ctx, &state, value, None, arg.span);
+            }
+        }
+    }
+    if ctx.builder.insertion_block_is_terminated() {
+        return None;
+    }
+    let counted = if counts_named {
+        descriptor_unpack_bound_any(ctx, &state, span)
+    } else {
+        descriptor_unpack_bound_positional(ctx, &state, span)
+    };
+    retire_owned_call_operand(ctx, owner, span);
+    Some(counted)
+}
+
 /// Returns the variable name when this literal argument should be passed by reference.
 pub(super) fn invoker_ref_arg_variable<'a>(
     _ctx: &LoweringContext<'_, '_>,

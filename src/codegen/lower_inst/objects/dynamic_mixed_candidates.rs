@@ -56,7 +56,7 @@ pub(super) fn dynamic_new_mixed_candidates(
     let mut sorted_classes = ctx.module.class_infos.iter().collect::<Vec<_>>();
     sorted_classes.sort_by_key(|(_, class_info)| class_info.class_id);
     for (class_name, class_info) in sorted_classes {
-        if !is_dynamic_new_mixed_aot_candidate(class_name) {
+        if !is_dynamic_new_mixed_aot_candidate(class_name) || is_internal_directory(class_name, class_info) {
             continue;
         }
         // Reflection has no lexical-scope privilege, so a non-public constructor is never a
@@ -131,6 +131,11 @@ pub(super) fn dynamic_new_uncastable_collector(
     }
 }
 
+/// Whether `class_name` is the checker-injected internal `Directory`, which only `dir()` builds.
+fn is_internal_directory(class_name: &str, class_info: &ClassInfo) -> bool {
+    class_info.is_internal && php_symbol_key(class_name.trim_start_matches('\\')) == "directory"
+}
+
 /// Classes a `new $c(...)` can NAME but cannot CONSTRUCT at this site's arity, with php's message.
 ///
 /// A static `new C()` that passes too few arguments is a COMPILE error — the checker reports
@@ -171,6 +176,16 @@ pub(super) fn dynamic_new_mixed_refusals(
     sorted_classes.sort_by_key(|(_, class_info)| class_info.class_id);
     let mut refusals = Vec::new();
     for (class_name, class_info) in sorted_classes {
+        if is_internal_directory(class_name, class_info) {
+            // php-src's `get_constructor` handler refuses it for `new` and `newInstance()`.
+            refusals.push(DynamicNewRefusal {
+                class_name: class_name.to_string(),
+                class_id: class_info.class_id,
+                message: crate::types::checker::builtin_directory::CONSTRUCTION_ERROR.to_string(),
+                kind: DynamicNewRefusalKind::Error,
+            });
+            continue;
+        }
         if !is_dynamic_new_mixed_aot_candidate(class_name)
             || matched.iter().any(|name| name == class_name)
         {
@@ -652,7 +667,7 @@ pub(super) fn emit_branch_if_dynamic_new_mixed_class_name_matches(
 }
 
 /// Branches when the saved dynamic class-string matches `class_name` case-insensitively.
-fn emit_branch_if_saved_class_string_matches(
+pub(super) fn emit_branch_if_saved_class_string_matches(
     ctx: &mut FunctionContext<'_>,
     class_name: &str,
     matched_label: &str,

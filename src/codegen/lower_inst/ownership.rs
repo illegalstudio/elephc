@@ -368,7 +368,23 @@ fn value_is_scratch_string(ctx: &FunctionContext<'_>, value: ValueId) -> Result<
         .function
         .instruction(inst)
         .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
-    Ok(inst.string_release_is_noop())
+    Ok(inst.string_release_is_noop() && !is_array_access_read(ctx, inst)?)
+}
+
+/// Returns whether an instruction is an `ArrayAccess` subscript read (`$object[$key]`).
+///
+/// It is a generic `RuntimeCall`, but its result is an `offsetGet()` return, which reaches the
+/// caller as an owned string like any other method result.
+fn is_array_access_read(ctx: &FunctionContext<'_>, inst: &Instruction) -> Result<bool> {
+    if inst.op != Op::RuntimeCall
+        || inst.immediate.is_some()
+        || inst.result.is_none()
+        || !matches!(inst.operands.len(), 2 | 3)
+    {
+        return Ok(false);
+    }
+    let receiver_ty = ctx.raw_value_php_type(expect_operand(inst, 0)?)?;
+    Ok(super::array_access_runtime::array_access_runtime_dispatch(ctx, &receiver_ty).is_some())
 }
 
 /// Lowers a pure ownership forwarding opcode by copying the operand into the result slot.

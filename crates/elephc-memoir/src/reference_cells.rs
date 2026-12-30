@@ -120,6 +120,17 @@ pub fn emit_allocate_managed(emitter: &mut impl Emitter, tag: crate::ValueTag) {
     emitter.emit_call_label("__rt_reference_cell_new");
 }
 
+/// Transfers an already stack-staged value into a new owned managed cell.
+pub fn emit_allocate_from_staged_payload(
+    emitter: &mut impl Emitter, tag: crate::ValueTag, payload: PushedPayload,
+) {
+    emit_allocate_managed(emitter, tag);
+    let cell = emitter.symbol_scratch_reg();
+    emitter.emit_reg_move(cell, emitter.int_result_reg());
+    payload.emit_store(emitter, cell);
+    emitter.emit_reg_move(emitter.int_result_reg(), cell);
+}
+
 /// Stack slot holding a reference argument's lease and its unwind owner record.
 #[derive(Clone, Copy)]
 pub struct ArgumentCellSlot(usize);

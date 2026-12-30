@@ -66,6 +66,13 @@ pub(super) fn lower(
             } else { "__rt_weak_reference_get" });
             store_if_result(ctx, inst)
         }
+        RuntimeCallTarget::DirectoryRead
+        | RuntimeCallTarget::DirectoryRewind
+        | RuntimeCallTarget::DirectoryClose => {
+            super::builtins::io::lower_directory_method(ctx, inst, target)
+        }
+        RuntimeCallTarget::DirectoryClassName => super::objects::lower_directory_class_name(ctx, inst),
+        RuntimeCallTarget::DirectoryRefuseNew => super::objects::lower_directory_refuse_new(ctx, inst),
         RuntimeCallTarget::ExecutablePath => {
             abi::emit_call_label(ctx.emitter, "__rt_php_binary");
             store_if_result(ctx, inst)

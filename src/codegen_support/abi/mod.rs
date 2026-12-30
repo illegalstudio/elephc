@@ -77,7 +77,7 @@ pub use symbols::{
 #[cfg(test)]
 pub use symbols::{emit_load_symbol_to_local_slot, emit_store_local_slot_to_symbol};
 pub(crate) use symbols::{
-    emit_drain_static_owner, emit_drain_static_owner_with_cleanup_proof,
+    emit_drain_static_owner, emit_drain_static_owner_with_cleanup_proof, emit_drain_static_owner_with_release,
     emit_store_result_to_symbol_then,
 };
 pub use values::{

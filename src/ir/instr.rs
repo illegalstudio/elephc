@@ -1285,6 +1285,8 @@ pub enum Op {
     /// the first `init_static_local` of the slot, 0 after. Lowering branches on it so the
     /// initializer expression is evaluated only while the static is still unset.
     StaticLocalUninitialized,
+    /// Borrows the managed reference cell owned by a `StaticLocalCell` slot's storage.
+    LoadStaticLocalRefCell,
     LoadStaticProperty,
     /// Returns the address of a native static-property storage slot.
     ///
@@ -1550,6 +1552,8 @@ pub enum Op {
     DynamicObjectNewWithoutConstructorMixed,
     /// Reinterprets one runtime callable descriptor as an opaque bridge pointer.
     CallablePtr,
+    /// Borrows the object captured by a descriptor known to be a bound instance method.
+    CallableReceiver,
     /// Normalizes any supported PHP callable form into an owned descriptor.
     /// Bool selects scoped factory validation: true throws Error, false throws TypeError.
     NormalizeCallable,
@@ -1936,6 +1940,7 @@ impl Op {
             | LoadStaticProperty
             | StaticPropInitialized
             | StaticLocalUninitialized
+            | LoadStaticLocalRefCell
             | LoadReflectionStaticProperty
             | ReflectionStaticPropertyInitialized
             | ScopedConstantGet
@@ -2004,6 +2009,7 @@ impl Op {
             | HashGetSilent
             | ArrayIsset
             | HashIsset
+            | CallableReceiver
             | DescriptorArgKeyExists => E::READS_HEAP,
             ArrayGet | HashGet => E::READS_HEAP | E::MAY_WARN,
             // Not a pure read despite the name: the copy-on-write split rewrites the receiver's
@@ -2343,6 +2349,7 @@ impl Op {
             StoreStaticLocal => "store_static_local",
             InitStaticLocal => "init_static_local",
             StaticLocalUninitialized => "static_local_uninitialized",
+            LoadStaticLocalRefCell => "load_static_local_ref_cell",
             LoadStaticProperty => "load_static_property",
             LoadStaticPropertyRefCell => "load_static_property_ref_cell",
             StoreStaticProperty => "store_static_property",
@@ -2491,6 +2498,7 @@ impl Op {
                 "dynamic_object_new_without_constructor_mixed"
             }
             CallablePtr => "callable_ptr",
+            CallableReceiver => "callable_receiver",
             NormalizeCallable => "normalize_callable",
             PdoAdapterAddr => "pdo_adapter_addr",
             DynamicClassHasConstructor => "dynamic_class_has_constructor",

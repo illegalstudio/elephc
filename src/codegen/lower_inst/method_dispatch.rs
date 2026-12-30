@@ -135,7 +135,7 @@ fn lower_native_method_call(
     if is_fiber_get_return_call(&class_name, &method_name) {
         return lower_fiber_noarg_runtime_method(ctx, inst, object, "__rt_fiber_get_return");
     }
-    if let Some(intrinsic) = runtime_backed_instance_intrinsic(&class_name, &method_name) {
+    if let Some(intrinsic) = receiver_instance_intrinsic(ctx, &class_name, &method_name) {
         return lower_instance_runtime_intrinsic(ctx, inst, &class_name, &method_name, intrinsic);
     }
     if is_throwable_standard_method_call(ctx, &class_name, &method_name) {

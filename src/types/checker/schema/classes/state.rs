@@ -70,6 +70,7 @@ pub(super) struct ClassBuildState {
     pub(super) abstract_static_methods: HashSet<String>,
     pub(super) static_vtable_methods: Vec<String>,
     pub(super) static_vtable_slots: HashMap<String, usize>,
+    pub(super) narrowed_static_vtable_slots: HashMap<String, crate::types::NarrowedVtableSlot>,
     pub(super) interfaces: Vec<String>,
     pub(super) method_attribute_names: HashMap<String, Vec<String>>,
     pub(super) method_attribute_args:
@@ -251,6 +252,7 @@ impl ClassBuildState {
             abstract_static_methods: self.abstract_static_methods,
             static_vtable_methods: self.static_vtable_methods,
             static_vtable_slots: self.static_vtable_slots,
+            narrowed_static_vtable_slots: self.narrowed_static_vtable_slots,
             declared_interfaces: class.implements.clone(),
             interfaces: self.interfaces,
             constructor_param_to_prop,
@@ -490,5 +492,6 @@ impl ClassBuildState {
         }
         self.static_vtable_methods = parent.static_vtable_methods.clone();
         self.static_vtable_slots = parent.static_vtable_slots.clone();
+        self.narrowed_static_vtable_slots = parent.narrowed_static_vtable_slots.clone();
     }
 }

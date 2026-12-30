@@ -1276,6 +1276,28 @@ pub(crate) fn release_pinned_in_flight_owners(
     }
 }
 
+/// Releases pinned owners in source order, as php-src frees a call's arguments first to last.
+///
+/// The owner records form a stack whose pop always removes the newest one, so every record stays
+/// published until the last value was released and the records are then removed newest first.
+/// Each slot is cleared before its release: if a destructor throws, the unwinder skips the slots
+/// already released and still releases the later ones before a catch in the same frame runs.
+pub(crate) fn release_pinned_in_flight_owners_in_source_order(
+    ctx: &mut LoweringContext<'_, '_>, records: Vec<(PinnedInFlightOwner, Span)>,
+) {
+    let slots: Vec<_> = records
+        .into_iter()
+        .map(|(record, span)| (record.into_temporary_slot(), span))
+        .collect();
+    for (slot, span) in &slots {
+        ctx.emit_void(Op::ReleaseLocalSlot, Vec::new(), Some(Immediate::LocalSlot(*slot)),
+            Op::ReleaseLocalSlot.default_effects(), Some(*span));
+    }
+    for (slot, span) in slots.into_iter().rev() {
+        unregister_owned_call_operand(ctx, slot, span);
+    }
+}
+
 /// Retires in-flight pins in reverse publication order once the throwing window has closed.
 ///
 /// Temporary parking slots are cleared without release; provisional local guards are

@@ -533,6 +533,9 @@ pub struct ClassInfo {
     pub abstract_static_methods: HashSet<String>,
     pub static_vtable_methods: Vec<String>,
     pub static_vtable_slots: HashMap<String, usize>,
+    /// Static counterpart of `narrowed_vtable_slots`, retired only by a return-representation
+    /// change and reached by a `static::` call compiled in the ancestor.
+    pub narrowed_static_vtable_slots: HashMap<String, NarrowedVtableSlot>,
     /// Direct interface clauses in source order, including implicit enum contracts.
     /// Reflection prototype selection needs this before inheritance flattening and deduplication.
     pub declared_interfaces: Vec<String>,

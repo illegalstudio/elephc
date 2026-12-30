@@ -997,7 +997,7 @@
   }],
   ["src/codegen/frame.rs", {
     "production_forbidden": ["emit_symbol_address(ctx.emitter, \"x11\", \"_web_exit_handler\"", "emit_symbol_address(ctx.emitter, \"r11\", \"_web_exit_handler\""],
-    "required": ["activation_records::emit_push_static_handler(", "activation_records::emit_rearm_static_handler(", "activation_records::emit_pop_static_handler(", "exception_state::emit_discard_exit_error(", "abi::emit_drain_static_owner_with_cleanup_proof(", "LocalState::new(offset)", "state.emit_mark_borrowed(", "terminal_cleanup::emit_fixed_point_pass(", ".extern_symbol(\"__elephc_eval_context_drain_owners_v1\")", ".extern_symbol(\"__elephc_eval_context_has_owners_v1\")"],
+    "required": ["activation_records::emit_push_static_handler(", "activation_records::emit_rearm_static_handler(", "activation_records::emit_pop_static_handler(", "exception_state::emit_discard_exit_error(", "abi::emit_drain_static_owner_with_cleanup_proof(", "LocalState::new(offset)", "state.emit_mark_borrowed(", "terminal_cleanup::emit_fixed_point_pass(", ".extern_symbol(\"__elephc_eval_context_drain_owners_v1\")", ".extern_symbol(\"__elephc_eval_context_has_owners_v1\")", "abi::emit_drain_static_owner_with_release(", "record.is_ref_cell.then_some(elephc_memoir::cleanup::NativeOwnerRelease::ReferenceCell)"],
     "forbidden": ["emit_static_symbol_value_cleanup("]
   }],
   ["src/codegen/lower_inst/arrays.rs", {
@@ -1353,7 +1353,7 @@
   }],
   ["src/codegen/web.rs", {
     "function_sequences": [["emit_web_reset", "abi::emit_call_label(emitter, \"__rt_assert_reset\"); abi::emit_call_label(emitter, \"__rt_highlight_release\");", "emit_heap_arena_reset("]],
-    "required": ["abi::emit_drain_static_owner(", "validation_pins::emit_clear_top(", "hash_write_guard::emit_clear_top(", "wire_reference_state::emit_clear_operation_state(", "magic_set_guard::emit_clear_head(", "stream_tables::emit_request_state_clear(", "fd_tables::emit_clear_all_fd_tables("],
+    "required": ["abi::emit_drain_static_owner(", "validation_pins::emit_clear_top(", "hash_write_guard::emit_clear_top(", "wire_reference_state::emit_clear_operation_state(", "magic_set_guard::emit_clear_head(", "stream_tables::emit_request_state_clear(", "fd_tables::emit_clear_all_fd_tables(", "abi::emit_drain_static_owner_with_release(", "record.is_ref_cell.then_some(elephc_memoir::cleanup::NativeOwnerRelease::ReferenceCell)"],
     "production_forbidden": ["emit_release_symbol_value(", "emit_zero_symbol_bytes(", "FdTable::ALL", "\"__rt_fd_table_clear\"", "\"_rt_reference_validation_pins_top\"", "\"_hash_write_guard_top\"", "\"_ser_value_counter\"", "\"_ser_legacy_active\"", "\"_unser_legacy_active\"", "\"_ser_obj_count\"", "\"_unser_count\"", "\"_unser_active\""]
   }],
   ["src/codegen/web/application.rs", {
@@ -1361,7 +1361,7 @@
     "production_forbidden": ["\"_ser_value_counter\"", "\"_ser_legacy_active\"", "\"_unser_legacy_active\"", "\"_ser_obj_count\"", "\"_unser_count\"", "\"_unser_active\""]
   }],
   ["src/codegen/web/application/shutdown.rs", {
-    "required": ["abi::emit_drain_static_owner(", "terminal_cleanup::emit_fixed_point_pass(", "scope.allow_collection(", "scope.suppress_collection("]
+    "required": ["abi::emit_drain_static_owner(", "terminal_cleanup::emit_fixed_point_pass(", "scope.allow_collection(", "scope.suppress_collection(", "abi::emit_drain_static_owner_with_release(", "record.is_ref_cell.then_some(elephc_memoir::cleanup::NativeOwnerRelease::ReferenceCell)"]
   }],
   ["src/codegen_support/abi/mod.rs", {
     "required": ["use elephc_memoir::return_ownership::{"],
@@ -2636,5 +2636,11 @@
   ["src/types/param_binding.rs", {
     "required": ["Option<elephc_memoir::PropertyReferenceType>", "PropertyReferenceType::INT", "PropertyReferenceType::ARRAY"],
     "forbidden": ["const PROPERTY_REF_TYPE_INT: u8 = 1"]
-  }]
+  }],
+  ["src/codegen/lower_inst/descriptor_metadata.rs", {"required": ["storage::emit_new_from_staged_template("]}],
+  ["src/codegen/lower_inst/static_locals.rs", {"required": ["reference_cells::emit_allocate_from_staged_payload("]}],
+  ["src/codegen/lower_inst/builtins/io/directory_object.rs", {"required": ["owned_bytes::emit_release_safe_result("]}],
+  ["src/codegen/lower_inst/builtins/syslog.rs", {"required": ["owned_bytes::emit_release_safe_result("]}],
+  ["src/codegen_support/runtime/io/directory_object.rs", {"required": ["directory_object::emit_allocate(", "directory_object::emit_box_owned_object(", "mixed_boxing::emit_prepared(", "throwable_storage::emit_allocate(", "ACTIVE_EXCEPTION.emit_publish("]}],
+  ["src/codegen_support/runtime/system/syslog.rs", {"required": ["syslog_owners::append_storage(", "syslog_owners::emit_load_prefix(", "syslog_owners::emit_replace_prefix(", "syslog_owners::emit_release_frame_buffer(", "syslog_owners::emit_allocate_message(", "syslog_owners::emit_forget_prefix("]}]
 ]

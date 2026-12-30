@@ -1704,7 +1704,9 @@ pub(crate) fn foldable_body_groups(module: &Module, regalloc_linear: bool) -> Ve
         let stateful = function.locals.iter().any(|slot| {
             matches!(
                 slot.kind,
-                crate::ir::LocalKind::StaticLocal | crate::ir::LocalKind::GlobalAlias
+                crate::ir::LocalKind::StaticLocal
+                    | crate::ir::LocalKind::StaticLocalCell
+                    | crate::ir::LocalKind::GlobalAlias
             )
         });
         !stateful

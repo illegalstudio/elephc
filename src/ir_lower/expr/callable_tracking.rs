@@ -127,6 +127,7 @@ pub(crate) fn lower_callable_array_for_assignment(
     };
     let StaticCallableBinding::InstanceMethod {
         object,
+        class_name,
         method,
         signature,
         ..
@@ -148,6 +149,7 @@ pub(crate) fn lower_callable_array_for_assignment(
     let hidden_object = Expr::new(ExprKind::Variable(hidden_name), object.span);
     let target = StaticCallableBinding::InstanceMethod {
         object: Box::new(hidden_object),
+        class_name: class_name.clone(),
         method: method.clone(),
         signature: signature.clone(),
         direct_call: true,

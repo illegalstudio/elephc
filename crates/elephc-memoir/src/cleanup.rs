@@ -24,6 +24,8 @@ pub enum NativeOwnerRelease {
     Object,
     /// A container whose heap kind is resolved at runtime.
     Dynamic,
+    /// Managed reference cell, regardless of its logical payload type.
+    ReferenceCell,
     /// Callable descriptor owner.
     Callable,
 }
@@ -38,6 +40,7 @@ impl NativeOwnerRelease {
             Self::Hash => "__rt_decref_hash",
             Self::Object => "__rt_decref_object",
             Self::Dynamic => "__rt_decref_any",
+            Self::ReferenceCell => "__rt_reference_cell_release",
             Self::Callable => "__rt_callable_descriptor_release",
         }
     }

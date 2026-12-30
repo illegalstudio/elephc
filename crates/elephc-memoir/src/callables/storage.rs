@@ -134,6 +134,18 @@ pub fn emit_new_from_static(
     emit_copy_static_descriptor_to_runtime(emitter, destination, template);
 }
 
+/// Allocates a descriptor from a borrowed template saved in the caller's aligned stack staging.
+/// The stack offset stays relative to the unchanged stack pointer across allocation.
+pub fn emit_new_from_staged_template(
+    emitter: &mut impl Emitter, bytes: usize, destination: &str, template_offset: usize,
+    handle: ObjectHandle,
+) {
+    emit_allocate_descriptor(emitter, bytes, destination, handle);
+    let source = emitter.symbol_scratch_reg();
+    emitter.emit_load_temporary_stack_slot(source, template_offset);
+    emit_copy_descriptor_header_to_runtime(emitter, destination, source);
+}
+
 /// Copies a known-live descriptor from the result register, preserving its address across allocation.
 pub fn emit_new_from_result_with_handle(
     emitter: &mut impl Emitter,

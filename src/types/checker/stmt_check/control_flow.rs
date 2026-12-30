@@ -524,7 +524,7 @@ impl Checker {
                 // Widen after the key/value bindings are in the environment so a push of
                 // the foreach value variable joins with its real element type.
                 let loop_event_marker = self.loop_event_log.len();
-                stabilize_loop_storage(self, stmt.span, body, None, None, env, None);
+                stabilize_loop_storage(self, stmt.span, body, None, None, true, env, None);
                 let null_store_marker = self.loop_event_log.len();
                 let errors = self.check_break_continue_target_body(stmt, body, env, loop_event_marker);
                 self.publish_loop_null_stores(stmt.span, null_store_marker);
@@ -905,7 +905,7 @@ impl Checker {
             StmtKind::DoWhile { body, condition } => {
                 self.boxed_ref_aliased_locals.clear();
                 let loop_event_marker = self.loop_event_log.len();
-                stabilize_loop_storage(self, stmt.span, body, None, Some(condition), env, None);
+                stabilize_loop_storage(self, stmt.span, body, None, Some(condition), false, env, None);
                 let null_store_marker = self.loop_event_log.len();
                 let flow = self.snapshot_loop_flow(env);
                 self.begin_loop_flow(flow, false, !crate::termination::expr_is_truthy_literal(condition));
@@ -934,7 +934,7 @@ impl Checker {
                 // The stabilizer walks the body and condition before the loop frame opens; their
                 // reads and `?int &$v` acceptances are merged into the frame once it exists.
                 let loop_event_marker = self.loop_event_log.len();
-                stabilize_loop_storage(self, stmt.span, body, None, Some(condition), env, None);
+                stabilize_loop_storage(self, stmt.span, body, None, Some(condition), true, env, None);
                 let null_store_marker = self.loop_event_log.len();
                 self.infer_type_with_assignment_effects(condition, env)?;
                 let flow = self.snapshot_loop_flow(env);
@@ -1034,6 +1034,7 @@ impl Checker {
                     body,
                     update.as_deref(),
                     condition.as_ref(),
+                    true,
                     env,
                     packed_counter_name.as_deref(),
                 );

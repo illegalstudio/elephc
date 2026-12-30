@@ -74,13 +74,10 @@ pub fn emit_scandir(emitter: &mut Emitter) {
     emitter.instruction("b __rt_scandir_strlen");                               // continue scanning the filename
     emitter.label("__rt_scandir_name_ready");
 
-    // -- copy name to concat_buf so it persists after next readdir call --
-    emitter.instruction("str x0, [sp, #16]");                                   // save dirent pointer (will be clobbered)
-    emitter.instruction("bl __rt_str_persist");                                 // copy string to heap, x1=new ptr, x2=len
-
-    // -- push name string to array --
+    // -- push the name: __rt_array_push_str persists its own copy before the next readdir --
+    // A second `__rt_str_persist` here leaked one heap string per entry (#2932).
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload array pointer
-    emitter.instruction("bl __rt_array_push_str");                              // push name to array
+    emitter.instruction("bl __rt_array_push_str");                              // persist the borrowed d_name and append it
     emitter.instruction("str x0, [sp, #8]");                                    // update array pointer after possible realloc
     emitter.instruction("b __rt_scandir_loop");                                 // continue reading entries
 
@@ -192,6 +189,27 @@ mod tests {
                 branches_away,
                 "{arch:?}: a null DIR* must skip the loop, or readdir(NULL) segfaults:\n{guard}"
             );
+        }
+    }
+
+    /// `scandir()` must copy each entry name exactly once, through `__rt_array_push_str`, on
+    /// BOTH architectures. The AArch64 loop also called `__rt_str_persist` first, so the array
+    /// owned the second copy and the first one leaked for every entry (#2932).
+    #[test]
+    fn scandir_persists_each_entry_name_once_on_every_target() {
+        for (platform, arch) in [
+            (Platform::MacOS, Arch::AArch64),
+            (Platform::Linux, Arch::AArch64),
+            (Platform::Linux, Arch::X86_64),
+        ] {
+            let mut emitter = Emitter::new(Target::new(platform, arch));
+            emit_scandir(&mut emitter);
+            let asm = emitter.output();
+            assert!(
+                !asm.contains("__rt_str_persist"),
+                "{platform:?}/{arch:?}: __rt_array_push_str already persists the name:\n{asm}"
+            );
+            assert!(asm.contains("__rt_array_push_str"), "{platform:?}/{arch:?}: names are appended");
         }
     }
 }

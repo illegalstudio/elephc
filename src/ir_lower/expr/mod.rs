@@ -60,6 +60,7 @@ pub(crate) use integer_destinations::{
     narrow_to_typed_local_int,
 };
 pub(crate) use merge_temps::fallback_expr_type;
+pub(in crate::ir_lower) use merge_temps::step_result_type;
 use integer_destinations::lower_expr_for_parameter;
 pub(crate) mod object_operators;
 mod string_concat;
@@ -146,6 +147,7 @@ pub(crate) use missing_string::loop_region_missing_string_names;
 mod closures;
 
 pub(crate) use self::closures::{expr_contains_eval_call, expr_writes_local};
+mod bound_reference_calls;
 mod closure_calls;
 mod descriptor_calls;
 mod descriptor_native_selections;

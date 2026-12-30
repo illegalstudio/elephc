@@ -92,6 +92,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_readdir(emitter);
     io::emit_closedir(emitter);
     io::emit_rewinddir(emitter);
+    io::emit_directory_object(emitter);
     io::emit_stream_get_meta_data(emitter, features.user_stream_wrapper);
     if features.user_stream_wrapper {
         io::emit_zip_register_stream_meta(emitter);
