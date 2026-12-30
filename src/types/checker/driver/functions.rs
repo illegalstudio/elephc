@@ -604,13 +604,14 @@ impl Checker {
             Some(annotation) => self.resolve_declared_return_type_hint(annotation, decl.span, &format!("Function '{}'", variant))?,
             None => crate::types::PhpType::Mixed,
         };
-        for (index, (_, ty)) in sig.params.iter_mut().enumerate() {
+        for (index, (name, ty)) in sig.params.iter_mut().enumerate() {
             *ty = match sig.param_type_exprs.get(index).and_then(Option::as_ref) {
                 Some(annotation) => {
                     let resolved = self.resolve_declared_param_storage_hint(
                         annotation,
                         decl.span,
                         &format!("Function '{}' parameter", variant),
+                        name,
                         decl.ref_params.get(index).copied().unwrap_or(false),
                     )?;
                     if index == decl.params.len() { crate::types::PhpType::Array(Box::new(resolved)) } else { resolved }

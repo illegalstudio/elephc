@@ -103,8 +103,8 @@ $m = array_map(fn($v) => $v * 2, r($argc > 0)); echo $m["b"], in_array(1, r($arg
     );
 }
 
-/// An unboxed by-reference parameter has no cell the entry could own, but a hash that binds one
-/// is boxed all the same, whether the write creates the hash or finds it.
+/// A hash that binds a typed by-reference parameter is boxed like any other, whether the write
+/// creates the hash or finds it. `typed_parameter_references.rs` covers the parameter's side.
 #[test]
 fn test_typed_reference_parameter_binds_box_the_hash() {
     assert_clean(

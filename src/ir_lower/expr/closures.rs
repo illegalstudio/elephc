@@ -364,6 +364,7 @@ pub(super) fn lower_closure_with_context(
             }
             _ => None,
         },
+        boxed_ref_params: crate::ir_lower::boxed_ref_params::of_closure(expr.span),
     };
     let hinted_param_types = if contextual_arg_types.is_empty() {
         crate::ir_lower::closure_param_hints::param_hints(expr.span)

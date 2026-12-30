@@ -135,3 +135,13 @@ fn static_property_reference_rebinding_is_rejected() {
         "Reference assignment to a static property that already has an alias is not supported; use `$alias =& Class::$property` instead",
     );
 }
+
+/// A typed parameter bound into a hash entry shares a boxed cell, so one variable cannot be
+/// passed both to it and to a parameter that writes a raw int. The message names the bind.
+#[test]
+fn test_error_variable_shared_by_a_raw_and_a_hash_bound_reference_parameter() {
+    expect_error(
+        "<?php function inc(int &$a) { $a++; } function ri(int &$y) { $l = [\"b\" => 1]; $l[\"b\"] = &$y; } $v = 4; inc($v); ri($v);",
+        "needs it too when its function binds the parameter into an array entry",
+    );
+}

@@ -158,6 +158,7 @@ impl Checker {
                                 type_ann,
                                 method.span,
                                 &format!("Method parameter ${}", pname),
+                                pname,
                                 *is_ref,
                             )?;
                             // A generic `array` hint is sharpened to the call-site array shape
@@ -299,6 +300,7 @@ impl Checker {
                     let return_facts = crate::optimize::ReturnBoundaryFacts::new(method.return_type.as_ref(),
                         method.params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), &method.body);
                     let body_walk = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(
+                        method.span,
                         method_ref_params,
                         method_param_names,
                         pre_bound_own_storage,

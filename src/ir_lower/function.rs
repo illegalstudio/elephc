@@ -1704,13 +1704,16 @@ fn eval_native_default_helper_literal(expr: &ExprKind) -> bool {
     }
 }
 
-/// How a closure body receives its by-value variadic collector.
+/// How a closure body receives the parameters whose storage differs from their declaration: its
+/// by-value variadic collector and its boxed by-reference parameters.
 #[derive(Clone, Default)]
 pub(crate) struct ClosureCollector {
     /// The body was checked against PHP's exact `array`, so the raw argument is boxed on entry.
     pub(crate) boxed: bool,
     /// The declared scalar (or nullable scalar) each element is converted to on entry.
     pub(crate) element: Option<PhpType>,
+    /// Typed by-reference parameters that arrive as a boxed `mixed` cell.
+    pub(crate) boxed_ref_params: std::collections::HashSet<String>,
 }
 
 /// Lowers one closure literal into an EIR function plus any nested closure functions.
@@ -1740,7 +1743,7 @@ pub(crate) fn lower_closure_function(
         signature_captures,
         parent,
         source_is_generator,
-        collector.boxed,
+        &collector,
     );
     signature.by_ref_return = by_ref_return;
     lower_closure_function_with_signature(
@@ -1795,7 +1798,7 @@ pub(crate) fn lower_closure_function_with_context(
         signature_captures,
         parent,
         source_is_generator,
-        collector.boxed,
+        &collector,
     );
     signature.by_ref_return = by_ref_return;
     if let Some(contextual_return_type) = contextual_return_type {
@@ -2072,6 +2075,8 @@ fn lower_body_into_function(
             signature.declared_return = false;
             signature.by_ref_return = false;
         }
+        // The validator's own body has no source statement to take the file's `strict_types` from.
+        let _profile = body.first().map(|stmt| crate::source::scoped_parse_mode(stmt.profile()));
         eager_validators.extend(lower_body_into_function(
             &mut validator, None, data, &validator_body, env.clone(), top_level_env.clone(), functions,
             extern_functions, extern_globals, callable_param_sigs, return_alias_summaries,
@@ -2143,7 +2148,19 @@ fn lower_body_into_function(
                     continue;
                 }
             }
-            if by_ref && crate::ir_lower::expr::reference_parameter_needs_entry_guard(php_type) {
+            // A typed parameter whose cell the checker boxed (`boxed_ref_params`) arrives as any
+            // `mixed` value. A generator's eager validator already converted it, at the call.
+            let boxed_hint = function
+                .signature
+                .as_ref()
+                .filter(|_| !variadic)
+                .and_then(|signature| super::object_boundaries::boxed_reference_hint(signature, index));
+            if let Some(declared) = boxed_hint {
+                if eager_parameters {
+                    continue;
+                }
+                guards.push((display.clone(), position, name.clone(), declared));
+            } else if by_ref && crate::ir_lower::expr::reference_parameter_needs_entry_guard(php_type) {
                 guards.push((display.clone(), position, name.clone(), php_type.clone()));
             } else if !variadic && php_type.declares_callable() {
                 // A declared `callable` keeps the PHP value it received, so PHP's binding
@@ -2300,6 +2317,8 @@ fn lower_body_into_function(
     seed_recursive_closure_binding(&mut ctx, recursive_closure_binding);
     ctx.lower_with_final_string_storage(|ctx| {
         if !eager_parameters {
+            // `strict_types` belongs to the declaring file, which the body's statements carry.
+            let _profile = body.first().map(|stmt| crate::source::scoped_parse_mode(stmt.profile()));
             super::object_boundaries::guard_parameters(ctx, &reference_entry_guards);
             if let Some((display, position, name, element)) = &callable_variadic_guard {
                 crate::ir_lower::expr::guard_declared_callable_variadic_entry(
@@ -2922,10 +2941,15 @@ fn closure_signature_from_ast(
     captures: &[(String, PhpType, bool)],
     ctx: &LoweringContext<'_, '_>,
     source_is_generator: bool,
-    boxed_collector: bool,
+    collector: &ClosureCollector,
 ) -> FunctionSig {
     let mut signature =
         signature_from_ast_with_variadic(params, return_type, variadic, variadic_by_ref);
+    for (name, php_type) in &mut signature.params {
+        if collector.boxed_ref_params.contains(name) {
+            *php_type = PhpType::Mixed;
+        }
+    }
     let owner = ctx.current_class.as_deref();
     let parent = owner.and_then(|owner| ctx.classes.get(owner))
         .and_then(|class| class.parent.as_deref());
@@ -2943,7 +2967,7 @@ fn closure_signature_from_ast(
         // A returned collector has the type the body reads it with, not its ABI storage.
         let mut body_params = signature.params.clone();
         if let (true, Some(index)) =
-            (boxed_collector, crate::types::signatures::variadic_param_index(&signature))
+            (collector.boxed, crate::types::signatures::variadic_param_index(&signature))
         {
             body_params[index].1 = PhpType::php_array();
         }

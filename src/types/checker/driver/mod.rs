@@ -112,7 +112,8 @@ pub(super) fn check_types_impl(
 }
 
 /// Runs checker passes for one choice of `keyed_closures` until the runtime scalar-parameter
-/// checks its callee summaries were built with stop growing (see [`check_types_impl`]).
+/// checks its callee summaries were built with stop growing (see [`check_types_impl`]), and
+/// until every by-reference parameter that needs a boxed cell has one (`boxed_ref_params`).
 fn check_types_to_guard_fixpoint(
     program: &Program,
     target: Target,
@@ -121,13 +122,22 @@ fn check_types_to_guard_fixpoint(
     keyed_closures: &HashSet<crate::span::Span>,
 ) -> Result<(Checker, TypeEnv), CompileError> {
     let mut seed: HashSet<crate::span::Span> = HashSet::new();
+    let mut boxed_ref_params = HashSet::new();
     loop {
         // Held across the pass: the summaries are built under it, and the checker also
         // evaluates directly invoked closure bodies through it while it walks a `try`.
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
         checker.keyed_variadic_closures = keyed_closures.clone();
+        checker.boxed_ref_params = boxed_ref_params.clone();
         let result = check_types_pass(&mut checker, program, options, generics);
+        // This pass typed the callers of a parameter that needs a boxed cell with the raw one, so
+        // neither its result nor its errors stand.
+        let boxed = checker.boxed_ref_param_families();
+        if !boxed.is_subset(&boxed_ref_params) {
+            boxed_ref_params.extend(boxed);
+            continue;
+        }
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)
         {

@@ -767,6 +767,27 @@ fn native_reference_staging_keeps_duplicate_persistent_aliases_shared() {
     for marker in bound.values { values.release(marker).unwrap(); }
 }
 
+/// A scalar declaration does not select raw staging for a parameter compiled with boxed storage.
+#[test]
+fn native_reference_staging_follows_the_physical_layout_of_a_scalar_parameter() {
+    for boxed in [false, true] {
+        let mut context = ElephcEvalContext::new();
+        let mut values = FakeOps::default();
+        let original = values.int(7).unwrap();
+        let mut function = NativeFunction::new(std::ptr::null_mut(), fake_native_return_descriptor, 1);
+        function.set_param_type(0, EvalParameterType::new(vec![EvalParameterTypeVariant::Int], false));
+        function.set_param_by_ref(0, true);
+        function.set_param_boxed_ref(0, boxed);
+        let bound = bind_evaluated_native_function_args_for_call_user_func("change", &function,
+            vec![EvaluatedCallArg { evaluation_owner: None, name: None, value: original.borrowed(), ref_target: None }],
+            &mut context, &mut values).unwrap();
+        assert_eq!(matches!(bound.ref_slots[0], BoundNativeFunctionRefSlot::Mixed { .. }), boxed);
+        assert_eq!(matches!(bound.ref_slots[0], BoundNativeFunctionRefSlot::RawWord { .. }), !boxed);
+        cleanup_native_function_ref_args(&bound, &mut values).unwrap();
+        for marker in bound.values { values.release(marker).unwrap(); }
+    }
+}
+
 /// By-value callback degradation cannot retain a caller's writable persistent wrapper.
 #[test]
 fn native_by_value_reference_staging_detaches_persistent_caller() {

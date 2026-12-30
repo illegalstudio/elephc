@@ -89,9 +89,12 @@ pub(in crate::interpreter) fn stage_native_function_shared_ref_arg(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, Option<BoundNativeFunctionRefSlot>), EvalStatus> {
+    // A compiled `int &$y` that shares its cell with an array entry takes boxed storage. The
+    // physical flag decides the slot; the declared type only selects among raw layouts.
+    let param_type = param_type.filter(|_| !boxed_storage);
     let guarded_writeback = target.as_ref()
         .is_none_or(|target| !generic_reference_contracts(target, context).is_empty());
-    if boxed_storage && target.is_some() && native_reference_uses_boxed_staging(param_type, tagged_scalar)
+    if boxed_storage && target.is_some() && !tagged_scalar
         && values.is_reference(original)?
     {
         for existing in &mut staged.ref_slots {

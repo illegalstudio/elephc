@@ -91,17 +91,25 @@ impl Checker {
     /// the container: a by-reference parameter writes through the caller's cell, which may hold
     /// packed or associative storage on different paths, so it keeps the `php_array()` contract
     /// exactly like a user-written `array &$x` hint at a real source span.
+    ///
+    /// By-reference parameter `name` of the declaration at `span` is `mixed` storage when its
+    /// body binds it into an array's reference entry (see `boxed_ref_params`).
     pub(crate) fn resolve_declared_param_storage_hint(
         &self,
         type_expr: &TypeExpr,
         span: crate::span::Span,
         context: &str,
+        name: &str,
         by_ref: bool,
     ) -> Result<PhpType, CompileError> {
         let ty = self.resolve_declared_param_type_hint(type_expr, span, context)?;
         let bare_array = matches!(type_expr, TypeExpr::Named(name)
             if name.as_str().eq_ignore_ascii_case("array"));
-        Ok(if by_ref && bare_array { PhpType::php_array() } else { ty })
+        Ok(match by_ref {
+            true if bare_array => PhpType::php_array(),
+            true => self.boxed_ref_param_storage(ty, span, name),
+            false => ty,
+        })
     }
 
     /// Resolves a return type hint from a `TypeExpr` to a `PhpType`. Unlike parameter hints,
@@ -529,13 +537,24 @@ impl Checker {
             {
                 return Ok(());
             }
+            // This body's own unboxed parameter can be passed on once it is boxed as well, which
+            // the next pass does.
+            if expected_ty.codegen_repr() == PhpType::Mixed {
+                if let ExprKind::Variable(name) = &storage_arg.kind {
+                    self.require_boxed_ref_param(name);
+                }
+            }
             // A `?int` parameter's cell is the inline nullable-integer pair, so the recovery is a
             // concrete int the caller can initialize (or a declared `?int $v`); naming the
             // mixed/union storage the other parameters need would not compile here.
-            return Err(CompileError::new(
-                arg.span,
-                &by_ref_storage_recovery(context, expected_ty),
-            ));
+            let mut message = by_ref_storage_recovery(context, expected_ty);
+            if expected_ty.codegen_repr() == PhpType::Mixed && !self.boxed_ref_params.is_empty() {
+                message.push_str(
+                    "; a parameter declared with a type needs it too when its function binds the \
+                     parameter into an array entry (`$array[$key] = &$param`)",
+                );
+            }
+            return Err(CompileError::new(arg.span, &message));
         }
         // Rule 3, the mirror of rule 1: a parameter whose declared type is a CONCRETE scalar
         // slot writes a raw value back, while a boxed caller variable goes on reading a cell.
@@ -910,6 +929,7 @@ impl Checker {
                     type_ann,
                     decl.span,
                     &format!("Function '{}' parameter ${}", name, param_name),
+                    param_name,
                     decl.ref_params.get(idx).copied().unwrap_or(false),
                 )?;
                 self.validate_resolved_declared_default_type(
@@ -1016,6 +1036,8 @@ impl Checker {
     /// aliases, `static` names) is reset here too — it describes one frame and must not leak
     /// between caller and callee.
     ///
+    /// `callable_span` is the declaration's span, which identifies its by-reference parameters.
+    ///
     /// `body` is the statement list `f` is about to check. It is taken so the mixed-storage
     /// pre-scan can run here, once the per-body state is installed and before any statement is
     /// checked: the scan's decision has to be in place at each marked local's FIRST store, where
@@ -1025,6 +1047,7 @@ impl Checker {
     /// credit for storage this feature did not create.
     pub(crate) fn with_local_storage_context<T, F>(
         &mut self,
+        callable_span: crate::span::Span,
         ref_param_names: Vec<String>,
         param_names: Vec<String>,
         pre_bound_own_storage: std::collections::HashMap<String, crate::types::PhpType>,
@@ -1053,10 +1076,12 @@ impl Checker {
         self.active_ref_params = ref_param_names.into_iter().collect();
         self.active_external_ref_bindings = self.active_ref_params.clone();
         let raw_ref_params = self.active_ref_params.iter()
-            .filter(|name| pre_bound_own_storage.get(*name)
-                .is_some_and(|ty| ty.codegen_repr() != PhpType::Mixed))
-            .cloned().collect();
+            .filter_map(|name| pre_bound_own_storage.get(name).map(|ty| (name.clone(), ty.clone())))
+            .filter(|(_, ty)| ty.codegen_repr() != PhpType::Mixed)
+            .collect();
         let saved_raw_ref_params = std::mem::replace(&mut self.raw_ref_params, raw_ref_params);
+        let saved_raw_ref_param_aliases = std::mem::take(&mut self.raw_ref_param_aliases);
+        let saved_callable_span = std::mem::replace(&mut self.current_callable_span, callable_span);
         self.non_builtin_ref_aliased_locals
             .extend(self.active_ref_params.iter().cloned());
         self.boxed_ref_aliased_locals.extend(
@@ -1115,6 +1140,8 @@ impl Checker {
         self.active_ref_params = saved_ref_params;
         self.active_external_ref_bindings = saved_external_ref_bindings;
         self.raw_ref_params = saved_raw_ref_params;
+        self.raw_ref_param_aliases = saved_raw_ref_param_aliases;
+        self.current_callable_span = saved_callable_span;
         self.active_globals = saved_globals;
         self.active_statics = saved_statics;
         self.foreach_key_locals = saved_foreach_keys;

@@ -135,7 +135,11 @@ impl Checker {
             top_level_env: HashMap::new(),
             active_ref_params: HashSet::new(),
             active_external_ref_bindings: HashSet::new(),
-            raw_ref_params: HashSet::new(),
+            raw_ref_params: HashMap::new(),
+            raw_ref_param_aliases: HashMap::new(),
+            current_callable_span: crate::span::Span::dummy(),
+            boxed_ref_params: HashSet::new(),
+            required_boxed_ref_params: HashSet::new(),
             active_globals: HashSet::new(),
             // Filled by `check_types_impl` from the whole program before the first walk; an empty
             // set here just means "no `global` declaration is known", which is the safe default

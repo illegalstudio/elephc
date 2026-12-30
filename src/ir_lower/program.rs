@@ -116,6 +116,8 @@ fn lower_on_compiler_stack(
     let _keyed_variadic_closures = crate::ir_lower::keyed_variadic_closures::install(
         &check_result.keyed_variadic_closures,
     );
+    let _boxed_ref_params =
+        crate::ir_lower::boxed_ref_params::install(&check_result.boxed_ref_params);
     let _closure_defaults = crate::ir_lower::initializer_reads::install(check_result);
     // A program that runs dynamic `eval()` code can define constants after schema creation.
     // Declared initializers must ask the eval runtime for those names instead of reading native

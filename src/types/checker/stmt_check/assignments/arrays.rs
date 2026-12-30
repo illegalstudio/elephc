@@ -42,13 +42,15 @@ impl Checker {
     ///
     /// Every `&$source` does, except an unboxed by-reference parameter that still names its
     /// incoming cell: lowering keeps the packed storage and aliases the parameter to the element.
+    /// That holds for elements of the parameter's own type; `record_reference_entry_bind` boxes
+    /// the parameter for any other receiver, and the exception no longer applies to it.
     /// A hash has no such exception: lowering boxes its values for every `&$source`.
     pub(crate) fn binds_reference_entry(&self, value: &Expr) -> bool {
         let ExprKind::Reference(source) = &value.kind else {
             return false;
         };
         !matches!(&source.kind, ExprKind::Variable(name)
-            if self.raw_ref_params.contains(name)
+            if self.raw_ref_params.contains_key(name)
                 && self.active_external_ref_bindings.contains(name))
     }
 }
@@ -65,6 +67,21 @@ impl Checker {
 /// - Buffer element type mismatch
 /// - Object assignment without ArrayAccess
 pub(super) fn check_array_assign(
+    checker: &mut Checker,
+    array: &str,
+    index: &Expr,
+    value: &Expr,
+    span: Span,
+    env: &mut TypeEnv,
+) -> Result<(), CompileError> {
+    let result = check_array_element_write(checker, array, index, value, span, env);
+    // The storage the write leaves decides whether an unboxed parameter can be its source.
+    checker.record_reference_entry_bind(array, value, env);
+    result
+}
+
+/// Types the write of `check_array_assign` and updates the receiver's type in `env`.
+fn check_array_element_write(
     checker: &mut Checker,
     array: &str,
     index: &Expr,
