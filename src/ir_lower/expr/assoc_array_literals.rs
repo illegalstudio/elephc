@@ -591,7 +591,19 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
         // what its own lowering loads; other receivers keep the previous syntactic answer.
         _ => buffer_receiver_type_for_ir(ctx, array),
     }?;
-    if let Some((class_name, _)) = singular_object_class(&array_ty) {
+    array_access_value_type_for_receiver_type(ctx, &array_ty)
+}
+
+/// Returns the PHP value shape of an index read whose receiver has type `array_ty`.
+///
+/// The type-level core of `array_access_expr_value_type_for_ir`. It answers `None` for a receiver
+/// that no index read is typed for, and leaves the `null` a nullable object receiver can add to
+/// the caller.
+fn array_access_value_type_for_receiver_type(
+    ctx: &LoweringContext<'_, '_>,
+    array_ty: &PhpType,
+) -> Option<PhpType> {
+    if let Some((class_name, _)) = singular_object_class(array_ty) {
         return array_access_offset_get_return_type(ctx, class_name);
     }
     match array_ty.codegen_repr() {
@@ -619,6 +631,25 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
             _ => None,
         },
         _ => None,
+    }
+}
+
+/// Returns the return type a closure signature records for a directly returned `$receiver[...]`
+/// whose receiver has type `receiver_ty`.
+///
+/// An `ArrayAccess` receiver answers its `offsetGet` return type, the one the read itself is
+/// lowered with. A receiver whose type names no index read is boxed `Mixed`, which is always a
+/// sound return contract: the syntactic fallback this replaces answered `Int` for every index
+/// read, so `fn() => $object["k"]` handed a string back through an int slot and printed 0.
+pub(in crate::ir_lower) fn closure_return_array_access_type(
+    ctx: &LoweringContext<'_, '_>,
+    receiver_ty: &PhpType,
+) -> PhpType {
+    let read_ty = array_access_value_type_for_receiver_type(ctx, receiver_ty)
+        .unwrap_or(PhpType::Mixed);
+    match singular_object_class(receiver_ty) {
+        Some((_, true)) => nullable_result_type(read_ty),
+        _ => read_ty,
     }
 }
 

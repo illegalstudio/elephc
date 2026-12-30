@@ -3102,6 +3102,32 @@ fn direct_closure_return_expr_type(
             )
             .unwrap_or(PhpType::Mixed);
         }
+        // An index read is typed from its receiver, like a method call: an `ArrayAccess` object
+        // answers its `offsetGet` return type. A variable or `$this` this function cannot type is
+        // boxed rather than handed to the syntactic fallback, whose answer for it is `Int`.
+        ExprKind::ArrayAccess { array, .. } => {
+            let receiver_name = match &array.kind {
+                ExprKind::Variable(name) => Some(name.as_str()),
+                ExprKind::This => Some("this"),
+                _ => None,
+            };
+            let receiver_ty = match receiver_name {
+                Some(name) => captures
+                    .iter()
+                    .find(|(capture_name, _, _)| capture_name == name)
+                    .map(|(_, ty, _)| ty)
+                    .or_else(|| {
+                        params
+                            .iter()
+                            .find(|(param_name, _)| param_name == name)
+                            .map(|(_, ty)| ty)
+                    })
+                    .cloned()
+                    .unwrap_or(PhpType::Mixed),
+                None => direct_closure_return_expr_type(array, captures, params, ctx),
+            };
+            return crate::ir_lower::expr::closure_return_array_access_type(ctx, &receiver_ty);
+        }
         ExprKind::ClosureCall { .. }
         | ExprKind::ExprCall { .. }
         | ExprKind::Pipe { .. }

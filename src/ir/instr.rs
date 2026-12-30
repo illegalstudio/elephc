@@ -226,6 +226,10 @@ impl Instruction {
                     target.result_ownership(),
                     crate::builtins::semantics::BuiltinResultOwnership::Fresh
                 ),
+                // An untargeted call with receiver, key and warning flag is a subscript read, and
+                // only a typed `ArrayAccess::offsetGet` gives one a `Str` result. Storing that
+                // compiled method's result makes it an owned string, as for an explicit call.
+                None => self.operands.len() == 3 && self.result_php_type == PhpType::Str,
                 _ => false,
             };
             // Class-name lookups return static metadata or an owned eval string, never

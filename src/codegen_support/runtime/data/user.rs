@@ -809,7 +809,9 @@ pub(crate) fn emit_runtime_data_user(
     //     ancestor's emitted symbol.
     //   - the method's return REPRESENTATION is the one the helper returns. `count` hands back a
     //     bare integer and `offsetGet` an owned `Mixed*`; a method typed otherwise would have its
-    //     pointer read as an integer, or its payload read as a cell.
+    //     pointer read as an integer, or its payload read as a cell. An `offsetGet` with a
+    //     narrower return is therefore entered through its `ArrayAccess` vtable symbol, whose
+    //     wrapper boxes the result.
     out.push_str(".globl _class_iface_method_count\n_class_iface_method_count:\n");
     out.push_str(&format!(
         "    .quad {}\n",
@@ -832,6 +834,17 @@ pub(crate) fn emit_runtime_data_user(
                 }.and_then(|op| class_name_by_id.get(&class_id).and_then(|name|
                     crate::types::builtin_classes::native_dimension_method(name, op, classes)));
                 let method_key = php_symbol_key(native.unwrap_or(method));
+                if method == "offsetGet" && native.is_none() {
+                    if let Some(symbol) = class_info_by_id
+                        .get(&class_id)
+                        .map(|class_info| boxed_offset_get_entry(class_info, interfaces, classes))
+                        .transpose()?
+                        .flatten()
+                    {
+                        out.push_str(&format!("    .quad {symbol}\n"));
+                        continue;
+                    }
+                }
                 let entry = class_info_by_id
                     .get(&class_id)
                     .filter(|class_info| {
@@ -3922,6 +3935,44 @@ fn emit_static_callable_method_data(out: &mut String, sorted_classes: &[(&String
         ));
         out.push_str(&format!("    .quad {}\n", method_name.len()));
     }
+}
+
+/// Returns the `_class_offsetget_ptrs` entry of a class whose `offsetGet` returns something
+/// narrower than `mixed`: the `ArrayAccess` vtable symbol, whose wrapper boxes the result.
+///
+/// `None` leaves the class to the direct entry: it is not `ArrayAccess`, its `offsetGet` already
+/// returns a boxed cell, or it returns by reference, which no wrapper adapts.
+fn boxed_offset_get_entry(
+    class_info: &ClassInfo,
+    interfaces: &HashMap<String, InterfaceInfo>,
+    classes: &HashMap<String, ClassInfo>,
+) -> Result<Option<String>, String> {
+    let method_key = php_symbol_key("offsetGet");
+    let Some(interface_name) = class_info
+        .interfaces
+        .iter()
+        .find(|name| name.eq_ignore_ascii_case("ArrayAccess"))
+    else {
+        return Ok(None);
+    };
+    let (Some(interface_info), Some(impl_class)) = (
+        interfaces.get(interface_name),
+        class_info.method_impl_classes.get(&method_key),
+    ) else {
+        return Ok(None);
+    };
+    if !interface_method_needs_return_wrapper(interface_info, &method_key, impl_class, classes) {
+        return Ok(None);
+    }
+    interface_method_table_symbol(
+        class_info,
+        interface_name,
+        interface_info,
+        &method_key,
+        impl_class,
+        classes,
+    )
+    .map(Some)
 }
 
 /// Returns the symbol name to use for an interface method table entry.

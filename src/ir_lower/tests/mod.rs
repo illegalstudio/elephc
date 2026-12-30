@@ -77,6 +77,7 @@ mod element_value_views;
 mod settype_foreach;
 mod string_offset_lifetime;
 mod string_offset_writes;
+mod typed_offset_get_reads;
 mod arrays;
 mod object_literal_storage;
 mod unset_collection;
