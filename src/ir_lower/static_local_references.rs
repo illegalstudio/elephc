@@ -63,7 +63,7 @@ impl LoweringContext<'_, '_> {
 
     /// Returns whether `name` has frame storage for boxed cells because of a referenced static:
     /// it is one, or it is currently bound to a boxed cell in a body that has one.
-    fn is_boxed_static_alias(&self, name: &str) -> bool {
+    pub(crate) fn is_boxed_static_alias(&self, name: &str) -> bool {
         self.static_local_needs_ref_cell(name)
             || (!self.referenced_static_locals.is_empty()
                 && self.is_ref_bound_local(name)
@@ -72,51 +72,31 @@ impl LoweringContext<'_, '_> {
 
     /// Prepares `$target = &$source` when `$target` is, or aliases, a referenced static.
     ///
-    /// Every cell a name is bound to must have the payload its frame slot was laid out for, and
-    /// that is a boxed `Mixed` here. An ordinary source variable is boxed before it is shared; a
-    /// source already bound to a typed cell cannot be, because its other names read that cell.
+    /// An ordinary source variable is boxed before it is shared. A source already bound to a
+    /// typed cell cannot be, because its other names read that cell; php-src instead DETACHES
+    /// the static's name from its boxed cell and aliases the typed storage in its own shape,
+    /// while the static's symbol keeps the cell for the next call (#3328). The rebind paths
+    /// that call this release the previous binding and re-lay the name out with the source's
+    /// payload type, so the typed-payload case needs no refusal here.
     pub(super) fn share_boxed_payload_with_static_alias(
         &mut self,
         target: &str,
         source: &str,
         span: Option<Span>,
     ) {
-        // A `global` name is lowered as the program's symbol, which cannot be re-pointed here.
+        // PHP detaches a `global` name from the program symbol when its local name is rebound by
+        // reference: `global $w; $w = &$n;` makes the local `$w` alias the static while the
+        // program's `$w` keeps its value. The name is lowered as the program's symbol while it
+        // is a global alias, so retype it to an ordinary frame local before the alias is
+        // published (#3328).
         if self.static_local_needs_ref_cell(source)
             && !self.in_main
             && self.local_uses_global_storage(target)
         {
-            super::diagnostics::refuse(
-                span.unwrap_or_else(Span::dummy),
-                &format!(
-                    "The global variable ${target} cannot be bound by reference to the static \
-                     variable ${source}. Use a local name for the reference"
-                ),
-            );
+            self.local_kinds.insert(target.to_string(), LocalKind::PhpLocal);
         }
         if self.is_boxed_static_alias(target) && !self.is_ref_bound_local(source) {
             self.promote_local_mixed_ref_cell(source, span);
-        }
-        self.refuse_typed_cell_for_static_alias(target, &self.local_type(source), span);
-    }
-
-    /// Refuses to bind a name laid out for boxed cells to a cell with a typed payload, which
-    /// it would read and overwrite in the wrong shape.
-    pub(super) fn refuse_typed_cell_for_static_alias(
-        &self,
-        target: &str,
-        payload: &PhpType,
-        span: Option<Span>,
-    ) {
-        if payload.codegen_repr() != PhpType::Mixed && self.is_boxed_static_alias(target) {
-            super::diagnostics::refuse(
-                span.unwrap_or_else(Span::dummy),
-                &format!(
-                    "${target} cannot be bound by reference to this `{payload}` storage: \
-                     ${target} holds or shares a static variable, which is stored as a boxed \
-                     `mixed` value. Use another variable name for the reference"
-                ),
-            );
         }
     }
 }

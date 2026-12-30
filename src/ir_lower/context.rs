@@ -4494,9 +4494,16 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             (source_owner, target_owner)
         });
         self.release_replaced_local_before_ref_alias(target, span);
+        let target_was_boxed_static_alias = self.is_boxed_static_alias(target);
         let source_slot = self.declare_local(source, source_ty.clone());
         let target_slot = self.declare_local(target, source_ty.clone());
         self.set_local_type(target, source_ty.clone());
+        // A referenced static's name detaches from its boxed `mixed` cell on this rebind, so
+        // the frame slot must adopt the aliased payload's shape — widening alone keeps `mixed`
+        // top and the store below would box into a raw cell (#3328).
+        if target_was_boxed_static_alias && source_ty.codegen_repr() != PhpType::Mixed {
+            self.builder.retype_local_storage(target_slot, source_ty.clone());
+        }
         self.builder.emit_with_effects(
             Op::AliasLocalRefCell,
             Vec::new(),
@@ -4592,12 +4599,19 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         adopts_cell: bool,
         span: Option<Span>,
     ) {
-        self.refuse_typed_cell_for_static_alias(target, &value_type, span);
+        // A referenced static's name is allowed to rebind to typed storage here: php-src
+        // detaches the name from the static's boxed cell and aliases the typed cell (#3328).
         self.clear_static_callable_local(target);
         self.clear_fiber_start_sig(target);
         self.release_replaced_local_before_ref_alias(target, span);
+        let target_was_boxed_static_alias = self.is_boxed_static_alias(target);
         let target_slot = self.declare_local(target, value_type.clone());
         self.set_local_type(target, value_type.clone());
+        // Same detach as `alias_local_ref_cell`: a referenced static's name rebound to typed
+        // storage re-lays its frame slot with the cell's payload shape (#3328).
+        if target_was_boxed_static_alias && value_type.codegen_repr() != PhpType::Mixed {
+            self.builder.retype_local_storage(target_slot, value_type.clone());
+        }
         let immediate = if owns_cell {
             let owner = self.declare_ref_cell_owner(target, value_type.clone());
             self.initialized_slots.insert(owner);

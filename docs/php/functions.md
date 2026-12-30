@@ -463,14 +463,12 @@ function visits() {
 echo visits(), visits(), visits(); // 123
 ```
 
-A static that its function uses as a reference is stored as a boxed `mixed` value. These uses
-are rejected at compile time:
-
-- passing it to a by-reference parameter with a raw scalar type such as `int &$x` or `?int &$x`
-  (see [Pass by reference](#pass-by-reference));
-- rebinding its name to raw typed storage (`$n = &$object->typedProperty`, or to a typed
-  by-reference parameter); use another name for that reference;
-- binding a `global` name to it (`global $w; $w = &$n;`).
+A static that its function uses as a reference is stored as a boxed `mixed` value. Rebinding its
+name by reference (`$n = &$object->typedProperty`, a typed by-reference parameter, or
+`global $w; $w = &$n;`) detaches the name from the static's cell and aliases the other storage, as
+in PHP; the static keeps its value for the next call. The one remaining compile-time restriction
+is passing it to a by-reference parameter with a raw scalar type such as `int &$x` or `?int &$x`
+(see [Pass by reference](#pass-by-reference)).
 
 ## Pass by reference
 
