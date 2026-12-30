@@ -22,6 +22,7 @@
 use std::collections::HashSet;
 
 use crate::parser::ast::{ArrayEntry, CastType, Expr, ExprKind, Stmt, StmtKind};
+use crate::span::Span;
 use crate::types::{
     array_key_contiguity_is_unproven, merge_array_key_types, normalized_array_key_type, PhpType,
     TypeEnv,
@@ -79,7 +80,7 @@ fn loop_carried_storage_types(
 ) -> Vec<(String, PhpType)> {
     analyze_loop_storage(body, update, None, entry, packed_counter,
         tagged_integer_locals, &Default::default(), &Default::default(), infer_value,
-        ObjectRelations { is_a: &|_, _| false, common: &|_, _| None }).contracts
+        ObjectRelations { is_a: &|_, _| false, common: &|_, _| None, raw_int_elements: &[] }).contracts
 }
 
 /// Assignment values and executable calls collected without entering nested function bodies.
@@ -151,6 +152,9 @@ pub(super) struct ObjectRelations<'a> {
     /// `common(left, right)`: the class an indexed literal holding both keeps as its element
     /// (see [`merge_literal_element_storage`]), or `None` when the two share none.
     pub common: &'a dyn Fn(&str, &str) -> Option<String>,
+    /// Elements stored as raw ints ([`raw_int_static_elements`]). They travel with the relations
+    /// because every step that types a literal element needs both.
+    pub raw_int_elements: &'a [Span],
 }
 
 /// Computes loop storage while exposing the same write evidence to read-flow analysis.
@@ -538,13 +542,13 @@ fn infer_array_literal_element_storage(
         | ExprKind::ConstRef(_) => infer_value(item, env)
             .unwrap_or_else(|| crate::types::checker::infer_expr_type_syntactic(item))
             .codegen_repr(),
-        _ if crate::types::checker::follows_numeric_operand(item) => {
+        _ if follows_numeric_operand(item, objects) => {
             numeric_operand_storage_type(item, env, infer_value)
         }
         ExprKind::Ternary { .. }
         | ExprKind::ShortTernary { .. }
         | ExprKind::NullCoalesce { .. }
-        | ExprKind::Match { .. } if has_numeric_operand_arm(item) => {
+        | ExprKind::Match { .. } if has_numeric_operand_arm(item, objects) => {
             let mut storage = PhpType::Never;
             for arm in branch_arms(item) {
                 let next = infer_array_literal_element_storage(arm, env, infer_value, objects);
@@ -596,10 +600,74 @@ pub(crate) fn branch_arms(expr: &Expr) -> Vec<&Expr> {
     }
 }
 
+/// Collects the spans of the elements `depth` array levels into a literal, and of the branches they
+/// choose from. An array literal elsewhere, such as in a call's argument, keeps its usual storage.
+pub(crate) fn collect_literal_element_spans(value: &Expr, depth: usize, spans: &mut Vec<Span>) {
+    if depth == 0 {
+        spans.push(value.span);
+    }
+    for arm in branch_arms(value) {
+        collect_literal_element_spans(arm, depth, spans);
+    }
+    if depth == 0 {
+        return;
+    }
+    let items: Vec<&Expr> = match &value.kind {
+        ExprKind::ArrayLiteral(items) => items.iter().collect(),
+        ExprKind::ArrayLiteralAssoc(pairs) => pairs.iter().map(|(_, item)| item).collect(),
+        _ => return,
+    };
+    for item in items {
+        collect_literal_element_spans(item, depth - 1, spans);
+    }
+}
+
+/// Returns the literal elements a loop stores as raw ints in `static` locals, by span.
+///
+/// Such a local keeps the `array<int>` storage of its initializer, and lowering stores ints into it
+/// whatever the operands hold (`ir_lower::stmt::lower_local_assignment_value`).
+pub(super) fn raw_int_static_elements(
+    body: &[Stmt],
+    update: Option<&Stmt>,
+    assignments: &[(&str, AssignedValue<'_>)],
+    entry: &TypeEnv,
+    static_locals: &HashSet<String>,
+) -> Vec<Span> {
+    let depth = |name: &str| match entry.get(name) {
+        Some(ty) if static_locals.contains(name) => crate::types::checker::raw_int_array_depth(ty),
+        _ => 0,
+    };
+    let mut spans = Vec::new();
+    if !static_locals.iter().any(|name| depth(name) > 0) {
+        return spans;
+    }
+    for (name, value) in assignments {
+        if let (AssignedValue::Expr(value), depth @ 1..) = (value, depth(name)) {
+            collect_literal_element_spans(value, depth, &mut spans);
+        }
+    }
+    let mut writes = Vec::new();
+    collect_array_writes(body, &mut writes, false);
+    if let Some(update) = update {
+        collect_array_write_stmt(update, &mut writes, false);
+    }
+    for write in writes {
+        if let depth @ 2.. = depth(write.name) {
+            collect_literal_element_spans(write.value, depth - 1, &mut spans);
+        }
+    }
+    spans
+}
+
+/// Returns whether a stored value takes its operand's type here: not in a raw int slot.
+fn follows_numeric_operand(expr: &Expr, objects: ObjectRelations<'_>) -> bool {
+    !objects.raw_int_elements.contains(&expr.span) && crate::types::checker::follows_numeric_operand(expr)
+}
+
 /// Returns whether one of the values a branching expression gives takes its operand's type.
-fn has_numeric_operand_arm(expr: &Expr) -> bool {
+fn has_numeric_operand_arm(expr: &Expr, objects: ObjectRelations<'_>) -> bool {
     branch_arms(expr).into_iter().any(|arm| {
-        crate::types::checker::follows_numeric_operand(arm) || has_numeric_operand_arm(arm)
+        follows_numeric_operand(arm, objects) || has_numeric_operand_arm(arm, objects)
     })
 }
 
@@ -1746,7 +1814,7 @@ mod tests {
 
     /// Class relations of a program without related classes.
     const NO_OBJECTS: ObjectRelations<'static> =
-        ObjectRelations { is_a: &|_, _| false, common: &|_, _| None };
+        ObjectRelations { is_a: &|_, _| false, common: &|_, _| None, raw_int_elements: &[] };
 
     /// Infers storage with the syntactic type standing in for the checker on literal sources.
     fn storage_type(expr: &Expr, env: &TypeEnv) -> PhpType {
@@ -2028,7 +2096,7 @@ mod tests {
         let object_is_a = |class: &str, ancestor: &str| {
             class == ancestor || (class == "Player" && ancestor == "Actor")
         };
-        let objects = ObjectRelations { is_a: &object_is_a, common: &|_, _| None };
+        let objects = ObjectRelations { is_a: &object_is_a, common: &|_, _| None, raw_int_elements: &[] };
         super::analyze_loop_storage(&body, None, None, &entry, None,
             &std::collections::HashSet::new(), &Default::default(), &Default::default(),
             &mut infer, objects)
@@ -2060,7 +2128,7 @@ mod tests {
             let actor = |class: &str| matches!(class, "Player" | "Enemy" | "Actor");
             (actor(left) && actor(right)).then(|| "Actor".to_string())
         };
-        let objects = ObjectRelations { is_a: &|_, _| false, common: &common };
+        let objects = ObjectRelations { is_a: &|_, _| false, common: &common, raw_int_elements: &[] };
         let mut infer = |_expr: &Expr, _env: &TypeEnv| -> Option<PhpType> { None };
         let mut storage = |names: &[&str]| {
             let items = names.iter().map(|name| Expr::var(*name)).collect();

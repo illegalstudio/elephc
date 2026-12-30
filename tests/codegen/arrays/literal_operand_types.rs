@@ -282,3 +282,61 @@ echo rows(1), rows(2), rows(3), "\n";
     );
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
+
+/// A static int array that a loop replaces with a mixed array keeps the elements readable.
+///
+/// The literal rules for raw int slots must not change how other values are stored: the first draft
+/// printed the address of a boxed string here.
+#[test]
+fn test_static_int_array_replaced_by_a_mixed_array_in_a_loop() {
+    let out = compile_and_run(
+        r#"<?php
+function rows() { static $q = [0]; foreach ([[1], ["b"], [2.5]] as $r) { echo json_encode($q); $q = $r; } echo "\n"; }
+rows(); rows();
+function dedupe($l) { static $prev = ["id" => 0]; foreach ($l as $row) { if ($row["id"] !== $prev["id"]) echo $row["id"], ";"; $prev = $row; } }
+dedupe([["id" => 1], ["id" => "x"], ["id" => "x"]]); dedupe([["id" => "x"]]); echo "\n";
+function mix(mixed $m, array $a) { static $q = [0]; for ($i = 0; $i < 3; $i++) { if ($i % 2) $q = [-$m]; else $q = $a; echo json_encode($q); } echo "\n"; }
+mix(3, ["x"]); mix(4, [2.5]);
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "[0][1][\"b\"]\n",
+            "[2.5][1][\"b\"]\n",
+            "1;x;\n",
+            "[\"x\"][-3][\"x\"]\n",
+            "[2.5][-4][2.5]\n",
+        )
+    );
+}
+
+/// Statements that only read a boxed branch result release it.
+#[test]
+fn test_consumers_release_a_boxed_branch_result() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class O { public static $s = ["s"]; }
+function f(mixed $m, int $i, bool $c, array $g) {
+    print($c ? -$m : 1);
+    O::$s[] = $c ? -$m : 1;
+    echo substr("abcd", $c ? -$m : 1), substr("abcd", 0, $c ? -$m : 1);
+    for ($j = 0; $j < 2; $j++) { $l = $g; $l[] = $c ? -$i : 1; $i++; }
+    echo json_encode($l), "\n";
+}
+f(1, 1, true, ["s"]); f(2, 1, false, [1]); f(3, 4, true, ["a" => 1]);
+echo json_encode(O::$s), "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "-1dabc[\"s\",-2]\n",
+            "1bcda[1,1]\n",
+            "-3bcda{\"a\":1,\"0\":-5}\n",
+            "[\"s\",-1,1,-3]\n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
