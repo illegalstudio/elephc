@@ -20644,6 +20644,61 @@ return "declared";');
     assert_eq!(out, "declared");
 }
 
+/// Verifies an eval class extending a builtin parent can declare and use its own properties.
+///
+/// The eval bridge allocates the parent's native object with the reserved property-hash
+/// tail, so `new Child()` initializes the child's declared defaults into it. Program from
+/// issue #3320; every expected string was produced by running the same program under PHP 8.5.
+#[test]
+fn test_eval_declared_class_extends_builtin_parent_with_own_properties() {
+    let out = compile_and_run(
+        r#"<?php
+eval('
+class Bag extends ArrayObject {
+    public int $tag = 3;
+}
+$bag = new Bag([1, 2]);
+$bag[] = 9;
+echo $bag[0], " ", $bag[1], " ", count($bag), " ", $bag->tag, "\n";
+');
+eval('
+class Err extends Exception {
+    public int $code2 = 7;
+}
+$e = new Err("boom");
+echo $e->getMessage(), " ", $e->code2, " ", $e->getCode(), "\n";
+');
+"#,
+    );
+    assert_eq!(out, "1 2 3 3\nboom 7 0\n");
+}
+
+/// Verifies own properties of an eval class extending a builtin parent stay heap-clean,
+/// including reads, writes, unset and clone through the reserved tail hash.
+#[test]
+fn test_eval_declared_builtin_parent_own_properties_are_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+eval('
+class Bag extends ArrayObject {
+    public int $tag = 3;
+    public function getTag(): int { return $this->tag; }
+}
+$bag = new Bag([1]);
+$bag->tag = 8;
+echo $bag->getTag(), " ", $bag->tag, "\n";
+$clone = clone $bag;
+echo $clone->tag, " ", ($bag instanceof ArrayObject ? "ao" : "no"), "\n";
+unset($bag->tag);
+var_dump(isset($bag->tag));
+');
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "8 8\n8 ao\nbool(false)\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies eval rejects overriding final generated/AOT parent properties.
 #[test]
 fn test_eval_declared_class_rejects_final_aot_parent_property_override() {
