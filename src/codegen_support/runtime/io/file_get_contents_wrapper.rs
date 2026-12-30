@@ -42,6 +42,8 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #96");                                    // establish the helper frame pointer
     emitter.instruction("str x1, [sp, #0]");                                    // save the wrapper path pointer
     emitter.instruction("str x2, [sp, #8]");                                    // save the wrapper path length
+    abi::emit_symbol_address(emitter, "x9", "_file_get_contents_limit");
+    emitter.instruction("str xzr, [x9]");                                       // reads inside the wrapper must not inherit this limit
 
     abi::emit_symbol_address(emitter, "x3", "_meta_mode_rb");                   // pass the shared "rb" read mode
     emitter.instruction("mov x4, #2");                                          // strlen("rb")
@@ -104,6 +106,8 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
     emitter.instruction("sub rsp, 96");                                         // reserve path, descriptor, result, and exception-guard slots
+    emitter.instruction("xor r10d, r10d");                                      // reads inside the wrapper must not inherit this limit
+    abi::emit_store_reg_to_symbol(emitter, "r10", "_file_get_contents_limit", 0);
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the wrapper path pointer
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the wrapper path length
 
