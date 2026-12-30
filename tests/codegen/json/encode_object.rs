@@ -227,3 +227,36 @@ echo json_encode($h);
     );
     assert_eq!(out, r#"{"a":{"n":5,"s":"hi"},"b":{"n":5,"s":"hi"}}"#);
 }
+
+/// An untyped property whose compile-time type is widened to a container by a method assignment
+/// still holds null before the method runs: the encoder must emit JSON null, not dereference
+/// the null payload (regression test for the segfault in #3345).
+#[test]
+fn test_json_encode_untyped_null_property_widened_to_container_by_method() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class A {
+    public $any;
+    public function fill(): void { $this->any = [1, 2]; }
+    public function fillAssoc(): void { $this->any = ["k" => 1]; }
+    public function fillObject(): void { $this->any = new stdClass(); }
+    public function fillMixed(mixed $n): void { $this->any = [$n]; }
+}
+$a = new A();
+echo json_encode($a), '|';
+$a->fill();
+echo json_encode($a), '|';
+$b = new A();
+echo json_encode($b), '|';
+$c = new A();
+$c->fillMixed(null);
+echo json_encode($c), '|';
+$d = new A();
+echo json_encode(["outer" => $d]), "\n";
+"#);
+    assert!(out.success, "status={} stdout={} stderr={}", out.status, out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "{\"any\":null}|{\"any\":[1,2]}|{\"any\":null}|{\"any\":[null]}|{\"outer\":{\"any\":null}}\n"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
