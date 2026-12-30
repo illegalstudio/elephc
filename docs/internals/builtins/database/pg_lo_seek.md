@@ -8,7 +8,7 @@ description: "Compiler internals for pg_lo_seek(): lowering path, type checks, a
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_pgsql.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_pgsql.rs)
-- **Lowering**: [`src/pgsql_prelude/advanced_lob.php`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_lob.php) (`pg_lo_seek`)
+- **Lowering**: [`src/pgsql_prelude/advanced_lob.rs`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_lob.rs) (`pg_lo_seek`)
 - **Function symbol**: `pg_lo_seek()`
 
 

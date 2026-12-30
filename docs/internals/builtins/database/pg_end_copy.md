@@ -8,7 +8,7 @@ description: "Compiler internals for pg_end_copy(): lowering path, type checks, 
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_pgsql.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_pgsql.rs)
-- **Lowering**: [`src/pgsql_prelude/advanced_copy.php`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_copy.php) (`pg_end_copy`)
+- **Lowering**: [`src/pgsql_prelude/advanced_copy.rs`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_copy.rs) (`pg_end_copy`)
 - **Function symbol**: `pg_end_copy()`
 
 

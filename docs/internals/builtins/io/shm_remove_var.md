@@ -8,7 +8,7 @@ description: "Compiler internals for shm_remove_var(): lowering path, type check
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_sysv.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_sysv.rs)
-- **Lowering**: [`src/sysv_prelude/surface.php`](https://github.com/illegalstudio/elephc/blob/main/src/sysv_prelude/surface.php) (`shm_remove_var`)
+- **Lowering**: [`src/sysv_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/sysv_prelude/build.rs) (`shm_remove_var`)
 - **Function symbol**: `shm_remove_var()`
 
 
@@ -36,7 +36,7 @@ function shm_remove_var(SysvSharedMemory $shm, int $key): bool
 
 ## Eval interpreter (magician)
 
-Eval resolves the same native prelude declaration the AOT program calls ([`src/sysv_prelude/surface.php`](https://github.com/illegalstudio/elephc/blob/main/src/sysv_prelude/surface.php)); there is no separate `eval_builtin!` binding, so named and dynamic calls share the compiled by-reference call machinery.
+Eval resolves the same native prelude declaration the AOT program calls ([`src/sysv_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/sysv_prelude/build.rs)); there is no separate `eval_builtin!` binding, so named and dynamic calls share the compiled by-reference call machinery.
 
 ## Cross-references
 

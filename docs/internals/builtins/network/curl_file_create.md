@@ -8,7 +8,7 @@ description: "Compiler internals for curl_file_create(): lowering path, type che
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_curl.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_curl.rs)
-- **Lowering**: [`src/curl_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/curl_prelude.rs) (`curl_file_create`)
+- **Lowering**: [`src/curl_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/curl_prelude/build.rs) (`curl_file_create`)
 - **Function symbol**: `curl_file_create()`
 
 
