@@ -105,6 +105,9 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
             }
         ) && instance_callable_args_need_descriptor_binder(ctx, args);
         if !tracked_instance_descriptor_spread {
+            if let Some(value) = lower_closure_call_keeping_captures(ctx, var, &target, args, expr) {
+                return value;
+            }
             if let Some(value) = lower_static_callable_call(ctx, target, args, expr) {
                 return value;
             }
@@ -139,7 +142,13 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
         );
     }
     if instance_signature.is_none() || may_run_override {
-        let mut callable = root_descriptor_callback(ctx, callable, result_type, expr.span);
+        // An argument can clear or replace the variable that lends the descriptor, so the call
+        // takes its own reference first, as PHP does when it selects the closure.
+        let mut callable = if args.iter().all(super::forward_static_calls::has_no_side_effects) {
+            root_descriptor_callback(ctx, callable, result_type, expr.span)
+        } else {
+            root_descriptor_callback_across_arguments(ctx, callable, result_type, expr.span)
+        };
         // A parameter's inferred signature can describe a different caller's callback.
         // XML read context must use the descriptor actually selected at this invocation.
         // An override keeps the passing modes of the method it replaces, so the static class's
@@ -211,6 +220,48 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
     );
     retire_call_argument_intermediates(ctx, &evaluation_intermediates);
     take_prepublished_call_result(ctx, result_staging, call, expr.span)
+}
+
+/// Lowers a direct `$closure(...)` call whose arguments may drop the closure being called.
+///
+/// The direct call passes the captured values the closure's descriptor retains. PHP selects the
+/// closure before it evaluates the arguments, so `$f($f = null)`, or an argument call that clears
+/// the global `$f`, must not free those captures before the body reads them. The descriptor is
+/// therefore retained in an unwind-visible slot from before the arguments until the call
+/// returns, which is also where PHP drops the last reference to such a closure.
+///
+/// Returns `None` before emitting anything when the call needs no such owner or is not direct.
+fn lower_closure_call_keeping_captures(
+    ctx: &mut LoweringContext<'_, '_>,
+    var: &str,
+    target: &StaticCallableBinding,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    let StaticCallableBinding::Closure { captures, .. } = target else {
+        return None;
+    };
+    let borrows_captures = captures.iter().any(|capture| {
+        Ownership::php_type_needs_lifetime_tracking(&ctx.builder.value_php_type(capture.value))
+    });
+    if !borrows_captures
+        || args.iter().all(super::forward_static_calls::has_no_side_effects)
+        || !static_callable_call_lowers_directly(ctx, target)
+        || !crate::ir_lower::loop_closures::direct_call_is_eligible(ctx, target, args, expr.span)
+    {
+        return None;
+    }
+    // Retiring the descriptor can run destructors that throw, so the result is staged outside it.
+    let result_staging = prepublish_static_callable_call_result(ctx, target, expr.span);
+    let callable = ctx.load_local(var, Some(expr.span));
+    let (_, descriptor_owner) = root_value_for_later_use(ctx, callable, expr.span);
+    let value = lower_static_callable_call(ctx, target.clone(), args, expr)
+        .expect("a directly callable static binding lowers its call");
+    stage_call_result(ctx, result_staging.as_ref(), value, expr.span);
+    if let Some(slot) = descriptor_owner {
+        retire_owned_call_operand(ctx, slot, expr.span);
+    }
+    Some(take_prepublished_call_result(ctx, result_staging, value, expr.span))
 }
 
 /// Returns whether a tracked instance callable has an unpack source the direct ABI cannot bind.

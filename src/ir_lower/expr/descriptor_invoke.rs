@@ -714,6 +714,21 @@ pub(super) fn root_descriptor_callback(
     RootedDescriptorCallback { value, owner, result_type, result, selection_aliases: Vec::new() }
 }
 
+/// Publishes a descriptor callback like [`root_descriptor_callback`], also retaining a borrowed one.
+///
+/// Used when evaluating the arguments can replace the storage a plain variable load borrows from:
+/// the call then owns the descriptor, and the captures it retains, until it returns.
+pub(super) fn root_descriptor_callback_across_arguments(
+    ctx: &mut LoweringContext<'_, '_>,
+    callback: LoweredValue,
+    result_type: PhpType,
+    span: Span,
+) -> RootedDescriptorCallback {
+    let result = prepublish_call_result(ctx, &result_type, span);
+    let (value, owner) = root_value_for_later_use(ctx, callback, span);
+    RootedDescriptorCallback { value, owner, result_type, result, selection_aliases: Vec::new() }
+}
+
 /// Roots the temporary container owner across a descriptor call and retires every owner on return.
 ///
 /// The records nest strictly: result staging OUTSIDE the callback, callback OUTSIDE the argument

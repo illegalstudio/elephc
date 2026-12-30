@@ -247,6 +247,7 @@ mod callable_operand_owners;
 mod first_class_callable_condition_owners;
 mod mixed_string_offset_write_owners;
 mod capture_view_owners;
+mod global_closure_captures;
 mod descriptor_reference_args;
 #[path = "runtime_gc/typed_reference_storage.rs"]
 mod typed_reference_storage;
