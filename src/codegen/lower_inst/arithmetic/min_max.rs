@@ -92,8 +92,42 @@ fn stage_operand(
         // Lowering boxes a bool operand; a raw one is still lent as a bool-tagged cell.
         PhpType::Bool | PhpType::False => Some(3),
         PhpType::Float => {
-            abi::emit_reg_move(ctx.emitter, result, abi::float_result_reg(ctx.emitter));
-            Some(2)
+            // A missed typed-array float read carries the in-band null marker; min()/max()
+            // treat null as a real null operand (#3287), so stage it as a null cell (tag 8),
+            // not as a float NaN cell (tag 2). The comparison is on exact bits, so a genuine
+            // stored NAN keeps tag 2.
+            let tertiary = abi::tertiary_scratch_reg(ctx.emitter);
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction(&format!("fmov {}, {}", tertiary, abi::float_result_reg(ctx.emitter)));
+                    abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::sentinels::NULL_SENTINEL);
+                    ctx.emitter.instruction(&format!("cmp {}, {}", tertiary, scratch));
+                    ctx.emitter.instruction(&format!("csel {}, xzr, {}, eq", result, tertiary)); // payload: 0 when null marker
+                    ctx.emitter.instruction(&format!("mov {}, #8", tertiary));
+                    ctx.emitter.instruction(&format!("mov {}, #2", scratch));
+                    ctx.emitter.instruction(&format!("csel {}, {}, {}, eq", scratch, tertiary, scratch)); // tag: 8 when null marker
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction(&format!("movq {}, {}", tertiary, abi::float_result_reg(ctx.emitter)));
+                    ctx.emitter.instruction(&format!("movabs {}, {:#x}", scratch, crate::codegen::sentinels::NULL_SENTINEL as u64));
+                    ctx.emitter.instruction(&format!("cmp {}, {}", tertiary, scratch));
+                    ctx.emitter.instruction(&format!("xor {}, {}", result, result));
+                    ctx.emitter.instruction(&format!("cmovne {}, {}", result, tertiary)); // payload: bits unless null marker
+                    ctx.emitter.instruction(&format!("mov {}, #8", tertiary));
+                    ctx.emitter.instruction(&format!("mov {}, #2", scratch));
+                    ctx.emitter.instruction(&format!("cmove {}, {}", scratch, tertiary)); // tag: 8 when null marker
+                }
+            }
+            // Stage the cell directly: payload in result, tag in scratch.
+            abi::emit_temporary_stack_address(ctx.emitter, tertiary, cell_base);
+            abi::emit_store_to_address(ctx.emitter, result, tertiary, 8);
+            abi::emit_store_to_address(ctx.emitter, scratch, tertiary, 0);
+            abi::emit_load_int_immediate(ctx.emitter, result, 0);
+            abi::emit_store_to_address(ctx.emitter, result, tertiary, 16);
+            abi::emit_reg_move(ctx.emitter, result, tertiary);
+            abi::emit_temporary_stack_address(ctx.emitter, scratch, pointer_slot);
+            abi::emit_store_to_address(ctx.emitter, result, scratch, 0);
+            return Ok(());
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(

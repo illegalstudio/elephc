@@ -2446,7 +2446,7 @@ fn lower_array_get_aarch64(
         emit_array_offset_on_null_warning_at(ctx, inst);
     }
     ctx.emitter.label(&fallback_label);
-    emit_array_get_null_fallback(ctx, result_ty, !warn_on_missing);
+    emit_array_get_null_fallback(ctx, result_ty);
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
@@ -2600,7 +2600,7 @@ fn lower_array_get_x86_64(
         emit_array_offset_on_null_warning_at(ctx, inst);
     }
     ctx.emitter.label(&fallback_label);
-    emit_array_get_null_fallback(ctx, result_ty, !warn_on_missing);
+    emit_array_get_null_fallback(ctx, result_ty);
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
@@ -3205,30 +3205,20 @@ pub(super) fn emit_array_offset_on_null_warning_at(
 
 /// Emits the null/miss fallback in the result shape expected by the array element type.
 ///
-/// `miss_reads_as_null` is true for the *silent* read variants — the ones `??`, `isset()` and
-/// `empty()` lower to — where the caller goes on to ask whether the read produced PHP null.
-/// Only those get the float null marker; a warned read keeps materializing `0.0` so a plain
-/// `$a[$missing]` in value position renders as it always has. See `emit_float_null_sentinel`.
+/// A missed read is PHP null in every context, warned or silent (#3287), so a float element
+/// miss gets the in-band float null marker; consumers that render or coerce floats check it.
+/// See `emit_float_null_sentinel`.
 pub(super) fn emit_array_get_null_fallback(
     ctx: &mut FunctionContext<'_>,
     elem_ty: &PhpType,
-    miss_reads_as_null: bool,
 ) {
     match elem_ty {
         PhpType::TaggedScalar => {
             crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
         }
-        PhpType::Float if miss_reads_as_null => {
+        PhpType::Float => {
             crate::codegen::sentinels::emit_float_null_sentinel(ctx.emitter);
         }
-        PhpType::Float => match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction("fmov d0, xzr");                        // materialize a stable zero float for an out-of-bounds array read
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("xorpd xmm0, xmm0");                    // materialize a stable zero float for an out-of-bounds array read
-            }
-        },
         PhpType::Str => {
             let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
             abi::emit_load_int_immediate(

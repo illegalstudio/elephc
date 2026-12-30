@@ -116,6 +116,10 @@ fn lower_cast_to_int(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Resul
         }
         PhpType::Float => {
             ctx.load_value_to_result(value)?;
+            // A missed typed-array float read carries the in-band null marker: (int)null is 0
+            // with no NAN warning (#3287).
+            let fnull = ctx.next_label("float_to_int_null");
+            crate::codegen::sentinels::emit_float_null_sentinel_to_zero(ctx.emitter, abi::float_result_reg(ctx.emitter), &fnull);
             super::builtins::strings::emit_explicit_float_result_to_int(ctx);
         }
         PhpType::Str => {
@@ -187,6 +191,9 @@ fn lower_cast_to_float(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Res
     match raw_ty.codegen_repr() {
         PhpType::Float => {
             ctx.load_value_to_result(value)?;
+            // (float)null is 0.0; a missed typed-array float read carries the null marker (#3287).
+            let fnull = ctx.next_label("float_to_float_null");
+            crate::codegen::sentinels::emit_float_null_sentinel_to_zero(ctx.emitter, abi::float_result_reg(ctx.emitter), &fnull);
         }
         PhpType::Int | PhpType::Bool => {
             ctx.load_value_to_result(value)?;

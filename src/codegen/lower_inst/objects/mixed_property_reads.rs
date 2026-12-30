@@ -102,13 +102,10 @@ fn lower_nullable_magic_get(
 
     ctx.emitter.label(&null_label);
     emit_property_on_null_warning(ctx, inst, property);
-    // Nullable property results arrive as `TaggedScalar` (`int|null`), `Mixed`/`Union`, or a
-    // pointer/string form. `miss_reads_as_null = false` only changes the bare-`Float` arm, which a
-    // nullable result does not use; every other arm materializes PHP null for its result type.
+    // A property read on a null receiver is PHP null in every result shape, float included.
     super::super::arrays::emit_array_get_null_fallback(
         ctx,
         &inst.result_php_type.codegen_repr(),
-        false,
     );
 
     ctx.emitter.label(&done_label);
@@ -995,13 +992,10 @@ pub(super) fn lower_nullable_prop_get_with_warning(
 
     ctx.emitter.label(&null_label);
     emit_property_on_null_warning(ctx, inst, property);
-    // Nullable property results arrive as `TaggedScalar` (`int|null`), `Mixed`/`Union`, or a
-    // pointer/string form. `miss_reads_as_null = false` only changes the bare-`Float` arm, which a
-    // nullable result does not use; every other arm materializes PHP null for its result type.
+    // A property read on a null receiver is PHP null in every result shape, float included.
     super::super::arrays::emit_array_get_null_fallback(
         ctx,
         &inst.result_php_type.codegen_repr(),
-        false,
     );
 
     ctx.emitter.label(&done_label);

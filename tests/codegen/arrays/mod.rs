@@ -53,6 +53,7 @@ mod widened_signatures;
 mod write_evaluation_order;
 mod float_key_diagnostics;
 mod float_key_compound_receivers;
+mod float_missing_read;
 mod declared_int_appends;
 mod literal_element_types;
 mod mixed_operators;

@@ -86,9 +86,8 @@ pub(super) fn lower_object_prop_get_with_null_guard(
     if inst.op != Op::NullsafePropGet {
         emit_property_on_null_warning(ctx, inst, property);
     }
-    // Property reads keep the legacy zero-float miss shape: their null result is never
-    // re-tested for null the way a silent `??` element read is.
-    super::super::arrays::emit_array_get_null_fallback(ctx, &inst.result_php_type.codegen_repr(), false);
+    // A property read on a null receiver is PHP null; a float result uses the in-band marker.
+    super::super::arrays::emit_array_get_null_fallback(ctx, &inst.result_php_type.codegen_repr());
     store_if_result(ctx, inst)?;
 
     ctx.emitter.label(&done_label);

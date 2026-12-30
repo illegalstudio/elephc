@@ -52,6 +52,12 @@ pub(super) fn lower_float_compare(
     let rhs_reg = abi::float_result_reg(ctx.emitter);
     require_float(ctx.load_value_to_reg(lhs, lhs_reg)?, inst)?;
     require_float(ctx.load_value_to_reg(rhs, rhs_reg)?, inst)?;
+    // A missed typed-array float read carries the in-band null marker; PHP compares null
+    // as 0 against a number (#3287), so normalize the marker on both operands first.
+    let lhs_null_label = ctx.next_label("float_cmp_lhs_null");
+    let rhs_null_label = ctx.next_label("float_cmp_rhs_null");
+    crate::codegen::sentinels::emit_float_null_sentinel_to_zero(ctx.emitter, lhs_reg, &lhs_null_label);
+    crate::codegen::sentinels::emit_float_null_sentinel_to_zero(ctx.emitter, rhs_reg, &rhs_null_label);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("fcmp d1, d0");                             // compare float operands for the EIR predicate
@@ -202,6 +208,12 @@ pub(super) fn lower_float_binop(
     let rhs_reg = abi::float_result_reg(ctx.emitter);
     require_float(ctx.load_value_to_reg(lhs, lhs_reg)?, inst)?;
     require_float(ctx.load_value_to_reg(rhs, rhs_reg)?, inst)?;
+    // A missed typed-array float read carries the in-band null marker; PHP coerces null to
+    // 0 in arithmetic (#3287), so both operands normalize the marker to 0.0 first.
+    let lhs_null_label = ctx.next_label("float_binop_lhs_null");
+    let rhs_null_label = ctx.next_label("float_binop_rhs_null");
+    crate::codegen::sentinels::emit_float_null_sentinel_to_zero(ctx.emitter, lhs_reg, &lhs_null_label);
+    crate::codegen::sentinels::emit_float_null_sentinel_to_zero(ctx.emitter, rhs_reg, &rhs_null_label);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             let assembly = format!("{} {}, {}, {}", aarch64_mnemonic, rhs_reg, lhs_reg, rhs_reg);

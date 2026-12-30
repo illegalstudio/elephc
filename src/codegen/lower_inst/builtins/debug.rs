@@ -708,7 +708,27 @@ fn emit_var_dump_int_payload(ctx: &mut FunctionContext<'_>) {
 }
 
 /// Emits `var_dump` output for a float payload in the floating result register.
+///
+/// A float slot carrying the in-band null marker is a missed typed-array read (#3287):
+/// it dumps as `NULL`, not as a `NAN` float. The comparison is on raw bits because `fcmp`
+/// reports the sentinel NaN as unordered, and the sentinel payload differs from a genuine
+/// stored `NAN`.
 fn emit_var_dump_float(ctx: &mut FunctionContext<'_>) -> Result<()> {
+    let null_label = ctx.next_label("var_dump_float_null");
+    let done_label = ctx.next_label("var_dump_float_done");
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    crate::codegen::sentinels::emit_float_result_bits_to_int_result(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::sentinels::NULL_SENTINEL);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp {}, {}", abi::int_result_reg(ctx.emitter), scratch));
+            ctx.emitter.instruction(&format!("b.eq {}", null_label));
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp {}, {}", abi::int_result_reg(ctx.emitter), scratch));
+            ctx.emitter.instruction(&format!("je {}", null_label));
+        }
+    }
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     abi::emit_call_label(ctx.emitter, "__rt_ftoa_repr");
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
@@ -716,6 +736,10 @@ fn emit_var_dump_float(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
     emit_write_current_string(ctx);
     emit_write_literal(ctx, b")\n");
+    abi::emit_jump(ctx.emitter, &done_label);
+    ctx.emitter.label(&null_label);
+    emit_var_dump_null(ctx);
+    ctx.emitter.label(&done_label);
     Ok(())
 }
 
