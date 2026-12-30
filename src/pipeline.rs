@@ -53,6 +53,7 @@ const PHPEXT_CORE_RUNTIME_ONLY: &str = "PHP extension output currently requires 
 /// Reads PHP source, tokenizes, parses, resolves names, type-checks, optimizes,
 /// generates assembly, and links into a native binary. Exits on any error.
 pub(crate) fn compile(config: CliConfig) {
+    crate::prelude_hooks::install_prelude_hooks();
     finish_cli_run(compile_inner(config, EntryKind::Source));
 }
 
@@ -446,6 +447,10 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     // retain this bridge (plus every method it dynamically dispatches) in unrelated binaries.
     // The filter initializer is a top-level statement, so prepending it before the other
     // declaration-only preludes does not change startup order for the user program.
+    // One shared usage scan per AST version for all prelude detects below (they re-scan the
+    // unchanged AST dozens of times between injections); see `prelude_prune::usage::collect`.
+    crate::prelude_prune::usage::begin_program_scan();
+    crate::resolve_memo::begin_program_scan();
     crate::progress::phase("filter-prelude");
     let phase_started = Instant::now();
     let filter_force = with_crates.contains("filter");
@@ -1246,7 +1251,7 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     for warning in errors::take_deferred_warnings().iter().chain(&check_result.warnings) {
         errors::report_warning(warning);
     }
-    crate::uri_prelude::apply_reflection_signatures(&mut check_result);
+    crate::uri_prelude_reflection::apply_reflection_signatures(&mut check_result);
     // The instantiation report is printed here, before declaration pruning and codegen: every
     // template is already gone and every remaining `<...>` name is a concrete instantiation, so
     // this is the complete monomorphization set. It is diagnostic only and changes nothing.

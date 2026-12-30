@@ -9,3 +9,4 @@ homepage.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+elephc-chopper = { workspace = true }

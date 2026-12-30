@@ -7,6 +7,7 @@
 //! Key details:
 //! - Includes a focused target-selection test plus host and cross-target command assumptions.
 
+use elephc::codegen_support::platform::TargetToolchain;
 use super::*;
 
 /// Returns the current test target, initialized from `ELEPHC_TEST_TARGET` env var

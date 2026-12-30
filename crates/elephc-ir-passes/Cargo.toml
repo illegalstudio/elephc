@@ -1,0 +1,21 @@
+[package]
+name = "elephc-ir-passes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "EIR-level optimization passes of the elephc compiler: liveness, scalar promotion, peephole, CSE, LICM"
+
+[dependencies]
+elephc-ir = { workspace = true }
+elephc-core = { workspace = true }
+elephc-chopper = { workspace = true }
+elephc-abi = { workspace = true }
+elephc-codegen-support = { workspace = true }
+elephc-resolver = { workspace = true }
+elephc-preludes = { workspace = true }
+sha2 = "0.10"
+
+[dev-dependencies]
+ctor = "0.2"

@@ -47,13 +47,13 @@ fn load() -> MbRegexProviderV1 {
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
     let directory = std::env::temp_dir().join(format!("elephc_onig_{}_{stamp}", std::process::id()));
     std::fs::create_dir(&directory).unwrap();
-    std::fs::write(directory.join("elephc_oniguruma.h"), include_str!("../../../../src/native_deps/recipes/oniguruma_shim.h")).unwrap();
+    std::fs::write(directory.join("elephc_oniguruma.h"), include_str!("../../../../crates/elephc-core/src/native_deps/recipes/oniguruma_shim.h")).unwrap();
     let source = directory.join("provider.c");
     let guard = directory.join("guard.c");
     let library = directory.join("provider.so");
     let provider_source = if managed.is_some() {
         "#include \"elephc_oniguruma.h\"\nconst void *elephc_test_provider(void) { return elephc_oniguruma_v1_provider(); }\n"
-    } else { include_str!("../../../../src/native_deps/recipes/oniguruma_shim.c") };
+    } else { include_str!("../../../../crates/elephc-core/src/native_deps/recipes/oniguruma_shim.c") };
     std::fs::write(&source, provider_source).unwrap();
     std::fs::write(&guard, include_str!("regex_provider.c")).unwrap();
     let mut cc = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()));

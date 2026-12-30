@@ -32,8 +32,8 @@ whirlpool = "0.10"
 # src/legacy/ (from allthehashes 0.1.3, MIT OR Apache-2.0), which only offered
 # one-shot digests.
 gost94 = "0.10"
-# Murmur3 and xxHash are PHP's non-cryptographic hash() checksums.
-murmur3 = "0.5"
+# xxHash is PHP's non-cryptographic hash() checksum. Murmur3 is only used by
+# the #[cfg(test)] vectors, so it lives in [dev-dependencies] below.
 xxhash-rust = { version = "0.8", features = ["xxh32", "xxh64", "xxh3"] }
 # Non-crypto checksums PHP's hash() exposes. crc32fast = crc32b (ISO-HDLC);
 # the `crc` crate covers PHP's non-`b` "crc32" variant. adler2 is the
@@ -52,3 +52,8 @@ cipher = "0.4"
 ctr = "0.9"
 ghash = "0.5"
 subtle = "2"
+
+[dev-dependencies]
+# The one-shot murmur3 crate only cross-checks the vendored incremental
+# implementation in the test vectors; the shipped code uses src/murmur.rs.
+murmur3 = "0.5"

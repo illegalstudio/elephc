@@ -1,0 +1,32 @@
+[package]
+name = "elephc-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Leaf foundations of the elephc compiler: spans/errors, terminal styling, fast hashing, PHP version, timezone data"
+
+[dependencies]
+elephc-chopper = { workspace = true }
+elephc-builtin-contract = { workspace = true }
+elephc-generics = { workspace = true }
+elephc-pcntl = { workspace = true }
+elephc-probe = { workspace = true }
+rustc-hash = "1.1"
+indicatif = "0.17"
+console = "0.15"
+toml = "0.9"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+sha2 = "0.10"
+flate2 = "1"
+tar = "0.4"
+fs2 = "0.4"
+toml_edit = "0.25"
+lzma-rs = "0.3"
+libc = "0.2"
+
+[package.metadata.elephc]
+inputs = ["../../shared/tz"]

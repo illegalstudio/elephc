@@ -60,7 +60,10 @@ fn normalize(path: &Path) -> PathBuf {
 /// Whether `relative` (a path under `src/`) is a test-only file.
 fn is_test_file(relative: &Path) -> bool {
     let name = relative.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-    relative.components().any(|component| component.as_os_str() == "tests")
+    relative.components().any(|component| {
+        let name = component.as_os_str().to_string_lossy();
+        name == "tests" || name.ends_with("_oracle_tests")
+    })
         || name == "tests.rs"
         || name.ends_with("_test.rs")
         || name.ends_with("_tests.rs")

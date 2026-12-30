@@ -154,3 +154,59 @@ pub fn strip_template_tag(line: &str) -> Option<(&str, i8)> {
     }
     None
 }
+
+use elephc_chopper::syntax::parser::ast::TypeExpr;
+
+thread_local! {
+    /// Per-thread memo for [`instantiated_type`], keyed by the instantiated name.
+    pub static DECODED_INSTANTIATIONS: std::cell::RefCell<
+        std::collections::HashMap<String, Option<TypeExpr>>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+pub fn instantiated_type(name: &str) -> Option<TypeExpr> {
+    if !name.contains('<') {
+        return None;
+    }
+    if let Some(cached) = DECODED_INSTANTIATIONS.with(|cache| cache.borrow().get(name).cloned()) {
+        return cached;
+    }
+    let decoded = decode_instantiated_type(name);
+    DECODED_INSTANTIATIONS.with(|cache| {
+        cache.borrow_mut().insert(name.to_string(), decoded.clone());
+    });
+    decoded
+}
+
+pub fn decode_instantiated_type(name: &str) -> Option<TypeExpr> {
+    let source = format!("<?php {};", name);
+    let tokens = elephc_chopper::syntax::lexer::tokenize(&source).ok()?;
+    let mut pos = 1usize;
+    let span = tokens.get(pos).map(|(_, meta)| meta.span)?;
+    let parsed = elephc_chopper::syntax::parser::stmt::parse_type_expr(&tokens, &mut pos, span).ok()?;
+    // The whole name must be consumed, or a name this module did not write could decode to a
+    // prefix of itself and bind a type parameter to the wrong argument.
+    match tokens.get(pos).map(|(token, _)| token) {
+        Some(elephc_chopper::syntax::lexer::Token::Semicolon) => Some(parsed),
+        _ => None,
+    }
+}
+
+pub fn split_written_instantiation(name: &str) -> Option<(String, Vec<TypeExpr>)> {
+    if !name.contains('<') {
+        return None;
+    }
+    match instantiated_type(name)? {
+        TypeExpr::GenericClass { name, args } => Some((name.as_str().to_string(), args)),
+        _ => None,
+    }
+}
+
+/// One clone a direct call asked for (moved here in split step 67 so `elephc-core` can name it).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromotableCloneRequest {
+    pub base: String,
+    pub clone: String,
+    pub positions: Vec<usize>,
+    pub source_id: u32,
+}

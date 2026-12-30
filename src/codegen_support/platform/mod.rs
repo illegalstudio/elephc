@@ -1,18 +1,10 @@
-//! Purpose:
-//! Collects platform target descriptions, toolchain selection, and Linux assembly transforms.
-//! Provides target metadata used before and after user assembly emission.
-//!
-//! Called from:
-//! - `crate::cli`, `crate::codegen`, and pipeline linking support.
-//!
-//! Key details:
-//! - Target identity controls assembly syntax, object format, and post-processing assumptions.
+//! Re-export shim: the platform types live in `elephc_core::platform` (split step 45).
 
-mod linux_transform;
-mod target;
-mod toolchain;
-
-pub use target::{AppleVariant, Arch, Platform, Target, APPLE_IOS_MIN_OS};
+pub use elephc_core::linux_transform;
+pub mod toolchain {
+    pub use elephc_core::platform::toolchain::*;
+}
+pub use elephc_core::platform::{AppleVariant, Arch, Platform, Target, TargetToolchain, APPLE_IOS_MIN_OS};
 
 #[cfg(test)]
 mod tests {

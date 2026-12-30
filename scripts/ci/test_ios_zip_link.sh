@@ -139,7 +139,7 @@ find_native_archive() {
 }
 
 # libzip's dependency order is its link order: libzip, then bzip2, xz, zlib, and the
-# two OpenSSL archives (src/linker/native_packages.rs and the native catalogue).
+# two OpenSSL archives (crates/elephc-codegen-support/src/linker/native_packages.rs and the native catalogue).
 LIBZIP_ARCHIVE="$(find_native_archive libzip "$LIBZIP_VERSION" "$LIBZIP_RECIPE" libzip.a)"
 BZIP2_ARCHIVE="$(find_native_archive bzip2 "$BZIP2_VERSION" "$BZIP2_RECIPE" libbz2.a)"
 LZMA_ARCHIVE="$(find_native_archive xz "$XZ_VERSION" "$XZ_RECIPE" liblzma.a)"

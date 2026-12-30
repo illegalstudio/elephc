@@ -1,0 +1,37 @@
+//! Purpose:
+//! Home of the PHP `readdir` builtin: its single-source registry declaration and semantic target.
+//!
+//! Called from:
+//! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::registry`.
+//!
+//! Key details:
+//! - `check` validates the `dir_handle` argument is a stream resource and returns
+//!   `Union(Str, Bool)` to reflect PHP's false-on-failure pattern.
+//! - `returns: Mixed` is used because the union cannot be expressed through the scalar
+//!   `returns:` field. Arguments are pre-inferred by the registry before the hook runs.
+
+use crate::spec::BuiltinCheckCtx;
+use elephc_core::errors::CompileError;
+use elephc_core::value_model::PhpType;
+
+builtin! {
+    contract: "readdir",
+    check: check,
+    semantics: crate::semantics::runtime_fn_semantics(
+        elephc_ir::RuntimeFnId::Readdir,
+    ),
+}
+
+/// Validates the directory handle is a stream resource and returns `Union(Str, Bool)`.
+fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
+    crate::checker_builtins::io::common::ensure_stream_resource(
+        cx.checker,
+        cx.name,
+        &cx.args[0],
+        cx.env,
+    )?;
+    Ok(cx.checker.normalize_union_type(vec![
+        PhpType::Str,
+        PhpType::Bool,
+    ]))
+}

@@ -21,6 +21,7 @@
 
 #![allow(dead_code)]
 
+use elephc::codegen_support::platform::TargetToolchain;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fs;
@@ -119,7 +120,7 @@ fn compile_test_pcre2_shim(target: Target) -> PathBuf {
     let archive = dir.join("libelephc_pcre2_shim.a");
     fs::write(
         &source,
-        include_str!("../../src/native_deps/recipes/pcre2_shim.c"),
+        include_str!("../../crates/elephc-core/src/native_deps/recipes/pcre2_shim.c"),
     )
     .expect("failed to write embedded PCRE2 shim source");
 

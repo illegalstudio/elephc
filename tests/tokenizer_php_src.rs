@@ -10,6 +10,8 @@
 //! - Derived from php-src `ext/tokenizer/tests` (PHP License 3.01; see the sibling LICENSE).
 //! - Cases run with two workers; a failure names the original php-src test.
 
+#[path = "support/hooks_ctor.rs"]
+mod hooks_ctor;
 #[path = "tokenizer_php_src/cases.rs"]
 mod cases;
 

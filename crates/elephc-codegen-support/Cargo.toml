@@ -1,0 +1,50 @@
+[package]
+name = "elephc-codegen-support"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Emit-side support modules of the elephc compiler: wrappers, stream filters, value boxing, sentinels"
+
+[dependencies]
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+memchr = "2"
+tar = "0.4"
+toml = "0.9"
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml_edit = "0.25"
+object = { version = "0.37", default-features = false, features = ["write_std", "macho"] }
+elephc-monitoring-contract = { workspace = true }
+elephc-core = { workspace = true }
+elephc-abi = { workspace = true }
+elephc-ir = { workspace = true }
+elephc-chopper = { workspace = true }
+elephc-builtin-contract = { workspace = true }
+elephc-reference = { workspace = true }
+elephc-preludes = { workspace = true }
+elephc-phar = { workspace = true }
+flate2 = "1"
+bzip2-rs = "0.1"
+fs2 = "0.4"
+libc = "0.2"
+
+[dev-dependencies]
+ctor = "0.2"
+elephc-mbstring = { path = "../elephc-mbstring" }
+rustls = "0.23"
+rustls-pemfile = "2"
+
+[features]
+pdo-cubrid = []
+pdo-dblib = []
+pdo-firebird = []
+pdo-ibm = []
+pdo-informix = []
+pdo-libpq-gss = []
+pdo-oci = []
+pdo-odbc = []
+pdo-sqlsrv = []
+

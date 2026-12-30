@@ -40,7 +40,7 @@ class BuildArtifactTests(unittest.TestCase):
 
     def test_cli_bridge_overrides_use_extracted_paths_and_catalog_variable_names(self):
         """Checkout timestamps cannot cause a CLI subprocess to rebuild an archived bridge."""
-        catalog = self.source / "src/linker/bridges.rs"
+        catalog = self.source / "crates/elephc-codegen-support/src/linker/bridges.rs"
         catalog.parent.mkdir(parents=True)
         catalog.write_text('env_var: "ELEPHC_CRYPTO_LIB_DIR", env_var: "ELEPHC_OPENSSL_BRIDGE_LIB_DIR"')
         extracted = self.root / "relocated tests"

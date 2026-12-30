@@ -12,6 +12,8 @@
 //! - `Cargo.toml` sets `autotests = false`: a `tests/*.rs` file is built only when it is
 //!   declared here or as a `[[test]]` target. `every_suite_file_is_registered` enforces it.
 
+#[path = "support/hooks_ctor.rs"]
+mod hooks_ctor;
 #[path = "support/test_dir.rs"]
 pub(crate) mod test_dir;
 #[path = "array_flip_assoc_tests.rs"]

@@ -112,6 +112,7 @@ def _gen_builtins_command(repo: Path) -> list[str]:
     if (repo / "build.rs").exists():
         source_inputs.append(repo / "build.rs")
     source_inputs.extend((repo / "src").rglob("*.rs"))
+    source_inputs.extend((repo / "crates" / "elephc-preludes" / "src").rglob("*.rs"))
     source_inputs.extend((repo / "crates" / "elephc-builtin-contract").rglob("*.rs"))
     source_inputs.extend((repo / "crates" / "elephc-magician" / "src").rglob("*.rs"))
     newest_source_mtime = max(path.stat().st_mtime for path in source_inputs if path.exists())
@@ -197,7 +198,7 @@ def build_home_file_map(repo: Path) -> dict[str, str]:
     a Rust emitter path.
     """
     out: dict[str, str] = {}
-    builtins_root = repo / "src" / "builtins"
+    builtins_root = repo / "crates" / "elephc-builtins" / "src"
     for path in builtins_root.rglob("*.rs"):
         if path.name in _NON_HOME_FILES:
             continue
@@ -294,7 +295,7 @@ def resolve_registry_lowering(repo: Path, read, entry: dict, sig_file: str) -> L
     semantics = entry.get("semantics") or {}
     strategy = semantics.get("target_strategy", "unknown")
     lowering_kind = semantics.get("lowering") or {}
-    boundary_file = repo / "src" / "builtins" / "semantics.rs"
+    boundary_file = repo / "crates" / "elephc-builtins" / "src" / "semantics.rs"
     notes = [
         f"Uses the `{strategy}` strategy from the single-source builtin descriptor.",
     ]
@@ -665,7 +666,7 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
     "opcache": (
-        "opcache_prelude/build.rs",
+        "prelude_build.rs",
         "OPcache",
         "crates/elephc-builtin-contract/src/catalog_data.rs",
     ),
@@ -873,7 +874,9 @@ def resolve_non_registry_lowering(
         prelude, match = None, None
         codegen_function = canonical
         for candidate in sources:
-            prelude = repo / "src" / candidate
+            prelude = repo / "crates" / "elephc-preludes" / "src" / candidate
+            if not prelude.exists():
+                prelude = repo / "src" / candidate
             match = find_prelude_declaration(read(prelude), canonical)
             if match is None and module == "pgsql" and candidate.endswith(".rs"):
                 match = find_pgsql_builder(read(prelude), candidate, canonical)
@@ -883,10 +886,12 @@ def resolve_non_registry_lowering(
             # Legacy spellings clone the canonical declaration. The same contract
             # deprecation message selects the target in add_aliases().
             if re.fullmatch(r"use pg_\w+\(\) instead", deprecated):
-                prelude = repo / "src/pgsql_prelude/build.rs"
+                prelude = repo / "crates" / "elephc-preludes" / "src" / "pgsql_prelude" / "build.rs"
+                if not prelude.exists():
+                    prelude = repo / "src/pgsql_prelude/build.rs"
                 codegen_function = "add_aliases"
                 match = re.search(r"^fn add_aliases\(", read(prelude), re.MULTILINE)
-        source = "/".join(sources) if match is None else str(prelude.relative_to(repo / "src"))
+        source = "/".join(sources) if match is None else str(prelude.relative_to(repo))
         if match is None:
             raise ValueError(
                 f"prelude-provided builtin {canonical!r} is not declared by src/{source}. "
@@ -898,7 +903,7 @@ def resolve_non_registry_lowering(
         lowering.codegen_function = codegen_function
         lowering.notes.append(f"Implemented by the compiler-injected {label} prelude.")
     elif kind == "name-resolver-rewrite":
-        rewriter = repo / "src" / "name_resolver" / "expressions.rs"
+        rewriter = repo / "crates" / "elephc-resolver" / "src" / "name_resolver" / "expressions.rs"
         lowering.codegen_file = str(rewriter.relative_to(repo))
         lowering.codegen_function = "rewrite_date_procedural_call"
         lowering.notes.append(
@@ -914,9 +919,9 @@ def resolve_non_registry_lowering(
 
 def build_registry(repo: Path) -> list[Builtin]:
     """Build the complete catalog from shared contracts and backend bindings."""
-    src = repo / "src"
-    dispatch = src / "codegen" / "lower_inst" / "builtins.rs"
-    lowering_dir = src / "codegen" / "lower_inst" / "builtins"
+    src = repo / "crates" / "elephc-codegen" / "src"
+    dispatch = src / "lower_inst" / "builtins.rs"
+    lowering_dir = src / "lower_inst" / "builtins"
 
     gen = run_gen_builtins(repo)
     validate_presentation_overrides(repo, gen)
@@ -929,7 +934,7 @@ def build_registry(repo: Path) -> list[Builtin]:
             file_cache[p] = p.read_text(encoding="utf-8")
         return file_cache[p]
 
-    builtins_root = src / "builtins"
+    builtins_root = repo / "crates" / "elephc-builtins" / "src"
 
     def resolve_check_body(fn_name: str) -> str:
         """Return the body of a shared check fn ``fn <fn_name>(`` defined under src/builtins/."""

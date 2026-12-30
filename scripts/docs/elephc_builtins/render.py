@@ -475,7 +475,7 @@ def render_internals(b: dict, repo_root: Path) -> str:
         # Eval-only builtins have no static signature home; point at the
         # magician declaration instead.
         sig_file = (b.get("eval") or {}).get("home_file")
-    sig_file = sig_file or "src/types/signatures.rs"
+    sig_file = sig_file or "crates/elephc-core/src/signatures.rs"
     codegen_file = b["lowering"].get("codegen_file")
     codegen_function = b["lowering"].get("codegen_function") or "(none, type-checker only)"
     notes = b["lowering"].get("notes") or []

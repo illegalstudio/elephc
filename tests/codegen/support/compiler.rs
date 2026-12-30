@@ -7,6 +7,7 @@
 //! Key details:
 //! - Centralizes compile options, define handling, runtime harness injection, and diagnostic capture.
 
+use elephc::codegen_support::platform::TargetToolchain;
 use super::*;
 use std::cell::{Cell, RefCell};
 
@@ -654,7 +655,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     // Mirrors `pipeline::compile`: the URI prelude keeps a wider internal `mixed` contract
     // for nullable/runtime-checked parameters, while reflection reports php-src's declared
     // `?Uri\...` types.
-    elephc::uri_prelude::apply_reflection_signatures(&mut check_result);
+    elephc::uri_prelude_reflection::apply_reflection_signatures(&mut check_result);
     // An eval/introspection-only FFI surface injects the prelude without a statically visible
     // extern call in the main program; the bridge still has to be linked for the generated
     // eval function's `elephc_ffi_*` references.

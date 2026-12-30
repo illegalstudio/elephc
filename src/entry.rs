@@ -32,13 +32,13 @@ use crate::{
 /// - May create temporary files during assembly and linking.
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
-    crate::terminal_style::init_from_args(&args);
+    elephc_core::terminal_style::init_from_args(&args);
     if cli::wants_mascotte(&args) {
         // `run` owns stdout for the launched program; keep the banner out of it.
         cli::print_mascotte(args.get(1).map(String::as_str) == Some("run"));
     }
     match cli::parse_args(&args) {
-        cli::Command::Help(text) => crate::terminal_style::print_help(&text),
+        cli::Command::Help(text) => elephc_core::terminal_style::print_help(&text),
         cli::Command::Repl(command) => std::process::exit(repl::run(command)),
         cli::Command::Build(mut config) => {
             apply_project_ini(&mut config);
@@ -53,7 +53,7 @@ pub fn run() {
             let executable = pipeline::executable_output_path(&command.config);
             // stdout belongs to the program from here on, including the compiler's own
             // completion line and any linker note.
-            crate::progress::route_success_to_stderr();
+            elephc_core::progress::route_success_to_stderr();
             pipeline::compile(command.config);
             run_executable(&executable, &command.program_args);
         }
@@ -98,15 +98,15 @@ fn run_executable(path: &std::path::Path, args: &[String]) -> ! {
 /// Reports a program that could not be launched, then exits 1.
 #[cfg_attr(not(unix), allow(dead_code))]
 fn report_exec_failure(path: &std::path::Path, error: std::io::Error) -> ! {
-    if crate::terminal_style::stderr_colors_enabled() {
+    if elephc_core::terminal_style::stderr_colors_enabled() {
         eprintln!(
             "{} {}",
-            crate::terminal_style::paint_err(
-                crate::terminal_style::Role::Error,
-                crate::terminal_style::glyph(crate::terminal_style::Glyph::Cross),
+            elephc_core::terminal_style::paint_err(
+                elephc_core::terminal_style::Role::Error,
+                elephc_core::terminal_style::glyph(elephc_core::terminal_style::Glyph::Cross),
             ),
-            crate::terminal_style::paint_err(
-                crate::terminal_style::Role::Error,
+            elephc_core::terminal_style::paint_err(
+                elephc_core::terminal_style::Role::Error,
                 &format!("cannot run '{}': {error}", path.display()),
             )
         );
@@ -150,7 +150,7 @@ fn apply_project_monitoring(config: &mut cli::CliConfig) {
 /// message of an unusable manifest instead of exiting. Warnings and notes go through the
 /// diagnostic sink, so the library API collects them.
 pub(crate) fn try_apply_project_monitoring(config: &mut cli::CliConfig) -> Result<(), String> {
-    use crate::errors::sink::{emit_line, LineSeverity};
+    use elephc_core::errors::sink::{emit_line, LineSeverity};
     let source = std::path::PathBuf::from(&config.filename);
     let notes = project_monitoring::discover(&source).and_then(|found| {
         let Some(found) = found else {
@@ -237,15 +237,15 @@ fn run_php_ext(command: php_ext::cli::PhpExtCommand) {
 /// The assertion directives come first, as in php: the engine registers `zend.assertions` and
 /// ext/standard the `assert.*` directives before OPcache starts.
 pub(crate) fn emit_ini_override_warnings(config: &cli::CliConfig) {
-    for line in crate::codegen_support::assertion_startup_diagnostics(&config.ini_overrides) {
+    for line in elephc_core::compilation_context::assertion_startup_diagnostics(&config.ini_overrides) {
         eprintln!("{line}");
     }
     for warning in opcache::directives::ini_override_warnings(
         config.php_version.version_id(),
         &config.ini_overrides,
     ) {
-        crate::errors::sink::emit_line(
-            crate::errors::sink::LineSeverity::Warning,
+        elephc_core::errors::sink::emit_line(
+            elephc_core::errors::sink::LineSeverity::Warning,
             format!("Warning: {warning}"),
         );
     }

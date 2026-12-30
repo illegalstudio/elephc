@@ -1,0 +1,11 @@
+[package]
+name = "elephc-abi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Target ABI helpers and the assembly Emitter hub of the elephc compiler"
+
+[dependencies]
+elephc-core = { workspace = true }

@@ -110,7 +110,7 @@ find_native_archive() {
 }
 
 # Shim first: it reaches into libxml2's parser-context structs on the bridge's behalf,
-# so it must precede libxml2.a (src/linker/bridges.rs LIBXML2_ARCHIVES).
+# so it must precede libxml2.a (crates/elephc-codegen-support/src/linker/bridges.rs LIBXML2_ARCHIVES).
 SHIM_ARCHIVE="$(find_native_archive libxml2 "$LIBXML2_VERSION" "$LIBXML2_RECIPE" libelephc_libxml2_shim.a)"
 LIBXML2_ARCHIVE="$(find_native_archive libxml2 "$LIBXML2_VERSION" "$LIBXML2_RECIPE" libxml2.a)"
 

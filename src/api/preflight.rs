@@ -11,6 +11,7 @@
 //! - A tool that is present can still fail at link time (a wrong architecture, a broken
 //!   install); preflight answers whether a build can start, not whether it will succeed.
 
+use crate::codegen_support::platform::TargetToolchain;
 use std::path::Path;
 
 use super::options::{ArtifactKind, Target};

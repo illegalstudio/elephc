@@ -159,7 +159,7 @@ def host_files(root, profile, kind):
     if kind == "compiler":
         return [str(base / "elephc")]
     if kind == "bridges":
-        catalog = (root / "src/linker/bridges.rs").read_text()
+        catalog = (root / "crates/elephc-codegen-support/src/linker/bridges.rs").read_text()
         libraries = re.findall(r'lib_name: "(elephc_[a-z_]+)"', catalog)
         if not libraries:
             raise ValueError("No bridge archive inventory found")
@@ -177,7 +177,7 @@ def bridge_environment(root, profile, target=None, artifact_root=None):
     directory = ((artifacts / "target" / triple if triple else artifacts / "target") / profile).resolve()
     if "\n" in str(directory) or "\r" in str(directory):
         raise ValueError("Invalid bridge directory")
-    catalog = (root / "src/linker/bridges.rs").read_text()
+    catalog = (root / "crates/elephc-codegen-support/src/linker/bridges.rs").read_text()
     variables = sorted(set(re.findall(r'env_var: "(ELEPHC_[A-Z_]+)"', catalog)))
     if not variables:
         raise ValueError("No bridge environment inventory found")

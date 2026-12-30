@@ -54,8 +54,8 @@ autotests = false
 # see crates/elephc-curl/build.rs for how its own gated tests opt into a real
 # link.
 [workspace]
-members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-memory-contract","crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-readline", "crates/elephc-proc", "crates/elephc-sysv", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-ffi", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql", "crates/elephc-intl"]
-default-members = [".", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-memory-contract","crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-readline", "crates/elephc-proc", "crates/elephc-sysv", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-ffi", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql", "crates/elephc-intl"]
+members = [".", "crates/elephc-codegen", "crates/elephc-ir-lower", "crates/elephc-types", "crates/elephc-optimize", "crates/elephc-builtins", "crates/elephc-ir-passes", "crates/elephc-preludes", "crates/elephc-codegen-support", "crates/elephc-resolver", "crates/elephc-core", "crates/elephc-monitor", "crates/elephc-abi", "crates/elephc-ir", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-memory-contract","crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-readline", "crates/elephc-proc", "crates/elephc-sysv", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-ffi", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql", "crates/elephc-intl"]
+default-members = [".", "crates/elephc-codegen", "crates/elephc-ir-lower", "crates/elephc-types", "crates/elephc-optimize", "crates/elephc-builtins", "crates/elephc-ir-passes", "crates/elephc-preludes", "crates/elephc-codegen-support", "crates/elephc-resolver", "crates/elephc-core", "crates/elephc-monitor", "crates/elephc-abi", "crates/elephc-abi", "crates/elephc-ir", "crates/elephc-builtin-contract", "crates/elephc-monitoring-contract", "crates/elephc-memory-contract","crates/elephc-process-context", "crates/elephc-generics", "crates/elephc-tls", "crates/elephc-pdo", "crates/elephc-crypto", "crates/elephc-openssl", "crates/elephc-bcmath", "crates/elephc-gmp", "crates/elephc-sodium", "crates/elephc-password", "crates/elephc-iconv", "crates/elephc-mbstring", "crates/elephc-phar", "crates/elephc-tz", "crates/elephc-probe", "crates/elephc-instr", "crates/elephc-image", "crates/elephc-web", "crates/elephc-pcntl", "crates/elephc-magician", "crates/elephc-reference", "crates/elephc-curl", "crates/elephc-xml", "crates/elephc-fileinfo", "crates/elephc-ftp", "crates/elephc-readline", "crates/elephc-proc", "crates/elephc-sysv", "crates/elephc-tidy", "crates/elephc-tokenizer", "crates/elephc-chopper", "crates/elephc-random", "crates/elephc-uri", "crates/elephc-filter", "crates/elephc-ffi", "crates/elephc-zend", "crates/elephc-zip", "crates/elephc-pgsql", "crates/elephc-intl"]
 resolver = "2"
 exclude = ["third_party/mysql-28.0.4"]
 
@@ -140,6 +140,19 @@ path = "tests/integration.rs"
 
 [dependencies]
 elephc-generics = { workspace = true }
+elephc-preludes = { workspace = true }
+elephc-codegen-support = { workspace = true }
+elephc-resolver = { workspace = true }
+elephc-builtins = { workspace = true }
+elephc-optimize = { workspace = true }
+elephc-types = { workspace = true }
+elephc-ir-lower = { workspace = true }
+elephc-codegen = { workspace = true }
+elephc-ir-passes = { workspace = true }
+elephc-core = { workspace = true }
+elephc-monitor = { workspace = true }
+elephc-abi = { workspace = true }
+elephc-ir = { workspace = true }
 elephc-chopper = { workspace = true }
 elephc-builtin-contract = { workspace = true }
 elephc-monitoring-contract = { workspace = true }
@@ -203,6 +216,7 @@ console = "0.15"
 # build them automatically. Without this, staticlibs are only built by `cargo
 # build` of the default-members, which a sharded nextest run does not perform.
 [dev-dependencies]
+ctor = "0.2"
 elephc-tls = { path = "crates/elephc-tls" }
 elephc-pdo = { path = "crates/elephc-pdo" }
 elephc-crypto = { path = "crates/elephc-crypto" }
@@ -217,7 +231,7 @@ elephc-image = { path = "crates/elephc-image" }
 elephc-web = { path = "crates/elephc-web" }
 elephc-magician = { path = "crates/elephc-magician" }
 elephc-curl = { path = "crates/elephc-curl" }
-elephc-tidy = { path = "crates/elephc-tidy" }
+elephc-tidy = { workspace = true }
 elephc-zip = { path = "crates/elephc-zip" }
 elephc-intl = { path = "crates/elephc-intl" }
 elephc-random = { path = "crates/elephc-random" }
@@ -317,6 +331,19 @@ opt-level = 3
 [workspace.dependencies]
 # The published crates, with the exact version of this release: a published compiler always
 # builds with the crates it was released with.
+elephc-codegen = { path = "crates/elephc-codegen", version = "=0.27.13" }
+elephc-ir-lower = { path = "crates/elephc-ir-lower", version = "=0.27.13" }
+elephc-types = { path = "crates/elephc-types", version = "=0.27.13" }
+elephc-optimize = { path = "crates/elephc-optimize", version = "=0.27.13" }
+elephc-builtins = { path = "crates/elephc-builtins", version = "=0.27.13" }
+elephc-preludes = { path = "crates/elephc-preludes", version = "=0.27.13" }
+elephc-codegen-support = { path = "crates/elephc-codegen-support", version = "=0.27.13" }
+elephc-ir-passes = { path = "crates/elephc-ir-passes", version = "=0.27.13" }
+elephc-resolver = { path = "crates/elephc-resolver", version = "=0.27.13" }
+elephc-core = { path = "crates/elephc-core", version = "=0.27.13" }
+elephc-monitor = { path = "crates/elephc-monitor", version = "=0.27.13" }
+elephc-abi = { path = "crates/elephc-abi", version = "=0.27.13" }
+elephc-ir = { path = "crates/elephc-ir", version = "=0.27.13" }
 elephc-builtin-contract = { path = "crates/elephc-builtin-contract", version = "=0.27.13" }
 elephc-chopper = { path = "crates/elephc-chopper", version = "=0.27.13" }
 elephc-generics = { path = "crates/elephc-generics", version = "=0.27.13" }
@@ -326,12 +353,8 @@ elephc-phar = { path = "crates/elephc-phar", version = "=0.27.13" }
 elephc-probe = { path = "crates/elephc-probe", version = "=0.27.13" }
 elephc-process-context = { path = "crates/elephc-process-context", version = "=0.27.13" }
 elephc-reference = { path = "crates/elephc-reference", version = "=0.27.13" }
-elephc-sysv = { path = "crates/elephc-sysv" }
-elephc-fileinfo = { path = "crates/elephc-fileinfo" }
-elephc-pgsql = { path = "crates/elephc-pgsql" }
 elephc-tidy = { path = "crates/elephc-tidy" }
 elephc-uri = { path = "crates/elephc-uri" }
-elephc-proc = { path = "crates/elephc-proc" }
 
 # The crates a maintainer has registered on crates.io: name reserved, and this repository's
 # release.yml set as trusted publisher. scripts/ci/check_published_crates.py fails when the
@@ -340,6 +363,19 @@ elephc-proc = { path = "crates/elephc-proc" }
 [workspace.metadata.crates-io]
 registered = [
     "elephc",
+    "elephc-codegen",
+    "elephc-ir-lower",
+    "elephc-types",
+    "elephc-optimize",
+    "elephc-builtins",
+    "elephc-preludes",
+    "elephc-codegen-support",
+    "elephc-resolver",
+    "elephc-ir-passes",
+    "elephc-core",
+    "elephc-monitor",
+    "elephc-abi",
+    "elephc-ir",
     "elephc-builtin-contract",
     "elephc-chopper",
     "elephc-generics",

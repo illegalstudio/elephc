@@ -2310,7 +2310,7 @@ jobs:
         run: python3 crates/elephc-image/tools/gen_image_api_stubs.py
 
       - name: Fail if regeneration changed tracked files
-        run: git diff --exit-code -- src/image_prelude.rs tests/codegen/image/
+        run: git diff --exit-code -- crates/elephc-preludes/src/image_prelude.rs tests/codegen/image/
 
       - name: Check extern/export symbol parity
         # Every `extern "elephc_image"` declaration in the prelude must have a
@@ -2318,7 +2318,7 @@ jobs:
         # use the symbol fail to link.
         run: python3 crates/elephc-image/tools/check_extern_exports.py
 
-  # `cargo publish --dry-run` for the compiler and the nine crates it publishes with: packages
+  # `cargo publish --dry-run` for the compiler and the registered crates it publishes with: packages
   # each one and builds it from its package alone, which is where a file read from outside the
   # published set, or a dependency without a version, first fails. Runs when the plan selects
   # it (see the `package` step); always reports success otherwise, so the gate stays simple.
@@ -2654,9 +2654,9 @@ jobs:
           bash scripts/ci/run_prebuilt_tests.sh 'binary(/^codegen_tests_/) and test(test_tokenizer_)'
           bash scripts/ci/run_prebuilt_tests.sh 'binary(/^codegen_tests_/) and test(=codegen::lfc::lfc_and_strict_php_eval_calls_do_not_leak_profiles)'
           bash scripts/ci/run_prebuilt_tests.sh 'binary_id(elephc::integration) and test(/^error_tests::/) and test(tokenizer_)'
-          bash scripts/ci/run_prebuilt_tests.sh 'package(=elephc) and kind(lib) and test(=ir_lower::tests::corpus::lowers_tokenizer_example_on_every_target)'
-          bash scripts/ci/run_prebuilt_tests.sh 'package(=elephc) and kind(lib) and test(=autoload::prelude_probe::tests::probe_detects_tokenizer_in_autoloaded_classes)'
-          bash scripts/ci/run_prebuilt_tests.sh 'package(=elephc) and kind(lib) and test(=ir_lower::tests::string_offset_lifetime::string_offset_lifetime_stabilizes_views_on_all_targets)'
+          bash scripts/ci/run_prebuilt_tests.sh 'package(=elephc) and kind(lib) and test(=ir_lower_oracle_tests::corpus::lowers_tokenizer_example_on_every_target)'
+          bash scripts/ci/run_prebuilt_tests.sh 'package(=elephc) and kind(lib) and test(=autoload_prelude_probe_tests::probe_detects_tokenizer_in_autoloaded_classes)'
+          bash scripts/ci/run_prebuilt_tests.sh 'package(=elephc) and kind(lib) and test(=ir_lower_oracle_tests::string_offset_lifetime::string_offset_lifetime_stabilizes_views_on_all_targets)'
           bash scripts/ci/run_prebuilt_tests.sh 'binary(=embedder_stack_tests) and test(=prelude_injection_survives_the_nesting_limit_on_a_small_embedder_stack)'
 
       - name: Audit consumer compilation
@@ -2819,11 +2819,13 @@ jobs:
       - name: Cross-backend parity with the curl surface published
         run: bash scripts/ci/run_prebuilt_tests.sh 'binary_id(elephc::integration) and test(/^builtin_parity_tests::/)'
 
-      # The compiler-side half: `builtins::parity_tests` compares every
-      # prelude-provided contract with the PHP declaration its injected prelude
-      # actually ships, which is the only AOT signature a prelude route has.
+      # The compiler-side half: `builtins_parity_oracle_tests` (relocated from
+      # `builtins::parity_tests` when the builtins hub moved to `elephc-builtins`,
+      # split step 69) compares every prelude-provided contract with the PHP
+      # declaration its injected prelude actually ships, which is the only AOT
+      # signature a prelude route has.
       - name: Compiler prelude parity with the curl surface published
-        run: bash scripts/ci/run_prebuilt_tests.sh 'package(=elephc) and kind(lib) and test(builtins::parity_tests)'
+        run: bash scripts/ci/run_prebuilt_tests.sh 'package(=elephc) and kind(lib) and test(builtins_parity_oracle_tests)'
 
       - name: Audit consumer compilation
         if: always()
@@ -2871,7 +2873,7 @@ jobs:
           attempt: ${{ needs.build-release-frame.outputs.artifact-attempt }}
 
       - name: Check undersized frame rejection in release mode
-        run: bash scripts/ci/run_prebuilt_tests.sh 'package(=elephc) and kind(lib) and test(test_emit_frame_)'
+        run: bash scripts/ci/run_prebuilt_tests.sh 'package(=elephc-abi) and kind(lib) and test(test_emit_frame_)'
 
       - name: Audit consumer compilation
         if: always()

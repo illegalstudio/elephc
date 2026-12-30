@@ -63,7 +63,7 @@ def _find_repo_root(start):
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = _find_repo_root(HERE)
-PRELUDE = os.path.join(ROOT, "src", "image_prelude.rs")
+PRELUDE = os.path.join(ROOT, "crates", "elephc-preludes", "src", "image_prelude.rs")
 SPEC_FILE = os.path.join(HERE, "api_spec.json")
 
 # Each class: (class_name, exception class, instance-ctor php expr used by the

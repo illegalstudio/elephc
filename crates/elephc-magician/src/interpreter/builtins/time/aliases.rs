@@ -15,7 +15,7 @@
 
 use super::*;
 
-#[path = "../../../../../../src/list_id_prelude/table.rs"]
+#[path = "../../../../../../crates/elephc-preludes/src/list_id_prelude/table.rs"]
 mod timezone_identifier_table;
 
 const EVAL_TZ_VERSION: &str =

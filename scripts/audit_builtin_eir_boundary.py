@@ -180,10 +180,13 @@ def source_files_with_tests() -> list[tuple[str, str]]:
     for root in (REPO / "tests", REPO / "crates" / "elephc-magician" / "src"):
         if root.exists():
             paths.update(path for path in root.rglob("*") if path.suffix in SOURCE_SUFFIXES)
-    for path in (REPO / "src").rglob("*.rs"):
-        source = read(path)
-        if "#[test]" in source or "#[cfg(test)]" in source:
-            paths.add(path)
+    for base in (REPO / "src", REPO / "crates"):
+        if not base.exists():
+            continue
+        for path in base.rglob("*.rs"):
+            source = read(path)
+            if "#[test]" in source or "#[cfg(test)]" in source:
+                paths.add(path)
     return [(str(path.relative_to(REPO)), read(path)) for path in sorted(paths)]
 
 
@@ -207,7 +210,7 @@ def build_test_index(
 
 def eir_op_names() -> set[str]:
     """Return normalized EIR opcode spellings for mechanical strategy classification."""
-    source = read(REPO / "src" / "ir" / "instr.rs")
+    source = read(REPO / "crates" / "elephc-ir" / "src" / "instr.rs")
     match = re.search(r"pub enum Op\s*\{(.*?)\n\}", source, re.DOTALL)
     if match is None:
         return set()
@@ -449,7 +452,7 @@ def target_architecture_errors(inventory: dict[str, Any]) -> list[str]:
     forbidden_builtins = re.compile(
         r"crate::codegen|FunctionContext|CodegenIrError|crate::ir::Instruction|\bir::Instruction\b"
     )
-    for path in sorted((REPO / "src" / "builtins").rglob("*.rs")):
+    for path in sorted((REPO / "crates" / "elephc-builtins" / "src").rglob("*.rs")):
         for line_number, line in enumerate(read(path).splitlines(), start=1):
             if not line.lstrip().startswith("//") and forbidden_builtins.search(line):
                 errors.append(f"{path.relative_to(REPO)}:{line_number}: backend dependency")
@@ -460,33 +463,34 @@ def target_architecture_errors(inventory: dict[str, Any]) -> list[str]:
                     f"{path.relative_to(REPO)}:{line_number}: checker-side requirement mutation"
                 )
 
-    for path in sorted((REPO / "src").rglob("*.rs")):
+    src_paths = sorted((REPO / "src").rglob("*.rs")) + sorted((REPO / "crates").rglob("*.rs"))
+    for path in src_paths:
         source = read(path)
         if re.search(r"\bOp::BuiltinCall\b|\bBuiltinCall\b", source):
             errors.append(f"{path.relative_to(REPO)}: opaque builtin EIR opcode remains")
 
     required_absences = {
-        "src/ir/instr.rs": [r"\bBuiltinCall\b"],
-        "src/types/signatures.rs": [r"\blegacy_builtin_call_sig\b"],
-        "src/ir_lower/effects_lookup.rs": [r"fn builtin_effects\s*\("],
-        "src/codegen_support/callable_dispatch.rs": [r"fn runtime_builtin_name_supported\s*\("],
-        "src/codegen/lower_inst.rs": [r"match\s+php_symbol_key\s*\(\s*name"],
-        "src/builtins/spec.rs": [
+        "crates/elephc-ir/src/instr.rs": [r"\bBuiltinCall\b"],
+        "crates/elephc-core/src/signatures.rs": [r"\blegacy_builtin_call_sig\b"],
+        "crates/elephc-ir-lower/src/effects_lookup.rs": [r"fn builtin_effects\s*\("],
+        "crates/elephc-codegen-support/src/callable_dispatch.rs": [r"fn runtime_builtin_name_supported\s*\("],
+        "crates/elephc-codegen/src/lower_inst.rs": [r"match\s+php_symbol_key\s*\(\s*name"],
+        "crates/elephc-builtins/src/spec.rs": [
             r"pub\s+returns_fresh_storage\s*:",
             r"pub\s+returns_independent_storage\s*:",
             r"pub\s+check\s*:",
             r"pub\s+lazy_check\s*:",
             r"\*_builtin_return_type",
         ],
-        "src/types/checker/builtins/mod.rs": [r"legacy per-area dispatch"],
-        "src/types/checker/builtins/catalog.rs": [r"legacy static list", r"legacy catalog"],
-        "src/ir_lower/expr/mod.rs": [
+        "crates/elephc-builtins/src/checker_builtins/mod.rs": [r"legacy per-area dispatch"],
+        "crates/elephc-builtins/src/checker_builtins/catalog.rs": [r"legacy static list", r"legacy catalog"],
+        "crates/elephc-ir-lower/src/expr/mod.rs": [
             r"fn\s+builtin_return_type_override\s*\(",
             r'"count"\s*=>\s*lower_count_args',
             r'"date"\s*=>\s*lower_date_args',
             r'"json_decode"\s*=>\s*lower_json_decode_args',
         ],
-        "src/ir/runtime_call.rs": [r"enforced_arity_bounds\s*\(\s*target\.as_eir"],
+        "crates/elephc-ir/src/runtime_call.rs": [r"enforced_arity_bounds\s*\(\s*target\.as_eir"],
     }
     for relative, patterns in required_absences.items():
         source = read(REPO / relative)
@@ -530,7 +534,7 @@ def target_architecture_errors(inventory: dict[str, Any]) -> list[str]:
     # unknown runtime function" for a variant that is perfectly well mapped
     # (measured on RuntimeFnId::CurlSetoptUnsupportedWarning and
     # RuntimeFnId::CurlMultiSetoptUnsupportedWarning).
-    target_source = read(REPO / "src" / "ir" / "runtime_fn.rs")
+    target_source = read(REPO / "crates" / "elephc-ir" / "src" / "runtime_fn.rs")
     builtin_target_variants = dict(
         re.findall(r'RuntimeFnId::([A-Za-z0-9_]+)\s*=>\s*\{?\s*"([^"]+)"', target_source)
     )
@@ -538,25 +542,25 @@ def target_architecture_errors(inventory: dict[str, Any]) -> list[str]:
     builtin_backend_source = "\n".join(
         read(path)
         for path in sorted(
-            (REPO / "src" / "codegen" / "lower_inst" / "runtime_functions").glob("group_*.rs")
+            (REPO / "crates" / "elephc-codegen" / "src" / "lower_inst" / "runtime_functions").glob("group_*.rs")
         )
     )
-    unary_source = read(REPO / "src" / "ir" / "runtime_call.rs")
+    unary_source = read(REPO / "crates" / "elephc-ir" / "src" / "runtime_call.rs")
     unary_variants = dict(
         re.findall(r'UnaryStringRuntime::([A-Za-z0-9_]+)\s*=>\s*\{?\s*"([^"]+)"', unary_source)
     )
     unary_variant_by_name = {name: variant for variant, name in unary_variants.items()}
-    unary_backend_source = read(REPO / "src" / "codegen" / "lower_inst" / "runtime_calls.rs")
-    pcntl_source = read(REPO / "src" / "ir" / "pcntl_runtime.rs")
+    unary_backend_source = read(REPO / "crates" / "elephc-codegen" / "src" / "lower_inst" / "runtime_calls.rs")
+    pcntl_source = read(REPO / "crates" / "elephc-ir" / "src" / "pcntl_runtime.rs")
     pcntl_variants = dict(
         re.findall(r'Self::([A-Za-z0-9_]+)\s*=>\s*"([^"]+)"', function_body(pcntl_source, "as_eir"))
     )
     pcntl_variant_by_name = {name: variant for variant, name in pcntl_variants.items()}
     pcntl_backend_source = read(
-        REPO / "src" / "codegen" / "lower_inst" / "builtins" / "pcntl.rs"
+        REPO / "crates" / "elephc-codegen" / "src" / "lower_inst" / "builtins" / "pcntl.rs"
     )
     builtin_semantics_source = "\n".join(
-        read(path) for path in sorted((REPO / "src" / "builtins").rglob("*.rs"))
+        read(path) for path in sorted((REPO / "crates" / "elephc-builtins" / "src").rglob("*.rs"))
     )
     referenced_runtime_variants = set(
         re.findall(r"RuntimeFnId::([A-Za-z0-9_]+)", builtin_semantics_source)

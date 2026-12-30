@@ -1,0 +1,49 @@
+//! Purpose:
+//! Home of the PHP `array_diff` builtin: its single-source registry declaration and semantic target.
+//!
+//! Called from:
+//! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::registry`.
+//!
+//! Key details:
+//! - The PHP golden signature is `variadic(&["array"], "arrays")` (one regular `array`
+//!   param plus a variadic `arrays`). The legacy CHECK arm required exactly 2 arguments,
+//!   so `min_args: 2, max_args: 2` reproduce that enforcement in `check_arity` only;
+//!   `function_sig` and the parity gate keep the variadic shape from the golden.
+//! - `check` reproduces the legacy rule: the first argument must be an indexed or
+//!   associative array, and the result preserves that first-operand type. A check hook
+//!   is required because the return type depends on the inferred first-argument type.
+
+use crate::spec::BuiltinCheckCtx;
+use elephc_core::errors::CompileError;
+use elephc_core::value_model::PhpType;
+
+builtin! {
+    contract: "array_diff",
+    check: check,
+    semantics: crate::semantics::runtime_fn_semantics(
+        elephc_ir::RuntimeFnId::ArrayDiff,
+    ),
+}
+
+/// Validates the first argument is an array and returns its (preserved) type.
+///
+/// Arity (exactly 2 args) is pre-validated by `check_arity`. The first argument is
+/// re-inferred here to drive the return type; the registry already inferred every
+/// argument once for side effects. The result preserves the first-operand array shape.
+fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
+    let ty1 = cx.checker.infer_type(&cx.args[0], cx.env)?;
+    let ty1 = crate::checker_builtins::hash_view_of_exact_array(&cx.args[0], ty1, false);
+    match ty1.codegen_repr() {
+        // `array_diff` preserves the first array's keys, and an indexed source can remove a
+        // prefix. The result is an integer-keyed hash, not a dense packed array.
+        PhpType::Array(value) => Ok(PhpType::AssocArray {
+            key: Box::new(PhpType::Int),
+            value,
+        }),
+        PhpType::AssocArray { .. } => Ok(ty1),
+        _ => Err(CompileError::new(
+            cx.span,
+            &format!("{}() first argument must be array", cx.name),
+        )),
+    }
+}

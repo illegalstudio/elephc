@@ -44,7 +44,7 @@ echo $w->tz->getName();
 /// Reads `(lower-cased key, canonical name)` pairs from the embedded timezone table's source,
 /// so the expected values of the lookup tests come from the table and not from the code under test.
 fn canonical_zone_pairs() -> Vec<(String, String)> {
-    let source = include_str!("../../../src/types/checker/builtin_types/timezone_ids.rs");
+    let source = include_str!("../../../crates/elephc-preludes/src/builtin_type_bodies/timezone_ids.rs");
     let start = source
         .find("TIMEZONE_CANONICAL_NAMES: &[(&str, &str)] = &[")
         .expect("canonical table declaration");

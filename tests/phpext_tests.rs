@@ -10,6 +10,8 @@
 //! - SDK-only registration tests and compiled-function tests exercise separate guarantees.
 //! - Every fixture owns one private directory and removes it on success or panic.
 
+#[path = "support/hooks_ctor.rs"]
+mod hooks_ctor;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

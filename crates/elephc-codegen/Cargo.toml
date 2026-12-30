@@ -1,0 +1,27 @@
+[package]
+name = "elephc-codegen"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "EIR-to-native code generation of the elephc compiler"
+
+[dependencies]
+elephc-core = { workspace = true }
+elephc-chopper = { workspace = true }
+elephc-preludes = { workspace = true }
+elephc-resolver = { workspace = true }
+elephc-types = { workspace = true }
+elephc-builtins = { workspace = true }
+elephc-optimize = { workspace = true }
+elephc-ir = { workspace = true }
+elephc-ir-lower = { workspace = true }
+elephc-ir-passes = { workspace = true }
+elephc-codegen-support = { workspace = true }
+elephc-abi = { workspace = true }
+elephc-pcntl = { workspace = true }
+elephc-builtin-contract = { workspace = true }
+
+[dev-dependencies]
+ctor = "0.2"

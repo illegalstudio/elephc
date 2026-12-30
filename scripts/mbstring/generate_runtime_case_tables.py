@@ -14,7 +14,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "crates/elephc-mbstring/src/unicode/data"
-OUTPUT = ROOT / "src/codegen_support/runtime/data/mb_case"
+OUTPUT = ROOT / "crates/elephc-codegen-support/src/runtime/data/mb_case"
 CASE_TABLES = ("upper", "lower", "title", "fold")
 PROPERTY_TABLES = ("cased", "case_ignorable")
 SPECIAL = 0x80000000

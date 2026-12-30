@@ -8,6 +8,7 @@
 //! - Instructions use the host target dialect and fail through each fixture's common label.
 //! - The directory guard removes only the test-owned isolated artifacts.
 
+use elephc::codegen_support::platform::TargetToolchain;
 use crate::support::*;
 
 /// Removes only this fixture's unique directory, including on assertion failure.

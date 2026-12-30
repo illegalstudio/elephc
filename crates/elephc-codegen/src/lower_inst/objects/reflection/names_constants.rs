@@ -1,0 +1,589 @@
+//! Purpose:
+//! Class-like names, constant evaluation, and empty metadata construction.
+//!
+//! Called from:
+//! - `crate::lower_inst::objects::reflection`.
+//!
+//! Key details:
+//! - Preserves compile-time metadata, target-aware object layout, and ownership.
+//! - Numeric operators delegate to the shared PHP-equivalent arithmetic folder.
+
+use super::*;
+
+#[cfg(test)]
+#[path = "interface_method_names_tests.rs"]
+pub mod interface_method_names_tests;
+
+/// Returns the `__construct` member object metadata when the reflected class-like symbol has one.
+pub fn reflection_constructor_member(
+    method_members: &[ReflectionListedMember],
+) -> Option<ReflectionListedMember> {
+    method_members
+        .iter()
+        .find(|member| php_symbol_key(&member.name) == "__construct")
+        .cloned()
+}
+
+/// Returns the `__construct` member a class inherits from an ancestor that declares it PRIVATE.
+///
+/// A private method is not inherited, so the descendant's own method list — which is what
+/// `getMethods()` and `method_exists()` answer from, and which PHP also reports as empty here —
+/// carries no `__construct`. PHP's `getConstructor()` nevertheless returns a `ReflectionMethod`
+/// on the DECLARING class, and `isInstantiable()` is `false` because that constructor is not
+/// public. Both were wrong without this fallback: `getConstructor()` answered `null` and
+/// `isInstantiable()` answered `true` (issue #869).
+///
+/// Built from the OWNER's `ClassInfo`, so the member's declaring class, visibility flags,
+/// parameters and source lines are the ancestor's, exactly as PHP reports them. Returns `None`
+/// for a class with no constructor anywhere in its chain, and for one whose own list already
+/// carried the entry — that caller checks first.
+pub fn inherited_private_constructor_member(
+    ctx: &FunctionContext<'_>,
+    class_name: &str,
+) -> Result<Option<ReflectionListedMember>> {
+    let Some((owner_name, owner_info)) =
+        elephc_types::constructor_owner(&ctx.module.class_infos, class_name)
+    else {
+        return Ok(None);
+    };
+    if php_symbol_key(owner_name) == php_symbol_key(class_name) {
+        return Ok(None);
+    }
+    // The failure is PROPAGATED, not swallowed into `None`. Building a member resolves the
+    // owner's prototype and parameter defaults, and either can fail; answering "no constructor"
+    // instead would turn a real metadata error into a silently wrong `isInstantiable() == true`,
+    // where the ordinary method-member path reports it. `?` here matches that path.
+    reflection_class_method_member(ctx, owner_name, owner_info, "__construct")
+}
+
+/// Builds common ReflectionMethod/ReflectionProperty predicate flags.
+pub fn reflection_member_flags(
+    is_static: bool,
+    visibility: &Visibility,
+    is_final: bool,
+    is_abstract: bool,
+    is_readonly: bool,
+    is_promoted: bool,
+) -> ReflectionMemberFlags {
+    ReflectionMemberFlags {
+        is_static,
+        is_public: visibility == &Visibility::Public,
+        is_protected: visibility == &Visibility::Protected,
+        is_private: visibility == &Visibility::Private,
+        is_final,
+        is_abstract,
+        is_readonly,
+        is_promoted,
+        is_virtual: false,
+        is_inherited: false,
+    }
+}
+
+/// Returns interface method keys in PHP declaration order, followed by inherited methods.
+pub fn reflection_interface_method_names(
+    ctx: &FunctionContext<'_>,
+    interface_name: &str,
+) -> Vec<String> {
+    let Some(interface_name) = resolve_reflection_interface(ctx, interface_name) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut visited = std::collections::HashSet::new();
+    collect_reflection_interface_method_names(
+        &ctx.module.interface_infos, interface_name, &mut names, &mut seen, &mut visited,
+    );
+    names
+}
+
+/// Visits each interface once, preserving depth-first declaration order across shared ancestors.
+fn collect_reflection_interface_method_names(
+    interfaces: &std::collections::HashMap<String, InterfaceInfo>,
+    interface_name: &str,
+    names: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+    visited: &mut std::collections::HashSet<String>,
+) {
+    if !visited.insert(php_symbol_key(interface_name.trim_start_matches('\\'))) {
+        return;
+    }
+    let Some(info) = interfaces.get(interface_name) else {
+        return;
+    };
+    push_unique_method_names(info.method_decls.iter().map(|method| &method.name), names, seen);
+    for parent in &info.parents {
+        collect_reflection_interface_method_names(interfaces, parent, names, seen, visited);
+    }
+    // Injected interfaces can carry signatures without source declarations.
+    push_unique_method_names(info.method_order.iter(), names, seen);
+    push_unique_method_names(info.static_method_order.iter(), names, seen);
+    let mut remaining = info.methods.keys().chain(info.static_methods.keys()).collect::<Vec<_>>();
+    remaining.sort_unstable();
+    push_unique_method_names(remaining.into_iter(), names, seen);
+}
+
+/// Returns PHP case-sensitive property names declared by an interface and its parents.
+pub fn reflection_interface_property_names(
+    ctx: &FunctionContext<'_>,
+    interface_name: &str,
+) -> Vec<String> {
+    let Some(interface_name) = resolve_reflection_interface(ctx, interface_name) else {
+        return Vec::new();
+    };
+    let Some(info) = ctx.module.interface_infos.get(interface_name) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for property in info.properties.keys() {
+        push_unique_property_name(property, &mut names, &mut seen);
+    }
+    names
+}
+
+/// Returns PHP case-sensitive constant names declared by an interface and its parents.
+pub fn reflection_interface_constant_names(
+    ctx: &FunctionContext<'_>,
+    interface_name: &str,
+) -> Vec<String> {
+    let Some(interface_name) = resolve_reflection_interface(ctx, interface_name) else {
+        return Vec::new();
+    };
+    let Some(info) = ctx.module.interface_infos.get(interface_name) else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for constant in declared_then_remaining(&info.constant_order, info.constants.keys()) {
+        push_unique_constant_name(constant, &mut names, &mut seen);
+    }
+    names
+}
+
+/// Returns PHP case-insensitive direct method names declared by a trait.
+pub fn reflection_trait_method_names(ctx: &FunctionContext<'_>, trait_name: &str) -> Vec<String> {
+    ctx.module
+        .declared_trait_method_names
+        .get(trait_name)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Returns PHP case-sensitive direct property names declared by a trait.
+pub fn reflection_trait_property_names(ctx: &FunctionContext<'_>, trait_name: &str) -> Vec<String> {
+    ctx.module
+        .declared_trait_property_names
+        .get(trait_name)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Returns PHP case-sensitive direct constant names declared by a trait.
+pub fn reflection_trait_constant_names(ctx: &FunctionContext<'_>, trait_name: &str) -> Vec<String> {
+    ctx.module
+        .declared_trait_constant_names
+        .get(trait_name)
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// Appends lower-case method names while preserving first-seen order.
+pub fn push_unique_method_names<'a>(
+    method_names: impl Iterator<Item = &'a String>,
+    names: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    for method_name in method_names {
+        let key = php_symbol_key(method_name);
+        if seen.insert(key.clone()) {
+            names.push(key);
+        }
+    }
+}
+
+/// Appends one case-sensitive property name while preserving first-seen order.
+pub fn push_unique_property_name(
+    property_name: &str,
+    names: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    if seen.insert(property_name.to_string()) {
+        names.push(property_name.to_string());
+    }
+}
+
+/// Appends one case-sensitive class constant name while preserving first-seen order.
+pub fn push_unique_constant_name(
+    constant_name: &str,
+    names: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    if seen.insert(constant_name.to_string()) {
+        names.push(constant_name.to_string());
+    }
+}
+
+/// Appends one constant metadata member while preserving first-seen order.
+pub fn push_unique_constant_member(
+    constant_name: &str,
+    value: ReflectionConstantValue,
+    members: &mut Vec<ReflectionConstantMember>,
+    seen: &mut std::collections::HashSet<String>,
+) {
+    if seen.insert(constant_name.to_string()) {
+        members.push(ReflectionConstantMember {
+            name: constant_name.to_string(),
+            value,
+        });
+    }
+}
+
+/// Evaluates one class/interface/trait constant expression for static Reflection metadata.
+pub fn reflection_constant_value(
+    ctx: &FunctionContext<'_>,
+    current_class: &str,
+    current_info: Option<&elephc_types::ClassInfo>,
+    expr: &Expr,
+    depth: usize,
+) -> Result<ReflectionConstantValue> {
+    if depth > 16 {
+        return Err(CodegenIrError::unsupported(
+            "deep recursive ReflectionClass constant metadata",
+        ));
+    }
+    match &expr.kind {
+        ExprKind::IntLiteral(value) => Ok(ReflectionConstantValue::Int(*value)),
+        ExprKind::BoolLiteral(value) => Ok(ReflectionConstantValue::Bool(*value)),
+        ExprKind::FloatLiteral(value) => Ok(ReflectionConstantValue::Float(*value)),
+        ExprKind::StringLiteral(value) => Ok(ReflectionConstantValue::Str(value.clone())),
+        ExprKind::Null => Ok(ReflectionConstantValue::Null),
+        ExprKind::Negate(inner) => {
+            match reflection_constant_value(ctx, current_class, current_info, inner, depth + 1)? {
+                ReflectionConstantValue::Int(value) => Ok(value.checked_neg()
+                    .map(ReflectionConstantValue::Int)
+                    .unwrap_or_else(|| ReflectionConstantValue::Float(-(value as f64)))),
+                ReflectionConstantValue::Float(value) => Ok(ReflectionConstantValue::Float(-value)),
+                other => Err(unsupported_reflection_constant_value(other)),
+            }
+        }
+        ExprKind::BinaryOp { left, op, right } => reflection_binary_constant_value(
+            ctx,
+            current_class,
+            current_info,
+            left,
+            op,
+            right,
+            depth + 1,
+        ).or_else(|error| super::constant_resolved::reflection_resolved_constant_value(
+            ctx, current_class, expr,
+        ).ok_or(error)),
+        ExprKind::ClassConstant { receiver } => {
+            let class_name =
+                reflection_static_receiver_name(current_class, current_info, receiver)?;
+            Ok(ReflectionConstantValue::Str(elephc_chopper::syntax::names::class_name_literal(&class_name)))
+        }
+        ExprKind::ScopedConstantAccess { receiver, name } => reflection_scoped_constant_value(
+            ctx,
+            current_class,
+            current_info,
+            receiver,
+            name,
+            depth + 1,
+        ),
+        ExprKind::ConstRef(name) => {
+            reflection_global_constant_value(ctx, name, expr.span, depth)
+        }
+        ExprKind::ArrayLiteral(elements) => {
+            // A bare list may carry spread elements, which the parser leaves as `...source`
+            // expressions; normalize to the entry list and share the entry fold.
+            let entries: Vec<elephc_chopper::syntax::parser::ast::ArrayEntry> = elements
+                .iter()
+                .map(|element| match &element.kind {
+                    ExprKind::Spread(_) => {
+                        elephc_chopper::syntax::parser::ast::ArrayEntry::Spread(element.clone())
+                    }
+                    _ => elephc_chopper::syntax::parser::ast::ArrayEntry::Value(element.clone()),
+                })
+                .collect();
+            reflection_constant_array_entries_fold(
+                ctx,
+                current_class,
+                current_info,
+                &entries,
+                depth,
+            )
+        }
+        ExprKind::ArrayLiteralAssoc(pairs) => {
+            let entries: Vec<elephc_chopper::syntax::parser::ast::ArrayEntry> = pairs
+                .iter()
+                .map(|(key, value)| {
+                    elephc_chopper::syntax::parser::ast::ArrayEntry::Keyed(key.clone(), value.clone())
+                })
+                .collect();
+            reflection_constant_array_entries_fold(
+                ctx,
+                current_class,
+                current_info,
+                &entries,
+                depth,
+            )
+        }
+        ExprKind::ArrayLiteralMixed(entries) => {
+            reflection_constant_array_entries_fold(
+                ctx,
+                current_class,
+                current_info,
+                entries,
+                depth,
+            )
+        }
+        // Projections, branch selectors and coalescing share the property-default folder.
+        other => super::constant_resolved::reflection_resolved_constant_value(ctx, current_class, expr)
+            .ok_or_else(|| CodegenIrError::unsupported(format!(
+                "ReflectionClass constant metadata expression {:?}",
+                other
+            ))),
+    }
+}
+
+/// Evaluates one supported binary operator in a static Reflection constant expression.
+pub fn reflection_binary_constant_value(
+    ctx: &FunctionContext<'_>,
+    current_class: &str,
+    current_info: Option<&elephc_types::ClassInfo>,
+    left: &Expr,
+    op: &BinOp,
+    right: &Expr,
+    depth: usize,
+) -> Result<ReflectionConstantValue> {
+    let span = left.span;
+    let left = reflection_constant_value(ctx, current_class, current_info, left, depth)?;
+    let right = reflection_constant_value(ctx, current_class, current_info, right, depth)?;
+    match (&left, op, &right) {
+        (
+            ReflectionConstantValue::Str(left),
+            BinOp::Concat,
+            ReflectionConstantValue::Str(right),
+        ) => Ok(ReflectionConstantValue::Str(format!("{}{}", left, right))),
+        (
+            left,
+            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod | BinOp::Pow,
+            right,
+        ) => super::constant_arithmetic::reflection_numeric_binary_constant_value(
+            left, op, right, span,
+        ).ok_or_else(|| {
+            CodegenIrError::unsupported(format!(
+                "ReflectionClass constant metadata binary value {:?} {:?}",
+                reflection_constant_value_kind(left),
+                reflection_constant_value_kind(right)
+            ))
+        }),
+        (left, _, right) => Err(CodegenIrError::unsupported(format!(
+            "ReflectionClass constant metadata binary value {:?} {:?}",
+            reflection_constant_value_kind(left),
+            reflection_constant_value_kind(right)
+        ))),
+    }
+}
+
+/// Resolves and evaluates one scoped class/interface/trait constant value.
+pub fn reflection_scoped_constant_value(
+    ctx: &FunctionContext<'_>,
+    current_class: &str,
+    current_info: Option<&elephc_types::ClassInfo>,
+    receiver: &StaticReceiver,
+    constant_name: &str,
+    depth: usize,
+) -> Result<ReflectionConstantValue> {
+    let class_name = reflection_static_receiver_name(current_class, current_info, receiver)?;
+    if let Some((resolved_name, info)) = resolve_reflection_class(ctx, &class_name) {
+        if let Some(value_expr) = info.constants.get(constant_name) {
+            return reflection_constant_value(ctx, resolved_name, Some(info), value_expr, depth);
+        }
+        for interface_name in &info.interfaces {
+            if let Some(value_expr) =
+                reflection_interface_constant_expr(ctx, interface_name, constant_name)
+            {
+                return reflection_constant_value(ctx, interface_name, None, &value_expr, depth);
+            }
+        }
+    }
+    if let Some(interface_name) = resolve_reflection_interface(ctx, &class_name) {
+        if let Some(value_expr) =
+            reflection_interface_constant_expr(ctx, interface_name, constant_name)
+        {
+            return reflection_constant_value(ctx, interface_name, None, &value_expr, depth);
+        }
+    }
+    if let Some(trait_name) = resolve_reflection_trait(ctx, &class_name) {
+        if let Some(value_expr) = ctx
+            .module
+            .declared_trait_constants
+            .get(trait_name)
+            .and_then(|constants| constants.get(constant_name))
+        {
+            return reflection_constant_value(ctx, trait_name, None, value_expr, depth);
+        }
+    }
+    if ctx
+        .module
+        .enum_infos
+        .get(&class_name)
+        .is_some_and(|info| info.cases.iter().any(|case| case.name == constant_name))
+    {
+        return Ok(ReflectionConstantValue::EnumCase {
+            enum_name: class_name,
+            case_name: constant_name.to_string(),
+        });
+    }
+    Err(CodegenIrError::unsupported(format!(
+        "ReflectionClass constant metadata for {}::{}",
+        current_class, constant_name
+    )))
+}
+
+/// Resolves and evaluates one global constant reference for static Reflection metadata.
+///
+/// The stored table carries no span of its own, so the synthesized expression takes
+/// `span`, the reference site. Nested expressions inside the stored kind keep their
+/// definition-site spans; only failures attributed to the top-level expression point at
+/// the reference.
+pub fn reflection_global_constant_value(
+    ctx: &FunctionContext<'_>,
+    name: &elephc_chopper::syntax::names::Name,
+    span: elephc_chopper::syntax::span::Span,
+    depth: usize,
+) -> Result<ReflectionConstantValue> {
+    let expr_kind = ctx
+        .module
+        .global_constants
+        .get(name.as_str())
+        .or_else(|| ctx.module.global_constants.get(name.as_str().trim_start_matches('\\')))
+        .map(|(expr_kind, _)| expr_kind.clone())
+        .ok_or_else(|| {
+            CodegenIrError::unsupported(format!(
+                "ReflectionClass constant metadata for global constant {}",
+                name.as_str().trim_start_matches('\\')
+            ))
+        })?;
+    let expr = elephc_chopper::syntax::parser::ast::Expr::new(expr_kind, span);
+    reflection_constant_value(ctx, "", None, &expr, depth + 1)
+}
+
+/// Returns an interface constant expression, including inherited parent interfaces.
+pub fn reflection_interface_constant_expr(
+    ctx: &FunctionContext<'_>,
+    interface_name: &str,
+    constant_name: &str,
+) -> Option<Expr> {
+    let mut visited = std::collections::HashSet::new();
+    let mut queue = vec![interface_name.to_string()];
+    while let Some(name) = queue.pop() {
+        if !visited.insert(name.clone()) {
+            continue;
+        }
+        if let Some(info) = ctx.module.interface_infos.get(&name) {
+            if let Some(value) = info.constants.get(constant_name) {
+                return Some(value.clone());
+            }
+            queue.extend(info.parents.iter().cloned());
+        }
+    }
+    None
+}
+
+/// Resolves a static receiver against the current reflected declaration.
+pub fn reflection_static_receiver_name(
+    current_class: &str,
+    current_info: Option<&elephc_types::ClassInfo>,
+    receiver: &StaticReceiver,
+) -> Result<String> {
+    // A receiver written `Box<int>::of()` names `Box` until instantiation renames
+    // it, and this pass can run on a generic function's template body — which is
+    // walked and then stripped, never instantiated.
+    let receiver = &receiver.written_class_receiver();
+    match receiver {
+        // A generic receiver is instantiated into an ordinary named one before type checking;
+        // a template has no class to reach through.
+        StaticReceiver::Generic(_) => unreachable!(
+            "StaticReceiver::Generic must be instantiated by generics::classes"
+        ),
+        StaticReceiver::Dynamic(_) => Err(CodegenIrError::unsupported(
+            "dynamic class receiver in reflection constant metadata",
+        )),
+        StaticReceiver::Named(name) => Ok(name.as_str().trim_start_matches('\\').to_string()),
+        StaticReceiver::Self_ | StaticReceiver::Static => Ok(current_class.to_string()),
+        StaticReceiver::Parent => current_info
+            .and_then(|info| info.parent.clone())
+            .ok_or_else(|| {
+                CodegenIrError::unsupported(format!(
+                    "ReflectionClass constant metadata parent receiver in {}",
+                    current_class
+                ))
+            }),
+    }
+}
+
+/// Returns a small label for unsupported constant-value diagnostics.
+pub fn reflection_constant_value_kind(value: &ReflectionConstantValue) -> &'static str {
+    match value {
+        ReflectionConstantValue::Int(_) => "int",
+        ReflectionConstantValue::Bool(_) => "bool",
+        ReflectionConstantValue::Float(_) => "float",
+        ReflectionConstantValue::Str(_) => "string",
+        ReflectionConstantValue::Null => "null",
+        ReflectionConstantValue::EnumCase { .. } => "enum-case",
+        ReflectionConstantValue::Evaluated { value, .. } => reflection_constant_value_kind(value),
+        ReflectionConstantValue::Array(_) => "array",
+        ReflectionConstantValue::AssocArray(_) => "assoc-array",
+    }
+}
+
+/// Reports an unsupported unary constant value while avoiding large debug output.
+pub fn unsupported_reflection_constant_value(value: ReflectionConstantValue) -> CodegenIrError {
+    CodegenIrError::unsupported(format!(
+        "ReflectionClass constant metadata unary value {}",
+        reflection_constant_value_kind(&value)
+    ))
+}
+
+/// Looks up class-constant metadata by PHP-style class name and case-sensitive constant name.
+pub fn resolve_reflection_class_constant<'a>(
+    ctx: &'a FunctionContext<'_>,
+    class_name: &str,
+    constant_name: &str,
+) -> Option<(&'a str, &'a elephc_types::ClassInfo)> {
+    let (resolved_name, info) = resolve_reflection_class(ctx, class_name)?;
+    if info.constants.contains_key(constant_name) {
+        return Some((resolved_name, info));
+    }
+    let parent = info.parent.as_deref()?;
+    resolve_reflection_class_constant(ctx, parent, constant_name)
+}
+
+/// Looks up enum-case metadata by PHP-style enum name and case-sensitive case name.
+pub fn resolve_reflection_enum_case<'a>(
+    ctx: &'a FunctionContext<'_>,
+    enum_name: &str,
+    case_name: &str,
+) -> Option<(&'a str, &'a elephc_types::EnumCaseInfo)> {
+    let enum_key = php_symbol_key(enum_name.trim_start_matches('\\'));
+    ctx.module
+        .enum_infos
+        .iter()
+        .find(|(candidate, _)| php_symbol_key(candidate.trim_start_matches('\\')) == enum_key)
+        .and_then(|(name, info)| {
+            info.cases
+                .iter()
+                .find(|case| case.name == case_name)
+                .map(|case| (name.as_str(), case))
+        })
+}
+
+/// Returns a static Reflection value for a backed enum case, when present.
+pub fn reflection_enum_case_backing_value(case: &EnumCaseInfo) -> Option<ReflectionConstantValue> {
+    match case.value.as_ref()? {
+        EnumCaseValue::Int(value) => Some(ReflectionConstantValue::Int(*value)),
+        EnumCaseValue::Str(value) => Some(ReflectionConstantValue::Str(value.clone())),
+    }
+}

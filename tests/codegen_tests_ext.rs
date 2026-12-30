@@ -10,6 +10,8 @@
 //!   the family with `binary(/^codegen_tests_/)`.
 //! - Each binary mounts the shared runner helpers; the ones a domain never calls are expected.
 
+#[path = "support/hooks_ctor.rs"]
+mod hooks_ctor;
 #[allow(dead_code)]
 #[path = "support/managed_pcre2.rs"]
 mod managed_pcre2_support;

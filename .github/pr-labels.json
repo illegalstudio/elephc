@@ -272,7 +272,7 @@
       "patterns": [
         "^src/codegen_support/runtime(?:/|\\.rs$)",
         "^src/codegen/runtime(?:/|\\.rs$)",
-        "^src/runtime_cache\\.rs$",
+        "^crates/elephc-codegen-support/src/runtime_cache\\.rs$",
         "^crates/elephc-(?!web(?:/|$)|magician(?:/|$))"
       ]
     },
@@ -302,7 +302,7 @@
       "label": "area:platform",
       "patterns": [
         "^src/codegen_wasm/",
-        "^src/linker\\.rs$",
+        "^crates/elephc-codegen-support/src/linker/mod\\.rs$",
         "^src/codegen_support/(?:target|object|link|platform)(?:_|/|\\.rs$)"
       ]
     },

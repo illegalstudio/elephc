@@ -54,7 +54,7 @@ jobs:
                 --archive-file "target/ci-variant/$VARIANT/nextest-archive.tar.zst"
               ;;
             release-frame)
-              cargo nextest archive --config-file "$RUNNER_TEMP/variant-nextest.toml" --locked --profile ci --release -p elephc --lib \
+              cargo nextest archive --config-file "$RUNNER_TEMP/variant-nextest.toml" --locked --profile ci --release -p elephc -p elephc-abi --lib \
                 --archive-file "target/ci-variant/$VARIANT/nextest-archive.tar.zst"
               ;;
             *) exit 1 ;;

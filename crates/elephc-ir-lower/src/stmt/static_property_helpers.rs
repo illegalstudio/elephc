@@ -1,0 +1,185 @@
+//! Purpose:
+//! Static-property reads, writes, and property type lookup.
+//!
+//! Called from:
+//! - `crate::stmt`.
+//!
+//! Key details:
+//! - Preserves statement ordering, CFG shape, EIR effects, and ownership contracts.
+
+use super::*;
+
+/// Loads a static property value through a high-level EIR read.
+pub fn load_static_property(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    property: &str,
+    span: Span,
+) -> LoweredValue {
+    load_static_property_as(ctx, receiver, property, PhpType::Mixed, span)
+}
+
+/// Loads a static property value using known PHP metadata.
+pub fn load_static_property_as(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    property: &str,
+    php_type: PhpType,
+    span: Span,
+) -> LoweredValue {
+    if let Some(error) = crate::property_default_errors::for_receiver(ctx, receiver, span) {
+        return error;
+    }
+    let name = format!("{}::{}", receiver_name(receiver), property);
+    let data = ctx.intern_string(&name);
+    ctx.emit_value(
+        Op::LoadStaticProperty,
+        Vec::new(),
+        Some(Immediate::Data(data)),
+        php_type,
+        Op::LoadStaticProperty.default_effects(),
+        Some(span),
+    )
+}
+
+/// Stores a static property value through a high-level EIR write.
+pub fn store_static_property(
+    ctx: &mut LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    property: &str,
+    value: elephc_ir::ValueId,
+    span: Span,
+) {
+    if crate::property_default_errors::for_receiver(ctx, receiver, span).is_some() {
+        return;
+    }
+    let name = format!("{}::{}", receiver_name(receiver), property);
+    let data = ctx.intern_string(&name);
+    let pins = crate::expr::pin_in_flight_owners(ctx, &[value], span);
+    let strict = ctx.builder.emit_const_bool(elephc_preludes::source::current_strict_types());
+    let mut operands = vec![value, strict];
+    if let Some(owner) = crate::expr::pinned_transfer_owner(ctx, &pins, span) { operands.push(owner); }
+    ctx.emit_void(
+        Op::StoreStaticProperty,
+        operands,
+        Some(Immediate::Data(data)),
+        Op::StoreStaticProperty.default_effects(),
+        Some(span),
+    );
+    crate::expr::unpin_in_flight_owners(ctx, pins, span);
+}
+
+/// Formats a static receiver for metadata immediates.
+pub fn receiver_name(receiver: &StaticReceiver) -> String {
+    // A receiver written `Box<int>::of()` names `Box` until instantiation renames
+    // it, and this pass can run on a generic function's template body — which is
+    // walked and then stripped, never instantiated.
+    let receiver = &receiver.written_class_receiver();
+    match receiver {
+        // A generic receiver is instantiated into an ordinary named one before type checking;
+        // a template has no class to reach through.
+        StaticReceiver::Generic(_) => unreachable!(
+            "StaticReceiver::Generic must be instantiated by generics::classes"
+        ),
+        StaticReceiver::Named(name) => name.as_str().to_string(),
+        StaticReceiver::Self_ => "self".to_string(),
+        StaticReceiver::Static => "static".to_string(),
+        StaticReceiver::Parent => "parent".to_string(),
+        StaticReceiver::Dynamic(_) => "dynamic".to_string(),
+    }
+}
+
+/// Resolves the declared PHP type of a static property for statement lowering.
+pub fn static_property_type(
+    ctx: &LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    property: &str,
+) -> Option<PhpType> {
+    let class_name = static_receiver_class_name(ctx, receiver)?;
+    ctx.classes
+        .get(class_name.as_str())?
+        .static_properties
+        .iter()
+        .find(|(name, _)| name == property)
+        .map(|(_, property_ty)| property_lowering_type(property_ty))
+}
+
+/// Resolves a static receiver to a concrete class name when lexical metadata is available.
+pub fn static_receiver_class_name(
+    ctx: &LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+) -> Option<String> {
+    // A receiver written `Box<int>::of()` names `Box` until instantiation renames
+    // it, and this pass can run on a generic function's template body — which is
+    // walked and then stripped, never instantiated.
+    let receiver = &receiver.written_class_receiver();
+    match receiver {
+        // A generic receiver is instantiated into an ordinary named one before type checking;
+        // a template has no class to reach through.
+        StaticReceiver::Generic(_) => unreachable!(
+            "StaticReceiver::Generic must be instantiated by generics::classes"
+        ),
+        StaticReceiver::Named(name) => Some(name.as_str().trim_start_matches('\\').to_string()),
+        StaticReceiver::Self_ | StaticReceiver::Static => ctx.current_class.clone(),
+        StaticReceiver::Parent => {
+            let current = ctx.current_class.as_deref()?;
+            ctx.classes
+                .get(current)
+                .and_then(|class_info| class_info.parent.clone())
+        }
+        StaticReceiver::Dynamic(_) => None,
+    }
+}
+
+/// Resolves the declared PHP type of an object property for statement lowering.
+pub fn object_property_type(
+    ctx: &LoweringContext<'_, '_>,
+    object: elephc_ir::ValueId,
+    property: &str,
+) -> Option<PhpType> {
+    object_type_property_type(ctx, &ctx.builder.value_php_type(object), property)
+}
+
+/// Resolves the declared PHP type of a property on a receiver of the given static type.
+pub fn object_type_property_type(
+    ctx: &LoweringContext<'_, '_>,
+    object_ty: &PhpType,
+    property: &str,
+) -> Option<PhpType> {
+    let (class_name, _) = crate::expr::singular_object_class(object_ty)?;
+    if elephc_types::builtin_classes::native_property_method(class_name, property,
+        elephc_builtin_contract::ObjectProperty::Set, ctx.classes).is_some()
+    { return None; }
+    ctx.classes
+        .get(class_name.trim_start_matches('\\'))?
+        .visible_property(property)
+        .map(|(_, (_, property_ty))| property_lowering_type(property_ty))
+}
+
+/// Preserves boxed PHP array metadata until statement lowering selects its mutation path.
+fn property_lowering_type(php_type: &PhpType) -> PhpType {
+    if php_type.is_php_array() {
+        php_type.clone()
+    } else {
+        normalize_value_php_type(php_type.codegen_repr())
+    }
+}
+
+/// Returns true when a property type uses concrete indexed-array storage.
+pub fn is_indexed_array_type(php_type: &PhpType) -> bool {
+    matches!(php_type.codegen_repr(), PhpType::Array(_))
+}
+
+/// Returns true when a property type uses concrete associative-array storage.
+pub fn is_assoc_array_type(php_type: &PhpType) -> bool {
+    matches!(php_type.codegen_repr(), PhpType::AssocArray { .. })
+}
+
+/// Normalizes non-materializable statement metadata to the EIR null sentinel type.
+pub fn normalize_value_php_type(php_type: PhpType) -> PhpType {
+    if matches!(php_type, PhpType::Never) {
+        PhpType::Void
+    } else {
+        php_type
+    }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "elephc-preludes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Compiler-injected PHP preludes and AST builder helpers of the elephc compiler"
+
+[dependencies]
+elephc-core = { workspace = true }
+elephc-ir = { workspace = true }
+elephc-chopper = { workspace = true }
+elephc-builtin-contract = { workspace = true }
+serde_json = "1"
+
+[lints.rust]
+unreachable_patterns = "allow"
+unexpected_cfgs = { level = "allow", check-cfg = ['cfg(feature, values("pdo-cubrid", "pdo-dblib", "pdo-firebird", "pdo-ibm", "pdo-oci", "pdo-odbc", "pdo-sqlsrv"))'] }
+
+[dev-dependencies]
+ctor = "0.2"

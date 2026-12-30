@@ -15,7 +15,7 @@ Run both locally before committing changes to the prelude or `api_spec.json`:
 
 ```sh
 python3 crates/elephc-image/tools/gen_image_api_stubs.py
-git diff --exit-code -- src/image_prelude.rs tests/codegen/image/
+git diff --exit-code -- crates/elephc-preludes/src/image_prelude.rs tests/codegen/image/
 python3 crates/elephc-image/tools/check_extern_exports.py
 ```
 
@@ -24,7 +24,7 @@ lists, per class (Imagick / ImagickDraw / ImagickPixel / ImagickPixelIterator /
 ImagickKernel / Gmagick / GmagickDraw / GmagickPixel), the public method
 surface as `name` / `static` / `params` (`type`, `name`, `byref`, `default`) /
 `ret`. The generator transcribes each not-yet-implemented method into a
-throwing stub (spliced into `src/image_prelude.rs`) and a coverage test under
+throwing stub (spliced into `crates/elephc-preludes/src/image_prelude.rs`) and a coverage test under
 `tests/codegen/image/`.
 
 The prelude is `synthetic_class` builder calls, so the stubs are emitted as

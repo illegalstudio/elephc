@@ -14,5 +14,8 @@
 /// Runs [`elephc::entry::run`] on the stack established by
 /// [`elephc::compiler_stack::with_compiler_stack`].
 fn main() {
+    // Extracted crates read hook slots installed here; some entry points (e.g.
+    // the REPL session host) reach them before the builtin registry's lazy init.
+    elephc::prelude_hooks::install_prelude_hooks();
     elephc::compiler_stack::with_compiler_stack(elephc::entry::run)
 }

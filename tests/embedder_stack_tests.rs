@@ -14,6 +14,8 @@
 //!   live in their own binary.
 //! - The phase-level budget itself is described in `docs/internals/the-parser.md`.
 
+#[path = "support/hooks_ctor.rs"]
+mod hooks_ctor;
 use std::collections::HashSet;
 
 /// The stack an embedder's worker thread plausibly has. Well under what depth 1024 needs.

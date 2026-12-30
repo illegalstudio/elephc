@@ -46,7 +46,7 @@ pub(crate) fn provider() -> MbMimeRegexV1 {
     fs::create_dir(&files.0).unwrap();
     let source = files.0.join("provider.c");
     let library = files.0.join("provider.so");
-    fs::write(&source, include_str!("../../../../src/native_deps/recipes/pcre2_shim.c")).unwrap();
+    fs::write(&source, include_str!("../../../../crates/elephc-core/src/native_deps/recipes/pcre2_shim.c")).unwrap();
     let mut command = Command::new(std::env::var_os("CC").unwrap_or_else(|| "cc".into()));
     command.args(["-std=c11", "-Wall", "-Wextra", "-Werror", "-fPIC"]);
     command.arg(if cfg!(target_os = "macos") { "-dynamiclib" } else { "-shared" });

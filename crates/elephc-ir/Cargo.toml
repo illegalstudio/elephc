@@ -1,0 +1,15 @@
+[package]
+name = "elephc-ir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "EIR (CFG-based SSA-lite IR) data structures of the elephc compiler"
+
+[dependencies]
+elephc-core = { workspace = true }
+elephc-chopper = { workspace = true }
+elephc-builtin-contract = { workspace = true }
+elephc-monitoring-contract = { workspace = true }
+bitflags = "2"

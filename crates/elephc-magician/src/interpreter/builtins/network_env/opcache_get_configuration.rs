@@ -29,7 +29,7 @@
 
 use super::*;
 
-#[path = "../../../../../../src/opcache/directives.rs"]
+#[path = "../../../../../../crates/elephc-core/src/opcache/directives.rs"]
 mod opcache_directive_table;
 
 use opcache_directive_table::{

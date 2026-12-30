@@ -1,0 +1,386 @@
+//! Purpose:
+//! Lowers PHP `eval()` calls through internal EIR AOT functions or the optional
+//! libelephc-magician bridge ABI. Materializes persistent eval scope state,
+//! synchronizes visible locals, and reloads boxed Mixed cells after execution.
+//!
+//! Called from:
+//! - `crate::lower_inst::builtins::lower_language_construct_call()`.
+//!
+//! Key details:
+//! - Argument evaluation has already happened in PHP source order during EIR
+//!   lowering; this module only materializes the bridge ABI call.
+//! - The bridge is target-mangled like other C staticlib symbols.
+
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use crate::const_default_values;
+use crate::eval_ref_arg_helpers::eval_signature_ref_params_supported;
+use crate::platform::Arch;
+use crate::runtime_callable_invoker::RuntimeCallableInvoker;
+use crate::{
+    abi, callable_descriptor, emit_box_current_value_as_mixed, CodegenIrError, Result,
+};
+use elephc_ir::{Function, Immediate, Instruction, LocalKind, LocalSlotId, Module, Op, ValueId};
+use elephc_chopper::syntax::names::{function_symbol, ir_global_symbol, php_symbol_key};
+use elephc_chopper::syntax::parser::ast::{Expr, ExprKind, StaticReceiver, TypeExpr, Visibility};
+use elephc_types::{
+    AttrArgEntry, AttrArgValue, AttrKey, ClassInfo, FunctionSig, InterfaceInfo, PhpType,
+    PropertyHookContract,
+};
+
+use super::super::super::context::FunctionContext;
+use super::super::{
+    expect_data, expect_global_name, expect_operand, function_signature_from_eir, store_if_result,
+};
+
+const EVAL_STATUS_PARSE_ERROR: i64 = 1;
+const EVAL_STATUS_UNCAUGHT_THROWABLE: i64 = 3;
+const EVAL_STATUS_UNSUPPORTED: i64 = 4;
+const EVAL_STATUS_ESCAPING_PCNTL_CALLABLE: i64 = 6;
+const EVAL_STATUS_USER_FATAL: i64 = 7;
+const EVAL_STATUS_EXIT: i64 = 8;
+const EVAL_PARSE_ERROR_MESSAGE: &str = "Parse error: eval() fragment is invalid\n";
+const EVAL_UNSUPPORTED_MESSAGE: &str =
+    "Fatal error: eval() fragment uses an unsupported construct\n";
+const EVAL_RUNTIME_FATAL_MESSAGE: &str = "Fatal error: eval() runtime failed\n";
+const EVAL_ESCAPING_PCNTL_CALLABLE_MESSAGE: &str =
+    "Fatal error: PCNTL handler/closure cannot escape its eval context\n";
+const EVAL_STACK_BYTES: usize = 96;
+const EVAL_RESULT_VALUE_CELL_OFFSET: usize = 8;
+const EVAL_RESULT_ERROR_OFFSET: usize = 16;
+const EVAL_CONTEXT_HANDLE_OFFSET: usize = 24;
+const EVAL_SCOPE_HANDLE_OFFSET: usize = 32;
+const EVAL_TEMP_CELL_OFFSET: usize = 40;
+const EVAL_CODE_PTR_OFFSET: usize = 48;
+const EVAL_CODE_LEN_OFFSET: usize = 56;
+const EVAL_GLOBAL_SCOPE_HANDLE_OFFSET: usize = 64;
+const EVAL_CALLED_CLASS_PTR_OFFSET: usize = 72;
+const EVAL_CALLED_CLASS_LEN_OFFSET: usize = 80;
+const EVAL_RELOAD_THROWABLE_OFFSET: usize = 88;
+const EVAL_RELOAD_THROW_OWNER_OFFSET: usize = 96;
+const EVAL_RELOAD_VALUE_OWNER_OFFSET: usize = 144;
+const EVAL_SCOPE_ACCESS_MASK_OFFSET: usize = 192;
+/// Whether catalog registration must resume before scope flush or before interpreter entry.
+const EVAL_CATALOG_PHASE_OFFSET: usize = 200;
+const EVAL_BRIDGE_STACK_BYTES: usize = 208;
+const EVAL_SCOPE_FLAG_PRESENT: i64 = 1;
+const EVAL_SCOPE_FLAG_DIRTY: i64 = 1 << 2;
+const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4;
+const EVAL_SCOPE_FLAG_NATIVE_SNAPSHOT: i64 = 1 << 5;
+const EVAL_SCOPE_FLAG_NATIVE_DETACHED: i64 = 1 << 6;
+const EVAL_CLASS_LOOKUP_GET_CLASS: i64 = 0;
+const EVAL_CLASS_LOOKUP_GET_PARENT_CLASS: i64 = 1;
+const EVAL_MEMBER_LOOKUP_METHOD_EXISTS: i64 = 0;
+const EVAL_MEMBER_LOOKUP_PROPERTY_EXISTS: i64 = 1;
+const EVAL_CLASS_RELATION_IMPLEMENTS: i64 = 0;
+const EVAL_CLASS_RELATION_PARENTS: i64 = 1;
+const EVAL_CLASS_RELATION_USES: i64 = 2;
+const EVAL_CALLABLE_ARG_ARRAY_OFFSET: usize = EVAL_CODE_PTR_OFFSET;
+const NATIVE_DEFAULT_NULL: i64 = const_default_values::CONST_DEFAULT_NULL;
+/// Scalar-default ABI kind whose payload is a compiled `fn() -> Mixed*` helper address.
+const NATIVE_DEFAULT_COMPILED: i64 = 5;
+const NATIVE_GLOBAL_CONSTANT_NULL: i64 = 0;
+const NATIVE_GLOBAL_CONSTANT_BOOL: i64 = 1;
+const NATIVE_GLOBAL_CONSTANT_INT: i64 = 2;
+const NATIVE_GLOBAL_CONSTANT_FLOAT: i64 = 3;
+const NATIVE_GLOBAL_CONSTANT_STRING: i64 = 4;
+const NATIVE_GLOBAL_CONSTANT_RESOURCE: i64 = 5;
+const NATIVE_PROPERTY_REQUIRES_GET: i64 = 1;
+const NATIVE_PROPERTY_REQUIRES_SET: i64 = 2;
+/// The property's `get` contract is declared `&get` (returns by reference).
+const NATIVE_PROPERTY_GET_BY_REF: i64 = 4;
+const NATIVE_MEMBER_ATTRIBUTE_METHOD: u8 = 0;
+const NATIVE_MEMBER_ATTRIBUTE_PROPERTY: u8 = 1;
+const NATIVE_MEMBER_ATTRIBUTE_CLASS_CONSTANT: u8 = 2;
+const NATIVE_MEMBER_ATTRIBUTE_CLASS: u8 = 3;
+const NATIVE_MEMBER_ATTRIBUTE_FUNCTION: u8 = 4;
+const NATIVE_ATTRIBUTE_ARGS_UNSUPPORTED: u8 = 0;
+const NATIVE_ATTRIBUTE_ARGS_SUPPORTED: u8 = 1;
+const NATIVE_ATTRIBUTE_ARG_NULL: u8 = 0;
+const NATIVE_ATTRIBUTE_ARG_BOOL: u8 = 1;
+const NATIVE_ATTRIBUTE_ARG_INT: u8 = 2;
+const NATIVE_ATTRIBUTE_ARG_STRING: u8 = 3;
+const NATIVE_ATTRIBUTE_ARG_NAMED: u8 = 4;
+const NATIVE_ATTRIBUTE_ARG_FLOAT: u8 = 5;
+const NATIVE_ATTRIBUTE_ARG_ARRAY: u8 = 6;
+const NATIVE_OBJECT_DEFAULT_ARG_SCALAR: u8 = 0;
+const NATIVE_OBJECT_DEFAULT_ARG_STRING: u8 = 1;
+const NATIVE_OBJECT_DEFAULT_ARG_OBJECT: u8 = 2;
+const NATIVE_OBJECT_DEFAULT_ARG_NAMED: u8 = 3;
+const NATIVE_OBJECT_DEFAULT_ARG_ARRAY: u8 = 4;
+const NATIVE_ARRAY_DEFAULT_KEY_AUTO: u8 = 0;
+const NATIVE_ARRAY_DEFAULT_KEY_INT: u8 = 1;
+const NATIVE_ARRAY_DEFAULT_KEY_STRING: u8 = 2;
+const MAX_NATIVE_DEFAULT_CONSTANT_DEPTH: usize = const_default_values::MAX_CONST_DEFAULT_DEPTH;
+
+/// Local slot metadata needed for conservative eval scope synchronization.
+#[derive(Clone)]
+pub struct EvalSyncLocal {
+    name: String,
+    slot: LocalSlotId,
+    ty: PhpType,
+}
+
+/// Program-global metadata synchronized with eval `global` aliases.
+#[derive(Clone)]
+pub struct EvalSyncGlobal {
+    name: String,
+    ty: PhpType,
+}
+
+/// Source location for one direct Mixed parameter passed into scope-read eval AOT.
+pub enum EvalScopeReadParamSource {
+    Local(EvalSyncLocal),
+    Null,
+}
+
+/// Local-to-global alias metadata inherited by eval from the caller function scope.
+#[derive(Clone)]
+pub struct EvalGlobalAlias {
+    name: String,
+    global_name: String,
+}
+
+/// A module-local function that can be registered with the eval context.
+pub struct EvalNativeFunctionRegistration {
+    name: String,
+    signature: FunctionSig,
+    bridge_supported: bool,
+    is_internal: bool,
+    /// The target is a compiled runtime builtin reached through its callable wrapper, not a
+    /// function of this module.
+    runtime_builtin: bool,
+}
+
+/// A module-local method signature that can be registered with the eval context.
+pub struct EvalNativeMethodRegistration {
+    class_name: String,
+    method_name: String,
+    is_static: bool,
+    signature: FunctionSig,
+    bridge_supported: bool,
+}
+
+/// A module-local constructor signature that can be registered with the eval context.
+pub struct EvalNativeConstructorRegistration {
+    class_name: String,
+    signature: FunctionSig,
+    bridge_supported: bool,
+}
+
+/// Static metadata used while converting AOT defaults into eval bridge values.
+pub struct EvalNativeDefaultContext<'a> {
+    module: &'a Module,
+    current_class: Option<&'a str>,
+}
+
+impl<'a> EvalNativeDefaultContext<'a> {
+    /// Builds a default-materialization context for global function defaults.
+    fn global(module: &'a Module) -> Self {
+        Self {
+            module,
+            current_class: None,
+        }
+    }
+
+    /// Builds a default-materialization context for class-like member defaults.
+    pub fn for_class(module: &'a Module, class_name: &'a str) -> Self {
+        Self {
+            module,
+            current_class: Some(class_name),
+        }
+    }
+}
+
+/// A module-local property type that can be registered with the eval context.
+pub struct EvalNativePropertyTypeRegistration {
+    class_name: String,
+    property_name: String,
+    type_spec: String,
+}
+
+/// A module-local interface property contract that can be registered with the eval context.
+pub struct EvalNativeInterfacePropertyRegistration {
+    interface_name: String,
+    declaring_interface_name: String,
+    property_name: String,
+    type_spec: String,
+    requires_get: bool,
+    requires_set: bool,
+    get_by_ref: bool,
+}
+
+/// A module-local abstract class property contract that can be registered with the eval context.
+pub struct EvalNativeAbstractPropertyRegistration {
+    class_name: String,
+    declaring_class_name: String,
+    property_name: String,
+    type_spec: String,
+    requires_get: bool,
+    requires_set: bool,
+    get_by_ref: bool,
+}
+
+/// A module-local property default that can be registered with the eval context.
+pub struct EvalNativePropertyDefaultRegistration {
+    class_name: String,
+    property_name: String,
+    default: EvalNativePropertyDefault,
+}
+
+/// Property default metadata separates stored values from deferred materialization failures.
+pub enum EvalNativePropertyDefault {
+    Value(EvalNativeCallableDefault),
+    EnumCase(crate::const_default_values::EnumCaseDefault),
+    DeferredError(String),
+}
+
+/// A module-local member attribute that can be registered with the eval context.
+pub struct EvalNativeMemberAttributeRegistration {
+    owner_kind: u8,
+    class_name: String,
+    member_name: String,
+    attribute_name: String,
+    attribute_args: Option<Vec<AttrArgEntry>>,
+}
+
+/// Native callable defaults registered with libelephc-magician are the SHARED resolved constant
+/// values from `crate::const_default_values`. The descriptor invoker materializes the very
+/// same tree, so there is one folder and one answer to what a representable default is.
+use crate::const_default_values::{
+    ConstDefaultArrayElement as EvalNativeCallableArrayDefaultElement,
+    ConstDefaultArrayKey as EvalNativeCallableArrayDefaultKey,
+    ConstDefaultObjectArg as EvalNativeCallableObjectDefaultArg,
+    ConstDefaultValue as EvalNativeCallableDefault,
+};
+
+
+pub mod calls;
+pub mod scope_access;
+pub mod dynamic_calls;
+pub mod introspection;
+pub mod inventories;
+pub mod symbol_queries;
+pub mod argument_results;
+pub mod context_registration;
+pub mod context_initialization;
+pub mod registration_collection;
+pub mod member_collection;
+pub mod signature_metadata;
+pub mod default_expressions;
+pub mod default_constants;
+pub mod default_errors;
+pub mod default_source;
+pub mod user_constants;
+pub mod function_registration;
+pub mod runtime_bridge;
+pub mod method_registration;
+pub mod constructor_registration;
+pub mod property_attribute_registration;
+pub mod constructor_params;
+pub mod function_params;
+pub mod scope_context;
+#[cfg(test)]
+pub mod scope_native_snapshot_tests;
+pub mod sync_inventory;
+pub mod scope_io;
+pub mod scope_reload;
+pub mod scope_reload_checks;
+pub mod status;
+
+#[allow(unused_imports)]
+use calls::*;
+#[allow(unused_imports)]
+use scope_access::*;
+#[allow(unused_imports)]
+use dynamic_calls::*;
+#[allow(unused_imports)]
+use introspection::*;
+pub use inventories::append_eval_inventory;
+#[allow(unused_imports)]
+use symbol_queries::*;
+#[allow(unused_imports)]
+use argument_results::*;
+#[allow(unused_imports)]
+use context_registration::*;
+use context_initialization::*;
+
+/// Returns the hidden eval-context local of this function, when it has one.
+///
+/// A function only carries the slot when it can run eval itself; the boxed-callable ladder uses
+/// it to hand an eval closure object to Magician instead of reporting it not callable.
+pub fn eval_context_local_slot(
+    ctx: &FunctionContext<'_>,
+) -> Option<elephc_ir::LocalSlotId> {
+    context_registration::eval_context_slot(ctx).ok()
+}
+#[allow(unused_imports)]
+use registration_collection::*;
+#[allow(unused_imports)]
+use member_collection::*;
+#[allow(unused_imports)]
+use signature_metadata::*;
+#[allow(unused_imports)]
+use default_expressions::*;
+#[allow(unused_imports)]
+use default_constants::*;
+use default_errors::*;
+#[allow(unused_imports)]
+use user_constants::*;
+#[allow(unused_imports)]
+use function_registration::*;
+use runtime_bridge::*;
+#[allow(unused_imports)]
+use method_registration::*;
+#[allow(unused_imports)]
+use constructor_registration::*;
+#[allow(unused_imports)]
+use property_attribute_registration::*;
+#[allow(unused_imports)]
+use constructor_params::*;
+#[allow(unused_imports)]
+use function_params::*;
+#[allow(unused_imports)]
+use scope_context::*;
+#[allow(unused_imports)]
+use sync_inventory::*;
+#[allow(unused_imports)]
+use scope_io::*;
+#[allow(unused_imports)]
+use scope_reload::*;
+#[allow(unused_imports)]
+use status::*;
+pub use status::emit_eval_status_helper_body;
+
+/// Installing the compiled OPcache configuration is a STARTUP concern, not an eval one, so
+/// `crate::frame` reaches it directly from the prologue.
+pub use context_registration::configure_eval_opcache;
+pub use context_registration::register_eval_inventory;
+pub use calls::lower_eval;
+pub use dynamic_calls::{
+    lower_eval_context_free_method_call, lower_eval_function_call, lower_eval_function_call_array,
+    lower_eval_method_call, lower_eval_native_frame_static_method_call,
+    lower_eval_native_frame_static_property_get, lower_eval_native_frame_static_property_set,
+    lower_eval_object_new, lower_eval_object_new_dynamic_fallback, lower_eval_static_method_call,
+};
+pub use constructorless::lower_pgsql_runtime_fetch;
+pub mod constructorless;
+pub use constructorless::lower_eval_constructorless_fallback;
+pub mod reflection_class;
+pub use reflection_class::lower_eval_reflection_class_build_call;
+pub mod method_lookup;
+pub use method_lookup::lower_eval_abstract_method_guard;
+pub use introspection::{
+    emit_context_free_object_class_name, emit_discarded_object_string_context,
+    lower_eval_callable_call_array,
+    lower_eval_class_relation, lower_eval_is_callable, lower_eval_member_exists,
+    lower_eval_object_class_name, lower_eval_object_is_a, lower_eval_object_is_a_dynamic,
+};
+pub use introspection::lower_callable_parameter_is_by_ref;
+pub use scope_access::{lower_eval_scope_get, lower_eval_scope_set};
+pub use symbol_queries::{
+    has_eval_context, lower_eval_class_constant_fetch, lower_eval_class_exists,
+    lower_eval_constant_exists, lower_eval_constant_fetch, lower_eval_constant_fetch_or_global,
+    lower_eval_function_exists, lower_eval_static_property_get, lower_eval_static_property_set,
+};

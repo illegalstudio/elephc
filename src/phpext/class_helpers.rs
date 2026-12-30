@@ -194,6 +194,7 @@ mod tests {
     /// Keeps lease retirement usable when the managed heap cannot allocate another value box.
     #[test]
     fn phpext_class_release_thunks_do_not_allocate_transport_boxes() {
+        crate::prelude_hooks::install_prelude_hooks();
         let tokens = crate::lexer::tokenize("<?php #[Export] final class Pippo {}").unwrap();
         let program = crate::parser::parse(&tokens).unwrap();
         for name in ["linux-x86_64", "linux-aarch64", "macos-aarch64"] {

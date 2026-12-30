@@ -1,0 +1,21 @@
+[package]
+name = "elephc-monitor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "APM/monitoring server, call-graph HTML rendering, OTLP export and brand assets"
+
+[dependencies]
+elephc-core = { workspace = true }
+elephc-chopper = { workspace = true }
+elephc-probe = { workspace = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+flate2 = "1"
+toml = "0.9"
+fs2 = "0.4"
+libc = "0.2"
+rustls = { version = "0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+webpki-roots = "1.0.10"

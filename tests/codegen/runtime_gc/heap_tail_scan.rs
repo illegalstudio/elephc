@@ -8,6 +8,7 @@
 //! - Test-only instrumentation counts real tail-scan visits without timing thresholds.
 //! - Both ordinary frees and cached-block drains must preserve allocator accounting.
 
+use elephc::codegen_support::platform::TargetToolchain;
 use crate::support::*;
 
 /// Removes only the unique directory owned by one fixture, including on assertion failure.

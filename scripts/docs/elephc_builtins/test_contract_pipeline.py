@@ -83,7 +83,7 @@ class ContractPipelineTests(unittest.TestCase):
         }.items():
             entry = self.render_by_name[name]
             self.assertEqual(entry["area"], "Database")
-            self.assertEqual(entry["lowering"]["codegen_file"], f"src/pgsql_prelude/{file}")
+            self.assertEqual(entry["lowering"]["codegen_file"], f"crates/elephc-preludes/src/pgsql_prelude/{file}")
             self.assertTrue(entry["lowering"]["sig_file"].endswith("/catalog_pgsql.rs"))
         alias = self.render_by_name["pg_loread"]["lowering"]
         self.assertEqual(alias["codegen_function"], "add_aliases")
@@ -104,7 +104,7 @@ class ContractPipelineTests(unittest.TestCase):
             self.assertTrue(record["eval"]["params"][2]["by_ref"])
             rendered = self.render_by_name[name]
             self.assertFalse(rendered["eval_only"])
-            self.assertEqual(rendered["lowering"]["sig_file"], f"src/builtins/string/{name}.rs")
+            self.assertEqual(rendered["lowering"]["sig_file"], f"crates/elephc-builtins/src/string/{name}.rs")
             self.assertEqual(rendered["semantics"]["callable"]["kind"], "static_only")
             page = render.render_internals(rendered, REPO)
             self.assertIn(f"runtime.{name}", page)

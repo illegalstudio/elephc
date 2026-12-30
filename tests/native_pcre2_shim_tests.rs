@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const SHIM_SOURCE: &str = include_str!("../src/native_deps/recipes/pcre2_shim.c");
+const SHIM_SOURCE: &str = include_str!("../crates/elephc-core/src/native_deps/recipes/pcre2_shim.c");
 
 const HARNESS_SOURCE: &str = r#"
 #include <limits.h>

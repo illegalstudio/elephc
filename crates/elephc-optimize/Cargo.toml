@@ -1,0 +1,21 @@
+[package]
+name = "elephc-optimize"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "AST optimization passes of the elephc compiler: folding, propagation, pruning, effect analysis, DCE"
+
+[dependencies]
+elephc-core = { workspace = true }
+elephc-chopper = { workspace = true }
+elephc-preludes = { workspace = true }
+elephc-resolver = { workspace = true }
+elephc-builtins = { workspace = true }
+elephc-ir = { workspace = true }
+elephc-codegen-support = { workspace = true }
+elephc-builtin-contract = { workspace = true }
+
+[dev-dependencies]
+ctor = "0.2"

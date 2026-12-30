@@ -290,7 +290,10 @@ pub unsafe extern "C" fn elephc_web_set_status(code: i64) -> i64 {
                 b"Warning: http_response_code(): headers already sent\n",
             );
         } else {
-            core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_STATUS), code as u16);
+            // Clamp instead of `as u16`, which would silently wrap a code
+            // above 65535 into a wrong status (e.g. 65736 -> 200).
+            let code = u16::try_from(code).unwrap_or(u16::MAX);
+            core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_STATUS), code);
         }
     }
     prev

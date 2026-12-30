@@ -1,0 +1,377 @@
+//! Purpose:
+//! Builtin, compressed, iconv, and user stream filter attachment.
+//!
+//! Called from:
+//! - `crate::lower_inst::builtins::io`.
+//!
+//! Key details:
+//! - Preserves target-aware ABI handling, runtime calls, and result ownership.
+
+use super::*;
+use elephc_codegen_support::fd_tables::{self, FdTable};
+
+/// Lowers `stream_filter_register(filter_name, class)` into the user-filter registry helper.
+pub fn lower_stream_filter_register(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::super::ensure_arg_count(inst, "stream_filter_register", 2)?;
+    let filter_name = expect_operand(inst, 0)?;
+    let class_name = expect_operand(inst, 1)?;
+    load_string_to_result(ctx, filter_name, "stream_filter_register filter_name")?;
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
+            load_string_to_result(ctx, class_name, "stream_filter_register class")?;
+            ctx.emitter.instruction("mov x3, x2");                              // pass the class-name byte length as the fourth registry argument
+            ctx.emitter.instruction("mov x2, x1");                              // pass the class-name pointer as the third registry argument
+            abi::emit_pop_reg_pair(ctx.emitter, "x0", "x1");
+        }
+        Arch::X86_64 => {
+            abi::emit_push_reg_pair(ctx.emitter, "rax", "rdx");
+            load_string_to_result(ctx, class_name, "stream_filter_register class")?;
+            ctx.emitter.instruction("mov rcx, rdx");                            // pass the class-name byte length as the fourth registry argument
+            ctx.emitter.instruction("mov rdx, rax");                            // pass the class-name pointer as the third registry argument
+            abi::emit_pop_reg_pair(ctx.emitter, "rdi", "rsi");
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_stream_filter_register");
+    store_if_result(ctx, inst)
+}
+
+/// Lowers `stream_filter_append` and `stream_filter_prepend`.
+pub fn lower_stream_filter_attach(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+) -> Result<()> {
+    ensure_arg_count_between(inst, name, 2, 4)?;
+    let filter = expect_operand(inst, 1)?;
+    if let Some(filter_name) = optional_const_string_operand(ctx, filter)? {
+        if filter_name == "zlib.deflate" {
+            return lower_zlib_deflate_stream_filter_attach(ctx, inst);
+        }
+        if filter_name == "zlib.inflate" {
+            return lower_zlib_inflate_stream_filter_attach(ctx, inst);
+        }
+        if filter_name == "bzip2.compress" {
+            return lower_bzip2_compress_stream_filter_attach(ctx, inst);
+        }
+        if filter_name == "bzip2.decompress" {
+            return lower_bzip2_decompress_stream_filter_attach(ctx, inst);
+        }
+        if let Some(spec) = filter_name.strip_prefix("convert.iconv.") {
+            return lower_iconv_stream_filter_attach(ctx, inst, spec);
+        }
+        if let Some(id) = stream_filter_id(&filter_name) {
+            return lower_builtin_stream_filter_attach(ctx, inst, id);
+        }
+        return lower_user_stream_filter_attach(ctx, inst);
+    }
+    super::filter_dispatch::lower_dynamic_filter_attach(ctx, inst)
+}
+
+/// Lowers `stream_filter_append($stream, "zlib.deflate", ...)`.
+pub fn lower_zlib_deflate_stream_filter_attach(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let stream = expect_operand(inst, 0)?;
+    load_stream_fd_to_result(ctx, stream, "stream_filter_append")?;
+    let level = const_int_filter_param(ctx, inst, "level", true, -1, 9)?.unwrap_or(-1);
+    let fwrite_label = ctx.next_label("zlib_deflate_fwrite");
+    let close_label = ctx.next_label("zlib_deflate_close");
+    let skip_label = ctx.next_label("zlib_deflate_skip_helpers");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => crate::stream_filters::zlib::emit_arm64(
+            ctx.emitter,
+            &fwrite_label,
+            &close_label,
+            &skip_label,
+            level,
+        ),
+        Arch::X86_64 => crate::stream_filters::zlib::emit_x86_64(
+            ctx.emitter,
+            &fwrite_label,
+            &close_label,
+            &skip_label,
+            level,
+        ),
+    }
+    store_if_result(ctx, inst)
+}
+
+/// Lowers `stream_filter_append($stream, "zlib.inflate", ...)`.
+pub fn lower_zlib_inflate_stream_filter_attach(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let stream = expect_operand(inst, 0)?;
+    load_stream_fd_to_result(ctx, stream, "stream_filter_append")?;
+    emit_zlib_inflate_attach_in_place(ctx);
+    store_if_result(ctx, inst)
+}
+
+/// Attaches the `zlib.inflate` read filter to the stream descriptor already held
+/// in the integer result register, leaving a resource-boxed `Mixed` in that
+/// register. Shared by `stream_filter_append("zlib.inflate")` and the
+/// `compress.zlib://` fopen wrapper.
+pub fn emit_zlib_inflate_attach_in_place(ctx: &mut FunctionContext<'_>) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            let labels = vec![
+                ctx.next_label("zlib_inflate_slurp"),
+                ctx.next_label("zlib_inflate_slurped"),
+                ctx.next_label("zlib_inflate_zero"),
+                ctx.next_label("zlib_inflate_zeroed"),
+                ctx.next_label("zlib_inflate_write"),
+                ctx.next_label("zlib_inflate_written"),
+            ];
+            let mut labels = labels.into_iter();
+            crate::stream_filters::inflate::emit_arm64(ctx.emitter, |_| {
+                labels.next().expect("zlib inflate ARM64 label")
+            });
+        }
+        Arch::X86_64 => {
+            let labels = vec![
+                ctx.next_label("zlib_inflate_slurp"),
+                ctx.next_label("zlib_inflate_slurped"),
+                ctx.next_label("zlib_inflate_sized"),
+                ctx.next_label("zlib_inflate_zero"),
+                ctx.next_label("zlib_inflate_zeroed"),
+                ctx.next_label("zlib_inflate_write"),
+                ctx.next_label("zlib_inflate_written"),
+            ];
+            let mut labels = labels.into_iter();
+            crate::stream_filters::inflate::emit_x86_64(ctx.emitter, |_| {
+                labels.next().expect("zlib inflate x86_64 label")
+            });
+        }
+    }
+}
+
+/// Lowers `stream_filter_append($stream, "bzip2.compress", ...)`.
+pub fn lower_bzip2_compress_stream_filter_attach(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let stream = expect_operand(inst, 0)?;
+    load_stream_fd_to_result(ctx, stream, "stream_filter_append")?;
+    let block_size = const_int_filter_param(ctx, inst, "blocks", true, 1, 9)?.unwrap_or(9);
+    let work_factor = const_int_filter_param(ctx, inst, "work", false, 0, 250)?.unwrap_or(0);
+    let fwrite_label = ctx.next_label("bz2_compress_fwrite");
+    let close_label = ctx.next_label("bz2_compress_close");
+    let skip_label = ctx.next_label("bz2_compress_skip_helpers");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => crate::stream_filters::bzip2::emit_compress_arm64(
+            ctx.emitter,
+            &fwrite_label,
+            &close_label,
+            &skip_label,
+            block_size,
+            work_factor,
+        ),
+        Arch::X86_64 => crate::stream_filters::bzip2::emit_compress_x86_64(
+            ctx.emitter,
+            &fwrite_label,
+            &close_label,
+            &skip_label,
+            block_size,
+            work_factor,
+        ),
+    }
+    store_if_result(ctx, inst)
+}
+
+/// Lowers `stream_filter_append($stream, "bzip2.decompress", ...)`.
+pub fn lower_bzip2_decompress_stream_filter_attach(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let stream = expect_operand(inst, 0)?;
+    load_stream_fd_to_result(ctx, stream, "stream_filter_append")?;
+    emit_bzip2_decompress_attach_in_place(ctx);
+    store_if_result(ctx, inst)
+}
+
+/// Attaches the `bzip2.decompress` read filter to the stream descriptor already
+/// held in the integer result register, leaving a resource-boxed `Mixed` in that
+/// register. Shared by `stream_filter_append("bzip2.decompress")` and the
+/// `compress.bzip2://` fopen wrapper.
+pub fn emit_bzip2_decompress_attach_in_place(ctx: &mut FunctionContext<'_>) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            let labels = vec![
+                ctx.next_label("bz2_slurp"),
+                ctx.next_label("bz2_slurped"),
+                ctx.next_label("bz2_write"),
+                ctx.next_label("bz2_written"),
+                ctx.next_label("bz2_decompress_fail"),
+                ctx.next_label("bz2_done_arm"),
+            ];
+            let mut labels = labels.into_iter();
+            crate::stream_filters::bzip2::emit_decompress_arm64(ctx.emitter, |_| {
+                labels.next().expect("bzip2 decompress ARM64 label")
+            });
+        }
+        Arch::X86_64 => {
+            let labels = vec![
+                ctx.next_label("bz2_slurp_x"),
+                ctx.next_label("bz2_slurped_x"),
+                ctx.next_label("bz2_write_x"),
+                ctx.next_label("bz2_written_x"),
+                ctx.next_label("bz2_decompress_fail_x"),
+                ctx.next_label("bz2_done_x"),
+            ];
+            let mut labels = labels.into_iter();
+            crate::stream_filters::bzip2::emit_decompress_x86_64(ctx.emitter, |_| {
+                labels.next().expect("bzip2 decompress x86_64 label")
+            });
+        }
+    }
+}
+
+/// Lowers `stream_filter_append($stream, "convert.iconv.<from>/<to>", ...)`.
+pub fn lower_iconv_stream_filter_attach(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    spec: &str,
+) -> Result<()> {
+    let stream = expect_operand(inst, 0)?;
+    load_stream_fd_to_result(ctx, stream, "stream_filter_append")?;
+    let Some((from, to)) = spec.split_once('/') else {
+        emit_boxed_stream_resource(ctx);
+        return store_if_result(ctx, inst);
+    };
+    if from.is_empty() || to.is_empty() {
+        emit_boxed_stream_resource(ctx);
+        return store_if_result(ctx, inst);
+    }
+    let from_cstr = format!("{}\0", from);
+    let to_cstr = format!("{}\0", to);
+    let (from_sym, _) = ctx.data.add_string(from_cstr.as_bytes());
+    let (to_sym, _) = ctx.data.add_string(to_cstr.as_bytes());
+    let option_bits = crate::stream_filters::iconv_write::iconv_target_option_bits(to);
+    let write_label = ctx.next_label("iconv_mode_write");
+    let after_label = ctx.next_label("iconv_mode_done");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("str x0, [sp, #-16]!");                     // preserve the descriptor across mode evaluation
+            materialize_stream_filter_mode(ctx, inst)?;
+            ctx.emitter.instruction("mov x9, x0");                              // hold the selected stream-filter mode
+            ctx.emitter.instruction("ldr x0, [sp], #16");                       // restore the stream descriptor
+            ctx.emitter.instruction("cmp x9, #2");                              // test for STREAM_FILTER_WRITE-only mode
+            ctx.emitter.instruction(&format!("b.eq {}", write_label));          // install the streaming write transcoder
+            emit_iconv_read_transform_for_current_fd(ctx, &from_sym, &to_sym);
+            ctx.emitter.instruction(&format!("b {}", after_label));             // skip the write-filter attach path
+            ctx.emitter.label(&write_label);
+            emit_iconv_write_transform_for_current_fd(ctx, &from_sym, &to_sym, option_bits);
+            ctx.emitter.label(&after_label);
+        }
+        Arch::X86_64 => {
+            abi::emit_push_reg(ctx.emitter, "rax");
+            materialize_stream_filter_mode(ctx, inst)?;
+            ctx.emitter.instruction("mov r9, rax");                             // hold the selected stream-filter mode
+            abi::emit_pop_reg(ctx.emitter, "rax");
+            ctx.emitter.instruction("cmp r9, 2");                               // test for STREAM_FILTER_WRITE-only mode
+            ctx.emitter.instruction(&format!("je {}", write_label));            // install the streaming write transcoder
+            emit_iconv_read_transform_for_current_fd(ctx, &from_sym, &to_sym);
+            ctx.emitter.instruction(&format!("jmp {}", after_label));           // skip the write-filter attach path
+            ctx.emitter.label(&write_label);
+            emit_iconv_write_transform_for_current_fd(ctx, &from_sym, &to_sym, option_bits);
+            ctx.emitter.label(&after_label);
+        }
+    }
+    store_if_result(ctx, inst)
+}
+
+/// Emits the attach-time READ transform for the current iconv stream descriptor.
+pub fn emit_iconv_read_transform_for_current_fd(
+    ctx: &mut FunctionContext<'_>,
+    from_sym: &str,
+    to_sym: &str,
+) {
+    let labels = vec![
+        ctx.next_label("iconv_slurp"),
+        ctx.next_label("iconv_slurped"),
+        ctx.next_label("iconv_sized"),
+        ctx.next_label("iconv_skip"),
+        ctx.next_label("iconv_write"),
+        ctx.next_label("iconv_written"),
+    ];
+    let mut labels = labels.into_iter();
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => crate::stream_filters::iconv::emit_read_arm64(
+            ctx.emitter,
+            from_sym,
+            to_sym,
+            |_| labels.next().expect("iconv read transform label"),
+        ),
+        Arch::X86_64 => crate::stream_filters::iconv::emit_read_x86_64(
+            ctx.emitter,
+            from_sym,
+            to_sym,
+            |_| labels.next().expect("iconv read transform label"),
+        ),
+    }
+}
+
+/// Emits the WRITE transform attachment for the current iconv stream descriptor.
+///
+/// `option_bits` are the target charset's `//TRANSLIT`/`//IGNORE` bits, which Apple targets
+/// record per descriptor and restore before each conversion.
+pub fn emit_iconv_write_transform_for_current_fd(
+    ctx: &mut FunctionContext<'_>,
+    from_sym: &str,
+    to_sym: &str,
+    option_bits: u8,
+) {
+    let labels = vec![
+        ctx.next_label("iconv_w_fwrite"),
+        ctx.next_label("iconv_w_close"),
+        ctx.next_label("iconv_w_skip_helpers"),
+        ctx.next_label("iconv_w_loop"),
+        ctx.next_label("iconv_w_after_write"),
+        ctx.next_label("iconv_w_done"),
+        ctx.next_label("iconv_w_skip_store"),
+    ];
+    let mut labels = labels.into_iter();
+    crate::stream_filters::iconv_write::emit_iconv_write_attach_with_labels(
+        ctx.emitter,
+        from_sym,
+        to_sym,
+        option_bits,
+        |_| labels.next().expect("iconv write transform label"),
+    );
+}
+
+/// Lowers `stream_filter_remove(filter)` and clears both direction tables for the fd.
+pub fn lower_stream_filter_remove(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    super::super::ensure_arg_count(inst, "stream_filter_remove", 1)?;
+    let filter = expect_operand(inst, 0)?;
+    load_stream_fd_to_result(ctx, filter, "stream_filter_remove")?;
+    if matches!(ctx.emitter.target.arch, Arch::X86_64) {
+        ctx.emitter.instruction("mov rdi, rax");                                // pass the descriptor to the user-filter teardown helper
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_user_filter_release_fd");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ReadFilters, "x0", "x9", "x10");
+            ctx.emitter.instruction("strb wzr, [x9]");                          // clear the read-direction filter slot for this descriptor
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::WriteFilters, "x0", "x9", "x10");
+            ctx.emitter.instruction("strb wzr, [x9]");                          // clear the write-direction filter slot for this descriptor
+            ctx.emitter.instruction("mov x0, #1");                              // return true after removing the filter state
+        }
+        Arch::X86_64 => {
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::ReadFilters, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // clear the read-direction filter slot for this descriptor
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::WriteFilters, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // clear the write-direction filter slot for this descriptor
+            ctx.emitter.instruction("mov eax, 1");                              // return true after removing the filter state
+        }
+    }
+    store_if_result(ctx, inst)
+}

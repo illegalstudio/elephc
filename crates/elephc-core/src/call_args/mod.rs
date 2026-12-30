@@ -1,0 +1,31 @@
+//! Purpose:
+//! Exposes the shared semantic planner for function-like call arguments.
+//! Normalizes positional, named, variadic, and static spread arguments for checker and codegen consumers.
+//!
+//! Called from:
+//! - `crate::types::checker::functions`
+//! - `crate::codegen::expr::calls`
+//!
+//! Key details:
+//! - All call surfaces must use this planner so PHP named/spread semantics stay consistent.
+
+pub mod matching;
+pub mod plan;
+pub mod planner;
+
+pub use matching::{
+    named_param_index, positional_param_type, regular_param_count, required_param_count,
+    required_argument_binding_signature,
+    variadic_element_type,
+};
+pub use plan::{
+    CallArgPlan, CallArgPlanError, PlannedRegularArg, PlannedSourceValue, SpreadBoundsCheck,
+};
+pub use planner::{
+    plan_call_args, plan_call_args_with_regular_param_count_and_assoc_spreads,
+};
+pub use elephc_core::func_args::static_spread::{
+    coalesce_planned_indexed_spreads, coalesce_planned_indexed_spreads_with_prefix,
+    expand_static_assoc_spread_args,
+};
+pub use elephc_core::func_args::{expand_planned_positional_spreads, has_named_args};

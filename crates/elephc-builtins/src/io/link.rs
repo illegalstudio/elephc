@@ -1,0 +1,21 @@
+//! Purpose:
+//! Home of the PHP `link` builtin: its declaration and semantic metadata.
+//!
+//! Called from:
+//! - Checker, EIR, optimizer, ownership, and callable consumers through
+//!   `crate::registry`.
+//!
+//! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::semantics::PathArgument`).
+//! - No `check` hook: `link` is a pure-data builtin whose `Bool` return type is
+//!   fully determined by its declaration. The registry common path infers the
+//!   arguments and enforces the exactly-2-argument arity before falling back to
+//!   `returns`.
+
+
+builtin! {
+    contract: "link",
+    semantics: crate::semantics::runtime_fn_semantics(
+        elephc_ir::RuntimeFnId::Link,
+    ),
+}

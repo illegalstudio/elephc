@@ -38,6 +38,7 @@ curl = ["elephc-builtin-contract/curl"]
 
 [dependencies]
 elephc-chopper = { path = "../elephc-chopper" }
+elephc-core = { path = "../elephc-core" }
 elephc-process-context = { path = "../elephc-process-context" }
 elephc-generics = { path = "../elephc-generics" }
 elephc-builtin-contract = { path = "../elephc-builtin-contract" }

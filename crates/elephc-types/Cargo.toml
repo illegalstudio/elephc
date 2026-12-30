@@ -1,0 +1,23 @@
+[package]
+name = "elephc-types"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "Type system of the elephc compiler: type checker, schemas, signatures, and call-argument planning"
+
+[dependencies]
+elephc-core = { workspace = true }
+elephc-chopper = { workspace = true }
+elephc-preludes = { workspace = true }
+elephc-resolver = { workspace = true }
+elephc-builtins = { workspace = true }
+elephc-optimize = { workspace = true }
+elephc-generics = { workspace = true }
+elephc-ir = { workspace = true }
+elephc-codegen-support = { workspace = true }
+elephc-builtin-contract = { workspace = true }
+
+[dev-dependencies]
+ctor = "0.2"

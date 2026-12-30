@@ -10,6 +10,7 @@
 //! - This detects drift between the Rust proof's tags and the emitted runtime wire tags.
 //! - Mach-O common storage needs a relocatable symbol, rather than an assembler-local L label.
 
+use elephc::codegen_support::platform::TargetToolchain;
 use crate::support::*;
 use super::FixtureDir;
 

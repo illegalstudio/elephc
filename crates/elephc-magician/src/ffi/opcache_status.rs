@@ -21,7 +21,7 @@
 
 use std::cell::RefCell;
 
-#[path = "../../../../src/opcache/rt_status_keys.rs"]
+#[path = "../../../../crates/elephc-core/src/opcache/rt_status_keys.rs"]
 mod rt_status_keys;
 
 use rt_status_keys::{

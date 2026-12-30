@@ -21,7 +21,7 @@ import glob
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
-PRELUDE = os.path.join(ROOT, "src", "image_prelude.rs")
+PRELUDE = os.path.join(ROOT, "crates", "elephc-preludes", "src", "image_prelude.rs")
 # Recursive so submodule directories (e.g. `src/cairo/`) are scanned too.
 CRATE_SRC = os.path.join(ROOT, "crates", "elephc-image", "src", "**", "*.rs")
 

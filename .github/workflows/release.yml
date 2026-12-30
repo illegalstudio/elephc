@@ -793,7 +793,7 @@ jobs:
           git commit -m "Update elephc to ${VERSION}"
           git push
 
-  # Publishes the compiler and the nine crates it builds with to crates.io, once the GitHub
+  # Publishes the compiler and its registered crates to crates.io, once the GitHub
   # release holds the bridge bundles a published compiler downloads. The compiler crate embeds
   # the release's bundle index (release/bridge-bundles.json, read by build.rs), so a crates.io
   # build checks bundles against checksums it carries.

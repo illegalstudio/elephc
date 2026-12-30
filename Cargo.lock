@@ -120,6 +120,28 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "aws-lc-rs"
+version = "1.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
+dependencies = [
+ "aws-lc-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563"
+dependencies = [
+ "cc",
+ "cmake",
+ "dunce",
+ "pkg-config",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -394,6 +416,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
 dependencies = [
  "find-msvc-tools",
+ "jobserver",
+ "libc",
  "shlex 2.0.1",
 ]
 
@@ -479,6 +503,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bde03770d3df201d4fb868f2c9c59e66a3e4e2bd06692a0fe701e7103c7e84d4"
 dependencies = [
  "error-code",
+]
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -608,6 +641,16 @@ checksum = "4857fd85a0c34b3c3297875b747c1e02e06b6a0ea32dd892d8192b9ce0813ea6"
 dependencies = [
  "generic-array",
  "subtle",
+]
+
+[[package]]
+name = "ctor"
+version = "0.2.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32a2785755761f3ddc1492979ce1e48d2c00d09311c39e4466429188f3dd6501"
+dependencies = [
+ "quote",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -743,6 +786,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
 name = "either"
 version = "1.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -755,9 +804,15 @@ dependencies = [
  "bitflags 2.13.0",
  "bzip2-rs",
  "console",
+ "ctor",
+ "elephc-abi",
  "elephc-bcmath",
  "elephc-builtin-contract",
+ "elephc-builtins",
  "elephc-chopper",
+ "elephc-codegen",
+ "elephc-codegen-support",
+ "elephc-core",
  "elephc-crypto",
  "elephc-curl",
  "elephc-ffi",
@@ -767,20 +822,28 @@ dependencies = [
  "elephc-gmp",
  "elephc-image",
  "elephc-intl",
+ "elephc-ir",
+ "elephc-ir-lower",
+ "elephc-ir-passes",
  "elephc-magician",
  "elephc-mbstring",
+ "elephc-monitor",
  "elephc-monitoring-contract",
+ "elephc-optimize",
  "elephc-password",
  "elephc-pcntl",
  "elephc-pdo",
  "elephc-phar",
+ "elephc-preludes",
  "elephc-probe",
  "elephc-random",
  "elephc-readline",
  "elephc-reference",
+ "elephc-resolver",
  "elephc-sodium",
  "elephc-tidy",
  "elephc-tls",
+ "elephc-types",
  "elephc-tz",
  "elephc-uri",
  "elephc-web",
@@ -811,6 +874,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "elephc-abi"
+version = "0.27.13"
+dependencies = [
+ "elephc-core",
+]
+
+[[package]]
 name = "elephc-bcmath"
 version = "0.1.0"
 
@@ -822,12 +892,107 @@ dependencies = [
 ]
 
 [[package]]
+name = "elephc-builtins"
+version = "0.27.13"
+dependencies = [
+ "ctor",
+ "elephc-builtin-contract",
+ "elephc-chopper",
+ "elephc-codegen-support",
+ "elephc-core",
+ "elephc-ir",
+ "elephc-monitoring-contract",
+ "elephc-preludes",
+ "elephc-resolver",
+ "inventory",
+ "serde_json",
+]
+
+[[package]]
 name = "elephc-chopper"
 version = "0.27.13"
 dependencies = [
  "elephc-builtin-contract",
  "serde_json",
  "stacker",
+]
+
+[[package]]
+name = "elephc-codegen"
+version = "0.27.13"
+dependencies = [
+ "ctor",
+ "elephc-abi",
+ "elephc-builtin-contract",
+ "elephc-builtins",
+ "elephc-chopper",
+ "elephc-codegen-support",
+ "elephc-core",
+ "elephc-ir",
+ "elephc-ir-lower",
+ "elephc-ir-passes",
+ "elephc-optimize",
+ "elephc-pcntl",
+ "elephc-preludes",
+ "elephc-resolver",
+ "elephc-types",
+]
+
+[[package]]
+name = "elephc-codegen-support"
+version = "0.27.13"
+dependencies = [
+ "bzip2-rs",
+ "ctor",
+ "elephc-abi",
+ "elephc-builtin-contract",
+ "elephc-chopper",
+ "elephc-core",
+ "elephc-ir",
+ "elephc-mbstring",
+ "elephc-monitoring-contract",
+ "elephc-phar",
+ "elephc-preludes",
+ "elephc-reference",
+ "flate2",
+ "fs2",
+ "libc",
+ "memchr",
+ "object",
+ "rustls",
+ "rustls-pemfile",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "toml",
+ "toml_edit 0.25.12+spec-1.1.0",
+ "ureq",
+]
+
+[[package]]
+name = "elephc-core"
+version = "0.27.13"
+dependencies = [
+ "console",
+ "elephc-builtin-contract",
+ "elephc-chopper",
+ "elephc-generics",
+ "elephc-pcntl",
+ "elephc-probe",
+ "flate2",
+ "fs2",
+ "indicatif",
+ "libc",
+ "lzma-rs",
+ "rustc-hash",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tar",
+ "toml",
+ "toml_edit 0.25.12+spec-1.1.0",
+ "ureq",
 ]
 
 [[package]]
@@ -906,6 +1071,7 @@ dependencies = [
 name = "elephc-generics"
 version = "0.27.13"
 dependencies = [
+ "elephc-chopper",
  "serde",
 ]
 
@@ -939,6 +1105,50 @@ name = "elephc-intl"
 version = "0.1.0"
 
 [[package]]
+name = "elephc-ir"
+version = "0.27.13"
+dependencies = [
+ "bitflags 2.13.0",
+ "elephc-builtin-contract",
+ "elephc-chopper",
+ "elephc-core",
+ "elephc-monitoring-contract",
+]
+
+[[package]]
+name = "elephc-ir-lower"
+version = "0.27.13"
+dependencies = [
+ "ctor",
+ "elephc-builtin-contract",
+ "elephc-builtins",
+ "elephc-chopper",
+ "elephc-codegen-support",
+ "elephc-core",
+ "elephc-ir",
+ "elephc-ir-passes",
+ "elephc-optimize",
+ "elephc-preludes",
+ "elephc-resolver",
+ "elephc-types",
+]
+
+[[package]]
+name = "elephc-ir-passes"
+version = "0.27.13"
+dependencies = [
+ "ctor",
+ "elephc-abi",
+ "elephc-chopper",
+ "elephc-codegen-support",
+ "elephc-core",
+ "elephc-ir",
+ "elephc-preludes",
+ "elephc-resolver",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "elephc-magician"
 version = "0.1.0"
 dependencies = [
@@ -946,6 +1156,7 @@ dependencies = [
  "elephc-bcmath",
  "elephc-builtin-contract",
  "elephc-chopper",
+ "elephc-core",
  "elephc-crypto",
  "elephc-generics",
  "elephc-iconv",
@@ -979,12 +1190,44 @@ name = "elephc-memory-contract"
 version = "0.1.0"
 
 [[package]]
+name = "elephc-monitor"
+version = "0.27.13"
+dependencies = [
+ "elephc-chopper",
+ "elephc-core",
+ "elephc-probe",
+ "flate2",
+ "fs2",
+ "libc",
+ "rustls",
+ "serde",
+ "serde_json",
+ "toml",
+ "webpki-roots",
+]
+
+[[package]]
 name = "elephc-monitoring-contract"
 version = "0.27.13"
 
 [[package]]
 name = "elephc-openssl"
 version = "0.1.0"
+
+[[package]]
+name = "elephc-optimize"
+version = "0.27.13"
+dependencies = [
+ "ctor",
+ "elephc-builtin-contract",
+ "elephc-builtins",
+ "elephc-chopper",
+ "elephc-codegen-support",
+ "elephc-core",
+ "elephc-ir",
+ "elephc-preludes",
+ "elephc-resolver",
+]
 
 [[package]]
 name = "elephc-password"
@@ -1053,6 +1296,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "elephc-preludes"
+version = "0.27.13"
+dependencies = [
+ "ctor",
+ "elephc-builtin-contract",
+ "elephc-chopper",
+ "elephc-core",
+ "elephc-ir",
+ "serde_json",
+]
+
+[[package]]
 name = "elephc-probe"
 version = "0.27.13"
 dependencies = [
@@ -1091,6 +1346,20 @@ name = "elephc-reference"
 version = "0.27.13"
 
 [[package]]
+name = "elephc-resolver"
+version = "0.27.13"
+dependencies = [
+ "ctor",
+ "elephc-builtin-contract",
+ "elephc-chopper",
+ "elephc-codegen-support",
+ "elephc-core",
+ "elephc-generics",
+ "elephc-preludes",
+ "serde_json",
+]
+
+[[package]]
 name = "elephc-sodium"
 version = "0.1.0"
 
@@ -1123,6 +1392,23 @@ dependencies = [
  "elephc-builtin-contract",
  "elephc-chopper",
  "elephc-memory-contract",
+]
+
+[[package]]
+name = "elephc-types"
+version = "0.27.13"
+dependencies = [
+ "ctor",
+ "elephc-builtin-contract",
+ "elephc-builtins",
+ "elephc-chopper",
+ "elephc-codegen-support",
+ "elephc-core",
+ "elephc-generics",
+ "elephc-ir",
+ "elephc-optimize",
+ "elephc-preludes",
+ "elephc-resolver",
 ]
 
 [[package]]
@@ -1884,6 +2170,16 @@ name = "itoa"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
+
+[[package]]
+name = "jobserver"
+version = "0.1.36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
+dependencies = [
+ "getrandom 0.4.2",
+ "libc",
+]
 
 [[package]]
 name = "js-sys"
@@ -3071,6 +3367,7 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "aws-lc-rs",
  "log",
  "once_cell",
  "ring",
@@ -3104,6 +3401,7 @@ version = "0.103.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4443b1b6d39d7c663139942cc4558262562d2c84123bb6282ef177009ca8b281"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
  "untrusted",

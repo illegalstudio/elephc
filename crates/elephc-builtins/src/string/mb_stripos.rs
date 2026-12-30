@@ -1,0 +1,19 @@
+//! Purpose:
+//! Binds `mb_stripos` to the shared mbstring engine and neutral PHP contract.
+//!
+//! Called from:
+//! - The compiler builtin registry.
+//!
+//! Key details:
+//! - Encoding, Unicode, state, and errors belong to the optional shared engine.
+//! - A UTF-8 or default-encoding call requires the bridge only for extension identity; EIR
+//!   feature discovery enables the bridge runtime when the call cannot use the native case
+//!   helpers.
+
+builtin! {
+    contract: "mb_stripos",
+    check: crate::mbstring::check,
+    lazy_check: true,
+    semantics: crate::semantics::runtime_fn_semantics(elephc_ir::RuntimeFnId::MbStripos),
+    requirements: crate::requirements::mb_stripos_requirements,
+}

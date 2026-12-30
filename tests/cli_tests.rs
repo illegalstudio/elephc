@@ -11,6 +11,8 @@
 //! - These tests own process-level behavior (exit status and stream routing); parser field
 //!   values are covered by the unit tests in `src/cli.rs` and the command modules.
 
+#[path = "support/hooks_ctor.rs"]
+mod hooks_ctor;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 

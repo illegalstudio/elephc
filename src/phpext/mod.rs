@@ -8,7 +8,8 @@
 //! - Host headers and host Zend symbols remain authoritative.
 //! - This module never links the replacement engine into a produced extension.
 
-pub mod build;
+pub(crate) mod build;
+pub(crate) mod embedded_headers;
 
 /// The `php-config` a PHP extension build uses: `explicit` (the library's
 /// `CompileOptions::php_config`) when given, otherwise `ELEPHC_PHPEXT_PHP_CONFIG`, otherwise

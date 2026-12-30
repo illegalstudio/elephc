@@ -73,11 +73,11 @@ use super::*;
 // `state` only reads `opcache_directives`/`DirectiveValue` from this shared file, so the
 // version-string/product-name items are unused in this crate; they are exercised by the
 // native `opcache_get_configuration` copy and by this file's own tests.
-#[path = "../../../../../../src/opcache/directives.rs"]
+#[path = "../../../../../../crates/elephc-core/src/opcache/directives.rs"]
 #[allow(dead_code)]
 mod directives;
 
-#[path = "../../../../../../src/opcache/state.rs"]
+#[path = "../../../../../../crates/elephc-core/src/opcache/state.rs"]
 mod state;
 
 #[allow(unused_imports)]
