@@ -375,6 +375,15 @@ pub(crate) fn emit_runtime_data_user(
         // reference to hang the id off.
         ("_directory_class_id", "Directory"),
     ] {
+        // PHP 8.4 changed SplFixedArray's out-of-range throw from RuntimeException to
+        // OutOfBoundsException (migration84.incompatible); older profiles keep RuntimeException.
+        let class_name = if symbol == "_spl_out_of_bounds_exception_class_id"
+            && crate::codegen_support::compile_php_version().version_id() < 80400
+        {
+            "RuntimeException"
+        } else {
+            class_name
+        };
         let class_id = all_class_id_by_name
             .get(class_name)
             .copied()
