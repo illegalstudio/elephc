@@ -2642,5 +2642,6 @@
   ["src/codegen/lower_inst/builtins/io/directory_object.rs", {"required": ["owned_bytes::emit_release_safe_result("]}],
   ["src/codegen/lower_inst/builtins/syslog.rs", {"required": ["owned_bytes::emit_release_safe_result("]}],
   ["src/codegen_support/runtime/io/directory_object.rs", {"required": ["directory_object::emit_allocate(", "directory_object::emit_box_owned_object(", "mixed_boxing::emit_prepared(", "throwable_storage::emit_allocate(", "ACTIVE_EXCEPTION.emit_publish("]}],
-  ["src/codegen_support/runtime/system/syslog.rs", {"required": ["syslog_owners::append_storage(", "syslog_owners::emit_load_prefix(", "syslog_owners::emit_replace_prefix(", "syslog_owners::emit_release_frame_buffer(", "syslog_owners::emit_allocate_message(", "syslog_owners::emit_forget_prefix("]}]
+  ["src/codegen_support/runtime/system/syslog.rs", {"required": ["syslog_owners::append_storage(", "syslog_owners::emit_load_prefix(", "syslog_owners::emit_replace_prefix(", "syslog_owners::emit_release_frame_buffer(", "syslog_owners::emit_allocate_message(", "syslog_owners::emit_forget_prefix("]}],
+  ["src/codegen_support/runtime/io/stream_url_contents.rs", {"required": ["abi::emit_branch_if_int_result_nonzero(emitter, \"__rt_stream_data_url\")"], "forbidden": ["instruction(\"cbnz x0, __rt_stream_data_url\")"]}]
 ]

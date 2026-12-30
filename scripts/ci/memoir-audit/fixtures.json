@@ -231,6 +231,7 @@
     ["centralized_memory_access", "src/new_consumer.rs", "hash_write_guard::emit_pin_and_publish_cursor(emitter);", []]
   ],
   "host_transfer_paths": [
+    ["migrated_source_contract", "src/codegen_support/runtime/io/stream_url_contents.rs", {"from": "abi::emit_branch_if_int_result_nonzero(emitter, \"__rt_stream_data_url\");", "to": "emitter.instruction(\"cbnz x0, __rt_stream_data_url\");"}, ["memoir-delegation", "consumer-policy"]],
     ["owner_operands", "src/codegen_support/runtime/system/process_info.rs", {"from": "native_words::emit_try_allocate_frame_bytes(a.e, U_SIZE, U_BUFFER)", "to": "native_words::emit_try_allocate_frame_bytes(a.e, U_SIZE, U_TEXT)"}, ["owner-operands"]],
     ["owner_operands", "src/codegen_support/runtime/system/process_info.rs", {"from": "native_words::emit_release_frame_vector(a.e, U_BUFFER);\n    a.load(t0, U_SIZE);", "to": "native_words::emit_release_frame_vector(a.e, U_TEXT);\n    a.load(t0, U_SIZE);"}, ["owner-operands"]],
     ["owner_operands", "src/codegen/eval_argument_helpers.rs", {"from": " PTR [rsp + {offset}]\")); // loa", "to": " PTR [rsp + 8]\")); // loa"}, ["owner-operands"]],

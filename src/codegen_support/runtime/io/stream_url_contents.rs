@@ -1719,7 +1719,7 @@ pub(crate) fn emit_fgc_url_hook(emitter: &mut Emitter) {
         emitter.instruction("stp x29, x30, [sp, #-16]!");                       // save caller link across the registration probe
         emitter.instruction("bl __rt_stream_builtin_scheme");                   // a user wrapper takes priority
         emitter.instruction("ldp x29, x30, [sp], #16");                         // restore the caller frame
-        emitter.instruction("cbnz x0, __rt_stream_data_url");                   // return owned bytes directly
+        abi::emit_branch_if_int_result_nonzero(emitter, "__rt_stream_data_url");
     } else {
         emit_ci_prefix_test(emitter, "rax", "rdx", 0, "data:", next);
         emitter.instruction("push rbp");                                        // align the registration probe
@@ -1806,4 +1806,28 @@ fn emit_last_mode_letter_x86_64(emitter: &mut Emitter, prefix: &str, letters: &[
     emitter.instruction("inc r9");                                              // advance the scan index
     emitter.instruction(&format!("jmp {prefix}_scan_x86"));                     // keep scanning
     emitter.label(&format!("{prefix}_scanned_x86"));
+}
+
+#[cfg(test)]
+mod data_url_tail_tests {
+    use super::*;
+    use crate::codegen_support::platform::Target;
+
+    /// Mach-O requires the conditional leg to stay local before a global decoder tail call.
+    #[test]
+    fn data_url_decoder_tail_is_cross_atom_safe_on_every_target() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            let mut emitter = Emitter::new(target);
+            emit_fgc_url_hook(&mut emitter);
+            let assembly = emitter.output();
+            if target.arch == Arch::AArch64 {
+                assert!(!assembly.contains("cbnz x0, __rt_stream_data_url"), "{name}: {assembly}");
+                assert!(assembly.contains("cbz x0, 1f"), "{name}: {assembly}");
+                assert!(assembly.contains("b __rt_stream_data_url"), "{name}: {assembly}");
+            } else {
+                assert!(assembly.contains("jnz __rt_stream_data_url"), "{name}: {assembly}");
+            }
+        }
+    }
 }
