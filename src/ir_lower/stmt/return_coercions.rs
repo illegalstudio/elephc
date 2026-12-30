@@ -45,12 +45,13 @@ pub(super) fn coerce_to_return_type(
     // same object payload ABI as the concrete child carried by the merge.
     let return_ty = ctx.return_php_type.codegen_repr();
     let source_ty = ctx.builder.value_php_type(value.value);
+    // A value that `instanceof Closure` narrowed is still in its `mixed` or union box, and a
+    // `Closure` return passes a bare descriptor, never the integer cast of that box.
     if matches!(return_ty, PhpType::Object(_) | PhpType::Callable)
         && value.ir_type == IrType::Heap(IrHeapKind::Mixed)
-        && matches!(source_ty, PhpType::Union(members) if members.iter().all(|member|
-            matches!(member, PhpType::Void | PhpType::Never)
-                || matches!((&return_ty, member),
-                    (PhpType::Object(_), PhpType::Object(_)) | (PhpType::Callable, PhpType::Callable))))
+        && (return_ty == PhpType::Callable
+            || matches!(source_ty, PhpType::Union(members) if members.iter().all(|member|
+                matches!(member, PhpType::Void | PhpType::Never | PhpType::Object(_)))))
     {
         let unboxed = ctx.emit_owned_value(
             Op::MixedUnbox,

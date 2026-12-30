@@ -117,6 +117,31 @@ impl PhpType {
         matches!(self, Self::Callable | Self::DeclaredCallable)
     }
 
+    /// The type of a value `instanceof Closure` proved: a callable cell that PHP also treats as
+    /// an object. Both members describe one value, stored boxed, unlike other unions, so a
+    /// boundary accepts the view when it accepts either member (`Checker::type_accepts`).
+    pub(crate) fn closure_view() -> PhpType {
+        Self::Union(vec![Self::Callable, Self::Object("Closure".to_string())])
+    }
+
+    /// Splits a union that holds a [`Self::closure_view`] into its two readings: with the Closure
+    /// as a callable and with it as an object. Returns `None` for every other type.
+    pub(crate) fn closure_view_readings(&self) -> Option<[PhpType; 2]> {
+        let Self::Union(members) = self else { return None };
+        let object = Self::Object("Closure".to_string());
+        if !members.contains(&Self::Callable) || !members.contains(&object) { return None; }
+        Some([object, Self::Callable].map(|dropped| {
+            let mut kept: Vec<_> = members.iter().filter(|ty| **ty != dropped).cloned().collect();
+            if kept.len() == 1 { kept.remove(0) } else { Self::Union(kept) }
+        }))
+    }
+
+    /// Reads a [`Self::closure_view`] as the callable that a call or `bindTo()` needs, and keeps
+    /// every other type.
+    pub(crate) fn closure_view_as_callable(self) -> PhpType {
+        if self == Self::closure_view() { Self::Callable } else { self }
+    }
+
     /// Returns whether this declared parameter type is `callable` or a union with `callable`:
     /// a binding of it keeps the PHP value, so PHP's binding check runs on entry.
     ///

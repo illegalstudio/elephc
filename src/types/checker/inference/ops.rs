@@ -688,7 +688,7 @@ impl Checker {
     ) -> Result<PhpType, CompileError> {
         let var_ty = env.get(var).cloned().ok_or_else(|| {
             CompileError::new(expr.span, &format!("Undefined variable: ${}", var))
-        })?;
+        })?.closure_view_as_callable();
         if !var_ty.is_callable_like() {
             if matches!(var_ty.codegen_repr(), PhpType::Str | PhpType::Mixed) {
                 // A boxed array read can carry any runtime callable shape.
@@ -890,7 +890,7 @@ impl Checker {
         if let Some(ret_ty) = self.infer_callable_array_expr_call(callee, args, expr, env)? {
             return Ok(ret_ty);
         }
-        let callee_ty = self.infer_type(callee, env)?;
+        let callee_ty = self.infer_type(callee, env)?.closure_view_as_callable();
         if matches!(callee_ty.codegen_repr(), PhpType::Str | PhpType::Mixed) {
             // String and boxed callables resolve at runtime; PHP still rejects unpacking
             // after named arguments while compiling the call expression.
