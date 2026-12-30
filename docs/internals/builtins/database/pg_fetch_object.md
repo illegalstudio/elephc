@@ -8,7 +8,7 @@ description: "Compiler internals for pg_fetch_object(): lowering path, type chec
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_pgsql.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_pgsql.rs)
-- **Lowering**: [`src/pgsql_prelude/fetch_object.php`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/fetch_object.php) (`pg_fetch_object`)
+- **Lowering**: [`src/pgsql_prelude/fetch_object.rs`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/fetch_object.rs) (`pg_fetch_object`)
 - **Function symbol**: `pg_fetch_object()`
 
 

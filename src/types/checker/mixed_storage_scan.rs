@@ -180,6 +180,23 @@ impl Checker {
         // retype both consult and which `--strict-locals` does not switch off (the kill is
         // mode-independent). Installed before the early return below for exactly that reason.
         self.body_contains_eval = facts.contains_eval;
+        self.referenced_static_locals =
+            crate::types::static_local_references::referenced_static_locals(
+                crate::types::static_local_references::KnownCallees {
+                    function_ref_params: &|name| {
+                        self.fn_decls.get(name).map(|decl| decl.ref_params.as_slice())
+                            .or_else(|| self.functions.get(name).map(|sig| sig.ref_params.as_slice()))
+                    },
+                    classes: &self.classes,
+                },
+                self.current_by_ref_return,
+                &|name| {
+                    pre_bound_own_storage.contains_key(name)
+                        || self.local_parameter_names.contains(name)
+                        || self.active_ref_params.contains(name)
+                },
+                body,
+            );
         self.program_contains_eval |= facts.contains_eval;
         self.reference_entry_locals = std::mem::take(&mut facts.reference_entry_receivers);
         self.null_observed_element_locals = facts

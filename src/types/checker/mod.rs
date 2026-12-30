@@ -16,6 +16,7 @@ mod builtin_iterators;
 mod builtin_json;
 mod builtin_spl_classes;
 pub(crate) mod builtin_class_gate;
+pub(crate) mod builtin_directory;
 mod builtin_spl_exceptions;
 /// Shared builtin SPL parent edges for checker injection and exception-flow analysis.
 pub(crate) use builtin_spl_exceptions::SPL_EXCEPTION_HIERARCHY;
@@ -39,7 +40,7 @@ mod generic_new;
 mod generic_variance;
 mod inference;
 pub(crate) mod constant_cycles;
-mod loop_storage;
+pub(crate) mod loop_storage;
 mod loop_flow;
 mod finally_flow;
 mod function_names;
@@ -825,6 +826,10 @@ pub(crate) struct Checker {
     /// Names declared `static` in the current body. Their storage outlives the call, so the
     /// binding is never killable.
     pub static_local_names: HashSet<String>,
+    /// The `static` locals of the body being checked that it uses as references
+    /// (`types::static_local_references`). A write through another name can store any value in
+    /// them for a later call, so `check_static_var` widens their types.
+    pub referenced_static_locals: HashSet<String>,
     /// Every parameter name of the current body (empty at top level). The storage-only numeric
     /// re-bind skips these: backtrace frames read a parameter's argument value from the FIRST
     /// slot of that name, so splitting a parameter's binding would report a stale argument.
@@ -1092,6 +1097,7 @@ pub(crate) struct SavedLocalBindingScope {
     typed: HashMap<String, PhpType>,
     mixed_storage: HashSet<String>,
     null_observed_elements: HashSet<String>,
+    referenced_statics: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
@@ -1327,6 +1333,7 @@ impl Checker {
             // box a callee local the pre-scan never marked.
             mixed_storage: std::mem::take(&mut self.mixed_storage_locals),
             null_observed_elements: std::mem::take(&mut self.null_observed_element_locals),
+            referenced_statics: std::mem::take(&mut self.referenced_static_locals),
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
@@ -1376,6 +1383,7 @@ impl Checker {
         self.typed_local_names = saved.typed;
         self.mixed_storage_locals = saved.mixed_storage;
         self.null_observed_element_locals = saved.null_observed_elements;
+        self.referenced_static_locals = saved.referenced_statics;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;

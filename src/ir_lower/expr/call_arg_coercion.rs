@@ -1249,7 +1249,7 @@ fn param_error_text(
         return (prefix, " given".to_string());
     }
     // PHP's "called in" names the line where the call starts, not the argument's line.
-    let line = ctx.call_site_span.map_or(span.line, |call| call.line);
+    let line = ctx.call_site_span.unwrap_or(span).reported_line();
     (prefix, format!(" given, called in {source} on line {line}"))
 }
 
@@ -1339,7 +1339,7 @@ fn emit_reference_object_param_guard(
             let source = ctx.source_path().unwrap_or("unknown").to_string();
             crate::ir_lower::expr::guard_reference_argument_value(
                 ctx, &callable, index + 1, &sig.params[index].0, local, &declared,
-                &format!(", called in {source} on line {}", span.line),
+                &format!(", called in {source} on line {}", span.reported_line()),
             );
             return;
         }
@@ -1921,7 +1921,7 @@ fn emit_object_param_check(
         param_name,
         if bare_object { "object" } else { class_name }
     );
-    let suffix = format!(" given, called in {} on line {}", source, arg.span.line);
+    let suffix = format!(" given, called in {} on line {}", source, arg.span.reported_line());
     let given = match given {
         Some(text) => Expr::new(ExprKind::StringLiteral(text.to_string()), arg.span),
         None => super::enum_argument_guards::runtime_debug_type(arg, arg.span),
@@ -2133,7 +2133,7 @@ fn guard_union_argument(
     let suffix = format!(
         " given, called in {} on line {}",
         ctx.source_path().unwrap_or("unknown"),
-        arg.span.line
+        arg.span.reported_line()
     );
     // The message names the value's runtime type, not a statically guessed union member.
     crate::ir_lower::object_boundary_checks::throw_object_boundary_error(

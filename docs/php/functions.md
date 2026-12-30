@@ -38,6 +38,7 @@ function repeat(string $label, int $count): string {
 - A `callable` parameter keeps the value it receives (a function or `"Class::method"` name, a callable array, an invokable object or a Closure) and checks on entry that it is callable; see [Types → Callable strings](./types.md#callable-strings)
 - Variadic parameters may carry a type hint (`function f(int ...$xs)`), including on methods, closures, and arrow functions; every argument collected into the variadic is checked against the declared element type, just like a regular typed parameter. An untyped variadic accepts heterogeneous arguments.
 - A declared non-`void` return type whose body reaches its end raises PHP's catchable `TypeError` at that point (`f(): Return value must be of type T, none returned`); a `never` body uses `f(): never-returning function must not implicitly return`. `throw`, `exit()`/`die()`, and infinite loops never reach that implicit end. An inferred (undeclared) return that falls through returns `null`, as in PHP.
+- A function, method or closure without a declared return type returns every value unchanged, even when its `return` statements disagree: with `if ($n > 1) { return 3; } return "none";` the caller gets `int(3)` or `string(4) "none"`. Declaring one scalar return type keeps the result unboxed.
 - Bare `return;` is valid only for `void` returns; use `return null;` for nullable return types. A bare `return;` in a value-returning function remains a compile-time fatal diagnostic.
 - Named arguments are supported for known-signature calls: user-defined functions, methods, closures, built-ins, and extern functions
 - Callable variables and `callable` parameters whose concrete target is known only through a runtime descriptor can also use named arguments, named-after-spread calls, and positional prefixes before indexed spreads; descriptor metadata applies parameter names, defaults, variadics, and by-reference flags at invocation time
@@ -445,6 +446,32 @@ counter(); // 2
 The initializer is optional: `static $x;` declares the variable with an
 implicit `null` initial value, exactly like `static $x = null;`.
 
+As in PHP, the name is a reference to storage that outlives the call. A write through any
+other reference to it (`$r = &$n`, a by-reference argument, `use (&$n)`, `[&$n]`, a function
+that returns it by reference) is what the next call reads. `unset($n)` and `$n = &$other`
+only detach the name for the rest of the call:
+
+```php
+<?php
+function visits() {
+    static $n = 0;
+    $alias = &$n;
+    $alias++;
+    unset($n);          // detaches the name; the stored value stays
+    return $alias;
+}
+echo visits(), visits(), visits(); // 123
+```
+
+A static that its function uses as a reference is stored as a boxed `mixed` value. These uses
+are rejected at compile time:
+
+- passing it to a by-reference parameter with a raw scalar type such as `int &$x` or `?int &$x`
+  (see [Pass by reference](#pass-by-reference));
+- rebinding its name to raw typed storage (`$n = &$object->typedProperty`, or to a typed
+  by-reference parameter); use another name for that reference;
+- binding a `global` name to it (`global $w; $w = &$n;`).
+
 ## Pass by reference
 
 ```php
@@ -561,8 +588,6 @@ Known gaps against PHP for these nullable by-reference parameters:
 
 - A `global` variable passed by reference to an `array`, `mixed` or nullable parameter does
   not receive the callee's write: the variable keeps its previous value.
-- A `static` local passed to `?float &$f` or `?array &$a` is rejected at compile time
-  ("requires a variable with mixed/union/nullable storage when passed by reference").
 - A `?Item` property passed to `?Item &$item` is rejected at compile time with the same
   message. An `array`-typed property given `null` raises PHP's `TypeError`, as in PHP.
 - Passing the same property twice to two by-reference parameters (`f($box->n, $box->n)`)

@@ -64,6 +64,7 @@ mod ordinary_prefix_storage;
 mod scalar_parameter_owners;
 mod mixed_scalar_param_guards;
 mod str_nul_guard;
+mod static_local_references;
 mod global_return_owners;
 mod web_superglobal_assignments;
 mod conditional_assignment_owners;
@@ -198,6 +199,7 @@ mod native_property_child_probes;
 mod shared_property_reads;
 mod variadic_builtin_spread_owners;
 mod untyped_param_calls;
+mod inferred_return_storage;
 
 /// Runs frontend, type checking, optimization, and EIR lowering for a source string.
 fn lower_source(source: &str) -> crate::ir::Module {

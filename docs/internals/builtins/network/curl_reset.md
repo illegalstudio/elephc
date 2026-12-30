@@ -8,7 +8,7 @@ description: "Compiler internals for curl_reset(): lowering path, type checks, a
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_curl.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_curl.rs)
-- **Lowering**: [`src/curl_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/curl_prelude.rs) (`curl_reset`)
+- **Lowering**: [`src/curl_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/curl_prelude/build.rs) (`curl_reset`)
 - **Function symbol**: `curl_reset()`
 
 

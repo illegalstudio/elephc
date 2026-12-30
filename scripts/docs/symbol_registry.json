@@ -1489,6 +1489,24 @@
       "extension": false,
       "internal": false,
       "kind": "class",
+      "module": "standard",
+      "name": "Directory",
+      "php_manual": null,
+      "since": null
+    },
+    {
+      "aot": {
+        "kind": "checker-injected",
+        "supported": true
+      },
+      "bundled": true,
+      "eval": {
+        "kind": "interpreter",
+        "supported": true
+      },
+      "extension": false,
+      "internal": false,
+      "kind": "class",
       "module": "spl",
       "name": "DirectoryIterator",
       "php_manual": null,
