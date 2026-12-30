@@ -193,9 +193,14 @@ echo isset(ShutdownEmitterChild::$uninitialized);
             let inherited = crate::names::static_property_symbol("ShutdownEmitterChild", property);
             assert!(!asm.contains(&format!("epilogue cleanup static property {inherited}")), "{name}");
         }
-        assert!(asm.split("epilogue cleanup static property").skip(1).any(|cleanup| {
-            cleanup.find("__rt_cleanup_preserve_exception").zip(cleanup.find("__rt_throw_current"))
-                .is_some_and(|(released, thrown)| released < thrown)
+        // The shared exceptional-cleanup body drains every owner before its normal caller
+        // propagates the pending exception. The check belongs at that call site.
+        let lines = asm.lines().collect::<Vec<_>>();
+        assert!(lines.iter().enumerate().any(|(index, line)| {
+            let instruction = line.trim_start();
+            (instruction.starts_with("bl ") || instruction.starts_with("call "))
+                && instruction.contains("__cdylib_exception_cleanup")
+                && lines[index + 1..].iter().take(12).any(|line| line.contains("__rt_throw_current"))
         }), "{name}");
     }
 }

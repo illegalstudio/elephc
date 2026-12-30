@@ -5,6 +5,7 @@
 //! - Focused compiler tests for identity extraction.
 //!
 //! Key details:
+//! - Main 15c1b7776d adds reviewed syslog and Directory fixed data to the fingerprint.
 //! - Includes the APM data slots and typed-property reference emitter from main 8fd1043dbe.
 //! - Captured before extraction at 58ee974dc47d68a8984b096c860a7fc6465434e9.
 //! - The current baseline includes reviewed ownership fixes and centralized compact Throwable

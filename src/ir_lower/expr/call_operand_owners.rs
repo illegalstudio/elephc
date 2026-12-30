@@ -887,7 +887,9 @@ pub(super) fn publish_constructed_container(
     container: LoweredValue,
     span: Span,
 ) -> crate::ir::LocalSlotId {
-    let (_, owner) = root_owned_call_operand(ctx, container, span);
+    // The enclosing write may borrow its RHS, but this freshly built container owns its
+    // partially inserted children independently and must remain visible to the unwinder.
+    let (_, owner) = ctx.with_independent_write_receiver(|ctx| root_owned_call_operand(ctx, container, span));
     owner.expect("a fresh container must have a managed owner")
 }
 

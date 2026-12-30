@@ -10,6 +10,60 @@
 
 use crate::ir::{print_module, Immediate, Op, Ownership, ValueDef};
 
+/// Pure RHS loads do not allocate a guard slot, while throwing RHS calls still root the prefix.
+#[test]
+fn numeric_owned_temporaries_only_root_across_unwinding_rhs_on_all_targets() {
+    let source = r#"<?php
+function pure_numeric_window(int $a, int $b, int $c): mixed { return ($a + $b) + $c; }
+function throwing_numeric_rhs(): int { throw new Exception('rhs'); }
+function throwing_numeric_window(int $a, int $b): mixed { return ($a + $b) + throwing_numeric_rhs(); }
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source, std::path::Path::new("main.php"), std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        for (name, throwing) in [("pure_numeric_window", false), ("throwing_numeric_window", true)] {
+            let function = module.functions.iter().find(|f| f.name == name).unwrap();
+            let steps = function.blocks.iter().flat_map(|block| &block.instructions)
+                .map(|id| function.instruction(*id).unwrap()).collect::<Vec<_>>();
+            let prefix = steps.iter().find(|inst| inst.op == Op::ICheckedAdd).unwrap().result.unwrap();
+            let boundary = if throwing {
+                steps.iter().position(|inst| inst.op == Op::Call).unwrap()
+            } else {
+                let c = function.locals.iter().find(|local| local.name.as_deref() == Some("c")).unwrap().id;
+                steps.iter().position(|inst| inst.op == Op::LoadLocal
+                    && inst.immediate == Some(Immediate::LocalSlot(c))).unwrap()
+            };
+            let root = steps.iter().position(|inst| inst.op == Op::StoreLocal && inst.operands == [prefix]);
+            assert_eq!(root.is_some_and(|position| position < boundary), throwing, "{target}, {name}");
+        }
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    }
+}
+
+/// A published string view must own its bytes before a warning handler can wrap formatter storage.
+#[test]
+fn comparison_scratch_views_are_persisted_before_warning_operands_on_all_targets() {
+    let source = r#"<?php
+function compare_warning_view(array $items, int $prefix): bool {
+    return (string)($prefix + 1) === (string)$items['missing'] . '536625';
+}
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source, std::path::Path::new("main.php"), std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        let function = module.functions.iter().find(|f| f.name == "compare_warning_view").unwrap();
+        let persisted = function.instructions.iter().position(|inst| inst.op == Op::StrPersist).unwrap();
+        let warning = function.instructions.iter().position(|inst|
+            inst.op == Op::RuntimeCall && inst.effects.contains(crate::ir::Effects::MAY_WARN)).unwrap();
+        assert!(persisted < warning, "{target}: the RHS warning must see an independent left string");
+        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    }
+}
+
 /// Scalar inc/dec results need one retained store lease, while ref-bound updates keep a guard.
 #[test]
 fn scalar_incdec_assignment_reuses_the_retained_store_lease_on_all_targets() {
@@ -66,16 +120,26 @@ move_store_lease();
             .map(|(index, _)| index).collect::<Vec<_>>();
         assert_eq!(acquired.len(), 1, "{target}: only the destination needs a new lease");
         let guard = function.instructions.iter().enumerate().find_map(|(index, inst)| {
-            if index <= acquired[0] || inst.op != Op::StoreLocal || inst.operands != [value] { return None; }
+            if inst.op != Op::StoreLocal || inst.operands != [value] { return None; }
             let Some(Immediate::LocalSlot(slot)) = inst.immediate else { return None; };
-            (function.locals[slot.as_raw() as usize].kind == crate::ir::LocalKind::HiddenTemp)
-                .then_some(slot)
+            matches!(function.locals[slot.as_raw() as usize].kind,
+                crate::ir::LocalKind::HiddenTemp | crate::ir::LocalKind::OwnedTemp)
+                .then_some((index, slot))
         }).expect("the original allocation must stay in an explicit guard");
+        assert!(guard.0 < acquired[0], "{target}: retain the construction root through the handoff");
+        let guard = guard.1;
         for op in [Op::PushCallOperandOwner, Op::PopCallOperandOwner, Op::ReleaseLocalSlot] {
             assert!(function.instructions.iter().any(|inst|
                 inst.op == op && inst.immediate == Some(Immediate::LocalSlot(guard))), "{target}, {op:?}");
         }
-        crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+        let retained = function.instructions[acquired[0]].result.unwrap();
+        let destination_store = function.instructions.iter().position(|inst|
+            inst.op == Op::StoreLocal && inst.operands == [retained]).unwrap();
+        let guard_pop = function.instructions.iter().position(|inst|
+            inst.op == Op::PopCallOperandOwner && inst.immediate == Some(Immediate::LocalSlot(guard))).unwrap();
+        assert!(guard_pop > destination_store, "{target}: destination retirement stays inside the guard");
+        let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+        assert!(asm.contains("normal_object_retirement_pending"), "{target}: ordinary source cleanup checks pending state");
     }
 }
 

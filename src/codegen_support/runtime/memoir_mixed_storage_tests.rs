@@ -5,6 +5,7 @@
 //! - Focused compiler tests for Mixed storage extraction.
 //!
 //! Key details:
+//! - Main 15c1b7776d adds reviewed syslog and Directory fixed data to the fingerprint.
 //! - Includes the APM data slots and typed-property reference emitter from main 8fd1043dbe.
 //! - Captured before extraction at 775d2eb9bb5c5bdc2c6b0d244796323067705137.
 //! - The current baseline includes reviewed mixed-storage fixes rebased through main 3faa35c4d9.

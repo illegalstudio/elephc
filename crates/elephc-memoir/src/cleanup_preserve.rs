@@ -32,6 +32,26 @@ const PAYLOAD: usize = 16;
 const PENDING: usize = 24;
 const CAUGHT: usize = 32;
 
+/// Releases an ordinary source object directly when there is no older exception to preserve.
+/// The caller must provide complete unwind roots and permit a new throw to propagate at this site.
+/// Bounded drains use the existing protected entry instead, as do all host library boundaries.
+pub fn emit_normal_object_retirement_gate(
+    emitter: &mut impl Emitter, protected: &str, done: &str,
+) {
+    if emitter.cdylib_boundary() || emitter.phpext_output() { return; }
+    let scratch = if emitter.arch() == crate::Arch::AArch64 { "x9" } else { "r10" };
+    ACTIVE_EXCEPTION.emit_load(emitter, scratch);
+    if emitter.arch() == crate::Arch::AArch64 {
+        emitter.instruction(&format!("cbnz {scratch}, {protected}"));           // an older pending Throwable requires bounded preservation and chaining
+    } else {
+        emitter.instruction("test r10, r10");                                   // ordinary source cleanup may propagate only a new exception
+        emitter.instruction(&format!("jne {protected}"));                       // keep the existing boundary while an older Throwable is active
+    }
+    abi::emit_call_label(emitter, crate::cleanup::NativeOwnerRelease::Object.entry());
+    abi::emit_jump(emitter, done);
+    emitter.label(protected);
+}
+
 /// Emits a bounded release that republishes the accumulated Throwable and returns its caught flag.
 pub fn emit_cleanup_preserve_exception(emitter: &mut impl Emitter) {
     let result = abi::int_result_reg(emitter);

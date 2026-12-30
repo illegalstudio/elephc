@@ -21,11 +21,22 @@ pub(super) fn can_contain_object(ty: &PhpType) -> bool {
 }
 
 /// Captures a by-value left operand before later source expressions can replace its storage.
+/// Deferred callers must protect ordinary temporaries with `lower_with_pending_owners`.
 pub(super) fn capture_left_operand(
     ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, right: &Expr, span: Span,
+    defer_temporary_guard: bool,
 ) -> (LoweredValue, Vec<super::call_operand_owners::PinnedInFlightOwner>) {
     if ctx.builder.value_defining_op(value.value) == Some(Op::StrCharAt) {
         let captured = crate::ir_lower::ownership::persist_string_byte_view(ctx, value, Some(span));
+        let pins = pin_in_flight_owners(ctx, &[captured.value], span);
+        return (captured, pins);
+    }
+    // A warning handler on the RHS may reenter the compiler and wrap numeric formatter
+    // storage. Publishing a pointer in a guard preserves ownership, not scratch bytes.
+    if string_concat::string_value_needs_persistence(ctx, value)
+        && !super::call_arg_coercion::default_is_inert(right)
+    {
+        let captured = string_concat::persist_pending_string(ctx, value, span);
         let pins = pin_in_flight_owners(ctx, &[captured.value], span);
         return (captured, pins);
     }
@@ -53,6 +64,9 @@ pub(super) fn capture_left_operand(
         let pins = pin_in_flight_owners(ctx, &[captured.value], span);
         (captured, pins)
     } else {
+        // A caller that inspects the lowered RHS can publish this independent owner only
+        // when that window can unwind. Native handler captures above stay eager.
+        if defer_temporary_guard { return (value, Vec::new()); }
         let pins = pin_in_flight_owners(ctx, &[value.value], span);
         (value, pins)
     }

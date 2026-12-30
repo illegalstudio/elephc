@@ -5,6 +5,7 @@
 //! - Focused compiler tests for owner-record extraction.
 //!
 //! Key details:
+//! - Main 15c1b7776d adds reviewed syslog and Directory fixed data to the fingerprint.
 //! - Includes the APM data slots and typed-property reference emitter from main 8fd1043dbe.
 //! - Captured before extraction at 2b9042bfa4ccc51d5c03bef28101641d7e3e5186.
 //! - The current baseline includes reviewed owner-record fixes rebased through main 3faa35c4d9.

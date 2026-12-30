@@ -17,6 +17,32 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
+    /// An older exception selects preservation before ordinary source cleanup can propagate.
+    #[test]
+    fn normal_object_retirement_checks_pending_state_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).unwrap();
+            for pic in [false, true] {
+                let mut emitter = Emitter::new(target);
+                emitter.pic_data_refs = pic;
+                emit_normal_object_retirement_gate(&mut emitter, "normal_owner_protected", "normal_owner_done");
+                let asm = emitter.output();
+                let pending = asm.find(elephc_memoir::exception_state::ACTIVE_EXCEPTION.symbol()).unwrap();
+                let direct = asm.find("__rt_decref_object").unwrap();
+                let protected = asm.find("normal_owner_protected:").unwrap();
+                assert!(pending < direct && direct < protected, "{name}, pic={pic}");
+                assert!(asm.contains("normal_owner_done"), "{name}, pic={pic}");
+                assert!(!asm.contains("setjmp"), "{name}, pic={pic}");
+            }
+            let mut extension = Emitter::new(target);
+            extension.phpext_output = true;
+            for mut emitter in [Emitter::new_cdylib(target), Emitter::new_staticlib(target), extension] {
+                emit_normal_object_retirement_gate(&mut emitter, "normal_owner_protected", "normal_owner_done");
+                assert!(emitter.output().is_empty(), "{name}: retain the host boundary");
+            }
+        }
+    }
+
     /// Every ABI republishes the pending chain and returns the independent newly-caught flag.
     #[test]
     fn frame_cleanup_preserves_the_pending_chain_on_all_targets() {

@@ -10,6 +10,55 @@
 
 use crate::support::*;
 
+/// A normal finally release preserves the exception already being propagated by the source.
+#[test]
+fn test_core_normal_object_retirement_preserves_a_pending_finally_exception() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class NormalFinallyCleanupOwner {
+    public function __destruct() { throw new Exception('cleanup'); }
+}
+function releaseNormalFinallyCleanupOwner(): void {
+    $owner = new NormalFinallyCleanupOwner();
+    try { throw new Exception('original'); }
+    finally { unset($owner); }
+}
+try { releaseNormalFinallyCleanupOwner(); }
+catch (Exception $error) { echo $error->getMessage(), ':', $error->getPrevious()->getMessage(); }
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "cleanup:original", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A nonterminal decrement retains its alias, while final retirement still catches the destructor.
+#[test]
+fn test_core_nonterminal_object_cleanup_preserves_throwing_last_owner() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class NonterminalCleanupOwner {
+    public static int $destroyed = 0;
+    public function __destruct() {
+        self::$destroyed++;
+        echo 'destroy|';
+        throw new Exception('last');
+    }
+}
+function releaseNonterminalCleanupOwner(): void {
+    $first = new NonterminalCleanupOwner();
+    $second = $first;
+    unset($first);
+    echo 'retained|';
+    unset($second);
+    echo 'unreached|';
+}
+try { releaseNonterminalCleanupOwner(); }
+catch (Exception $error) { echo 'caught:', $error->getMessage(), '|'; }
+echo NonterminalCleanupOwner::$destroyed;
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "retained|destroy|caught:last|1", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// A throwing displaced destructor retires both the newly published local and its source lease.
 #[test]
 fn test_core_fresh_object_store_source_guard_survives_throwing_retirement() {

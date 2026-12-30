@@ -125,8 +125,15 @@ pub(super) fn lower_numeric_binary(
     expr: &Expr,
 ) -> LoweredValue {
     let lhs = lower_expr(ctx, left);
-    let (lhs, left_pins) = object_operators::capture_left_operand(ctx, lhs, right, left.span);
-    let rhs = lower_expr(ctx, right);
+    let (lhs, left_pins) = object_operators::capture_left_operand(ctx, lhs, right, left.span, true);
+    let mut pending = [lhs];
+    let (rhs, pending_pins) = if left_pins.is_empty() {
+        lower_with_pending_owners(ctx, &mut pending, expr.span, |ctx| lower_expr(ctx, right))
+    } else {
+        (lower_expr(ctx, right), Vec::new())
+    };
+    let lhs = pending[0];
+    unpin_in_flight_owners(ctx, pending_pins, left.span);
     unpin_in_flight_owners(ctx, left_pins, left.span);
     lower_numeric_binary_from_values(ctx, lhs, op, rhs, left, right, expr)
 }

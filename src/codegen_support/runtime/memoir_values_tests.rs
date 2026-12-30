@@ -5,6 +5,7 @@
 //! - Focused compiler unit tests for memory modularization.
 //!
 //! Key details:
+//! - Main 15c1b7776d adds reviewed syslog and Directory fixed data to the fingerprint.
 //! - Includes the APM fixed-data slots from main 8fd1043dbe.
 //! - The current baseline includes reviewed value-ownership fixes rebased through main 3faa35c4d9.
 //! - Childless mixed cells are released directly without a deep cleanup frame.

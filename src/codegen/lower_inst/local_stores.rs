@@ -569,10 +569,28 @@ fn emit_loaded_local_owner_retirement(
         emit_mixed_local_slot_retirement(ctx, done);
         return Ok(());
     }
+    if matches!(ty, PhpType::Object(_)) && normal_object_cleanup_can_propagate(ctx) {
+        let protected = ctx.next_label("normal_object_retirement_pending");
+        elephc_memoir::cleanup_preserve::emit_normal_object_retirement_gate(ctx.emitter, &protected, done);
+    }
     abi::emit_decref_preserving_exception(ctx.emitter, ty);
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, "__rt_throw_current");
     ctx.emitter.label(done);
     Ok(())
+}
+
+/// Ordinary native source sites may propagate a new throw through their existing frame roots.
+/// Unwinding drains and open execution boundaries retain their original bounded cleanup protocol.
+fn normal_object_cleanup_can_propagate(ctx: &FunctionContext<'_>) -> bool {
+    let features = &ctx.module.required_runtime_features;
+    ctx.exception_cleanup_activation && !ctx.unwinding_cleanup
+        && !ctx.web && !ctx.module.web && !ctx.module.web_application
+        && !ctx.emitter.cdylib_boundary && !ctx.emitter.phpext_output
+        && !features.eval_bridge && !features.fiber && !features.generator
+        && !features.ffi && !features.user_stream_wrapper
+        && !features.popen_resource && !features.directory_resource
+        && ctx.module.extern_decls.is_empty() && ctx.module.extern_class_infos.is_empty()
+        && !ctx.uses_pcntl_signal_handlers()
 }
 
 /// Returns true when every value stored in a Mixed slot is statically destructor-free.

@@ -17,7 +17,9 @@ use crate::ir::value::{Ownership, Value, ValueDef, ValueId};
 use crate::span::Span;
 use crate::types::PhpType;
 
+mod constructor_guards;
 mod operand_owners;
+mod vacant_guards;
 
 /// Mutator API for constructing one EIR function.
 pub struct Builder<'f> {
