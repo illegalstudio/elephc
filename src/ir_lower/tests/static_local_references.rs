@@ -12,6 +12,7 @@
 //!   whose binaries the host cannot run.
 
 use crate::ir::{LocalKind, Op};
+use crate::types::PhpType;
 
 /// Returns the names of the statics of `f` in `source` that own a reference cell.
 fn cell_statics(source: &str) -> Vec<String> {
@@ -79,7 +80,33 @@ fn plain_statics_stay_inline() {
 /// the symbol's share when the program ends.
 #[test]
 fn static_cells_are_created_bound_and_released_on_every_target() {
-    let source = "<?php function f() { static $n = 0; $r = &$n; $r++; return $n; } echo f(), f();";
+    assert_cell_on_every_target(
+        "<?php function f() { static $n = 0; $r = &$n; $r++; return $n; } echo f(), f();",
+        PhpType::Mixed,
+    );
+}
+
+/// A static passed to a typed scalar parameter owns a cell with that raw payload on every target.
+#[test]
+fn typed_static_cells_are_created_bound_and_released_on_every_target() {
+    for (ty, init, write, payload) in [
+        ("int", "0", "$x += 2;", PhpType::Int),
+        ("float", "1.5", "$x *= 2;", PhpType::Float),
+        ("string", "'a'", "$x .= 'b';", PhpType::Str),
+        ("bool", "false", "$x = !$x;", PhpType::Bool),
+    ] {
+        assert_cell_on_every_target(
+            &format!(
+                "<?php function set({ty} &$x) {{ {write} }} \
+                 function f() {{ static $n = {init}; set($n); return $n; }} echo f(), f();"
+            ),
+            payload,
+        );
+    }
+}
+
+/// Checks the cell protocol and payload of the one static in `f`, and its assembly per target.
+fn assert_cell_on_every_target(source: &str, payload: PhpType) {
     for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
         let module = super::lower_source_at_for_target(
             source,
@@ -89,6 +116,8 @@ fn static_cells_are_created_bound_and_released_on_every_target() {
         );
         let function = module.functions.iter().find(|function| function.name == "f").unwrap();
         let count = |op| function.instructions.iter().filter(|inst| inst.op == op).count();
+        let cell = function.locals.iter().find(|local| local.kind == LocalKind::StaticLocalCell);
+        assert_eq!(cell.map(|local| &local.php_type), Some(&payload), "{target}: {source}");
         assert_eq!(count(Op::InitStaticLocal), 1, "{target}");
         assert_eq!(count(Op::LoadStaticLocalRefCell), 1, "{target}");
         assert_eq!(count(Op::LoadStaticLocal) + count(Op::StoreStaticLocal), 0, "{target}");

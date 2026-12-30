@@ -778,7 +778,7 @@ Each instruction has:
 | `DetachGlobalReference(name)` | none | `Void` | all; drops the global's share of a reference set before `unset` stores null |
 | `LoadStaticLocal(slot)` | none | slot type | `reads_global` |
 | `StoreStaticLocal(slot, value)` | value | `Void` | `writes_global`, maybe `refcount_op` |
-| `InitStaticLocal(slot, value)` | value | `Void` | `reads_global`, `writes_global`, maybe allocation/refcount effects; for a `StaticLocalCell` slot, moves the value into a new managed cell |
+| `InitStaticLocal(slot, value)` | value | `Void` | `reads_global`, `writes_global`, maybe allocation/refcount effects; for a `StaticLocalCell` slot, moves the value into a new managed cell whose payload has the slot's type |
 | `LoadStaticLocalRefCell(slot)` | none | `Pointer` to the cell a `StaticLocalCell` symbol owns, borrowed | `reads_global` |
 | `LoadStaticProperty(class, property)` | none | property type | `reads_global`, maybe `may_deopt` for late static |
 | `StoreStaticProperty(class, property, value, mode?, owner?)` | original value, optional assignment-site Bool and borrowed unwind owner | `Void` | `writes_global`, maybe `refcount_op`, `may_deopt` |

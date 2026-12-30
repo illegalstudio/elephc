@@ -2135,7 +2135,7 @@ Static variables persist their value across calls to the same function. Each sta
 
 The naming pattern is `_static_FUNCNAME_VARNAME`. The init flag ensures the initial value expression is evaluated only on the first call. Reads and writes of the variable go directly to its BSS storage.
 
-A static that its function uses as a reference (`$r = &$n`, a by-reference argument or capture, `unset($n)`, …) needs storage that other names can share and that outlives each of them. Its symbol then holds one owning pointer to a managed reference cell with a boxed `Mixed` payload, and the variable is an ordinary local that every call binds to that cell with an owner of its own. `src/types/static_local_references.rs` selects these statics for both the type checker and EIR lowering. Program exit and the web request reset release the symbol's share of the cell.
+A static that its function uses as a reference (`$r = &$n`, a by-reference argument or capture, `unset($n)`, …) needs storage that other names can share and that outlives each of them. Its symbol then holds one owning pointer to a managed reference cell with a boxed `Mixed` payload (a raw scalar one when every reference use is an argument for a parameter of that scalar type, in which case the checker refuses stores of another type), and the variable is an ordinary local that every call binds to that cell with an owner of its own. `src/types/static_local_references.rs` selects these statics for both the type checker and EIR lowering. Program exit and the web request reset release the symbol's share of the cell.
 
 ### Static properties (`ClassName::$prop`)
 

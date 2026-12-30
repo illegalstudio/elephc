@@ -60,6 +60,14 @@ impl Checker {
         })
     }
 
+    /// Returns whether a value stored into a `static` with a raw `int` cell is integer
+    /// arithmetic: an `int`, or the float an overflow promoted it to, which the store refuses.
+    /// Its leaves are the locals `env` types `int`, besides those `appended_value_is_integer_arithmetic`
+    /// accepts.
+    pub(crate) fn static_store_is_integer_arithmetic(&self, value: &Expr, env: &crate::types::TypeEnv) -> bool {
+        store_is_integer_arithmetic(self, value, &|name| env.get(name) == Some(&PhpType::Int))
+    }
+
     /// Records add/sub/mul arithmetic stored into a declared `int` local as a runtime check.
     ///
     /// EIR lowering narrows such a value (`Op::TypedLocalCheckedToInt`) like an `int`
