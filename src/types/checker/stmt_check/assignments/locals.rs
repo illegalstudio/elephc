@@ -2078,8 +2078,6 @@ pub(super) fn check_static_var(
                     .insert(name.to_string(), storage.slot);
                 storage.flow
             }
-            // A `null` only describes the first call; the slot is boxed.
-            None if ty == PhpType::Void => PhpType::Mixed,
             None => ty,
         }
     };

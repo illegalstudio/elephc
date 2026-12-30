@@ -2144,11 +2144,11 @@ fn test_ref_aliased_local_can_detach_and_rebind() {
 }
 
 /// `unset` detaches a static's name from its storage, so the name can then hold another type.
-/// Without a reference use, the static itself keeps the type of its initializer.
+/// Without a reference use, the static itself takes the storage its re-entry needs (#562).
 #[test]
 fn test_static_local_can_detach_and_rebind() {
     expect_no_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();");
-    expect_error("<?php function f() { static $a = 1; $a = \"x\"; } f();", "cannot reassign");
+    expect_no_error("<?php function f() { static $a = 1; $a = \"x\"; } f();");
 }
 
 /// Global-bound locals are never killable.

@@ -350,15 +350,12 @@ echo reentry_gmp_counter(), reentry_gmp_counter(), "\n";
     assert!(first_load.contains("php=GMP"), "the static must keep its GMP slot:\n{body}");
 }
 
-/// `array_push()` on a static initialized with an empty `[]` is refused, not miscompiled: codegen
-/// cannot write a relocated array back into a static, and the loop and `return` once let the
-/// analysis pick an unboxed slot that later calls read as `null`.
+/// `array_push()` on a static initialized with an empty `[]` keeps every element: the static is
+/// used by reference, so it lives in a boxed reference cell and later calls read what earlier
+/// ones pushed, whatever its type.
 #[test]
-fn test_static_empty_array_pushed_by_reference_is_refused() {
-    let dir = make_cli_test_dir("elephc_reentry_storage_by_ref");
-    let path = dir.join("main.php");
-    fs::write(
-        &path,
+fn test_static_empty_array_pushed_by_reference_keeps_elements() {
+    let out = compile_and_run(
         r#"<?php
 function reentry_push_and_read($v) {
     static $m = [];
@@ -367,14 +364,10 @@ function reentry_push_and_read($v) {
     return $m;
 }
 reentry_push_and_read(1); reentry_push_and_read("a");
+echo count(reentry_push_and_read(2.5)), "\n";
 "#,
-    )
-    .unwrap();
-    let output = elephc_cli_command(&dir).arg("--emit-asm").arg(&path).output().unwrap();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    fs::remove_dir_all(dir).unwrap();
-    assert!(!output.status.success(), "the push must not compile");
-    assert!(stderr.contains("array_push for a by-reference receiver"), "{stderr}");
+    );
+    assert_eq!(out, "integer integer string integer string double 3\n");
 }
 
 /// Emits the optimized EIR module text of `source`.

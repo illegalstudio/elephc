@@ -91,9 +91,9 @@ pub(super) fn static_reentry_storage(
     snapshot.insert(name.to_string(), init_ty.clone());
     let mut evidence = LoopWrites::default();
     collect_value_assignments(body, &mut evidence);
-    // An empty `[]` passed by reference has no element type to read the callee's writes with, and
-    // codegen cannot write a relocated array back into a static. Recording nothing leaves the
-    // slot boxed (`lower_static_var`), where a mutating array builtin is refused.
+    // An empty `[]` passed by reference has no element type to read the callee's writes with.
+    // Recording nothing leaves the slot boxed (`lower_static_var`). Most such statics never get
+    // here: `static_local_references` keeps them in a reference cell.
     if matches!(init_ty, PhpType::Array(element) if matches!(**element, PhpType::Never))
         && passed_by_reference(checker, &evidence, name)
     {
