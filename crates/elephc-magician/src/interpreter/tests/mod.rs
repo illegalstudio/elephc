@@ -47,6 +47,7 @@ mod builtins_regex_pcre_batch2;
 mod builtins_regex_pcre_batch3;
 mod builtins_regex_pcre_batch4;
 mod builtins_regex_pcre_batch5;
+mod builtins_regex_pcre_batch6;
 mod builtins_reflection_functions;
 mod builtins_scalars;
 mod builtins_xml;
