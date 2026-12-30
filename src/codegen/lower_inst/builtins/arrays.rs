@@ -413,7 +413,9 @@ fn array_splice_insert_runtime_helper(
     if elem_ty.codegen_repr() == PhpType::Str {
         return "__rt_array_splice_insert_str";
     }
-    if elem_ty.is_refcounted() {
+    // Callable descriptors are refcounted heap blocks the receiver's deep free releases, so an
+    // inserted one needs its own reference exactly like the other heap payloads.
+    if elem_ty.is_refcounted() || elem_ty.codegen_repr() == PhpType::Callable {
         "__rt_array_splice_insert_refcounted"
     } else {
         "__rt_array_splice_insert"
@@ -433,7 +435,8 @@ fn emit_splice_boxing_tag(ctx: &mut FunctionContext<'_>, replacement: &SpliceRep
 ///
 /// An array argument is loaded directly. A bare scalar is wrapped in a fresh one-element array
 /// whose payload slot holds the value; the insert helpers persist or retain what they insert, so
-/// the caller frees that temporary shell afterwards without touching the value itself.
+/// the caller frees that temporary shell afterwards without touching the value itself. The shell
+/// carries the scalar's value_type tag, because the insert helpers copy it onto the receiver.
 fn emit_splice_replacement_pointer(
     ctx: &mut FunctionContext<'_>,
     replacement: &SpliceReplacement,
@@ -455,7 +458,7 @@ fn emit_splice_replacement_pointer(
         } if scalar_ty.codegen_repr() == PhpType::Str => {
             emit_splice_one_element_string_array(ctx, *value)
         }
-        SpliceReplacement::Scalar { value, .. } => {
+        SpliceReplacement::Scalar { value, scalar_ty, .. } => {
             let scratch = abi::secondary_scratch_reg(ctx.emitter);
             ctx.load_value_to_reg(*value, scratch)?;
             abi::emit_push_reg(ctx.emitter, scratch);
@@ -473,6 +476,7 @@ fn emit_splice_replacement_pointer(
                     ctx.emitter.instruction("mov QWORD PTR [rax], r10");        // publish the one-element logical length
                 }
             }
+            crate::codegen::emit_array_value_type_stamp(ctx.emitter, result_reg, scalar_ty);
             Ok(())
         }
     }

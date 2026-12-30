@@ -39,3 +39,5 @@ mod sorting;
 mod sorted_list_layout;
 #[path = "indexed/oob_reads.rs"]
 mod oob_reads;
+#[path = "indexed/value_type_tags.rs"]
+mod value_type_tags;

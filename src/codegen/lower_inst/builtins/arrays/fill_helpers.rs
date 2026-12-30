@@ -359,10 +359,13 @@ pub(super) fn str_or_eight_byte_indexed_array_element_type(ty: PhpType, name: &s
 }
 
 /// Returns the runtime helper for `array_reverse()` based on element ownership.
+///
+/// Callable descriptors take the retaining helper: the result is tagged as a callable array, so
+/// its deep free releases one reference per slot.
 pub(super) fn array_reverse_runtime_helper(elem_ty: &PhpType) -> &'static str {
     if elem_ty == &PhpType::Str {
         "__rt_array_reverse_str"
-    } else if elem_ty.is_refcounted() {
+    } else if elem_ty.is_refcounted() || elem_ty == &PhpType::Callable {
         "__rt_array_reverse_refcounted"
     } else {
         "__rt_array_reverse"
