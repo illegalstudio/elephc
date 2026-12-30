@@ -599,7 +599,16 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
         // what its own lowering loads; other receivers keep the previous syntactic answer.
         _ => buffer_receiver_type_for_ir(ctx, array),
     }?;
-    if let Some((class_name, _)) = singular_object_class(&array_ty) {
+    element_read_value_type_for_ir(ctx, &array_ty)
+}
+
+/// Returns the value shape of an element read from a receiver of type `array_ty`, with the
+/// logical null of a missing key kept in the type.
+pub(in crate::ir_lower) fn element_read_value_type_for_ir(
+    ctx: &LoweringContext<'_, '_>,
+    array_ty: &PhpType,
+) -> Option<PhpType> {
+    if let Some((class_name, _)) = singular_object_class(array_ty) {
         return array_access_offset_get_return_type(ctx, class_name);
     }
     match array_ty.codegen_repr() {

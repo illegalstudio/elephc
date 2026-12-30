@@ -3113,6 +3113,12 @@ fn direct_closure_return_expr_type(
         | ExprKind::NullsafeDynamicMethodCall { .. } => return PhpType::Mixed,
         _ => {}
     }
+    // An element read is typed from its receiver, as a named function's return is. The syntactic
+    // fallback answers `int`, which truncated a float and turned a string or an array into 0.
+    if let ExprKind::ArrayAccess { array, .. } = &expr.kind {
+        let receiver = direct_closure_return_expr_type(array, captures, params, ctx);
+        return direct_closure_element_type(&receiver, ctx);
+    }
     // An array literal returned directly is stamped with this inferred type and its elements
     // are coerced into it by `lower_return_expr`, so its slots must be resolved against the
     // closure signature instead of the syntactic integer default.
@@ -3186,6 +3192,17 @@ fn direct_closure_return_expr_type(
             ExprKind::This => Some("this"),
             _ => None,
         };
+        // `$items[$k]->name`: the element names the class whose property is read.
+        if matches!(object.kind, ExprKind::ArrayAccess { .. }) {
+            let receiver_ty = direct_closure_return_expr_type(object, captures, params, ctx);
+            let declared = match &receiver_ty {
+                PhpType::Object(class) => ctx.classes.get(class.trim_start_matches('\\'))
+                    .and_then(|info| info.properties.iter().find(|(name, _)| name == property))
+                    .map(|(_, ty)| ty.clone()),
+                _ => None,
+            };
+            return declared.unwrap_or(PhpType::Mixed);
+        }
         if let Some(receiver_name) = receiver_name {
             let receiver_ty = captures
                 .iter()
@@ -3226,6 +3243,27 @@ fn direct_closure_return_expr_type(
         }
     }
     crate::types::checker::infer_expr_type_syntactic(expr)
+}
+
+/// Returns the type a closure returns for an element read from a receiver of type `receiver`.
+///
+/// It follows the checker's rule for an undeclared return: a `float` or `bool` element is boxed so
+/// that a missing key stays `null`, and any other element keeps its own type. A receiver this
+/// module cannot type yields a box, which holds whatever the read returns.
+fn direct_closure_element_type(receiver: &PhpType, ctx: &LoweringContext<'_, '_>) -> PhpType {
+    match receiver {
+        PhpType::Array(element) | PhpType::AssocArray { value: element, .. } => {
+            if crate::types::null_reads::element_loses_missing_null(element)
+                || matches!(element.codegen_repr(), PhpType::Void | PhpType::Never)
+            {
+                PhpType::Mixed
+            } else {
+                (**element).clone()
+            }
+        }
+        _ => crate::ir_lower::expr::element_read_value_type_for_ir(ctx, receiver)
+            .unwrap_or(PhpType::Mixed),
+    }
 }
 
 /// Returns whether `read`, found under `@`, is an element read of an array with unboxed scalar

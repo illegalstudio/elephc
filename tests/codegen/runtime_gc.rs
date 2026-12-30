@@ -250,6 +250,8 @@ mod descriptor_reference_args;
 mod typed_reference_storage;
 #[path = "runtime_gc/missing_float_elements.rs"]
 mod missing_float_elements;
+#[path = "runtime_gc/closure_element_returns.rs"]
+mod closure_element_returns;
 #[path = "runtime_gc/null_by_ref_captures.rs"]
 mod null_by_ref_captures;
 #[path = "runtime_gc/step_literal_elements.rs"]

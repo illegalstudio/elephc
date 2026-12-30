@@ -172,3 +172,29 @@ echo copied($argc), summed($argc), quiet($argc), cell($argc);
         assert_eq!(function(module, "cell").return_php_type, PhpType::Int, "{target}");
     });
 }
+
+/// A closure returning an element directly takes the element's type, as a named function does.
+#[test]
+fn closure_element_returns_take_the_element_type() {
+    let source = r#"<?php
+$f = [1.5]; $s = ["x"]; $i = [1]; $r = [[1]];
+$a = fn(int $floats) => $f[$floats]; $b = fn(int $strings) => $s[$strings];
+$c = fn(int $ints) => $i[$ints]; $d = fn(int $rows) => $r[$rows];
+var_dump($a(0), $b(0), $c(0), $d(0));
+"#;
+    for_each_target(source, |target, module| {
+        let mut seen = 0;
+        for closure in &module.closures {
+            let expected = match closure.params.first().map(|param| param.name.as_str()) {
+                Some("floats") => PhpType::Mixed,
+                Some("strings") => PhpType::Str,
+                Some("ints") => PhpType::Int,
+                Some("rows") => PhpType::Array(Box::new(PhpType::Int)),
+                _ => continue,
+            };
+            assert_eq!(closure.return_php_type, expected, "{target}: {}", closure.name);
+            seen += 1;
+        }
+        assert_eq!(seen, 4, "{target}: closures inspected");
+    });
+}
