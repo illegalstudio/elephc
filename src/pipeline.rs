@@ -1008,6 +1008,24 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     let ast = crate::pcre_prelude::inject_if_used(ast, autoloaded("pcre"), &mut prelude_inventory);
     timings.record_since("pcre-prelude", phase_started);
 
+    // Inject `preg_replace_callback_array()`, a PHP function over `preg_replace_callback()`,
+    // when the program references it.
+    crate::progress::phase("preg-replace-callback-array-prelude");
+    let phase_started = Instant::now();
+    let ast = crate::compiler_stack::with_compiler_stack(|| {
+        crate::preg_replace_callback_array_prelude::inject_if_used(ast)
+    });
+    timings.record_since("preg-replace-callback-array-prelude", phase_started);
+
+    // Inject `preg_quote()` and `preg_filter()`, PHP functions over the registry
+    // `preg_*` surface, when the program references either.
+    crate::progress::phase("preg-quote-filter-prelude");
+    let phase_started = Instant::now();
+    let ast = crate::compiler_stack::with_compiler_stack(|| {
+        crate::preg_quote_filter_prelude::inject_if_used(ast)
+    });
+    timings.record_since("preg-quote-filter-prelude", phase_started);
+
     // Declare the real PHP extensions the project hosts (`[extension]` in
     // elephc.toml): each registered function becomes a PHP function calling it
     // through the Zend engine archive. Injected whenever the project declares

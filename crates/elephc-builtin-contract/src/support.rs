@@ -206,7 +206,7 @@ const NATIVE_EVAL_PRELUDE_SURFACES: &[&str] = &[
 ];
 
 const EVAL_IMPLEMENTED_PRELUDE_SURFACES: &[&str] =
-    &["hash_copy", "hash_final", "hash_hkdf", "hash_hmac_algos", "hash_hmac_file", "hash_init", "hash_pbkdf2", "hash_update", "hash_update_file", "hash_update_stream", "md5_file", "mhash", "mhash_count", "mhash_get_block_size", "mhash_get_hash_name", "mhash_keygen_s2k", "sha1_file", "token_get_all", "token_name", "zend_version", "preg_grep", "finfo_open", "finfo_close", "finfo_set_flags", "finfo_file", "finfo_buffer", "mime_content_type", "setlocale", "nl_langinfo", "socket_set_timeout"];
+    &["hash_copy", "hash_final", "hash_hkdf", "hash_hmac_algos", "hash_hmac_file", "hash_init", "hash_pbkdf2", "hash_update", "hash_update_file", "hash_update_stream", "md5_file", "mhash", "mhash_count", "mhash_get_block_size", "mhash_get_hash_name", "mhash_keygen_s2k", "sha1_file", "token_get_all", "token_name", "zend_version", "preg_grep", "preg_filter", "preg_quote", "preg_replace_callback_array", "finfo_open", "finfo_close", "finfo_set_flags", "finfo_file", "finfo_buffer", "mime_content_type", "setlocale", "nl_langinfo", "socket_set_timeout"];
 
 /// Returns the documented execution route for an eval-supported contract.
 pub fn eval_execution(contract: &BuiltinContract) -> Option<EvalExecution> {
@@ -485,7 +485,9 @@ mod tests {
     /// Fewest eval bindings that may run on the shared boxed-runtime dispatcher.
     const SHARED_RUNTIME_FLOOR: usize = 91;
     /// Most PHP-visible contracts that may lack an eval implementation.
-    const EVAL_PENDING_CEILING: usize = 599;
+    /// Raised for `preg_replace_callback_array`, whose eval home is still pending; AOT
+    /// reaches it through the injected PHP prelude.
+    const EVAL_PENDING_CEILING: usize = 600;
 
     /// Verifies every catalog entry has one explicit support result per backend.
     #[test]

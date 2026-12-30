@@ -245,6 +245,12 @@ pub(in crate::interpreter) enum EvalValuesHook {
     PregReplace,
     /// Dispatches `preg_replace_callback(...)`.
     PregReplaceCallback,
+    /// Dispatches `preg_replace_callback_array(...)`.
+    PregReplaceCallbackArray,
+    /// Dispatches `preg_filter(...)`.
+    PregFilter,
+    /// Dispatches `preg_quote(...)`.
+    PregQuote,
     /// Dispatches `preg_grep(...)`.
     PregGrep,
     /// Dispatches `preg_last_error(...)`.
@@ -635,7 +641,7 @@ impl EvalValuesHook {
             },
             Self::PregMatch => eval_preg_match_values_result(evaluated_args, context, values),
             Self::PregMatchAll => eval_preg_match_all_values_result(evaluated_args, context, values),
-            Self::PregReplace => eval_preg_replace_values_result(evaluated_args, values),
+            Self::PregReplace => eval_preg_replace_values_result(evaluated_args, context, values),
             Self::PregReplaceCallback => {
                 eval_preg_replace_callback_values_result(
                     evaluated_args,
@@ -644,6 +650,16 @@ impl EvalValuesHook {
                     values,
                 )
             }
+            Self::PregReplaceCallbackArray => {
+                eval_preg_replace_callback_array_values_result(
+                    evaluated_args,
+                    lexical_scope,
+                    context,
+                    values,
+                )
+            }
+            Self::PregFilter => eval_preg_filter_values_result(evaluated_args, context, values),
+            Self::PregQuote => eval_preg_quote_values_result(evaluated_args, values),
             Self::PregGrep => eval_preg_grep_values_result(evaluated_args, context, values),
             Self::PregLastError => {
                 if !evaluated_args.is_empty() {

@@ -136,7 +136,7 @@ static int elephc_pcre2_compile_php_bounded(
     if ((cflags & REG_NEWLINE) != 0) options |= PCRE2_MULTILINE;
     if ((cflags & REG_DOTALL) != 0) options |= PCRE2_DOTALL;
     if ((cflags & REG_NOSPEC) != 0) options |= PCRE2_LITERAL;
-    if ((cflags & REG_UTF) != 0) options |= PCRE2_UTF;
+    if ((cflags & REG_UTF) != 0) options |= PCRE2_UTF | PCRE2_NEVER_BACKSLASH_C;
     if ((cflags & REG_UCP) != 0) options |= PCRE2_UCP;
     if ((cflags & REG_UNGREEDY) != 0) options |= PCRE2_UNGREEDY;
     if ((cflags & ELEPHC_PCRE2_EXTENDED) != 0) options |= PCRE2_EXTENDED;
@@ -157,6 +157,18 @@ static int elephc_pcre2_compile_php_bounded(
     code = elephc_pcre2_compile_locale(pattern, length,
         options, extra_options, &errorcode, &erroffset);
     preg->re_erroffset = erroffset;
+    /* php-src rejects \C under UTF mode even when an in-pattern verb enabled it. */
+    if (code != NULL) {
+        uint32_t has_backslash_c = 0;
+        uint32_t all_options = 0;
+        if (pcre2_pattern_info(code, PCRE2_INFO_HASBACKSLASHC, &has_backslash_c) >= 0
+            && has_backslash_c
+            && pcre2_pattern_info(code, PCRE2_INFO_ALLOPTIONS, &all_options) >= 0
+            && (all_options & PCRE2_UTF) != 0) {
+            pcre2_code_free(code);
+            code = NULL;
+        }
+    }
     if (code == NULL) {
         (void)errorcode;
         return REG_BADPAT;

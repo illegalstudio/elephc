@@ -255,6 +255,10 @@ pub mod var_export_prelude;
 /// Conditionally-injected `preg_grep()` prelude.
 #[doc(hidden)]
 pub mod pcre_prelude;
+/// Conditionally-injected `preg_replace_callback_array()` prelude.
+#[doc(hidden)]
+pub mod preg_quote_filter_prelude;
+pub mod preg_replace_callback_array_prelude;
 /// Conditionally-injected PHP version-surface prelude (`zend_version`, `php_sapi_name`,
 /// `ini_restore`).
 #[doc(hidden)]

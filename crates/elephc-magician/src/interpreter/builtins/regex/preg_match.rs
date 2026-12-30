@@ -54,14 +54,14 @@ pub(in crate::interpreter) fn eval_builtin_preg_match_call(
         let flags = eval_preg_match_flags(flags, context, values)?;
         let offset = eval_preg_offset_value(offset, values)?;
         let Some(matches) = optional_evaluated_ref_arg(&bound, 2) else {
-            return eval_preg_match_result(pattern.value, subject.value, offset, values);
+            return eval_preg_match_result(pattern.value, subject.value, offset, context, values);
         };
         let target = matches
             .ref_target
             .clone()
             .ok_or(EvalStatus::RuntimeFatal)?;
         let (result, matches_array) =
-            eval_preg_match_capture_result(pattern.value, subject.value, flags, offset, values)?;
+            eval_preg_match_capture_result(pattern.value, subject.value, flags, offset, context, values)?;
         outcome = Some(eval_preg_last_error_code());
         eval_write_preg_matches_target(&target, matches_array, context, values)?;
         Ok(result)
@@ -79,10 +79,14 @@ pub(in crate::interpreter) fn eval_preg_match_result(
     pattern: RuntimeCellHandle,
     subject: RuntimeCellHandle,
     offset: i64,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let regex = eval_preg_regex(pattern, values)?;
-    let subject = values.string_bytes(subject)?;
+    let Some(regex) = eval_preg_regex_or_false(pattern, values)? else {
+        return values.bool_value(false);
+    };
+    let subject = eval_preg_subject_bytes(subject, values)?;
+    eval_preg_check_offset(offset, subject.len(), "preg_match", context, values)?;
     let Some(start) = eval_preg_start_offset(offset, subject.len()) else {
         return values.bool_value(false);
     };
@@ -102,10 +106,17 @@ pub(in crate::interpreter) fn eval_preg_match_capture_result(
     subject: RuntimeCellHandle,
     flags: i64,
     offset: i64,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(RuntimeCellHandle, RuntimeCellHandle), EvalStatus> {
-    let regex = eval_preg_regex(pattern, values)?;
-    let subject = values.string_bytes(subject)?;
+    let Some(regex) = eval_preg_regex_or_false(pattern, values)? else {
+        // php-src leaves `$matches` untouched when the pattern fails to compile.
+        let matches = values.null()?;
+        let result = values.bool_value(false)?;
+        return Ok((result, matches));
+    };
+    let subject = eval_preg_subject_bytes(subject, values)?;
+    eval_preg_check_offset(offset, subject.len(), "preg_match", context, values)?;
     let offset_capture = flags & EVAL_PREG_OFFSET_CAPTURE != 0;
     let unmatched_as_null = flags & EVAL_PREG_UNMATCHED_AS_NULL != 0;
     let Some(start) = eval_preg_start_offset(offset, subject.len()) else {
@@ -119,13 +130,22 @@ pub(in crate::interpreter) fn eval_preg_match_capture_result(
             Some(&captures),
             offset_capture,
             unmatched_as_null,
+            regex.names(),
+            regex.marks(),
             values,
         )?;
         let matched = values.int(1)?;
         return Ok((matched, matches));
     }
-    let matches =
-        eval_preg_capture_array(&subject, None, offset_capture, unmatched_as_null, values)?;
+    let matches = eval_preg_capture_array(
+        &subject,
+        None,
+        offset_capture,
+        unmatched_as_null,
+        regex.names(),
+        regex.marks(),
+        values,
+    )?;
     // A match error (malformed UTF-8, exhausted limits) is PHP `false` with `[]`.
     let matched = if eval_preg_failed() { values.bool_value(false)? } else { values.int(0)? };
     Ok((matched, matches))
@@ -165,7 +185,7 @@ pub(in crate::interpreter) fn eval_preg_match_values_result(
         _ => return Err(EvalStatus::RuntimeFatal),
     };
     if rest.is_empty() {
-        return eval_preg_match_result(pattern, subject, 0, values);
+        return eval_preg_match_result(pattern, subject, 0, context, values);
     }
     values.warning(
         "preg_match(): Argument #3 ($matches) must be passed by reference, value given",
@@ -173,7 +193,7 @@ pub(in crate::interpreter) fn eval_preg_match_values_result(
     let flags = eval_preg_match_flags(rest.get(1).copied(), context, values)?;
     let offset = eval_preg_offset_value(rest.get(2).copied(), values)?;
     let (matched, matches) =
-        eval_preg_match_capture_result(pattern, subject, flags, offset, values)?;
+        eval_preg_match_capture_result(pattern, subject, flags, offset, context, values)?;
     values.release(matches)?;
     Ok(matched)
 }

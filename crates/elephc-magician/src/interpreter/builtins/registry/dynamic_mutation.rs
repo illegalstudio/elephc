@@ -338,7 +338,7 @@ fn eval_dynamic_preg_match_call(
     let Some(matches) = optional_evaluated_ref_arg(&bound, 2) else {
         eval_preg_match_flags(flags, context, values)?;
         let offset = eval_preg_offset_value(offset, values)?;
-        return eval_preg_match_result(pattern.value, subject.value, offset, values).map(Some);
+        return eval_preg_match_result(pattern.value, subject.value, offset, context, values).map(Some);
     };
     let Some(target) = matches.ref_target.as_ref() else {
         return Ok(None);
@@ -346,7 +346,7 @@ fn eval_dynamic_preg_match_call(
     let flags = eval_preg_match_flags(flags, context, values)?;
     let offset = eval_preg_offset_value(offset, values)?;
     let (result, matches_array) =
-        eval_preg_match_capture_result(pattern.value, subject.value, flags, offset, values)?;
+        eval_preg_match_capture_result(pattern.value, subject.value, flags, offset, context, values)?;
     eval_write_preg_matches_target(target, matches_array, context, values)?;
     Ok(Some(result))
 }
@@ -371,7 +371,7 @@ fn eval_dynamic_preg_match_all_call(
     let Some(matches) = optional_evaluated_ref_arg(&bound, 2) else {
         eval_preg_match_all_require_supported_flags(flags, context, values)?;
         let offset = eval_preg_offset_value(offset, values)?;
-        return eval_preg_match_all_result(pattern.value, subject.value, offset, values).map(Some);
+        return eval_preg_match_all_result(pattern.value, subject.value, offset, context, values).map(Some);
     };
     let Some(target) = matches.ref_target.as_ref() else {
         return Ok(None);
@@ -379,7 +379,7 @@ fn eval_dynamic_preg_match_all_call(
     let flags = eval_preg_match_all_require_supported_flags(flags, context, values)?;
     let offset = eval_preg_offset_value(offset, values)?;
     let (result, matches_array) =
-        eval_preg_match_all_capture_result(pattern.value, subject.value, flags, offset, values)?;
+        eval_preg_match_all_capture_result(pattern.value, subject.value, flags, offset, context, values)?;
     eval_write_preg_matches_target(target, matches_array, context, values)?;
     Ok(Some(result))
 }

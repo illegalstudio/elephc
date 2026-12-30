@@ -26,6 +26,22 @@ pub(in crate::interpreter) fn eval_preg_regex(
     Regex::compile(&body, modifiers)
 }
 
+/// Compiles one pattern, mapping a compile failure to PHP's `false`-with-`PREG_INTERNAL_ERROR`
+/// outcome instead of propagating a runtime fatal.
+pub(in crate::interpreter) fn eval_preg_regex_or_false(
+    pattern: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<Regex>, EvalStatus> {
+    match eval_preg_regex(pattern, values) {
+        Ok(regex) => Ok(Some(regex)),
+        Err(status) => {
+            eval_preg_set_last_error(EVAL_PREG_INTERNAL_ERROR);
+            let _ = status;
+            Ok(None)
+        }
+    }
+}
+
 /// Splits a PHP delimited regex into body bytes and supported modifiers.
 pub(in crate::interpreter) fn eval_preg_pattern_parts(
     pattern: &[u8],
@@ -168,7 +184,7 @@ fn eval_preg_callback_pattern_parts(
 ///
 /// Implemented modifiers build the flag word. Space, LF, CR, and the legacy
 /// modifiers `S` and `X` are ignored, matching the compiled path. Valid PHP
-/// modifiers this runtime does not map (`A`, `D`, `J`, and PHP 8.4 `n`) are an
+/// modifiers this runtime does not map (`A`, `D`, and PHP 8.4 `n`) are an
 /// explicit error. Any other byte, including the removed `e`, is invalid.
 fn eval_preg_callback_modifiers(
     modifiers: &[u8],
@@ -183,8 +199,10 @@ fn eval_preg_callback_modifiers(
             b'U' => parsed.swap_greed = true,
             b'u' => parsed.unicode = true,
             b'x' => parsed.extended = true,
+            b'J' => parsed.dup_names = true,
+            b'r' => parsed.caseless_restrict = true,
             b'S' | b'X' | b' ' | b'\n' | b'\r' => {}
-            b'A' | b'D' | b'J' | b'n' => unsupported = true,
+            b'A' | b'D' | b'n' => unsupported = true,
             _ => return Err(EvalPregCallbackPattern::Invalid),
         }
     }
@@ -211,9 +229,154 @@ pub(in crate::interpreter) fn eval_preg_modifiers(
             b'U' => parsed.swap_greed = true,
             b'u' => parsed.unicode = true,
             b'x' => parsed.extended = true,
+            b'J' => parsed.dup_names = true,
+            b'r' => parsed.caseless_restrict = true,
             b'S' | b'X' | b' ' | b'\n' | b'\r' => {}
             _ => return Err(EvalStatus::RuntimeFatal),
         }
     }
     Ok(parsed)
+}
+
+/// Scans a delimiter-stripped pattern body for named capture groups and `(*MARK:)` verbs.
+///
+/// PCRE2 numbers capturing groups by opening-parenthesis order, so a byte scan that skips
+/// escapes, character classes, `\Q...\E` quoting, comments, and non-capturing constructs
+/// yields the same `(name, capture index)` pairs as the engine's name table. In extended mode
+/// unescaped whitespace and `#` comments are ignored, like the compiler.
+pub(in crate::interpreter) fn eval_preg_pattern_names(
+    body: &[u8],
+    extended: bool,
+) -> (Vec<(Vec<u8>, usize)>, Vec<Vec<u8>>) {
+    let mut names = Vec::new();
+    let mut marks = Vec::new();
+    let mut group = 0_usize;
+    let mut index = 0_usize;
+    let mut in_class = false;
+    let mut in_quote = false;
+    while index < body.len() {
+        let byte = body[index];
+        if in_quote {
+            if byte == b'\\' && body.get(index + 1) == Some(&b'E') {
+                in_quote = false;
+                index += 2;
+            } else {
+                index += 1;
+            }
+            continue;
+        }
+        if in_class {
+            if byte == b'\\' {
+                index += 2;
+            } else {
+                if byte == b']' {
+                    in_class = false;
+                }
+                index += 1;
+            }
+            continue;
+        }
+        match byte {
+            b'\\' => {
+                if body.get(index + 1) == Some(&b'Q') {
+                    in_quote = true;
+                    index += 2;
+                } else {
+                    index += 2;
+                }
+            }
+            b'[' => {
+                in_class = true;
+                index += 1;
+            }
+            b'#' if extended => {
+                while index < body.len() && body[index] != b'\n' {
+                    index += 1;
+                }
+            }
+            _ if extended && byte.is_ascii_whitespace() => index += 1,
+            b'(' => {
+                index = scan_paren(body, index, &mut group, &mut names, &mut marks);
+            }
+            _ => index += 1,
+        }
+    }
+    (names, marks)
+}
+
+/// Handles one `(` construct, returning the index just past it.
+fn scan_paren(
+    body: &[u8],
+    start: usize,
+    group: &mut usize,
+    names: &mut Vec<(Vec<u8>, usize)>,
+    marks: &mut Vec<Vec<u8>>,
+) -> usize {
+    if body[start..].starts_with(b"(?#") {
+        let mut index = start + 3;
+        while index < body.len() && body[index] != b')' {
+            index += 1;
+        }
+        return (index + 1).min(body.len());
+    }
+    if body[start..].starts_with(b"(*MARK:") {
+        let name_start = start + 7;
+        let mut index = name_start;
+        while index < body.len() && body[index] != b')' {
+            index += 1;
+        }
+        marks.push(body[name_start..index].to_vec());
+        return (index + 1).min(body.len());
+    }
+    if body.get(start + 1) == Some(&b'*') {
+        // Other verbs (*SKIP, *FAIL, ...): no group, skip past the closing paren.
+        let mut index = start + 2;
+        while index < body.len() && body[index] != b')' {
+            index += 1;
+        }
+        return (index + 1).min(body.len());
+    }
+    if body.get(start + 1) != Some(&b'?') {
+        *group += 1;
+        return start + 1;
+    }
+    match body.get(start + 2) {
+        Some(b'P') => match body.get(start + 3) {
+            Some(b'<') => {
+                *group += 1;
+                push_named(body, start + 4, b'>', *group, names)
+            }
+            // (?P=name) backreference and (?P>name) subroutine capture nothing.
+            _ => start + 3,
+        },
+        Some(b'<') => match body.get(start + 3) {
+            Some(b'=') | Some(b'!') => start + 4,
+            _ => {
+                *group += 1;
+                push_named(body, start + 3, b'>', *group, names)
+            }
+        },
+        Some(b'\'') => {
+            *group += 1;
+            push_named(body, start + 3, b'\'', *group, names)
+        }
+        // (?: (?= (?! (?<= (?<! (?| (?flags) (?flags: (?C ... capture nothing.
+        _ => start + 2,
+    }
+}
+
+/// Records one named capturing group, returning the index past the name terminator.
+fn push_named(
+    body: &[u8],
+    name_start: usize,
+    terminator: u8,
+    group: usize,
+    names: &mut Vec<(Vec<u8>, usize)>,
+) -> usize {
+    let mut index = name_start;
+    while index < body.len() && body[index] != terminator {
+        index += 1;
+    }
+    names.push((body[name_start..index].to_vec(), group));
+    (index + 1).min(body.len())
 }

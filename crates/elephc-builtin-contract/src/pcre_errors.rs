@@ -48,13 +48,17 @@ pub const PCRE2_SHIM_DEPTH_LIMIT: i32 = 0x103;
 /// Shim exec status for a start offset inside a code point (`ELEPHC_PCRE2_BAD_UTF_OFFSET`).
 pub const PCRE2_SHIM_BAD_UTF_OFFSET: i32 = 0x105;
 
+/// Shim status for PCRE2's JIT stack limit (test provider only; the managed build has no JIT).
+pub const PCRE2_SHIM_JIT_STACKLIMIT: i32 = 0x107;
+
 /// Each shim failure status with a dedicated `PREG_*_ERROR` code; any other non-zero,
 /// non-`REG_NOMATCH` status is `PREG_INTERNAL_ERROR`.
-pub const PCRE2_SHIM_STATUS_ERRORS: [(i32, i64); 4] = [
+pub const PCRE2_SHIM_STATUS_ERRORS: [(i32, i64); 5] = [
     (PCRE2_SHIM_MATCH_LIMIT, PREG_BACKTRACK_LIMIT_ERROR),
     (PCRE2_SHIM_DEPTH_LIMIT, PREG_RECURSION_LIMIT_ERROR),
     (PCRE2_SHIM_BAD_UTF8, PREG_BAD_UTF8_ERROR),
     (PCRE2_SHIM_BAD_UTF_OFFSET, PREG_BAD_UTF8_OFFSET_ERROR),
+    (PCRE2_SHIM_JIT_STACKLIMIT, PREG_JIT_STACKLIMIT_ERROR),
 ];
 
 /// Returns the `PREG_*_ERROR` code for a shim exec status (`0` for a match or no match).
