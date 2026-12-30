@@ -4328,6 +4328,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::Long2ip
                 | RuntimeFnId::Gethostname
                 | RuntimeFnId::PhpUname
+                // Resource type names are static data, independent of temporary handle cells.
+                | RuntimeFnId::GetResourceType
                 // Repetition uses separate concat storage and cannot alias its subject.
                 | RuntimeFnId::StrRepeat
                 // The string-returning formatters write into the shared format reservation,
@@ -5286,6 +5288,7 @@ mod tests {
             RuntimeFnId::Long2ip,
             RuntimeFnId::Gethostname,
             RuntimeFnId::PhpUname,
+            RuntimeFnId::GetResourceType,
             RuntimeFnId::Sprintf,
             RuntimeFnId::Vsprintf,
             RuntimeFnId::Date,

@@ -370,3 +370,27 @@ fn test_dir_object_handle_released_through_a_runtime_name() {
     assert_eq!(out[0].stdout, "dg\nclosed\ndg\n");
     assert!(out[0].stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out[0].stderr);
 }
+
+/// Resource type labels outlive queried property temporaries without keeping their cells alive.
+#[test]
+fn test_resource_type_name_releases_owned_property_arguments() {
+    let run = || {
+        let out = compile_and_run_with_heap_debug(r#"<?php
+$d = dir(".");
+for ($i = 0; $i < 40; $i++) {
+    $name = get_resource_type($d->handle);
+}
+echo $name, ":";
+$d->close();
+echo get_resource_type($d->handle), ":";
+unset($d);
+$name = get_resource_type(dir(".")->handle);
+echo $name;
+"#);
+        assert!(out.success, "{}", out.stderr);
+        assert_eq!(out.stdout, "stream:Unknown:stream");
+        assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    };
+    run();
+    without_ir_opt(run);
+}
