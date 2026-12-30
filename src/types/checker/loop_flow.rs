@@ -41,7 +41,7 @@ pub(super) struct LoopFlowFrame {
 pub(crate) enum LoopEvent {
     Read(String, Span),
     TaggedRefAccept(String, Span),
-    NullStore(String),
+    NullStore(String, PhpType),
 }
 
 /// Returns whether a stored value of flow type `ty` may be `null`.
@@ -127,7 +127,7 @@ impl Checker {
                         frame.tagged_ref_accepts.push((name.clone(), *span));
                     }
                 }
-                LoopEvent::NullStore(_) => {}
+                LoopEvent::NullStore(..) => {}
             }
         }
     }
@@ -140,11 +140,11 @@ impl Checker {
         type_may_be_null(ty) && !self.stored_value_shape_is_non_null(value, env, &|_| true, 0)
     }
 
-    /// Logs a completed store of a possibly `null` value into local `name`.
+    /// Logs a completed store of a possibly `null` value, typed `ty`, into local `name`.
     ///
     /// Every loop whose check spans this point picks the event up in `publish_loop_null_stores`.
-    pub(super) fn record_null_store(&mut self, name: &str) {
-        self.loop_event_log.push(LoopEvent::NullStore(name.to_string()));
+    pub(super) fn record_null_store(&mut self, name: &str, ty: &PhpType) {
+        self.loop_event_log.push(LoopEvent::NullStore(name.to_string(), ty.clone()));
     }
 
     /// Adds the null stores logged since `marker` to the contract of the loop at `loop_span`.
@@ -154,20 +154,16 @@ impl Checker {
     /// them too, while a closure body logs into its own (`enter_local_binding_scope`).
     pub(super) fn publish_loop_null_stores(&mut self, loop_span: Span, marker: usize) {
         let start = marker.min(self.loop_event_log.len());
-        let stored: HashSet<String> = self.loop_event_log[start..]
-            .iter()
-            .filter_map(|event| match event {
-                LoopEvent::NullStore(name) => Some(name.clone()),
-                LoopEvent::Read(..) | LoopEvent::TaggedRefAccept(..) => None,
-            })
-            .collect();
-        if stored.is_empty() {
-            return;
-        }
         // `stabilize_loop_storage` created this entry and filed its span for re-walk cleanup.
         let key = (self.current_loop_storage_scope.clone(), loop_span);
         if let Some(contract) = self.loop_storage_types.get_mut(&key) {
-            contract.null_stores.extend(stored);
+            for event in &self.loop_event_log[start..] {
+                let LoopEvent::NullStore(name, ty) = event else { continue; };
+                let types = contract.null_stores.entry(name.clone()).or_default();
+                if !types.contains(ty) {
+                    types.push(ty.clone());
+                }
+            }
         }
     }
 

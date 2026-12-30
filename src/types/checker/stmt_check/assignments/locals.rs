@@ -402,7 +402,7 @@ fn check_assign_value_type(
         checker.record_finally_assignment_type(value, &ty);
         // A declared scalar local converts or rejects `null` at the store, as `ty` now says.
         if may_store_null && crate::types::checker::type_may_be_null(&ty) {
-            checker.record_null_store(name);
+            checker.record_null_store(name, &ty);
         }
     }
     merged.map(|()| ty)
@@ -1890,7 +1890,7 @@ pub(super) fn check_list_unpack(
             None => crate::types::checker::type_may_be_null(&unpack_ty),
         };
         if may_be_null {
-            checker.record_null_store(var);
+            checker.record_null_store(var, &unpack_ty);
         }
     }
     for var in vars {

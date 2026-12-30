@@ -1,5 +1,6 @@
 //! Purpose:
-//! Guards the frame storage of a loop-carried scalar local: raw unless the loop may store `null`.
+//! Guards the frame storage of a loop-carried scalar or object local: raw unless the loop may
+//! store `null`.
 //!
 //! Called from:
 //! - The AST-to-EIR library regression suite.
@@ -84,4 +85,19 @@ fn loops_that_never_store_null_keep_raw_storage() {
     ] {
         assert_x_loads(probe, IrType::I64);
     }
+}
+
+/// An object cursor is read through its box from the loop header on, while an object local whose
+/// stores a guard proved non-null keeps its raw pointer.
+#[test]
+fn object_cursor_boxes_only_when_the_loop_may_store_null() {
+    let class = "class Node { public ?Node $next = null; }";
+    assert_x_loads(
+        &format!("{class} function probe(int $k) {{ $x = new Node; while ($x !== null) {{ $x = $x->next; }} }}"),
+        IrType::Heap(IrHeapKind::Mixed),
+    );
+    assert_x_loads(
+        &format!("{class} function probe(int $k) {{ $x = new Node; while ($k-- > 0) {{ $y = $x->next; if ($y === null) {{ break; }} $x = $y; }} }}"),
+        IrType::Heap(IrHeapKind::Object),
+    );
 }

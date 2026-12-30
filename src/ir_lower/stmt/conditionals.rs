@@ -1089,7 +1089,8 @@ pub(super) fn apply_null_entry_boxing(
     }
 }
 
-/// Boxes, before a loop, each local that enters it holding a raw scalar the loop may set to `null`.
+/// Boxes, before a loop, each local that enters it holding a raw scalar or object the loop may set
+/// to `null`, and returns the names with the types their boxes have.
 ///
 /// The opposite shape of [`apply_null_entry_boxing`]: an `int`, `float`, `bool` or `string` slot
 /// holds both untagged, so `$t = 1; while ($n > 5) { $t = null; } var_dump($t);` read `null` when
@@ -1103,7 +1104,12 @@ pub(super) fn apply_null_entry_boxing(
 /// its final member type may be ([`settled_value_may_be_null`]). Without the
 /// box the loop condition is lowered against the entry's raw type, and `$x !== null` folds to a
 /// constant that never ends the loop. An array entry is boxed by the checker's `Mixed` contract
-/// instead, and an object entry is not boxed at all: its pointer word already carries `null`.
+/// instead.
+///
+/// An object entry needs the box for the same reason: `for ($p = $list; $p !== null; $p = $p->next)`
+/// read the slot the body had already widened through the entry's `Node` type, which has no
+/// `null`, so the cursor never ended the loop. Its box is typed `Node|null`
+/// ([`null_store_box_type`]), which keeps member accesses in the body resolved.
 ///
 /// Called after `begin_loop_closure_facts`, which judges the loop's closure calls against the
 /// entry's raw scalar storage as it would without the box: a boxed argument takes the descriptor
@@ -1114,7 +1120,7 @@ pub(super) fn apply_null_store_boxing(
     body: &[Stmt],
     update: Option<&Stmt>,
     loop_span: Span,
-) -> Vec<String> {
+) -> Vec<(String, PhpType)> {
     let checked = ctx
         .loop_storage_types
         .get(&(ctx.loop_storage_scope.clone(), loop_span))
@@ -1133,7 +1139,7 @@ pub(super) fn apply_null_store_boxing(
             &|source, index| settled_element_may_be_null(ctx, source, index, &settled),
         );
         let next = SettledNulls {
-            locals: found.difference(&checked).cloned().collect(),
+            locals: found.into_iter().filter(|name| !checked.contains_key(name)).collect(),
             arrays: crate::types::checker::loop_null_assigned_local_names(
                 condition,
                 body,
@@ -1143,20 +1149,65 @@ pub(super) fn apply_null_store_boxing(
             ),
         };
         if next == settled {
-            break found;
+            break next.locals;
         }
         settled = next;
     };
-    stored.extend(checked);
-    let mut names = stored
+    stored.extend(checked.keys().cloned());
+    let mut boxed = stored
         .into_iter()
-        .filter(|name| scalar_entry_local_needs_box(ctx, name))
+        .filter_map(|name| {
+            let ty = null_store_box_type(ctx, &name, checked.get(&name).map(Vec::as_slice))?;
+            Some((name, ty))
+        })
         .collect::<Vec<_>>();
-    names.sort();
-    for name in &names {
-        ctx.set_local_type(name, PhpType::Mixed);
+    boxed.sort_by(|left, right| left.0.cmp(&right.0));
+    for (name, ty) in &boxed {
+        ctx.set_local_type(name, ty.clone());
     }
-    names
+    boxed
+}
+
+/// Returns the type of the box a local needs when the loop may set it to `null`, or `None` when
+/// it does not enter the loop as a raw scalar or object in a slot that can hold the box.
+///
+/// `stored` holds the types of the possibly `null` values the checker saw stored. An object local
+/// whose stores are all its own class (or a subclass) or `null` keeps that class in the box type.
+/// Any other local, one with a store only lowering found included, is plain `Mixed`.
+fn null_store_box_type(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    stored: Option<&[PhpType]>,
+) -> Option<PhpType> {
+    if scalar_entry_local_needs_box(ctx, name) {
+        return Some(PhpType::Mixed);
+    }
+    if !entry_local_needs_box(ctx, name, |ty| matches!(ty, PhpType::Object(_))) {
+        return None;
+    }
+    let Some(PhpType::Object(class)) = ctx.local_type_fact(name) else {
+        return Some(PhpType::Mixed);
+    };
+    let keeps_class = |ty: &PhpType| match ty {
+        PhpType::Void => true,
+        PhpType::Object(other) => {
+            other == class
+                || crate::types::class_inherits_from(ctx.classes, other, class)
+                || ctx.type_is_or_implements_interface(other, class)
+        }
+        _ => false,
+    };
+    let typed = stored.is_some_and(|types| {
+        types.iter().all(|ty| match ty {
+            PhpType::Union(members) => members.iter().all(keeps_class),
+            ty => keeps_class(ty),
+        })
+    });
+    Some(if typed {
+        PhpType::Union(vec![PhpType::Object(class.clone()), PhpType::Void])
+    } else {
+        PhpType::Mixed
+    })
 }
 
 /// Locals of one loop that hold a `null` only the final type of a member reveals.
@@ -1272,13 +1323,16 @@ fn settled_value_may_be_null(
     }
 }
 
-/// Reads each scalar local [`apply_null_store_boxing`] boxed through its box after the loop.
+/// Reads each local [`apply_null_store_boxing`] boxed through its box after the loop.
 ///
 /// The exit keeps the body's facts, so a local whose last store in the body was `null` would be
 /// read as the constant `null` on the path that never ran the body.
-pub(super) fn finish_null_store_boxing(ctx: &mut LoweringContext<'_, '_>, names: &[String]) {
-    for name in names {
-        ctx.set_local_type(name, PhpType::Mixed);
+pub(super) fn finish_null_store_boxing(
+    ctx: &mut LoweringContext<'_, '_>,
+    boxed: &[(String, PhpType)],
+) {
+    for (name, ty) in boxed {
+        ctx.set_local_type(name, ty.clone());
     }
 }
 
@@ -1295,7 +1349,8 @@ fn scalar_entry_local_needs_box(ctx: &LoweringContext<'_, '_>, name: &str) -> bo
     })
 }
 
-/// Returns whether an initialized plain frame local enters the loop with a fact `entry` accepts.
+/// Returns whether an initialized local that can hold a box enters the loop with a fact `entry`
+/// accepts: a plain frame local, or a `static` one whose storage is boxed already.
 fn entry_local_needs_box(
     ctx: &LoweringContext<'_, '_>,
     name: &str,
@@ -1307,10 +1362,16 @@ fn entry_local_needs_box(
     {
         return false;
     }
-    let is_plain_frame_local = matches!(
-        ctx.local_kinds.get(name).copied().unwrap_or(LocalKind::PhpLocal),
-        LocalKind::PhpLocal
-    ) && !ctx.is_ref_bound_local(name)
+    let boxable_kind = match ctx.local_kinds.get(name).copied().unwrap_or(LocalKind::PhpLocal) {
+        LocalKind::PhpLocal => true,
+        // `static $p;` already keeps its value boxed for every call, so the box only changes how
+        // the loop reads it. Raw static storage outlives the call and cannot be widened here.
+        LocalKind::StaticLocal => ctx.local_slots.get(name).is_some_and(|slot| {
+            ctx.builder.local_php_type(*slot).codegen_repr() == PhpType::Mixed
+        }),
+        _ => false,
+    };
+    let is_plain_frame_local = boxable_kind && !ctx.is_ref_bound_local(name)
         && !ctx.local_uses_global_storage(name)
         && !crate::names::is_generated_local_name(name);
     is_plain_frame_local

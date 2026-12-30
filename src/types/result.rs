@@ -51,8 +51,9 @@ pub struct LoopStorageContract {
     pub types: TypeEnv,
     /// Locals some store in the loop may set to `null` (a `?T` call result or property, a
     /// `mixed` value, the literal), judged by the stored value's type where it is checked, so
-    /// a value a guard proved non-null does not count.
-    pub null_stores: HashSet<String>,
+    /// a value a guard proved non-null does not count. Each name carries the types of those
+    /// stored values, so lowering knows whether an object local still holds its own class.
+    pub null_stores: HashMap<String, Vec<PhpType>>,
 }
 
 /// Loop storage contracts keyed by `(function-like scope, loop span)`.
