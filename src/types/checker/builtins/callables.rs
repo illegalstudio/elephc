@@ -135,6 +135,23 @@ pub(crate) fn array_element_type(arr_ty: &PhpType) -> PhpType {
     }
 }
 
+/// Returns the type a builtin that runs on hashes reads an argument of type `ty` as.
+///
+/// An exact PHP `array` is boxed storage holding a list or a hash. The lowering hands these
+/// builtins a hash view of either (`ir_lower::expr::exact_array_builtins`), so its result is typed
+/// as one. A builtin that changes its argument in place gets that view only for a local variable;
+/// `in_place` says so. Every other type is returned as it is.
+pub(crate) fn hash_view_of_exact_array(arg: &Expr, ty: PhpType, in_place: bool) -> PhpType {
+    let place = match &arg.kind {
+        ExprKind::NamedArg { value, .. } => value,
+        _ => arg,
+    };
+    if !ty.is_php_array() || in_place && !matches!(place.kind, ExprKind::Variable(_)) {
+        return ty;
+    }
+    PhpType::AssocArray { key: Box::new(PhpType::Mixed), value: Box::new(PhpType::Mixed) }
+}
+
 /// Returns the array key type carried by an array/associative-array type.
 ///
 /// Indexed arrays are integer-keyed; an associative array reports its declared key type.
@@ -1331,10 +1348,17 @@ fn static_call_user_func_array_args(arg_array: &Expr) -> Option<Vec<Expr>> {
 /// Rejects static CUFA values that the descriptor invoker cannot publish back into an array
 /// element. Direct builtin calls have a dedicated element write-back path, while CUFA only
 /// accepts independently addressable reference storage.
+///
+/// A `[&$var]` element bound to a `?int &$v` parameter is refused too: a direct call would widen
+/// the caller's slot to the parameter's inline tagged cell at the call boundary, and the
+/// descriptor invoker has no such boundary, so the program would compile and then fatal at run
+/// time. A variable already holding that cell (`?int $var`) needs no widening and stays valid.
 fn validate_static_cufa_reference_arguments(
+    checker: &Checker,
     sig: &FunctionSig,
     args: &[Expr],
     callee_desc: &str,
+    env: &TypeEnv,
 ) -> Result<(), CompileError> {
     let regular_param_count = call_args::regular_param_count(sig);
     let variadic_index = crate::types::signatures::variadic_param_index(sig);
@@ -1360,9 +1384,7 @@ fn validate_static_cufa_reference_arguments(
         let Some(param_index) = param_index else {
             continue;
         };
-        if !sig.ref_params.get(param_index).copied().unwrap_or(false)
-            || !matches!(storage_arg.kind, ExprKind::ArrayAccess { .. })
-        {
+        if !sig.ref_params.get(param_index).copied().unwrap_or(false) {
             continue;
         }
         let param_name = sig
@@ -1370,13 +1392,41 @@ fn validate_static_cufa_reference_arguments(
             .get(param_index)
             .map(|(name, _)| name.as_str())
             .unwrap_or("arg");
-        return Err(CompileError::new(
-            storage_arg.span,
-            &format!(
-                "{} parameter ${} cannot bind an array element by reference through callable descriptor dispatch; call the target directly or bind the element to a reference variable first",
-                callee_desc, param_name
-            ),
-        ));
+        if matches!(storage_arg.kind, ExprKind::ArrayAccess { .. }) {
+            return Err(CompileError::new(
+                storage_arg.span,
+                &format!(
+                    "{} parameter ${} cannot bind an array element by reference through callable descriptor dispatch; call the target directly or bind the element to a reference variable first",
+                    callee_desc, param_name
+                ),
+            ));
+        }
+        let reference_place = match &storage_arg.kind {
+            ExprKind::Reference(inner) => inner.as_ref(),
+            _ => storage_arg,
+        };
+        let ExprKind::Variable(name) = &reference_place.kind else {
+            continue;
+        };
+        let param_ty = sig.params.get(param_index).map(|(_, ty)| ty);
+        if param_ty.is_none_or(|ty| ty.codegen_repr() != PhpType::TaggedScalar) {
+            continue;
+        }
+        // The direct-call acceptance promotes a concrete int local into the parameter's tagged
+        // cell at the call boundary; the descriptor invoker cannot, so refuse that shape.
+        let storage_ty = checker
+            .guarded_local_storage_type(&Expr::var(name), env)
+            .cloned()
+            .or_else(|| env.get(name).cloned());
+        if matches!(storage_ty.as_ref().map(|ty| ty.codegen_repr()), Some(PhpType::Int)) {
+            return Err(CompileError::new(
+                reference_place.span,
+                &format!(
+                    "{} parameter ${} cannot bind ${name} through callable descriptor dispatch: the invoker has no call boundary at which the variable's slot could become the `?int` cell. Call the target directly, or declare the variable `?int ${name}`",
+                    callee_desc, param_name
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -1560,9 +1610,11 @@ fn check_call_user_func_array_callback(
         validate_call_user_func_array_dynamic_arg_array(checker, name, &sig, &args[1], span, env)?;
         if let Some(elems) = static_args.as_deref() {
             validate_static_cufa_reference_arguments(
+                checker,
                 &sig,
                 elems,
                 &callback_desc,
+                env,
             )?;
             if let Some(ret_ty) = checker
                 .infer_contextual_first_class_builtin_call(target, elems, span, env)?
@@ -1619,9 +1671,11 @@ fn check_call_user_func_array_callback(
             )?;
             if let Some(elems) = static_args.as_deref() {
                 validate_static_cufa_reference_arguments(
+                    checker,
                     &sig,
                     elems,
                     &callback_desc,
+                    env,
                 )?;
                 if let Some(ret_ty) = checker
                     .infer_contextual_first_class_builtin_call(&target, elems, span, env)?
@@ -1666,9 +1720,11 @@ fn check_call_user_func_array_callback(
             if let Some(elems) = static_args.as_deref() {
                 if let Some(sig) = crate::types::first_class_callable_builtin_sig(&builtin_name) {
                     validate_static_cufa_reference_arguments(
+                        checker,
                         &sig,
                         elems,
                         &callback_desc,
+                        env,
                     )?;
                 }
                 if let Some(ret_ty) = checker.check_builtin(&builtin_name, elems, span, env)? {
@@ -1742,6 +1798,12 @@ fn check_call_user_func_array_callback(
         }
         if let Some(elems) = static_args.as_deref() {
             let ret_ty = checker.check_function_call(&cb_name, elems, span, env)?;
+            // The direct-call validation above accepts a concrete int local for a `?int &$v`
+            // parameter, but the descriptor invoker has no call boundary at which the caller's
+            // slot could be widened to that cell, so the binding is refused here.
+            if let Some(sig) = checker.functions.get(cb_name.as_str()) {
+                validate_static_cufa_reference_arguments(checker, sig, elems, &callback_desc, env)?;
+            }
             return Ok(ret_ty);
         }
         if checker.fn_decls.contains_key(cb_name.as_str()) {

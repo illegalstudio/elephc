@@ -112,6 +112,28 @@ pub(super) const HOSTED_REQUEST_SHUTDOWN: &str = "elephc_php_ext_request_shutdow
 /// request once the reset is done.
 pub(super) const HOSTED_REQUEST_STARTUP: &str = "elephc_php_ext_request_startup";
 
+/// The hosted-extension engine's module startup (MINIT), called by the `--web` process entry for
+/// each extension the program uses, before the server forks.
+pub(super) const HOSTED_MODULE_START: &str = "elephc_php_ext_start_module";
+
+/// The engine's answer to an execution timeout: whether an extension holds a lock it must release
+/// first. The `--web` process entry hands it to the bridge's `WEB_SET_TIMEOUT_HOOK` and to the
+/// runtime's `TIME_LIMIT_DEFER_HOOK`.
+pub(super) const HOSTED_DEFER_TIMEOUT: &str = "elephc_php_ext_defer_timeout";
+/// The web bridge's entry that installs `HOSTED_DEFER_TIMEOUT`.
+pub(super) const WEB_SET_TIMEOUT_HOOK: &str = "elephc_web_set_timeout_hook";
+
+/// Returns the accessor symbols of the hosted extensions the program still calls after pruning,
+/// in declaration (name) order.
+pub(super) fn hosted_module_accessors(module: &Module) -> Vec<&str> {
+    module
+        .extern_decls
+        .iter()
+        .map(|decl| decl.name.trim_start_matches('\\'))
+        .filter(|name| name.starts_with(crate::php_ext::build::MODULE_ACCESSOR_PREFIX))
+        .collect()
+}
+
 /// Returns whether the program calls into a hosted PHP extension: reachability keeps an
 /// `elephc_php_ext_*` engine extern only when a call that reaches the engine survives. The
 /// lifecycle routines themselves are never called from PHP, so their own declarations are pruned.
@@ -679,7 +701,12 @@ fn emit_generator_function(
     let guard_name = crate::names::generator_parameter_guard_name(&function.name);
     let guard_symbol = module.closures.iter().find(|helper| helper.name == guard_name)
         .map(|helper| function_symbol(&helper.name));
-    emit_generator_constructor(emitter, entry_label, &callback_label, &param_types, guard_symbol.as_deref());
+    // The validator of a closure's scalar variadic returns the converted collector.
+    let converted = function.closure_variadic_element.as_ref()
+        .and_then(|_| function.params.iter().position(|param| param.variadic));
+    emit_generator_constructor(
+        emitter, entry_label, &callback_label, &param_types, guard_symbol.as_deref(), converted,
+    );
     emit_endfn_marker(emitter, &function.name);
     emit_generator_body(
         module,
@@ -765,13 +792,15 @@ fn gen_arg_frame_size(n: usize) -> usize {
 /// the Generator class id and `callback_label` as the coroutine entry wrapper),
 /// boxes each caller-visible parameter into the generator's `start_args` slots
 /// (so the values survive until the body lazily starts, owned by the generator),
-/// then returns the object.
+/// then returns the object. `converted` is the parameter whose value `parameter_guard` returns
+/// as an owned Mixed cell, which the generator takes over instead of boxing the argument.
 fn emit_generator_constructor(
     emitter: &mut Emitter,
     entry_label: &str,
     callback_label: &str,
     param_types: &[PhpType],
     parameter_guard: Option<&str>,
+    converted: Option<usize>,
 ) {
     use crate::codegen::runtime::{FIBER_START_ARGS_OFFSET, FIBER_START_ARG_COUNT_OFFSET};
     let target = emitter.target;
@@ -809,6 +838,9 @@ fn emit_generator_constructor(
 
     if let Some(guard) = parameter_guard {
         emit_generator_argument_call(emitter, guard, param_types);
+        if let Some(idx) = converted {
+            abi::store_at_offset(emitter, gen_reg, gen_param_slot(idx)); // replace the argument with the owned converted cell
+        }
     }
 
     // -- allocate the Generator coroutine object --
@@ -834,6 +866,7 @@ fn emit_generator_constructor(
         let slot = gen_param_slot(idx);
         let store_off = FIBER_START_ARGS_OFFSET as usize + idx * 8;
         match gen_param_kind(ty) {
+            _ if converted == Some(idx) => abi::load_at_offset(emitter, gen_reg, slot),
             GenParamKind::Mixed => {
                 abi::load_at_offset(emitter, gen_reg, slot);
                 match target.arch {
@@ -1577,7 +1610,7 @@ fn emit_blocks(ctx: &mut FunctionContext<'_>) -> Result<()> {
 
 /// Emits one EIR basic block.
 fn emit_block(ctx: &mut FunctionContext<'_>, block: &BasicBlock) -> Result<()> {
-    ctx.emitter.comment(&format!("@block name={}", block.name));
+    ctx.emitter.marker(&format!("@block name={}", block.name));
     let block_label = ctx.block_label_for_id(block.id)?;
     ctx.emitter.label(&block_label);
     // A block is entered from several predecessors: no published allocation site survives into it.
@@ -1621,7 +1654,7 @@ pub(super) fn emit_instruction_source_marker(ctx: &mut FunctionContext<'_>, inst
         if let Some(origin) = inst.origin {
             let _ = write!(marker, " origin={}", origin.name());
         }
-        ctx.emitter.comment(&marker);
+        ctx.emitter.marker(&marker);
     }
     Ok(())
 }
@@ -1635,13 +1668,13 @@ fn emit_fn_marker(emitter: &mut Emitter, name: &str, symbol: &str, synthetic: bo
     if synthetic {
         marker.push_str(" synthetic=1");
     }
-    emitter.comment(&marker);
+    emitter.marker(&marker);
 }
 
 /// Emits the source-map marker closing the function region opened by
 /// `emit_fn_marker()`.
 fn emit_endfn_marker(emitter: &mut Emitter, name: &str) {
-    emitter.comment(&format!("@endfn name={}", name));
+    emitter.marker(&format!("@endfn name={}", name));
 }
 
 /// Reports which type-argument candidates lower to identical bodies.
@@ -1684,7 +1717,9 @@ pub(crate) fn foldable_body_groups(module: &Module, regalloc_linear: bool) -> Ve
         let stateful = function.locals.iter().any(|slot| {
             matches!(
                 slot.kind,
-                crate::ir::LocalKind::StaticLocal | crate::ir::LocalKind::GlobalAlias
+                crate::ir::LocalKind::StaticLocal
+                    | crate::ir::LocalKind::StaticLocalCell
+                    | crate::ir::LocalKind::GlobalAlias
             )
         });
         !stateful

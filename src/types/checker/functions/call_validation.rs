@@ -576,6 +576,7 @@ impl Checker {
             can_widen_local,
             false,
             &format!("{} variadic parameter ${}", callee_desc, variadic_name),
+            false,
         )?;
         self.record_boxed_reference_output(
             arg,
@@ -1494,6 +1495,7 @@ impl Checker {
                             can_widen_by_ref_local,
                             layout_contract,
                             &format!("{} parameter ${}", callee_desc, param_name),
+                            descriptor_invocation,
                         )?;
                         self.record_boxed_reference_output(
                             arg,

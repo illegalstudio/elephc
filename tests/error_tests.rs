@@ -394,12 +394,24 @@ mod array_builtins;
 mod nested_write_review;
 #[path = "error_tests/registry_arity.rs"]
 mod registry_arity;
+#[path = "error_tests/highlight.rs"]
+mod highlight;
 #[path = "error_tests/ini_config.rs"]
 mod ini_config;
 #[path = "error_tests/memory_metrics.rs"]
 mod memory_metrics;
 #[path = "error_tests/time_limit.rs"]
 mod time_limit;
+#[path = "error_tests/process_info.rs"]
+mod process_info;
+#[path = "error_tests/time_sleep.rs"]
+mod time_sleep;
+#[path = "error_tests/process_title.rs"]
+mod process_title;
+#[path = "error_tests/syslog.rs"]
+mod syslog;
+#[path = "error_tests/dir.rs"]
+mod dir;
 #[path = "error_tests/assert.rs"]
 mod assert;
 #[path = "error_tests/callables.rs"]

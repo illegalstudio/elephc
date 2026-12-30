@@ -89,13 +89,9 @@ pub(super) fn lower_stream_get_contents_seek(
             ctx.emitter.instruction("lsl w9, w9, #16");                         // form the synthetic wrapper fd base 0x40000000
             ctx.emitter.instruction("cmp x0, x9");                              // test whether the handle is a synthetic wrapper fd
             ctx.emitter.instruction(&format!("b.ge {}", wrap_seek));            // dispatch synthetic handles to wrapper stream_seek
-            ctx.emitter.syscall(199);
-            if ctx.emitter.platform.needs_cmp_before_error_branch() {
-                ctx.emitter.instruction("cmp x0, #0");                          // Linux reports lseek failure as a negative result
-            }
-            ctx.emitter.instruction(
-                &ctx.emitter.platform.branch_on_syscall_success(skip_seek)
-            );                                                                  // continue only when lseek succeeded
+            abi::emit_call_label(ctx.emitter, "__rt_ra_lseek");                 // seek past or drop read-ahead bytes like PHP's buffered seek
+            ctx.emitter.instruction("cmp x0, #0");                              // the helper reports a failed seek as -1
+            ctx.emitter.instruction(&format!("b.ge {}", skip_seek));            // continue only when the seek succeeded
             ctx.emitter.instruction(&format!("b {}", seek_failed));             // failed seek makes stream_get_contents return false
             ctx.emitter.label(wrap_seek);
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_fseek");
@@ -112,7 +108,7 @@ pub(super) fn lower_stream_get_contents_seek(
             ctx.emitter.instruction("mov r9d, 0x40000000");                     // materialize USER_WRAPPER_FD_BASE for synthetic handles
             ctx.emitter.instruction("cmp rdi, r9");                             // test whether the handle is a synthetic wrapper fd
             ctx.emitter.instruction(&format!("jge {}", wrap_seek));             // dispatch synthetic handles to wrapper stream_seek
-            ctx.emitter.instruction("call lseek");                              // seek the native stream descriptor
+            abi::emit_call_label(ctx.emitter, "__rt_ra_lseek");                 // seek past or drop read-ahead bytes like PHP's buffered seek
             ctx.emitter.instruction("cmp rax, 0");                              // test whether lseek returned a non-negative offset
             ctx.emitter.instruction(&format!("jl {}", seek_failed));            // failed seek makes stream_get_contents return false
             ctx.emitter.instruction(&format!("jmp {}", skip_seek));             // continue after a successful native seek
@@ -190,7 +186,7 @@ pub(super) fn emit_stream_copy_frame_enter(ctx: &mut FunctionContext<'_>) {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x1, x0");                              // preserve the destination descriptor while restoring the source
             abi::emit_pop_reg(ctx.emitter, "x0");
-            ctx.emitter.instruction("sub sp, sp, #48");                         // reserve source, destination, total, chunk, and max-length slots
+            ctx.emitter.instruction("sub sp, sp, #48");                         // reserve source, destination, total, chunk, max-length, and write-result slots
             ctx.emitter.instruction("str x0, [sp, #0]");                        // save the source descriptor
             ctx.emitter.instruction("str x1, [sp, #8]");                        // save the destination descriptor
             ctx.emitter.instruction("str xzr, [sp, #16]");                      // initialize copied-byte total to zero
@@ -198,7 +194,7 @@ pub(super) fn emit_stream_copy_frame_enter(ctx: &mut FunctionContext<'_>) {
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rsi, rax");                            // preserve the destination descriptor while restoring the source
             abi::emit_pop_reg(ctx.emitter, "rdi");
-            ctx.emitter.instruction("sub rsp, 48");                             // reserve source, destination, total, chunk, and max-length slots
+            ctx.emitter.instruction("sub rsp, 48");                             // reserve source, destination, total, chunk, max-length, and write-result slots
             ctx.emitter.instruction("mov QWORD PTR [rsp + 0], rdi");            // save the source descriptor
             ctx.emitter.instruction("mov QWORD PTR [rsp + 8], rsi");            // save the destination descriptor
             ctx.emitter.instruction("mov QWORD PTR [rsp + 16], 0");             // initialize copied-byte total to zero
@@ -261,13 +257,9 @@ pub(super) fn lower_stream_copy_seek(
             ctx.emitter.instruction("lsl w9, w9, #16");                         // form the synthetic wrapper fd base 0x40000000
             ctx.emitter.instruction("cmp x0, x9");                              // test whether the source is a synthetic wrapper fd
             ctx.emitter.instruction(&format!("b.ge {}", wrap_seek));            // dispatch synthetic handles to wrapper stream_seek
-            ctx.emitter.syscall(199);
-            if ctx.emitter.platform.needs_cmp_before_error_branch() {
-                ctx.emitter.instruction("cmp x0, #0");                          // Linux reports lseek failure as a negative result
-            }
-            ctx.emitter.instruction(
-                &ctx.emitter.platform.branch_on_syscall_success(skip_seek)
-            );                                                                  // continue only when lseek succeeded
+            abi::emit_call_label(ctx.emitter, "__rt_ra_lseek");                 // seek past or drop read-ahead bytes like PHP's buffered seek
+            ctx.emitter.instruction("cmp x0, #0");                              // the helper reports a failed seek as -1
+            ctx.emitter.instruction(&format!("b.ge {}", skip_seek));            // continue only when the seek succeeded
             ctx.emitter.instruction(&format!("b {}", seek_failed));             // failed native seek returns PHP false
             ctx.emitter.label(wrap_seek);
             abi::emit_call_label(ctx.emitter, "__rt_user_wrapper_fseek");
@@ -284,7 +276,7 @@ pub(super) fn lower_stream_copy_seek(
             ctx.emitter.instruction("mov r9d, 0x40000000");                     // materialize USER_WRAPPER_FD_BASE for synthetic handles
             ctx.emitter.instruction("cmp rdi, r9");                             // test whether the source is a synthetic wrapper fd
             ctx.emitter.instruction(&format!("jge {}", wrap_seek));             // dispatch synthetic handles to wrapper stream_seek
-            ctx.emitter.instruction("call lseek");                              // seek the native stream descriptor
+            abi::emit_call_label(ctx.emitter, "__rt_ra_lseek");                 // seek past or drop read-ahead bytes like PHP's buffered seek
             ctx.emitter.instruction("cmp rax, 0");                              // test whether lseek returned a non-negative offset
             ctx.emitter.instruction(&format!("jl {}", seek_failed));            // failed native seek returns PHP false
             ctx.emitter.instruction(&format!("jmp {}", skip_seek));             // continue after a successful native seek
@@ -311,6 +303,7 @@ pub(super) fn lower_stream_copy_loop_and_box(
     let after_request = ctx.next_label("scs_after_request");
     let chunk_unlimited = ctx.next_label("scs_chunk_unlimited");
     let after_chunk = ctx.next_label("scs_after_chunk");
+    let write_failed = ctx.next_label("scs_write_failed");
     ctx.emitter.label(&loop_label);
     match ctx.emitter.target.arch {
         Arch::AArch64 => lower_stream_copy_loop_aarch64(
@@ -323,6 +316,7 @@ pub(super) fn lower_stream_copy_loop_and_box(
             &after_request,
             &chunk_unlimited,
             &after_chunk,
+            &write_failed,
         ),
         Arch::X86_64 => lower_stream_copy_loop_x86_64(
             ctx,
@@ -334,6 +328,7 @@ pub(super) fn lower_stream_copy_loop_and_box(
             &after_request,
             &chunk_unlimited,
             &after_chunk,
+            &write_failed,
         ),
     }
     emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
@@ -345,6 +340,9 @@ pub(super) fn lower_stream_copy_loop_and_box(
             ctx.emitter.instruction(&format!("jmp {}", boxed_done));            // successful copy skips the seek-failure false result
         }
     }
+    // -- a failed destination write reports PHP's notice, then shares the false result --
+    ctx.emitter.label(&write_failed);
+    super::stream_file_ops::emit_write_failure_notice(ctx, "stream_copy_to_stream");
     ctx.emitter.label(seek_failed);
     emit_stream_copy_frame_leave(ctx);
     emit_bool_result(ctx, false);
@@ -363,6 +361,7 @@ pub(super) fn lower_stream_copy_loop_aarch64(
     after_request: &str,
     chunk_unlimited: &str,
     after_chunk: &str,
+    write_failed: &str,
 ) {
     ctx.emitter.instruction("ldr x9, [sp, #16]");                               // load copied-byte total so far
     ctx.emitter.instruction("ldr x10, [sp, #32]");                              // load requested max byte count
@@ -373,7 +372,7 @@ pub(super) fn lower_stream_copy_loop_aarch64(
     ctx.emitter.label(length_unlimited);
     ctx.emitter.label(after_length_check);
     ctx.emitter.instruction("ldr x0, [sp, #0]");                                // reload the source descriptor
-    ctx.emitter.instruction("mov x1, #4096");                                   // request up to 4096 bytes by default
+    ctx.emitter.instruction("mov x1, #8192");                                   // request up to PHP's 8192-byte copy chunk by default
     ctx.emitter.instruction("ldr x10, [sp, #32]");                              // load requested max byte count
     emit_branch_if_unlimited_length(ctx, "x10", "x11", request_unlimited);
     ctx.emitter.instruction("ldr x9, [sp, #16]");                               // reload copied-byte total so far
@@ -400,8 +399,12 @@ pub(super) fn lower_stream_copy_loop_aarch64(
     ctx.emitter.instruction("str x9, [sp, #16]");                               // store updated copied-byte total
     ctx.emitter.instruction("ldr x0, [sp, #8]");                                // reload the destination descriptor
     abi::emit_call_label(ctx.emitter, "__rt_fwrite");
+    ctx.emitter.instruction("str x0, [sp, #40]");                               // keep the write result across the chunk release
     ctx.emitter.instruction("ldr x0, [sp, #24]");                               // reload the owned chunk pointer
     abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+    ctx.emitter.instruction("ldr x0, [sp, #40]");                               // reload the write result
+    ctx.emitter.instruction("cmp x0, #0");                                      // did the destination write fail?
+    ctx.emitter.instruction(&format!("b.lt {}", write_failed));                 // PHP stops the copy and returns false
     ctx.emitter.instruction(&format!("b {}", loop_label));                      // copy the next chunk
     ctx.emitter.label(done_label);
     ctx.emitter.instruction("ldr x0, [sp, #16]");                               // return the copied-byte total
@@ -419,6 +422,7 @@ pub(super) fn lower_stream_copy_loop_x86_64(
     after_request: &str,
     chunk_unlimited: &str,
     after_chunk: &str,
+    write_failed: &str,
 ) {
     ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 16]");                    // load copied-byte total so far
     ctx.emitter.instruction("mov r9, QWORD PTR [rsp + 32]");                    // load requested max byte count
@@ -429,7 +433,7 @@ pub(super) fn lower_stream_copy_loop_x86_64(
     ctx.emitter.label(length_unlimited);
     ctx.emitter.label(after_length_check);
     ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 0]");                    // reload the source descriptor
-    ctx.emitter.instruction("mov rsi, 4096");                                   // request up to 4096 bytes by default
+    ctx.emitter.instruction("mov rsi, 8192");                                   // request up to PHP's 8192-byte copy chunk by default
     ctx.emitter.instruction("mov r9, QWORD PTR [rsp + 32]");                    // load requested max byte count
     emit_branch_if_unlimited_length(ctx, "r9", "r10", request_unlimited);
     ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 16]");                    // reload copied-byte total so far
@@ -458,8 +462,12 @@ pub(super) fn lower_stream_copy_loop_x86_64(
     ctx.emitter.instruction("mov rsi, rax");                                    // pass the chunk pointer to fwrite
     ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 8]");                    // reload the destination descriptor
     abi::emit_call_label(ctx.emitter, "__rt_fwrite");
+    ctx.emitter.instruction("mov QWORD PTR [rsp + 40], rax");                   // keep the write result across the chunk release
     ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 24]");                   // reload the owned chunk pointer
     abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+    ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 40]");                   // reload the write result
+    ctx.emitter.instruction("test rax, rax");                                   // did the destination write fail?
+    ctx.emitter.instruction(&format!("js {}", write_failed));                   // PHP stops the copy and returns false
     ctx.emitter.instruction(&format!("jmp {}", loop_label));                    // copy the next chunk
     ctx.emitter.label(done_label);
     ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 16]");                   // return the copied-byte total

@@ -67,6 +67,34 @@ echo 'done';
     assert!(!out.stderr.contains("Warning:"), "{}", out.stderr);
 }
 
+/// A variadic guard fails before the body collects its arguments for `func_get_args()`: the trace
+/// then lists the declared variadic parameter instead of reading the missing collector.
+#[test]
+fn test_simplexml_variadic_guard_trace_precedes_argument_collection() {
+    if skip_without_xml_native("test_simplexml_variadic_guard_trace_precedes_argument_collection") { return; }
+    let out = compile_and_run_capture(r#"<?php
+class TraceCollector {
+    public function counted(int $a = 1, SimpleXMLElement ...$nodes): void { echo func_num_args(), '|'; }
+    public function listed(SimpleXMLElement ...$nodes): void { echo count(func_get_args()), '|'; }
+}
+$root = new SimpleXMLElement('<r/>');
+$missing = $root->missing->child;
+$box = new TraceCollector();
+$box->counted(1, $root); $box->listed($root, $root);
+foreach ([0, 1, 2] as $case) {
+    try {
+        if ($case === 0) { $box->counted(1, $root, $missing); }
+        elseif ($case === 1) { $box->listed($missing); }
+        else { $box->listed($root, $missing); }
+    } catch (TypeError $error) { echo str_replace(__FILE__, 'F', $error->getTraceAsString()), "\n"; }
+}
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "2|2|#0 F(12): TraceCollector->counted(1, Object(SimpleXMLElement), NULL)\n#1 {main}\n\
+        #0 F(13): TraceCollector->listed(NULL)\n#1 {main}\n\
+        #0 F(14): TraceCollector->listed(Object(SimpleXMLElement), NULL)\n#1 {main}\n");
+}
+
 /// Caller-side nullable guards retain closure and first-class function diagnostic names.
 #[test]
 fn test_simplexml_callable_argument_guards_keep_source_labels() {

@@ -8,7 +8,7 @@ description: "Compiler internals for token_name(): lowering path, type checks, a
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/tokenizer.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/tokenizer.rs)
-- **Lowering**: [`src/tokenizer_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/tokenizer_prelude.rs) (`token_name`)
+- **Lowering**: [`src/tokenizer_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/tokenizer_prelude/build.rs) (`token_name`)
 - **Function symbol**: `token_name()`
 
 

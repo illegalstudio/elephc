@@ -128,6 +128,74 @@ fn test_dynamic_static_call_literal_method() {
     assert_eq!(out, "built");
 }
 
+/// Regression: `$obj::method()` aborted with "callable array did not resolve to an invokable
+/// target", because the runtime static-method cases only matched a class-name string receiver.
+/// Covers a function-returned object, a direct `new`, and a receiver captured by an arrow function.
+#[test]
+fn test_dynamic_static_call_on_object_receiver() {
+    let out = compile_and_run(
+        "<?php
+        class P { public static function late(mixed $c): string { return \"late\"; } }
+        function mk(): P { return new P; }
+        $o = mk(); $c = [1];
+        echo $o::late($c), \"\\n\";
+        $f = fn() => $o::late($c);
+        echo $f(), \"\\n\";
+        $direct = new P;
+        echo $direct::late(1), \"\\n\";
+        ",
+    );
+    assert_eq!(out, "late\nlate\nlate\n");
+}
+
+/// An object receiver selects by its runtime class, not its declared type: a subclass runs its
+/// override, and an inherited method keeps the subclass as `static`.
+#[test]
+fn test_dynamic_static_call_on_object_receiver_uses_runtime_class() {
+    let out = compile_and_run(
+        "<?php
+        class P {
+            public static function name(): string { return \"P\"; }
+            public static function who(): string { return static::class; }
+            public function callHidden(P $o): string { return $o::hidden(); }
+            private static function hidden(): string { return \"hidden:\" . static::class; }
+        }
+        class Q extends P { public static function name(): string { return \"Q\"; } }
+        function make(bool $child): P { return $child ? new Q : new P; }
+        foreach ([false, true] as $child) {
+            $o = make($child);
+            $m = \"name\";
+            echo $o::name(), \"|\", $o::who(), \"|\", $o::$m(), \"|\", make($child)::name(), \"|\";
+            echo call_user_func([$o, \"name\"]), \"|\", (new P)->callHidden($o), \"\\n\";
+        }
+        ",
+    );
+    assert_eq!(out, "P|P|P|P|P|hidden:P\nQ|Q|Q|Q|Q|hidden:Q\n");
+}
+
+/// The object receiver only selects the static method, so repeated calls release every receiver,
+/// callable array, and result exactly once.
+#[test]
+fn test_dynamic_static_call_on_object_receiver_is_heap_balanced() {
+    let out = compile_and_run_with_heap_debug(
+        "<?php
+        class P { public static function late(mixed $c): string { return \"p\" . $c; } }
+        class Q extends P { public static function late(mixed $c): string { return \"q\" . $c; } }
+        function mk(int $i): P { return $i % 2 ? new Q : new P; }
+        function run(int $n): void {
+            for ($i = 0; $i < $n; $i++) {
+                $o = mk($i);
+                echo $o::late($i), mk($i)::late($i);
+            }
+        }
+        run($argc + 3);
+        ",
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "p0p0q1q1p2p2q3q3");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// `A::class(...)` calls a static method literally named `class`, not the class-name string.
 #[test]
 fn test_static_method_named_class() {

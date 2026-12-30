@@ -16,6 +16,7 @@ mod builtin_iterators;
 mod builtin_json;
 mod builtin_spl_classes;
 pub(crate) mod builtin_class_gate;
+pub(crate) mod builtin_directory;
 mod builtin_spl_exceptions;
 /// Shared builtin SPL parent edges for checker injection and exception-flow analysis.
 pub(crate) use builtin_spl_exceptions::SPL_EXCEPTION_HIERARCHY;
@@ -39,12 +40,13 @@ mod generic_new;
 mod generic_variance;
 mod inference;
 pub(crate) mod constant_cycles;
-mod loop_storage;
+pub(crate) mod loop_storage;
 mod loop_flow;
 mod finally_flow;
 mod function_names;
 mod loop_backedges;
 mod method_pass;
+mod override_returns;
 mod member_receivers;
 mod local_values;
 mod binding_flow;
@@ -60,7 +62,7 @@ mod type_compat;
 /// yield_validation
 pub(crate) mod yield_validation;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::codegen::platform::Target;
 use crate::errors::CompileError;
@@ -75,6 +77,7 @@ use crate::types::{
 };
 
 pub use inference::{infer_expr_type_syntactic, infer_return_type_syntactic};
+pub(crate) use loop_flow::type_may_be_null;
 pub(crate) use loop_storage::{loop_assigned_local_names, loop_null_assigned_local_names};
 pub(crate) use inference::closure_body_uses_this;
 pub(crate) use builtin_types::InterfaceDeclInfo;
@@ -129,8 +132,11 @@ pub(crate) struct Checker {
     /// Functions whose body is currently being checked.
     ///
     /// Recursive calls may use their provisional signature, but must not re-specialize the same
-    /// declaration while it is in flight.
+    /// declaration while it is in flight; `in_flight_param_types` records what they pass.
     pub resolving_functions: HashSet<String>,
+    /// Parameter types of an in-flight function joined with the arguments of recursive calls that
+    /// disagree with them. `resolve_function_signature` takes the entry and walks the body again.
+    pub in_flight_param_types: HashMap<String, Vec<(String, PhpType)>>,
     /// Functions a real call site invoked with an argument list.
     ///
     /// Membership in `functions` cannot answer this: a first-class callable reference (`h(...)`)
@@ -145,6 +151,13 @@ pub(crate) struct Checker {
     pub closure_return_types: HashMap<String, PhpType>,
     /// Contextual parameter types inferred for inline array-callback closures, keyed by span.
     pub closure_param_hints: HashMap<Span, Vec<PhpType>>,
+    /// Closures whose body reads its by-value variadic collector as an exact `array`. Installed
+    /// before the walk by `callables::keyed_closure_tail`.
+    pub(crate) keyed_variadic_closures: HashSet<Span>,
+    /// Every closure literal with a by-value variadic collector this walk has met.
+    pub(crate) variadic_closures: HashSet<Span>,
+    /// Whether some call through a callable value may pass string keys.
+    pub(crate) callable_value_may_receive_names: bool,
     /// Tracks known callable signatures for variables holding first-class callables,
     /// keyed by variable name.
     pub callable_sigs: HashMap<String, FunctionSig>,
@@ -195,6 +208,18 @@ pub(crate) struct Checker {
     /// widen the parameter to `Mixed` (so e.g. a parameter called with both an int
     /// and a string is `Mixed`, not collapsed to one type).
     pub param_specialization_seen: HashSet<(String, usize)>,
+    /// Widest untyped variadic container required by calls that reached a function while its own
+    /// body was being walked, keyed by function name. `resolve_function_signature` joins it.
+    pub in_flight_variadic_tails: HashMap<String, PhpType>,
+    /// Functions whose bodies call each function, keyed by callee. A re-specialization that
+    /// changes the callee's return walks them again.
+    pub function_return_readers: HashMap<String, BTreeSet<String>>,
+    /// Functions that read the provisional return of each function or include variant group
+    /// before its signature was complete, keyed by callee. They are walked again when the
+    /// completed return is another type.
+    pub placeholder_return_readers: HashMap<String, BTreeSet<String>>,
+    /// Functions that read a return which changed while their own body was being walked.
+    pub stale_in_flight_return_readers: HashSet<String>,
     /// Direct subclasses of every class, keyed by parent name, plus the `classes.len()` it was
     /// built for. Rebuilt whenever a class is registered, so it never answers for a stale table.
     ///
@@ -518,6 +543,14 @@ pub(crate) struct Checker {
     pub break_continue_depth: usize,
     /// Control-flow exits owned by the current function-like frame's active loops.
     loop_flow_frames: Vec<loop_flow::LoopFlowFrame>,
+    /// Every loop-relevant event of the current body in source-check order (variable reads and
+    /// accepted `?int &$v` bindings); loop frames merge the slice captured while their stabilizer
+    /// walked the loop (`loop_flow::merge_loop_pre_scan_events`).
+    pub(crate) loop_event_log: Vec<loop_flow::LoopEvent>,
+    /// Argument spans of the `?int &$v` bindings already accepted in the current body. The
+    /// argument expression of a by-reference call is not a value read of the promoted slot, so
+    /// `loop_flow::loop_read_precedes_call` ignores it.
+    pub(crate) tagged_ref_call_arg_spans: HashSet<Span>,
     /// Shared callable exception summaries for source-order try/catch flow.
     exception_analysis: Option<crate::optimize::CheckerExceptionAnalysis>,
     /// Function exits waiting for the active try statements' finally blocks.
@@ -660,6 +693,9 @@ pub(crate) struct Checker {
     /// and leave the existing hard "cannot reassign" error / no-marking behavior in place
     /// instead of rebinding-with-warning or marking-with-warning.
     pub strict_locals: bool,
+    /// The scalar type a local held before a `null` store retyped it, by scope and name.
+    /// Filled under `strict_locals` only, which still checks later stores against that scalar.
+    pub nulled_scalar_locals: HashMap<(String, String), PhpType>,
     /// Nesting depth of conditional statements (`if`/`switch`/loops/`try`/…) in the body being
     /// checked. Only depth 0 is straight-line code that unconditionally dominates everything
     /// after it, which is what makes a binding kill or re-bind safe to lower.
@@ -729,6 +765,12 @@ pub(crate) struct Checker {
     /// apart from the pre-scan's entries so a later walk that decides the site again withdraws
     /// exactly its own.
     pub regex_output_rebind_sites: HashSet<(Span, String)>,
+    /// Property reads whose receiver is a nullable object union (`C|null`) at the source point.
+    /// PHP warns and evaluates the read to null. The post-typecheck optimizer keeps a tail
+    /// containing one out of the arms of an `if`/`switch`/`try`: the tail was checked against
+    /// the joined nullable type, while the path that did not assign the object holds a `Void`
+    /// receiver, which property lowering does not support (#2699).
+    pub nullable_property_read_sites: HashSet<Span>,
     /// Locals of the current body that a reference can reach: `=&` target or source,
     /// by-reference closure captures (`use (&$x)`), any plain variable passed to a
     /// by-reference parameter, and BOTH names a `foreach ($arr as &$v)` touches — the iterable
@@ -736,6 +778,15 @@ pub(crate) struct Checker {
     /// A reference can escape through a callee, so the alias is permanent for the rest of the
     /// body.
     pub ref_aliased_locals: HashSet<String>,
+    /// Locals of the current body that a `?int &$v` call bound to the parameter's inline tagged
+    /// cell (see `Checker::require_boxed_by_ref_storage`).
+    ///
+    /// The frame slot is pinned to that cell for the whole body: a later store of any other
+    /// storage class (`$a += 1`, whose checked result is the `int|float` overflow union) must
+    /// mint a FRESH slot at a recorded retype site instead of widening the tagged one the callee
+    /// already wrote through. Only frame-private names qualify; an explicit `=&` alias, a
+    /// by-reference capture, a global, a static or a declared local keeps the refusal.
+    pub tagged_reference_locals: HashSet<String>,
     /// Locals bound by `$local =& $object->property`.
     ///
     /// Passing one to a mixed by-reference parameter cannot hand over the property's concrete
@@ -772,6 +823,10 @@ pub(crate) struct Checker {
     /// Names declared `static` in the current body. Their storage outlives the call, so the
     /// binding is never killable.
     pub static_local_names: HashSet<String>,
+    /// The `static` locals of the body being checked that it uses as references
+    /// (`types::static_local_references`). A write through another name can store any value in
+    /// them for a later call, so `check_static_var` widens their types.
+    pub referenced_static_locals: HashSet<String>,
     /// Every parameter name of the current body (empty at top level). The storage-only numeric
     /// re-bind skips these: backtrace frames read a parameter's argument value from the FIRST
     /// slot of that name, so splitting a parameter's binding would report a stale argument.
@@ -1014,8 +1069,11 @@ pub(crate) struct SavedLocalBindingScope {
     regex_outputs: HashMap<String, u64>,
     statement_block: u64,
     loop_flow_frames: Vec<loop_flow::LoopFlowFrame>,
+    loop_event_log: Vec<loop_flow::LoopEvent>,
+    tagged_ref_call_arg_spans: HashSet<Span>,
     finally_flow_frames: Vec<finally_flow::FinallyFlowFrame>,
     ref_aliased: HashSet<String>,
+    tagged_reference: HashSet<String>,
     non_builtin_ref_aliased: HashSet<String>,
     ref_assign_aliased: HashSet<String>,
     by_ref_captured: HashSet<String>,
@@ -1028,6 +1086,7 @@ pub(crate) struct SavedLocalBindingScope {
     boxed_parameters: HashSet<String>,
     typed: HashMap<String, PhpType>,
     mixed_storage: HashSet<String>,
+    referenced_statics: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
@@ -1238,8 +1297,11 @@ impl Checker {
             regex_outputs: std::mem::take(&mut self.regex_output_locals),
             statement_block: std::mem::take(&mut self.current_statement_block),
             loop_flow_frames: std::mem::take(&mut self.loop_flow_frames),
+            loop_event_log: std::mem::take(&mut self.loop_event_log),
+            tagged_ref_call_arg_spans: std::mem::take(&mut self.tagged_ref_call_arg_spans),
             finally_flow_frames: std::mem::take(&mut self.finally_flow_frames),
             ref_aliased: std::mem::take(&mut self.ref_aliased_locals),
+            tagged_reference: std::mem::take(&mut self.tagged_reference_locals),
             non_builtin_ref_aliased: std::mem::take(
                 &mut self.non_builtin_ref_aliased_locals,
             ),
@@ -1259,6 +1321,7 @@ impl Checker {
             // nothing about a same-named local in the callee, and leaking the set inward would
             // box a callee local the pre-scan never marked.
             mixed_storage: std::mem::take(&mut self.mixed_storage_locals),
+            referenced_statics: std::mem::take(&mut self.referenced_static_locals),
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
@@ -1290,8 +1353,11 @@ impl Checker {
         self.regex_output_locals = saved.regex_outputs;
         self.current_statement_block = saved.statement_block;
         self.loop_flow_frames = saved.loop_flow_frames;
+        self.loop_event_log = saved.loop_event_log;
+        self.tagged_ref_call_arg_spans = saved.tagged_ref_call_arg_spans;
         self.finally_flow_frames = saved.finally_flow_frames;
         self.ref_aliased_locals = saved.ref_aliased;
+        self.tagged_reference_locals = saved.tagged_reference;
         self.non_builtin_ref_aliased_locals = saved.non_builtin_ref_aliased;
         self.ref_assign_aliased_locals = saved.ref_assign_aliased;
         self.by_ref_captured_locals = saved.by_ref_captured;
@@ -1304,6 +1370,7 @@ impl Checker {
         self.boxed_parameter_locals = saved.boxed_parameters;
         self.typed_local_names = saved.typed;
         self.mixed_storage_locals = saved.mixed_storage;
+        self.referenced_static_locals = saved.referenced_statics;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;
@@ -1927,6 +1994,7 @@ fn check_types_on_compiler_stack(
         builtin_call_types: checker.builtin_call_types,
         closure_generator_spans: checker.closure_generator_spans,
         closure_param_hints: checker.closure_param_hints,
+        keyed_variadic_closures: checker.keyed_variadic_closures,
         array_push_property_plans: checker.array_push_property_plans,
         member_receiver_types: checker.member_receiver_types,
         array_append_element_types: checker.array_append_element_types,
@@ -1938,6 +2006,7 @@ fn check_types_on_compiler_stack(
         scalar_guard_arg_sites: checker.scalar_guard_arg_sites,
         branch_boxed_store_sites: checker.regex_output_rebind_sites.into_iter()
             .map(|(span, _)| span).collect(),
+        nullable_property_read_sites: checker.nullable_property_read_sites,
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
         loop_storage_types: checker.loop_storage_types,
         string_incdec_locals: checker.string_incdec_locals,

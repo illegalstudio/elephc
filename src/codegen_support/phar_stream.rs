@@ -38,23 +38,29 @@ const PHAR_FLAG_BZIP2: u32 = 0x0000_2000;
 /// Splits a `phar://<archive>/<entry>` write URL into `(archive_path, entry)`.
 /// Unlike the read path the archive need not exist yet, so the split happens at
 /// the first `.phar/`, `.tar/`, or `.zip/` boundary; if none is present it
-/// falls back to the longest existing-file prefix. Returns `None` when neither
-/// rule yields an entry.
+/// falls back to the longest existing-file prefix. The entry is the name php
+/// stores, folded and checked as the runtime folds every other write URL
+/// ([`elephc_phar::php_write_entry_name`]). Returns `None` when neither rule
+/// yields an entry or php refuses its name.
 pub(crate) fn resolve_write_target(url: &str) -> Option<(String, String)> {
     let rest = url.strip_prefix("phar://")?;
     for suffix in [".phar/", ".tar/", ".zip/"] {
         if let Some(idx) = rest.find(suffix) {
             let archive_end = idx + suffix.len() - 1;
             let archive = &rest[..archive_end];
-            let entry = &rest[archive_end + 1..];
-            if !entry.is_empty() {
-                return Some((archive.to_string(), entry.to_string()));
+            if archive_end + 1 < rest.len() {
+                return Some((archive.to_string(), php_write_entry(&rest[archive_end..])?));
             }
         }
     }
     let (archive, entry) = split_archive_entry(rest)?;
-    let entry = entry.strip_prefix('/').unwrap_or(entry);
-    Some((archive.to_string(), entry.to_string()))
+    Some((archive.to_string(), php_write_entry(&format!("/{entry}"))?))
+}
+
+/// The entry name php stores for `path_with_slash`, the URL path after the archive with its
+/// leading `/` (see [`elephc_phar::php_write_entry_name`]); `None` when php refuses it.
+fn php_write_entry(path_with_slash: &str) -> Option<String> {
+    String::from_utf8(elephc_phar::php_write_entry_name(path_with_slash.as_bytes())?).ok()
 }
 
 /// Extracts the bytes for a literal `phar://` URL from a native, tar-based, or
@@ -240,5 +246,20 @@ mod tests {
             Some(&content[..])
         );
         assert!(parse_phar_entry(&archive, "absent.txt").is_none());
+    }
+
+    /// A literal write URL's entry is the name php stores: folded (`./`, `..`, a trailing `/`,
+    /// a query, a doubled leading `/`) and checked (an illegal character refuses the write),
+    /// as the runtime folds every other write URL.
+    #[test]
+    fn literal_write_targets_fold_and_check_entry_names_as_php_does() {
+        let target = |url: &str| resolve_write_target(url).map(|(archive, entry)| format!("{archive}|{entry}"));
+        assert_eq!(target("phar://out.phar/./n.txt").as_deref(), Some("out.phar|n.txt"));
+        assert_eq!(target("phar://out.phar/sub/../f.txt").as_deref(), Some("out.phar|f.txt"));
+        assert_eq!(target("phar://out.phar/q.txt/").as_deref(), Some("out.phar|q.txt"));
+        assert_eq!(target("phar://out.phar/a.ini?x").as_deref(), Some("out.phar|a.ini"));
+        assert_eq!(target("phar://out.phar//x.txt").as_deref(), Some("out.phar|x.txt"));
+        assert_eq!(target("phar://out.phar/dir/two.txt").as_deref(), Some("out.phar|dir/two.txt"));
+        assert_eq!(target("phar://out.phar/s*t.txt"), None);
     }
 }

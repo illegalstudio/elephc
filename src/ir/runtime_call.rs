@@ -83,12 +83,28 @@ pub enum RuntimeCallTarget {
     WeakObjectId,
     /// Returns a freshly boxed nullable referent without retaining it in the wrapper.
     WeakReferenceGet,
+    /// `Directory::read()`: the next entry of the object's directory handle, boxed `string|false`.
+    DirectoryRead,
+    /// `Directory::rewind()`: rewinds the object's directory handle.
+    DirectoryRewind,
+    /// `Directory::close()`: closes the object's directory handle and marks its resource closed.
+    DirectoryClose,
+    /// Whether a dynamic class name names the internal `Directory`: 1 for a string equal to
+    /// `Directory` or `\Directory` in any case, 0 for any other value. Reads only.
+    DirectoryClassName,
+    /// `new $class(...)` of the internal `Directory`: throws php-src's construction `Error` when
+    /// the class name is a string naming it, as `DirectoryClassName` decides, and does nothing
+    /// otherwise.
+    DirectoryRefuseNew,
     /// Tests whether a concrete object has a trusted attached internal SPL getter.
     SplStorageHasAttachedWriteFetch,
     /// Snapshots whether a selected callable parameter binds by reference before argument effects.
     CallableParameterIsByRef,
     /// Initializes a builtin Throwable constructor without assuming a compact receiver layout.
     ThrowableInitialize,
+    /// Renders a borrowed builtin Throwable and its previous chain as PHP's
+    /// `Exception::__toString()` text and returns one caller-owned string.
+    ThrowableToString,
     /// Appends an exception to the END of another's `previous` chain, as php-src's
     /// `zend_exception_set_previous` does when an exception leaves a `finally` that was entered
     /// with one pending. Borrows the new exception (operand 0) and CONSUMES the pending one
@@ -118,6 +134,9 @@ pub enum RuntimeCallTarget {
     /// runtime promotes it to a reference cell and then replaces that cell with the
     /// caller's cell, so repeated `[&$x]` elements share one storage.
     HashEntryBindReference,
+    /// Returns an owned managed cell that shares the PHP reference held by a boxed storage
+    /// address, turning that storage into a reference first when it still holds a plain value.
+    ReferenceCellShareStorage,
     /// Binds one associative-array entry to a managed reference cell, inserting the entry
     /// (at the end) when the key is absent and detaching any previous binding in place.
     HashEntrySetReference,
@@ -243,6 +262,22 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Heap(IrHeapKind::Object)],
                 result: IrType::Heap(IrHeapKind::Mixed),
             }),
+            RuntimeCallTarget::DirectoryRead => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::Heap(IrHeapKind::Object)],
+                result: IrType::Heap(IrHeapKind::Mixed),
+            }),
+            RuntimeCallTarget::DirectoryRewind | RuntimeCallTarget::DirectoryClose => {
+                Some(RuntimeCallSignature::Fixed {
+                    parameters: &[IrType::Heap(IrHeapKind::Object)],
+                    result: IrType::Void,
+                })
+            }
+            // The class name is a `string` or a boxed `mixed`, as at `new $class`.
+            RuntimeCallTarget::DirectoryClassName
+            | RuntimeCallTarget::DirectoryRefuseNew => Some(RuntimeCallSignature::Polymorphic {
+                min_operands: 1,
+                max_operands: Some(1),
+            }),
             RuntimeCallTarget::ExecutablePath => Some(RuntimeCallSignature::Fixed {
                 parameters: &[],
                 result: IrType::Str,
@@ -250,6 +285,10 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::ThrowableInitialize => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Str, IrType::I64, IrType::Heap(IrHeapKind::Mixed)],
                 result: IrType::Void,
+            }),
+            RuntimeCallTarget::ThrowableToString => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::Heap(IrHeapKind::Object)],
+                result: IrType::Str,
             }),
             RuntimeCallTarget::ExceptionChain | RuntimeCallTarget::ExceptionFinallyChain => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Heap(IrHeapKind::Object)],
@@ -278,6 +317,10 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::AutoVivifyHash => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Hash)],
                 result: IrType::Heap(IrHeapKind::Hash),
+            }),
+            RuntimeCallTarget::ReferenceCellShareStorage => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::I64],
+                result: IrType::I64,
             }),
             RuntimeCallTarget::HashEntryBindReference
             | RuntimeCallTarget::HashEntrySetReference => Some(RuntimeCallSignature::Polymorphic {
@@ -385,8 +428,14 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::WeakObjectId => "object.weak_identity",
             RuntimeCallTarget::WeakReferenceCreate => "object.weak_reference_create",
             RuntimeCallTarget::WeakReferenceGet => "object.weak_reference_get",
+            RuntimeCallTarget::DirectoryRead => "object.directory_read",
+            RuntimeCallTarget::DirectoryRewind => "object.directory_rewind",
+            RuntimeCallTarget::DirectoryClose => "object.directory_close",
+            RuntimeCallTarget::DirectoryClassName => "object.directory_class_name",
+            RuntimeCallTarget::DirectoryRefuseNew => "object.directory_refuse_new",
             RuntimeCallTarget::ExecutablePath => "process.executable_path",
             RuntimeCallTarget::ThrowableInitialize => "object.throwable_initialize",
+            RuntimeCallTarget::ThrowableToString => "object.throwable_to_string",
             RuntimeCallTarget::ExceptionChain => "object.exception_chain",
             RuntimeCallTarget::ExceptionFinallyChain => "object.exception_finally_chain",
             RuntimeCallTarget::ExceptionDiscard => "object.exception_discard",
@@ -405,6 +454,7 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::AutoVivifyArray => "array.auto_vivify",
             RuntimeCallTarget::AutoVivifyHash => "hash.auto_vivify",
             RuntimeCallTarget::HashEntryBindReference => "array.hash_entry_bind_reference",
+            RuntimeCallTarget::ReferenceCellShareStorage => "reference.cell_share_storage",
             RuntimeCallTarget::HashEntrySetReference => "array.hash_entry_set_reference",
             RuntimeCallTarget::StringWriteOffset => "string.write_offset",
             RuntimeCallTarget::MixedCellResolveForWrite => "array.mixed_cell_resolve_for_write",

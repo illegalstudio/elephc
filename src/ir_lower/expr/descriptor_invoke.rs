@@ -24,7 +24,18 @@ pub(super) fn lower_instance_callable_call_user_func(
     let result_type = static_callable_return_type(ctx, &callback);
     let signature = instance_callable_signature(&callback).cloned();
     let guard_description = super::closure_calls::instance_callable_guard_description(ctx, &callback);
+    let may_run_override = super::closure_calls::instance_callable_may_run_override(ctx, &callback);
     let callback = lower_expr(ctx, callback_expr);
+    if may_run_override {
+        return Some(lower_call_user_func_descriptor_invoke_from_value(
+            ctx,
+            callback,
+            callback_args,
+            None,
+            expr,
+            true,
+        ));
+    }
     Some(emit_rooted_expr_call(
         ctx,
         callback,
@@ -360,7 +371,7 @@ pub(super) fn signature_for_static_callable_binding(
     target: StaticCallableBinding,
 ) -> Option<FunctionSig> {
     match target {
-        StaticCallableBinding::UserFunction(name) => ctx.functions.get(&name).cloned(),
+        StaticCallableBinding::UserFunction(name) => ctx.user_function_call_signature(&name),
         StaticCallableBinding::ExternFunction(name) => ctx
             .extern_functions
             .get(&name)
@@ -531,8 +542,11 @@ fn lower_descriptor_invoker_assoc_arg_array(
             ExprKind::Reference(inner) => Some(inner.as_ref()),
             _ => None,
         };
-        let value_expr = reference_source.unwrap_or(value);
         let key = lower_expr(ctx, key);
+        let staged = reference_source
+            .and_then(|source| super::assoc_array_literals::stage_reference_literal_source(ctx, source));
+        let reference_source = staged.as_ref().or(reference_source);
+        let value_expr = reference_source.unwrap_or(value);
         let value = if reference_source.is_some() {
             ctx.begin_quiet_undefined_reads(value_expr);
             let value = super::assoc_array_literals::lower_reference_literal_value(ctx, value_expr)
@@ -559,6 +573,7 @@ fn lower_descriptor_invoker_assoc_arg_array(
                 value_expr.span,
             );
         }
+        super::assoc_array_literals::retire_reference_literal_source(ctx, staged.as_ref());
         ctx.refresh_argument_array_guard(hash, entry_span);
     }
     take_container_below(ctx, owner, released_first, hash_ty, expr.span)

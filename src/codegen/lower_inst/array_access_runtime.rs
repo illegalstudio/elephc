@@ -46,7 +46,16 @@ pub(super) fn lower_runtime_call(ctx: &mut FunctionContext<'_>, inst: &Instructi
             emit_missing_tostring_fatal(ctx, normalized);
             return Ok(());
         }
+        let eval_label = super::conversions::emit_eval_declared_value_string(
+            ctx,
+            value,
+            normalized,
+            super::conversions::MixedStringContextMode::Result,
+        )?;
         emit_object_tostring_call(ctx, value, normalized)?;
+        if let Some(label) = eval_label {
+            ctx.emitter.label(&label);
+        }
         return store_if_result(ctx, inst);
     }
     if inst.result_php_type.codegen_repr() == PhpType::Iterable
@@ -67,6 +76,16 @@ pub(super) fn lower_runtime_call(ctx: &mut FunctionContext<'_>, inst: &Instructi
             }
             PhpType::Void | PhpType::Never => {
                 crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
+                return store_if_result(ctx, inst);
+            }
+            // A boxed `Mixed`/`Union` value unboxes through the same helper the `Return`
+            // terminator and every other consumer use. Refusing it here aborted
+            // `return $c->n;` on an inferred `int|null` return once the read stays after
+            // the branch: the joined local is boxed, so the read result arrives `Mixed`
+            // while the return slot is the inline `TaggedScalar` (#2699, `return` shape).
+            PhpType::Mixed | PhpType::Union(_) => {
+                ctx.load_value_to_result(value)?;
+                coerce_loaded_value_to_tagged_scalar(ctx, &source_ty)?;
                 return store_if_result(ctx, inst);
             }
             other => {
@@ -222,7 +241,7 @@ pub(super) fn try_lower_array_access_runtime_call(
                 } else {
                     method_name
                 };
-            if let Some(intrinsic) = runtime_backed_instance_intrinsic(&class_name, concrete_method)
+            if let Some(intrinsic) = receiver_instance_intrinsic(ctx, &class_name, concrete_method)
             {
                 lower_instance_runtime_intrinsic(
                     ctx,
@@ -354,7 +373,11 @@ pub(super) fn lower_boxed_array_access_interface_call(
     emit_ref_arg_writebacks_guarding_result(ctx, &call_args, inst.result, false)
 }
 
-/// Emits the concrete method body backing a PHP object runtime fallback.
+/// Calls the method backing a PHP object runtime fallback on the receiver's runtime class.
+///
+/// `class_name` is only the receiver's static type, so an overridable method goes through the
+/// vtable like an explicit `->method()` call. `resolve_method_call_target` drops the slot when no
+/// override is possible.
 pub(in crate::codegen) fn lower_runtime_object_method_call(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -378,7 +401,7 @@ pub(in crate::codegen) fn lower_runtime_object_method_call(
     )?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
-    emit_direct_resolved_method_call(ctx, &target)?;
+    emit_resolved_method_call(ctx, &target)?;
     abi::emit_release_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(ctx.emitter, call_args.overflow_bytes);
     store_runtime_object_call_result(ctx, inst, &target.return_ty)?;

@@ -75,7 +75,7 @@ pub fn emit_popen(emitter: &mut Emitter, web: bool) {
     emitter.instruction("mov x0, x9");                                          // return the pipe descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #64");                                     // release the frame
-    emitter.instruction("ret");                                                 // return the descriptor
+    emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
     emitter.label("__rt_popen_fail");
     emitter.instruction("mov x0, #-1");                                         // -1 reports a popen failure
@@ -141,7 +141,8 @@ fn emit_popen_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("mov rax, r9");                                         // return the pipe descriptor
     emitter.instruction("add rsp, 48");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the descriptor
+    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
+    emitter.instruction("jmp __rt_ra_retire_fd");                               // tail-call: retire stale per-fd state of the recycled fd, return rax
 
     emitter.label("__rt_popen_fail_x86");
     emitter.instruction("mov rax, -1");                                         // -1 reports a popen failure

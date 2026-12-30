@@ -97,7 +97,7 @@ pub fn emit_unix_socket_client(emitter: &mut Emitter) {
     emitter.label("__rt_unix_socket_client_ok");
     emitter.instruction("ldr x0, [sp, #0]");                                    // return the connected descriptor
     emitter.instruction("add sp, sp, #160");                                    // release the frame
-    emitter.instruction("ret");                                                 // return the connected socket
+    emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
     emitter.label("__rt_unix_socket_client_fail_close");
     super::fileinfo_streams::capture_socket_error(emitter);
@@ -161,7 +161,8 @@ fn emit_unix_socket_client_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("mov rax, QWORD PTR [rsp + 0]");                        // return the connected descriptor
     emitter.instruction("add rsp, 160");                                        // release the frame
-    emitter.instruction("ret");                                                 // return the connected socket
+    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
+    emitter.instruction("jmp __rt_ra_retire_fd");                               // tail-call: retire stale per-fd state of the recycled fd, return rax
 
     emitter.label("__rt_unix_socket_client_fail_close_x86");
     super::fileinfo_streams::capture_socket_error(emitter);

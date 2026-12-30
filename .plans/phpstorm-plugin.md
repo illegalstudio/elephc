@@ -10,7 +10,7 @@
 ## Status and scope
 
 No plugin implementation exists in this checkout at release candidate
-`df57a9800f` (reviewed 2026-10-19). This is a product proposal, not shipped IDE
+`c94c4bd0b9` (reviewed 2026-12-24). This is a product proposal, not shipped IDE
 support. The earlier XML/Kotlin snippets and hand-maintained integer-pointer
 stubs were illustrative and have been removed because they are not a verified
 SDK implementation or an authoritative compiler contract.
@@ -49,8 +49,10 @@ suppression alone.
   [extern](../docs/beyond-php/extern.md),
   [pointers](../docs/beyond-php/pointers.md), and
   [generics](../docs/beyond-php/generics.md) define the user-visible language.
-- `src/parser/stmt/ffi.rs`, `src/parser/ast/ffi.rs`, and
-  `src/parser/expr/prefix_complex.rs` own relevant parser constructs.
+- `crates/elephc-chopper/src/syntax/parser/stmt/ffi.rs`,
+  `crates/elephc-chopper/src/syntax/parser/ast/ffi.rs`, and
+  `crates/elephc-chopper/src/syntax/parser/expr/prefix_complex.rs` own relevant
+  parser constructs.
 - `crates/elephc-builtin-contract/`, `src/builtins/pointers/`, and
   `scripts/docs/builtin_registry.json` replace the old checker-catalog references.
 - `examples/ffi/main.php` is an initial navigation/completion fixture; add `.lfc`,

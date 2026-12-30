@@ -132,7 +132,7 @@ fn emit_dynamic_plan_write(
                 property,
                 object,
                 *hash_offset,
-                inst.span.map_or(0, |span| span.line),
+                inst.span.map_or(0, |span| span.reported_line()),
             )?;
             lower_allow_dynamic_prop_set(ctx, object, value, property, *hash_offset)
         }
@@ -162,7 +162,7 @@ fn emit_dynamic_plan_write(
                 &arm.class_name,
                 hash_offset,
                 recursive_refusal.as_deref(),
-                inst.span.map_or(0, |span| span.line),
+                inst.span.map_or(0, |span| span.reported_line()),
             )
         }
         PropertyRuntimeAction::MagicRead { .. } => Err(CodegenIrError::invalid_module(

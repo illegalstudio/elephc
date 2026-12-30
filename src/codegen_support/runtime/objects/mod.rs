@@ -38,7 +38,7 @@ pub(crate) use dump_dynamic_props::{
     emit_load_dump_dyn_hash, emit_obj_dump_dyn_props, emit_obj_dyn_prop_at,
 };
 pub(crate) use enum_debug::{
-    emit_obj_enum_case_name, emit_obj_enum_kind, emit_obj_enum_name_offset,
+    emit_obj_enum_case_name, emit_obj_enum_kind, emit_obj_enum_name_offset, emit_obj_is_enum,
     emit_var_dump_emit_enum_line,
 };
 pub(crate) use export_props::{emit_obj_prop_count, emit_obj_prop_name, emit_obj_prop_value};

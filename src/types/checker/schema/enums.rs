@@ -26,6 +26,7 @@ use super::classes::{
 };
 use super::const_expr_forms::validate_constant_expression;
 use super::enum_backing::{fold_backing_value, FoldedBacking};
+use super::repeated_interfaces::reject_repeated_interface;
 use super::validation::build_method_sig;
 
 /// Propagates concrete return types from overrides to their abstract parent declarations.
@@ -34,6 +35,9 @@ use super::validation::build_method_sig;
 /// For each instance and static method in a class, walks up the inheritance chain until it finds
 /// a parent that does NOT have an implementation for that method — the abstract declaration that
 /// needs the return type filled in. Skips parents that already have explicit implementations.
+///
+/// An override reached through a return adapter leaves the declaration alone: the adapter converts
+/// to the declaration's own type, which every other override shares.
 ///
 /// Inputs:
 /// - `checker.classes`: populated class metadata including methods, static_methods, parent chain
@@ -53,6 +57,9 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
         };
 
         for (method_name, sig) in &class_info.methods {
+            if returns_through_adapter(&class_info, method_name, sig, false) {
+                continue;
+            }
             let mut parent_name = class_info.parent.clone();
             while let Some(name) = parent_name {
                 let Some(parent_info) = checker.classes.get(&name).cloned() else {
@@ -66,7 +73,10 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
                 }
                 if let Some(parent_mut) = checker.classes.get_mut(&name) {
                     if let Some(parent_sig) = parent_mut.methods.get_mut(method_name) {
-                        parent_sig.return_type = sig.return_type.clone();
+                        // The call site converts a reference result for a by-value declaration.
+                        if parent_sig.by_ref_return || !sig.by_ref_return {
+                            parent_sig.return_type = sig.return_type.clone();
+                        }
                     }
                 }
                 parent_name = parent_info.parent.clone();
@@ -74,6 +84,9 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
         }
 
         for (method_name, sig) in &class_info.static_methods {
+            if returns_through_adapter(&class_info, method_name, sig, true) {
+                continue;
+            }
             let mut parent_name = class_info.parent.clone();
             while let Some(name) = parent_name {
                 let Some(parent_info) = checker.classes.get(&name).cloned() else {
@@ -90,13 +103,33 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
                 }
                 if let Some(parent_mut) = checker.classes.get_mut(&name) {
                     if let Some(parent_sig) = parent_mut.static_methods.get_mut(method_name) {
-                        parent_sig.return_type = sig.return_type.clone();
+                        // The call site converts a reference result for a by-value declaration.
+                        if parent_sig.by_ref_return || !sig.by_ref_return {
+                            parent_sig.return_type = sig.return_type.clone();
+                        }
                     }
                 }
                 parent_name = parent_info.parent.clone();
             }
         }
     }
+}
+
+/// Returns whether callers typed as an ancestor get `method_name`'s result converted to the
+/// ancestor's return type by a retired vtable slot.
+///
+/// A `never` override has no result to convert, and must not make its siblings' callers `never`.
+fn returns_through_adapter(
+    class_info: &ClassInfo,
+    method_name: &str,
+    sig: &FunctionSig,
+    is_static: bool,
+) -> bool {
+    matches!(sig.return_type, PhpType::Never)
+        || class_info
+            .narrowed_slots(is_static)
+            .values()
+            .any(|slot| slot.method == method_name)
 }
 
 /// Why `build_enum_info` rejected an enum declaration.
@@ -121,7 +154,7 @@ impl From<CompileError> for EnumBuildError {
 ///
 /// Checks for duplicate class/enum/interface names, validates backing type (int or string only),
 /// ensures pure enums have no case values and backed enums require values, rejects duplicate
-/// case names, duplicate backing values, and invalid `UnitEnum`/`BackedEnum` implementations, and
+/// case names, duplicate backing values, forbidden magic methods, and invalid `UnitEnum`/`BackedEnum` implementations, and
 /// constructs the `EnumInfo` plus a parallel `ClassInfo` with synthesized `cases()`, `from()`, and
 /// `tryFrom()` static methods.
 ///
@@ -319,6 +352,8 @@ pub(crate) fn build_enum_info(
     // PHP compiles the enum body before linking its interfaces.
     validate_enum_interface_names(name, implements, resolved_backing.is_some(), span, checker)?;
     if let Some(error) = case_value_error {
+        // This enum never reaches the driver's own call, and PHP reports the method first.
+        reject_forbidden_magic_methods(name, user_methods)?;
         return Err(EnumBuildError::CaseValue(error));
     }
 
@@ -361,7 +396,7 @@ pub(crate) fn build_enum_info(
     Ok(())
 }
 
-/// Rejects `implements` names that conflict with the enum's implicit interfaces.
+/// Rejects repeated `implements` names and names that conflict with the enum's implicit interfaces.
 ///
 /// PHP appends `UnitEnum`, then `BackedEnum` for a backed enum, to the `implements` list and
 /// rejects duplicates across the whole list before any interface handler runs. `BackedEnum`'s
@@ -373,6 +408,15 @@ fn validate_enum_interface_names(
     span: crate::span::Span,
     checker: &Checker,
 ) -> Result<(), CompileError> {
+    // The implicit interfaces come last in PHP's list, so a repeated user name is found first.
+    reject_repeated_interface(
+        "Enum",
+        name,
+        &implements.iter().map(|interface| interface.as_str()).collect::<Vec<_>>(),
+        &[],
+        |interface| checker.interfaces.contains_key(interface),
+        span,
+    )?;
     let names_interface = |interface_key: &str| {
         implements
             .iter()
@@ -403,6 +447,44 @@ fn validate_enum_interface_names(
             span,
             &format!("Non-backed enum {} cannot implement interface BackedEnum", name),
         ));
+    }
+    Ok(())
+}
+
+/// Magic methods PHP forbids in an enum, in the order it looks for them. `__call`, `__callStatic`
+/// and `__invoke` are allowed. Magician keeps the same set for enums declared in `eval()`.
+const FORBIDDEN_ENUM_MAGIC_METHODS: [&str; 14] = [
+    "__construct",
+    "__destruct",
+    "__clone",
+    "__get",
+    "__set",
+    "__unset",
+    "__isset",
+    "__toString",
+    "__debugInfo",
+    "__serialize",
+    "__unserialize",
+    "__sleep",
+    "__wakeup",
+    "__set_state",
+];
+
+/// Rejects the magic methods PHP forbids in an enum, whether declared there or imported from a
+/// trait. With several, the one PHP looks for first is named, not the first one declared.
+///
+/// PHP runs this once the enum's interfaces are linked, so the driver calls it after the
+/// interface contracts hold: a missing interface method is reported first.
+pub(crate) fn reject_forbidden_magic_methods(name: &str, methods: &[ClassMethod]) -> Result<(), CompileError> {
+    for forbidden in FORBIDDEN_ENUM_MAGIC_METHODS {
+        if let Some(method) =
+            methods.iter().find(|method| method.name.eq_ignore_ascii_case(forbidden))
+        {
+            return Err(CompileError::new(
+                method.span,
+                &format!("Enum {} cannot include magic method {}", name, forbidden),
+            ));
+        }
     }
     Ok(())
 }
@@ -801,6 +883,7 @@ pub(crate) fn insert_enum_metadata(
             abstract_static_methods,
             static_vtable_methods: Vec::new(),
             static_vtable_slots: HashMap::new(),
+            narrowed_static_vtable_slots: HashMap::new(),
             declared_interfaces,
             interfaces,
             constructor_param_to_prop: Vec::new(),

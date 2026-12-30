@@ -308,6 +308,133 @@ pub(crate) fn guard_declared_callable_variadic_entry(
     element_type: &PhpType,
 ) {
     let span = Span::synthetic();
+    check_variadic_elements(ctx, function, first_position, name, element_type, |element, _| {
+        let accepted = accepts_type(element_type, element, span)
+            .unwrap_or_else(|| predicate("is_callable", element, span));
+        (accepted, None)
+    });
+}
+
+/// Returns the one scalar `ty` declares, alone or beside `null`.
+fn scalar_element_member(ty: &PhpType) -> Option<&PhpType> {
+    let is_scalar = |ty: &&PhpType| {
+        matches!(ty, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+    };
+    match ty {
+        PhpType::Union(members) if members.len() == 2 && members.contains(&PhpType::Void) => {
+            members.iter().find(is_scalar)
+        }
+        other => Some(other).filter(is_scalar),
+    }
+}
+
+/// Whether a closure's declared variadic element type is converted on entry. Wider unions keep
+/// the value unconverted, as every other scalar-union parameter does.
+pub(super) fn is_declared_scalar_element(ty: &PhpType) -> bool {
+    scalar_element_member(ty).is_some()
+}
+
+/// Converts every element a closure's `T ...$name` collected to the declared scalar, on entry.
+///
+/// The collector's storage is `array<mixed>` whoever fills it, so an `int` passed to
+/// `float ...$name` arrives as an `int`. An element PHP cannot bind raises its `TypeError`; the
+/// closure's own file decides whether `strict_types` applies.
+pub(crate) fn bind_declared_scalar_variadic_entry(
+    ctx: &mut LoweringContext<'_, '_>,
+    function: &str,
+    first_position: usize,
+    name: &str,
+    element_type: &PhpType,
+) {
+    let Some(scalar) = scalar_element_member(element_type) else {
+        return;
+    };
+    let span = Span::synthetic();
+    // Writing through a runtime key turns a raw `array<mixed>` local into a hash, which every
+    // reader of the raw collector would then take for a list. An exact `array` keeps its layout.
+    let raw_type = Some(ctx.local_type(name)).filter(|ty| !ty.is_php_array());
+    if let Some(raw_type) = raw_type {
+        let exact = ctx.declare_synthetic_php_local(PhpType::php_array());
+        let raw = ctx.load_local(name, Some(span));
+        let boxed = ctx.box_value_as_mixed(raw, PhpType::Mixed, Some(span));
+        ctx.store_local(&exact, boxed, PhpType::php_array(), Some(span));
+        bind_declared_scalar_variadic_entry(ctx, function, first_position, &exact, element_type);
+        let converted = ctx.load_local(&exact, Some(span));
+        let payload = ctx.emit_owned_value(
+            Op::MixedUnbox, vec![converted.value], None, raw_type.clone(),
+            Op::mixed_unbox_effects(&raw_type), Some(span),
+        );
+        ctx.store_local(name, payload, raw_type, Some(span));
+        let slot = ctx.declare_local(&exact, PhpType::php_array());
+        ctx.emit_void(Op::ReleaseLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
+            Op::ReleaseLocalSlot.default_effects(), Some(span));
+        return;
+    }
+    // PHP reports a conversion's deprecation at the parameter's declaration.
+    let declared_at = super::scalar_param_guards::param_decl_site(function, first_position - 1)
+        .unwrap_or(span);
+    check_variadic_elements(ctx, function, first_position, name, element_type, |element, key| {
+        let accepted = if crate::source::current_strict_types() {
+            crate::types::param_binding::runtime_strict_param_acceptance(element_type, element)
+        } else {
+            accepts_type(element_type, element, span)
+        };
+        let cast = |target| ExprKind::Cast { target, expr: Box::new(element.clone()) };
+        let (exact, converted) = match scalar {
+            // The walk marks its element local, so that cast raises the precision deprecation.
+            // It takes only the floats and float strings; `|` converts everything else.
+            PhpType::Int => {
+                let plain = ExprKind::BinaryOp {
+                    left: Box::new(element.clone()),
+                    op: BinOp::BitOr,
+                    right: Box::new(Expr::new(ExprKind::IntLiteral(0), span)),
+                };
+                let converted = crate::types::param_binding::runtime_int_binding_needs_diagnostics(
+                    element_type, element,
+                ).map_or(plain.clone(), |lossy| ExprKind::Ternary {
+                    condition: Box::new(lossy),
+                    then_expr: Box::new(Expr::new(cast(CastType::Int), declared_at)),
+                    else_expr: Box::new(Expr::new(plain, span)),
+                });
+                ("is_int", converted)
+            }
+            PhpType::Float => ("is_float", cast(CastType::Float)),
+            PhpType::Str => ("is_string", cast(CastType::String)),
+            _ => ("is_bool", cast(CastType::Bool)),
+        };
+        let either = |left, right| Expr::new(ExprKind::BinaryOp {
+            left: Box::new(left), op: BinOp::Or, right: Box::new(right),
+        }, span);
+        let mut keep = predicate(exact, element, span);
+        if matches!(element_type, PhpType::Union(_)) {
+            keep = either(keep, predicate("is_null", element, span));
+        }
+        let store = Stmt::new(StmtKind::If {
+            condition: Expr::new(ExprKind::Not(Box::new(keep.clone())), span),
+            then_body: vec![Stmt::new(StmtKind::ArrayAssign {
+                array: name.to_string(),
+                index: key.clone(),
+                value: Expr::new(converted, declared_at),
+            }, span)],
+            elseif_clauses: Vec::new(),
+            else_body: None,
+        }, span);
+        (accepted.map_or(keep.clone(), |accepted| either(keep, accepted)), Some(store))
+    });
+}
+
+/// Walks a variadic collector on entry, raising PHP's `f(): Argument #N must be of type T, U
+/// given` for the first element the predicate `per_element` builds does not accept, and running
+/// the statement it may add for each accepted one. `per_element` receives the element and key.
+fn check_variadic_elements(
+    ctx: &mut LoweringContext<'_, '_>,
+    function: &str,
+    first_position: usize,
+    name: &str,
+    element_type: &PhpType,
+    per_element: impl FnOnce(&Expr, &Expr) -> (Expr, Option<Stmt>),
+) {
+    let span = Span::synthetic();
     let key = ctx.declare_hidden_temp(PhpType::Mixed);
     let value = ctx.declare_hidden_temp(PhpType::Mixed);
     let number = ctx.declare_hidden_temp(PhpType::Int);
@@ -334,8 +461,8 @@ pub(crate) fn guard_declared_callable_variadic_entry(
         class_name: Name::unqualified("TypeError"),
         args: vec![message],
     }, span);
-    let accepted = accepts_type(element_type, &element, span)
-        .unwrap_or_else(|| predicate("is_callable", &element, span));
+    let outer_implicit_int = ctx.implicit_int_local.replace(value.clone());
+    let (accepted, then) = per_element(&element, &variable(&key));
     let check = Stmt::new(StmtKind::If {
         condition: Expr::new(ExprKind::Not(Box::new(accepted)), span),
         then_body: vec![Stmt::new(StmtKind::Throw(exception), span)],
@@ -352,14 +479,18 @@ pub(crate) fn guard_declared_callable_variadic_entry(
         elseif_clauses: Vec::new(),
         else_body: None,
     }, span);
+    let mut body = vec![check];
+    body.extend(then);
+    body.push(advance);
     let guard = Stmt::new(StmtKind::Foreach {
         array: variable(name),
         key_var: Some(key),
         value_var: value,
         value_by_ref: false,
-        body: vec![check, advance],
+        body,
     }, span);
     crate::ir_lower::stmt::lower_stmt(ctx, &guard);
+    ctx.implicit_int_local = outer_implicit_int;
 }
 
 /// Checks a value returned through a declared `callable` (or a union with `callable`) before

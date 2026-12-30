@@ -51,7 +51,7 @@ impl Checker {
                             crate::types::checker::builtins::catalog::builtin_is_available_for_target(
                                 builtin,
                                 self.target,
-                            )
+                            ) && !crate::types::checker::builtins::catalog::compiler_only_builtin(builtin)
                         })
                 });
                 if let Some(builtin) = builtin {
@@ -91,7 +91,7 @@ impl Checker {
                             crate::types::checker::builtins::catalog::builtin_is_available_for_target(
                                 builtin,
                                 self.target,
-                            )
+                            ) && !crate::types::checker::builtins::catalog::compiler_only_builtin(builtin)
                         })
                 });
                 if let Some(builtin) = builtin {
@@ -200,6 +200,24 @@ impl Checker {
             }
         }
         Ok(params)
+    }
+
+    /// Keeps compiler-only builtins out of calls written in PHP source.
+    ///
+    /// `__elephc_array_iterator_allocate` allocates any class without its constructor, abstract
+    /// ones included; only the synthesized `ArrayObject::getIterator()` body may call it, after
+    /// validating the class. Synthesized nodes carry no source span, so a call from source
+    /// resolves as an undefined function, as it does in PHP, or as the user's own function of
+    /// that name when the program declares one (PHP has no builtin to clash with).
+    pub(in crate::types::checker) fn can_name_function_at(
+        &self,
+        name: &str,
+        span: crate::span::Span,
+    ) -> bool {
+        self.can_name_function(name)
+            && (!span.is_from_source()
+                || !crate::types::checker::builtins::catalog::compiler_only_builtin(name)
+                || self.has_function_decl_folded(name))
     }
 
     /// Resolves type signatures for all user functions that were not already resolved during the
@@ -442,7 +460,8 @@ impl Checker {
     /// `functions`, after checking declared contracts before any recursive body uses it.
     /// Then resolves each individual variant's signature and verifies all variants
     /// share an identical signature. On mismatch, returns an error; on success, inserts the unified
-    /// signature and returns `Ok`.
+    /// signature, walks again the functions that read a differing provisional return, and returns
+    /// `Ok`.
     pub(crate) fn ensure_function_variant_group_signature(
         &mut self,
         name: &str,
@@ -469,6 +488,7 @@ impl Checker {
             .ok_or_else(|| CompileError::new(span, &format!("Function '{}' has no variants", name)))?
             .clone();
 
+        let mut placeholder_return = None;
         if let Some(provisional) = self.provisional_variant_group_sig(&first_variant)? {
             let declared = self.declared_variant_signature(&first_variant)?;
             for variant in variants.iter().skip(1) {
@@ -485,6 +505,7 @@ impl Checker {
                     }
                 }
             }
+            placeholder_return = Some(provisional.return_type.clone());
             self.publish_function_signature(name.to_string(), provisional);
         }
 
@@ -504,6 +525,8 @@ impl Checker {
             let param_types = self.initial_function_param_types(variant, &decl)?;
             self.resolve_function_signature(variant, &decl, param_types)?;
         }
+
+        self.reresolve_variants_behind_variadic_tail(&variants)?;
 
         // In-flight and failed bodies both leave placeholders. An in-flight group is
         // revisited after unchecked function resolution, rather than cached as complete.
@@ -543,6 +566,12 @@ impl Checker {
         }
         self.publish_function_signature(name.to_string(), first);
         self.completed_function_signatures.insert(name.to_string());
+        if let Some(placeholder) = placeholder_return {
+            if let Err(error) = self.refresh_readers_of_placeholder_return(name, &placeholder) {
+                self.completed_function_signatures.remove(name);
+                return Err(error);
+            }
+        }
         Ok(())
     }
 

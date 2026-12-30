@@ -91,7 +91,11 @@ pub(super) fn lower_literal_phar_file_put_contents(
             abi::emit_push_reg(ctx.emitter, "x0");
             ctx.emitter.instruction("mov x0, x9");                              // pass the PHAR write descriptor to finalize
             abi::emit_call_label(ctx.emitter, "__rt_phar_write_finalize");
-            abi::emit_pop_reg(ctx.emitter, "x0");
+            abi::emit_pop_reg(ctx.emitter, "x9");
+            // -- a refused finalize fails the write, as the runtime URL path does --
+            ctx.emitter.instruction("mov x10, #-1");                            // failure follows file_put_contents' negative result convention
+            ctx.emitter.instruction("cmp x0, #0");                              // did finalize report the archive write as refused?
+            ctx.emitter.instruction("csel x0, x10, x9, eq");                    // refused: -1, written: the appended byte count
         }
         Arch::X86_64 => {
             abi::emit_push_reg(ctx.emitter, "rax");
@@ -103,7 +107,12 @@ pub(super) fn lower_literal_phar_file_put_contents(
             abi::emit_pop_reg(ctx.emitter, "rdi");
             abi::emit_push_reg(ctx.emitter, "rax");
             abi::emit_call_label(ctx.emitter, "__rt_phar_write_finalize");
-            abi::emit_pop_reg(ctx.emitter, "rax");
+            abi::emit_pop_reg(ctx.emitter, "rcx");
+            // -- a refused finalize fails the write, as the runtime URL path does --
+            ctx.emitter.instruction("mov rdx, -1");                             // failure follows file_put_contents' negative result convention
+            ctx.emitter.instruction("test rax, rax");                           // did finalize report the archive write as refused?
+            ctx.emitter.instruction("cmovz rcx, rdx");                          // refused: -1, written: the appended byte count
+            ctx.emitter.instruction("mov rax, rcx");                            // return the file_put_contents result
         }
     }
     store_if_result(ctx, inst)

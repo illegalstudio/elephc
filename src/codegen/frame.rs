@@ -257,14 +257,39 @@ pub(super) fn layout_for_function(
     }
 }
 
+/// Returns whether a body is a compiler-owned helper of a builtin class or prelude.
+///
+/// PHP has no such function, so its frame publishes no reader and no trace lists it: a prelude
+/// that builds an exception in a factory still reports the public method that failed. The prefix
+/// alone proves nothing for a method, whose name PHP code may choose freely, so the class must be
+/// one elephc declares; for free functions `__elephc_` is reserved, and an outlined operator
+/// (`__eir_boxed_operator@div`) has a character PHP names cannot contain. Such an operator also
+/// borrows its operands, so a reader could print one its body has already released.
+pub(super) fn is_compiler_helper(module: &Module, function: &Function) -> bool {
+    let has_prefix = |name: &str, prefix: &str| crate::names::php_symbol_key(name).starts_with(prefix);
+    match function.name.rsplit_once("::") {
+        Some((class, method)) => {
+            has_prefix(method, "__elephc")
+                && module.class_infos.get(class).is_some_and(|info| info.is_internal)
+        }
+        // A helper that implements a builtin publishes the public name PHP lists in the trace.
+        None => {
+            function.source_name.is_none()
+                && (has_prefix(&function.name, "__elephc_")
+                    || (has_prefix(&function.name, "__eir_") && function.name.contains('@')))
+        }
+    }
+}
+
 /// Returns whether any emitted EIR body can request a PHP Core backtrace.
 ///
 /// The predicate lives on `Module` beside `Module::calls_php_backtrace`, the narrower question
 /// the inliner asks before splicing a method frame away. A module that can `throw` also keeps the
-/// frame readers: the uncaught-exception report prints PHP's `Stack trace:` block by walking the
-/// activation chain with them.
+/// frame readers: every Throwable records PHP's stack trace by walking the activation chain with
+/// them. So does a module that can print such a trace without a `throw` of its own (a Throwable it
+/// only creates, or an error the runtime raises and the program catches).
 pub(super) fn module_uses_backtrace(module: &Module) -> bool {
-    module.uses_php_backtrace() || module_throws(module)
+    module.uses_php_backtrace() || module_throws(module) || module.reads_throwable_traces()
 }
 
 /// Returns whether the module can raise an exception itself through a `throw` statement.
@@ -329,8 +354,14 @@ fn module_uses_gc_timing(module: &Module) -> bool {
 }
 
 /// Returns whether process shutdown can own an OS resource that needs explicit release.
+///
+/// Opaque eval and the runtime callable table a dynamic call dispatches through (the descriptor
+/// invoker, which can reach `dir()` by a name known only at run time) open resources from
+/// wrappers codegen generates after this scan, so either one keeps the cleanup.
 fn module_uses_resource_inventory_cleanup(module: &Module) -> bool {
-    if module.required_runtime_features.eval_bridge {
+    if module.required_runtime_features.eval_bridge
+        || module.required_runtime_features.descriptor_invoker
+    {
         return true;
     }
     module
@@ -490,6 +521,11 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     crate::codegen_support::fd_tables::emit_mark_standard_streams_once_call(ctx.emitter);
     // php_module_startup() selects C.UTF-8 for LC_CTYPE before any script runs.
     crate::codegen_support::runtime::emit_startup_locale_call(ctx.emitter);
+    // The PHP CLI ignores SIGPIPE: a write to a closed pipe fails with EPIPE (echo then aborts
+    // with status 255, fwrite() returns false) instead of killing the process. Only the
+    // executable entry does this; library hosts keep their own disposition.
+    ctx.emitter.comment("ignore SIGPIPE like the PHP CLI");
+    abi::emit_call_label(ctx.emitter, "__rt_ignore_sigpipe");
     if module_uses_gc_timing(ctx.module) {
         abi::emit_call_label(ctx.emitter, "__rt_gc_request_start");
     }
@@ -694,7 +730,9 @@ fn emit_exception_activation_push(ctx: &mut FunctionContext<'_>, entry_label: &s
     // Main carries source coordinates for generated diagnostics but is not a PHP-visible
     // backtrace frame, so its reader stays null.
     if ctx.backtrace_activation && !ctx.is_main {
-        abi::emit_symbol_address(ctx.emitter, scratch, &frame_reader_label(entry_label));
+        // The reader is a local label inside the body: a GOT entry would resolve to its section's
+        // start on AArch64, i.e. to the function itself.
+        abi::emit_local_symbol_address(ctx.emitter, scratch, &frame_reader_label(entry_label));
     } else {
         abi::emit_load_int_immediate(ctx.emitter, scratch, 0);
     }
@@ -716,6 +754,26 @@ fn emit_exception_activation_push(ctx: &mut FunctionContext<'_>, entry_label: &s
     abi::store_at_offset(ctx.emitter, scratch, offset - crate::codegen_support::try_handlers::ACTIVATION_OWNER_VISITOR_OFFSET);
     abi::emit_frame_slot_address(ctx.emitter, scratch, offset);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_exc_call_frame_top", 0);
+}
+
+/// Withdraws the frame reader before a returning frame releases its locals.
+///
+/// A destructor run by that cleanup can request a backtrace or create an exception. PHP no longer
+/// lists the returning function there, and its parameter slots may already hold released values.
+fn emit_backtrace_reader_retire(ctx: &mut FunctionContext<'_>) {
+    let Some(offset) = ctx.exception_activation_offset else {
+        return;
+    };
+    let runs_destructors = ctx.function.locals.iter().any(|local| {
+        !matches!(
+            local.php_type.codegen_repr(),
+            PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Str | PhpType::Void
+        )
+    });
+    if !ctx.backtrace_activation || ctx.is_main || !runs_destructors {
+        return;
+    }
+    abi::emit_store_zero_to_local_slot(ctx.emitter, offset - 24);
 }
 
 /// Removes the current PHP frame from the cleanup activation chain on return.
@@ -871,6 +929,9 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_include_path_release");
     abi::emit_call_label(ctx.emitter, "__rt_time_limit_release");
     abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
+    abi::emit_call_label(ctx.emitter, "__rt_highlight_release");
+    // php-src closes the system logger PHP code opened, and frees the `openlog()` prefix.
+    abi::emit_call_label(ctx.emitter, "__rt_syslog_release");
     // The startup `assert.callback` binding `{main}` made lives until the program ends; an
     // application lifecycle keeps it for its requests.
     if !ctx.module.web_application {
@@ -1007,7 +1068,9 @@ fn emit_main_static_local_cleanup(ctx: &mut FunctionContext<'_>) {
     let static_locals = ctx.data.static_locals().to_vec();
     for record in static_locals {
         let ty = record.php_type.codegen_repr();
-        if !(matches!(ty, PhpType::Str | PhpType::Callable) || ty.is_refcounted()) {
+        if !record.is_ref_cell
+            && !(matches!(ty, PhpType::Str | PhpType::Callable) || ty.is_refcounted())
+        {
             continue;
         }
         let done = ctx.next_label("static_local_cleanup_done");
@@ -1020,7 +1083,17 @@ fn emit_main_static_local_cleanup(ctx: &mut FunctionContext<'_>) {
             0,
         );
         abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
-        emit_static_symbol_value_cleanup(ctx, &record.symbol, &ty);
+        if record.is_ref_cell {
+            abi::emit_load_symbol_to_reg(
+                ctx.emitter,
+                abi::int_result_reg(ctx.emitter),
+                &record.symbol,
+                0,
+            );
+            abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
+        } else {
+            emit_static_symbol_value_cleanup(ctx, &record.symbol, &ty);
+        }
         abi::emit_store_zero_to_symbol(ctx.emitter, &record.symbol, 0);
         abi::emit_store_zero_to_symbol(ctx.emitter, &record.symbol, 8);
         abi::emit_store_zero_to_symbol(ctx.emitter, &record.init_symbol, 0);
@@ -1396,6 +1469,61 @@ fn emit_opcache_configuration(ctx: &mut FunctionContext<'_>) {
     crate::codegen::lower_inst::builtins::configure_eval_opcache(ctx);
 }
 
+/// Starts the hosted PHP extensions the program uses (MINIT) ONCE, here in the master.
+///
+/// php-src runs every module's MINIT before php-fpm forks, and shared-memory extensions depend on
+/// it: APCu maps its cache in MINIT, so an extension first started inside a worker would give each
+/// worker a private cache. Runs before the preload, which may call an extension. php-src preloads
+/// inside a request, so the extensions then get a request startup (RINIT) here too; each worker's
+/// first `__rt_web_reset` ends that inherited request.
+fn emit_hosted_extension_startup(ctx: &mut FunctionContext<'_>) {
+    let accessors: Vec<String> = super::block_emit::hosted_module_accessors(ctx.module)
+        .into_iter()
+        .map(|name| ctx.emitter.target.extern_symbol(name))
+        .collect();
+    if accessors.is_empty() {
+        return;
+    }
+    ctx.emitter
+        .comment("start hosted PHP extensions once, before the server forks its workers");
+    // The SAPI name and `[extension.ini]` must reach the engine before any MINIT reads them.
+    abi::emit_call_label(
+        ctx.emitter,
+        &crate::names::function_symbol(crate::php_ext::prelude::SETUP_FN),
+    );
+    let start = ctx.emitter.target.extern_symbol(super::block_emit::HOSTED_MODULE_START);
+    let argument = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    for accessor in accessors {
+        abi::emit_call_label(ctx.emitter, &accessor);
+        abi::emit_reg_move(ctx.emitter, argument, abi::int_result_reg(ctx.emitter));
+        abi::emit_call_label(ctx.emitter, &start);
+    }
+    // `--max-execution-time` and PHP's own `max_execution_time` kill the process: let both wait
+    // while an extension holds a lock in the memory the workers now share.
+    let hook = ctx.emitter.target.extern_symbol(super::block_emit::HOSTED_DEFER_TIMEOUT);
+    abi::emit_symbol_address(ctx.emitter, argument, &hook);
+    abi::emit_store_reg_to_symbol(
+        ctx.emitter,
+        argument,
+        crate::codegen_support::runtime::TIME_LIMIT_DEFER_HOOK,
+        0,
+    );
+    let set_hook = ctx.emitter.target.extern_symbol(super::block_emit::WEB_SET_TIMEOUT_HOOK);
+    abi::emit_call_label(ctx.emitter, &set_hook);
+    if declares_web_preload(ctx.module) {
+        let request_startup = ctx.emitter.target.extern_symbol(super::block_emit::HOSTED_REQUEST_STARTUP);
+        abi::emit_call_label(ctx.emitter, &request_startup);
+    }
+}
+
+/// Returns whether the program has a hoisted `opcache.preload` body to run in the master.
+fn declares_web_preload(module: &Module) -> bool {
+    module
+        .functions
+        .iter()
+        .any(|function| function.name == crate::web_prelude::PRELOAD_STARTUP_FN)
+}
+
 /// Runs `opcache.preload`'s top-level code ONCE, here in the master, before serving starts.
 ///
 /// php-src runs preload during startup, before any request exists. elephc's `--web` top-level
@@ -1415,12 +1543,7 @@ fn emit_opcache_configuration(ctx: &mut FunctionContext<'_>) {
 /// takes its plain `write(1, …)` path and the output reaches the server's stdout instead of a
 /// response body.
 fn emit_web_preload_startup(ctx: &mut FunctionContext<'_>) -> crate::codegen::Result<()> {
-    let declared = ctx
-        .module
-        .functions
-        .iter()
-        .any(|function| function.name == crate::web_prelude::PRELOAD_STARTUP_FN);
-    if !declared {
+    if !declares_web_preload(ctx.module) {
         return Ok(());
     }
     // STATIC PROPERTY DEFAULTS FIRST. They are written by a runtime store into a
@@ -1540,6 +1663,9 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
         // startup callback binding this request's `{main}` made goes too: the next request
         // binds it again in a reset heap arena.
         abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
+        abi::emit_call_label(ctx.emitter, "__rt_highlight_release");
+        // The system logger stays open here: `__rt_web_reset` closes it once it has collected
+        // this request's cycles, whose destructors may still log.
         abi::emit_call_label(ctx.emitter, "__rt_assert_callback_release_startup");
     }
     // The Intl bridge keeps a default locale and a last-error text per worker thread; clear
@@ -1654,6 +1780,7 @@ pub(super) fn emit_web_entry_stub(
     // what a RECYCLED worker relies on. The call is a setter over compile-time constants, so
     // installing twice costs two stores.
     emit_opcache_configuration(ctx);
+    emit_hosted_extension_startup(ctx);
     emit_web_preload_startup(ctx)?;
     let argc_reg = abi::int_arg_reg_name(target, 0);
     let argv_reg = abi::int_arg_reg_name(target, 1);
@@ -2113,7 +2240,22 @@ fn emit_function_local_epilogue_cleanup(
     runtime_return_slot: Option<usize>,
 ) {
     if ctx.exception_activation_offset.is_some() && is_destructor(ctx.function) {
-        destructor_cleanup::emit_call(ctx);
+        // An explicit `$o->__destruct()` call reads this result, so the cleanup walker's
+        // status register must not replace it, nor release the local it was moved out of.
+        let return_ty = if ctx.function.flags.by_ref_return {
+            PhpType::Pointer(None)
+        } else {
+            ctx.function.return_php_type.codegen_repr()
+        };
+        let preserves_return = !matches!(return_ty, PhpType::Void | PhpType::Never);
+        if preserves_return {
+            push_return_value(ctx, &return_ty);
+        }
+        destructor_cleanup::emit_detach_returned_local(ctx, skip_return_slot, runtime_return_slot);
+        destructor_cleanup::emit_call(ctx, preserves_return.then_some(&return_ty));
+        if preserves_return {
+            pop_return_value(ctx, &return_ty);
+        }
         return;
     }
     // Instrument exit runs FIRST — before the early return for cleanup-free
@@ -2172,7 +2314,7 @@ fn emit_function_local_epilogue_cleanup(
 /// `skip_return_slot` excludes the one local whose refcounted owner is transferred by the
 /// current return terminator. It is deliberately path-local: another `return` in the same
 /// function may return a scalar or a different value and must still release this slot.
-fn function_cleanup_locals(
+pub(super) fn function_cleanup_locals(
     ctx: &FunctionContext<'_>,
     skip_return_slot: Option<LocalSlotId>,
 ) -> Vec<(String, LocalSlotId, PhpType, usize)> {
@@ -2525,7 +2667,7 @@ fn push_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
 }
 
 /// Restores a typed return value preserved by `push_return_value`.
-fn pop_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
+pub(super) fn pop_return_value(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
     match ty.codegen_repr() {
         PhpType::Float => {
             abi::emit_pop_float_reg(ctx.emitter, abi::float_result_reg(ctx.emitter));
@@ -3210,6 +3352,7 @@ pub(super) fn emit_function_epilogue(ctx: &mut FunctionContext<'_>) {
         .clone()
         .expect("codegen bug: user function has no epilogue label");
     ctx.emitter.label(&label);
+    emit_backtrace_reader_retire(ctx);
     emit_function_local_epilogue_cleanup(ctx, None, None);
     emit_exception_activation_pop(ctx);
     emit_callee_saved_restores(ctx);

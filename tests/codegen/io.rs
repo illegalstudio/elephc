@@ -30,6 +30,8 @@ mod csv;
 mod stream_callback_owners;
 #[path = "io/filesystem.rs"]
 mod filesystem;
+#[path = "io/dir_object.rs"]
+mod dir_object;
 #[path = "io/misc.rs"]
 mod misc;
 #[path = "io/stat_ext.rs"]
@@ -50,5 +52,7 @@ mod high_fds;
 mod feof_short_read;
 #[path = "io/tls_verify_options.rs"]
 mod tls_verify_options;
+#[path = "io/filtered_line_readers.rs"]
+mod filtered_line_readers;
 #[path = "io/symlinks.rs"]
 mod symlinks;

@@ -11,7 +11,11 @@ sidebar:
 |---|---|---|:-:|:-:|
 | [`assert()`](./misc/assert.md) | `(mixed $assertion, Throwable|string|null $description = null): bool` | `bool` | ✓ | ✓ |
 | [`assert_options()`](./misc/assert_options.md) | `(int $option, mixed $value = null): mixed` | `mixed` | ✓ | ✓ |
+| [`chroot()`](./misc/chroot.md) | `(string $directory): bool` | `bool` | ✓ | ✓ |
+| [`cli_get_process_title()`](./misc/cli_get_process_title.md) | `(): ?string` | `?string` | ✓ | ✓ |
+| [`cli_set_process_title()`](./misc/cli_set_process_title.md) | `(string $title): bool` | `bool` | ✓ | ✓ |
 | [`clone()`](./misc/clone.md) | `(object $object, array $withProperties = []): object` | `object` | ✓ | ✓ |
+| [`closelog()`](./misc/closelog.md) | `(): true` | `true` | ✓ | ✓ |
 | [`constant()`](./misc/constant.md) | `(string $name): mixed` | `mixed` | ✓ | ✓ |
 | [`debug_backtrace()`](./misc/debug_backtrace.md) | `(int $options = 1, int $limit = 0): array` | `array` | ✓ | ✓ |
 | [`debug_print_backtrace()`](./misc/debug_print_backtrace.md) | `(int $options = 0, int $limit = 0): void` | `void` | ✓ | ✓ |
@@ -32,6 +36,7 @@ sidebar:
 | [`gc_enabled()`](./misc/gc_enabled.md) | `(): bool` | `bool` | ✓ | ✓ |
 | [`gc_mem_caches()`](./misc/gc_mem_caches.md) | `(): int` | `int` | ✓ | ✓ |
 | [`gc_status()`](./misc/gc_status.md) | `(): mixed` | `mixed` | ✓ | ✓ |
+| [`get_current_user()`](./misc/get_current_user.md) | `(): string` | `string` | ✓ | ✓ |
 | [`get_defined_constants()`](./misc/get_defined_constants.md) | `(bool $categorize = false): array` | `array` | ✓ | ✓ |
 | [`get_defined_functions()`](./misc/get_defined_functions.md) | `(bool $exclude_disabled = true): array` | `array` | ✓ | ✓ |
 | [`get_defined_vars()`](./misc/get_defined_vars.md) | `(): array` | `array` | ✓ | ✓ |
@@ -43,9 +48,16 @@ sidebar:
 | [`get_mangled_object_vars()`](./misc/get_mangled_object_vars.md) | `(mixed $object): array` | `array` | ✓ | ✓ |
 | [`get_required_files()`](./misc/get_required_files.md) | `(): array` | `array` | ✓ | ✓ |
 | [`get_resources()`](./misc/get_resources.md) | `(mixed $type = null): array` | `array` | ✓ | ✓ |
+| [`getlastmod()`](./misc/getlastmod.md) | `(): int|false` | `int|false` | ✓ | ✓ |
+| [`getmygid()`](./misc/getmygid.md) | `(): int|false` | `int|false` | ✓ | ✓ |
+| [`getmyinode()`](./misc/getmyinode.md) | `(): int|false` | `int|false` | ✓ | ✓ |
 | [`getmypid()`](./misc/getmypid.md) | `(): int` | `int` | ✓ | ✓ |
+| [`getmyuid()`](./misc/getmyuid.md) | `(): int|false` | `int|false` | ✓ | ✓ |
 | [`getopt()`](./misc/getopt.md) | `(string $short_options, array $long_options = [], &$rest_index = null): array|false` | `array|false` | ✓ | - |
+| [`getrusage()`](./misc/getrusage.md) | `(int $mode = 0): array|false` | `array|false` | ✓ | ✓ |
 | [`header()`](./misc/header.md) | `(string $header, bool $replace = true, int $response_code = 0): void` | `void` | ✓ | ✓ |
+| [`highlight_file()`](./misc/highlight_file.md) | `(string $filename, bool $return = false): string|bool` | `string|bool` | ✓ | ✓ |
+| [`highlight_string()`](./misc/highlight_string.md) | `(string $string, bool $return = false): string|true` | `string|true` | ✓ | ✓ |
 | [`http_response_code()`](./misc/http_response_code.md) | `(int $response_code = 0): int` | `int` | ✓ | ✓ |
 | [`ini_restore()`](./misc/ini_restore.md) | `(string $option): void` | `void` | ✓ | - |
 | [`isset()`](./misc/isset.md) | `(mixed $var, ...$vars): bool` | `bool` | ✓ | ✓ |
@@ -62,6 +74,7 @@ sidebar:
 | [`opcache_is_script_cached_in_file_cache()`](./misc/opcache_is_script_cached_in_file_cache.md) | `(mixed $filename): bool` | `bool` | ✓ | ✓ |
 | [`opcache_jit_blacklist()`](./misc/opcache_jit_blacklist.md) | `(mixed $closure): void` | `void` | ✓ | ✓ |
 | [`opcache_reset()`](./misc/opcache_reset.md) | `(): bool` | `bool` | ✓ | ✓ |
+| [`openlog()`](./misc/openlog.md) | `(string $prefix, int $flags, int $facility): true` | `true` | ✓ | ✓ |
 | [`pcntl_alarm()`](./misc/pcntl_alarm.md) | `(int $seconds): int` | `int` | ✓ | ✓ |
 | [`pcntl_async_signals()`](./misc/pcntl_async_signals.md) | `(bool $enable = null): bool` | `bool` | ✓ | ✓ |
 | [`pcntl_daemon()`](./misc/pcntl_daemon.md) | `(bool $no_chdir = false, bool $no_close = false): bool` | `bool` | ✓ | ✓ |
@@ -96,6 +109,7 @@ sidebar:
 | [`pcntl_wstopsig()`](./misc/pcntl_wstopsig.md) | `(int $status): mixed` | `mixed` | ✓ | ✓ |
 | [`pcntl_wtermsig()`](./misc/pcntl_wtermsig.md) | `(int $status): mixed` | `mixed` | ✓ | ✓ |
 | [`php_sapi_name()`](./misc/php_sapi_name.md) | `(): string` | `string` | ✓ | - |
+| [`php_strip_whitespace()`](./misc/php_strip_whitespace.md) | `(string $filename): string` | `string` | ✓ | ✓ |
 | [`php_uname()`](./misc/php_uname.md) | `(string $mode = 'a'): string` | `string` | ✓ | ✓ |
 | [`phpcredits()`](./misc/phpcredits.md) | `(int $flags = 4294967295): bool` | `bool` | ✓ | - |
 | [`phpinfo()`](./misc/phpinfo.md) | `(int $flags = 4294967295): bool` | `bool` | ✓ | ✓ |
@@ -104,6 +118,7 @@ sidebar:
 | [`posix_get_last_error()`](./misc/posix_get_last_error.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_geteuid()`](./misc/posix_geteuid.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_getpgrp()`](./misc/posix_getpgrp.md) | `(): int` | `int` | ✓ | ✓ |
+| [`posix_getpid()`](./misc/posix_getpid.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_isatty()`](./misc/posix_isatty.md) | `(mixed $file_descriptor): bool` | `bool` | ✓ | ✓ |
 | [`posix_kill()`](./misc/posix_kill.md) | `(int $process_id, int $signal): bool` | `bool` | ✓ | ✓ |
 | [`posix_setpgid()`](./misc/posix_setpgid.md) | `(int $process_id, int $process_group_id): bool` | `bool` | ✓ | ✓ |
@@ -122,6 +137,11 @@ sidebar:
 | [`serialize()`](./misc/serialize.md) | `(mixed $value): string` | `string` | ✓ | ✓ |
 | [`set_error_handler()`](./misc/set_error_handler.md) | `(mixed $callback, int $error_levels = E_ALL): mixed` | `mixed` | ✓ | ✓ |
 | [`set_exception_handler()`](./misc/set_exception_handler.md) | `(mixed $callback): mixed` | `mixed` | ✓ | ✓ |
+| [`show_source()`](./misc/show_source.md) | `(string $filename, bool $return = false): string|bool` | `string|bool` | ✓ | ✓ |
+| [`sys_getloadavg()`](./misc/sys_getloadavg.md) | `(): array|false` | `array|false` | ✓ | ✓ |
+| [`syslog()`](./misc/syslog.md) | `(int $priority, string $message): true` | `true` | ✓ | ✓ |
+| [`time_nanosleep()`](./misc/time_nanosleep.md) | `(int $seconds, int $nanoseconds): array|bool` | `array|bool` | ✓ | ✓ |
+| [`time_sleep_until()`](./misc/time_sleep_until.md) | `(float $timestamp): bool` | `bool` | ✓ | ✓ |
 | [`trigger_error()`](./misc/trigger_error.md) | `(string $message, int $error_level = E_USER_NOTICE): bool` | `bool` | ✓ | ✓ |
 | [`uniqid()`](./misc/uniqid.md) | `(string $prefix = '', bool $more_entropy = false): string` | `string` | ✓ | - |
 | [`unregister_tick_function()`](./misc/unregister_tick_function.md) | `(mixed $callback): void` | `void` | ✓ | - |

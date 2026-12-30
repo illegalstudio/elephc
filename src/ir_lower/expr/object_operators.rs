@@ -97,7 +97,41 @@ pub(super) fn lower_dynamic_object_negate(
     Some(lower_dynamic_operator_plans(ctx, zero, &BinOp::Sub, value, expr, true, &plans, true, scalar))
 }
 
+/// Runs a scalar path that would release its operands, while a pin stays their only owner.
+///
+/// `/`, `%`, `**` and the shifts convert both operands first and may throw afterwards. Were the
+/// conversion to release an operand the unwinder still knows, a division by zero would release it
+/// twice. The path therefore reads borrowed views, and each pinned operand is released once: here
+/// after the operator, or by the unwinder when it throws.
+pub(super) fn lower_with_borrowed_operands(
+    ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, rhs: LoweredValue, span: Span,
+    scalar: impl FnOnce(&mut LoweringContext<'_, '_>, LoweredValue, LoweredValue) -> LoweredValue,
+) -> LoweredValue {
+    let left_pins = pin_in_flight_owners(ctx, &[lhs.value], span);
+    let right_pins = if rhs.value == lhs.value { Vec::new() }
+        else { pin_in_flight_owners(ctx, &[rhs.value], span) };
+    let left = super::call_operand_owners::pinned_operand_view(ctx, &left_pins, lhs, span);
+    let right = if rhs.value == lhs.value { left }
+        else { super::call_operand_owners::pinned_operand_view(ctx, &right_pins, rhs, span) };
+    let result = scalar(ctx, left, right);
+    super::call_operand_owners::release_pinned_in_flight_owners(ctx, right_pins, span);
+    super::call_operand_owners::release_pinned_in_flight_owners(ctx, left_pins, span);
+    result
+}
+
+/// Keeps both operands published for the unwinder while a path that does not consume them runs.
+pub(crate) fn lower_with_pinned_operands(
+    ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, rhs: LoweredValue, span: Span,
+    scalar: impl FnOnce(&mut LoweringContext<'_, '_>) -> LoweredValue,
+) -> LoweredValue {
+    let pins = pin_in_flight_owners(ctx, &[lhs.value, rhs.value], span);
+    let result = scalar(ctx);
+    unpin_in_flight_owners(ctx, pins, span);
+    result
+}
+
 /// Tries native handlers in operand order before numeric conversions and the scalar path.
+/// `scalar` publishes the operands it still needs when it throws.
 fn lower_dynamic_operator_plans(
     ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, op: &BinOp, rhs: LoweredValue,
     expr: &Expr, consume: bool, plans: &[crate::types::object_operators::ObjectOperatorPlan], negate: bool,
@@ -143,9 +177,7 @@ fn lower_dynamic_operator_plans(
         ctx.builder.position_at_end(next_check);
     }
     ctx.restore_initialized_slots(initialized.clone());
-    let scalar_pins = pin_in_flight_owners(ctx, &[lhs.value, rhs.value], expr.span);
     let value = scalar(ctx);
-    unpin_in_flight_owners(ctx, scalar_pins, expr.span);
     store_value_into_temp(ctx, &temp, result_type, value, expr.span);
     branch_to(ctx, merge);
     let scalar_initialized = ctx.initialized_slots_snapshot();

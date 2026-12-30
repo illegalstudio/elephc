@@ -23,6 +23,7 @@ use super::super::params::{
 use crate::syntax::parser::ast::GenericDecl;
 use super::super::{expect_semicolon, expect_token, parse_unqualified_name};
 use super::body::parse_class_like_body;
+use super::method_params::apply_readonly_class_reference_promotions;
 
 /// Parses a class declaration: `class Name extends Parent { implements Ifaces { body } }`.
 /// Consumes `class`, expects a name, optional `extends`/implements clauses, and a `{ ... }` body.
@@ -79,8 +80,11 @@ pub(in crate::syntax::parser::stmt) fn parse_class_decl(
 
     expect_token(tokens, pos, &Token::LBrace, "Expected '{' after class name")?;
 
-    let (trait_uses, properties, methods, constants, _cases) =
+    let (trait_uses, mut properties, mut methods, constants, _cases) =
         parse_class_like_body(tokens, pos, "class", is_abstract)?;
+    if is_readonly_class {
+        apply_readonly_class_reference_promotions(&mut properties, &mut methods);
+    }
 
     expect_token(tokens, pos, &Token::RBrace, "Expected '}' at end of class")?;
     let span = if crate::syntax::parser::runtime_fragment() {
@@ -168,8 +172,11 @@ pub fn parse_anonymous_class(
         &Token::LBrace,
         "Expected '{' to open anonymous class body",
     )?;
-    let (trait_uses, properties, methods, constants, _cases) =
+    let (trait_uses, mut properties, mut methods, constants, _cases) =
         parse_class_like_body(tokens, pos, "class", false)?;
+    if is_readonly {
+        apply_readonly_class_reference_promotions(&mut properties, &mut methods);
+    }
     expect_token(
         tokens,
         pos,

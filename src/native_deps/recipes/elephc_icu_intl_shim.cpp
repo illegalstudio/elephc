@@ -5259,14 +5259,6 @@ Value static_dispatch(const std::string &family, const std::string &operation_in
                 delete created;
                 return Value::null();
             }
-            if (has_pattern && style != UNUM_PATTERN_DECIMAL && style != UNUM_PATTERN_RULEBASED) {
-                auto *decimal = dynamic_cast<DecimalFormat *>(created);
-                if (decimal != nullptr) decimal->applyPattern(from_utf8(pattern), status);
-            }
-            if (U_FAILURE(status)) {
-                delete created;
-                return Value::null();
-            }
             auto object = std::make_unique<NumberFormatterObject>();
             object->formatter.reset(created);
             object->locale = locale;
@@ -6086,22 +6078,11 @@ std::unique_ptr<IntlObject> open_object(const std::string &kind,
         optional_int(values, 1, UNUM_DECIMAL, style);
         bool has_pattern = optional_string(values, 2, pattern) && !pattern.empty();
         UErrorCode local_status = U_ZERO_ERROR;
-        bool pattern_style = style == UNUM_PATTERN_DECIMAL || style == UNUM_PATTERN_RULEBASED;
         NumberFormat *formatter = open_number_format(style, locale, pattern, has_pattern,
                                                      local_status);
         if (U_FAILURE(local_status) || formatter == nullptr) {
             delete formatter;
             status = local_status == U_ZERO_ERROR ? U_ILLEGAL_ARGUMENT_ERROR : local_status;
-            set_global_error(status, "number formatter creation failed");
-            return nullptr;
-        }
-        if (has_pattern && !pattern_style) {
-            auto *decimal = dynamic_cast<DecimalFormat *>(formatter);
-            if (decimal != nullptr) decimal->applyPattern(from_utf8(pattern), local_status);
-        }
-        if (U_FAILURE(local_status)) {
-            delete formatter;
-            status = local_status;
             set_global_error(status, "number formatter creation failed");
             return nullptr;
         }

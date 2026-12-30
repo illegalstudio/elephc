@@ -582,9 +582,11 @@ fn emit_default_user_error(
     emit_branch_if_no_mask_overlap(ctx, mask_reg, level_reg, &skip_output);
     // php-src prefixes every plain diagnostic with one newline, even when the previous
     // output already ended its line. The HTML category wrapper starts with its own
-    // `<br />` line break, so a second newline would open a blank line.
+    // `<br />` line break, so a second newline would open a blank line. The shared
+    // `_rt_diag_leading_newline` byte lets `__rt_diag_write` drop it for display_errors=stderr,
+    // where php-src writes the diagnostic without the leading newline.
     if !html {
-        emit_user_error_fragment(ctx, b"\n");
+        emit_user_error_leading_newline(ctx);
     }
     if let Some(category) = internal_category {
         emit_user_error_category_bytes(ctx, category, html);
@@ -777,6 +779,17 @@ fn emit_user_error_fragment(ctx: &mut FunctionContext<'_>, bytes: &[u8]) {
             abi::emit_load_int_immediate(ctx.emitter, "rsi", len as i64);
         }
     }
+    abi::emit_call_label(ctx.emitter, "__rt_diag_write");
+}
+
+/// Writes the shared diagnostic leading newline that `__rt_diag_write` omits on stderr.
+fn emit_user_error_leading_newline(ctx: &mut FunctionContext<'_>) {
+    let (ptr, len) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x1", "x2"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    abi::emit_symbol_address(ctx.emitter, ptr, "_rt_diag_leading_newline");
+    abi::emit_load_int_immediate(ctx.emitter, len, 1);
     abi::emit_call_label(ctx.emitter, "__rt_diag_write");
 }
 

@@ -8,7 +8,7 @@ description: "Compiler internals for pg_socket_poll(): lowering path, type check
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_pgsql.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_pgsql.rs)
-- **Lowering**: [`src/pgsql_prelude/advanced_async.php`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_async.php) (`pg_socket_poll`)
+- **Lowering**: [`src/pgsql_prelude/advanced_async.rs`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_async.rs) (`pg_socket_poll`)
 - **Function symbol**: `pg_socket_poll()`
 
 

@@ -12,8 +12,13 @@
 //! - Descriptor sets are word-0-only bitmaps: descriptors must be below 64.
 //! - A set passed as `null` arrives as a zero array pointer and is skipped on both passes.
 //!   The three resource arrays are compacted in place to the ready subset.
+//! - When a read stream still holds unread read-ahead bytes, the call follows PHP's
+//!   `stream_array_emulate_read_fd_set`: no wait happens, only the buffered read streams are
+//!   reported (the count is the number of read array entries kept, as in PHP), and the
+//!   write and except arrays come back empty.
 
 use crate::codegen_support::{emit::Emitter, platform::{Arch, Platform}};
+use crate::codegen_support::fd_tables::{self, FdTable};
 
 /// stream_select: select across three resource arrays, compacting each to the
 /// ready subset and returning the number of ready descriptors.
@@ -34,7 +39,8 @@ pub fn emit_stream_select(emitter: &mut Emitter) {
 
     // Frame (160 bytes): [0]=read_arr [8]=write_arr [16]=except_arr
     //   [24]=read_fds [32]=write_fds [40]=except_fds (word-0 bitmaps)
-    //   [48]=timeout.sec [56]=timeout.frac [64]=ready count [80]=x29 [88]=x30
+    //   [48]=timeout.sec [56]=timeout.frac [64]=ready count [72]=buffered-read bitmap
+    //   [80]=x29 [88]=x30
     //   [96..152]=loop-register spill slots saved across __rt_user_wrapper_stream_cast
     emitter.instruction("sub sp, sp, #160");                                    // allocate the select state frame
     emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
@@ -55,10 +61,20 @@ pub fn emit_stream_select(emitter: &mut Emitter) {
     emitter.instruction("str xzr, [sp, #24]");                                  // clear the read descriptor bitmap
     emitter.instruction("str xzr, [sp, #32]");                                  // clear the write descriptor bitmap
     emitter.instruction("str xzr, [sp, #40]");                                  // clear the except descriptor bitmap
+    emitter.instruction("str xzr, [sp, #72]");                                  // clear the buffered-read bitmap
 
     for (arr_off, fds_off, suffix) in [(0, 24, "r"), (8, 32, "w"), (16, 40, "e")] {
         emit_build_fdset_aarch64(emitter, arr_off, fds_off, suffix);
     }
+    // -- buffered read streams are ready at once and the wait is skipped (PHP's emulation) --
+    emitter.instruction("ldr x9, [sp, #72]");                                   // buffered-read bitmap
+    emitter.instruction("cbz x9, __rt_stream_select_wait");                     // nothing buffered: wait on the descriptors
+    emitter.instruction("str x9, [sp, #24]");                                   // only the buffered read streams are reported
+    emitter.instruction("str xzr, [sp, #32]");                                  // the write set comes back empty
+    emitter.instruction("str xzr, [sp, #40]");                                  // and so does the except set
+    emitter.instruction("mov x0, #0");                                          // the count is taken from the compacted read array
+    emitter.instruction("b __rt_stream_select_waited");                         // skip the wait
+    emitter.label("__rt_stream_select_wait");
 
     // -- select(nfds=64, read, write, except, timeout, sigmask) --
     emitter.instruction("mov x0, #64");                                         // nfds: examine descriptors 0..63
@@ -68,11 +84,24 @@ pub fn emit_stream_select(emitter: &mut Emitter) {
     emitter.instruction("add x4, sp, #48");                                     // timeout struct pointer
     emitter.instruction("mov x5, #0");                                          // signal mask pointer (NULL); ignored by macOS select
     emitter.syscall(93);
+    if emitter.platform.needs_cmp_before_error_branch() {
+        emitter.instruction("cmp x0, #0");                                      // Linux: a negative result means failure
+    }
+    emitter.instruction(&emitter.platform.branch_on_syscall_success("__rt_stream_select_waited")); // keep the ready count
+    emitter.instruction("mov x0, #-1");                                         // normalize a failed wait to -1
+    emitter.label("__rt_stream_select_waited");
     emitter.instruction("str x0, [sp, #64]");                                   // save the ready descriptor count
 
     for (arr_off, fds_off, suffix) in [(0, 24, "r"), (8, 32, "w"), (16, 40, "e")] {
         emit_compact_aarch64(emitter, arr_off, fds_off, suffix);
     }
+    // -- PHP counts the read array entries kept, so a stream listed twice counts twice --
+    emitter.instruction("ldr x9, [sp, #72]");                                   // buffered-read bitmap
+    emitter.instruction("cbz x9, __rt_stream_select_return");                   // a real wait reports the descriptor count
+    emitter.instruction("ldr x9, [sp, #0]");                                    // compacted read array
+    emitter.instruction("ldr x10, [x9]");                                       // entries left in it
+    emitter.instruction("str x10, [sp, #64]");                                  // return that count
+    emitter.label("__rt_stream_select_return");
 
     emitter.instruction("ldr x0, [sp, #64]");                                   // return the ready descriptor count
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
@@ -137,6 +166,18 @@ fn emit_build_fdset_aarch64(emitter: &mut Emitter, arr_off: i64, fds_off: i64, s
     emitter.instruction(&format!("ldr x15, [sp, #{}]", fds_off));               // load the current bitmap word
     emitter.instruction("orr x15, x15, x14");                                   // set the descriptor bit
     emitter.instruction(&format!("str x15, [sp, #{}]", fds_off));               // store the updated bitmap word
+    if suffix == "r" {
+        // -- unread filtered read-ahead bytes make the stream readable right away --
+        fd_tables::emit_fd_slot_address(emitter, FdTable::ReadAhead, "x13", "x5", "x6");
+        emitter.instruction("ldr x5, [x5]");                                    // read-ahead block of this fd (0 = never buffered)
+        emitter.instruction(&format!("cbz x5, {}", next_l));                    // nothing buffered
+        emitter.instruction("ldp x6, x7, [x5]");                                // read and end cursors
+        emitter.instruction("cmp x6, x7");                                      // unread filtered bytes?
+        emitter.instruction(&format!("b.hs {}", next_l));                       // drained: wait on the descriptor
+        emitter.instruction("ldr x15, [sp, #72]");                              // buffered-read bitmap
+        emitter.instruction("orr x15, x15, x14");                               // mark this stream ready
+        emitter.instruction("str x15, [sp, #72]");                              // publish the buffered-read bitmap
+    }
     emitter.label(&next_l);
     emitter.instruction("add x11, x11, #1");                                    // advance to the next descriptor
     emitter.instruction(&format!("b {}", loop_l));                              // continue scanning the array
@@ -228,7 +269,7 @@ fn emit_stream_select_linux_x86_64(emitter: &mut Emitter) {
 
     // Frame (rbp-relative): [-8]=read_arr [-16]=write_arr [-24]=except_arr
     //   [-32]=read_fds [-40]=write_fds [-48]=except_fds
-    //   [-56]=timeout.sec [-64]=timeout.nsec [-72]=ready count
+    //   [-56]=timeout.sec [-64]=timeout.nsec [-72]=ready count [-80]=buffered-read bitmap
     //   [-88..-120]=caller-saved loop registers spilled across
     //   __rt_user_wrapper_stream_cast (r12/r13 are callee-saved and survive it)
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
@@ -246,10 +287,21 @@ fn emit_stream_select_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], 0");                         // clear the read descriptor bitmap
     emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // clear the write descriptor bitmap
     emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // clear the except descriptor bitmap
+    emitter.instruction("mov QWORD PTR [rbp - 80], 0");                         // clear the buffered-read bitmap
 
     for (arr_off, fds_off, suffix) in [(8, 32, "r"), (16, 40, "w"), (24, 48, "e")] {
         emit_build_fdset_x86(emitter, arr_off, fds_off, suffix);
     }
+    // -- buffered read streams are ready at once and the wait is skipped (PHP's emulation) --
+    emitter.instruction("mov r9, QWORD PTR [rbp - 80]");                        // buffered-read bitmap
+    emitter.instruction("test r9, r9");                                         // any buffered read stream?
+    emitter.instruction("jz __rt_stream_select_wait_x86");                      // nothing buffered: wait on the descriptors
+    emitter.instruction("mov QWORD PTR [rbp - 32], r9");                        // only the buffered read streams are reported
+    emitter.instruction("mov QWORD PTR [rbp - 40], 0");                         // the write set comes back empty
+    emitter.instruction("mov QWORD PTR [rbp - 48], 0");                         // and so does the except set
+    emitter.instruction("xor eax, eax");                                        // the count is taken from the compacted read array
+    emitter.instruction("jmp __rt_stream_select_waited_x86");                   // skip the wait
+    emitter.label("__rt_stream_select_wait_x86");
 
     // -- pselect6(nfds=64, read, write, except, timeout, sigmask) --
     emitter.instruction("mov edi, 64");                                         // nfds: examine descriptors 0..63
@@ -260,11 +312,19 @@ fn emit_stream_select_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor r9d, r9d");                                        // signal mask pointer (NULL)
     emitter.instruction("mov eax, 270");                                        // Linux x86_64 syscall 270 = pselect6
     emitter.instruction("syscall");                                             // wait for descriptor readiness
+    emitter.label("__rt_stream_select_waited_x86");
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // save the ready descriptor count
 
     for (arr_off, fds_off, suffix) in [(8, 32, "r"), (16, 40, "w"), (24, 48, "e")] {
         emit_compact_x86(emitter, arr_off, fds_off, suffix);
     }
+    // -- PHP counts the read array entries kept, so a stream listed twice counts twice --
+    emitter.instruction("cmp QWORD PTR [rbp - 80], 0");                         // any buffered read stream?
+    emitter.instruction("je __rt_stream_select_return_x86");                    // a real wait reports the descriptor count
+    emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // compacted read array
+    emitter.instruction("mov r10, QWORD PTR [r9]");                             // entries left in it
+    emitter.instruction("mov QWORD PTR [rbp - 72], r10");                       // return that count
+    emitter.label("__rt_stream_select_return_x86");
 
     emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // return the ready descriptor count
     emitter.instruction("add rsp, 160");                                        // release the select state frame
@@ -323,6 +383,17 @@ fn emit_build_fdset_x86(emitter: &mut Emitter, arr_off: i64, fds_off: i64, suffi
     emitter.instruction("mov rax, 1");                                          // bit seed for the descriptor
     emitter.instruction("shl rax, cl");                                         // shift the bit into the descriptor position
     emitter.instruction(&format!("or QWORD PTR [rbp - {}], rax", fds_off));     // set the descriptor bit
+    if suffix == "r" {
+        // -- unread filtered read-ahead bytes make the stream readable right away --
+        fd_tables::emit_fd_slot_address(emitter, FdTable::ReadAhead, "rdx", "r8", "r9");
+        emitter.instruction("mov r8, QWORD PTR [r8]");                          // read-ahead block of this fd (0 = never buffered)
+        emitter.instruction("test r8, r8");                                     // was this fd ever buffered?
+        emitter.instruction(&format!("jz {}", next_l));                         // nothing buffered
+        emitter.instruction("mov r9, QWORD PTR [r8]");                          // read cursor
+        emitter.instruction("cmp r9, QWORD PTR [r8 + 8]");                      // unread filtered bytes?
+        emitter.instruction(&format!("jae {}", next_l));                        // drained: wait on the descriptor
+        emitter.instruction("or QWORD PTR [rbp - 80], rax");                    // mark this stream ready
+    }
     emitter.label(&next_l);
     emitter.instruction("add rsi, 1");                                          // advance to the next descriptor
     emitter.instruction(&format!("jmp {}", loop_l));                            // continue scanning the array

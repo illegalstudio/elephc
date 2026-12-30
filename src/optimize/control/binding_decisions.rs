@@ -57,6 +57,22 @@ pub(crate) fn stmt_boxes_a_local_on_one_path(stmt: &Stmt) -> bool {
     })
 }
 
+/// Returns true when `stmts` contains a property read on a nullable object union
+/// (`CheckResult::nullable_property_read_sites`).
+///
+/// DCE asks before sinking a tail into the branches of an `if`/`switch`/`try`: the tail was
+/// checked against the joined nullable type, while the path that did not assign the object
+/// holds `Void`, which property lowering cannot read. Left after the branch, the read observes
+/// the nullable receiver (#2699).
+pub(crate) fn stmts_carry_nullable_property_read(stmts: &[Stmt]) -> bool {
+    let Some(sites) = crate::optimize::binding_decisions::nullable_property_read_sites() else {
+        return false;
+    };
+    crate::optimize::binding_decisions::with_local_binding_decision_spans(sites, || {
+        stmts.iter().any(stmt_carries_decision)
+    })
+}
+
 /// Returns true when `expr` or any node under it carries a checker local-binding decision.
 ///
 /// The expression form exists for the passes that duplicate an EXPRESSION rather than a statement

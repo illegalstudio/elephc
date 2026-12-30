@@ -2792,6 +2792,24 @@ try {
     );
 }
 
+/// A `PDOException` built by the prelude's internal factory is still reported from the public
+/// method that failed: compiler-owned helpers never show up in a PHP trace.
+#[test]
+fn test_pdo_exception_trace_hides_compiler_helpers() {
+    let out = compile_and_run(
+        r#"<?php
+function connect(): PDO { return new PDO("sqlite:/nonexistent_dir_elephc_test_xyz/foo.db"); }
+try { connect(); } catch (PDOException $e) {
+    $text = (string) $e;
+    echo str_contains($text, "__elephc") ? "leaked:" . $text : "hidden", "|";
+    echo str_contains($text, "PDO->__construct('sqlite:/nonexis...'") ? "constructor" : $text, "|";
+    echo str_contains($text, "connect()\n#2 {main}") ? "caller" : $text;
+}
+"#,
+    );
+    assert_eq!(out, "hidden|constructor|caller");
+}
+
 /// Verifies PDOException::getCode() reports the SQLSTATE string while errorInfo retains
 /// the native driver code, matching php-src's PDO-specific exception initialization.
 #[test]
@@ -6524,4 +6542,27 @@ f("PDOException");
         out,
         "ok|ArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\n"
     );
+}
+
+/// A column that `FETCH_CLASS` or `fetchObject()` stores as a dynamic property is written by
+/// compiler-built code; PHP reports the deprecation at the user's fetch call, not at that write.
+#[test]
+fn test_pdo_dynamic_property_deprecation_names_the_fetch_call() {
+    let out = compile_and_run_capture(
+        r#"<?php
+class Row { public int $id = 0; }
+$db = new PDO('sqlite::memory:');
+$rows = $db->query('SELECT 1 AS id, 2 AS extra')->fetchAll(PDO::FETCH_CLASS, 'Row');
+$row = $db->query('SELECT 1 AS id, 3 AS extra')->fetchObject('Row');
+echo $rows[0]->extra, $row->extra;
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    let text = format!("{}{}", out.stdout, out.stderr);
+    let lines: Vec<_> = text
+        .lines()
+        .filter(|line| line.contains("Creation of dynamic property Row::$extra is deprecated in "))
+        .filter_map(|line| line.rsplit_once(" on line ").map(|(_, number)| number))
+        .collect();
+    assert_eq!(lines, ["4", "5"], "{text}");
 }

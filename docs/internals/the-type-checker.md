@@ -192,6 +192,8 @@ A **declared** type — a typed local (`int $x = 5;`), a type-hinted parameter, 
 
 For an **untyped** local, DEFAULT (permissive) mode instead allows a local to change type in three shapes that would otherwise be this same error. All three exclude a name that is reference-aliased (no `=&` target or source, no `use (&$x)` capture, no by-reference parameter including a variadic `&...$xs` tail, and neither name a by-reference `foreach` touches — `foreach ($arr as &$v)` permanently aliases BOTH `$arr`, the container the loop holds references into, and `$v`, which is itself one of those references, since PHP leaves it bound to the last element after the loop and lowering ref-binds its slot for the rest of the body), and a name this body binds with `global`, a `static` name, or a superglobal/seeded name, since this body does not own their storage.
 
+One reference-bound name is the deliberate exception to that exclusion: a local a `?int &$v` call promoted to the parameter's inline tagged cell (see the by-reference storage rules below) may still be re-bound to a FRESH slot when a later statement-form store needs another storage class. The tagged cell cannot widen in place — the callee already wrote 16 bytes through its address — so `Checker::tagged_reference_local_is_rebindable` admits exactly the frame-private names (no `=&` alias, no by-reference capture, not a `global`/`static`/declared local or parameter, conditional depth 0, no `eval` in the body) and `merge_local_assignment_type` records the retype site in `local_retype_sites` for lowering to mint the fresh slot there. Every other reference-bound name keeps the exclusion above, a store at conditional depth keeps the refusal, and an expression-form store through the promoted name is refused in lowering.
+
 Call arguments are the fourth aliasing source, and it is wider than a declared `&$p`. Where the checker resolves the callee's signature it records an alias per parameter, at the by-ref slots alone (`Checker::record_reference_alias_root`). Where it CANNOT — a variable function, a signatureless `callable`, a dynamically named method, a runtime-selected `call_user_func` target, a pipe target that resolves to no name — `Checker::record_unresolved_callee_argument_aliases` records EVERY argument as aliased, by value included: an unknown callee may bind one by reference, and that reference outlives the call, so ending or re-binding the local would abandon storage the callee still points into. Losing eligibility costs nothing but the feature — the kill degrades to the pre-feature null store, the retype to the pre-feature error.
 
 Shapes 1 and 2 — the ones that END a binding — are additionally gated by `Checker::local_binding_is_killable`: the local's CURRENT binding must have been created by a statement that itself sits at conditional depth 0 (not inside an `if`/loop/`try`/`switch`/…) — which can be anywhere in the body, not only its first statement — and the `unset`/reassignment must itself sit at conditional depth 0 too, so the store that replaces the binding definitely runs.
@@ -272,7 +274,7 @@ This is intentional — it lets the compiler know exactly what a declared `$x` i
 
 The checker accepts the binding (`require_bound_param_arg_type`); EIR lowering emits the test at the call site through `guard_runtime_object_value` (an `Array` type predicate, then the null and `instanceof` tests of the class members) with a cold block that throws PHP's `TypeError`. The same boundary drives the deferred checks that keep PHP's evaluate-all-arguments-then-check order and the element checks of unpacked arguments. The optimizer learns about the check in two ways: `optimize::exception_flow::declared_entry_check` treats every call into a class-like parameter as able to throw unless its arguments are fresh objects, while an `array` parameter, which a statically typed array always satisfies, is reported argument by argument: `require_strict_types_param_binding` records the `mixed` argument (or the spread that may supply it) in `CheckResult::scalar_guard_arg_sites`, the set that already keeps a runtime-checked scalar binding `may_throw`. Returns and typed properties use `declared_object_boundary` only: an `array` return or property still refuses `mixed`.
 
-Which callee gets which rules is `CalleeParamBinding` in `src/types/checker/functions/call_validation.rs`. A callee declared in user source is `Coercive`: every rewrite `lower_args_with_signature` performs is available. A method of a compiler-injected class (`Exception`, SPL, reflection) is `InjectedClass`: several of those lower through bespoke emitters that read an operand in its declared storage, so the checker accepts a `mixed` argument only where it reaches the callee in storage a typed argument already uses. That is an already boxed class-like parameter (`?Throwable $previous`), where the slot holds the same box, and the generic `array` parameter (raw `array<mixed>`, as in `ArrayIterator::__construct`): a declared `array` argument is already unboxed into it by `unbox_array_param_storage`, and `guard_unproven_array_argument` runs the array test first for an operand that is not proven to be one. A raw `Object` parameter of an injected class stays on the strict rules, because accepting it would need an unbox the bespoke emitters do not all perform. A name that is not a registered class (an interface) is `Strict`: its call names no single callee whose lowering the checker could rely on. A user method PHP selects from the receiver's runtime class (`$o->m()`, `static::m()`) is `CoerciveLateBound` when a class below the receiver has its own implementation: it is `Coercive`, except that a runtime-typed argument is refused at an `array` parameter, because the caller-side check reads the static signature while the selected override may declare a wider parameter. Calls bound without virtual dispatch (`new C(...)`, `parent::m()`, `self::m()`, `C::m()`) keep the full `Coercive` rules; lowering marks them with `exact_binding_call_site` so their scalar checks survive an override as well.
+Which callee gets which rules is `CalleeParamBinding` in `src/types/checker/functions/call_validation.rs`. A callee declared in user source is `Coercive`: every rewrite `lower_args_with_signature` performs is available. A method of a compiler-injected class (`Exception`, SPL, reflection) is `InjectedClass`: several of those lower through bespoke emitters that read an operand in its declared storage, so the checker accepts a `mixed` argument only where it reaches the callee in storage a typed argument already uses. That is an already boxed class-like parameter (`?Throwable $previous`), where the slot holds the same box, and the generic `array` parameter (raw `array<mixed>`, as in `ArrayIterator::__construct`): a declared `array` argument is already unboxed into it by `unbox_array_param_storage`, and `guard_unproven_array_argument` runs the array test first for an operand that is not proven to be one. A raw `Object` parameter of an injected class stays on the strict rules, because accepting it would need an unbox the bespoke emitters do not all perform. A name that is not a registered class (an interface) is `Strict`: its call names no single callee whose lowering the checker could rely on. A user method PHP selects from the receiver's runtime class (`$o->m()`, `static::m()`) is `CoerciveLateBound` when a class below the receiver has its own implementation: it is `Coercive`, except that a runtime-typed argument is refused at an `array` parameter, because the caller-side check reads the static signature while the selected override may declare a wider parameter. Calls bound without virtual dispatch (`new C(...)`, `parent::m()`, `self::m()`, `C::m()`) keep the full `Coercive` rules; lowering marks them with `GuardDispatch::Exact` so their scalar checks survive an override as well.
 
 ## Statement checks
 
@@ -341,6 +343,20 @@ for ($i = 0; $i < 3; $i++) {
 The widening is driven by evidence, not by the entry type alone: a loop that
 never assigns the local leaves it `null`, so a null local a loop only reads is
 untouched (issue #562).
+
+The opposite shape, a local that enters holding a raw `int`, `float`, `bool` or
+`string` and may be set to `null`, is recorded beside the contracts, in
+`LoopStorageContract::null_stores`. While the body is checked, every completed
+store whose value may be `null` (the result of a `?T` call, a `?T` property, a
+`mixed` value) is logged, and the loop publishes the names once its body is done.
+Judging the store where it is checked keeps guards: in
+`while (($y = f()) !== null) { $x = $y; }` the value stored into `$x` cannot be
+`null`. EIR lowering (`apply_null_store_boxing`) boxes the recorded locals before
+the loop, so `while ($x !== null)` tests a runtime tag, and a loop that never
+stores `null` keeps the raw slot. Lowering also boxes for a direct member call or
+property read whose final type may be `null`, because an inferred method return or
+an untyped property can settle after the function holding the loop was checked.
+The checker's own type of the local does not change.
 
 A keyed write does not widen the value payload of a local **declared**
 `array<K, V>` with a concrete `V`. The fixed point runs before the body's guards
@@ -677,17 +693,21 @@ pub struct FunctionSig {
 
 #### Storage rules for a declared by-reference argument
 
-Because codegen passes the stack address, a declared by-reference parameter is checked against the caller's **storage**, not just against the incoming value. `Checker::require_by_ref_argument_storage` (`src/types/checker/type_compat/declarations.rs`) is the one place that decides it, and it is the reason a by-reference position is stricter than the by-value position next to it:
+Because codegen passes the stack address, a declared by-reference parameter is checked against the caller's **storage**, not just against the incoming value. `Checker::require_boxed_by_ref_storage` (`src/types/checker/type_compat/declarations.rs`) is the one place that decides it, and it is the reason a by-reference position is stricter than the by-value position next to it:
 
 | declared parameter | caller's variable | verdict |
 |---|---|---|
-| needs boxed storage (`mixed`, `?int`, a union) | a concrete non-boxed slot | rejected — the callee can write values the slot cannot represent |
+| needs boxed storage (`mixed`, a union) | a concrete non-boxed slot | rejected — the callee can write values the slot cannot represent |
+| `?int` (inline tagged cell) | a concrete **int** local | accepted by tagged promotion — see below |
+| `?int` (inline tagged cell) | a `bool`, `mixed`-storage, `foreach`-key or otherwise non-int local | rejected — the promotion converts nothing and a boxed cell cannot be the tagged cell |
 | does not accept null (`int`, `float`, `bool`, `string`) | holds `null` (`PhpType::Void`) | rejected — nothing coerces the slot on the way in |
 | anything else | matching representation | accepted |
 
+**Tagged promotion for `?int &$v`.** PHP checks a by-reference parameter's declared type at the call boundary, not against the caller variable's storage, so `function f(?int &$v) { … } $a = 5; f($a);` is valid PHP. `?int`'s EIR storage is one inline two-word `{payload, tag}` pair (`TaggedScalar`), while a concrete int local keeps its value in a raw word: lowering widens the caller's frame slot to the parameter's cell at the call boundary (`promote_local_tagged_ref_storage`, `src/ir_lower/context.rs`, called from `call_arg_coercion.rs`), the checker records the local in `tagged_reference_locals`, and every later read sees the parameter's `?int` type because the callee may write either admitted member back through the reference. The cell is pinned for the rest of the body: a later statement-form store of another storage class (`$a += 1`'s `int|float` result, `$a = "text"`) cannot widen it in place — the callee already wrote 16 bytes through its address — so the checker records a retype site and lowering re-binds the name to a FRESH slot there (see the retyping section above). The shapes that stay compile-time refusals, each with a named diagnostic: a `bool` local (PHP coerces it at the bind, but the promotion converts nothing, so only `int` locals bind for now), a `mixed`-storage local or a `foreach` key (a boxed `Mixed` cell cannot be the tagged cell — lowering also fails closed with `diagnostics::refuse` when a slot is neither tagged nor promotable), a local **read earlier in the same loop** as the call, condition included (that read is lowered with the pre-call type but executes again after the callee's write-back; the checker tracks per-loop reads and accepted bindings in `loop_event_log`, merged from the loop stabilizer's pre-scan, and refuses when the loop body finishes), a descriptor dispatch (`call_user_func_array('f', [&$a])` — the invoker has no call boundary at which the slot could be widened), a conditional call whose join would replace the storage, a later boxed (`mixed`/union) by-reference binding of the same variable, a by-reference capture, and a `foreach`/destructuring or expression-form store that changes the storage class.
+
 Boxed object references are a narrow exception. When a by-reference call can change an object variable to another type, elephc promotes the variable and its aliases to one shared `Mixed` cell. A later `ClassName &$value` call reuses that cell and emits a runtime entry guard, which throws a catchable `TypeError` unless the current payload is an instance of the declared class. Interface dispatch can likewise widen `ClassName &$value` to an implementing `mixed &$value` parameter without copying the cell, so writes remain visible through every alias.
 
-The second row is the one that is easy to get backwards, and it was: `types_compatible` deliberately accepts `Void` for `Int`, `Float` and `Bool`, which is **correct by value** (PHP coerces `null` to `0`/`0.0`/`false` for an internal function's by-value parameter) and wrong by reference. That acceptance short-circuited every later by-reference check, so the argument was admitted with the caller's local still typed `Void` while the callee wrote an int through the reference; the first thing the caller then did with the local reached EIR lowering as an operation on a null and produced a positionless `unsupported EIR backend feature: icmp for PHP type Void` (issue #892, reported through `curl_multi_exec()`'s `$still_running`).
+The null row is the one that is easy to get backwards, and it was: `types_compatible` deliberately accepts `Void` for `Int`, `Float` and `Bool`, which is **correct by value** (PHP coerces `null` to `0`/`0.0`/`false` for an internal function's by-value parameter) and wrong by reference. That acceptance short-circuited every later by-reference check, so the argument was admitted with the caller's local still typed `Void` while the callee wrote an int through the reference; the first thing the caller then did with the local reached EIR lowering as an operation on a null and produced a positionless `unsupported EIR backend feature: icmp for PHP type Void` (issue #892, reported through `curl_multi_exec()`'s `$still_running`).
 
 php-src draws the same line for a **userland** function — `function out(int &$s) {} $x = null; out($x);` is a `TypeError` there too. It is laxer only for its own **internal** functions, which is why a `curl_*` wrapper written in elephc-PHP rejects a `null` seed that php.net's examples use; `docs/php/curl.md` says so where the multi loop is documented.
 
@@ -701,7 +721,15 @@ php-src draws the same line for a **userland** function — `function out(int &$
 
 Parameters without a type hint start from an `Int` fallback and are specialized from the actual argument types observed at call sites. The first observed call discards the fallback exactly once and adopts that argument's type, so an all-`string` (etc.) parameter is not polluted by unioning the fallback; the discard is remembered, so a genuinely later `int` call widens instead of re-adopting. When later call sites disagree, the parameter widens conservatively: a `null` argument combined with `int` under the default tagged null representation becomes the inline `int|null` union (a genuinely nullable scalar), two different object types keep the first object type so object-typed dispatch keeps working, and any other mix widens to `Mixed`, so those arguments are boxed at the call site and unboxed where they are used. `Callable` arguments never retype the parameter itself — the callable's signature is recorded against the parameter name in `callable_param_sigs` instead. Under the legacy sentinel null representation (`--null-repr=sentinel`), a `null` argument never specializes a parameter.
 
+The collector of an untyped by-value variadic follows the same rule for free functions, in `src/types/checker/functions/resolution/variadic_tail.rs`. One element type describes the whole collector, so it is joined over every argument a call collects and over every call: equal types keep `array<T>` storage, any disagreement (including two different classes, or a `null` next to a scalar) makes it `array<mixed>`, and a tail that carries string keys makes it `iterable`. A spread contributes its element type even when it starts at a regular parameter, because its length is unknown. A call found while the callee's own body is being walked (recursion) cannot re-specialize it, so its container is recorded and the body is walked again. Method, constructor and closure collectors start as `array<mixed>` and need no joining.
+
+A re-specialization can also change the callee's inferred return type. The free functions that call it were checked against the old one, so `src/types/checker/functions/resolution/return_readers.rs` walks them again, transitively; a caller whose body is still being walked repeats its own walk when it ends.
+
+The same file covers mutual recursion between functions without a return hint. While `ev()` is being walked, its provisional signature says `int`, and `od()`, resolved inside that walk, may infer its own return from it. Functions that read an incomplete signature are recorded, and are walked again when the completed return type is a different one. Include-loaded variant groups follow the same rule under their public name, and a group whose variants no longer agree after such a walk is refused with `Function variants for '...' must have identical signatures`.
+
 The same accumulation applies to instance-method and static-method parameters. Closure parameters specialize to the first observed argument type but do not widen to a union, so a closure invoked with incompatible argument types is rejected rather than coerced.
+
+A recursive call is a call site like any other, but it cannot re-specialize the function whose body is being walked. Its argument types are joined with the walk's parameter types instead (`Checker::in_flight_param_types`), and `resolve_function_signature` walks the body again with the joined types, so a `flat($v)` that receives both arrays and leaves gets a `Mixed` parameter and a return type that describes the leaves. Whatever type is inferred, the compiled body receives an untyped by-value parameter as a boxed `Mixed` cell (a callable parameter keeps its descriptor), and EIR call lowering coerces arguments to that cell through `user_function_call_signature`, never to the inferred type.
 
 Constructors are the exception: a `new` expression does not specialize the constructor's parameters, and constructor calls are checked after the method bodies. An untyped constructor parameter is therefore `mixed`, with or without a default: the default is not evidence, because `new C("text")` is valid for `$a = []`, and a type taken from it let that string reach code compiled for an array. The argument is passed boxed and keeps its runtime type, a method call on it is dispatched from the runtime class, and each typed boundary the body forwards it to (`parent::__construct($message, $code, $previous)`, a typed method, a typed property) checks the value at run time (see [Runtime-checked class and array parameters](#runtime-checked-class-and-array-parameters)).
 
@@ -712,6 +740,14 @@ After a method body stabilizes, its inferred return type and callable-return met
 Because that specialization is final, a `null` argument is excluded from it (`specialize_callable_var_sig_from_args`). `Void` is the one type no later call could satisfy, so adopting it would close the parameter to null alone — `$f(null); $f(5);` was rejected with *"parameter $v expects Void, got Int"* where PHP prints `nx` (issue #567). Skipping it also makes the two spellings of the same call agree: for `function ($v = null)`, `$f()` and `$f(null)` pass the same value, and only the second one used to close the parameter.
 
 This information is then used when checking calls to that function.
+
+### Variadic collectors of closures
+
+A closure's by-value variadic collector is always stored as `array<mixed>`, the container a callable descriptor fills, and a call with string keys puts a hash behind that type. The builtin lowerings read `array<mixed>` as an indexed list, so `callables/keyed_closure_tail.rs` gives the body another view. The first whole-program walk records every closure with such a collector (`Checker::variadic_closures`) and whether any call through a callable value may pass string keys (`callable_value_may_receive_names`): a named argument, or an unpacked or `call_user_func_array()` container not proven to be a list. When both exist, the program is checked again with those collectors typed `PhpType::php_array()` in the body. The decision is not made per call, because a closure value escapes.
+
+Callers and descriptors still see `array<mixed>`; only the body changes. `CheckResult::keyed_variadic_closures` carries the choice to EIR lowering, where `LoweringContext::privatize_boxed_collector_param` boxes the argument on entry, taking the layout from the block's heap kind. If the second walk reports an error, candidates are tried one at a time and a closure the exact type would refuse keeps `array<mixed>`.
+
+A few builtin runtimes read only a list or only a hash. On an exact `array` in a local variable, `ir_lower/expr/exact_array_builtins.rs` gives them a hash view: `Op::ArrayToHash` reads the runtime heap kind and keeps the keys of either layout. `array_diff()`, `array_diff_key()`, `array_intersect()`, `array_intersect_key()`, and `array_chunk()` and `array_slice()` with `preserve_keys` read that view. `asort()`, `arsort()`, `uasort()`, `uksort()` and `shuffle()` change a private hash that then replaces the local's value. `array_splice()` tests the boxed layout (`Op::MixedTagOf`): a list keeps the in-place runtime, and a hash is rebuilt from `array_slice()` and `array_merge()`. The checker's side of the contract is `hash_view_of_exact_array()`.
 
 #### When no direct call site exists
 
@@ -765,33 +801,52 @@ nothing here (issue #576).
 
 ### Hint-less return inference
 
-A function with no return hint gets its signature from folding the types of its `return`
-statements pairwise through `Checker::wider_type`
-(`src/types/checker/functions/returns.rs`). The rule that matters there is **what may absorb
-what**, and it is ordered deliberately:
+A function, method or closure with no return hint gets its result type from folding the types
+of its `return` statements pairwise through `Checker::wider_type`
+(`src/types/checker/functions/returns.rs`). PHP converts nothing at such a `return`, so the
+join never picks one arm as "the wider" one. It answers a type whose storage carries every arm
+with its own type:
 
 | pair | result | why |
 |---|---|---|
+| `T`, `T` | `T` | the arms agree |
 | `T`, `never` | `T` | a diverging path contributes nothing |
-| `T`, `null` | `T\|null` | `null` is a value, not a width |
-| `T`, `false` / `bool` | `T\|false` / `T\|bool` | same — a sentinel is not a width |
+| `T`, `null` | `T\|null` | `null` is a value the caller tests for |
+| `string` / `float`, `false` / `bool` | `T\|false` / `T\|bool` | same, for a failure sentinel |
+| `bool`, `false` | `bool` | `false` is a subtype of `bool` |
+| `int`, `float` | `int\|float` | the union checked arithmetic already produces |
 | anything with `mixed` | `mixed` | `mixed` admits everything |
-| a union with anything | the normalized union | a union already carries its members |
-| `string`, other scalar | `string` | PHP's coercion order |
-| `float`, other scalar | `float` | PHP's coercion order |
-| otherwise | `mixed` | no honest narrower answer |
+| `int\|float`, any other non-numeric type | `mixed` | the same answer `int` alone gets, in any order of the returns |
+| any other union with anything | the normalized union | a union already carries its members |
+| otherwise (`int` and `string`, `float` and `string`, `int` and `bool`, `array` and `string`, ...) | `mixed` | no honest narrower answer |
 
-**Sentinels are never absorbed by a width.** `string` swallowing `false` inferred plain
-`string`, so a function returning `false` on failure lowered that arm as a string and the
-caller saw `""` — `$r === false` was simply wrong. `float` did the same with `0.0` and `bool`
-was stringified to `"1"`. `int|false` escaped only because it fell through to `mixed`, which
-carries the value distinctly; that accident is why the defect first looked specific to the
-image builtins that reported it (issue #398).
+**No arm absorbs another.** `string` and `float` used to swallow the other scalars, following
+the coercion order of PHP's operators. That order says nothing about `return`: with it,
+`if ($n > 1) { return "s$n"; } return $n;` inferred `string`, so the int path was lowered as a
+string and the caller saw `"1"`. The sentinels were the first symptom fixed (issue #398):
+`return false` beside a string came back as `""`, so `$r === false` was wrong.
 
-**A union is never absorbed either**, which is what makes the fold survive a *third* return.
-The fold is pairwise, so `false`, `"." . $ext`, `$ext` builds `string|false` from the first
-pair and then has to keep it against the third — before this, `string` ate it and the union
-held only for exactly two returns. The same flaw was live on the `null` arm.
+**A string beside a number is `mixed`, not `int|string`.** Both are boxed, so the caller reads
+the same value. They differ in what the checker refuses: a scalar union is accepted at a typed
+parameter, property or return only when every member fits, which is what reports an unchecked
+`string|false`. For a type nobody wrote, that would reject valid programs such as passing the
+int arm of `pick()` to an `int` parameter. `mixed` is accepted there and checked at run time.
+
+**A union survives a third return.** The fold is pairwise, so `false`, `"." . $ext`, `$ext`
+builds `string|false` from the first pair and then keeps it against the third.
+
+**A returned self-call adds no type beside a `string` or `float`.** While a body is checked, a
+call to itself (`return pad($x . "a");`, `return $this->m($n - 1);`) has only a provisional `int`
+type. `Checker::fold_inferred_returns` leaves it out when the other returns settle on `string` or
+`float`, so such a recursive function keeps an unboxed return instead of becoming `mixed`.
+
+**An override family shares one representation.** A caller typed as the ancestor reads the
+ancestor's return type, so when the untyped members of a family infer types that travel
+differently, `src/types/checker/override_returns.rs` widens all of them to `mixed`, an abstract
+declaration included. Static methods follow the same rule for `static::m()`. A member that
+declares its return type keeps it, and a caller typed as the ancestor reaches it through a
+retired vtable slot whose adapter converts the result (see `narrowed_vtable_slots` and
+`narrowed_static_vtable_slots` under [Class type checking](#class-type-checking)).
 
 Unions are built through `normalize_union_members`
 (`src/types/checker/type_compat/unions.rs`), the same normalizer declared types use: it
@@ -801,9 +856,16 @@ so the two never coexist as separate members. Sharing it matters beyond tidiness
 that equality, so a hand-rolled `string|false|bool` would stop matching the `string|bool` a
 declared spelling produces.
 
-The result is that a hint-less union return is byte-identical to writing the hint out, and
+A hint-less return that infers a union is therefore byte-identical to writing the hint out, and
 `codegen_repr()` maps it to the boxed representation that carries the sentinel rather than
 coercing it into the other arm's zero value.
+
+EIR lowering types a closure's result itself: a body with several statements returns a boxed value,
+and a body that is one `return <expr>;` goes through `direct_closure_return_expr_type`
+(`src/ir_lower/function.rs`). That function must not fall back to `infer_expr_type_syntactic` for a
+shape the syntactic inference does not recognize, because its last arm answers `int`:
+`return $x++;` on a captured float returned `int(1)`. Steps, negations, assignments, and element,
+property and constant reads are typed from their operand, or boxed when the storage is not known.
 
 ### Return-to-argument alias summaries
 
@@ -1044,6 +1106,7 @@ Large programs (thousands of classes) made several per-member scans of the whole
 - `method_impl_users_index`: the classes whose method table dispatches a given `(implementing class, method, is_static)` to that implementation, to which each checked body's inferred return is copied.
 - `property_sharers_index`: the classes sharing a `(property, declaring class)` slot, retyped together by a constructor argument.
 - `loop_storage_scope_spans`: the loop spans `loop_storage_types` holds for each scope, so re-walking a scope clears only its own loop contracts.
+- `nulled_scalar_locals`: under `--strict-locals`, the scalar type a local held before a `null` store retyped it to `null` or `mixed`, by scope and name. Later stores are still checked against that scalar, so the strict mode keeps its "cannot reassign" error.
 
 Builtin, function and folded-map lookups try the exact key before the case-insensitive scan.
 
@@ -1175,7 +1238,7 @@ pub struct ClassInfo {
     pub abstract_methods: HashSet<String>,        // declared abstract; codegen trims method_impl_classes to EMITTED bodies, so absence there does not mean abstract
     pub vtable_methods: Vec<String>,
     pub vtable_slots: HashMap<String, usize>,
-    pub narrowed_vtable_slots: HashMap<String, NarrowedVtableSlot>, // slots retired by optional-parameter widening
+    pub narrowed_vtable_slots: HashMap<String, NarrowedVtableSlot>, // slots retired by optional-parameter widening or another return representation
     pub static_method_visibilities: HashMap<String, Visibility>,
     pub final_static_methods: HashSet<String>,
     pub static_method_declaring_classes: HashMap<String, String>,
@@ -1183,12 +1246,13 @@ pub struct ClassInfo {
     pub abstract_static_methods: HashSet<String>,
     pub static_vtable_methods: Vec<String>,
     pub static_vtable_slots: HashMap<String, usize>,
+    pub narrowed_static_vtable_slots: HashMap<String, NarrowedVtableSlot>, // static slots retired by another return representation
     pub interfaces: Vec<String>,
     pub constructor_param_to_prop: Vec<Option<String>>,
 }
 ```
 
-`vtable_methods` / `vtable_slots` drive ordinary inherited instance dispatch, while `static_vtable_methods` / `static_vtable_slots` carry the parallel metadata used by `static::method()` late static binding. When an instance override appends trailing optional parameters to the method it replaces (`f(bool $x = true)` over `f()`), callers compiled against the ancestor still pass the ancestor's argument count, so the override cannot take over the inherited slot. The checker instead *retires* that slot: it stays at the ancestor's index under a generated `vtable_methods` key (`f#abi<inherited param count>`, never a PHP identifier), recorded in `narrowed_vtable_slots` with the method key and the ancestor's signature, and the method key gets a new, wider slot that callers through the override's own type use. Codegen fills a retired slot with an EIR adapter (`ir_lower::function::lower_narrowed_vtable_adapters`) that has the ancestor's ABI and calls the override with only the arguments it received, so ordinary call lowering supplies the appended defaults and `func_num_args()` still counts what the caller passed. The adapter dispatches through the wider slot, so a deeper override that inherits the retired slot runs its own body. Reachability pruning keeps a retired slot exactly as long as its method's slot. Interface implementations get the same widening through their per-class interface method entries (`MethodAbiPlan::OptionalDefaults`). An interface that combines parent interfaces keeps an earlier parent's widened declaration over a later parent's narrower one (`K extends J, I` where `J` widens `I::f`); as in PHP, the reverse order is rejected. The accepted shape is `ParameterWidening::TrailingOptional` in `schema/validation.rs`: every inherited position matches exactly and each appended position has a default; static methods, magic methods and appended variadics keep the exact-shape rule, and only final enums use the full call-shape widening. `allow_dynamic_properties` records the PHP 8.2 `#[\AllowDynamicProperties]` attribute so codegen can route undeclared property storage through a per-object side table. The `*_attribute_names` / `*_attribute_args` fields carry PHP 8 attribute metadata for the class, its methods, its properties, and its constants so the Reflection codegen path can materialize `ReflectionAttribute` objects. `abstract_property_hooks` records PHP 8.4 property hook contracts that concrete subclasses must satisfy, and `property_set_visibilities` records PHP 8.4 asymmetric write visibility (e.g. `public private(set)`) for properties whose write visibility differs from their read visibility. The per-slot vectors (`property_declared_slots`, `property_reference_slots`) follow the physical `properties` layout by index so hidden private parent slots keep their metadata when a child declares a same-named property.
+`vtable_methods` / `vtable_slots` drive ordinary inherited instance dispatch, while `static_vtable_methods` / `static_vtable_slots` carry the parallel metadata used by `static::method()` late static binding. When an instance override appends trailing optional parameters to the method it replaces (`f(bool $x = true)` over `f()`), callers compiled against the ancestor still pass the ancestor's argument count, so the override cannot take over the inherited slot. The checker instead *retires* that slot: it stays at the ancestor's index under a generated `vtable_methods` key (`f#abi<inherited param count>`, never a PHP identifier), recorded in `narrowed_vtable_slots` with the method key and the ancestor's signature, and the method key gets a new, wider slot that callers through the override's own type use. Codegen fills a retired slot with an EIR adapter (`ir_lower::function::lower_narrowed_vtable_adapters`) that has the ancestor's ABI and calls the override with only the arguments it received, so ordinary call lowering supplies the appended defaults and `func_num_args()` still counts what the caller passed. The adapter dispatches through the wider slot, so a deeper override that inherits the retired slot runs its own body. Reachability pruning keeps a retired slot exactly as long as its method's slot. An override that makes a required parameter optional (`f(int $a = 3)` over `f(int $a)`) keeps the inherited slot when both frames are identical (`optional_parameters_share_abi`), since the ancestor's callers always pass that argument; when its storage or its generated `func_args` slots differ, the slot is retired the same way under a key naming the slot number. An override that returns in another physical representation (`: string` over `: int|string`) retires the slot too, under `f#ret<slot>`, and the adapter returns through the ancestor's type. A static method's slot is retired only for that reason, in `narrowed_static_vtable_slots`; its adapter receives the called class and forwards it through a `static::` call. Interface implementations get the same widening through their per-class interface method entries (`MethodAbiPlan::OptionalDefaults`). An interface that combines parent interfaces keeps an earlier parent's widened declaration over a later parent's narrower one (`K extends J, I` where `J` widens `I::f`); as in PHP, the reverse order is rejected. The accepted shape is `ParameterWidening::TrailingOptional` in `schema/validation.rs`: inherited positions keep their by-reference mode and may gain but never lose a default, and each appended position has a default; static and magic methods (`ParameterWidening::Exact`) keep the parameter count and may gain a default only when the frame is unchanged, appended variadics are rejected, and only final enums use the full call-shape widening. `allow_dynamic_properties` records the PHP 8.2 `#[\AllowDynamicProperties]` attribute so codegen can route undeclared property storage through a per-object side table. The `*_attribute_names` / `*_attribute_args` fields carry PHP 8 attribute metadata for the class, its methods, its properties, and its constants so the Reflection codegen path can materialize `ReflectionAttribute` objects. `abstract_property_hooks` records PHP 8.4 property hook contracts that concrete subclasses must satisfy, and `property_set_visibilities` records PHP 8.4 asymmetric write visibility (e.g. `public private(set)`) for properties whose write visibility differs from their read visibility. The per-slot vectors (`property_declared_slots`, `property_reference_slots`) follow the physical `properties` layout by index so hidden private parent slots keep their metadata when a child declares a same-named property.
 
 ### Declaring and implementing classes
 
@@ -1218,6 +1282,38 @@ Each consumer reads the map that matches its question:
 | AOT reflection (`reflection_method_declaring_class_name`) | declaring | what PHP prints |
 | eval reflection rows (`eval_reflection_instance_method_declaring_class`, `eval_reflection_static_method_declaring_class`) and eval attribute registration (`eval_native_method_declaring_class`) | declaring first, implementing as a fallback | eval must report the same owner as AOT, and attributes are keyed by that owner |
 | dispatch tables, `_class_*_ptrs` hook tables | implementing | the body that runs |
+
+### Property declaration order in reflection
+
+Physical property layout is parent-first, and redeclaring an inherited property
+can update its existing slot in place. Reflection order must not use that slot
+position as the child's declaration position. `ClassInfo::property_initialization_order`
+records the order php-src binds property defaults: the class's own declarations in
+source order (recorded from the declaration itself in
+`src/types/checker/schema/classes/mod.rs`, so a compatible redeclaration lists at the
+child's position even though flattening kept the parent's slot and span), then the
+trait-imported properties in binding order.
+
+`reflection_property_rank_table` in `src/ir/module.rs` walks the reflected
+class's parent chain once per listing and records each class's depth and own
+name-to-declaration-position map built from that order, resolving class names
+case-insensitively through the shared `resolve_reflection_class_info`. The
+declaring-class metadata selects the appropriate map for each property via the
+shared `reflection_property_rank`. `getDefaultProperties()` sorts static
+properties before instance properties; within either group, the class's own
+properties precede its ancestors', in declaration order. `getStaticProperties()`
+uses the same depth/declaration-position ranking for its visible static slots,
+excluding an ancestor's private statics. A name absent from its declaring
+class's order sorts after recorded names, with storage position as the stable
+fallback. This changes listing order, not object offsets or static-slot owners.
+
+Both listing paths — the codegen `getDefaultProperties()` in
+`src/codegen/lower_inst/objects/reflection/class_members.rs` and the EIR
+static-property map in `src/ir_lower/expr/reflection_static_properties.rs` — call
+the same shared helpers in `src/ir/module.rs`, so their orderings cannot drift
+apart. For example, when a parent declares static `$a`, then `$b`, and the child
+declares static `$z`, then redeclares `$a`, reflection lists `z,a,b`, even though
+the inherited storage slot for `$a` precedes `$z`.
 
 ### Constructor ownership
 
@@ -1262,7 +1358,7 @@ the DESCENDANT's visibility.
 
 `src/types/checker/schema/class_constants.rs` validates typed constant declarations on classes, interfaces, enums, and traits. Validation is deferred until all class-like schemas exist, so object and interface relationships named in constant types resolve. Declared types are recorded in `constant_types`; initializer values are checked strictly against the declared type apart from PHP's allowed int-to-float widening, with a conservative `Mixed` inference accepted when an initializer cannot be narrowed statically. Inherited redeclarations must satisfy covariant type contracts, and constants declared `final` (PHP 8.1+) cannot be redeclared.
 
-A class constant whose initializer leads back to itself is refused where it is read, with PHP's `Cannot declare self-referencing constant` message (`src/types/checker/constant_cycles.rs`). PHP throws that error at run time, on the first read. A cycle nothing reads compiles, as in PHP. An untyped property or parameter default is not inferred, so EIR lowering gives it the runtime `Error` instead.
+A class constant whose initializer leads back to itself is refused where it is read, with PHP's `Cannot declare self-referencing constant` message (`src/types/checker/constant_cycles.rs`). PHP throws that error at run time, on the first read. A cycle nothing reads compiles, as in PHP. An untyped property or parameter default is not inferred, so EIR lowering gives it the runtime `Error` instead. A `static::` read is not refused either: it reads the called class's constant, which a descendant may override, so it is typed `mixed` and EIR lowering dispatches on the called class, throwing the runtime `Error` only for a class that still reaches the cycle.
 
 `constants` on `ClassInfo` and `InterfaceInfo` is a map and carries no order, so each schema also records `constant_order`, the names in PHP's declaration order:
 - a class lists its own constants as declared, then those its traits bring in (`src/types/traits/merge.rs` sorts a compatible redeclaration back to its own position);

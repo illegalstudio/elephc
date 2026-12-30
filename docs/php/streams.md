@@ -27,24 +27,24 @@ code should guard failed opens before using the handle.
 | `fopen()` | `fopen($filename, $mode, $use_include_path = false, $context = null): resource\|false` | Open a file, wrapper URL, socket-like wrapper, or temporary/memory stream. Modes `r`, `w`, `a`, `r+`, `w+`, and `a+` are supported. For plain files, `x` creates a new file for writing and `x+` also allows reading. Both fail if the path already exists and leave the existing file intact. The `+` modifier works before or after `b`, so `x+b` and `xb+` both allow reading and writing. The optional args are evaluated in source order; v1 consumers still read options from the single global stream-context slot. |
 | `fclose()` | `fclose(resource $handle): bool` | Close a stream. Closing a `phar://` write stream finalizes the archive, and closing a filtered stream runs pending filter cleanup such as user-filter `onClose()`. |
 | `fread()` | `fread(resource $handle, $length): string` | Read up to `$length` bytes. Like PHP, a plain file (including `tmpfile()`, `php://memory` and `php://temp`) is read until `$length` bytes arrive or the file ends, so a short read leaves `feof()` true; pipes, sockets, `STDIN` and other `php://` descriptor streams return after one read without setting EOF. Attached read filters and user-wrapper `stream_read()` methods are honored. |
-| `fwrite()` | `fwrite(resource $handle, $data): int` | Write bytes and return the byte count. Attached write filters and user-wrapper `stream_write()` methods are honored. |
+| `fwrite()` | `fwrite(resource $handle, $data): int\|false` | Write bytes and return the byte count. Attached write filters and user-wrapper `stream_write()` methods are honored. A failed descriptor write (for example `EPIPE` on a closed pipe) returns `false` after PHP's `Write of N bytes failed with errno=E <message>` notice (`Send of` on sockets); a full non-blocking stream returns `0` silently. |
 | `fputs()` | `fputs(resource $handle, $data): int` | Alias of `fwrite()` |
-| `fprintf()` | `fprintf(resource $handle, string $format, ...$values): int` | Format like `sprintf()` and write to the stream. |
+| `fprintf()` | `fprintf(resource $handle, string $format, ...$values): int` | Format like `sprintf()` and write to the stream. Returns the formatted length even when the write fails, after the same notice as `fwrite()`. |
 | `vfprintf()` | `vfprintf(resource $handle, string $format, array $values): int` | Like `fprintf()`, with format values supplied as an array. |
 | `fscanf()` | `fscanf(resource $handle, string $format): array` | Read one line and parse it with the `sscanf()` engine. v1 supports the two-argument array-returning form and conversions `%d`, `%f`, `%s`, and `%%`. |
-| `fgets()` | `fgets(resource $handle, int $length = null): string\|false` | Read a line until newline, EOF, or `$length`; returns `false` at EOF. |
+| `fgets()` | `fgets(resource $handle, int $length = null): string\|false` | Read a line until newline, EOF, or `$length`; returns `false` at EOF. Attached read filters are honored. |
 | `fgetc()` | `fgetc(resource $handle): string\|false` | Read one byte, or `false` at EOF/failure. |
 | `feof()` | `feof(resource $handle): bool` | Report whether a read has hit the end of the stream (a zero-byte read, or a short plain-file `fread()`); `fseek()`/`rewind()` clear it. |
 | `fseek()` | `fseek(resource $handle, $offset [, $whence]): int` | Seek a stream. User wrappers route through `stream_seek()`. |
 | `ftell()` | `ftell(resource $handle): int` | Return the current stream position. User wrappers route through `stream_tell()`. |
 | `rewind()` | `rewind(resource $handle): bool` | Seek to the start of the stream. |
 | `fgetcsv()` | `fgetcsv(resource $handle [, ?int $length, $sep, $enclosure, $escape]): array\|false` | Read and parse one CSV record, or `false` at end of file — the arm that terminates the manual's `while (($row = fgetcsv($h)) !== false)` loop. A blank line still returns an array. A quoted field that spans lines keeps reading, and `$length` caps only the first line read. Shares its parser and `\ValueError` checks with `str_getcsv()`. Omitting `$escape` raises PHP 8.4's deprecation. User wrappers are read through `stream_read()`. |
-| `fputcsv()` | `fputcsv(resource $handle, array $fields [, $sep, $enclosure, $escape, $eol]): int` | Format and write one CSV record of string fields, followed by `$eol` (default `"\n"`), in a single write. A field is quoted when it contains the separator, enclosure or escape character, a space, a tab, `\r` or `\n`. User wrappers are written through `stream_write()`. |
+| `fputcsv()` | `fputcsv(resource $handle, array $fields [, $sep, $enclosure, $escape, $eol]): int\|false` | Format and write one CSV record of string fields, followed by `$eol` (default `"\n"`), in a single write. A field is quoted when it contains the separator, enclosure or escape character, a space, a tab, `\r` or `\n`. User wrappers are written through `stream_write()`. A failed descriptor write returns `false` after the same notice as `fwrite()`, naming the whole record's length. |
 | `readline()` | `readline(?string $prompt = null): string\|false` | Read a line from standard input, with line editing on a terminal; `false` at end of input. See [Readline](readline.md). |
 | `readfile()` | `readfile($filename): int\|false` | Open a path or wrapper URL, stream it to stdout, and return copied bytes; returns `false` when open fails. |
 | `fpassthru()` | `fpassthru(resource $handle): int` | Stream the remaining bytes of an open handle to stdout, returning `-1` on read failure. |
 | `stream_get_contents()` | `stream_get_contents(resource $handle, ?int $length = null, int $offset = -1): string\|false` | Read remaining bytes from the stream. `$offset >= 0` seeks there first (seekable streams / user wrappers via `stream_seek()`) and returns `false` if that seek fails; a finite `$length` reads at most that many bytes (a `null`/negative `$length` reads to EOF). The bounded form loops through `fread` until it fills `$length`, reaches EOF, or receives an empty read. |
-| `stream_copy_to_stream()` | `stream_copy_to_stream(resource $from, resource $to, ?int $length = null, int $offset = -1): int\|false` | Copy bytes from one stream to another, returning the count. `$offset >= 0` seeks the source first (seekable streams / user wrappers via `stream_seek()`) and returns `false` if that seek fails; a finite `$length` copies at most that many bytes (a `null`/negative `$length` copies to EOF). The bounded form drives a chunked read/write loop and clamps wrapper chunks that exceed the requested count. |
+| `stream_copy_to_stream()` | `stream_copy_to_stream(resource $from, resource $to, ?int $length = null, int $offset = -1): int\|false` | Copy bytes from one stream to another, returning the count. `$offset >= 0` seeks the source first (seekable streams / user wrappers via `stream_seek()`) and returns `false` if that seek fails; a finite `$length` copies at most that many bytes (a `null`/negative `$length` copies to EOF). The bounded form drives a chunked read/write loop and clamps wrapper chunks that exceed the requested count. Chunks are 8192 bytes like PHP; a failed destination write stops the copy and returns `false` after the `fwrite()`-style notice. |
 | `stream_get_line()` | `stream_get_line(resource $handle, int $length [, string $ending]): string` | Read up to `$length` bytes, stopping at and consuming `$ending` when supplied. |
 | `flock()` | `flock(resource $handle, int $op, &$would_block = null): bool` | Advisory locking. `LOCK_SH`, `LOCK_EX`, `LOCK_UN`, and `LOCK_NB` are supported; user wrappers route through `stream_lock(int $operation)`. |
 | `tmpfile()` | `tmpfile(): resource\|false` | Create an anonymous temporary stream backed by a `/tmp/elephc-XXXXXX` file that is immediately unlinked. |
@@ -103,6 +103,69 @@ writable; ZIP writes preserve stored/deflated entries and compression controls
 can rewrite ZIP entries between stored and deflated forms. ZIP entries written
 with a streaming data descriptor are read transparently, and ZIP64 archives
 (over 65535 entries, or sizes/offsets over 4 GiB) are both read and written.
+As PHP's zip loader does, a read refuses the whole archive when any entry uses a
+compression method other than stored, deflate or bzip2 (bzip2 entries load and are
+listed, but elephc does not decode them yet:
+[#2969](https://github.com/illegalstudio/elephc/issues/2969)), has an empty name,
+an extra field that does not fit its declared length, or (for a file entry) a
+local header past the end of the archive or naming another name length, and when
+the end-of-central-directory record does not end the archive, names another disk
+or gives two different entry counts. Encrypted entries are the exception: PHP
+refuses them, elephc reads them (below). As PHP's zip and tar loaders key a
+directory entry without its trailing `/`, a `.phar/stub.php/` directory makes the
+archive an executable phar, which `phar.require_hash` refuses when it is unsigned,
+and a `.phar/signature.bin/` or `.phar/stub.php/` directory in a zip is the
+signature or the stub. Their bytes are read where PHP's zip loader places a
+directory's contents, an offset computed from the central record, which starts
+before the bytes written for the record unless its central extra field is longer
+than the local one: such a signature usually fails to verify (the archive is
+refused), and `getStub()` returns the shifted bytes. A zip's signature covers what
+PHP hashes (the bytes before the signature's local header, the central records
+before its record, and the archive comment), and the archive is refused when the
+signature is not the last central record or holds more than 64 KiB. As in PHP's
+tar and zip loaders, the digest is read after the signature's eight-byte head,
+whatever its length word says, and a zip signature's bytes are read as they are,
+whatever compression method its record names.
+Elephc does not model `phar.readonly`: archives are written and read as PHP does with
+`phar.readonly=0`. With PHP's default `phar.readonly=1`, PHP refuses those writes, and it
+refuses every open of a tar or zip without `.phar/stub.php` whose path holds `.phar` after
+the first one in a process ([#2975](https://github.com/illegalstudio/elephc/issues/2975)).
+Tar archives load as PHP 8.5.10's tar loader loads them. Every header's checksum is
+checked, and a mismatch refuses the archive. An archive whose first header lacks the
+`ustar` magic loads as an old (v7) tar. A name loses one trailing `/`, and a record is a
+directory by its type. The last record of a name is the one read. GNU `L` long names and
+pax headers are honored. Hard and symbolic links read their target; a `phar://` read of a
+link that names its target relative to its own directory fails, as in PHP. PHP's
+`PharFileInfo::getContent()` resolves such a link once and reads it, where elephc's answers
+as the `phar://` read does ([#2991](https://github.com/illegalstudio/elephc/issues/2991)).
+Only regular-file
+records skip their payload. A truncated record, a hard link to a name not yet seen, a
+second metadata record, an invalid `.phar/alias.txt`, or anything but a zero block after
+the signature refuses the archive. A file whose first header passes the checksum is a
+tar, and so is any file whose name holds `.tar` before its end or a `.`, as PHP guesses.
+As in PHP, the reserved `.phar/` files of a tar or zip archive read through `phar://` and
+answer `stat()` (`.phar/signature.bin` excepted); only the `Phar` API hides them.
+The path after the archive in a `phar://` URL is folded as PHP's `phar_fix_filepath()` folds
+it: `.` segments and repeated or trailing slashes drop, and a `..` segment (or any segment of
+two or more dots) climbs one level, never above the archive root, which `stat()` reports as a
+directory and which does not read (an include-style open, such as `parse_ini_file()`, reads
+it in PHP as the archive's stub:
+[#2978](https://github.com/illegalstudio/elephc/issues/2978)). A path with no `/` after its first segment is kept as
+written, so `phar://a.tar//a.ini` reads `a.ini` while its `stat()` finds nothing. Reads,
+writes (a literal `phar://` write URL, resolved at compile time, included) and unlinks then
+check the name as PHP's `phar_path_check()` does: a name holding `*`,
+`\`, a control byte or malformed UTF-8 is refused, and a `?` ends the name. A write whose
+name that check leaves empty (`?x`, `?`) is refused, where PHP stores an entry with an empty
+name, after which its own loader refuses a native or zip archive
+([#3007](https://github.com/illegalstudio/elephc/issues/3007)). `stat()` looks
+the folded path up as written, without those checks, and an `include_path` search asks
+`stat()` first, as PHP does.
+Reading an entry through `phar://` also checks what PHP checks on an entry's first read: a
+zip entry's local header must agree with its central record (the CRC-32 and both sizes,
+taken from the data descriptor when the header defers them), and the entry's bytes must
+match their CRC-32, in a zip and in an unsigned native phar (a signed one is covered by its
+signature; tar entries carry no CRC). A failed check fails that read, while `stat()` still
+finds the entry, so an `include_path` search ends there as in PHP.
 Traditional-PKWARE (ZipCrypto) encrypted ZIP entries can be read and written
 after calling the `setZipPassword(string $password)` compiler extension on a
 `Phar`/`PharData` object: once a password is set, encrypted entries are decrypted
@@ -116,7 +179,29 @@ mixed metadata/string stub accessors, path helpers, and ArrayAccess read/write/i
 over the same `phar://` paths. ArrayAccess reads return `PharFileInfo` objects
 with `getContent()` for payload reads and
 `setMetadata()`/`getMetadata()`/`hasMetadata()`/`delMetadata()` for per-file
-metadata. `foreach` over a `Phar` / `PharData`
+metadata. `isset($phar["name"])` (`offsetExists()`) looks the name up as PHP does,
+without the `phar://` folding: a name the archive keys an entry or a directory
+record under (a tar link included) exists unless it is `.phar` or lies under
+`.phar/` (`.pharx` is an ordinary entry), and a path some entry lies under (`sub`
+for `sub/d.ini`, `.phar` too) exists as a directory, while `a.ini/`, `./a.ini` and
+`/a.ini` do not. The other ArrayAccess methods, `addFromString()` and `delete()`
+take the name as PHP does too. `$phar["a.ini/"]` finds `a.ini`, `$phar["./a.ini"]`
+throws `BadMethodCallException` ("Entry ./a.ini does not exist"), a name PHP's
+path check refuses (`sub/../a.ini`, `s*t`) throws with PHP's reason, and the
+stub, the alias and names under `.phar/` throw PHP's refusals. A write stores the
+name as PHP stores it (`./w.ini` as written, `/b.ini` as `b.ini`, `q.ini/` as
+`q.ini`), `unset($phar["name"])` and `delete()` remove only the entry keyed
+exactly by the name (`delete()` throws for any other), and a NUL byte in a name
+throws PHP's `ValueError`. A write that fails where PHP throws `PharException`
+leaves the archive unchanged without an exception, as elephc has no
+`PharException`. A rewrite keeps the regular entries only, dropping a tar's
+directory and link records
+([#2982](https://github.com/illegalstudio/elephc/issues/2982)); for the same reason a tar
+directory's `PharFileInfo` metadata does not persist, where a zip or native directory's
+does, kept under its name without the `/` as in PHP. As in PHP, `PharFileInfo::getContent()`
+of a directory, and `setMetadata()` or `delMetadata()` of a temporary directory (one with no
+record, only entries below it), throw `BadMethodCallException`.
+`foreach` over a `Phar` / `PharData`
 object visits entries scanned from the archive at construction time plus entries
 written through that object, yielding `entryName => PharFileInfo`.
 `unlink("phar://archive/entry")` and `unset($phar["entry"])` remove entries
@@ -148,7 +233,8 @@ Whole-archive compression is supported on tar-based `PharData`: `compress(Phar::
 and `compress(Phar::BZ2)` write a sibling `.tar.gz` / `.tar.bz2` and return a fresh
 `PharData` for it, while `decompress()` writes the plain `.tar` back; the compressed
 archives are read transparently (and are interchangeable with the PHP interpreter).
-When reading a whole-archive gzip or bzip2 wrapper, Elephc limits decompressed output
+As PHP's loader does, reads and writes alike take off at most two whole-archive gzip or
+bzip2 layers and refuse an archive with a third. When reading a whole-archive gzip or bzip2 wrapper, Elephc limits decompressed output
 to the smaller of 1024x the compressed size and 64 MiB. The same 1024x ratio and
 64 MiB absolute ceiling apply independently to every compressed native PHAR or ZIP
 entry. Native PHAR, tar, and ZIP lookup scan and authenticate the container but materialize
@@ -196,6 +282,43 @@ equivalent: the environment variable is the only switch. New archives are still
 written SHA-256-signed by default, and an
 archive with an adjacent `<archive>.pubkey` requires an OpenSSL signature even
 under the relaxed policy.
+
+`new Phar(...)` and `new PharData(...)` also throw `UnexpectedValueException` for an
+existing archive that PHP's loader refuses whatever its signature: a tar with a corrupted
+header (a file whose base name holds `.tar` followed by its end or a `.` is loaded as a
+tar even when its first header's checksum fails, as in PHP, also under a whole-archive
+gzip or bzip2 layer), a native PHAR with a truncated manifest, an empty ZIP. The message
+is then the generic `phar "<path>" is not a valid phar archive`, where PHP names the
+loader's error ([#2942](https://github.com/illegalstudio/elephc/issues/2942)).
+As in PHP's loader, only a `PK\x03\x04` start makes an archive a zip (a native PHAR whose
+stub begins with an empty zip's `PK\x05\x06` end record is a native PHAR), and a zip
+directory record needs no local header. A native PHAR is loaded by the rules of PHP's
+`phar_parse_pharfile()`: the stub ends after the first `__HALT_COMPILER();` in any case and
+an optional ` ?>` line end, and the archive is refused when its manifest is longer than
+100 MiB or shorter than it declares, its API version is below 1.0.0, its stored alias holds
+`/`, `\`, `:`, `;` or a line break, or a record does not fit in the manifest, has an empty
+name, or is uncompressed with sizes that differ. From API 1.1.1 a name ending in `/` is a
+directory, and writes store 1.1.1 when the archive holds one, as PHP does. A zip or native
+directory record is keyed without its `/`, as in PHP (a native directory named `/` is keyed
+as the empty name, a zip one stays `/`): `delete()` and `offsetUnset()` remove it. A `phar://` write onto a zip, native or tar directory record, named with or without the
+`/`, is refused as in PHP: `file_put_contents()` and `offsetSet()` fail, a write-mode
+`fopen()` returns `false`, and the directory stays. The record that counts is the one PHP's
+loader keeps (the first zip or native record of the name, the last tar one), so a zip file
+followed by a directory of its name stays writable. Only the first
+record of a repeated name is kept, as in PHP's manifest. An entry whose bytes run past the
+end of the file is read up to that end when it is uncompressed in a signed archive, as PHP
+reads it, and fails otherwise. Listing, `getStub()`, the metadata and `getSignature()` answer
+from the manifest as PHP does, so an entry whose payload does not read (a native one past the
+end of the file or flagged as compressed over bytes that are not, a zip one written short)
+is still listed and only its read fails; a write to such an archive is refused, where PHP
+copies that entry's stored bytes ([#3009](https://github.com/illegalstudio/elephc/issues/3009)).
+A manifest without entries
+reads as an empty archive, where PHP refuses one it did not just write: Elephc rereads the
+archive for every operation and writes such a manifest itself. Listing a zip or native PHAR still names a
+directory with its trailing `/` and skips tar directory records, and a zip that repeats a
+name lists every record and takes the last stub, where PHP keys a directory without the
+`/` and keeps the first record of a name
+([#3002](https://github.com/illegalstudio/elephc/issues/3002)).
 
 Because the byte-level reader cannot know whether the caller used `Phar` or
 `PharData`, elephc uses the presence of `.phar/stub.php` as the executable/data
@@ -331,8 +454,10 @@ Differences from PHP:
   runs.
 - `stream_get_meta_data()` does not report these wrappers, and `include` of these URLs
   is not supported.
-- Only `file_get_contents()` and `fopen()` read through this layer so far: `file()`,
-  `readfile()`, `hash_file()` and the other path readers do not decode these URLs.
+- Only `file_get_contents()`, `fopen()` and the include-style open of `parse_ini_file()`,
+  `highlight_file()`, `show_source()` and `php_strip_whitespace()` read through this layer so
+  far: `file()`, `readfile()`, `hash_file()` and the other path readers do not decode these
+  URLs.
 
 ## Stream contexts
 
@@ -345,7 +470,7 @@ Differences from PHP:
 | `stream_context_set_params()` | `stream_context_set_params(resource $context, array $params): bool` | Captures a literal `notification` closure or first-class callable into the global notification slot and returns `true`. |
 | `stream_context_get_options()` | `stream_context_get_options(resource $context): array` | Return the persisted options hash, or an empty hash when no context has been created. |
 | `stream_context_get_params()` | `stream_context_get_params(resource $context): array` | v1 stub: returns an empty associative array. |
-| `stream_resolve_include_path()` | `stream_resolve_include_path(string $filename): string\|false` | elephc has no runtime `include_path`, so this is equivalent to `realpath($filename)`: canonical path on success, `false` otherwise. |
+| `stream_resolve_include_path()` | `stream_resolve_include_path(string $filename): string\|false` | The `include_path` directive is not consulted, so this is equivalent to `realpath($filename)`: canonical path on success, `false` otherwise. |
 
 Active stream-context consumers:
 
@@ -388,7 +513,7 @@ milestones, `$message`, `$message_code`, and `$bytes_max` are deferred.
 
 | Function | Signature | Description |
 |---|---|---|
-| `stream_get_filters()` | `stream_get_filters(): array` | Return built-in filters: `string.toupper`, `string.tolower`, `string.rot13`, `string.strip_tags`, `convert.base64-encode`, `convert.base64-decode`, `convert.quoted-printable-encode`, `convert.quoted-printable-decode`, `convert.iconv.*`, `dechunk`, `zlib.deflate`, `zlib.inflate`, `bzip2.compress`, and `bzip2.decompress`. Compiled code also includes currently registered user filter patterns; eval filter registration remains a compatibility stub. |
+| `stream_get_filters()` | `stream_get_filters(): array` | Return built-in filters: `string.toupper`, `string.tolower`, `string.rot13`, `convert.base64-encode`, `convert.base64-decode`, `convert.quoted-printable-encode`, `convert.quoted-printable-decode`, `convert.iconv.*`, `dechunk`, `zlib.deflate`, `zlib.inflate`, `bzip2.compress`, and `bzip2.decompress`. Compiled code also includes currently registered user filter patterns; eval filter registration remains a compatibility stub. |
 | `stream_filter_append()` | `stream_filter_append(resource $stream, string $filtername, int $read_write = STREAM_FILTER_ALL, mixed $params = null): resource\|false` | Attach a built-in or user-registered filter. `STREAM_FILTER_READ`, `STREAM_FILTER_WRITE`, and `STREAM_FILTER_ALL` select directions. On a user-wrapper or `phar://` stream it returns `false` without attaching the filter, where PHP applies it. |
 | `stream_filter_prepend()` | `stream_filter_prepend(resource $stream, string $filtername, int $read_write = STREAM_FILTER_ALL, mixed $params = null): resource\|false` | Same behavior as append in v1's one-filter-per-direction model. |
 | `stream_filter_remove()` | `stream_filter_remove(resource $filter): bool` | Remove the attached filter and return `true`. |
@@ -414,6 +539,52 @@ Classes may extend PHP's `php_user_filter` base class; the fourth
 `onClose(): void` hooks are honored. v1 seeds one input bucket per dispatch;
 `PSFS_FEED_ME` does not request more input, and
 `PSFS_ERR_FATAL` does not propagate as a stream error.
+
+Read filters work through a per-stream read-ahead buffer, as in PHP: the
+descriptor is read in chunks of `stream_set_chunk_size()` bytes (8 KiB by
+default), each chunk passes through the filter once, and every reader
+(`fread()`, `fgetc()`, `fgets()`, `fgetcsv()`, `fscanf()`, `stream_get_line()`,
+`stream_get_contents()`, `fpassthru()`, and `stream_copy_to_stream()`) consumes
+the same filtered bytes, so line and block reads can be mixed on one handle. A
+chunk the filter swallows whole is not end of file: reading continues until the
+filter produces bytes or the descriptor is exhausted. `ftell()` reports the
+logical position (filtered bytes returned so far, PHP's `stream->position`),
+`fseek()` with `SEEK_CUR` is relative to it, a forward seek that lands inside
+the buffered bytes just skips them, and any other successful seek or `rewind()`
+discards the buffer; a failed seek (pipe, socket) keeps it. Before a write
+(`fwrite()`, `fputs()`, `fprintf()`, `vfprintf()`, `fputcsv()`, or the
+destination of `stream_copy_to_stream()`) on a seekable stream with unread
+buffered bytes, the descriptor is moved back to the logical position and the
+buffer is dropped; written bytes then add to the logical position, so `ftell()`
+stays logical. When a read stream holds unread buffered bytes (also after
+`stream_filter_remove()`), `stream_select()` does not wait: as in PHP, it
+reports only those read streams and empties the write and except arrays. PHP
+refuses to select a stream that still has a filter attached; elephc selects it.
+Bytes filtered before `stream_filter_remove()` are still returned afterwards.
+Built-in filters transform each chunk independently, so an encoded group split
+across a chunk boundary is not reassembled. The buffer is dropped whenever the
+descriptor is released (`fclose()`, `pclose()`, or a handle or pipe freed
+without closing, which all run the user filters' `onClose()`, or the
+per-request reset of a web application), and every opener (`fopen()`, `tmpfile()`, `popen()`, `opendir()`,
+`data://`, socket clients, servers, accepts, and pairs) starts the descriptor
+with no buffered bytes and no filters even when it reuses a descriptor number.
+
+Known differences from PHP:
+
+- Filters never receive `$closing = true`: not for a read filter at end of file,
+  and not for a write filter on `fclose()` or `pclose()`. A filter that holds its
+  output until closing produces nothing.
+- `ftell()` on an unseekable stream (a pipe or socket) reports failure, where PHP
+  reports the number of bytes consumed. `fseek()` on such a stream always fails
+  (outside a forward `SEEK_CUR` that lands inside the buffered bytes): PHP
+  emulates a forward `SEEK_CUR` by reading and discarding the bytes and succeeds,
+  and elephc lacks that emulation. Other seeks fail in both, without PHP's
+  "Stream does not support seeking" warning in elephc.
+- After a write on an append-mode (`a`/`a+`) stream, `ftell()` reports the end of
+  the file, where PHP adds the bytes written to the position before the write.
+  This also happens without a filter.
+- PHP keeps a filtered stream at end of file after a write, so a following read
+  returns `false`; elephc reads whatever the write left after the position.
 
 ## User stream wrappers
 
@@ -534,10 +705,6 @@ Differences from PHP:
   collect the pipes in a variable and assign them afterwards.
 - A `file` spec naming an `http(s)://`, `ftp(s)://`, `phar://`, `zip://` or
   `compress.bzip2://` URL is opened as a plain file path rather than through that wrapper.
-- `STDIN`/`STDOUT`/`STDERR` written directly inside an array literal that also holds
-  arrays (`[0 => ['pipe', 'r'], 2 => STDERR]`) currently lose their resource type, so
-  pass them through a variable there (`$err = STDERR;`). A spec made only of streams
-  (`[STDIN, STDOUT, STDERR]`) works as written.
 - An open `php://memory` stream passed as a descriptor reaches the child with its
   contents, where PHP warns `Cannot represent a stream of type MEMORY as a File Descriptor`
   and returns `false`: elephc backs `php://memory` and `php://temp` with the same temp
@@ -545,20 +712,20 @@ Differences from PHP:
 - Resource ids keep PHP's creation order (the `$pipes` streams, then the process), but
   a process opened before the program's first `fopen()` reports an id one higher than
   PHP's, because elephc's ids always start after the default stream context's.
-- elephc programs do not ignore `SIGPIPE`, so children inherit its default action: a
-  child writing to a closed pipe dies of `SIGPIPE` (and `proc_close()` reports it), where
-  under the PHP CLI it inherits `SIG_IGN` and gets `EPIPE`. `popen()` behaves the same.
-- `get_resources('process')` does not list process resources yet.
+- `get_resources()` lists process resources, but the `'process'` type filter is not accepted
+  yet: `get_resources('process')` throws `ValueError`.
 - The family is not available inside `eval()` yet, and process spawning is refused at
   compile time on the iOS targets.
 
 ## Directory streams
 
 Directory handles are stream resources too. `opendir()`, `readdir()`,
-`rewinddir()`, and `closedir()` are documented with filesystem functions in
+`rewinddir()`, `closedir()` and `dir()`, which wraps the handle in a `Directory`
+object, are documented with filesystem functions in
 [System & I/O](system-and-io.md). Registered userspace wrappers can implement
-`dir_opendir`, `dir_readdir`, `dir_rewinddir`, and `dir_closedir`; the `glob://`
-wrapper exposes glob matches through the same directory-stream API.
+`dir_opendir`, `dir_readdir`, `dir_rewinddir`, and `dir_closedir`, which also back
+the `Directory` methods; the `glob://` wrapper exposes glob matches through the same
+directory-stream API.
 
 ## Stream metadata and introspection
 

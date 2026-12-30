@@ -112,6 +112,11 @@ const CORPUS: &[Case] = &[
         name: "nan_bool_diagnostic_only",
         source: r#"<?php $f = NAN; if ($f) { echo "truthy"; } else { echo "falsy"; }"#,
     },
+    // Before 8.4 the last entry goes to stderr too, under the program's name; stdout is the same.
+    Case {
+        name: "syslog_changes_only_the_log",
+        source: r#"<?php var_dump(openlog("t", LOG_PERROR, LOG_USER), closelog(), syslog(LOG_DEBUG, "elephc profile test"));"#,
+    },
     // `ini_get` is profile-dependent for OPcache directives and profile-independent for
     // everything else. Without this case the table's coarse "ini_get is dependent" entry
     // passed the suite while being wrong for the common caller — the omission that motivated
@@ -157,6 +162,14 @@ const CORPUS: &[Case] = &[
     Case {
         name: "zend_version_printed",
         source: r#"<?php echo zend_version();"#,
+    },
+    Case {
+        name: "process_title_that_does_not_fit",
+        source: r#"<?php var_dump(cli_set_process_title(str_repeat("x", 4 << 20)));"#,
+    },
+    Case {
+        name: "closed_directory_error",
+        source: r#"<?php $d = dir("."); $d->close(); try { $d->read(); } catch (TypeError $e) { echo $e->getMessage(); }"#,
     },
     Case {
         name: "version_gate_branches",
@@ -332,6 +345,7 @@ case_tests!(
     sapi_is_a_different_axis,
     version_name_in_a_string,
     nan_bool_diagnostic_only,
+    syslog_changes_only_the_log,
     ini_get_unrelated_directive,
     eval_fragment_without_the_version_surface,
     eval_reads_the_version_surface,
@@ -341,6 +355,8 @@ case_tests!(
     minor_version_printed,
     phpversion_printed,
     zend_version_printed,
+    process_title_that_does_not_fit,
+    closed_directory_error,
     version_gate_branches,
     opcache_configuration_shape,
     ini_get_opcache_directive,

@@ -449,6 +449,7 @@ pub(crate) fn lower_ucwords(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
 
 /// The byte length of `_ucwords_default_seps`, PHP's `" \t\r\n\f\v"` separator set.
 const UCWORDS_DEFAULT_SEPARATOR_COUNT: i64 = 6;
+pub(crate) use scalar::load_as_float;
 pub(crate) use scalar::load_as_int;
 pub(crate) use replace_wrap::lower_base_convert;
 pub(crate) use split::lower_base_to_number;

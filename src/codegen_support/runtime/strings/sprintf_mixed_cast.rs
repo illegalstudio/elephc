@@ -203,6 +203,13 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
     emitter.instruction("mov x9, #6");                                          // normalize erased objects to the object tag
     emitter.instruction("str x9, [sp, #104]");                                  // retain the normalized tag for diagnostics
     emitter.instruction("str x1, [sp, #8]");                                    // preserve the receiver for eval fallback
+    if eval_bridge {
+        // An eval class that extends a compiled one keeps the parent's class id, so the
+        // table below would select the parent's method. The bridge owns that dispatch.
+        abi::emit_eval_object_has_to_string(emitter, "x1");
+        emitter.instruction("cbnz x0, __rt_sprintf_mixed_string_eval");         // run the eval class's own or inherited conversion
+        emitter.instruction("ldr x1, [sp, #8]");                                // reload the native receiver after the bridge probe
+    }
     emitter.instruction("mov x0, x1");                                          // keep the borrowed object as the method receiver
     emitter.instruction("ldr x11, [x0]");                                       // load the object's dense runtime class id
     emitter.instruction("tbnz x11, #63, __rt_sprintf_mixed_string_eval");       // synthetic negative ids belong to eval
@@ -473,6 +480,14 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
     emitter.label("__rt_sprintf_mixed_string_object_x64");
     emitter.instruction("mov QWORD PTR [rbp - 104], 6");                        // normalize erased objects to the object tag
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // preserve receiver for eval fallback
+    if eval_bridge {
+        // An eval class that extends a compiled one keeps the parent's class id, so the
+        // table below would select the parent's method. The bridge owns that dispatch.
+        abi::emit_eval_object_has_to_string(emitter, "rdi");
+        emitter.instruction("test rax, rax");                                   // does an eval class provide this object's conversion?
+        emitter.instruction("jnz __rt_sprintf_mixed_string_eval_x64");          // run the eval class's own or inherited conversion
+        emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                   // reload the native receiver after the bridge probe
+    }
     emitter.instruction("mov r8, QWORD PTR [rdi]");                             // load the object's dense runtime class id
     emitter.instruction("test r8, r8");                                         // reject synthetic negative class ids
     emitter.instruction("js __rt_sprintf_mixed_string_eval_x64");               // synthetic ids belong to eval

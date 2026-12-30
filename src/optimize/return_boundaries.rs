@@ -137,7 +137,9 @@ impl ReturnBoundaryFacts {
                 functions.and_then(|functions| functions.result_type(name.as_str())))
                 .or_else(|| crate::builtins::registry::lookup(name.as_str())
                     .filter(|def| matches!(def.spec.semantics.result_type,
-                        crate::builtins::semantics::BuiltinResultType::Declared))
+                        crate::builtins::semantics::BuiltinResultType::Declared)
+                        // A checker hook validates the arguments; `strlen` still returns `int`.
+                        || def.name == "strlen")
                     .map(|def| def.return_type.clone())).unwrap_or(PhpType::Mixed),
             ExprKind::MethodCall { object, method, .. } =>
                 effects::instance_method_result_type(object, method).unwrap_or(PhpType::Mixed),

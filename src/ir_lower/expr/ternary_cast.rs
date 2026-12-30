@@ -114,6 +114,12 @@ pub(super) fn lower_cast(ctx: &mut LoweringContext<'_, '_>, target: &CastType, i
         return lower_array_cast(ctx, inner, expr);
     }
     let value = lower_expr(ctx, inner);
+    if matches!((target, &inner.kind), (CastType::Int, ExprKind::Variable(name))
+        if ctx.implicit_int_local.as_ref() == Some(name))
+    {
+        return ctx.emit_value(Op::Cast, vec![value.value], Some(Immediate::ImplicitIntCast),
+            PhpType::Int, Op::Cast.default_effects(), Some(expr.span));
+    }
     lower_scalar_cast_value(ctx, target, value, expr)
 }
 
@@ -198,12 +204,17 @@ pub(super) fn lower_scalar_cast_value(
     };
     let source_type = ctx.builder.value_php_type(value.value);
     let php_type = cast_php_type(target, &source_type);
+    let effects = if matches!(target, CastType::String) {
+        Op::string_cast_effects(&source_type)
+    } else {
+        Op::Cast.default_effects()
+    };
     let result = ctx.emit_value(
         Op::Cast,
         vec![value.value],
         Some(Immediate::CastTarget(value_ir_type(&php_type))),
         php_type,
-        Op::Cast.default_effects(),
+        effects,
         Some(expr.span),
     );
     if matches!(target, CastType::String) {

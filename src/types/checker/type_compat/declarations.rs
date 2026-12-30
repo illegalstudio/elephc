@@ -290,6 +290,7 @@ impl Checker {
         can_widen_local: bool,
         layout_contract: bool,
         context: &str,
+        descriptor_invocation: bool,
     ) -> Result<(), CompileError> {
         if matches!(expected_ty.codegen_repr(), PhpType::Mixed | PhpType::Object(_))
             && self.is_native_selection_reference_argument(arg, env)?
@@ -322,13 +323,15 @@ impl Checker {
             && !property_runtime_guard
             && self.by_ref_argument_uses_mixed_or_hash_storage(&storage_ty, arg, env)?
         {
-            return Err(CompileError::new(
-                arg.span,
-                &format!(
+            let message = if expected_ty.codegen_repr() == PhpType::TaggedScalar {
+                by_ref_storage_recovery(context, expected_ty)
+            } else {
+                format!(
                     "{} cannot bind typed by-reference storage from a mixed or hash-backed value; declare the parameter as mixed or pass a concrete indexed array element",
                     context
-                ),
-            ));
+                )
+            };
+            return Err(CompileError::new(arg.span, &message));
         }
         // A declared-type array/object/float local bound to a nullable parameter of its own
         // kind keeps its typed slot: the call writes the boxed cell back and verifies its kind.
@@ -393,6 +396,25 @@ impl Checker {
         {
             return Ok(());
         }
+        // A local already bound to a `?int &$v` parameter keeps that 16-byte tagged cell. A later
+        // by-reference parameter with boxed `Mixed` storage reads one word as a box pointer, a
+        // different cell shape, so the two bindings cannot share the frame slot. PHP would simply
+        // rebind the variable; elephc would have to move it to a fresh slot mid-call.
+        if expected_ty.codegen_repr() == PhpType::Mixed
+            && storage_ty.codegen_repr() == PhpType::TaggedScalar
+            && matches!(&by_ref_storage_place(arg).kind, ExprKind::Variable(name)
+                if self.tagged_reference_locals.contains(name.as_str()))
+        {
+            return Err(CompileError::new(
+                arg.span,
+                &format!(
+                    "{} expects boxed mixed storage, but the variable was bound to a `?int &$v` \
+                     parameter and holds that nullable-integer cell. Pass a separate variable to \
+                     one of the by-reference parameters",
+                    context
+                ),
+            ));
+        }
         if requires_by_ref_boxed_storage(expected_ty)
             && !supports_by_ref_boxed_storage(&storage_ty)
         {
@@ -406,6 +428,54 @@ impl Checker {
                 return Ok(());
             }
             if expected_ty.codegen_repr() == PhpType::Mixed && can_widen_local {
+                return Ok(());
+            }
+            // A `?int` parameter's cell is one inline tagged `{payload, tag}` pair, and a whole
+            // ordinary local holding an int can take that layout in place: lowering widens the
+            // frame slot at the call boundary and converts the current value, exactly as
+            // `?int $v = 5` does at its declaration, so the callee may write either member back
+            // through the reference. PHP checks the parameter's declared type at the boundary,
+            // not the caller variable's storage, which is why a concrete local is a valid
+            // argument here.
+            //
+            // Exclusions, each because the frame slot cannot become the tagged cell at this
+            // call: the marked mixed-storage locals are boxed for the WHOLE body (the pre-scan
+            // boxed them) even where the flow type here is a concrete int; a `foreach` key is a
+            // boxed `Mixed` cell at runtime regardless of the source array's key type; a
+            // descriptor dispatch (`call_user_func_array`) invokes through a runtime signature
+            // and has no call boundary at which lowering could widen the slot. A bool local is
+            // refused too: PHP coerces it at the bind only when the callee's write-back decides
+            // the final type, and the promotion does not convert the value.
+            if expected_ty.codegen_repr() == PhpType::TaggedScalar
+                && can_widen_local
+                && matches!(&by_ref_storage_place(arg).kind, ExprKind::Variable(name)
+                    if !self.mixed_storage_locals.contains(name.as_str())
+                        && !self.foreach_key_locals.contains(name.as_str()))
+                && matches!(storage_ty.codegen_repr(), PhpType::Int)
+            {
+                if let ExprKind::Variable(name) = &by_ref_storage_place(arg).kind {
+                    let place_span = by_ref_storage_place(arg).span;
+                    // A descriptor dispatch invokes through a runtime signature: there is no
+                    // call boundary at which lowering could widen the caller's slot to the
+                    // parameter's tagged cell, so the invoker can only fatal at run time.
+                    if descriptor_invocation {
+                        return Err(CompileError::new(
+                            arg.span,
+                            &format!(
+                                "{context} cannot bind ${name} through callable descriptor \
+                                 dispatch: the invoker has no call boundary at which the variable's \
+                                 slot could become the `?int` cell. Call the target directly, or \
+                                 declare the variable `?int ${name}`"
+                            ),
+                        ));
+                    }
+                    self.tagged_reference_locals.insert(name.clone());
+                    self.tagged_ref_call_arg_spans.insert(place_span);
+                    // The loop-read refusal is validated when the enclosing loop finishes its
+                    // body: the loop stabilizer may check this very call before the loop frame
+                    // opens, so the acceptance itself cannot see the frame's reads yet.
+                    self.record_tagged_ref_accept(name, place_span);
+                }
                 return Ok(());
             }
             // A property-backed reference cannot be passed as the property's concrete cell to a
@@ -459,12 +529,12 @@ impl Checker {
             {
                 return Ok(());
             }
+            // A `?int` parameter's cell is the inline nullable-integer pair, so the recovery is a
+            // concrete int the caller can initialize (or a declared `?int $v`); naming the
+            // mixed/union storage the other parameters need would not compile here.
             return Err(CompileError::new(
                 arg.span,
-                &format!(
-                    "{} requires a variable with mixed/union/nullable storage when passed by reference",
-                    context
-                ),
+                &by_ref_storage_recovery(context, expected_ty),
             ));
         }
         // Rule 3, the mirror of rule 1: a parameter whose declared type is a CONCRETE scalar
@@ -616,6 +686,32 @@ impl Checker {
             .codegen_repr() == PhpType::TaggedScalar
     }
 
+    /// Returns whether a later store may re-bind a tagged by-reference local to a fresh slot.
+    ///
+    /// Such a local's frame slot is the caller's storage for a `?int &$v` callee: it must stay the
+    /// 16-byte tagged cell for the rest of the body. A later store of any other storage class (an
+    /// `int|float` arithmetic result, a string, an array) therefore cannot widen that slot; it
+    /// mints a fresh one at a recorded retype site, which the `mixed &$x` promotion does not need
+    /// because every storage class widens into a boxed `Mixed` cell.
+    ///
+    /// Only a frame-private name qualifies. An explicit `=&` alias, a by-reference capture, a
+    /// global, a static, a declared local and a parameter all keep the old binding reachable by
+    /// another name or by the ABI, so re-binding would lose a write or corrupt an entry value.
+    pub(crate) fn tagged_reference_local_is_rebindable(&self, name: &str) -> bool {
+        self.tagged_reference_locals.contains(name)
+            && self.local_conditional_depth == 0
+            && !self.body_contains_eval
+            && !self.ref_assign_aliased_locals.contains(name)
+            && !self.by_ref_captured_locals.contains(name)
+            && !self.boxed_ref_aliased_locals.contains(name)
+            && !self.active_globals.contains(name)
+            && !self.static_local_names.contains(name)
+            && !self.typed_local_names.contains_key(name)
+            && !self.local_parameter_names.contains(name)
+            && !self.name_is_seeded_program_storage(name)
+            && !self.top_level_binding_is_program_global(name)
+    }
+
     /// Returns whether a by-reference call may give one ordinary local canonical Mixed storage.
     pub(crate) fn by_ref_argument_can_widen_local_to_mixed(&self, arg: &Expr) -> bool {
         let mut arg = arg;
@@ -734,6 +830,19 @@ impl Checker {
         self.require_compatible_arg_type(expected_ty, &default_ty, span, context)
     }
 
+    /// Returns whether an object default can only be judged once every class-like schema exists:
+    /// the declared type is an object, or a union naming one (`?Stringable`, `string|I`).
+    pub(crate) fn object_default_needs_schemas(expected_ty: &PhpType, default_ty: &PhpType) -> bool {
+        let names_object = match expected_ty {
+            PhpType::Object(_) => true,
+            PhpType::Union(members) => {
+                members.iter().any(|member| matches!(member, PhpType::Object(_)))
+            }
+            _ => false,
+        };
+        names_object && matches!(default_ty, PhpType::Object(_))
+    }
+
     /// Validates a declaration default while class-like schema metadata is still being built.
     /// Object-to-object checks are deferred because inheritance and interface relationships are
     /// incomplete during this phase; every other type pair is validated immediately.
@@ -761,8 +870,7 @@ impl Checker {
         }
         if let Some(default_expr) = default_expr {
             let default_ty = self.declaration_default_type(default_expr);
-            if matches!(expected_ty, PhpType::Object(_)) && matches!(default_ty, PhpType::Object(_))
-            {
+            if Self::object_default_needs_schemas(expected_ty, &default_ty) {
                 return Ok(());
             }
         }
@@ -1031,6 +1139,28 @@ fn by_ref_storage_place(arg: &Expr) -> &Expr {
 /// Returns true when a by-reference parameter can write values that need boxed or nullable storage.
 fn requires_by_ref_boxed_storage(ty: &PhpType) -> bool {
     matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::TaggedScalar)
+}
+
+/// Returns the recovery the boxed-storage refusal prints for `expected_ty`.
+///
+/// A `?int` parameter's cell is the inline nullable-integer pair, so its satisfiable spellings
+/// are a concrete int or a declared `?int $v`; naming the mixed/union storage the other
+/// parameters need would not compile for it.
+fn by_ref_storage_recovery(context: &str, expected_ty: &PhpType) -> String {
+    if expected_ty.codegen_repr() == PhpType::TaggedScalar {
+        format!(
+            "{} needs a variable holding an int or null: a `?int` by-reference parameter shares \
+             the caller's storage, and this value cannot become that nullable-integer cell. \
+             Initialize the variable with an int (for example `$v = 0`), declare it `?int $v`, \
+             or declare the parameter `mixed &$p`",
+            context
+        )
+    } else {
+        format!(
+            "{} requires a variable with mixed/union/nullable storage when passed by reference",
+            context
+        )
+    }
 }
 
 /// Returns true when an argument variable's storage can accept boxed or nullable writebacks.

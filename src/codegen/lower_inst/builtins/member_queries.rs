@@ -572,7 +572,9 @@ pub(in crate::codegen::lower_inst) fn static_method_string_is_callable(
         return false;
     };
     let method_key = php_symbol_key(method_name);
-    if !class_info.static_methods.contains_key(&method_key) {
+    if !class_info.static_methods.contains_key(&method_key)
+        || class_info.abstract_static_methods.contains(&method_key)
+    {
         return false;
     }
     class_info.static_method_visibilities.get(&method_key) == Some(&Visibility::Public)

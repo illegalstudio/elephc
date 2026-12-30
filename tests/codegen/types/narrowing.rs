@@ -1119,3 +1119,147 @@ echo before(1), after(1), passed(1), aliased(1), "\n";
     );
     assert_eq!(out, "okokokok\n");
 }
+
+/// A nullable property read after an `if` must stay after the branch. Tail-sinking a copy into
+/// the arm that did not assign the object lowers `prop_get` on a `Void` receiver and aborts the
+/// backend; left after the branch, the read observes the joined `C|null` (#2699).
+#[test]
+fn test_nullable_property_read_after_if_stays_after_the_branch() {
+    let out = compile_and_run(
+        r#"<?php
+class MaybeProp { public int $n = 1; }
+
+function read_prop(bool $flag): void {
+    $c = null;
+    if ($flag) {
+        $c = new MaybeProp();
+    }
+    echo $c->n;
+}
+
+function read_dynamic(bool $flag, string $property): void {
+    $c = null;
+    if ($flag) {
+        $c = new MaybeProp();
+    }
+    echo $c->$property;
+}
+
+read_prop(true);
+echo "|";
+read_prop(false);
+echo "|";
+read_dynamic(true, "n");
+echo "|";
+read_dynamic(false, "n");
+echo "|\n";
+"#,
+    );
+    assert_eq!(out, "1||1||\n");
+}
+
+/// The mirror of the #2699 shape: the local STARTS as an object and a branch sets it to `null`.
+/// A null store into an object-typed local must widen it to `C|null`; it was absorbed by
+/// `merged_assignment_type`, which hid the null from the post-`if` join, so no nullable-read
+/// site was recorded and DCE tail-sank the read into the null arm (`prop_get for receiver PHP
+/// type Void`). Left after the branch, the read observes the joined `C|null` and matches PHP.
+#[test]
+fn test_nullable_property_read_after_if_when_a_branch_nulls_the_object() {
+    let out = compile_and_run(
+        r#"<?php
+class MaybeProp { public int $n = 1; }
+
+function read_nulled(bool $flag): void {
+    $c = new MaybeProp();
+    if ($flag) {
+        $c = null;
+    }
+    var_dump($c->n);
+}
+
+function read_nulled_else(bool $flag): void {
+    $c = new MaybeProp();
+    if ($flag) {
+        $c = null;
+    } else {
+        $c = new MaybeProp();
+    }
+    var_dump($c->n);
+}
+
+function read_nulled_switch(int $k): void {
+    $c = new MaybeProp();
+    switch ($k) {
+        case 0: $c = null; break;
+        case 1: $c = new MaybeProp(); break;
+    }
+    var_dump($c->n);
+}
+
+function read_nulled_param(MaybeProp $c, bool $flag): void {
+    if ($flag) {
+        $c = null;
+    }
+    var_dump($c->n);
+}
+
+read_nulled(true);
+read_nulled(false);
+read_nulled_else(true);
+read_nulled_else(false);
+read_nulled_switch(0);
+read_nulled_switch(1);
+read_nulled_switch(2);
+read_nulled_param(new MaybeProp(), true);
+read_nulled_param(new MaybeProp(), false);
+"#,
+    );
+    assert_eq!(out, "NULL\nint(1)\nNULL\nint(1)\nNULL\nint(1)\nint(1)\nNULL\nint(1)\n");
+}
+
+/// `return $c->n;` after an `if`, on both nullable shapes and with a declared `?int` return.
+/// The DCE veto keeps the return after the branch; the joined local is boxed, so the read
+/// result arrives as a boxed `Mixed` while the return slot is the inline `TaggedScalar`.
+/// `lower_runtime_call` now unboxes it through `coerce_loaded_value_to_tagged_scalar` (the
+/// helper the `Return` terminator and every other consumer use) instead of aborting with
+/// `runtime_call from PHP type Mixed to PHP type TaggedScalar` (#2699, `return` shape).
+#[test]
+fn test_nullable_property_read_return_after_if() {
+    let out = compile_and_run(
+        r#"<?php
+class MaybeProp { public int $n = 1; }
+
+function return_prop(bool $flag) {
+    $c = null;
+    if ($flag) {
+        $c = new MaybeProp();
+    }
+    return $c->n;
+}
+
+function return_nulled(bool $flag) {
+    $c = new MaybeProp();
+    if ($flag) {
+        $c = null;
+    }
+    return $c->n;
+}
+
+function return_typed(bool $flag): ?int {
+    $c = null;
+    if ($flag) {
+        $c = new MaybeProp();
+    }
+    return $c->n;
+}
+
+var_dump(return_prop(true));
+var_dump(return_prop(false));
+var_dump(return_nulled(true));
+var_dump(return_nulled(false));
+var_dump(return_typed(true));
+var_dump(return_typed(false));
+"#,
+    );
+    assert_eq!(out, "int(1)\nNULL\nNULL\nint(1)\nint(1)\nNULL\n");
+}

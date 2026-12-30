@@ -17,10 +17,14 @@
 //! - Both symbols come from `crate::names::static_local_symbol()` /
 //!   `static_local_init_symbol()`, which encode the (function, variable) pair injectively.
 //!   Building them by string concatenation merged unrelated statics onto one cell.
+//! - A `StaticLocalCell` slot stores the address of a managed reference cell instead of the
+//!   value. The symbol owns one reference to the cell for the life of the process (or `--web`
+//!   request), and each call binds the PHP name to the cell, so `&$static`, by-reference
+//!   arguments and captures, and `unset($static)` act on it like on any PHP reference.
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
-use crate::ir::{Instruction, LocalSlot, LocalSlotId, ValueId};
+use crate::ir::{Instruction, LocalKind, LocalSlot, LocalSlotId, ValueId};
 use crate::types::PhpType;
 
 use super::super::context::FunctionContext;
@@ -33,6 +37,7 @@ struct StaticLocalSlot {
     php_type: PhpType,
     symbol: String,
     init_symbol: String,
+    is_ref_cell: bool,
 }
 
 /// Lowers a static-local read into the current result register(s).
@@ -161,7 +166,12 @@ pub(super) fn lower_init_static_local(ctx: &mut FunctionContext<'_>, inst: &Inst
         crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
     }
     let store_ty = slot.php_type.codegen_repr();
-    abi::emit_store_result_to_symbol(ctx.emitter, &slot.symbol, &store_ty, false);
+    if slot.is_ref_cell {
+        emit_move_result_into_new_ref_cell(ctx, &store_ty);
+        abi::emit_store_reg_to_symbol(ctx.emitter, abi::int_result_reg(ctx.emitter), &slot.symbol, 0);
+    } else {
+        abi::emit_store_result_to_symbol(ctx.emitter, &slot.symbol, &store_ty, false);
+    }
     clear_static_local_high_word_if_needed(ctx, &slot);
     abi::emit_jump(ctx.emitter, &done_label);
     // Lowering only evaluates the initializer while the marker is clear, but a recursive call
@@ -171,6 +181,41 @@ pub(super) fn lower_init_static_local(ctx: &mut FunctionContext<'_>, inst: &Inst
     super::ownership::release_value_if_owned(ctx, value)?;
     ctx.emitter.label(&done_label);
     Ok(())
+}
+
+/// Lowers the address of the managed reference cell a static local's storage owns.
+pub(super) fn lower_load_static_local_ref_cell(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let slot = resolve_static_local_slot(ctx, inst)?;
+    if !slot.is_ref_cell {
+        return Err(CodegenIrError::invalid_module(
+            "load_static_local_ref_cell requires a static-local cell slot",
+        ));
+    }
+    let result = inst.result.ok_or_else(|| {
+        CodegenIrError::invalid_module("load_static_local_ref_cell missing result value")
+    })?;
+    abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), &slot.symbol, 0);
+    ctx.store_result_value(result)
+}
+
+/// Moves the owned value in the result registers into a new managed reference cell, whose
+/// address replaces it in the integer result register.
+fn emit_move_result_into_new_ref_cell(ctx: &mut FunctionContext<'_>, ty: &PhpType) {
+    abi::emit_push_result_value(ctx.emitter, ty);
+    abi::emit_load_int_immediate(
+        ctx.emitter,
+        abi::int_arg_reg_name(ctx.emitter.target, 0),
+        crate::codegen_support::runtime::reference_cells::payload_tag(ty),
+    );
+    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
+    let cell_reg = abi::symbol_scratch_reg(ctx.emitter);
+    abi::emit_reg_move(ctx.emitter, cell_reg, abi::int_result_reg(ctx.emitter));
+    super::core_closures::pop_result_value(ctx, ty);
+    super::core_closures::store_current_result_to_ref_cell(ctx, cell_reg, ty);
+    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), cell_reg);
 }
 
 /// Resolves a local-slot immediate into static-local symbol metadata.
@@ -184,6 +229,7 @@ fn resolve_static_local_slot(
         CodegenIrError::invalid_module(format!("{} static local is missing a source name", inst.op.name()))
     })?;
     let php_type = local.php_type.codegen_repr();
+    let is_ref_cell = local.kind == LocalKind::StaticLocalCell;
     let symbol = crate::names::static_local_symbol(&ctx.function.name, &name);
     let init_symbol = crate::names::static_local_init_symbol(&ctx.function.name, &name);
     ctx.data.add_comm(symbol.clone(), 16);
@@ -195,12 +241,14 @@ fn resolve_static_local_slot(
         symbol: symbol.clone(),
         init_symbol: init_symbol.clone(),
         php_type: php_type.clone(),
+        is_ref_cell,
     });
     Ok(StaticLocalSlot {
         name,
         php_type,
         symbol,
         init_symbol,
+        is_ref_cell,
     })
 }
 
@@ -261,14 +309,21 @@ fn static_local_value_type_matches(value_ty: &PhpType, slot_ty: &PhpType) -> boo
         return true;
     }
     // PHP coercive mode: Mixed (from checked arithmetic) can be narrowed to Int,
-    // and Int/Bool/Void/Float can be boxed to Mixed for init.
+    // and scalars, objects and arrays can be boxed into a Mixed slot.
     if matches!(slot_ty, PhpType::Int) && matches!(value_ty, PhpType::Mixed) {
         return true;
     }
     if matches!(slot_ty, PhpType::Mixed)
         && matches!(
             value_ty,
-            PhpType::Int | PhpType::Bool | PhpType::Void | PhpType::Float | PhpType::Pointer(_) | PhpType::Object(_)
+            PhpType::Int
+                | PhpType::Bool
+                | PhpType::Void
+                | PhpType::Float
+                | PhpType::Pointer(_)
+                | PhpType::Object(_)
+                | PhpType::Array(_)
+                | PhpType::AssocArray { .. }
         )
     {
         return true;
@@ -286,7 +341,7 @@ fn static_local_value_type_matches(value_ty: &PhpType, slot_ty: &PhpType) -> boo
 
 /// Clears the unused second word for non-string static-local storage.
 fn clear_static_local_high_word_if_needed(ctx: &mut FunctionContext<'_>, slot: &StaticLocalSlot) {
-    if !matches!(slot.php_type.codegen_repr(), PhpType::Str | PhpType::TaggedScalar) {
+    if slot.is_ref_cell || !matches!(slot.php_type.codegen_repr(), PhpType::Str | PhpType::TaggedScalar) {
         abi::emit_store_zero_to_symbol(ctx.emitter, &slot.symbol, 8);
     }
 }

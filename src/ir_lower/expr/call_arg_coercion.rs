@@ -81,6 +81,9 @@ pub(super) fn lower_arg_with_signature(
     let value = lower_signature_argument(ctx, sig, index, arg);
     if sig.ref_params.get(index).copied().unwrap_or(false) {
         root_reference_value_view(ctx, value, arg.span);
+        if let Some((param, param_ty)) = sig.params.get(index) {
+            ctx.record_typed_reference_binding(value, arg, param, param_ty);
+        }
     }
     value
 }
@@ -351,6 +354,7 @@ fn lower_signature_argument(
     }
     guard_boxed_object_reference_argument(ctx, sig, index, place_arg);
     promote_boxed_reference_local_argument(ctx, sig, index, place_arg);
+    promote_tagged_reference_local_argument(ctx, sig, index, place_arg);
     promote_reference_return_local_argument(ctx, sig, index, place_arg);
     // A property by-reference rewrite stages `$temp = <place>` as the argument so the read
     // happens at this argument's source position. Execute that assignment now, then pass the
@@ -764,6 +768,62 @@ fn promote_boxed_reference_local_argument(
 
         ctx.promote_local_mixed_ref_cell(name, Some(arg.span));
     }
+}
+
+/// Gives a whole local the inline nullable tagged cell a `?int &$v` parameter binds.
+///
+/// `?int`'s EIR storage is one `{payload, tag}` pair, while a concrete int local keeps its
+/// value in a raw word. The callee reads and writes through the caller's storage with the
+/// tagged layout, so the slot must be widened before its address is taken. The checker accepts
+/// this only for an ordinary local (`can_widen_local`), which is the same set lowering may
+/// relabel; a declared, aliased, global or static local keeps its storage and is refused there.
+fn promote_tagged_reference_local_argument(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    arg: &Expr,
+) {
+    if !sig.ref_params.get(index).copied().unwrap_or(false) {
+        return;
+    }
+    let Some((_, param_ty)) = sig.params.get(index) else {
+        return;
+    };
+    if param_ty.codegen_repr() != PhpType::TaggedScalar {
+        return;
+    }
+    let ExprKind::Variable(name) = &arg.kind else {
+        return;
+    };
+    let current = ctx.local_type(name);
+    if current.codegen_repr() == PhpType::TaggedScalar {
+        // An earlier binding (or a declared `?int` local) already holds the parameter's cell.
+        return;
+    }
+    if !matches!(
+        current.codegen_repr(),
+        PhpType::Int | PhpType::Void | PhpType::Never
+    ) || !ctx.local_can_own_reference_cell(name)
+    {
+        // Fail closed rather than pass a mismatched slot to the callee: the callee writes a
+        // 16-byte tagged pair through this address, so a slot that is neither the parameter's
+        // tagged cell nor a concrete int local this call could widen (a `foreach` key's boxed
+        // `Mixed` cell, a pre-boxed local, ...) would be memory corruption, not a diagnostic.
+        // A ref-bound local keeps its established reference-cell handling instead.
+        if !ctx.is_ref_bound_local(name) {
+            crate::ir_lower::diagnostics::refuse(
+                arg.span,
+                &format!(
+                    "cannot bind ${name} to the `?int` by-reference parameter: its storage is \
+                     neither the parameter's nullable-integer cell nor a concrete int local \
+                     this call could widen. Declare the variable `?int ${name}`, initialize it \
+                     with an int (for example `${name} = 0`), or declare the parameter `mixed &$p`"
+                ),
+            );
+        }
+        return;
+    }
+    ctx.promote_local_tagged_ref_storage(name, param_ty);
 }
 
 /// Applies the selected constructor's storage contract after dynamic class dispatch.
@@ -1189,7 +1249,7 @@ fn param_error_text(
         return (prefix, " given".to_string());
     }
     // PHP's "called in" names the line where the call starts, not the argument's line.
-    let line = ctx.call_site_span.map_or(span.line, |call| call.line);
+    let line = ctx.call_site_span.unwrap_or(span).reported_line();
     (prefix, format!(" given, called in {source} on line {line}"))
 }
 
@@ -1279,7 +1339,7 @@ fn emit_reference_object_param_guard(
             let source = ctx.source_path().unwrap_or("unknown").to_string();
             crate::ir_lower::expr::guard_reference_argument_value(
                 ctx, &callable, index + 1, &sig.params[index].0, local, &declared,
-                &format!(", called in {source} on line {}", span.line),
+                &format!(", called in {source} on line {}", span.reported_line()),
             );
             return;
         }
@@ -1621,7 +1681,7 @@ pub(super) fn unbox_array_param_storage(
 /// unboxed as a list VIEW and handed to `Op::ArrayToHash`, which reads the runtime heap kind:
 /// a hash is passed through as it is, a list is rebuilt. Either way the result owns one
 /// reference, taken over from the unbox.
-fn unbox_hash_param_storage(
+pub(super) fn unbox_hash_param_storage(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
     param_ty: PhpType,
@@ -1750,6 +1810,44 @@ pub(super) fn check_boxed_slot_object_param(
     );
 }
 
+/// Checks the boxed unpack slot bound to a parameter that is neither class-like nor a plain
+/// scalar at its turn among the in-order checks: a scalar union (`int|string`, `?int`), and for
+/// a `user_callee` an `iterable` or a `callable`. The slot keeps owning the value, also when the
+/// check throws.
+///
+/// A callee checks a `callable` again on entry, but only after the caller's other checks. An
+/// `iterable` is unboxed to a raw pointer below, so nothing after this could refuse a scalar.
+pub(super) fn check_boxed_slot_union_param(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    index: usize,
+    value: LoweredValue,
+    user_callee: bool,
+    span: Span,
+) {
+    if user_callee && sig.declared_params.get(index).copied().unwrap_or(false) {
+        let param_ty = sig.params[index].1.clone();
+        if let Some(boundary) = crate::types::object_boundary::iterable_param_boundary(&param_ty) {
+            let (prefix, suffix) = object_param_error_parts(ctx, sig, index, &param_ty, span);
+            crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
+                ctx, value, &boundary, prefix, &suffix, false, span,
+            );
+            return;
+        }
+        let callable = match &param_ty {
+            PhpType::DeclaredCallable => true,
+            PhpType::Union(members) => members.contains(&PhpType::DeclaredCallable),
+            _ => false,
+        };
+        if callable {
+            let (prefix, suffix) = param_error_text(ctx, sig, index, &param_ty, span);
+            super::guard_declared_callable_value(ctx, value, &param_ty, prefix, &suffix, span);
+            return;
+        }
+    }
+    guard_union_argument(ctx, sig, index, value, &Expr::new(ExprKind::Null, span));
+}
+
 /// Emits the `instanceof` test of [`guard_union_object_param`] and its refusal, leaving the
 /// builder in the accepting block; returns the (boxed) value tested. With `release`, an owned
 /// value is released before the refusal throws.
@@ -1823,7 +1921,7 @@ fn emit_object_param_check(
         param_name,
         if bare_object { "object" } else { class_name }
     );
-    let suffix = format!(" given, called in {} on line {}", source, arg.span.line);
+    let suffix = format!(" given, called in {} on line {}", source, arg.span.reported_line());
     let given = match given {
         Some(text) => Expr::new(ExprKind::StringLiteral(text.to_string()), arg.span),
         None => super::enum_argument_guards::runtime_debug_type(arg, arg.span),
@@ -2035,7 +2133,7 @@ fn guard_union_argument(
     let suffix = format!(
         " given, called in {} on line {}",
         ctx.source_path().unwrap_or("unknown"),
-        arg.span.line
+        arg.span.reported_line()
     );
     // The message names the value's runtime type, not a statically guessed union member.
     crate::ir_lower::object_boundary_checks::throw_object_boundary_error(
@@ -2412,19 +2510,15 @@ pub(super) fn coerce_operands_to_params_with_checks(
         let Some((_, param_ty)) = sig.params.get(index) else {
             continue;
         };
+        let already_checked = sources.and_then(|sources| sources.get(index))
+            .is_some_and(|source| matches!(source, GuardSource::Checked));
+        if !already_checked {
+            let lowered = lowered_value_from_id(ctx, operands[index]);
+            operands[index] = guard_union_argument(
+                ctx, sig, index, lowered, &Expr::new(ExprKind::Null, guard_span),
+            ).value;
+        }
         let value = operands[index];
-        let guarded = guard_union_argument(
-            ctx,
-            sig,
-            index,
-            LoweredValue {
-                value,
-                ir_type: ctx.builder.value_type(value),
-            },
-            &Expr::new(ExprKind::Null, guard_span),
-        );
-        operands[index] = guarded.value;
-        let value = guarded.value;
         if let Some(check) = object_checks.iter().find(|check| check.index == index
             && (!check.callable || check_callables))
         {

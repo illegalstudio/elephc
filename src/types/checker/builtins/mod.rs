@@ -20,7 +20,8 @@ mod language_constructs;
 pub(crate) mod spl;
 
 pub(crate) use arg_type_checks::{
-    is_non_numeric_string_literal, reject_hooked_arg_type, reject_hooked_array_args_at_string_params,
+    is_non_numeric_string_literal, reject_hooked_arg_type, reject_numeric_param_literals,
+    reject_numeric_param_literals_at, reject_hooked_array_args_at_string_params,
 };
 
 use crate::errors::CompileError;
@@ -38,7 +39,7 @@ pub(crate) use catalog::{
 #[cfg(test)]
 pub(crate) use catalog::is_php_visible_builtin_function;
 pub(crate) use callables::{
-    array_element_type, array_filter_callback_arg_types, array_key_type,
+    array_element_type, array_filter_callback_arg_types, array_key_type, hash_view_of_exact_array,
     callback_supports_complex_descriptor_env, check_array_callback_builtin_call,
     check_array_walk_callback_builtin_call,
     check_call_user_func, check_call_user_func_array, check_forward_static_call,
@@ -160,6 +161,11 @@ impl Checker {
         // run before argument normalization so the hidden builtin's signature is
         // never applied to the call.
         if catalog::strict_php_hidden_builtin(&builtin_key) {
+            return Ok(None);
+        }
+        // A compiler-only builtin named in PHP source is no builtin at all: fall through to
+        // the undefined-function diagnostic (`Checker::can_name_function_at`).
+        if span.is_from_source() && catalog::compiler_only_builtin(&builtin_key) {
             return Ok(None);
         }
         let is_lazy_construct = matches!(builtin_key.as_str(), "isset" | "unset");
@@ -318,6 +324,7 @@ impl Checker {
                         self.require_boxed_by_ref_storage(
                             &output, &actual, arg, env, can_widen_local, false,
                             &format!("Builtin '{}'", name),
+                            false,
                         )?;
                         self.record_boxed_reference_output(arg, &output, &actual, span, env, false)?;
                     }

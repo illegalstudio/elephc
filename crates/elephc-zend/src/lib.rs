@@ -95,6 +95,8 @@ pub mod constants;
 pub mod startup;
 #[cfg(feature = "engine")]
 pub mod host;
+/// Critical sections an execution timeout waits for.
+pub mod interruptions;
 #[cfg(feature = "engine")]
 pub mod describe;
 #[cfg(feature = "engine")]

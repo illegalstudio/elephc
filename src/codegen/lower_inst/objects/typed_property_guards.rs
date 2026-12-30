@@ -170,6 +170,67 @@ pub(super) fn emit_uninitialized_owned_ref_property_guard(
     ctx.emitter.label(&initialized_label);
 }
 
+/// Prepares an uninitialized typed property for a by-reference fetch of its cell.
+///
+/// PHP initializes a nullable property to null when a reference to it is taken, and raises an
+/// `Error` for any other type. The cell pointer in the integer result register survives.
+pub(super) fn emit_reference_fetch_initialization(
+    ctx: &mut FunctionContext<'_>,
+    slot: &PropertySlot,
+    cell_reg: &str,
+) {
+    let initialized_label = ctx.next_label("ref_fetch_prop_initialized");
+    let marker_reg = abi::secondary_scratch_reg(ctx.emitter);
+    let sentinel_reg = abi::tertiary_scratch_reg(ctx.emitter);
+    abi::emit_load_from_address(ctx.emitter, marker_reg, cell_reg, 0);
+    abi::emit_load_int_immediate(
+        ctx.emitter,
+        sentinel_reg,
+        UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
+    );
+    let branch = match ctx.emitter.target.arch {
+        Arch::AArch64 => "b.ne",
+        Arch::X86_64 => "jne",
+    };
+    ctx.emitter.instruction(&format!("cmp {}, {}", marker_reg, sentinel_reg));  // compare the cell payload against the uninitialized sentinel
+    ctx.emitter.instruction(&format!("{} {}", branch, initialized_label));      // publish the cell unchanged once the property has a value
+    let storage = slot.php_type.codegen_repr();
+    let becomes_null = storage == PhpType::TaggedScalar
+        || (storage == PhpType::Mixed
+            && crate::types::checker::Checker::declared_type_accepts_null(&slot.php_type));
+    if becomes_null {
+        // -- a nullable property becomes null before its cell is shared --
+        abi::emit_push_reg(ctx.emitter, cell_reg);
+        if storage == PhpType::TaggedScalar {
+            crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
+        } else {
+            emit_boxed_null(ctx);
+        }
+        let address_reg = abi::symbol_scratch_reg(ctx.emitter);
+        abi::emit_pop_reg(ctx.emitter, address_reg);
+        abi::emit_store_to_address(
+            ctx.emitter,
+            abi::int_result_reg(ctx.emitter),
+            address_reg,
+            0,
+        );
+        if storage == PhpType::TaggedScalar {
+            let tag_reg = crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter);
+            abi::emit_store_to_address(ctx.emitter, tag_reg, address_reg, 8);
+        }
+        abi::emit_reg_move(ctx.emitter, cell_reg, address_reg);
+    } else {
+        super::super::exceptions::emit_error(
+            ctx,
+            &format!(
+                "Cannot access uninitialized non-nullable property {}::${} by reference",
+                slot.class_name, slot.property
+            ),
+        );
+    }
+    ctx.emitter.label(&initialized_label);
+}
+
 /// Compares a typed instance-property marker with the uninitialized sentinel.
 pub(super) fn emit_typed_property_initialized_bool(
     ctx: &mut FunctionContext<'_>,

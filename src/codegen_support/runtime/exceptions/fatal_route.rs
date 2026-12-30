@@ -13,7 +13,8 @@
 //!   output layer (stdout, or the `--web` response body), `stderr` writes it to fd 2, `0` prints
 //!   nothing. `_rt_display_errors` already holds that mode (compile-time `--ini`, runtime `ini_set`).
 //! - `_rt_fatal_route` is the per-report translation read by `__rt_stdout_write`: 0 normal output
-//!   path, 1 discard, 2 raw stderr. The report writers keep calling `__rt_stdout_write`, so this
+//!   path, 1 discard, 2 raw stderr, 3 raw stderr whose first write still carries the
+//!   stdout-form leading newline (php-src's stderr form starts at `Fatal error:`). The report writers keep calling `__rt_stdout_write`, so this
 //!   file never changes how a report's text or location is produced.
 //! - Both helpers are leaves that clobber only caller-saved scratch registers (`x9`/`x10`,
 //!   `r10`/`r11`), so they can run before the reports have built any frame.
@@ -25,7 +26,8 @@ use crate::codegen_support::abi;
 /// Emits `__rt_fatal_route_enable` and `__rt_fatal_raw_write` for the target architecture.
 ///
 /// `__rt_fatal_route_enable` translates `_rt_display_errors` into `_rt_fatal_route`
-/// (0 -> discard, 2 -> stderr, anything else -> the normal output layer).
+/// (0 -> discard, 2 -> stderr with the leading newline still pending (route 3), anything else ->
+/// the normal output layer).
 /// `__rt_fatal_raw_write` writes `x1`/`rsi` (pointer) and `x2`/`rdx` (length) to the stream
 /// the same mode selects, or nothing when display_errors is off.
 pub fn emit_fatal_route(emitter: &mut Emitter) {
@@ -40,7 +42,7 @@ pub fn emit_fatal_route(emitter: &mut Emitter) {
     emitter.instruction("mov x9, #0");                                          // route 0 = ordinary output layer (display_errors=1)
     emitter.instruction("cmp x10, #2");                                         // does php send the fatal to stderr?
     emitter.instruction("b.ne 1f");                                             // other modes are decided below
-    emitter.instruction("mov x9, #2");                                          // route 2 = raw stderr write
+    emitter.instruction("mov x9, #3");                                          // route 3 = raw stderr write, first byte newline dropped
     emitter.instruction("b 2f");                                                // publish the stderr route
     emitter.label("1");
     emitter.instruction("cbnz x10, 2f");                                        // display_errors=1 keeps the ordinary route
@@ -71,7 +73,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("xor r11d, r11d");                                      // route 0 = ordinary output layer (display_errors=1)
     emitter.instruction("cmp r10, 2");                                          // does php send the fatal to stderr?
     emitter.instruction("jne 1f");                                              // other modes are decided below
-    emitter.instruction("mov r11d, 2");                                         // route 2 = raw stderr write
+    emitter.instruction("mov r11d, 3");                                         // route 3 = raw stderr write, first byte newline dropped
     emitter.instruction("jmp 2f");                                              // publish the stderr route
     emitter.label("1");
     emitter.instruction("test r10, r10");                                       // display_errors=0 prints nothing
