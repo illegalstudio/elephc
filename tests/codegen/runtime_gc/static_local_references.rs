@@ -326,3 +326,83 @@ function g() { static $n = 0; $o = new O; $n = &$o->p; $n .= "!"; return $o->p; 
         assert!(error.contains(expected), "expected `{expected}` in: {error}");
     }
 }
+
+
+
+/// A declared container return checks the runtime tag of a referenced static's cell: a write
+/// through an object-property alias that replaces the array with a string throws PHP's return
+/// TypeError at the `return` (#3327).
+#[test]
+fn test_container_return_checks_runtime_tag_of_referenced_static() {
+    assert_output(
+        r#"class Box { public $v; }
+function f(): array {
+    static $a = [];
+    $b = new Box;
+    $b->v = &$a;
+    $b->v = "oops";
+    return $a;
+}
+try { f(); echo "reached\n"; } catch (TypeError $e) { echo "T:", $e->getMessage(), "\n"; }
+function ok(): array {
+    static $a = [1, 2];
+    $b = new Box;
+    $b->v = &$a;
+    return $a;
+}
+var_dump(ok());"#,
+        r#"T:f(): Return value must be of type array, string returned
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  int(2)
+}
+"#,
+    );
+}
+
+/// The same runtime check covers replacement through an array-element alias, a nullable
+/// container return, and an iterable return.
+#[test]
+fn test_container_return_check_covers_element_alias_nullable_iterable() {
+    assert_output(
+        r#"function viaElement(): array {
+    static $a = [];
+    $arr = [&$a];
+    $arr[0] = "oops";
+    return $a;
+}
+try { viaElement(); echo "reached\n"; } catch (TypeError $e) { echo "T:", $e->getMessage(), "\n"; }
+class Box2 { public $v; }
+function nullableOk(): ?array {
+    static $a = [];
+    $b = new Box2;
+    $b->v = &$a;
+    $b->v = null;
+    return $a;
+}
+var_dump(nullableOk());
+function badNullable(): ?array {
+    static $a = [];
+    $b = new Box2;
+    $b->v = &$a;
+    $b->v = 5;
+    return $a;
+}
+try { badNullable(); echo "reached\n"; } catch (TypeError $e) { echo "T:", $e->getMessage(), "\n"; }
+function iter(): iterable {
+    static $a = [];
+    $b = new Box2;
+    $b->v = &$a;
+    $b->v = 42;
+    return $a;
+}
+try { iter(); echo "reached\n"; } catch (TypeError $e) { echo "T:", $e->getMessage(), "\n"; }"#,
+        r#"T:viaElement(): Return value must be of type array, string returned
+NULL
+T:badNullable(): Return value must be of type ?array, int returned
+T:iter(): Return value must be of type Traversable|array, int returned
+"#,
+    );
+}

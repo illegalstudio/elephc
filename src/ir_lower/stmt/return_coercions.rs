@@ -32,6 +32,15 @@ pub(super) fn coerce_to_return_type(
         ScalarReturnGuard::Converted(converted) => return converted,
         ScalarReturnGuard::Checked(value) => value,
     };
+    // A referenced static's cell holds a boxed `mixed` whatever its initializer declared, so
+    // when the checker saw a container type but the value is boxed at run time, a declared
+    // container return must check the runtime tag instead of trusting the static type: a write
+    // through an alias (property, local reference, by-reference argument, array element) can
+    // replace the array with a string, and PHP throws the return TypeError at the `return`
+    // (#3327).
+    if let Some(value) = guard_declared_container_return(ctx, value, span) {
+        return value;
+    }
     if let Some(value) = coerce_container_to_return_type(ctx, value, span) {
         return value;
     }
@@ -168,6 +177,100 @@ fn guard_declared_scalar_return(
         }
         None => ScalarReturnGuard::Checked(value),
     }
+}
+
+/// Checks a boxed value whose checker type was a container against a declared container return.
+///
+/// A referenced static keeps its initializer's container type in the checker but stores a boxed
+/// `mixed` cell at run time, so `return $a;` from an `: array` function is statically accepted
+/// while the cell may hold any other tag after a write through an alias. The runtime tag is
+/// checked here, and a mismatch throws PHP's
+/// `f(): Return value must be of type array, string returned` at the `return` (#3327).
+///
+/// Returns `None` when no runtime check applies, leaving the ordinary coercion to continue.
+fn guard_declared_container_return(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Option<Span>,
+) -> Option<LoweredValue> {
+    if !ctx.return_type_is_declared || !matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed)) {
+        return None;
+    }
+    let declared = ctx.return_php_type.clone();
+    // `array` arrives as a union of both container layouts; `?array` adds the null member.
+    let mut nullable = false;
+    let mut iterable = false;
+    match &declared {
+        PhpType::Array(_) | PhpType::AssocArray { .. } => {}
+        PhpType::Iterable => iterable = true,
+        PhpType::Union(members) => {
+            for member in members {
+                match member {
+                    PhpType::Void | PhpType::Never => nullable = true,
+                    PhpType::Array(_) | PhpType::AssocArray { .. } => {}
+                    PhpType::Iterable => iterable = true,
+                    _ => return None,
+                }
+            }
+        }
+        _ => return None,
+    }
+    let predicate = if iterable {
+        crate::ir::PhpTypePredicate::Iterable
+    } else {
+        crate::ir::PhpTypePredicate::Array
+    };
+    // The boxed-Mixed return storage short-circuits the rest of the coercion; other declared
+    // storages (e.g. `iterable`'s own heap kind) still run their ordinary conversion below.
+    let boxed_return = matches!(ctx.return_type, IrType::Heap(IrHeapKind::Mixed));
+    if nullable {
+        // A nullable container return also accepts the boxed null tag.
+        let initialized = ctx.initialized_slots_snapshot();
+        let accepted = ctx.builder.create_named_block("return.container.nullable.accepted", vec![]);
+        let rest = ctx.builder.create_named_block("return.container.nullable.rest", vec![]);
+        let is_null = ctx.emit_value(Op::IsNull, vec![value.value], None, PhpType::Bool,
+            Op::IsNull.default_effects(), span);
+        ctx.builder.terminate(Terminator::CondBr { cond: is_null.value,
+            then_target: accepted, then_args: vec![], else_target: rest, else_args: vec![] });
+        ctx.builder.position_at_end(rest);
+        guard_declared_container_return_predicate(ctx, value, span, &declared, predicate);
+        // Close the inner accept block with a jump to the shared accept block.
+        ctx.builder.terminate(Terminator::Br { target: accepted, args: vec![] });
+        ctx.builder.position_at_end(accepted);
+        ctx.restore_initialized_slots(initialized);
+        return boxed_return.then_some(value);
+    }
+    guard_declared_container_return_predicate(ctx, value, span, &declared, predicate);
+    boxed_return.then_some(value)
+}
+
+/// Emits the accept/reject runtime check for one declared container return over a boxed value.
+fn guard_declared_container_return_predicate(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Option<Span>,
+    declared: &PhpType,
+    predicate: crate::ir::PhpTypePredicate,
+) {
+    let initialized = ctx.initialized_slots_snapshot();
+    let accepted = ctx.builder.create_named_block("return.container.runtime.accepted", vec![]);
+    let rejected = ctx.builder.create_named_block("return.container.runtime.rejected", vec![]);
+    let matches = ctx.emit_value(Op::TypePredicate, vec![value.value],
+        Some(Immediate::TypePredicate(predicate)), PhpType::Bool,
+        Op::TypePredicate.default_effects(), span);
+    ctx.builder.terminate(Terminator::CondBr { cond: matches.value,
+        then_target: accepted, then_args: vec![], else_target: rejected, else_args: vec![] });
+    ctx.builder.position_at_end(rejected);
+    let callable = crate::ir_lower::object_boundaries::callable_label(ctx);
+    let prefix = crate::parser::ast::Expr::string_lit(format!(
+        "{callable}(): Return value must be of type {}, ",
+        crate::types::diagnostic_names::php_type_name(declared)
+    ));
+    crate::ir_lower::object_boundary_checks::throw_object_boundary_error(
+        ctx, value, prefix, " returned", false, span.unwrap_or_else(Span::dummy),
+    );
+    ctx.builder.position_at_end(accepted);
+    ctx.restore_initialized_slots(initialized);
 }
 
 /// Coerces a heap value to the declared heap return storage through the runtime boundary.
