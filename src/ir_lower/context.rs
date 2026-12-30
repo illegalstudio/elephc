@@ -3212,14 +3212,19 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         let previous_slot = self.local_slots.get(name).copied();
         let previous_type = self.local_type(name);
         // The static-local store has no string-to-`Mixed` conversion: a string payload has to be
-        // copied into the cell, so box it here, where the source's owner is known. The boxed
+        // copied into the cell, so box it here, where the source's owner is known. An array is
+        // boxed too: a later `$s[] = 1` writes through the static's cell, while a load typed as the
+        // array would hand it an unboxed copy whose changes are never stored back. The boxed
         // static then follows the ordinary `Mixed` store, which retains the cell.
-        let boxes_static_string = self.local_kinds.get(name) == Some(&LocalKind::StaticLocal)
-            && self.builder.value_php_type(value.value).codegen_repr() == PhpType::Str
+        let boxes_static_payload = self.local_kinds.get(name) == Some(&LocalKind::StaticLocal)
+            && matches!(
+                self.builder.value_php_type(value.value).codegen_repr(),
+                PhpType::Str | PhpType::Array(_) | PhpType::AssocArray { .. }
+            )
             && previous_slot.is_some_and(|slot| {
                 self.builder.local_php_type(slot).codegen_repr() == PhpType::Mixed
             });
-        let (value, php_type) = if boxes_static_string {
+        let (value, php_type) = if boxes_static_payload {
             (self.box_value_as_mixed(value, PhpType::Mixed, span), PhpType::Mixed)
         } else {
             (value, php_type)

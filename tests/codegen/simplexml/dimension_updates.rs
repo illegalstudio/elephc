@@ -423,3 +423,25 @@ restore_error_handler();
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
     assert!(!out.stderr.contains("Warning:") && !out.stderr.contains("Notice:"), "{}", out.stderr);
 }
+
+/// A `static` local declared without an initializer is boxed, so a native counter can replace the
+/// object it holds with a number, and the next call reads that number back.
+#[test]
+fn test_simplexml_counter_on_null_static_local() {
+    if skip_without_xml_native("test_simplexml_counter_on_null_static_local") { return; }
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function bump(): void {
+    static $xml;
+    $xml = new SimpleXMLElement('<r>2</r>'); ++$xml; var_dump($xml); $xml--; var_dump($xml);
+}
+bump(); bump();
+function last() {
+    static $xml = null;
+    $r = $xml; $xml = new SimpleXMLElement('<r>5</r>'); $xml++; return $r;
+}
+var_dump(last(), last());
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "int(3)\nint(2)\nint(3)\nint(2)\nNULL\nint(6)\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

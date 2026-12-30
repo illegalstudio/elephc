@@ -445,6 +445,25 @@ counter(); // 2
 The initializer is optional: `static $x;` declares the variable with an
 implicit `null` initial value, exactly like `static $x = null;`.
 
+A `static` declared with `null` reads as `mixed`, so it can hold a value that is created on the first
+call:
+
+```php
+<?php
+function config(string $key): string {
+    static $values = null;
+    if ($values === null) {
+        $values = ["env" => "prod"];
+    }
+    return $values[$key] ?? "none";
+}
+echo config("env"); // prod
+```
+
+Array functions that modify their argument in place, such as `sort()` and `array_pop()`, are not
+supported directly on a `static` local. Call them in a function that takes the value as an `array`
+parameter and returns it, and store the result back.
+
 ## Pass by reference
 
 ```php

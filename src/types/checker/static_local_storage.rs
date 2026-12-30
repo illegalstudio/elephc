@@ -14,8 +14,10 @@
 //!   call reads at the declaration is the one an EARLIER call stored further down. The type of
 //!   that read is only known once the whole body was walked, hence the repeated walk.
 //! - A contract only widens (scalar, then `int|float`, then `mixed`), which bounds the repetition.
-//! - Null and empty-array initializers already get boxed storage in
-//!   `ir_lower::stmt::declarations::lower_static_var`; arrays and objects keep their own rules.
+//! - A null initializer names no type for later stores, and `ir_lower::stmt::declarations::
+//!   lower_static_var` always boxes it, so it reads as `mixed` from the declaration on. Tracking
+//!   its stores would miss `$s[] = 1` and by-reference arguments, which leave the environment null.
+//! - Empty-array initializers are boxed there too; arrays and objects keep their own rules.
 
 use crate::types::{loop_storage_scope_is_within, PhpType, TypeEnv};
 
@@ -23,9 +25,24 @@ use super::Checker;
 
 impl Checker {
     /// Registers a `static` declaration and returns the type its storage holds at that point:
-    /// the initializer's type, or the wider contract an earlier walk of this body recorded.
-    pub(crate) fn declare_static_local_storage(&mut self, name: &str, init_ty: PhpType) -> PhpType {
-        self.static_local_contracts.remove(name);
+    /// the initializer's type, the wider contract an earlier walk of this body recorded, or `mixed`
+    /// for a null initializer.
+    ///
+    /// `rebinds` says the name was already bound when the statement was reached. A null static
+    /// that takes over a parameter or another variable keeps its null type: lowering reuses that
+    /// variable's slot, so a `mixed` read there would return the value the static replaced. A
+    /// declaration a loop reaches again is already a static of this body and rebinds nothing.
+    pub(crate) fn declare_static_local_storage(
+        &mut self,
+        name: &str,
+        init_ty: PhpType,
+        rebinds: bool,
+    ) -> PhpType {
+        let redeclared = self.static_local_contracts.remove(name).is_some();
+        if init_ty == PhpType::Void && (redeclared || !rebinds) {
+            self.static_local_contracts.insert(name.to_string(), PhpType::Mixed);
+            return PhpType::Mixed;
+        }
         if !is_scalar_storage(&init_ty) {
             return init_ty;
         }

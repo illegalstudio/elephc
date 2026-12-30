@@ -368,7 +368,7 @@ decides instead: the value is the declared type at the write, or
 `check_array_assign` reports `cannot store … into $map declared as …`. Appends
 keep their widening rule.
 
-### Scalar defaults of `static` locals and untyped properties
+### Scalar and null defaults of `static` locals and untyped properties
 
 PHP declares no type for a `static` local or an untyped property, so a scalar default does not
 constrain later values. The inferred storage keeps the default's raw scalar only while every stored
@@ -382,6 +382,9 @@ value fits it unchanged (`Checker::type_contains_values`, which does not count P
   records the wider contract (`int|float` or `mixed`) and the body is walked again until no contract
   widens, so reads above the store see it too. `CheckResult::widened_static_locals` tells EIR lowering
   to box the static from its initializer.
+- A `static` local initialized with `null`, or with nothing, names no type for later stores and is
+  always boxed. It reads as `mixed` from its declaration, so
+  `static $s = null; if ($s === null) { $s = new Service(); }` sees what an earlier call stored.
 
 An inferred return type depends on that storage. `function rd(P $p) { return $p->i; }` can be walked
 before the store that widens `P::$i`, so `src/types/checker/storage_readers.rs` records the type of

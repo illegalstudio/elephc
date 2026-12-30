@@ -2038,6 +2038,7 @@ pub(super) fn check_static_var(
     init: &Expr,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
+    let rebinds = env.contains_key(name);
     // A `static` local's storage outlives the call, so its binding is never killable — record
     // it before inference so an erroring initializer still marks the name.
     checker.record_loop_binding_end(name);
@@ -2052,7 +2053,7 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
-    let ty = checker.declare_static_local_storage(name, ty);
+    let ty = checker.declare_static_local_storage(name, ty, rebinds);
     env.insert(name.to_string(), ty);
     Ok(())
 }
