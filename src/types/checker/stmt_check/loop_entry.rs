@@ -211,7 +211,7 @@ pub(super) fn stabilize_loop_storage(
     let contracts = analysis.contracts;
     // A value of another type that an earlier walk of this body saw stored reaches the reads of
     // the next iteration.
-    let boxed_stores = checker.apply_loop_mixed_entries(loop_span, &snapshot, &|name| narrowed.contains(name), &contracts);
+    let (boxed_stores, overflows) = checker.apply_loop_mixed_entries(loop_span, &snapshot, &|name| narrowed.contains(name), &contracts);
     // An update-only binding can be read by a later iteration before this source position.
     // Preserve the existing for-header visibility without applying its writes out of order.
     if let Some(update) = update {
@@ -246,6 +246,22 @@ pub(super) fn stabilize_loop_storage(
     }
     for name in &boxed_stores { env.insert(name.clone(), PhpType::Mixed); }
     recorded.boxed_stores.extend(boxed_stores);
+    // Overflow only changes what the reads are typed: lowering keeps the promoted float itself.
+    let overflowed = super::super::loop_overflow::overflowed_reads(
+        overflows, condition, env, &mut |bound, head| {
+            checker.member_receiver_analysis_scopes.push((
+                checker.current_function.clone(), checker.current_loop_storage_scope.clone(),
+            ));
+            let bound_type = checker.infer_type(bound, head).ok();
+            let _ = checker.member_receiver_analysis_scopes.pop();
+            bound_type
+        },
+    );
+    for name in overflowed {
+        if env.get(&name) == Some(&PhpType::Int) {
+            env.insert(name, PhpType::Union(vec![PhpType::Int, PhpType::Float]));
+        }
+    }
 }
 
 
@@ -264,7 +280,7 @@ pub(super) fn prepare_for_update_reads(checker: &mut Checker, update: Option<&St
             && !checker.has_fixed_tagged_reference_storage(name, env)
             && checker.declared_scalar_binding(name, env) != Some(PhpType::Int)
         {
-            checker.record_integer_step(name, Some(&PhpType::Int));
+            checker.record_overflowable_counter(name);
             env.insert(name.to_string(), PhpType::Union(vec![PhpType::Int, PhpType::Float]));
         }
     }

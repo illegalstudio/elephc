@@ -407,7 +407,9 @@ fn check_assign_value_type(
             checker.record_null_store(name);
         }
         let current = env.get(name).unwrap_or(&ty);
-        checker.record_scalar_store(name, &ty, stored_scalar, previous_view.as_ref(), current);
+        checker.record_scalar_store(
+            name, Some(value), &ty, stored_scalar, previous_view.as_ref(), current,
+        );
     }
     merged.map(|()| ty)
 }

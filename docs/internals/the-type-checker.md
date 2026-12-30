@@ -372,13 +372,22 @@ listed in `LoopStorageContract::boxed_stores`, not in the contracts, and EIR low
 where it boxes `null_stores`: after it judged the closure calls of the loop, which prove an
 argument numeric from the raw entry.
 
-Integer arithmetic counts as an `int` store, although it is typed `mixed` because it may
+Integer arithmetic counts as an `int` store here, although it is typed `mixed` because it may
 overflow to a float: counting loops keep their raw storage. That includes reading such a
 result back through a local and calling a closure that only returns arithmetic on its
 parameters. A `float` operand makes the result a float without any overflow, so
-`$x = $x + 1.5` boxes an integer `$x`. The remaining gap is an integer local that overflows
-in one iteration and is read above the store in a later one: a `return $x` there still
-returns an `int`.
+`$x = $x + 1.5` boxes an integer `$x`.
+
+An overflow changes the type of the reads instead. In
+`for (…) { if ($i == 1) { return $x; } $x = $x * $b; }` the loop head types `$x` as
+`int|float`, and that is not a storage contract: EIR lowering finds the slots that carry a
+promoted float by itself (`src/ir_lower/numeric_storage.rs`). The body check logs where each
+store may overflow, past `PHP_INT_MAX` or past `PHP_INT_MIN`, and
+`src/types/checker/loop_overflow.rs` keeps the `int` of a counter whose condition is false for
+every float it can overflow to. `while ($i < $n) { … $i++; }` is such a loop when `$n` is an
+`int`; it is not when the body also decrements `$i`, when `$n` may be a float, or for
+`$i <= $n`, because PHP compares `2^63 <= PHP_INT_MAX` as floats and finds it true. A literal
+limit is accepted for `<=` and `>=` too.
 
 A keyed write does not widen the value payload of a local **declared**
 `array<K, V>` with a concrete `V`. The fixed point runs before the body's guards

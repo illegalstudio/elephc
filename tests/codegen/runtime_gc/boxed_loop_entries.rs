@@ -12,7 +12,7 @@
 use crate::support::*;
 
 /// Asserts the output of a program and that it releases every heap block.
-fn assert_clean(source: &str, expected: &str) {
+pub(super) fn assert_clean(source: &str, expected: &str) {
     let out = compile_and_run_with_heap_debug(source);
     assert!(out.success, "program failed: {}", out.stderr);
     assert_eq!(out.stdout, expected, "wrong output for: {source}");

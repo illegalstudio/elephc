@@ -13,7 +13,8 @@
 //! - Integer arithmetic is typed `mixed` as well, because it may overflow to a float. Boxing for it
 //!   would cost every counting loop its raw storage, so such a value counts as the int it nearly
 //!   always is, also when it is read back through a local or returned by a closure that only does
-//!   such arithmetic. A float operand makes the result a float without any overflow, so that counts.
+//!   such arithmetic. `loop_overflow` types the reads of such a local instead. A float operand
+//!   makes the result a float without any overflow, so that counts.
 //! - The body was already checked against the raw scalar when the store is found, so the whole
 //!   body is walked again. Entries of a scope only grow between walks, which bounds that.
 
@@ -24,6 +25,7 @@ use crate::span::Span;
 use crate::types::{loop_storage_scope_is_within, PhpType, TypeEnv};
 
 use super::loop_flow::LoopEvent;
+use super::loop_overflow::OverflowDirections;
 use super::Checker;
 
 /// One local to type `mixed` at a loop head: `(function-like scope, loop span, local)`.
@@ -34,6 +36,8 @@ type LoopMixedEntry = (String, Span, String);
 pub(crate) struct LoopMixedEntries {
     /// Locals a loop head types `mixed`. It grows until the last walk of the scope.
     entries: HashSet<LoopMixedEntry>,
+    /// Integer locals that arithmetic in the loop may overflow. It grows like `entries`.
+    overflows: HashMap<LoopMixedEntry, OverflowDirections>,
     /// The type of each local that entered a loop being checked as a raw scalar, keyed by
     /// `(scope, loop span)` and removed when the loop's check ends.
     raw: HashMap<(String, Span), HashMap<String, PhpType>>,
@@ -82,6 +86,10 @@ impl LoopMixedEntries {
     /// Counts what the walks of the bodies whose scope `includes` accepts found.
     fn found_in(&self, includes: impl Fn(&str) -> bool) -> usize {
         self.entries.iter().filter(|(scope, _, _)| includes(scope)).count()
+            + self.overflows.iter()
+                .filter(|((scope, _, _), _)| includes(scope))
+                .map(|(_, directions)| directions.count())
+                .sum::<usize>()
             + self.locals.iter().chain(&self.callees)
                 .filter(|((scope, _), sources)| includes(scope) && sources.is_both())
                 .count()
@@ -255,7 +263,7 @@ impl Checker {
         self.loop_mixed.callees.entry(key).or_default().add(arithmetic);
     }
 
-    /// Records a completed store of a value typed `ty` into local `name`, which held `previous`
+    /// Records a completed store of `value`, typed `ty`, into local `name`, which held `previous`
     /// before and is typed `current` now. `scalar` is the answer of
     /// [`Self::classify_stored_scalar`].
     ///
@@ -264,6 +272,7 @@ impl Checker {
     pub(super) fn record_scalar_store(
         &mut self,
         name: &str,
+        value: Option<&Expr>,
         ty: &PhpType,
         scalar: StoredScalar,
         previous: Option<&PhpType>,
@@ -273,6 +282,10 @@ impl Checker {
             return;
         }
         self.loop_event_log.push(LoopEvent::ScalarStore(name.to_string(), stored_type(scalar, ty)));
+        if scalar == StoredScalar::Int && needs_boxed_cell(ty) {
+            let directions = OverflowDirections::of_store(name, value);
+            self.loop_event_log.push(LoopEvent::OverflowStore(name.to_string(), directions));
+        }
         if needs_boxed_cell(current) {
             self.record_boxed_source(name, scalar == StoredScalar::Int, previous);
         }
@@ -280,13 +293,24 @@ impl Checker {
 
     /// Records a foreach or `list()` binding of a value typed `ty` into local `name`.
     pub(super) fn record_bound_scalar_store(&mut self, name: &str, ty: &PhpType) {
-        self.record_scalar_store(name, ty, scalar_of_type(ty), None, ty);
+        self.record_scalar_store(name, None, ty, scalar_of_type(ty), None, ty);
     }
 
-    /// Records that `++` or `--` may make the integer local `name`, typed `previous`, a float.
-    pub(super) fn record_integer_step(&mut self, name: &str, previous: Option<&PhpType>) {
+    /// Records that `++`, or `--` unless `up`, may make the integer local `name`, typed `previous`,
+    /// a float.
+    pub(super) fn record_integer_step(&mut self, name: &str, previous: Option<&PhpType>, up: bool) {
         if !self.walks_loop_speculatively() {
+            self.loop_event_log
+                .push(LoopEvent::OverflowStore(name.to_string(), OverflowDirections::step(up)));
             self.record_boxed_source(name, true, previous);
+        }
+    }
+
+    /// Records that the update of a `for` loop, which is checked after the body that reads the
+    /// integer local `name`, may make it a float.
+    pub(super) fn record_overflowable_counter(&mut self, name: &str) {
+        if !self.walks_loop_speculatively() {
+            self.record_boxed_source(name, true, Some(&PhpType::Int));
         }
     }
 
@@ -312,8 +336,8 @@ impl Checker {
     }
 
     /// Returns the locals recorded for the loop at `loop_span`, which its head types `mixed`, and
-    /// remembers which other locals enter it as a raw scalar that `is_narrowed` does not report
-    /// and `contracts` does not list.
+    /// the integer locals that arithmetic in it may overflow. Also remembers which other locals
+    /// enter it as a raw scalar that `is_narrowed` does not report and `contracts` does not list.
     ///
     /// A guard-narrowed local is left out because its storage already has room for other values.
     /// So is one whose storage something outside this flow shares, or whose type is declared.
@@ -323,10 +347,11 @@ impl Checker {
         entry: &TypeEnv,
         is_narrowed: &dyn Fn(&str) -> bool,
         contracts: &[(String, PhpType)],
-    ) -> HashSet<String> {
+    ) -> (HashSet<String>, Vec<(String, OverflowDirections)>) {
         let scope = self.current_loop_storage_scope.clone();
         let mut raw = HashMap::new();
         let mut recorded = HashSet::new();
+        let mut overflows = Vec::new();
         for (name, ty) in entry {
             let is_raw_scalar = matches!(
                 ty,
@@ -340,14 +365,18 @@ impl Checker {
             {
                 continue;
             }
-            if self.loop_mixed.entries.contains(&(scope.clone(), loop_span, name.clone())) {
+            let key = (scope.clone(), loop_span, name.clone());
+            if self.loop_mixed.entries.contains(&key) {
                 recorded.insert(name.clone());
             } else {
+                if let Some(directions) = self.loop_mixed.overflows.get(&key) {
+                    overflows.push((name.clone(), *directions));
+                }
                 raw.insert(name.clone(), ty.codegen_repr());
             }
         }
         self.loop_mixed.raw.insert((scope, loop_span), raw);
-        recorded
+        (recorded, overflows)
     }
 
     /// Records the raw scalar entries of the loop at `loop_span` that a store logged since
@@ -360,6 +389,12 @@ impl Checker {
         }
         let start = marker.min(self.loop_event_log.len());
         for event in &self.loop_event_log[start..] {
+            if let LoopEvent::OverflowStore(name, directions) = event {
+                if raw.get(name) == Some(&PhpType::Int) {
+                    let key = (scope.clone(), loop_span, name.clone());
+                    self.loop_mixed.overflows.entry(key).or_default().add(*directions);
+                }
+            }
             if let LoopEvent::ScalarStore(name, stored) = event {
                 if raw.get(name).is_some_and(|entry| entry != stored) {
                     self.loop_mixed.entries.insert((scope.clone(), loop_span, name.clone()));
@@ -378,6 +413,7 @@ impl Checker {
     pub(super) fn forget_loop_mixed_entries(&mut self, scope: &str) {
         let outside = |walked: &str| !loop_storage_scope_is_within(walked, scope);
         self.loop_mixed.entries.retain(|(walked, _, _)| outside(walked));
+        self.loop_mixed.overflows.retain(|(walked, _, _), _| outside(walked));
         self.loop_mixed.locals.retain(|(walked, _), _| outside(walked));
         self.loop_mixed.callees.retain(|(walked, _), _| outside(walked));
     }

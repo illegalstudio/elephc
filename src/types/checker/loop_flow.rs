@@ -14,6 +14,7 @@ use crate::types::{PhpType, TypeEnv};
 use std::collections::HashSet;
 
 use super::inference::{ConditionalFlow, FlowSnapshot};
+use super::loop_overflow::OverflowDirections;
 use super::Checker;
 
 /// Accumulated states for one loop or switch target at its PHP break/continue depth.
@@ -38,12 +39,13 @@ pub(super) struct LoopFlowFrame {
 
 /// One entry of the body-wide loop event log: a variable read, an accepted `?int &$v` binding, or
 /// a completed store: of a value that may be `null`, or of any value with the type a raw scalar
-/// local would need to hold it.
+/// local would need to hold it, and of integer arithmetic with where it may overflow.
 pub(crate) enum LoopEvent {
     Read(String, Span),
     TaggedRefAccept(String, Span),
     NullStore(String),
     ScalarStore(String, PhpType),
+    OverflowStore(String, OverflowDirections),
 }
 
 /// Returns whether a stored value of flow type `ty` may be `null`.
@@ -129,7 +131,8 @@ impl Checker {
                         frame.tagged_ref_accepts.push((name.clone(), *span));
                     }
                 }
-                LoopEvent::NullStore(_) | LoopEvent::ScalarStore(..) => {}
+                LoopEvent::NullStore(_) | LoopEvent::ScalarStore(..)
+                | LoopEvent::OverflowStore(..) => {}
             }
         }
     }
@@ -163,7 +166,7 @@ impl Checker {
             .filter_map(|event| match event {
                 LoopEvent::NullStore(name) => Some(name.clone()),
                 LoopEvent::Read(..) | LoopEvent::TaggedRefAccept(..)
-                | LoopEvent::ScalarStore(..) => None,
+                | LoopEvent::ScalarStore(..) | LoopEvent::OverflowStore(..) => None,
             })
             .collect();
         if stored.is_empty() {

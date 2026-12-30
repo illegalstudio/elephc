@@ -42,6 +42,7 @@ pub(crate) mod constant_cycles;
 mod loop_storage;
 mod loop_flow;
 mod loop_mixed_entries;
+mod loop_overflow;
 mod finally_flow;
 mod function_names;
 mod loop_backedges;
