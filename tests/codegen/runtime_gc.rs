@@ -252,6 +252,8 @@ mod typed_reference_storage;
 mod returned_array_references;
 #[path = "runtime_gc/returned_hash_references.rs"]
 mod returned_hash_references;
+#[path = "runtime_gc/null_into_scalar_local.rs"]
+mod null_into_scalar_local;
 mod descriptor_callable_owners;
 mod descriptor_unpack_keys;
 mod descriptor_variadic_container;
