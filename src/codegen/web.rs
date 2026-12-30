@@ -443,7 +443,7 @@ mod handler_reset_tests {
     use super::*;
     use crate::codegen::platform::{AppleVariant, Platform, Target};
 
-    /// Preserves both web reset paths after the reviewed ownership and lifecycle fixes.
+    /// Preserves both web reset paths, including main's logger teardown after shutdown callbacks.
     #[test]
     fn memoir_storage_followup_preserves_web_assembly() {
         use sha2::{Digest, Sha256};

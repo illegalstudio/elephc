@@ -14,6 +14,27 @@ use crate::{abi, Emitter, Arch};
 
 /// Traverses resources through the same borrowed child ABI as eval objects.
 pub(crate) const RESOURCE_CHILDREN: &str = "__rt_gc_eval_resource_children";
+/// Runtime-installed hook whose absence makes final eval child release a no-op.
+const FINAL_RELEASE_CALLBACK: &str = "_elephc_eval_object_release_fn";
+
+/// Skips an absent eval hook while retaining bounded cleanup for every installed callback.
+/// The caller owns the pending exception slot and ignores the callback's caught flag.
+pub fn emit_guarded_final_release(
+    emitter: &mut impl Emitter, payload: &str, pending: usize, done: &str,
+) {
+    let scratch = if emitter.arch() == Arch::AArch64 { "x9" } else { "r10" };
+    abi::emit_load_symbol_to_reg(emitter, scratch, FINAL_RELEASE_CALLBACK, 0);
+    if emitter.arch() == Arch::AArch64 {
+        emitter.instruction(&format!("cbz {scratch}, {done}"));                 // no installed hook owns external object children
+    } else {
+        emitter.instruction(&format!("test {scratch}, {scratch}"));             // test registration without reading object or callback storage
+        emitter.instruction(&format!("jz {done}"));                             // avoid a protected boundary around an absent callback
+    }
+    crate::cleanup::invoke::emit_guarded_cleanup_call(
+        emitter, "__rt_eval_object_release_children", payload, pending,
+    );
+    emitter.label(done);
+}
 
 /// Emits optional eval object-edge traversal and final-release C-ABI helpers.
 pub fn emit_gc_eval_object_children(emitter: &mut impl Emitter) {
@@ -48,14 +69,14 @@ fn emit_resource_children(emitter: &mut impl Emitter) {
     crate::layout::emit_load_mixed_low(emitter, kind, owner);
     match emitter.arch() {
         Arch::AArch64 => {
-            emitter.instruction(&format!("tbnz {kind}, #63, {leaf}"));               // closed resource cells carry a negative inventory id
-            emitter.instruction(&format!("tbz {kind}, #62, {leaf}"));               // native resource payloads have no eval registration
-            emitter.instruction(&format!("orr {owner}, {owner}, #{tag:#x}"));        // encode a resource cell for the shared visitor
+            emitter.instruction(&format!("tbnz {kind}, #63, {leaf}"));          // closed resource cells carry a negative inventory id
+            emitter.instruction(&format!("tbz {kind}, #62, {leaf}"));           // native resource payloads have no eval registration
+            emitter.instruction(&format!("orr {owner}, {owner}, #{tag:#x}"));   // encode a resource cell for the shared visitor
         }
         Arch::X86_64 => {
-            emitter.instruction(&format!("shr {kind}, 62"));                       // isolate the sign and eval namespace bits
-            emitter.instruction(&format!("cmp {kind}, 1"));                        // require a positive payload in the eval namespace
-            emitter.instruction(&format!("jne {leaf}"));                           // closed and native resources have no eval children
+            emitter.instruction(&format!("shr {kind}, 62"));                    // isolate the sign and eval namespace bits
+            emitter.instruction(&format!("cmp {kind}, 1"));                     // require a positive payload in the eval namespace
+            emitter.instruction(&format!("jne {leaf}"));                        // closed and native resources have no eval children
             emitter.instruction(&format!("bts {owner}, {}", tag.trailing_zeros())); // encode a resource cell for the shared visitor
         }
     }
@@ -167,7 +188,7 @@ fn emit_final_release(emitter: &mut impl Emitter) {
     let callback = abi::secondary_scratch_reg(emitter);
     abi::emit_frame_prologue(emitter, 32);
     abi::store_at_offset(emitter, arg, 8);
-    abi::emit_load_symbol_to_reg(emitter, result, "_elephc_eval_object_release_fn", 0);
+    abi::emit_load_symbol_to_reg(emitter, result, FINAL_RELEASE_CALLBACK, 0);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_eval_object_release_children_done");
     emitter.instruction(&format!("mov {callback}, {result}"));                  // preserve the hook address while restoring its receiver argument
     abi::load_at_offset(emitter, arg, 8);

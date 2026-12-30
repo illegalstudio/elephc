@@ -634,7 +634,10 @@ fn exception_handlers_preserve_their_surviving_activation_on_all_targets() {
 #[test]
 fn executable_frames_publish_non_escaping_local_cleanup_on_all_targets() {
     let source = r#"<?php
-        class UnwindOwner { public int $value = 7; }
+        class UnwindOwner {
+            public int $value = 7;
+            public function __destruct() { throw new Exception("cleanup"); }
+        }
         function abort_owned_frame(Exception $error): void {
             $value = new UnwindOwner();
             echo $value->value;

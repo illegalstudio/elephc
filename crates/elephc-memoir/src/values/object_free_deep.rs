@@ -88,7 +88,11 @@ pub fn emit_object_free_deep(emitter: &mut impl Emitter, features: ValueFeatures
     emitter.instruction("b __rt_object_free_deep_resurrected");                 // keep the object and unwind only this cleanup frame
     emitter.label("__rt_object_free_deep_not_resurrected");
     emitter.instruction("ldr x0, [sp]");                                        // pass the object identity before any property payload is released
-    super::deep_cleanup::invoke(emitter, "__rt_eval_object_release_children", "x0");
+    let pending = super::deep_cleanup::pending_offset(emitter);
+    crate::gc_eval_object_children::emit_guarded_final_release(
+        emitter, "x0", pending,
+        "__rt_object_free_deep_eval_before_done",
+    );
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer after the destructor returns
     emitter.instruction("ldr w9, [x0, #-12]");                                  // inspect owners retained by PHP destruction
     emitter.instruction("and w10, w9, #0x7fffffff");                            // exclude the temporary destructor guard from ownership
@@ -101,7 +105,11 @@ pub fn emit_object_free_deep(emitter: &mut impl Emitter, features: ValueFeatures
     emitter.instruction("ldr x0, [sp]");                                        // pass the final object identity after resurrection was ruled out
     super::deep_cleanup::invoke(emitter, "__rt_weak_map_notify", "x0");
     emitter.instruction("ldr x0, [sp]");                                        // restore the key after observer callbacks
-    super::deep_cleanup::invoke(emitter, "__rt_eval_object_release_children", "x0");
+    let pending = super::deep_cleanup::pending_offset(emitter);
+    crate::gc_eval_object_children::emit_guarded_final_release(
+        emitter, "x0", pending,
+        "__rt_object_free_deep_eval_after_done",
+    );
     emitter.instruction("ldr x0, [sp]");                                        // restore the object pointer before property cleanup
 
     // -- incomplete objects own a persisted original class name plus a semantic
@@ -302,6 +310,7 @@ pub fn emit_object_free_deep(emitter: &mut impl Emitter, features: ValueFeatures
     emitter.instruction("b __rt_object_free_deep_next");                        // scalars and nulls need no cleanup
 
     emitter.label("__rt_object_free_deep_release_runtime");
+    emitter.instruction("cbz x14, __rt_object_free_deep_next");                 // a null child needs neither dispatch nor an exception boundary
     emitter.instruction("mov x0, x14");                                         // move the property payload pointer into the uniform release helper arg reg
     emitter.instruction("str x12, [sp, #24]");                                  // preserve the property index across the helper call
     super::deep_cleanup::invoke(emitter, "__rt_decref_any", "x0");
@@ -406,7 +415,11 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Valu
     emitter.instruction("jmp __rt_object_free_deep_resurrected_x");             // keep the object and unwind only this cleanup frame
     emitter.label("__rt_object_free_deep_not_resurrected_x");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the object identity through the C ABI
-    super::deep_cleanup::invoke(emitter, "__rt_eval_object_release_children", "rdi");
+    let pending = super::deep_cleanup::pending_offset(emitter);
+    crate::gc_eval_object_children::emit_guarded_final_release(
+        emitter, "rdi", pending,
+        "__rt_object_free_deep_eval_before_done",
+    );
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the object pointer after the destructor returns
     emitter.instruction("mov r10d, DWORD PTR [rax - 12]");                      // recover the receiver count after protected destruction
     emitter.instruction("and r10d, 0x7fffffff");                                // exclude the temporary destructor flag from remaining owners
@@ -418,7 +431,11 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Valu
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the final object identity after resurrection was ruled out
     super::deep_cleanup::invoke(emitter, "__rt_weak_map_notify", "rdi");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the key after observer callbacks
-    super::deep_cleanup::invoke(emitter, "__rt_eval_object_release_children", "rdi");
+    let pending = super::deep_cleanup::pending_offset(emitter);
+    crate::gc_eval_object_children::emit_guarded_final_release(
+        emitter, "rdi", pending,
+        "__rt_object_free_deep_eval_after_done",
+    );
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // restore the object pointer before property cleanup
 
     // -- incomplete objects own a persisted original class name plus a semantic
@@ -597,6 +614,8 @@ fn emit_object_free_deep_linux_x86_64(emitter: &mut impl Emitter, features: Valu
     emitter.instruction("jmp __rt_object_free_deep_next");                      // scalar, float, and null property slots need no heap cleanup
 
     emitter.label("__rt_object_free_deep_release_runtime");
+    emitter.instruction("test rax, rax");                                       // inspect only a child-owning property after descriptor dispatch
+    emitter.instruction("jz __rt_object_free_deep_next");                       // a null child cannot release storage or execute PHP
     super::deep_cleanup::invoke(emitter, "__rt_decref_any", "rax");
     emitter.instruction("jmp __rt_object_free_deep_next");                      // callable descriptors use a separate release helper
 

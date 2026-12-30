@@ -18,6 +18,28 @@ mod tests {
     use super::*;
     use crate::codegen_support::{platform::Target, RuntimeFeatures};
 
+    /// Only absent hooks skip the boundary; installed hooks keep their exception accumulation.
+    #[test]
+    fn absent_eval_release_hooks_skip_only_the_noop_boundary_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            for pic in [false, true] {
+                let target = Target::parse(name).unwrap();
+                let mut emitter = Emitter::new(target);
+                emitter.pic_data_refs = pic;
+                let payload = if target.arch == Arch::AArch64 { "x0" } else { "rdi" };
+                let pending = elephc_memoir::values::deep_cleanup::pending_offset(&emitter);
+                emit_guarded_final_release(&mut emitter, payload, pending, "eval_release_absent");
+                let asm = emitter.output();
+                let skip = if target.arch == Arch::AArch64 { "cbz x9, eval_release_absent" }
+                    else { "jz eval_release_absent" };
+                assert!(asm.find("_elephc_eval_object_release_fn").unwrap() < asm.find(skip).unwrap(), "{name}");
+                assert!(asm.find(skip).unwrap() < asm.find("__rt_cleanup_invoke").unwrap(), "{name}");
+                assert!(asm.contains("__rt_eval_object_release_children"), "{name}: preserve installed callbacks");
+                assert!(!asm.contains("_exc_value"), "{name}: absence must not change pending ownership");
+            }
+        }
+    }
+
     /// Every target traverses external edges in both GC phases and releases them after PHP destructors.
     #[test]
     fn eval_object_edges_cover_all_supported_collectors_and_release_paths() {

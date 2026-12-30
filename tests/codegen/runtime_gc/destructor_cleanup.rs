@@ -659,3 +659,35 @@ echo 'end|';
     assert_eq!(destructors, ["aot", "dynamic", "eval"], "{}", out.stdout);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Empty object slots own nothing while populated siblings still finish their throwing cleanup.
+#[test]
+fn test_core_empty_object_properties_keep_throwing_siblings_and_reference_owners() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class EmptyPropertyThrower {
+    function __destruct() { echo "throw|"; throw new Exception("child"); }
+}
+class EmptyPropertySibling {
+    function __destruct() { echo "sibling|"; }
+}
+class EmptyPropertyOwner {
+    public ?EmptyPropertyThrower $first = null;
+    public ?EmptyPropertySibling $last = null;
+    public ?string $text = null;
+    public ?array $items = null;
+    public mixed $value = null;
+    public int $zero = 0;
+    public mixed $alias = null;
+}
+$zero = 0;
+$owner = new EmptyPropertyOwner();
+$owner->alias =& $zero;
+$owner->first = new EmptyPropertyThrower();
+$owner->last = new EmptyPropertySibling();
+try { unset($owner); } catch (Exception $e) { echo "caught:", $e->getMessage(), "|"; }
+echo $zero;
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "throw|sibling|caught:child|0");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

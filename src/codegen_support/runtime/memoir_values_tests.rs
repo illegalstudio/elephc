@@ -9,6 +9,7 @@
 //! - Includes the APM fixed-data slots from main 8fd1043dbe.
 //! - The current baseline includes reviewed value-ownership fixes rebased through main 3faa35c4d9.
 //! - Childless mixed cells are released directly without a deep cleanup frame.
+//! - Empty child-owning object properties bypass guarded release after descriptor dispatch.
 //! - All supported targets cover independent emission flags and optional memory features.
 //! - Fixed memory data and dead-strip label bookkeeping participate in each fingerprint.
 
@@ -16,6 +17,38 @@ use super::{arrays, buffers, data, reference_cells, strings};
 use crate::codegen_support::{emit::Emitter, platform::Target, RuntimeFeatures};
 use crate::php_version::PhpVersion;
 use sha2::{Digest, Sha256};
+
+/// Zero child payloads skip guarded release after descriptor dispatch, without taxing scalar slots.
+#[test]
+fn memoir_object_empty_properties_skip_guarded_dispatch_on_all_targets() {
+    use crate::codegen_support::platform::Arch;
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        for pic in [false, true] {
+            for expanded in [false, true] {
+                let target = Target::parse(name).unwrap();
+                let mut emitter = Emitter::new(target);
+                emitter.pic_data_refs = pic;
+                arrays::emit_object_free_deep(&mut emitter, RuntimeFeatures {
+                    native_reference_validation: expanded, ..RuntimeFeatures::none()
+                });
+                let asm = emitter.output();
+                let body = asm.split_once("__rt_object_free_deep_loop:").unwrap().1
+                    .split_once("__rt_object_free_deep_release_runtime:").unwrap().0;
+                let (load, empty, descriptor) = if target.arch == Arch::AArch64 {
+                    ("ldr x14, [x9, x10]", "cbz x14, __rt_object_free_deep_next", "ldrb w15, [x11, x12]")
+                } else {
+                    ("mov rax, QWORD PTR [r11 + rcx]", "jz __rt_object_free_deep_next", "movzx r8, BYTE PTR [r11 + r10]")
+                };
+                assert!(body.find(load).unwrap() < body.find(descriptor).unwrap(), "{name}, pic={pic}");
+                assert!(!body.contains(empty), "{name}: scalar slots need no extra null check");
+                let release = asm.split_once("__rt_object_free_deep_release_runtime:").unwrap().1;
+                assert!(release.find(empty).unwrap() < release.find("__rt_cleanup_invoke").unwrap(),
+                    "{name}: only empty children bypass throwing child protection");
+                assert!(release.contains("__rt_callable_descriptor_release"), "{name}: retain callable retirement");
+            }
+        }
+    }
+}
 
 /// Preserves memory-value assembly, ABI modes, optional hooks and all fixed runtime data.
 #[test]
