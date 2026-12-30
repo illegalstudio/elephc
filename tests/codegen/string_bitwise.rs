@@ -430,3 +430,32 @@ function d(int $n, bool $c) { static $q = ["k" => 0]; $o = $q["k"]; $q = $c ? ["
     );
     assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
 }
+
+/// A static int array keeps its raw ints when a nested, chained or condition assignment stores a
+/// `mixed` bitwise result, and an untyped property widens to hold one at any depth.
+#[test]
+fn test_bitwise_elements_in_nested_static_and_property_arrays() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function a(mixed $x, mixed $y) { static $q = [[0]]; $o = $q[0][0]; $q = [[$x & $y]]; return $o; }
+echo a(7, 3), a(6, 2), a(1, 1), "\n";
+function b(mixed $x, mixed $y) { static $q = [0]; $o = $q[0]; $w = $q = [$x ^ $y]; return $o . $w[0]; }
+echo b(7, 3), b(6, 2), "\n";
+function c(mixed $x, mixed $y) { static $q = ["x" => [0]]; $o = $q["x"][0]; if (($q = ["x" => [$x | $y]]) && $x) return $o; return -1; }
+echo c(4, 3), c(6, 2), "\n";
+class A { public $rows = [[0]]; public static $s = [[0]]; function f(mixed $x, mixed $y) { $this->rows = [[$x & $y]]; self::$s = [[$x | $y, ~$x]]; return json_encode([$this->rows, self::$s]); } }
+$a = new A; echo $a->f(7, 3), json_encode($a->f("ab", "a ") === null), $a->rows[0][0], "\n";
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "032\n",
+            "0444\n",
+            "07\n",
+            "[[[3]],[[7,-8]]]falsea \n",
+        )
+    );
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
