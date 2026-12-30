@@ -1052,6 +1052,11 @@ impl Checker {
         self.definitely_bound_locals.extend(ref_param_names.iter().cloned());
         self.active_ref_params = ref_param_names.into_iter().collect();
         self.active_external_ref_bindings = self.active_ref_params.clone();
+        let raw_ref_params = self.active_ref_params.iter()
+            .filter(|name| pre_bound_own_storage.get(*name)
+                .is_some_and(|ty| ty.codegen_repr() != PhpType::Mixed))
+            .cloned().collect();
+        let saved_raw_ref_params = std::mem::replace(&mut self.raw_ref_params, raw_ref_params);
         self.non_builtin_ref_aliased_locals
             .extend(self.active_ref_params.iter().cloned());
         self.boxed_ref_aliased_locals.extend(
@@ -1109,6 +1114,7 @@ impl Checker {
         self.key_sort_alias_sites = saved_key_sort_alias_sites;
         self.active_ref_params = saved_ref_params;
         self.active_external_ref_bindings = saved_external_ref_bindings;
+        self.raw_ref_params = saved_raw_ref_params;
         self.active_globals = saved_globals;
         self.active_statics = saved_statics;
         self.foreach_key_locals = saved_foreach_keys;

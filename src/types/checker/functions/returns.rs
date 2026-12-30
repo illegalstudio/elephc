@@ -489,6 +489,10 @@ impl Checker {
         if expected_repr == actual_repr || matches!(**actual_elem, PhpType::Never) {
             return Ok(());
         }
+        // A reference entry boxed the values of a hash the checker still proves to hold `T`.
+        if expected_repr == actual_elem.boxed_scalar_payload().codegen_repr() {
+            return Ok(());
+        }
         // A `null` element of a pointer array is the null pointer word, so `return [null]` from
         // `: array<ptr<T>|null>` shares the declared pointer storage.
         if matches!(expected_repr, PhpType::Pointer(_))
@@ -662,6 +666,19 @@ impl Checker {
                 PhpType::Union(vec![PhpType::Int, PhpType::Float])
             }
             (PhpType::Mixed, _) | (_, PhpType::Mixed) => PhpType::Mixed,
+            // One `return` whose hash took a reference entry boxes the values of the others.
+            (
+                PhpType::AssocArray { key: left_key, value: left },
+                PhpType::AssocArray { key: right_key, value: right },
+            ) if left_key == right_key && PhpType::join_boxed_scalars(left, right).is_some() => {
+                PhpType::AssocArray {
+                    key: left_key.clone(),
+                    value: Box::new(PhpType::widen_array_branch_element(
+                        (**left).clone(),
+                        (**right).clone(),
+                    )),
+                }
+            }
             // `int|float` stands for one number: beside another number it stays, and beside
             // anything else it is `Mixed`, as `int` alone is, whatever the order of the returns.
             (numeric, PhpType::Int | PhpType::Float) | (PhpType::Int | PhpType::Float, numeric)

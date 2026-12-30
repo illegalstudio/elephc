@@ -417,6 +417,42 @@ impl PhpType {
         }
     }
 
+    /// Returns the value type of a hash after `$hash[$key] = &$source`.
+    ///
+    /// The bind boxes every value of the hash. When the values and the source are the same scalar,
+    /// the result is that scalar as the only member of a union: it has boxed storage, like every
+    /// union, and still proves the values for a declared `array<K, V>` or a typed variadic. Any
+    /// other pair is `mixed`.
+    pub(crate) fn reference_bound_value(values: &PhpType, source: &PhpType) -> PhpType {
+        let source = source.boxed_scalar_payload();
+        let values = values.boxed_scalar_payload();
+        if (values == source || *values == PhpType::Never)
+            && matches!(source, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str)
+        {
+            PhpType::Union(vec![source.clone()])
+        } else {
+            PhpType::Mixed
+        }
+    }
+
+    /// Returns the scalar behind a [`PhpType::reference_bound_value`] type, or the type itself.
+    pub(crate) fn boxed_scalar_payload(&self) -> &PhpType {
+        match self {
+            PhpType::Union(members) => match members.as_slice() {
+                [payload] => payload,
+                _ => self,
+            },
+            _ => self,
+        }
+    }
+
+    /// Joins boxed and raw values of one scalar into the boxed form; `None` for any other pair.
+    pub(crate) fn join_boxed_scalars(a: &PhpType, b: &PhpType) -> Option<PhpType> {
+        let is_boxed = |ty: &PhpType| ty.boxed_scalar_payload() != ty;
+        ((is_boxed(a) || is_boxed(b)) && a.boxed_scalar_payload() == b.boxed_scalar_payload())
+            .then(|| if is_boxed(a) { a.clone() } else { b.clone() })
+    }
+
     /// Widens element types contributed by alternative array-producing branches.
     ///
     /// `Never` is the placeholder element type of an empty array literal, so it
@@ -427,6 +463,9 @@ impl PhpType {
     pub fn widen_array_branch_element(a: PhpType, b: PhpType) -> PhpType {
         if a == b {
             return a;
+        }
+        if let Some(boxed) = PhpType::join_boxed_scalars(&a, &b) {
+            return boxed;
         }
         if a == PhpType::Never {
             return b;

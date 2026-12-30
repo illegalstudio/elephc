@@ -129,6 +129,9 @@ pub(super) struct ElementStorageFacts {
     /// local's integer element (`integer_locals::loop_integer_appends`). They contribute `int`,
     /// so integer arithmetic appended in a loop keeps the declared storage.
     pub integer_appends: HashSet<*const Expr>,
+    /// Unboxed by-reference parameters, whose `$array[$key] = &$param` keeps the array's storage
+    /// (`Checker::binds_reference_entry`).
+    pub raw_ref_params: HashSet<String>,
 }
 
 /// Stable physical contracts and the evidence used to reason about iteration entry reads.
@@ -341,6 +344,13 @@ fn apply_array_write_evidence(
         });
         let array_is_still_empty =
             matches!(&current, PhpType::Array(element) if matches!(element.as_ref(), PhpType::Never));
+        // A reference entry needs hash storage and boxed values whatever its key is, as
+        // `check_array_assign` records. Only a packed array keeps its storage for an unboxed
+        // by-reference parameter; a hash boxes its values for every source.
+        let is_reference = matches!(write.value.kind, ExprKind::Reference(_));
+        let binds_reference = matches!(&write.value.kind, ExprKind::Reference(source)
+            if !matches!(&source.kind, ExprKind::Variable(name)
+                if element_storage.raw_ref_params.contains(name)));
         let forces_hash = write.index.is_some_and(|index| {
             let literal_string_key = matches!(key_type.as_ref(), Some(PhpType::Str))
                 && matches!(index.kind, ExprKind::StringLiteral(_) | ExprKind::Null);
@@ -364,7 +374,7 @@ fn apply_array_write_evidence(
                 && array_is_still_empty
                 && !index_is_trusted_counter(index, packed_counter, foreach_keys)
                 && array_key_contiguity_is_unproven(index);
-            literal_string_key || unbounded_integer_key
+            binds_reference || literal_string_key || unbounded_integer_key
         });
         // `check_array_assign` keeps a promotable candidate's `array<int>` storage under a boxed
         // or unbounded key when the value is an integer or `?int` (codegen promotes the storage at
@@ -395,7 +405,9 @@ fn apply_array_write_evidence(
                             key_type.unwrap_or(PhpType::Mixed),
                         )
                     }),
-                    value: Box::new(if was_empty {
+                    value: Box::new(if is_reference {
+                        PhpType::reference_bound_value(&element, &incoming)
+                    } else if was_empty {
                         incoming
                     } else {
                         join_array_payload_type(*element, incoming)
@@ -410,7 +422,9 @@ fn apply_array_write_evidence(
                     *key,
                     key_type.unwrap_or(PhpType::Int),
                 )),
-                value: if write.index.is_some()
+                value: if is_reference {
+                    Box::new(PhpType::reference_bound_value(&value, &incoming))
+                } else if write.index.is_some()
                     && element_storage.declared_hash_values.contains(write.name)
                 {
                     value
@@ -712,6 +726,9 @@ fn join_pointer_flow_types(existing: &PhpType, incoming: &PhpType) -> Option<Php
 
 /// Joins array payload types so every live element has one stable runtime representation.
 fn join_array_payload_type(existing: PhpType, incoming: PhpType) -> PhpType {
+    if let Some(boxed) = PhpType::join_boxed_scalars(&existing, &incoming) {
+        return boxed;
+    }
     if existing == incoming || existing.codegen_repr() == incoming.codegen_repr() {
         return existing;
     }
@@ -770,10 +787,14 @@ fn representation_contract(
         ) if entry_value.codegen_repr() != PhpType::Mixed
             && fixed_value.codegen_repr() == PhpType::Mixed =>
         {
-            Some(PhpType::AssocArray {
-                key: fixed_key,
-                value: Box::new(PhpType::Mixed),
-            })
+            // `codegen_repr` hides whether the boxed values are still known to be one scalar.
+            let value = match fixed {
+                PhpType::AssocArray { value, .. } if value.boxed_scalar_payload() != &**value => {
+                    value.clone()
+                }
+                _ => Box::new(PhpType::Mixed),
+            };
+            Some(PhpType::AssocArray { key: fixed_key, value })
         }
         (PhpType::Array(_), fixed @ PhpType::AssocArray { .. }) => Some(fixed),
         (entry_repr, PhpType::Mixed)

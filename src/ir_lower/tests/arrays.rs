@@ -1590,3 +1590,32 @@ echo typed(...$c);
         assert!(asm.contains("__rt_mixed_cast_int"), "{target}: no int conversion");
     }
 }
+
+/// A returned hash with a reference entry is typed with boxed values on every target.
+///
+/// The bind boxes the hash, and callers pick how to read its values from the return type, so a
+/// concrete one made `array_map()` and `in_array()` read cell addresses.
+#[test]
+fn returned_reference_entry_hash_has_boxed_values_on_every_target() {
+    use crate::types::PhpType;
+    let source = r#"<?php
+function f() { $a = ["a" => 10, "b" => 20]; $x = 1; $a["b"] = &$x; return $a; }
+$m = array_map(fn($v) => $v * 2, f());
+echo $m["b"], in_array(1, f()) ? "y" : "n";
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source,
+            std::path::Path::new("main.php"),
+            std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        let function = module.functions.iter().find(|function| function.name == "f").expect("f");
+        let PhpType::AssocArray { value, .. } = &function.return_php_type else {
+            panic!("{target}: f() returns {}", function.return_php_type);
+        };
+        assert_eq!(value.codegen_repr(), PhpType::Mixed, "{target}");
+        crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{target}: {error:?}"));
+    }
+}

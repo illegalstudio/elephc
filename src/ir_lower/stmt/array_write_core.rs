@@ -319,8 +319,9 @@ fn lower_array_assign_selected(
 /// managed cell (or keeps the cell it already owns), and the hash entry is rebound to it in
 /// place. Rebinding detaches whatever cell the entry held before without writing through it,
 /// so `$a = [&$y]; $a[0] = &$x;` leaves `$y` untouched, and an existing key keeps its
-/// insertion position. Boxed Mixed receivers and sources that cannot own a frame cell keep
-/// the two-step write-then-alias lowering.
+/// insertion position. A source that cannot own a frame cell joins the entry through a staged
+/// local. Boxed Mixed receivers and unboxed by-reference parameters keep the two-step
+/// write-then-alias lowering.
 #[allow(clippy::too_many_arguments)]
 fn lower_array_reference_assignment(
     ctx: &mut LoweringContext<'_, '_>,
@@ -338,8 +339,8 @@ fn lower_array_reference_assignment(
     // A hash entry's tag-11 cell must own a boxed Mixed payload. A source local that is not
     // bound yet can be promoted directly to that layout; one already sharing a boxed-Mixed
     // cell can reuse it. A concrete reference cell (a typed by-ref parameter, an interior
-    // element alias) keeps the established two-step lowering instead of changing a payload
-    // layout every other alias of that cell still reads with its concrete type.
+    // element alias) keeps its payload layout, which every other alias of that cell still reads
+    // with its concrete type, and takes one of the paths below.
     let bindable_source = !ctx.is_borrowed_element_ref_local(source_name)
         && ctx.local_can_own_reference_cell(source_name)
         && (!ctx.is_ref_bound_local(source_name)
@@ -356,10 +357,31 @@ fn lower_array_reference_assignment(
         );
         return;
     }
-    // A boxed PHP array stores references through the nested persistent-cell ABI, and an
-    // interior element alias owns no cell this frame may hand out. Keep the established
-    // two-step lowering for those receivers: store the source value, then join the
-    // element's cell. The parser stabilizes any effectful key, so re-reading it is safe.
+    if matches!(storage, Op::HashSet | Op::ArraySet)
+        && !is_raw_reference_parameter(ctx, source_name)
+    {
+        // Bind the entry to a staged copy of the source, then let the source join that cell:
+        // `$staged = $source; $array[$key] = &$staged; $source = &$staged; unset($staged);`.
+        // A packed receiver becomes a hash here too, as the checker types it for these sources.
+        let staged = ctx.declare_synthetic_php_local(PhpType::Mixed);
+        super::local_assignments::lower_assign(ctx, &staged, source, span);
+        lower_concrete_array_reference_bind(
+            ctx,
+            array,
+            array_value,
+            index,
+            &staged,
+            span,
+            auto_viv,
+        );
+        ctx.alias_local_ref_cell(source_name, &staged, Some(span));
+        let null = LoweredValue { value: ctx.builder.emit_const_null(), ir_type: IrType::I64 };
+        ctx.unset_local(&staged, null, Some(span));
+        return;
+    }
+    // A boxed PHP array stores references through the nested persistent-cell ABI, and an unboxed
+    // by-reference parameter has no cell the entry may own. Store the source value, then join
+    // the element's cell. The parser stabilizes any effectful key, so re-reading it is safe.
     let array_value = match auto_viv {
         None => widen_hash_for_reference_entry(ctx, array, array_value, span),
         Some(_) => array_value,
@@ -530,6 +552,17 @@ fn array_element_type_for_reference_bind(
         PhpType::Array(element) => element.codegen_repr(),
         _ => PhpType::Mixed,
     }
+}
+
+/// Returns whether the name is a by-reference parameter that still holds an unboxed cell.
+///
+/// The caller may have passed a raw frame word (`int &$x`), so no reference entry can own that
+/// cell. The checker's `Checker::binds_reference_entry` exempts the same sources.
+fn is_raw_reference_parameter(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+    ctx.is_ref_bound_local(name)
+        && ctx.local_type(name).codegen_repr() != PhpType::Mixed
+        && ctx.builder.function().params.iter()
+            .any(|parameter| parameter.by_ref && parameter.name == name)
 }
 
 /// Preserves the established typed and boxed writer after a native incdec guard.

@@ -373,9 +373,10 @@ fn proven_scalar_hash(ctx: &LoweringContext<'_, '_>, expr: &Expr, element: &PhpT
     };
     checked.is_some_and(|checked| {
         matches!(
-            checked.codegen_repr(),
+            checked,
             PhpType::AssocArray { key, value }
-                if key.codegen_repr() == PhpType::Int && value.codegen_repr() == *element
+                if key.codegen_repr() == PhpType::Int
+                    && value.boxed_scalar_payload().codegen_repr() == *element
         )
     })
 }
@@ -406,8 +407,9 @@ fn emit_hash_values_as(
 /// Converts a spread whose lowered value is an int-keyed hash of the scalar the unpacked
 /// parameters take into a list of that scalar.
 ///
-/// A returned hash keeps the function's checked value type even when a reference bind boxed
-/// its entries, and the boxed tail slice copies those cells as that type. Reading the values
+/// A hash whose entries a reference bind boxed is returned with its scalar still proven
+/// (`PhpType::reference_bound_value`), or with the scalar itself under a declared return type,
+/// and the boxed tail slice would copy those cells as that type. Reading the values
 /// through the tag-aware copy binds what PHP binds. The hash is rooted as a call operand, so
 /// it is released after the call like the spread value it replaces.
 fn convert_int_keyed_hash_spread(
@@ -419,14 +421,16 @@ fn convert_int_keyed_hash_spread(
     regular_param_count: usize,
 ) -> Option<(LoweredValue, PhpType)> {
     let PhpType::AssocArray { key, value } =
-        ctx.builder.value_php_type(spread.value).codegen_repr()
+        ctx.builder.value_php_type(spread.value)
     else {
         return None;
     };
     let element = spread_scalar_element(sig, spread_idx, regular_param_count)?;
     // The value type is the callee's checked return type, so a matching one proves the values;
     // a boxed `mixed` hash proves nothing and keeps the boxed path.
-    if key.codegen_repr() != PhpType::Int || value.codegen_repr() != element {
+    if key.codegen_repr() != PhpType::Int
+        || value.boxed_scalar_payload().codegen_repr() != element
+    {
         return None;
     }
     let hash = root_evaluated_call_argument(ctx, spread, span);

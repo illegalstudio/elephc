@@ -66,6 +66,7 @@ impl Checker {
         let saved_ref_params = std::mem::take(&mut self.active_ref_params);
         let saved_external_ref_bindings =
             std::mem::take(&mut self.active_external_ref_bindings);
+        let saved_raw_ref_params = std::mem::take(&mut self.raw_ref_params);
         let mut global_env = self.seed_global_env();
         self.definitely_bound_locals.extend(global_env.keys().cloned());
         // The pre-scan has to decide before the first statement is checked: a marked local binds
@@ -110,6 +111,7 @@ impl Checker {
         self.null_probe_scope_is_top_level = saved_null_probe_scope;
         self.active_ref_params = saved_ref_params;
         self.active_external_ref_bindings = saved_external_ref_bindings;
+        self.raw_ref_params = saved_raw_ref_params;
         self.exit_local_binding_scope(saved_local_binding_scope);
         self.end_promotable_walk(crate::types::TOP_LEVEL_SCOPE);
         (global_env, all_errors)

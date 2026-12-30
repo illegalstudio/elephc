@@ -430,6 +430,12 @@ pub(crate) struct Checker {
     /// so it cannot distinguish external storage from a frame-owned alias. This subset follows
     /// the incoming binding until `unset()` detaches the local name from the external cell.
     pub active_external_ref_bindings: HashSet<String>,
+    /// By-reference parameters of the body being checked whose cell holds an unboxed payload
+    /// (`int &$x`), as opposed to a boxed `mixed` one.
+    ///
+    /// Such a cell cannot become an array's reference entry, so a write that binds one leaves the
+    /// array in the storage it had. See [`Checker::binds_reference_entry`].
+    pub raw_ref_params: HashSet<String>,
     /// Names introduced via `global` declarations in the current local scope.
     pub active_globals: HashSet<String>,
     /// Names ANY function-like body in the program declares `global`, collected once before the
@@ -938,9 +944,9 @@ pub(crate) struct Checker {
     /// Locals of the body being checked that receive `$local[$key] = &$source` ANYWHERE in it.
     ///
     /// Recorded by `mixed_storage_scan::run_mixed_storage_scan` before the body's first statement
-    /// is checked. Binding an entry by reference makes lowering box every value of a hash, while
-    /// the checked type keeps the source's value type, so a spread of such a hash keeps PHP's
-    /// boxed `iterable` variadic tail instead of specializing it from that type. Per-body, like
+    /// is checked. Binding an entry by reference makes lowering box every value of a hash, so a
+    /// spread of such a hash keeps PHP's boxed `iterable` variadic tail instead of specializing it
+    /// from the scalar the checker still proves (`PhpType::reference_bound_value`). Per-body, like
     /// every other field in [`SavedLocalBindingScope`].
     pub reference_entry_locals: HashSet<String>,
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT

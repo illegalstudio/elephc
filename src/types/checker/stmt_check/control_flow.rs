@@ -410,7 +410,7 @@ impl Checker {
                     let value_ty = if *value_by_ref && !value_was_bound {
                         PhpType::Mixed
                     } else {
-                        *value.clone()
+                        value.boxed_scalar_payload().clone()
                     };
                     self.bind_foreach_iteration(array, value_var, value_ty.clone(),
                         key_var.as_deref().map(|name| (name, *key.clone())), retired_value, env);
