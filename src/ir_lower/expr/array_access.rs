@@ -366,6 +366,32 @@ fn hold_in_hidden_temp(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, s
     (Expr::new(ExprKind::Variable(temp.clone()), span), temp)
 }
 
+/// The interface every object php's standard dimension handler asks must implement.
+pub(super) const ARRAY_ACCESS_INTERFACE: &str = "ArrayAccess";
+
+/// Builds `$object instanceof class` for an operand that is already side-effect free.
+pub(super) fn instance_of(object: &Expr, class: &str, span: Span) -> Expr {
+    Expr::new(ExprKind::InstanceOf {
+        value: Box::new(object.clone()),
+        target: crate::parser::ast::InstanceOfTarget::Name(Name::from(class)),
+    }, span)
+}
+
+/// Builds the runtime test for an object whose silent read asks `offsetExists` first.
+/// `ArrayAccess` also matches the internal class that answers silent reads itself.
+pub(super) fn asks_offset_exists_condition(
+    ctx: &LoweringContext<'_, '_>, object: &Expr, span: Span,
+) -> Expr {
+    let condition = instance_of(object, ARRAY_ACCESS_INTERFACE, span);
+    if !has_own_silent_read_dimension(ctx, OWN_SILENT_READ_CLASS) { return condition; }
+    let own_handler = instance_of(object, OWN_SILENT_READ_CLASS, span);
+    Expr::new(ExprKind::BinaryOp {
+        left: Box::new(condition),
+        op: BinOp::And,
+        right: Box::new(Expr::new(ExprKind::Not(Box::new(own_handler)), span)),
+    }, span)
+}
+
 /// `isset($o[$k]) ? $o[$k] : null` over hidden temps. A nullable receiver is narrowed to its
 /// class first (null reads as null); one known only at run time takes that route when it holds
 /// an `ArrayAccess` object and the ordinary silent read otherwise.
@@ -385,7 +411,7 @@ fn lower_offset_exists_probe(
                 _ => (String::new(), false),
             }
         }
-        _ if type_probes_offset_exists_at_runtime(ctx, receiver_ty) => ("ArrayAccess".to_string(), false),
+        _ if type_probes_offset_exists_at_runtime(ctx, receiver_ty) => (ARRAY_ACCESS_INTERFACE.to_string(), false),
         _ => (String::new(), false),
     };
     if class.is_empty() {
@@ -400,19 +426,11 @@ fn lower_offset_exists_probe(
         }, span);
         return lower_expr(ctx, &probe);
     }
-    let instance_of = |name: &str| Expr::new(ExprKind::InstanceOf {
-        value: Box::new(object.clone()),
-        target: crate::parser::ast::InstanceOfTarget::Name(Name::from(name)),
-    }, span);
-    let mut condition = instance_of(&class);
-    // `ArrayAccess` also matches the internal class that answers silent reads itself.
-    if class == "ArrayAccess" && has_own_silent_read_dimension(ctx, OWN_SILENT_READ_CLASS) {
-        condition = Expr::new(ExprKind::BinaryOp {
-            left: Box::new(condition),
-            op: BinOp::And,
-            right: Box::new(Expr::new(ExprKind::Not(Box::new(instance_of(OWN_SILENT_READ_CLASS))), span)),
-        }, span);
-    }
+    let condition = if class == ARRAY_ACCESS_INTERFACE {
+        asks_offset_exists_condition(ctx, object, span)
+    } else {
+        instance_of(object, &class, span)
+    };
     let matches_class = lower_expr(ctx, &condition);
     let probe_block = ctx.builder.create_named_block("dimension.probe.object", Vec::new());
     let other_block = ctx.builder.create_named_block("dimension.probe.other", Vec::new());

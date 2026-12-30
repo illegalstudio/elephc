@@ -1174,6 +1174,34 @@ echo read(new ResourceBundle("en_US", null)), "|", read(new Box()), "|", read(["
     assert_eq!(out, "default|exists default|1\n");
 }
 
+/// Verifies `isset()` and `empty()` on a bundle behind a `mixed` parameter keep its own silent
+/// element read, while a user `ArrayAccess` object in the same slot is asked `offsetExists`
+/// first. PHP throws for the bundle itself; that known difference is unchanged here.
+#[test]
+fn test_review_resource_bundle_mixed_isset_empty_keeps_own_handler() {
+    if skip_without_intl("test_review_resource_bundle_mixed_isset_empty_keeps_own_handler") {
+        return;
+    }
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Box implements ArrayAccess {
+    public function offsetExists(mixed $o): bool { echo "exists "; return $o === "a"; }
+    public function offsetGet(mixed $o): mixed { echo "get "; return 5; }
+    public function offsetSet(mixed $o, mixed $v): void {}
+    public function offsetUnset(mixed $o): void {}
+}
+function probe(mixed $p, string $k): void { echo isset($p[$k]) ? "T " : "F ", empty($p[$k]) ? "T" : "F", "|"; }
+$bundle = new ResourceBundle("en_US", null);
+probe($bundle, "Version"); probe($bundle, "missing");
+probe(new Box(), "a"); probe(new Box(), "q"); probe(["a" => 1], "a");
+unset($bundle);
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "T F|F T|exists T exists get F|exists F exists T|T F|", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// ICU reads the constructor's pattern only for the two pattern styles; every other style
 /// ignores it, as php-src's `unum_open()` call does.
 #[test]

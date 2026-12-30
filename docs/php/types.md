@@ -748,12 +748,9 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
   not recognized. Inside `eval()`, `strtotime()` supports only `now` and zero-padded ISO dates,
   and answers `-1` rather than `false` for anything else. See [System & I/O](./system-and-io.md)
   for the forms that are supported.
-- `empty($box['k'])` on a **nullable static property** holding an `ArrayAccess` object
-  (`public static ?Box $box`) calls `offsetGet()` without asking `offsetExists()` first, where
-  PHP asks `offsetExists()` and skips `offsetGet()` for a missing offset. That property reads as
-  a plain `mixed` value, so its class is not known when `empty()` is lowered. Variables, `$this`,
-  instance properties (nullable or not), non-nullable static properties and call results all go
-  through `offsetExists()` first.
+- `isset($box['k'])` on an `ArrayObject` or `ArrayIterator` subclass that overrides `offsetGet()`
+  but not `offsetExists()`, held in a `mixed`, untyped or union slot, calls that `offsetGet()` and
+  tests its result. PHP looks at the stored element and does not call the override.
 - `PDOException::getCode()` returns PDO's SQLSTATE string (`"HY000"`) only when the receiver is
   statically a `PDOException`: a `catch (PDOException $e)` block, or a parameter or property
   declared `PDOException`. Through a `Throwable`, `Exception`, or `RuntimeException` receiver

@@ -29,6 +29,7 @@ unset($map, $key);
 }
 
 mod array_access_coalesce;
+mod array_access_runtime_probes;
 mod review;
 mod throwable_state;
 mod weak_map_places;

@@ -99,6 +99,10 @@ pub(super) fn lower_lazy_isset_operand(
                 return Some(native_dimension_probes::lower(ctx, object, &ty, index,
                     elephc_builtin_contract::ObjectDimension::Isset, arg));
             }
+            if runtime_dimension_probes::selects_receiver_at_runtime(ctx, array) {
+                return native_xml_empty::lower(ctx, "isset", arg, arg)
+                    .or_else(|| runtime_dimension_probes::lower(ctx, "isset", arg, arg));
+            }
             if !array_access_expr_supports_native_isset_probe(ctx, array) {
                 return native_xml_empty::lower(ctx, "isset", arg, arg);
             }
@@ -196,6 +200,9 @@ pub(super) fn lower_lazy_empty_without_native(
     ctx: &mut LoweringContext<'_, '_>, name: &str, args: &[Expr], expr: &Expr,
 ) -> Option<LoweredValue> {
     if let ExprKind::ArrayAccess { array, index } = &args[0].kind {
+        if let Some(value) = runtime_dimension_probes::lower(ctx, name, &args[0], expr) {
+            return Some(value);
+        }
         // The receiver is read ONCE and judged by the type it lowers to. `$this`, a property
         // and a call or `new` result only get that type by being lowered (#1448), and even a
         // variable is not named again: `offsetExists` may reassign it, and `offsetGet` must
@@ -219,6 +226,11 @@ pub(super) fn lower_lazy_empty_without_native(
                 );
                 release_evaluated_once(ctx, Some(temp_name), args[0].span);
                 return Some(result);
+            }
+            if type_probes_offset_exists_at_runtime(ctx, &receiver_type) {
+                return Some(runtime_dimension_probes::lower_from_receiver(
+                    ctx, name, receiver, index, &args[0], expr,
+                ));
             }
             // Keep a computed native receiver in the same hidden-local form used by the
             // ArrayAccess route, through both the silent read and the empty test.
@@ -367,7 +379,7 @@ fn lower_hash_aware_magic_property_empty(
 /// A `nullable` receiver that holds null is empty without either call, as a null container
 /// is in PHP; its offset is still evaluated first, as PHP evaluates it. A computed offset is
 /// released once the decision is made, on every path.
-fn lower_array_access_object_empty(
+pub(super) fn lower_array_access_object_empty(
     ctx: &mut LoweringContext<'_, '_>,
     object: &Expr,
     nullable: bool,
@@ -513,7 +525,7 @@ fn receiver_is_computed_value(receiver: &Expr) -> bool {
 }
 
 /// Builds `$object->method($key)` for a receiver and key that are already side-effect free.
-fn synthetic_method_call(object: &Expr, method: &str, key: &Expr, span: Span) -> Expr {
+pub(super) fn synthetic_method_call(object: &Expr, method: &str, key: &Expr, span: Span) -> Expr {
     Expr::new(
         ExprKind::MethodCall {
             object: Box::new(object.clone()),
