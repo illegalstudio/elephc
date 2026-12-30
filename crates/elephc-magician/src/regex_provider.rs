@@ -76,6 +76,26 @@ pub(crate) fn regex_provider_available() -> bool {
     regex_provider().is_some()
 }
 
+/// Overrides the test provider's match/depth limits, mirroring php-src's
+/// `pcre.backtrack_limit` / `pcre.recursion_limit` INI settings for one test.
+#[cfg(test)]
+pub(crate) fn eval_test_set_pcre_limits(match_limit: u64, depth_limit: u64) {
+    test_provider::set_pcre_limits(match_limit, depth_limit);
+}
+
+/// Restores the test provider's PCRE2 default limits (10,000,000 each).
+#[cfg(test)]
+pub(crate) fn eval_test_reset_pcre_limits() {
+    test_provider::reset_pcre_limits();
+}
+
+/// Enables or disables JIT compilation in the test provider, mirroring php-src's
+/// `pcre.jit` INI setting for one test.
+#[cfg(test)]
+pub(crate) fn eval_test_enable_jit(enabled: bool) {
+    test_provider::enable_jit(enabled);
+}
+
 /// Returns the registered provider, or the host-backed unit-test provider.
 pub(crate) fn regex_provider() -> Option<RegexProvider> {
     #[cfg(test)]
@@ -100,9 +120,52 @@ mod test_provider {
     //! - Native link arguments are test-only directives from `build.rs`.
     //! - REG_STARTEND preserves the caller-supplied first offset pair.
 
+    use std::cell::Cell;
     use std::ffi::{c_char, c_int, c_void};
 
     use libc::size_t;
+
+    thread_local! {
+        /// PCRE2's default match (backtrack) limit; overridable per test thread.
+        static MATCH_LIMIT: Cell<u64> = const { Cell::new(10_000_000) };
+        /// PCRE2's default depth (recursion) limit; overridable per test thread.
+        static DEPTH_LIMIT: Cell<u64> = const { Cell::new(10_000_000) };
+    }
+
+    pub(super) fn set_pcre_limits(match_limit: u64, depth_limit: u64) {
+        MATCH_LIMIT.with(|cell| cell.set(match_limit));
+        DEPTH_LIMIT.with(|cell| cell.set(depth_limit));
+    }
+
+    pub(super) fn reset_pcre_limits() {
+        set_pcre_limits(10_000_000, 10_000_000);
+    }
+
+    thread_local! {
+        /// Whether the test provider JIT-compiles patterns, like `pcre.jit=1`.
+        static JIT_ENABLED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub(super) fn enable_jit(enabled: bool) {
+        JIT_ENABLED.with(|cell| cell.set(enabled));
+    }
+
+    /// Frees a match context and JIT stack on every exit path of `exec`.
+    struct MatchContextGuard {
+        mctx: *mut c_void,
+        jit_stack: *mut c_void,
+    }
+
+    impl Drop for MatchContextGuard {
+        fn drop(&mut self) {
+            if !self.mctx.is_null() {
+                unsafe { pcre2_match_context_free_8(self.mctx) }
+            }
+            if !self.jit_stack.is_null() {
+                unsafe { pcre2_jit_stack_free_8(self.jit_stack) }
+            }
+        }
+    }
 
     use super::RegexProvider;
 
@@ -118,11 +181,13 @@ mod test_provider {
     const SHIM_BAD_UTF8: i32 = 16;
     const SHIM_DEPTH_LIMIT: i32 = 0x103;
     const SHIM_BAD_UTF_OFFSET: i32 = 0x105;
+    const SHIM_JIT_STACKLIMIT: i32 = 0x107;
 
     /// Maps a `pcre2_match_8` failure to the shim status the managed wrapper returns.
     fn shim_exec_status(result: i32) -> i32 {
         match result {
             -1 => SHIM_NOMATCH,
+            -46 => SHIM_JIT_STACKLIMIT,
             -47 => SHIM_MATCH_LIMIT,
             -53 => SHIM_DEPTH_LIMIT,
             -36 => SHIM_BAD_UTF_OFFSET,
@@ -212,6 +277,22 @@ mod test_provider {
         fn pcre2_compile_context_free_8(cctx: *mut c_void);
         /// Sets extra compile options on a compile context.
         fn pcre2_set_compile_extra_options_8(cctx: *mut c_void, options: u32) -> c_int;
+        /// Creates a match context.
+        fn pcre2_match_context_create_8(gctx: *mut c_void) -> *mut c_void;
+        /// Releases a match context.
+        fn pcre2_match_context_free_8(mctx: *mut c_void);
+        /// Sets the match (backtrack) limit on a match context.
+        fn pcre2_set_match_limit_8(mctx: *mut c_void, limit: u32) -> c_int;
+        /// Sets the depth (recursion) limit on a match context.
+        fn pcre2_set_depth_limit_8(mctx: *mut c_void, limit: u32) -> c_int;
+        /// JIT-compiles a code block (PCRE2_JIT_COMPLETE).
+        fn pcre2_jit_compile_8(code: *mut c_void, options: u32) -> c_int;
+        /// Creates a JIT stack of `start` to `max` bytes.
+        fn pcre2_jit_stack_create_8(start: usize, max: usize, gctx: *mut c_void) -> *mut c_void;
+        /// Releases a JIT stack.
+        fn pcre2_jit_stack_free_8(stack: *mut c_void);
+        /// Assigns a JIT stack to a match context (null callback = default).
+        fn pcre2_jit_stack_assign_8(mctx: *mut c_void, cb: *mut c_void, data: *mut c_void);
         /// Executes against the original subject instead of the POSIX wrapper's sliced range.
         fn pcre2_match_8(
             code: *const c_void, subject: *const u8, length: usize, start: usize,
@@ -300,6 +381,10 @@ mod test_provider {
         if code.is_null() {
             return REG_BADPAT;
         }
+        if JIT_ENABLED.with(|cell| cell.get()) {
+            // A JIT failure just leaves the interpreter path, like php-src without JIT.
+            unsafe { pcre2_jit_compile_8(code, 1) };
+        }
         let mut capture_count: u32 = 0;
         unsafe {
             pcre2_pattern_info_8(code, PCRE2_INFO_CAPTURECOUNT, &mut capture_count as *mut u32 as *mut c_void)
@@ -353,6 +438,24 @@ mod test_provider {
         if requested_slots > usize::MAX / 2 {
             return REG_ESPACE;
         }
+        let mut mctx = MatchContextGuard {
+            mctx: unsafe { pcre2_match_context_create_8(std::ptr::null_mut()) },
+            jit_stack: std::ptr::null_mut(),
+        };
+        if !mctx.mctx.is_null() {
+            unsafe {
+                pcre2_set_match_limit_8(mctx.mctx, MATCH_LIMIT.with(|cell| cell.get()) as u32);
+                pcre2_set_depth_limit_8(mctx.mctx, DEPTH_LIMIT.with(|cell| cell.get()) as u32);
+            }
+        }
+        // php-src assigns a 32 KiB-512 KiB JIT stack per request when pcre.jit is on.
+        if JIT_ENABLED.with(|cell| cell.get()) && !mctx.mctx.is_null() {
+            let stack = unsafe { pcre2_jit_stack_create_8(32 * 1024, 512 * 1024, std::ptr::null_mut()) };
+            if !stack.is_null() {
+                unsafe { pcre2_jit_stack_assign_8(mctx.mctx, std::ptr::null_mut(), stack) };
+                mctx.jit_stack = stack;
+            }
+        }
         let handle = unsafe { &mut *opaque_handle.cast::<TestRegexHandle>() };
         let effective_slots = requested_slots.min(handle.slots);
         let input_range = if flags & REG_STARTEND != 0 && requested_slots > 0 {
@@ -379,7 +482,7 @@ mod test_provider {
                 }
             }
             let result = unsafe { pcre2_match_8(handle.regex.re_pcre2_code, subject.cast(), end,
-                start, options, handle.regex.re_match_data, std::ptr::null_mut()) };
+                start, options, handle.regex.re_match_data, mctx.mctx) };
             if result < 0 { return shim_exec_status(result); }
             let vector = unsafe { pcre2_get_ovector_pointer_8(handle.regex.re_match_data) };
             let returned = if result == 0 { handle.slots } else { result as usize };
@@ -404,7 +507,7 @@ mod test_provider {
                 0,
                 0,
                 handle.regex.re_match_data,
-                std::ptr::null_mut(),
+                mctx.mctx,
             )
         };
         if result < 0 {
