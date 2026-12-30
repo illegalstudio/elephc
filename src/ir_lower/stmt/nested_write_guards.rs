@@ -48,10 +48,48 @@ fn guard_nested_write_parent_with_string_cleanup(
         matches!(&index.kind, ExprKind::StringLiteral(key)
             if crate::numeric_string::scan_numeric_prefix(key).is_none())
     });
+    let string_error = invalid_string_offset.then_some(index.is_none());
+    guard_write_parent(ctx, parent, string_error, error_string, error_string_pins, span)
+}
+
+/// Rejects int, float, resource and `true` parents of a store whose string-offset
+/// write the caller performs itself.
+pub(super) fn guard_scalar_write_parent(
+    ctx: &mut LoweringContext<'_, '_>,
+    parent: LoweredValue,
+    span: Span,
+) -> bool {
+    guard_write_parent(ctx, parent, None, None, &[], span)
+}
+
+/// Fetches a boxed `$r = &$m[$k]` receiver for writing: `false` becomes an array after its
+/// deprecation, and int, float, resource and `true` throw. Returns false when it threw.
+pub(in crate::ir_lower) fn guard_reference_write_parent(
+    ctx: &mut LoweringContext<'_, '_>,
+    parent: LoweredValue,
+    span: Span,
+) -> bool {
+    if ctx.builder.value_php_type(parent.value).codegen_repr() != PhpType::Mixed {
+        return true;
+    }
+    super::static_false_parent::normalize_for_update(ctx, parent, span);
+    guard_scalar_write_parent(ctx, parent, span)
+}
+
+/// Throws for invalid parents. `string_error` is set when a string parent must reject the
+/// write, and says whether that write is an append.
+fn guard_write_parent(
+    ctx: &mut LoweringContext<'_, '_>,
+    parent: LoweredValue,
+    string_error: Option<bool>,
+    error_string: Option<LoweredValue>,
+    error_string_pins: &[crate::ir_lower::expr::PinnedInFlightOwner],
+    span: Span,
+) -> bool {
     let parent_ty = ctx.builder.value_php_type(parent.value).codegen_repr();
-    if parent_ty == PhpType::Str && invalid_string_offset {
+    if let (PhpType::Str, Some(append)) = (&parent_ty, string_error) {
         release_error_string(ctx, error_string, error_string_pins, span);
-        throw_string_write_error(ctx, index.is_none(), span);
+        throw_string_write_error(ctx, append, span);
         return false;
     }
     if matches!(parent_ty, PhpType::Int | PhpType::Float | PhpType::Resource(_)) {
@@ -62,7 +100,7 @@ fn guard_nested_write_parent_with_string_cleanup(
     if !matches!(parent_ty, PhpType::Mixed | PhpType::Bool) {
         return true;
     }
-    if invalid_string_offset {
+    if let Some(append) = string_error {
         let initialized = ctx.initialized_slots_snapshot();
         let is_string = parent_type_predicate(ctx, parent, crate::ir::PhpTypePredicate::String, span);
         let string_error = ctx.builder.create_named_block("nested.write.string.error", Vec::new());
@@ -70,7 +108,7 @@ fn guard_nested_write_parent_with_string_cleanup(
         branch_on_guard(ctx, is_string, string_error, scalar_check);
         ctx.builder.position_at_end(string_error);
         release_error_string(ctx, error_string, error_string_pins, span);
-        throw_string_write_error(ctx, index.is_none(), span);
+        throw_string_write_error(ctx, append, span);
         ctx.builder.position_at_end(scalar_check);
         ctx.restore_initialized_slots(initialized);
     }

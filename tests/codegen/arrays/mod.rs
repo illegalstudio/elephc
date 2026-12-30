@@ -45,6 +45,7 @@ mod list_unpack;
 mod nested_autovivify;
 mod nested_mixed_write;
 mod mixed_append_autovivify;
+mod mixed_scalar_receiver_writes;
 mod assoc_set_ops;
 mod bare_array_values;
 mod assoc_spread;
