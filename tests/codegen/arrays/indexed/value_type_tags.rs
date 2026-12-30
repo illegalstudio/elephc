@@ -273,3 +273,65 @@ pop: bool(true)
 "#,
     );
 }
+
+/// Verifies `array_chunk()`, `array_pad()` and `array_values()` retain the closures they copy. Each
+/// source is released before the copy is called, which used to run a freed descriptor.
+#[test]
+fn test_array_chunk_pad_and_values_own_their_callable_descriptors() {
+    assert_tagged_output(
+        r#"<?php
+function calls($label, $xs) { echo $label, ":"; foreach ($xs as $f) { echo " ", $f("ab"); } echo "\n"; }
+$p = "-";
+$a = [fn($s) => $s . $p, fn($s) => $p . $s, fn($s) => $s]; $chunks = array_chunk($a, 2); unset($a); foreach ($chunks as $chunk) { calls("chunk", $chunk); }
+$k = [fn($s) => $s . $p, fn($s) => $p . $s, fn($s) => $s]; $kept = array_chunk($k, 2, true); unset($k); foreach ($kept as $chunk) { calls("chunk keys", $chunk); }
+foreach (array_chunk([strlen(...), strrev(...)], 1) as $chunk) { calls("chunk static", $chunk); }
+$b = [fn($s) => $s . $p, fn($s) => $p . $s, fn($s) => $s]; $f = fn($s) => $p . $p; $padded = array_pad($b, 5, $f); unset($b); calls("pad", $padded); calls("pad value", [$f]);
+$c = [fn($s) => $s . $p, fn($s) => $p . $s, fn($s) => $s]; $left = array_pad($c, -4, $f); calls("pad left", $left); calls("pad source", $c);
+$n = [fn($s) => $s . $p, fn($s) => $p . $s, fn($s) => $s]; $same = array_pad($n, 2, $f); unset($n); calls("pad none", $same);
+calls("pad empty", array_pad([], 2, fn($s) => $s . $p));
+calls("pad static", array_pad([strlen(...)], 3, strrev(...)));
+$h = ["x" => fn($s) => $s . $p, "y" => fn($s) => $p . $s]; $values = array_values($h); unset($h); calls("values", $values);
+calls("values static", array_values(["x" => strlen(...), "y" => strrev(...)]));
+"#,
+        r#"chunk: ab- -ab
+chunk: ab
+chunk keys: ab- -ab
+chunk keys: ab
+chunk static: 2
+chunk static: ba
+pad: ab- -ab ab -- --
+pad value: --
+pad left: -- ab- -ab ab
+pad source: ab- -ab ab
+pad none: ab- -ab ab
+pad empty: ab- ab-
+pad static: 2 ba ba
+values: ab- -ab
+values static: 2 ba
+"#,
+    );
+}
+
+/// Verifies the other builtins that copy callable slots into a list or a hash retain them too.
+#[test]
+fn test_array_copies_of_callables_survive_their_released_source() {
+    assert_tagged_output(
+        r#"<?php
+function calls($label, $xs) { echo $label, ":"; foreach ($xs as $f) { echo " ", $f("ab"); } echo "\n"; }
+$p = "-";
+$a = [fn($s) => $s . $p, fn($s) => $p . $s, fn($s) => $s]; $merged = array_merge($a, $a); unset($a); calls("merge", $merged);
+$b = [fn($s) => $s . $p, fn($s) => $p . $s, fn($s) => $s]; $combined = array_combine(["a", "b", "c"], $b); unset($b); calls("combine", $combined);
+$r = [["k" => fn($s) => $s . $p], ["k" => fn($s) => $p . $s]]; $column = array_column($r, "k"); unset($r); calls("column", $column);
+$c = [fn($s) => $s . $p, fn($s) => $p . $s, fn($s) => $s]; $slice = array_slice($c, 1, 2, true); unset($c); calls("slice keys", $slice);
+$d = [fn($s) => $s . $p, fn($s) => $p . $s, fn($s) => $s]; $reversed = array_reverse($d, true); unset($d); calls("reverse keys", $reversed);
+calls("merge static", array_merge([strlen(...)], [strrev(...)]));
+"#,
+        r#"merge: ab- -ab ab ab- -ab ab
+combine: ab- -ab ab
+column: ab- -ab
+slice keys: -ab ab
+reverse keys: ab -ab ab-
+merge static: 2 ba
+"#,
+    );
+}

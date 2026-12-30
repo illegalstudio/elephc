@@ -135,7 +135,6 @@ fn emit_array_chunk_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, 8");                                          // use 8-byte payload slots because the current implementation chunks refcounted indexed arrays
     emitter.instruction("call __rt_array_new");                                 // allocate the current inner indexed array through the shared x86_64 constructor
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // preserve the current inner indexed-array pointer while filling it from the source array
-    emit_array_value_type_inherit(emitter, "rax", "QWORD PTR [rbp - 8]");       // the chunk holds the same element shape as its source
     // The inner chunk index lives in a SPILL SLOT, not in `r9`. `__rt_array_push_refcounted` is
     // called from inside this loop and uses `r9` as scratch for the value_type tag it stamps, so
     // an index held there came back as that tag shifted left by 8 — always past the chunk size,
@@ -167,6 +166,10 @@ fn emit_array_chunk_refcounted_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_array_chunk_ref_inner_x86");                  // continue filling the current inner indexed array until it is full or the source payload stream ends
 
     emitter.label("__rt_array_chunk_ref_push_x86");
+    // The tag is inherited once the chunk is full: the append helper derives one from the word before
+    // each payload, and a static callable descriptor has no heap header there.
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the finished inner indexed-array pointer before tagging it
+    emit_array_value_type_inherit(emitter, "rax", "QWORD PTR [rbp - 8]");       // the chunk holds the same element shape as its source
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the outer indexed-array pointer before appending the finished inner indexed array
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // place the finished inner indexed-array pointer in the append helper value register
     emitter.instruction("call __rt_array_push_int");                            // append the finished inner indexed-array pointer into the outer indexed array without retaining the freshly-created chunk again

@@ -413,9 +413,7 @@ fn array_splice_insert_runtime_helper(
     if elem_ty.codegen_repr() == PhpType::Str {
         return "__rt_array_splice_insert_str";
     }
-    // Callable descriptors are refcounted heap blocks the receiver's deep free releases, so an
-    // inserted one needs its own reference exactly like the other heap payloads.
-    if elem_ty.is_refcounted() || elem_ty.codegen_repr() == PhpType::Callable {
+    if element_slot_owns_reference(elem_ty) {
         "__rt_array_splice_insert_refcounted"
     } else {
         "__rt_array_splice_insert"

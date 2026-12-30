@@ -13,7 +13,7 @@
 //!   static value type is still `int`, is converted through the matching `__rt_mixed_cast_*`
 //!   helper instead of being copied as a raw payload word. The same path lets a `mixed`-valued
 //!   hash produce a scalar list when lowering asks for one (a spread into a typed variadic).
-//! - Refcounted payloads are retained before storing them in the result array.
+//! - Refcounted payloads and callable descriptors are retained before storing them in the result array.
 //! - Boxed PHP arrays inspect their payload shape and preserve the source during normalization.
 
 use crate::codegen::abi;
@@ -402,7 +402,7 @@ fn emit_assoc_array_native_append_aarch64(ctx: &mut FunctionContext<'_>, value_t
             emit_append_word_value_aarch64(ctx, "x0");
         }
         other => {
-            if other.is_refcounted() {
+            if super::element_slot_owns_reference(other) {
                 ctx.emitter.instruction("mov x0, x3");                          // move the borrowed heap pointer into the incref helper input register
                 abi::emit_call_label(ctx.emitter, "__rt_incref");
                 emit_append_word_value_aarch64(ctx, "x0");
@@ -522,7 +522,7 @@ fn emit_assoc_array_native_append_x86_64(ctx: &mut FunctionContext<'_>, value_ty
             emit_append_word_value_x86_64(ctx, "rax");
         }
         other => {
-            if other.is_refcounted() {
+            if super::element_slot_owns_reference(other) {
                 ctx.emitter.instruction("mov rax, rcx");                        // move the borrowed heap pointer into the incref helper input register
                 abi::emit_call_label(ctx.emitter, "__rt_incref");
                 emit_append_word_value_x86_64(ctx, "rax");

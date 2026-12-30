@@ -273,6 +273,16 @@ pub(super) fn lower_array_combine_call(
     Ok(())
 }
 
+/// Returns whether each slot of this element type owns a heap reference a copy has to retain.
+///
+/// `PhpType::is_refcounted()` leaves `Callable` out, yet a container tagged as holding callables
+/// releases one descriptor reference per slot when it is freed. A helper that copies the raw words
+/// of such a container shares references it does not own, and the second release is a double free.
+pub(super) fn element_slot_owns_reference(elem_ty: &PhpType) -> bool {
+    let elem_ty = elem_ty.codegen_repr();
+    elem_ty.is_refcounted() || elem_ty == PhpType::Callable
+}
+
 /// Returns the helper matching the fill-keys value ownership representation.
 pub(super) fn array_fill_keys_runtime_helper(value_ty: &PhpType) -> &'static str {
     if value_ty.is_refcounted() {
@@ -299,7 +309,7 @@ pub(super) fn array_fill_runtime_helper(value_ty: &PhpType) -> &'static str {
 
 /// Returns the helper matching the combined value element ownership representation.
 pub(super) fn array_combine_runtime_helper(value_elem_ty: &PhpType) -> &'static str {
-    if value_elem_ty.is_refcounted() {
+    if element_slot_owns_reference(value_elem_ty) {
         "__rt_array_combine_refcounted"
     } else {
         "__rt_array_combine"
@@ -359,13 +369,10 @@ pub(super) fn str_or_eight_byte_indexed_array_element_type(ty: PhpType, name: &s
 }
 
 /// Returns the runtime helper for `array_reverse()` based on element ownership.
-///
-/// Callable descriptors take the retaining helper: the result is tagged as a callable array, so
-/// its deep free releases one reference per slot.
 pub(super) fn array_reverse_runtime_helper(elem_ty: &PhpType) -> &'static str {
     if elem_ty == &PhpType::Str {
         "__rt_array_reverse_str"
-    } else if elem_ty.is_refcounted() || elem_ty == &PhpType::Callable {
+    } else if element_slot_owns_reference(elem_ty) {
         "__rt_array_reverse_refcounted"
     } else {
         "__rt_array_reverse"
@@ -376,7 +383,7 @@ pub(super) fn array_reverse_runtime_helper(elem_ty: &PhpType) -> &'static str {
 pub(super) fn array_merge_runtime_helper(elem_ty: &PhpType) -> &'static str {
     if elem_ty == &PhpType::Str {
         "__rt_array_merge_str"
-    } else if elem_ty.is_refcounted() {
+    } else if element_slot_owns_reference(elem_ty) {
         "__rt_array_merge_refcounted"
     } else {
         "__rt_array_merge"
