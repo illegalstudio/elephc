@@ -551,6 +551,24 @@ echo $x;
     );
 }
 
+/// Named `call_user_func()` arguments to a literal builtin name bind to the builtin's parameters,
+/// skipping defaults, as `call_user_func_array()` string keys do (#2465).
+#[test]
+fn test_call_user_func_builtin_name_binds_named_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+var_dump(call_user_func('str_pad', 'a', 3, pad_type: STR_PAD_LEFT));
+var_dump(call_user_func('str_pad', 'a', 3, pad_string: '-'));
+var_dump(call_user_func('str_pad', string: 'b', length: 3));
+var_dump(call_user_func('number_format', 1234.5, decimals: 1));
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(3) \"  a\"\nstring(3) \"a--\"\nstring(3) \"b  \"\nstring(7) \"1,234.5\"\n"
+    );
+}
+
 /// Plain associative CUFA entries are by-value; an explicit `&$x` entry still binds the cell.
 #[test]
 fn test_call_user_func_array_assoc_arguments_follow_the_by_value_contract() {

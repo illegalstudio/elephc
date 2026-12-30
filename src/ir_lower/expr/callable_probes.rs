@@ -371,6 +371,22 @@ pub(super) fn lower_static_call_user_func(
             ) {
                 return Some(value);
             }
+            // A literal builtin name with named arguments binds them through the direct builtin
+            // planner, as `call_user_func_array()` does for string keys. The runtime string
+            // descriptor path has no wrapper for many builtins (`str_pad`, for one).
+            if crate::types::call_args::has_named_args(callback_args)
+                && !callback_args.iter().any(is_spread_arg)
+            {
+                if let Some(callback @ StaticCallableBinding::Builtin(_)) =
+                    static_call_user_func_callback(ctx, callback_expr).filter(|callback| {
+                        named_builtin_args_bind_by_value(ctx, callback, callback_args)
+                    })
+                {
+                    if let Some(value) = lower_static_callable_call(ctx, callback, callback_args, expr) {
+                        return Some(value);
+                    }
+                }
+            }
             let signature = callable_descriptor_signature_for_expr(ctx, callback_expr);
             if call_user_func_should_use_descriptor(ctx, callback_expr, callback_args, signature.as_ref()) {
                 return lower_call_user_func_descriptor_invoke(
@@ -483,6 +499,39 @@ pub(super) fn lower_static_call_user_func(
         }
         _ => None,
     }
+}
+
+/// Returns whether every argument of a named `call_user_func()` builtin call binds to a known
+/// by-value parameter.
+///
+/// `call_user_func()` passes a by-reference parameter by value, with a warning, which the direct
+/// builtin call does not do; such calls and unknown parameter names keep the descriptor path.
+fn named_builtin_args_bind_by_value(
+    ctx: &LoweringContext<'_, '_>,
+    callback: &StaticCallableBinding,
+    args: &[Expr],
+) -> bool {
+    let StaticCallableBinding::Builtin(name) = callback else {
+        return false;
+    };
+    let Some(sig) = call_signature(ctx, name, source_prefers_extension_builtin(name)) else {
+        return false;
+    };
+    let mut position = 0;
+    args.iter().all(|arg| {
+        let index = match &arg.kind {
+            ExprKind::NamedArg { name, .. } => {
+                sig.params.iter().position(|(param, _)| param == name)
+            }
+            _ => {
+                position += 1;
+                Some(position - 1)
+            }
+        };
+        index.is_some_and(|index| {
+            index < sig.params.len() && !sig.ref_params.get(index).copied().unwrap_or(false)
+        })
+    })
 }
 
 /// Recognizes the PHP-permitted explicit callback spelling for `get_defined_vars()`.
