@@ -13,20 +13,17 @@ use super::*;
 ///
 /// The storage of a `static $q = [0]` comes from its initializer and later calls read it with that
 /// type, so it cannot take the boxed elements `[-$n]` and `[$n++]` hold elsewhere.
-fn lower_static_array_value(
+pub(in crate::ir_lower) fn lower_static_array_value(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
     value: &Expr,
 ) -> LoweredValue {
-    let stores_raw_ints = ctx.local_kinds.get(name) == Some(&LocalKind::StaticLocal)
-        && match ctx.local_type(name) {
-            PhpType::Array(element) => *element == PhpType::Int,
-            PhpType::AssocArray { value, .. } => *value == PhpType::Int,
-            _ => false,
-        };
     let mut raw = Vec::new();
-    if stores_raw_ints {
-        collect_literal_element_spans(value, &mut raw);
+    if ctx.local_kinds.get(name) == Some(&LocalKind::StaticLocal) {
+        let depth = crate::types::checker::raw_int_array_depth(&ctx.local_type(name));
+        if depth > 0 {
+            collect_literal_element_spans(value, depth, &mut raw);
+        }
     }
     let outer = std::mem::replace(&mut ctx.raw_int_elements, raw);
     let lowered = lower_expr(ctx, value);
@@ -34,22 +31,25 @@ fn lower_static_array_value(
     lowered
 }
 
-/// Collects the spans of a literal's own elements, and of the branches they choose from. An array
-/// literal further inside, such as a call's argument, keeps its usual storage.
-fn collect_literal_element_spans(value: &Expr, spans: &mut Vec<Span>) {
-    let mut pending: Vec<&Expr> = match &value.kind {
+/// Collects the spans of the elements `depth` array levels into a literal, and of the branches they
+/// choose from. An array literal elsewhere, such as in a call's argument, keeps its usual storage.
+fn collect_literal_element_spans(value: &Expr, depth: usize, spans: &mut Vec<Span>) {
+    if depth == 0 {
+        spans.push(value.span);
+    }
+    for arm in crate::types::checker::branch_arms(value) {
+        collect_literal_element_spans(arm, depth, spans);
+    }
+    if depth == 0 {
+        return;
+    }
+    let items: Vec<&Expr> = match &value.kind {
         ExprKind::ArrayLiteral(items) => items.iter().collect(),
         ExprKind::ArrayLiteralAssoc(pairs) => pairs.iter().map(|(_, item)| item).collect(),
-        _ => {
-            for arm in crate::types::checker::branch_arms(value) {
-                collect_literal_element_spans(arm, spans);
-            }
-            return;
-        }
+        _ => return,
     };
-    while let Some(item) = pending.pop() {
-        spans.push(item.span);
-        pending.extend(crate::types::checker::branch_arms(item));
+    for item in items {
+        collect_literal_element_spans(item, depth - 1, spans);
     }
 }
 

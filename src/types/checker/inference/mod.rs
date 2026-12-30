@@ -18,6 +18,6 @@ mod ops;
 /// Used as a fallback when precise type data is unavailable (e.g., unknown callables).
 pub(super) mod syntactic;
 
-pub use syntactic::{follows_numeric_operand, infer_expr_type_syntactic, infer_return_type_syntactic};
+pub use syntactic::{follows_numeric_operand, infer_expr_type_syntactic, infer_return_type_syntactic, raw_int_array_depth};
 pub(crate) use expr::closure_body_uses_this;
 pub(super) use expr::is_valid_string_offset_index;

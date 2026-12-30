@@ -8,7 +8,8 @@
 //! - The golden signature is `first_param_ref(fixed(["array"]))`: exactly 1 argument,
 //!   the `array` param is by-reference. The `ref` marker is mandatory — it is what makes
 //!   by-reference mutation lower correctly (ir_lower reads `ref_params` from the registry sig).
-//! - `check` requires the argument be an Array or AssocArray, returning Void.
+//! - `check` requires an array: an indexed or associative one, or the boxed storage of a declared
+//!   `array`, which lowering shuffles as a hash.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -24,12 +25,12 @@ builtin! {
 
 /// Validates the argument type for a `shuffle` call.
 ///
-/// Requires the argument be an indexed or associative array. Arity (exactly 1) is
+/// Accepts concrete and declared PHP arrays. Arity (exactly 1) is
 /// pre-validated by the registry. Returns `Ok(PhpType::Bool)` on success.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
     let ty = crate::types::checker::builtins::hash_view_of_exact_array(&cx.args[0], ty, true);
-    if !matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. }) {
+    if !matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. }) && !ty.is_php_array() {
         return Err(CompileError::new(cx.span, &format!("{}() argument must be array", cx.name)));
     }
     Ok(PhpType::Bool)

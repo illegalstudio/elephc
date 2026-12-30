@@ -232,11 +232,7 @@ pub(super) fn stabilize_loop_storage(
     // A static array of raw ints keeps the storage its initializer gave it: the next call reads it
     // with that type, and lowering stores ints into it (`lower_static_array_value`).
     contracts.retain(|(name, _)| !(checker.static_local_names.contains(name)
-        && match snapshot.get(name) {
-            Some(PhpType::Array(element)) => **element == PhpType::Int,
-            Some(PhpType::AssocArray { value, .. }) => **value == PhpType::Int,
-            _ => false,
-        }));
+        && snapshot.get(name).is_some_and(|ty| crate::types::checker::raw_int_array_depth(ty) > 0)));
     // The scalar slot cannot hold that `null`, so the loop head boxes the local, as it does for
     // one that enters holding `null`. A local narrowed from nullable storage already has room for it.
     nullable_scalars.retain(|name| !narrowed.contains(name)
