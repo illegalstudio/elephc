@@ -666,7 +666,11 @@ fn validate_interface_method(
             method_parameter_widening(method_name, false)
         },
     )?;
-    if required_sig.declared_return && !actual_sig.declared_return && !tentative_return {
+    // PHP 8.1+ types every internal interface method's return only tentatively, so omitting it is
+    // a runtime deprecation, not a compile error, when the owning interface is compiler-built.
+    // A user-declared interface keeps the strict refusal: PHP fatals there.
+    let owner_is_internal = !declaration_is_source(checker, required_owner);
+    if required_sig.declared_return && !actual_sig.declared_return && !tentative_return && !owner_is_internal {
         return Err(CompileError::new(
             actual_method
                 .map(|m| m.span)
@@ -733,7 +737,13 @@ fn validate_interface_method(
                 &actual_sig.return_type,
             )
         });
-    if required_sig.declared_return && !return_compatible && !tentative_return {
+    // An omitted return type on an internal interface method is a tentative-return deprecation,
+    // so there is no declared child return to judge incompatible (issue #3362).
+    if required_sig.declared_return
+        && !return_compatible
+        && !tentative_return
+        && (actual_sig.declared_return || !owner_is_internal)
+    {
         return Err(CompileError::new(
             actual_method
                 .map(|m| m.span)
