@@ -22,6 +22,7 @@ mod process_title;
 mod syslog;
 mod time_sleep;
 mod assertions;
+mod browscap;
 mod highlight;
 mod ini_config;
 mod ini_parse;
@@ -105,6 +106,12 @@ pub(crate) use time_sleep::{
 pub(crate) use locale_info::{emit_locale_info, emit_locale_info_data};
 pub(crate) use process_info::{
     emit_process_info, emit_process_info_data, SCRIPT_GID, SCRIPT_INODE, SCRIPT_MTIME, SCRIPT_UID,
+};
+pub(crate) use browscap::{
+    emit_browscap, emit_browscap_data, DISPLAY_LOG as BROWSCAP_DISPLAY_LOG,
+    DISPLAY_STDERR as BROWSCAP_DISPLAY_STDERR, DISPLAY_STDOUT as BROWSCAP_DISPLAY_STDOUT, GET_BROWSER,
+    HEADERS as BROWSCAP_HEADERS, STARTUP as BROWSCAP_STARTUP, STARTUP_CAPTURE as BROWSCAP_STARTUP_CAPTURE,
+    STARTUP_STATUS as BROWSCAP_STARTUP_STATUS,
 };
 pub(crate) use highlight::{
     emit_highlight, emit_highlight_data, FLAG_BOX, FLAG_RETURN, HIGHLIGHT, KIND_FILE, KIND_SHOW,

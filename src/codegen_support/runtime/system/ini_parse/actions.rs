@@ -11,7 +11,9 @@
 //! - The actions port `zend_ini_add_string()`, `zend_ini_get_constant()`,
 //!   `zend_ini_get_var()`, `zend_ini_do_op()` and `normalize_value()`, and the callbacks
 //!   `parse_ini_string()` passes: `php_simple_ini_parser_cb()` and
-//!   `php_ini_parser_cb_with_sections()` of `ext/standard/basic_functions.c`.
+//!   `php_ini_parser_cb_with_sections()` of `ext/standard/basic_functions.c`. A browscap parse
+//!   (`C_BROWSCAP`) hands sections and `name = value` entries to `php_browscap_parser_cb()`'s
+//!   port instead, and ignores `name[offset] = value` as php-src does.
 //! - Constants and configuration directives come from the program's lookup tables (`ENV_*`),
 //!   which the lowering builds from the constants the program knows and its `get_cfg_var()`
 //!   table. A float constant is formatted at run time at `precision` 14, `PHP_BINARY` is read
@@ -773,6 +775,8 @@ fn emit_callbacks(a: &mut Asm<'_>) {
     let ret = a.ret;
 
     a.label("section");
+    ops::ctx_load(a, t0, C_BROWSCAP);
+    a.bri(Cond::Ne, t0, 0, "browscap_section");
     a.note("-- php_ini_parser_cb_with_sections(): a new array becomes the active section --");
     ops::ctx_load(a, t0, C_SECTIONS);
     a.bri(Cond::Eq, t0, 0, "done");
@@ -793,6 +797,8 @@ fn emit_callbacks(a: &mut Asm<'_>) {
     a.jmp("done");
 
     a.label("entry");
+    ops::ctx_load(a, t0, C_BROWSCAP);
+    a.bri(Cond::Ne, t0, 0, "browscap_entry");
     a.note("-- php_simple_ini_parser_cb(): zend_symtable_update(name, value) --");
     symtable_key(a, 1, 3);
     runtime_value(a, 3, 3);
@@ -801,6 +807,8 @@ fn emit_callbacks(a: &mut Asm<'_>) {
     a.jmp("done");
 
     a.label("pop_entry");
+    ops::ctx_load(a, t0, C_BROWSCAP);
+    a.bri(Cond::Ne, t0, 0, "done");
     a.note("-- the array key: an integer unless it is a longer string starting with 0 --");
     operand(a, t0, 1, 5, t1);
     a.load_word(t1, t0, V_A);
@@ -869,6 +877,37 @@ fn emit_callbacks(a: &mut Asm<'_>) {
     a.label("pop_store");
     runtime_value(a, 5, 5);
     hash_set(a, Some(INNER));
+    a.jmp("done");
+
+    a.label("browscap_section");
+    a.note("-- php_browscap_parser_cb(): ZEND_INI_PARSER_SECTION with the section's name --");
+    operand(a, t0, 2, 3, t1);
+    let (pointer, length) = (a.arg(0), a.arg(1));
+    a.load_word(length, t0, V_B);
+    a.load_word(pointer, t0, V_A);
+    a.call(crate::codegen_support::runtime::system::browscap::SECTION);
+    a.jmp("done");
+
+    a.label("browscap_entry");
+    a.note("-- php_browscap_parser_cb(): ZEND_INI_PARSER_ENTRY; a raw value is always a string --");
+    operand(a, t0, 1, 3, t1);
+    a.load_word(t2, t0, V_A);
+    a.store(t2, KEY);
+    a.load_word(t2, t0, V_B);
+    a.store(t2, KEY_HIGH);
+    operand(a, t0, 3, 3, t1);
+    a.load_word(t1, t0, V_TYPE);
+    a.load_word(t2, t0, V_A);
+    a.load_word(t3, t0, V_B);
+    a.bri(Cond::Eq, t1, T_STRING, "browscap_value");
+    a.li(t3, 0);
+    a.label("browscap_value");
+    let (key, key_len, value, value_len) = (a.arg(0), a.arg(1), a.arg(2), a.arg(3));
+    a.mov(value, t2);
+    a.mov(value_len, t3);
+    a.load(key, KEY);
+    a.load(key_len, KEY_HIGH);
+    a.call(crate::codegen_support::runtime::system::browscap::ENTRY);
     a.jmp("done");
 }
 
