@@ -104,6 +104,46 @@ pub extern "C" fn elephc_posix_getpgrp() -> i64 {
     i64::from(unsafe { libc::getpgrp() })
 }
 
+/// Status returned when `posix_getsid()` receives a pid outside PHP's accepted range.
+pub const POSIX_GETSID_PID_OUT_OF_RANGE: i64 = -2;
+
+/// PHP 8.5's `ValueError` text for an out-of-range session lookup pid.
+pub const POSIX_GETSID_PID_RANGE_MESSAGE: &str =
+    "posix_getsid(): Argument #1 ($process_id) must be between 0 and 2147483647";
+
+/// Returns the selected process's group id, or -1 after recording errno.
+#[no_mangle]
+pub extern "C" fn elephc_posix_getpgid(process_id: i64) -> i64 {
+    // PHP passes the integer through to getpgid's pid_t parameter without a range check.
+    record_process_lookup(unsafe { libc::getpgid(process_id as libc::pid_t) })
+}
+
+/// Returns the parent pid of the calling process.
+#[no_mangle]
+pub extern "C" fn elephc_posix_getppid() -> i64 {
+    i64::from(unsafe { libc::getppid() })
+}
+
+/// Returns the selected process's session id, or a distinct status for each failure mode.
+#[no_mangle]
+pub extern "C" fn elephc_posix_getsid(process_id: i64) -> i64 {
+    let Ok(pid) = libc::pid_t::try_from(process_id) else {
+        return POSIX_GETSID_PID_OUT_OF_RANGE;
+    };
+    if pid < 0 {
+        return POSIX_GETSID_PID_OUT_OF_RANGE;
+    }
+    record_process_lookup(unsafe { libc::getsid(pid) })
+}
+
+/// Widens a process identifier and records errno only if the host lookup failed.
+fn record_process_lookup(result: libc::pid_t) -> i64 {
+    if result == -1 {
+        record_posix_errno();
+    }
+    i64::from(result)
+}
+
 /// Moves one process into a process group and records errno on failure.
 #[no_mangle]
 pub extern "C" fn elephc_posix_setpgid(process_id: i64, process_group_id: i64) -> libc::c_int {

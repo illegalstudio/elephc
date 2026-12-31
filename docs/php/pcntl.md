@@ -101,6 +101,12 @@ The ext/posix helpers below are served by the same bridge, on the same targets:
   id and the process group id of the calling process.
 - `posix_getpid(): int` returns the process id of the calling process. The id
   is read on every call, so a `pcntl_fork()` child reports its own pid.
+- `posix_getppid(): int` returns the parent process id.
+- `posix_getpgid(int $process_id): int|false` and
+  `posix_getsid(int $process_id): int|false` return the group and session ids.
+  Pass zero to query the current process. An OS failure records POSIX errno
+  and returns `false`. A session lookup with a PID outside `0..2147483647`
+  throws `ValueError`.
 - `posix_get_last_error(): int` (alias `posix_errno()`) returns the errno of the
   most recent failing `posix_*` call, and `posix_strerror(int $error_code):
   string` returns its system message.

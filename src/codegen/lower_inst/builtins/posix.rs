@@ -1,13 +1,13 @@
 //! Purpose:
 //! Lowers the typed ext/posix operations that need more than a plain bridge call:
-//! `posix_kill()`'s process-id `ValueError` and `posix_isatty()`'s int-or-stream operand.
+//! PID validation, process lookup results, and `posix_isatty()`'s int-or-stream operand.
 //!
 //! Called from:
-//! - `crate::codegen::lower_inst::builtins::pcntl::lower()` for `PcntlRuntime::PosixKill`
-//!   and `PcntlRuntime::PosixIsatty`.
+//! - `crate::codegen::lower_inst::builtins::pcntl::lower()` for typed POSIX operations.
 //!
 //! Key details:
-//! - Both bridges return an `i64` status whose negative value selects PHP's diagnostic.
+//! - The POSIX bridge returns integers or negative statuses. Lowering turns lookup failures
+//!   into PHP `false` and validation failures into the corresponding PHP error.
 //! - A stream resource is reduced to its native descriptor before the terminal probe; an operand
 //!   stored as a boxed `Mixed` cell is inspected at run time so `int|resource` values take the
 //!   matching path, while inline `TaggedScalar` unions such as `?int` use the int conversion.
@@ -21,7 +21,7 @@
 
 use crate::codegen::context::FunctionContext;
 use crate::codegen::platform::Arch;
-use crate::codegen::{abi, Result};
+use crate::codegen::{abi, emit_box_current_value_as_mixed, Result};
 use crate::ir::Instruction;
 use crate::types::PhpType;
 
@@ -96,6 +96,62 @@ pub(super) fn lower_kill(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&invalid);
     super::super::exceptions::emit_value_error(ctx, elephc_pcntl::POSIX_KILL_PID_RANGE_MESSAGE);
+    ctx.emitter.label(&done);
+    store_if_result(ctx, inst)
+}
+
+/// Lowers a PID lookup, boxing OS failure as false and emitting the optional range error.
+pub(super) fn lower_process_lookup(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    symbol: &str,
+    range_error: Option<&str>,
+) -> Result<()> {
+    ensure_arg_count(inst, name, 1)?;
+    let operand = expect_operand(inst, 0)?;
+    emit_int_param_guard(
+        ctx,
+        operand,
+        &format!("{name}(): Argument #1 ($process_id) must be of type int, "),
+        IntParamRejection::Throw,
+    )?;
+    load_as_int(ctx, operand, name)?;
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        ctx.emitter.instruction("mov rdi, rax");                                // C arg0 = process id
+    }
+    ctx.emitter.bl_c(symbol);
+
+    let success = ctx.next_label("posix_lookup_success");
+    let failed = ctx.next_label("posix_lookup_failed");
+    let done = ctx.next_label("posix_lookup_done");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #0");                              // compare the returned id with zero
+            ctx.emitter.instruction(&format!("b.ge {success}"));                // a nonnegative id is successful
+            if range_error.is_some() {
+                ctx.emitter.instruction("cmn x0, #1");                          // distinguish OS failure (-1) from a range error
+                ctx.emitter.instruction(&format!("b.eq {failed}"));             // return false after OS failure
+            }
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rax, rax");                           // test the sign of the returned id
+            ctx.emitter.instruction(&format!("jns {success}"));                 // a nonnegative id is successful
+            if range_error.is_some() {
+                ctx.emitter.instruction("cmp rax, -1");                         // distinguish OS failure (-1) from a range error
+                ctx.emitter.instruction(&format!("je {failed}"));               // return false after OS failure
+            }
+        }
+    }
+    if let Some(message) = range_error {
+        super::super::exceptions::emit_value_error(ctx, message);
+    }
+    ctx.emitter.label(&failed);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Bool);
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&success);
+    emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Int);
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)
 }

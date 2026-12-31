@@ -36,7 +36,10 @@ pub enum PcntlRuntime {
     GetQosClass,
     PosixGetEuid,
     PosixGetLastError,
+    PosixGetPgid,
     PosixGetPgrp,
+    PosixGetPpid,
+    PosixGetSid,
     PosixIsatty,
     PosixKill,
     PosixStrError,
@@ -71,6 +74,8 @@ impl PcntlRuntime {
     pub const fn signature(self) -> RuntimeCallSignature {
         let (min_operands, max_operands) = match self {
             Self::Alarm
+            | Self::PosixGetPgid
+            | Self::PosixGetSid
             | Self::PosixIsatty
             | Self::PosixStrError
             | Self::SignalGetHandler
@@ -93,6 +98,7 @@ impl PcntlRuntime {
             | Self::PosixGetEuid
             | Self::PosixGetLastError
             | Self::PosixGetPgrp
+            | Self::PosixGetPpid
             | Self::SignalDispatch => (0, Some(0)),
             Self::GetCpuAffinity => (0, Some(1)),
             Self::GetPriority => (0, Some(2)),
@@ -131,7 +137,10 @@ impl PcntlRuntime {
             Self::GetQosClass => "pcntl.getqos_class",
             Self::PosixGetEuid => "posix.geteuid",
             Self::PosixGetLastError => "posix.get_last_error",
+            Self::PosixGetPgid => "posix.getpgid",
             Self::PosixGetPgrp => "posix.getpgrp",
+            Self::PosixGetPpid => "posix.getppid",
+            Self::PosixGetSid => "posix.getsid",
             Self::PosixIsatty => "posix.isatty",
             Self::PosixKill => "posix.kill",
             Self::PosixStrError => "posix.strerror",
@@ -195,8 +204,15 @@ impl PcntlRuntime {
             | Self::PosixGetEuid
             | Self::PosixGetLastError
             | Self::PosixGetPgrp
+            | Self::PosixGetPpid
             => E::from_bits_retain(
                 E::READS_PROCESS.bits() | E::READS_HEAP.bits() | E::ALLOC_HEAP.bits(),
+            ),
+            Self::PosixGetPgid | Self::PosixGetSid => E::from_bits_retain(
+                E::READS_PROCESS.bits()
+                    | E::WRITES_PROCESS.bits()
+                    | E::ALLOC_HEAP.bits()
+                    | E::MAY_THROW.bits(),
             ),
             Self::GetPriority | Self::SignalGetHandler => E::from_bits_retain(
                 E::READS_PROCESS.bits()
@@ -276,6 +292,8 @@ impl PcntlRuntime {
     pub const fn result_ownership(self) -> BuiltinResultOwnership {
         match self {
             Self::GetCpuAffinity
+            | Self::PosixGetPgid
+            | Self::PosixGetSid
             | Self::GetPriority
             | Self::SignalGetHandler
             | Self::SignalTimedWait
@@ -341,7 +359,10 @@ mod tests {
             PcntlRuntime::GetQosClass,
             PcntlRuntime::PosixGetEuid,
             PcntlRuntime::PosixGetLastError,
+            PcntlRuntime::PosixGetPgid,
             PcntlRuntime::PosixGetPgrp,
+            PcntlRuntime::PosixGetPpid,
+            PcntlRuntime::PosixGetSid,
             PcntlRuntime::PosixIsatty,
             PcntlRuntime::PosixKill,
             PcntlRuntime::PosixStrError,

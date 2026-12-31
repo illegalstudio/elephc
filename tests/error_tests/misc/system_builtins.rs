@@ -94,6 +94,24 @@ expect_builtin_arity_error!(
 );
 
 expect_builtin_arity_error!(
+    test_error_posix_process_lookups_posix_getpgid_arity,
+    "<?php posix_getpgid();",
+    "posix_getpgid() takes exactly 1 argument"
+);
+
+expect_builtin_arity_error!(
+    test_error_posix_process_lookups_posix_getppid_arity,
+    "<?php posix_getppid(1);",
+    "posix_getppid() takes no arguments"
+);
+
+expect_builtin_arity_error!(
+    test_error_posix_process_lookups_posix_getsid_arity,
+    "<?php posix_getsid();",
+    "posix_getsid() takes exactly 1 argument"
+);
+
+expect_builtin_arity_error!(
     test_error_posix_get_last_error_wrong_args,
     "<?php posix_get_last_error(1);",
     "posix_get_last_error() takes no arguments"

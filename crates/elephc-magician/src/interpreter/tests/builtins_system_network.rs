@@ -30,6 +30,27 @@ return function_exists("posix_getpid");"#,
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
 
+/// Exercises each process lookup through the interpreter without AOT constant folding.
+#[test]
+fn execute_program_dispatches_posix_process_lookups() {
+    let program = parse_fragment(
+        br#"echo call_user_func('posix_getppid'), '|';
+echo posix_getpgid(process_id: 0), '|';
+echo posix_getsid(0), '|';
+try { posix_getsid(-1); } catch (ValueError $error) { echo 'range'; }
+return posix_getpgid(2147483647) === false && posix_getsid(2147483647) === false;"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    let (parent, group, session) = unsafe { (libc::getppid(), libc::getpgrp(), libc::getsid(0)) };
+    assert_eq!(values.output, format!("{parent}|{group}|{session}|range"));
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
 /// Verifies eval zero-argument system builtins return native-compatible values.
 #[test]
 fn execute_program_dispatches_zero_arg_system_builtins() {

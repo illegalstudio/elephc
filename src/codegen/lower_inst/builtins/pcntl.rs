@@ -70,6 +70,16 @@ pub(crate) fn lower(
         PcntlRuntime::PosixGetPgrp => {
             lower_zero_arg_int_bridge(ctx, inst, "posix_getpgrp", "elephc_posix_getpgrp")
         }
+        PcntlRuntime::PosixGetPgid => super::posix::lower_process_lookup(
+            ctx, inst, "posix_getpgid", "elephc_posix_getpgid", None,
+        ),
+        PcntlRuntime::PosixGetPpid => {
+            lower_zero_arg_int_bridge(ctx, inst, "posix_getppid", "elephc_posix_getppid")
+        }
+        PcntlRuntime::PosixGetSid => super::posix::lower_process_lookup(
+            ctx, inst, "posix_getsid", "elephc_posix_getsid",
+            Some(elephc_pcntl::POSIX_GETSID_PID_RANGE_MESSAGE),
+        ),
         PcntlRuntime::PosixIsatty => super::posix::lower_isatty(ctx, inst),
         PcntlRuntime::PosixKill => super::posix::lower_kill(ctx, inst),
         PcntlRuntime::PosixStrError => lower_strerror(ctx, inst, "posix_strerror"),

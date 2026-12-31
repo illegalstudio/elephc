@@ -40,6 +40,16 @@ pub(super) fn eval_posix_result(
             eval_posix_no_args(args)?;
             values.int(i64::from(std::process::id()))?
         }
+        "posix_getppid" => {
+            eval_posix_no_args(args)?;
+            values.int(elephc_pcntl::elephc_posix_getppid())?
+        }
+        "posix_getpgid" => eval_process_lookup(
+            name, args, context, values, elephc_pcntl::elephc_posix_getpgid,
+        )?,
+        "posix_getsid" => eval_process_lookup(
+            name, args, context, values, elephc_pcntl::elephc_posix_getsid,
+        )?,
         "posix_isatty" => eval_posix_isatty(args, context, values)?,
         "posix_kill" => {
             // Both operands are validated before the bridge runs: a refused value must throw,
@@ -69,6 +79,27 @@ fn eval_posix_no_args(args: &[Option<EvaluatedCallArg>]) -> Result<(), EvalStatu
         return Err(EvalStatus::RuntimeFatal);
     }
     Ok(())
+}
+
+/// Evaluates a PID lookup through the shared bridge and maps its result to PHP.
+fn eval_process_lookup(
+    name: &str,
+    args: &[Option<EvaluatedCallArg>],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+    lookup: extern "C" fn(i64) -> i64,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let pid = eval_pcntl_required_arg(args, 0)?.value;
+    let pid = eval_int_param(pid, name, 1, "process_id", context, values)?;
+    match lookup(pid) {
+        elephc_pcntl::POSIX_GETSID_PID_OUT_OF_RANGE => eval_throw_builtin_value_error(
+            elephc_pcntl::POSIX_GETSID_PID_RANGE_MESSAGE,
+            context,
+            values,
+        ),
+        -1 => values.bool_value(false),
+        id => values.int(id),
+    }
 }
 
 /// Probes an integer descriptor or stream resource and emits PHP's out-of-range warning.
