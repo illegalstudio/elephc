@@ -3990,7 +3990,10 @@ fn class_serialization_denied(class_name: &str, classes: &HashMap<String, ClassI
         let Some(info) = classes.get(current) else {
             return false;
         };
-        if info.is_internal && (NOT_SERIALIZABLE_BUILTIN_CLASSES.contains(&current)
+        // PHP 8.5 made `Directory` not serializable; 8.0 to 8.4 still serialize it (#3282).
+        let legacy_directory = current.eq_ignore_ascii_case("Directory")
+            && crate::types::checker::builtin_directory::directory_legacy_profile();
+        if info.is_internal && !legacy_directory && (NOT_SERIALIZABLE_BUILTIN_CLASSES.contains(&current)
             || NOT_SERIALIZABLE_INTL_CLASSES.contains(&current)
             || elephc_builtin_contract::lookup_class(current).is_some_and(|class| class.not_serializable)) {
             return true;

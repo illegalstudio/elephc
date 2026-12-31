@@ -176,8 +176,10 @@ pub(super) fn dynamic_new_mixed_refusals(
     sorted_classes.sort_by_key(|(_, class_info)| class_info.class_id);
     let mut refusals = Vec::new();
     for (class_name, class_info) in sorted_classes {
-        if is_internal_directory(class_name, class_info) {
-            // php-src's `get_constructor` handler refuses it for `new` and `newInstance()`.
+        if is_internal_directory(class_name, class_info)
+            && !crate::types::checker::builtin_directory::directory_direct_construction_allowed()
+        {
+            // php-src's `get_constructor` handler refuses it for `new` and `newInstance()` (8.5+).
             refusals.push(DynamicNewRefusal {
                 class_name: class_name.to_string(),
                 class_id: class_info.class_id,

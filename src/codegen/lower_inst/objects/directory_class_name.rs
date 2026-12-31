@@ -43,6 +43,11 @@ pub(in crate::codegen::lower_inst) fn lower_directory_refuse_new(
 ) -> Result<()> {
     let refused_label = ctx.next_label("directory_new_refused");
     let accepted_label = ctx.next_label("directory_new_accepted");
+    // PHP 8.0 to 8.4 allow `new Directory()`: no refusal is emitted under those profiles (#3282).
+    if crate::types::checker::builtin_directory::directory_direct_construction_allowed() {
+        ctx.emitter.label(&accepted_label);
+        return Ok(());
+    }
     emit_branch_if_directory_class_name(ctx, inst, &refused_label, &accepted_label)?;
     ctx.emitter.label(&refused_label);
     let location = ctx

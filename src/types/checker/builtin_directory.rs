@@ -25,8 +25,23 @@ use crate::span::Span;
 use crate::types::traits::FlattenedClass;
 
 /// php-src's `Error` for constructing a `Directory` any way but through `dir()`: `new`, a
-/// dynamic `new $c`, `ReflectionClass::newInstance()` and `newInstanceArgs()`.
+/// dynamic `new $c`, `ReflectionClass::newInstance()` and `newInstanceArgs()`. PHP 8.5 made the
+/// class final and refuses direct construction; PHP 8.0 to 8.4 allow `new Directory()`, whose
+/// methods then throw `Unable to find my handle property` because no handle was ever assigned.
 pub(crate) const CONSTRUCTION_ERROR: &str = "Cannot directly construct Directory, use dir() instead";
+
+/// Whether this compilation's `--php-version` profile still allows constructing `Directory`
+/// directly (PHP 8.0 to 8.4) instead of throwing [`CONSTRUCTION_ERROR`] (PHP 8.5+).
+pub(crate) fn directory_direct_construction_allowed() -> bool {
+    crate::codegen_support::compile_php_version() < crate::php_version::PhpVersion::Php85
+}
+
+/// Whether this compilation's `--php-version` profile still treats `Directory` as a plain
+/// internal class (PHP 8.0 to 8.4: not final, cloneable, serializable) rather than PHP 8.5's
+/// final, uncloneable, not-serializable one.
+pub(crate) fn directory_legacy_profile() -> bool {
+    crate::codegen_support::compile_php_version() < crate::php_version::PhpVersion::Php85
+}
 
 /// Injects the builtin `Directory` class when `register` is set, after refusing a user class of
 /// the same name.
@@ -51,7 +66,8 @@ pub(crate) fn inject_builtin_directory(
             extends: None,
             implements: Vec::new(),
             is_abstract: false,
-            is_final: true,
+            // PHP 8.5 declares `final class Directory`; 8.0 to 8.4 allow extending it (#3282).
+            is_final: !directory_legacy_profile(),
             is_readonly_class: false,
             properties: vec![
                 readonly_property("path", TypeExpr::Str),
