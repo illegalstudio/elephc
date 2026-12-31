@@ -417,6 +417,20 @@ fn drops_declared_type(own: &PhpType, required: &PhpType) -> bool {
         PhpType::Mixed => true,
         PhpType::False => !own.iter().any(|ty| matches!(ty, PhpType::False | PhpType::Bool)),
         member if is_scalar(member) => !own.contains(&member),
+        // `iterable` (array|Traversable) narrowed to `array` alone or to a single Traversable
+        // class rejects values the inherited contract accepts; PHP refuses the declaration
+        // (issue #3293). `array|Traversable` together still spells `iterable`, so it stays
+        // accepted, and so does widening in the other direction.
+        PhpType::Iterable => {
+            !own.iter().any(|ty| matches!(ty, PhpType::Iterable))
+                && !(own.iter().any(|ty| matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. }))
+                    && own.iter().any(|ty| matches!(ty, PhpType::Object(_))))
+        }
+        // `object` narrowed to a concrete class likewise rejects plain objects (issue #3293);
+        // staying `object` itself is not a narrowing.
+        PhpType::Object(name) if name.is_empty() => {
+            own.iter().any(|ty| matches!(ty, PhpType::Object(n) if !n.is_empty()))
+        }
         _ => own.iter().all(|ty| is_scalar(ty)),
     })
 }
