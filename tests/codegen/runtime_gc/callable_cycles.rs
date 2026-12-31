@@ -117,3 +117,28 @@ unset($weak);
     assert_eq!(out.stdout, "1:dead", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A reference cycle kept alive only by a native extern callback is collected after the
+/// callback slots are released at shutdown, so both destructors run like PHP's (#3296).
+#[test]
+fn test_gc_cycle_held_only_by_extern_callback_destructs_at_shutdown() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+extern function signal(i32 $n, callable $handler): ptr;
+class Node { public ?Node $other = null; public function __destruct() { echo "destructor\n"; } }
+function bind(): void {
+    $a = new Node(); $b = new Node(); $a->other = $b; $b->other = $a;
+    signal(12, function (int $n) use ($a): void { echo "x"; });
+}
+bind();
+echo "end\n";
+"#,
+    );
+    assert!(out.success, "{:?}\n{}", out.status, out.stderr);
+    assert_eq!(out.stdout, "end\ndestructor\ndestructor\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+}
