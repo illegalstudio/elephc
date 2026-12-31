@@ -167,6 +167,7 @@ pub fn emit_vsprintf(emitter: &mut Emitter) {
     emitter.instruction("ldr x1, [x29, #16]");                                  // format pointer
     emitter.instruction("ldr x2, [x29, #24]");                                  // format length
     emitter.instruction("ldr x3, [x29, #72]");                                  // forward the optional eval context
+    emitter.instruction("mov x4, #0");                                          // array form: missing arguments raise the arguments-array ValueError
     emitter.instruction("bl __rt_sprintf");                                     // format; pops the count*16 records, returns x1/x2
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the helper frame
@@ -305,6 +306,7 @@ fn emit_vsprintf_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // format pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // format length
     emitter.instruction("mov rsi, QWORD PTR [rbp - 64]");                       // forward the optional eval context
+    emitter.instruction("xor ecx, ecx");                                        // array form: missing arguments raise the arguments-array ValueError
     emitter.instruction("call __rt_sprintf");                                   // format; pops the count*16 records, returns rax/rdx
     emitter.instruction("leave");                                               // restore rsp/rbp (records already discarded by __rt_sprintf)
     emitter.instruction("ret");                                                 // return the formatted string (rax/rdx)
