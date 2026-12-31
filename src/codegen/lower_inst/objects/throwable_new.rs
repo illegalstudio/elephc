@@ -29,10 +29,12 @@ pub(super) fn lower_builtin_throwable_new(
     // PHP's `getLine()` is the line of the `new`, not of the `throw`, and this instruction IS the
     // `new` — so the span it already carries is exactly the right one. A missing span (an
     // exception synthesized by an optimizer pass, say) degrades to zero rather than to a guess.
-    // Injected prelude code has a synthetic span; php attributes those throws to the user call
-    // site published in `_php_diagnostic_line` before entering the prelude helper.
+    // Injected prelude code has a synthetic span (or a source span with line 0); php attributes
+    // those throws to the user call site published in `_php_diagnostic_line` before entering the
+    // prelude helper — so a zero creation line reads the published runtime site too (#3209).
     let creation_line = inst.span.map_or(0, |span| span.reported_line());
-    let runtime_line = inst.span.is_some_and(|span| !span.is_from_source());
+    let runtime_line =
+        creation_line == 0 || inst.span.is_some_and(|span| !span.is_from_source());
     emit_throwable_allocation(ctx, class_id, creation_line, runtime_line);
     preserve_throwable_for_init(ctx);
     emit_throwable_message_fields(ctx, inst.operands.first().copied())?;
