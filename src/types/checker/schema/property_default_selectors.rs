@@ -18,6 +18,8 @@ use crate::types::deferred_defaults::{
     contains_deferred_error, prune_literal_branches, unconditional_error_message,
 };
 
+use crate::types::PhpType;
+
 use super::super::Checker;
 
 /// Resolves selectors against complete schemas and republishes class-initialization errors.
@@ -108,12 +110,12 @@ pub(super) fn normalize(checker: &mut Checker, program: &Program) {
             // initializers still materialize before user code runs, so they keep the deferred
             // error until they can be evaluated lazily.
             if !defines.contains_eval {
-                replace_unresolved_constants(default, checker, &globals, &defines.names, 0);
+                replace_unresolved_constants(default, &checker.constants, &globals, &defines.names, 0);
             }
         }
         for default in statics.iter_mut().flatten() {
             bind_constants(default, name, checker, &globals, 0);
-            replace_unresolved_constants(default, checker, &globals, &defines.names, 0);
+            replace_unresolved_constants(default, &checker.constants, &globals, &defines.names, 0);
         }
         let error = existing_error.or_else(|| {
             defaults.iter().chain(&statics).flatten()
@@ -601,7 +603,7 @@ fn unresolved_constant(
 ) -> Option<String> {
     if let ExprKind::ConstRef(name) = &expr.kind {
         let name = name.as_str().trim_start_matches('\\');
-        if constant_resolves(name, checker, globals, defines) {
+        if constant_resolves(name, &checker.constants, globals, defines) {
             return None;
         }
         return Some(name.to_string());
@@ -646,11 +648,12 @@ fn unresolved_constant(
 
 /// Returns whether one constant name resolves to a declaration, `define()` or builtin value.
 fn constant_resolves(
-    name: &str, checker: &Checker, globals: &HashMap<String, Expr>, defines: &HashSet<String>,
+    name: &str, constants: &HashMap<String, PhpType>, globals: &HashMap<String, Expr>,
+    defines: &HashSet<String>,
 ) -> bool {
     globals.contains_key(name)
         || defines.contains(name)
-        || checker.constants.contains_key(name)
+        || constants.contains_key(name)
         || elephc_builtin_contract::lookup_constant(name).is_some()
 }
 
@@ -659,13 +662,13 @@ fn constant_resolves(
 /// Replacing the reference instead of failing the class keeps lazy branches lazy: the throw sits
 /// in the branch that references the name, so a condition that never selects it never fails.
 fn replace_unresolved_constants(
-    expr: &mut Expr, checker: &Checker, globals: &HashMap<String, Expr>, defines: &HashSet<String>,
-    depth: usize,
+    expr: &mut Expr, constants: &HashMap<String, PhpType>, globals: &HashMap<String, Expr>,
+    defines: &HashSet<String>, depth: usize,
 ) {
     if depth > 64 { return; }
     if let ExprKind::ConstRef(name) = &expr.kind {
         let raw = name.as_str().trim_start_matches('\\');
-        if !constant_resolves(raw, checker, globals, defines) {
+        if !constant_resolves(raw, constants, globals, defines) {
             *expr = super::classes::deferred_default_error(
                 format!("Undefined constant \"{raw}\""),
                 expr.span,
@@ -674,7 +677,7 @@ fn replace_unresolved_constants(
         return;
     }
     let mut visit = |value: &mut Expr| {
-        replace_unresolved_constants(value, checker, globals, defines, depth + 1)
+        replace_unresolved_constants(value, constants, globals, defines, depth + 1)
     };
     match &mut expr.kind {
         ExprKind::ArrayLiteral(items) | ExprKind::NewObject { args: items, .. }
@@ -701,6 +704,61 @@ fn replace_unresolved_constants(
         ExprKind::Negate(value) | ExprKind::Not(value) | ExprKind::BitNot(value)
         | ExprKind::NamedArg { value, .. } | ExprKind::Spread(value) | ExprKind::Cast { expr: value, .. } => visit(value),
         _ => {}
+    }
+}
+
+/// Replaces constant references that resolve to nothing in class/interface/trait method
+/// parameter defaults with the lazy `Undefined constant` throw, mirroring property defaults
+/// (issue #3241).
+///
+/// A method default is evaluated at the call site when the argument is omitted; leaving an
+/// unknown name in place lowered it to a zero-filled global slot read. The throw keeps the
+/// failure lazy: a default that is never used never throws. Programs calling `eval()` keep the
+/// ordinary constant read, because `eval()` can define the constant after schema creation.
+pub(crate) fn replace_unresolved_method_defaults(checker: &mut Checker, program: &Program) {
+    let mut globals = HashMap::new();
+    collect_globals(program, &mut globals);
+    let mut scanned = DefineFacts::default();
+    collect_defines(program, &mut scanned);
+    if scanned.contains_eval {
+        return;
+    }
+    let defines = scanned.names.clone();
+    let Checker {
+        classes,
+        interfaces,
+        declared_trait_methods,
+        constants,
+        ..
+    } = checker;
+    for class_info in classes.values_mut() {
+        for signature in class_info
+            .methods
+            .values_mut()
+            .chain(class_info.static_methods.values_mut())
+        {
+            for default in signature.defaults.iter_mut().flatten() {
+                replace_unresolved_constants(default, constants, &globals, &defines, 0);
+            }
+        }
+    }
+    for interface_info in interfaces.values_mut() {
+        for signature in interface_info
+            .methods
+            .values_mut()
+            .chain(interface_info.static_methods.values_mut())
+        {
+            for default in signature.defaults.iter_mut().flatten() {
+                replace_unresolved_constants(default, constants, &globals, &defines, 0);
+            }
+        }
+    }
+    for methods in declared_trait_methods.values_mut() {
+        for signature in methods.values_mut() {
+            for default in signature.defaults.iter_mut().flatten() {
+                replace_unresolved_constants(default, constants, &globals, &defines, 0);
+            }
+        }
     }
 }
 

@@ -36,6 +36,19 @@ pub(super) fn populate_metadata(module: &mut Module, program: &Program, check_re
     module.declared_trait_uses = collect_declared_trait_uses(program);
     module.declared_trait_method_names = collect_declared_trait_method_names(program);
     module.declared_trait_methods = collect_declared_trait_methods(program);
+    // The source-built trait signatures above keep the original default expressions for
+    // display; bind the checker-rewritten defaults (deferred `Undefined constant` throws,
+    // issue #3241) so trait reflection and call-site lowering see the same defaults.
+    for (trait_name, methods) in module.declared_trait_methods.iter_mut() {
+        let Some(rewritten) = check_result.declared_trait_methods.get(trait_name) else {
+            continue;
+        };
+        for (method_key, info) in methods.iter_mut() {
+            if let Some(signature) = rewritten.get(method_key) {
+                info.signature.defaults = signature.defaults.clone();
+            }
+        }
+    }
     module.declared_trait_properties = collect_declared_trait_properties(program);
     module.declared_trait_property_names = module.declared_trait_properties.iter()
         .map(|(name, properties)| {

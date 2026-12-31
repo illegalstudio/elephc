@@ -89,6 +89,10 @@ pub(crate) fn validate_deferred_declaration_defaults(
     }
 
     normalize_method_default_receivers(checker);
+    // A method parameter default naming an unknown constant must throw PHP's lazy
+    // `Undefined constant` error when the default is evaluated, not read a zero-filled
+    // global slot (issue #3241): same deferred replacement as property defaults.
+    super::property_default_selectors::replace_unresolved_method_defaults(checker, program);
     super::property_default_selectors::normalize(checker, program);
 
     errors

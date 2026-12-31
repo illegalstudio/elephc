@@ -124,6 +124,7 @@ fn dummy_check_result() -> CheckResult {
 
     CheckResult {
         trait_collision_defaults: HashMap::new(),
+        declared_trait_methods: HashMap::new(),
         class_binding: Default::default(),
         requested_instantiations: Vec::new(),
         requested_promotable_clones: Vec::new(),
