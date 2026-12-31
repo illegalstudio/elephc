@@ -127,6 +127,7 @@ pub(crate) fn lower_callable_array_for_assignment(
     };
     let StaticCallableBinding::InstanceMethod {
         object,
+        class_name,
         method,
         signature,
         ..
@@ -148,6 +149,7 @@ pub(crate) fn lower_callable_array_for_assignment(
     let hidden_object = Expr::new(ExprKind::Variable(hidden_name), object.span);
     let target = StaticCallableBinding::InstanceMethod {
         object: Box::new(hidden_object),
+        class_name: class_name.clone(),
         method: method.clone(),
         signature: signature.clone(),
         direct_call: true,
@@ -295,6 +297,11 @@ pub(super) fn static_method_callback_is_callable(
             .and_then(|scope| ctx.classes.get(scope))
             .is_some_and(|scope| scope.static_methods.contains_key(&method_key));
         return (!scope_declares).then_some(false);
+    }
+    // An abstract method is never callable, but `static::class` resolves to the lexical class
+    // here, not the late-bound one, so the runtime lookup decides.
+    if class_info.abstract_static_methods.contains(&method_key) {
+        return None;
     }
     if class_info.static_method_visibilities.get(&method_key) == Some(&Visibility::Public) {
         return Some(true);

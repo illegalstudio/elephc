@@ -76,7 +76,7 @@ pub(in crate::codegen::lower_inst) fn lower_str_nul_guard(
 }
 
 /// Emits the byte scan over the string result registers; a NUL byte branches to `cold`.
-fn emit_nul_scan(ctx: &mut FunctionContext<'_>, scan: &str, cold: &str, done: &str) {
+pub(in crate::codegen::lower_inst) fn emit_nul_scan(ctx: &mut FunctionContext<'_>, scan: &str, cold: &str, done: &str) {
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("mov x9, x1");                              // start the scan at the string pointer

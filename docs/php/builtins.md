@@ -491,6 +491,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`filter_var_array()`](./builtins/filter/filter_var_array.md) | `(array $array, array|int $options = FILTER_DEFAULT, bool $add_empty = true): array|false|null` | `array|false|null` | ✓ | ✓ |
 | [`closedir()`](./builtins/io/closedir.md) | `(resource $dir_handle): void` | `void` | ✓ | ✓ |
 | [`debug_zval_dump()`](./builtins/io/debug_zval_dump.md) | `(mixed $value, ...$values): void` | `void` | ✓ | - |
+| [`dir()`](./builtins/io/dir.md) | `(string $directory, mixed $context = null): Directory|false` | `Directory|false` | ✓ | ✓ |
 | [`diskfreespace()`](./builtins/io/diskfreespace.md) | `(string $directory): mixed` | `mixed` | ✓ | ✓ |
 | [`fclose()`](./builtins/io/fclose.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
 | [`fdatasync()`](./builtins/io/fdatasync.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
@@ -512,7 +513,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`fopen()`](./builtins/io/fopen.md) | `(string $filename, string $mode, bool $use_include_path = false, mixed $context = null): mixed` | `mixed` | ✓ | ✓ |
 | [`fpassthru()`](./builtins/io/fpassthru.md) | `(resource $stream): int` | `int` | ✓ | ✓ |
 | [`fprintf()`](./builtins/io/fprintf.md) | `(resource $stream, string $format, ...$values): int` | `int` | ✓ | ✓ |
-| [`fputcsv()`](./builtins/io/fputcsv.md) | `(resource $stream, array $fields, string $separator = ',', string $enclosure = '"', string $escape = '\\', string $eol = "\n"): int` | `int` | ✓ | ✓ |
+| [`fputcsv()`](./builtins/io/fputcsv.md) | `(resource $stream, array $fields, string $separator = ',', string $enclosure = '"', string $escape = '\\', string $eol = "\n"): int|false` | `int|false` | ✓ | ✓ |
 | [`fputs()`](./builtins/io/fputs.md) | `(mixed $stream, string $data): mixed` | `mixed` | ✓ | ✓ |
 | [`fread()`](./builtins/io/fread.md) | `(resource $stream, int $length): string` | `string` | ✓ | ✓ |
 | [`fscanf()`](./builtins/io/fscanf.md) | `(resource $stream, string $format, ...$vars): array` | `array` | ✓ | ✓ |
@@ -1097,7 +1098,11 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`tanh()`](./builtins/math/tanh.md) | `(float $num): float` | `float` | ✓ | ✓ |
 | [`assert()`](./builtins/misc/assert.md) | `(mixed $assertion, Throwable|string|null $description = null): bool` | `bool` | ✓ | ✓ |
 | [`assert_options()`](./builtins/misc/assert_options.md) | `(int $option, mixed $value = null): mixed` | `mixed` | ✓ | ✓ |
+| [`chroot()`](./builtins/misc/chroot.md) | `(string $directory): bool` | `bool` | ✓ | ✓ |
+| [`cli_get_process_title()`](./builtins/misc/cli_get_process_title.md) | `(): ?string` | `?string` | ✓ | ✓ |
+| [`cli_set_process_title()`](./builtins/misc/cli_set_process_title.md) | `(string $title): bool` | `bool` | ✓ | ✓ |
 | [`clone()`](./builtins/misc/clone.md) | `(object $object, array $withProperties = []): object` | `object` | ✓ | ✓ |
+| [`closelog()`](./builtins/misc/closelog.md) | `(): true` | `true` | ✓ | ✓ |
 | [`constant()`](./builtins/misc/constant.md) | `(string $name): mixed` | `mixed` | ✓ | ✓ |
 | [`debug_backtrace()`](./builtins/misc/debug_backtrace.md) | `(int $options = 1, int $limit = 0): array` | `array` | ✓ | ✓ |
 | [`debug_print_backtrace()`](./builtins/misc/debug_print_backtrace.md) | `(int $options = 0, int $limit = 0): void` | `void` | ✓ | ✓ |
@@ -1118,6 +1123,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`gc_enabled()`](./builtins/misc/gc_enabled.md) | `(): bool` | `bool` | ✓ | ✓ |
 | [`gc_mem_caches()`](./builtins/misc/gc_mem_caches.md) | `(): int` | `int` | ✓ | ✓ |
 | [`gc_status()`](./builtins/misc/gc_status.md) | `(): mixed` | `mixed` | ✓ | ✓ |
+| [`get_current_user()`](./builtins/misc/get_current_user.md) | `(): string` | `string` | ✓ | ✓ |
 | [`get_defined_constants()`](./builtins/misc/get_defined_constants.md) | `(bool $categorize = false): array` | `array` | ✓ | ✓ |
 | [`get_defined_functions()`](./builtins/misc/get_defined_functions.md) | `(bool $exclude_disabled = true): array` | `array` | ✓ | ✓ |
 | [`get_defined_vars()`](./builtins/misc/get_defined_vars.md) | `(): array` | `array` | ✓ | ✓ |
@@ -1129,9 +1135,16 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`get_mangled_object_vars()`](./builtins/misc/get_mangled_object_vars.md) | `(mixed $object): array` | `array` | ✓ | ✓ |
 | [`get_required_files()`](./builtins/misc/get_required_files.md) | `(): array` | `array` | ✓ | ✓ |
 | [`get_resources()`](./builtins/misc/get_resources.md) | `(mixed $type = null): array` | `array` | ✓ | ✓ |
+| [`getlastmod()`](./builtins/misc/getlastmod.md) | `(): int|false` | `int|false` | ✓ | ✓ |
+| [`getmygid()`](./builtins/misc/getmygid.md) | `(): int|false` | `int|false` | ✓ | ✓ |
+| [`getmyinode()`](./builtins/misc/getmyinode.md) | `(): int|false` | `int|false` | ✓ | ✓ |
 | [`getmypid()`](./builtins/misc/getmypid.md) | `(): int` | `int` | ✓ | ✓ |
+| [`getmyuid()`](./builtins/misc/getmyuid.md) | `(): int|false` | `int|false` | ✓ | ✓ |
 | [`getopt()`](./builtins/misc/getopt.md) | `(string $short_options, array $long_options = [], &$rest_index = null): array|false` | `array|false` | ✓ | - |
+| [`getrusage()`](./builtins/misc/getrusage.md) | `(int $mode = 0): array|false` | `array|false` | ✓ | ✓ |
 | [`header()`](./builtins/misc/header.md) | `(string $header, bool $replace = true, int $response_code = 0): void` | `void` | ✓ | ✓ |
+| [`highlight_file()`](./builtins/misc/highlight_file.md) | `(string $filename, bool $return = false): string|bool` | `string|bool` | ✓ | ✓ |
+| [`highlight_string()`](./builtins/misc/highlight_string.md) | `(string $string, bool $return = false): string|true` | `string|true` | ✓ | ✓ |
 | [`http_response_code()`](./builtins/misc/http_response_code.md) | `(int $response_code = 0): int` | `int` | ✓ | ✓ |
 | [`ini_restore()`](./builtins/misc/ini_restore.md) | `(string $option): void` | `void` | ✓ | - |
 | [`isset()`](./builtins/misc/isset.md) | `(mixed $var, ...$vars): bool` | `bool` | ✓ | ✓ |
@@ -1148,6 +1161,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`opcache_is_script_cached_in_file_cache()`](./builtins/misc/opcache_is_script_cached_in_file_cache.md) | `(mixed $filename): bool` | `bool` | ✓ | ✓ |
 | [`opcache_jit_blacklist()`](./builtins/misc/opcache_jit_blacklist.md) | `(mixed $closure): void` | `void` | ✓ | ✓ |
 | [`opcache_reset()`](./builtins/misc/opcache_reset.md) | `(): bool` | `bool` | ✓ | ✓ |
+| [`openlog()`](./builtins/misc/openlog.md) | `(string $prefix, int $flags, int $facility): true` | `true` | ✓ | ✓ |
 | [`pcntl_alarm()`](./builtins/misc/pcntl_alarm.md) | `(int $seconds): int` | `int` | ✓ | ✓ |
 | [`pcntl_async_signals()`](./builtins/misc/pcntl_async_signals.md) | `(bool $enable = null): bool` | `bool` | ✓ | ✓ |
 | [`pcntl_daemon()`](./builtins/misc/pcntl_daemon.md) | `(bool $no_chdir = false, bool $no_close = false): bool` | `bool` | ✓ | ✓ |
@@ -1182,6 +1196,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`pcntl_wstopsig()`](./builtins/misc/pcntl_wstopsig.md) | `(int $status): mixed` | `mixed` | ✓ | ✓ |
 | [`pcntl_wtermsig()`](./builtins/misc/pcntl_wtermsig.md) | `(int $status): mixed` | `mixed` | ✓ | ✓ |
 | [`php_sapi_name()`](./builtins/misc/php_sapi_name.md) | `(): string` | `string` | ✓ | - |
+| [`php_strip_whitespace()`](./builtins/misc/php_strip_whitespace.md) | `(string $filename): string` | `string` | ✓ | ✓ |
 | [`php_uname()`](./builtins/misc/php_uname.md) | `(string $mode = 'a'): string` | `string` | ✓ | ✓ |
 | [`phpcredits()`](./builtins/misc/phpcredits.md) | `(int $flags = 4294967295): bool` | `bool` | ✓ | - |
 | [`phpinfo()`](./builtins/misc/phpinfo.md) | `(int $flags = 4294967295): bool` | `bool` | ✓ | ✓ |
@@ -1190,6 +1205,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`posix_get_last_error()`](./builtins/misc/posix_get_last_error.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_geteuid()`](./builtins/misc/posix_geteuid.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_getpgrp()`](./builtins/misc/posix_getpgrp.md) | `(): int` | `int` | ✓ | ✓ |
+| [`posix_getpid()`](./builtins/misc/posix_getpid.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_isatty()`](./builtins/misc/posix_isatty.md) | `(mixed $file_descriptor): bool` | `bool` | ✓ | ✓ |
 | [`posix_kill()`](./builtins/misc/posix_kill.md) | `(int $process_id, int $signal): bool` | `bool` | ✓ | ✓ |
 | [`posix_setpgid()`](./builtins/misc/posix_setpgid.md) | `(int $process_id, int $process_group_id): bool` | `bool` | ✓ | ✓ |
@@ -1208,6 +1224,11 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`serialize()`](./builtins/misc/serialize.md) | `(mixed $value): string` | `string` | ✓ | ✓ |
 | [`set_error_handler()`](./builtins/misc/set_error_handler.md) | `(mixed $callback, int $error_levels = E_ALL): mixed` | `mixed` | ✓ | ✓ |
 | [`set_exception_handler()`](./builtins/misc/set_exception_handler.md) | `(mixed $callback): mixed` | `mixed` | ✓ | ✓ |
+| [`show_source()`](./builtins/misc/show_source.md) | `(string $filename, bool $return = false): string|bool` | `string|bool` | ✓ | ✓ |
+| [`sys_getloadavg()`](./builtins/misc/sys_getloadavg.md) | `(): array|false` | `array|false` | ✓ | ✓ |
+| [`syslog()`](./builtins/misc/syslog.md) | `(int $priority, string $message): true` | `true` | ✓ | ✓ |
+| [`time_nanosleep()`](./builtins/misc/time_nanosleep.md) | `(int $seconds, int $nanoseconds): array|bool` | `array|bool` | ✓ | ✓ |
+| [`time_sleep_until()`](./builtins/misc/time_sleep_until.md) | `(float $timestamp): bool` | `bool` | ✓ | ✓ |
 | [`trigger_error()`](./builtins/misc/trigger_error.md) | `(string $message, int $error_level = E_USER_NOTICE): bool` | `bool` | ✓ | ✓ |
 | [`uniqid()`](./builtins/misc/uniqid.md) | `(string $prefix = '', bool $more_entropy = false): string` | `string` | ✓ | - |
 | [`unregister_tick_function()`](./builtins/misc/unregister_tick_function.md) | `(mixed $callback): void` | `void` | ✓ | - |
@@ -1746,6 +1767,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`ini_get_all()`](./builtins/web/ini_get_all.md) | `(?string $extension = null, bool $details = true): array|false` | `array|false` | ✓ | - |
 | [`ini_parse_quantity()`](./builtins/web/ini_parse_quantity.md) | `(string $shorthand): int` | `int` | ✓ | ✓ |
 | [`ini_set()`](./builtins/web/ini_set.md) | `(string $option, string|int|float|bool|null $value): string|false` | `string|false` | ✓ | - |
+| [`parse_ini_file()`](./builtins/web/parse_ini_file.md) | `(string $filename, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array|false` | `array|false` | ✓ | ✓ |
 | [`parse_ini_string()`](./builtins/web/parse_ini_string.md) | `(string $ini_string, bool $process_sections = false, int $scanner_mode = INI_SCANNER_NORMAL): array|false` | `array|false` | ✓ | ✓ |
 | [`php_ini_loaded_file()`](./builtins/web/php_ini_loaded_file.md) | `(): string|false` | `string|false` | ✓ | ✓ |
 | [`php_ini_scanned_files()`](./builtins/web/php_ini_scanned_files.md) | `(): string|false` | `string|false` | ✓ | ✓ |

@@ -525,6 +525,45 @@ echo maybe(null), " ", maybe("strlen"), "\n";
     );
 }
 
+/// Verifies an abstract static method is not callable (issue #2416): its `Class::method` string
+/// or array raises the binding `TypeError` and `is_callable()` is false, while a concrete static
+/// method of the same abstract class and the subclass implementation stay callable, also through
+/// a late-bound `static::class`.
+#[test]
+fn test_declared_callable_rejects_abstract_static_methods() {
+    let out = compile_and_run(
+        r#"<?php
+abstract class A {
+    abstract public static function sm();
+    public static function concrete(): string { return "concrete"; }
+    public static function probe(): bool { return is_callable([static::class, "sm"]); }
+}
+class B extends A { public static function sm(): string { return "B::sm"; } }
+function ap(callable $c): string { return $c(); }
+foreach (["A::sm", ["A", "sm"], "a::SM", "A::concrete", "B::sm", ["B", "sm"]] as $value) {
+    try { echo ap($value), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+$name = "A::" . "sm";
+var_dump(is_callable("A::sm"), is_callable(["A", "sm"]), is_callable($name), is_callable("B::sm"));
+var_dump(B::probe());
+"#,
+    );
+    assert_eq!(
+        out,
+        "ap(): Argument #1 ($c) must be of type callable, string given\n\
+         ap(): Argument #1 ($c) must be of type callable, array given\n\
+         ap(): Argument #1 ($c) must be of type callable, string given\n\
+         concrete\n\
+         B::sm\n\
+         B::sm\n\
+         bool(false)\n\
+         bool(false)\n\
+         bool(false)\n\
+         bool(true)\n\
+         bool(true)\n"
+    );
+}
+
 /// Verifies `bindTo()` / `call()` on a declared `callable` act on a Closure only.
 ///
 /// An invokable object runs its own `bindTo()` / `call()`, a string raises PHP's

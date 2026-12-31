@@ -830,6 +830,19 @@ impl Checker {
         self.require_compatible_arg_type(expected_ty, &default_ty, span, context)
     }
 
+    /// Returns whether an object default can only be judged once every class-like schema exists:
+    /// the declared type is an object, or a union naming one (`?Stringable`, `string|I`).
+    pub(crate) fn object_default_needs_schemas(expected_ty: &PhpType, default_ty: &PhpType) -> bool {
+        let names_object = match expected_ty {
+            PhpType::Object(_) => true,
+            PhpType::Union(members) => {
+                members.iter().any(|member| matches!(member, PhpType::Object(_)))
+            }
+            _ => false,
+        };
+        names_object && matches!(default_ty, PhpType::Object(_))
+    }
+
     /// Validates a declaration default while class-like schema metadata is still being built.
     /// Object-to-object checks are deferred because inheritance and interface relationships are
     /// incomplete during this phase; every other type pair is validated immediately.
@@ -857,8 +870,7 @@ impl Checker {
         }
         if let Some(default_expr) = default_expr {
             let default_ty = self.declaration_default_type(default_expr);
-            if matches!(expected_ty, PhpType::Object(_)) && matches!(default_ty, PhpType::Object(_))
-            {
+            if Self::object_default_needs_schemas(expected_ty, &default_ty) {
                 return Ok(());
             }
         }

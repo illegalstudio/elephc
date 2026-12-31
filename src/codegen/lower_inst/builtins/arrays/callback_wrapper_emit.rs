@@ -93,21 +93,21 @@ pub(super) fn emit_instance_method_callback_wrapper(
     ctx: &mut FunctionContext<'_>,
     target: &InstanceMethodCallbackTarget,
     visible_arg_types: &[PhpType],
-) -> String {
+) -> Result<String> {
     let wrapper_label = ctx.next_label("instance_method_callback_wrapper");
     let done_label = ctx.next_label("instance_method_callback_after_wrapper");
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&wrapper_label);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            emit_instance_method_callback_wrapper_aarch64(ctx, target, visible_arg_types)
+            emit_instance_method_callback_wrapper_aarch64(ctx, target, visible_arg_types)?
         }
         Arch::X86_64 => {
-            emit_instance_method_callback_wrapper_x86_64(ctx, target, visible_arg_types)
+            emit_instance_method_callback_wrapper_x86_64(ctx, target, visible_arg_types)?
         }
     }
     ctx.emitter.label(&done_label);
-    wrapper_label
+    Ok(wrapper_label)
 }
 
 /// Emits the AArch64 instance-method callback ABI adapter.
@@ -115,7 +115,7 @@ pub(super) fn emit_instance_method_callback_wrapper_aarch64(
     ctx: &mut FunctionContext<'_>,
     target: &InstanceMethodCallbackTarget,
     visible_arg_types: &[PhpType],
-) {
+) -> Result<()> {
     let env_reg = abi::int_arg_reg_name(ctx.emitter.target, callback_arg_abi_slots(visible_arg_types));
     let frame = callback_wrapper_frame(&target.param_types, visible_arg_types);
     abi::emit_reserve_temporary_stack(ctx.emitter, frame.total_bytes);
@@ -125,11 +125,12 @@ pub(super) fn emit_instance_method_callback_wrapper_aarch64(
     save_callback_hidden_arg(ctx, &frame, "x3");
     box_callback_mixed_args(ctx, &frame, &target.param_types, visible_arg_types);
     load_callback_target_args(ctx, &frame, visible_arg_types);
-    abi::emit_call_label(ctx.emitter, &target.entry_label);
+    emit_instance_callback_dispatch(ctx, target)?;
     cleanup_callback_boxed_args(ctx, &frame, &target.return_ty);
     abi::emit_load_temporary_stack_slot(ctx.emitter, "x30", frame.return_address_offset);
     abi::emit_release_temporary_stack(ctx.emitter, frame.total_bytes);
     ctx.emitter.instruction("ret");                                             // return the instance method result to the runtime callback helper
+    Ok(())
 }
 
 /// Emits the x86_64 instance-method callback ABI adapter.
@@ -137,7 +138,7 @@ pub(super) fn emit_instance_method_callback_wrapper_x86_64(
     ctx: &mut FunctionContext<'_>,
     target: &InstanceMethodCallbackTarget,
     visible_arg_types: &[PhpType],
-) {
+) -> Result<()> {
     let env_reg = abi::int_arg_reg_name(ctx.emitter.target, callback_arg_abi_slots(visible_arg_types));
     let frame = callback_wrapper_frame(&target.param_types, visible_arg_types);
     ctx.emitter.instruction("push rbp");                                        // preserve the runtime helper frame pointer for the nested instance method call
@@ -148,11 +149,24 @@ pub(super) fn emit_instance_method_callback_wrapper_x86_64(
     save_callback_hidden_arg(ctx, &frame, "rcx");
     box_callback_mixed_args(ctx, &frame, &target.param_types, visible_arg_types);
     load_callback_target_args(ctx, &frame, visible_arg_types);
-    abi::emit_call_label(ctx.emitter, &target.entry_label);
+    emit_instance_callback_dispatch(ctx, target)?;
     cleanup_callback_boxed_args(ctx, &frame, &target.return_ty);
     abi::emit_release_temporary_stack(ctx.emitter, frame.total_bytes);
     ctx.emitter.instruction("pop rbp");                                         // restore the runtime helper frame pointer before returning
     ctx.emitter.instruction("ret");                                             // return the instance method result to the runtime callback helper
+    Ok(())
+}
+
+/// Calls the captured receiver's method, through its runtime class when a subclass overrides it.
+fn emit_instance_callback_dispatch(
+    ctx: &mut FunctionContext<'_>,
+    target: &InstanceMethodCallbackTarget,
+) -> Result<()> {
+    if let Some(dynamic) = &target.dynamic {
+        return crate::codegen::lower_inst::emit_resolved_method_call(ctx, dynamic);
+    }
+    abi::emit_call_label(ctx.emitter, &target.entry_label);
+    Ok(())
 }
 
 /// Emits either a direct static-method callback call or a late-static vtable call.

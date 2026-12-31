@@ -40,12 +40,14 @@ const OPCACHE_DIRECTIVE_COUNT: usize = 54;
 /// Shared Core and mbstring rows join the existing opcache rows in unfiltered enumeration.
 /// `memory_limit`, `include_path` and `max_execution_time` are the three dynamic Core rows,
 /// added by the shared `ini_get_all()` wrapper, and the six assertion directives
-/// (`zend.assertions` and the five `assert.*` of `standard`) join them.
+/// (`zend.assertions` and the five `assert.*` of `standard`) and the five `highlight.*`
+/// directives of Core join them.
 const ALL_DIRECTIVE_COUNT: usize = OPCACHE_DIRECTIVE_COUNT
     + elephc_builtin_contract::mbstring_abi::ini::core::DIRECTIVES.len()
     + elephc_builtin_contract::mbstring_abi::ini::catalog::DIRECTIVES.len()
     + 3
-    + 6;
+    + 6
+    + 5;
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
 fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {

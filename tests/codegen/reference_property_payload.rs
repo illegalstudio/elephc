@@ -391,3 +391,146 @@ exerciseScope();
     assert_eq!(out.stdout, "receiver|scope|drop|caught|receiver|scope|ok|drop|done");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// An alias taken through an untyped or nullable parameter writes the property's own payload.
+///
+/// The receiver is boxed, and the alias used to be typed `Mixed` for that reason alone, so the
+/// write stored a box pointer into the property's string, int or object cell.
+#[test]
+fn test_alias_of_untyped_parameter_property_writes_the_property_payload() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class O { public $v = 1; }
+class H { public $n = "hh"; public int $i = 1; public $o; function __construct() { $this->o = new O; } }
+function g($o) {
+    $x = &$o->n; $x = $x . "zz";
+    $y = &$o->i; $y += 4;
+    $z = &$o->o; $z->v = 5; $z = new O; $z->v = 6;
+}
+function nullable(?H $o) { $x = &$o->n; $x = "q" . $x; }
+$h = new H; g($h); g($h); nullable($h);
+echo $h->n, ":", $h->i, ":", $h->o->v;
+"#);
+    assert_eq!(out.stdout, "qhhzzzz:9:6", "{}", out.stderr);
+    assert!(out.success, "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// When the receiver's class is unknown, classes whose untyped property was inferred with
+/// different payloads all accept the alias's writes.
+#[test]
+fn test_alias_of_unknown_receiver_property_boxes_untyped_storage() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class H { public $n = "hh"; public $a = [1]; function m() { return $this->n . "!"; } }
+class K { public $n = 3; public $a = ["x" => 1]; }
+class C extends H { public $n = "cc"; }
+function g(mixed $o) {
+    $x = &$o->n; $x = $x . "z";
+    $a = &$o->a; $a[] = "q";
+    foreach ($a as $v) { echo $v; }
+}
+foreach ([new H, new K, new C] as $o) { g($o); g($o); echo ":", $o->n, count($o->a), "\n"; }
+$h = new H; g($h); echo $h->m();
+"#);
+    assert_eq!(out.stdout, "1q1qq:hhzz3\n1q1qq:3zz3\n1q1qq:cczz3\n1qhhz!", "{}", out.stderr);
+    assert!(out.success, "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A closure written outside any class can alias a property of the object it is bound to.
+#[test]
+fn test_alias_of_bound_top_level_closure_this_property() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class H { public $n = "hh"; }
+$f = function () { $x = &$this->n; $x = "z" . "z"; echo $x; };
+$h = new H; $f->call($h); echo $h->n;
+"#);
+    assert_eq!(out.stdout, "zzzz", "{}", out.stderr);
+    assert!(out.success, "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A typed property keeps its own payload, so an alias boxed for another class refuses it.
+///
+/// Reference PHP binds this alias. elephc raises a catchable `Error` instead of writing a box
+/// pointer into the string cell, and leaves the property untouched.
+#[test]
+fn test_alias_of_unknown_receiver_typed_property_refuses_mismatched_payload() {
+    let out = compile_and_run(
+        r#"<?php
+class H { public $n = "hh"; }
+class K { public string $n = "kk"; }
+function g(mixed $o) { $x = &$o->n; $x = "zz"; }
+foreach ([new H, new K] as $o) {
+    try { g($o); } catch (Error $e) { echo get_class($e), ":"; }
+    echo $o->n, "\n";
+}
+"#,
+    );
+    assert_eq!(out, "zz\nError:kk\n");
+}
+
+/// Taking a reference to an uninitialized typed property never exposes the internal marker.
+///
+/// PHP raises for a non-nullable type and initializes a nullable one to null, whether the
+/// receiver is a closure's `$this`, a `mixed` value or a typed parameter.
+#[test]
+fn test_alias_of_uninitialized_typed_property_raises_or_becomes_null() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class H {
+    public int $i; public string $s; public int|string $u;
+    public ?int $ni; public ?string $ns; public mixed $m; public ?array $na;
+    function own() { return function () { $r = &$this->i; echo $r; }; }
+}
+function int_of(mixed $o) { $r = &$o->i; echo $r; }
+function string_of(mixed $o) { $r = &$o->s; echo $r; }
+function union_of(mixed $o) { $r = &$o->u; echo $r; }
+function typed(H $o) { $r = &$o->i; echo $r; }
+foreach (["int_of", "string_of", "union_of", "typed"] as $f) {
+    try { $f(new H); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+}
+try { (new H)->own()(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+function nulls(mixed $o) {
+    $a = &$o->ni; $b = &$o->ns; $c = &$o->m; $d = &$o->na;
+    var_dump($a, $b, $c, $d);
+    $b = "x" . "y"; $c = [1];
+}
+function typed_null(H $o) { $a = &$o->ni; var_dump($a, $o->ni); $a = 4; }
+$h = new H; nulls($h); var_dump($h->ni, $h->ns, count($h->m), $h->na);
+$h = new H; typed_null($h); var_dump($h->ni);
+"#);
+    let refused = |name: &str| format!(
+        "Cannot access uninitialized non-nullable property H::${name} by reference\n"
+    );
+    let expected = [refused("i"), refused("s"), refused("u"), refused("i"), refused("i")].concat()
+        + "NULL\nNULL\nNULL\nNULL\nNULL\nstring(2) \"xy\"\nint(1)\nNULL\nNULL\nNULL\nint(4)\n";
+    assert_eq!(out.stdout, expected, "{}", out.stderr);
+    assert!(out.success, "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A property that shadows a parent's private one is typed from the slot the scope names.
+///
+/// The parent's slot comes first in the layout, so a first match by name typed the child's
+/// string as the parent's int, in an alias and in an array literal alike.
+#[test]
+fn test_shadowed_private_property_uses_the_slot_of_the_current_scope() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class P {
+    private int $n = 1;
+    function parent_alias() { $f = function () { $r = &$this->n; $r += 4; }; $f(); return $this->n; }
+    function through(mixed $o) { $r = &$o->n; $r += 10; }
+}
+class C extends P {
+    private string $n = "c";
+    function own_alias() { $f = function () { $r = &$this->n; $r .= "zz"; }; $f(); return $this->n; }
+    function literal() { return [$this->n, "k" => $this->n]; }
+}
+$c = new C;
+echo $c->own_alias(), ":", $c->parent_alias(), ":";
+(new P)->through($c);
+echo $c->parent_alias(), ":", implode(",", $c->literal());
+"#);
+    assert_eq!(out.stdout, "czz:5:19:czz,czz", "{}", out.stderr);
+    assert!(out.success, "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

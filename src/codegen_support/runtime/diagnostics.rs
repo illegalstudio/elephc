@@ -79,6 +79,9 @@ pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures)
     emitter.instruction("cbz x10, 1f");                                         // display_errors=0 renders no display copy
     emitter.instruction("cmp x10, #2");                                         // does php send the display copy to stderr?
     emitter.instruction("b.ne 2f");                                             // otherwise route it through the output layer
+    abi::emit_symbol_address(emitter, "x9", "_rt_diag_leading_newline");        // php's stderr form has no leading blank line
+    emitter.instruction("cmp x1, x9");                                          // is this the stdout-form leading newline?
+    emitter.instruction("b.eq 1f");                                             // drop it: php writes `Type: msg in file on line N\n` to stderr
     emitter.instruction("mov x0, #2");                                          // fd = stderr for display_errors=stderr
     emitter.syscall(4);                                                         // write the producer's x1/x2 bytes to stderr
     emitter.instruction("ret");                                                 // return after the stderr display copy
@@ -148,6 +151,9 @@ fn emit_diagnostics_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz 1f");                                               // skip the write when the display copy is off
     emitter.instruction("cmp r10, 2");                                          // does php send the display copy to stderr?
     emitter.instruction("jne 2f");                                              // otherwise route it through the output layer
+    abi::emit_symbol_address(emitter, "r10", "_rt_diag_leading_newline");       // php's stderr form has no leading blank line
+    emitter.instruction("cmp rdi, r10");                                        // is this the stdout-form leading newline?
+    emitter.instruction("je 1f");                                               // drop it: php writes `Type: msg in file on line N\n` to stderr
     emitter.instruction("mov rdx, rsi");                                        // move warning length into the Linux write length register
     emitter.instruction("mov rsi, rdi");                                        // move warning pointer into the Linux write buffer register
     emitter.instruction("mov edi, 2");                                          // fd = stderr for display_errors=stderr

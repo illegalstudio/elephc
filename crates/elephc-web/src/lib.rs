@@ -13,6 +13,7 @@
 //! - Every handler-owning process executes PHP serially, so request/response
 //!   data lives in process statics without cross-thread mutation.
 
+mod exec_timeout;
 mod files_tree;
 mod forwarded;
 mod handler_broker;

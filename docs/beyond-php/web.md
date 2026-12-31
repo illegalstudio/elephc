@@ -281,11 +281,13 @@ request: php stops running further destructors there, and so does the unwind.
 
 An `exit` inside `eval()` code takes the same path.
 
+Functions registered with
+[`register_shutdown_function()`](../php/system-and-io.md#system-functions) run at the end of
+every request, before the destructors of the objects still alive. An `exit` inside one ends the
+request and skips the callbacks still queued, as in php.
+
 What is different from php:
 
-- `register_shutdown_function()` does not exist in elephc, so no shutdown function runs after an
-  `exit` (or at the end of any request). `session_register_shutdown()` is the only shutdown
-  registration available.
 - An `exit` raised where no request handler is active (the `opcache.preload` script, which runs
   once in the master before serving) ends the process, as in a CLI program.
 
@@ -326,6 +328,13 @@ request N+1 sees the same PHP environment request N did:
   error on the server's stdout or stderr, and the server replaces that process as
   it does after a crash. This is separate from `--max-execution-time`, the
   wall-clock limit the server itself enforces.
+- **Assertion directives and `highlight.*` colours**: `zend.assertions`, the
+  `assert.*` directives and the `highlight.*` colours return to their startup
+  values, like the two directives above.
+- **Tick functions, shutdown functions and the last error**: the functions
+  registered with `register_tick_function()` and the tick counter are dropped,
+  the `register_shutdown_function()` queue is emptied after it ran, and
+  `error_get_last()` answers `null` again.
 
 This matches PHP-FPM for PHP globals and statics in all three models. Native
 bridge state that intentionally lives outside the PHP heap follows the selected

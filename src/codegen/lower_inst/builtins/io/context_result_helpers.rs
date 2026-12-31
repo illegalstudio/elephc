@@ -296,7 +296,7 @@ pub(super) fn emit_bool_result(ctx: &mut FunctionContext<'_>, value: bool) {
 }
 
 /// Returns a literal string operand when the value was produced by `ConstStr`.
-pub(super) fn optional_const_string_operand(
+pub(in crate::codegen::lower_inst::builtins) fn optional_const_string_operand(
     ctx: &FunctionContext<'_>,
     value: ValueId,
 ) -> Result<Option<String>> {

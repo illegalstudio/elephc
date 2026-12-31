@@ -2008,6 +2008,29 @@ echo json_encode(C::$sparse), json_encode(C::$bare), "\n";
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// A statement `??=` on a present string element of a static property array keeps the
+/// element: the probe borrows the stored string and must not release it (#2153).
+#[test]
+fn test_static_property_coalesce_assign_keeps_present_string_element() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class C { public static $m = ["a" => "x"]; }
+function f(): string {
+    C::$m["a"] ??= "no";
+    return json_encode(C::$m);
+}
+echo f(), "\n";
+C::$m["a"] ??= "no";
+C::$m["b"] ??= "yes";
+for ($i = 0; $i < 3; $i++) { C::$m["b"] ??= "again" . $i; }
+echo json_encode(C::$m), " ", C::$m["a"], "\n";
+"#,
+    );
+    assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "{\"a\":\"x\"}\n{\"a\":\"x\",\"b\":\"yes\"} x\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// An `int|string` key written through an instance and a static property inside a function
 /// keeps every key: the union key is the boxed key the hash store converts, and its refusal
 /// used to be dropped with the stale initial errors so the write lost the string keys.

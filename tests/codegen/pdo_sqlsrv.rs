@@ -138,7 +138,7 @@ $db->prepare("SELECT 1", $options);
     )
     .unwrap();
     let output = elephc_cli_command(&dir)
-        .args(["--target", "linux-x86_64", "--emit-asm"])
+        .args(["--target", "linux-x86_64", "--emit-asm", "--source-map"])
         .arg("main.php")
         .output()
         .expect("run elephc");

@@ -19,7 +19,8 @@
 //!   entries from a fresh counter and copies string entries verbatim.
 //! - OWNERSHIP mirrors `__rt_hash_clone_shallow`, because the destination holds the same values:
 //!   string keys and refcounted values are retained, string values are re-persisted, scalars are
-//!   copied inline. A renumbered integer key needs no ownership at all.
+//!   copied inline. A PHP reference entry (tag 11) shares its live cell, or gets its own copy
+//!   when nothing else aliases it. A renumbered integer key needs no ownership at all.
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -135,6 +136,8 @@ pub fn emit_hash_slice(emitter: &mut Emitter) {
     emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = source entry value_tag
     emitter.instruction("cmp x5, #1");                                          // is this entry's value a string?
     emitter.instruction("b.eq __rt_hash_slice_value_str");                      // string values need fresh persisted payloads
+    emitter.instruction("cmp x5, #11");                                         // is this entry a member of a PHP reference set?
+    emitter.instruction("b.eq __rt_hash_slice_value_reference");                // reference cells carry their own ownership rule
     emitter.instruction("cmp x5, #4");                                          // is this entry's value an indexed array?
     emitter.instruction("b.eq __rt_hash_slice_value_ref");                      // nested refcounted values need retains
     emitter.instruction("cmp x5, #5");                                          // is this entry's value an associative array?
@@ -158,6 +161,14 @@ pub fn emit_hash_slice(emitter: &mut Emitter) {
     emitter.instruction("mov x4, x2");                                          // x4 = owned string value length
     emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = string value_tag copied as-is
     emitter.instruction("b __rt_hash_slice_insert");                            // insert the copied string value
+
+    emitter.label("__rt_hash_slice_value_reference");
+    emitter.instruction("ldr x0, [sp, #24]");                                   // x0 = borrowed managed reference cell
+    emitter.instruction("bl __rt_reference_cell_clone");                        // separate an unaliased cell, share a live reference
+    emitter.instruction("mov x3, x0");                                          // x3 = owned reference cell for the destination entry
+    emitter.instruction("mov x4, xzr");                                         // reference entries carry no high payload word
+    emitter.instruction("ldr x5, [sp, #40]");                                   // x5 = reference value_tag copied as-is
+    emitter.instruction("b __rt_hash_slice_insert");                            // insert the owned reference cell
 
     emitter.label("__rt_hash_slice_value_ref");
     emitter.instruction("ldr x0, [sp, #24]");                                   // x0 = source refcounted child pointer
@@ -287,6 +298,8 @@ fn emit_hash_slice_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // r10 = source entry value_tag
     emitter.instruction("cmp r10, 1");                                          // is this entry's value a string?
     emitter.instruction("je __rt_hash_slice_value_str");                        // string values need fresh persisted payloads
+    emitter.instruction("cmp r10, 11");                                         // is this entry a member of a PHP reference set?
+    emitter.instruction("je __rt_hash_slice_value_reference");                  // reference cells carry their own ownership rule
     emitter.instruction("cmp r10, 4");                                          // is this entry's value an indexed array?
     emitter.instruction("je __rt_hash_slice_value_ref");                        // nested refcounted values need retains
     emitter.instruction("cmp r10, 5");                                          // is this entry's value an associative array?
@@ -312,6 +325,14 @@ fn emit_hash_slice_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r8, QWORD PTR [rbp - 48]");                        // r8 = owned string value length
     emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // r9 = string value_tag copied as-is
     emitter.instruction("jmp __rt_hash_slice_insert");                          // insert the copied string value
+
+    emitter.label("__rt_hash_slice_value_reference");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // rax = borrowed managed reference cell
+    emitter.instruction("call __rt_reference_cell_clone");                      // separate an unaliased cell, share a live reference
+    emitter.instruction("mov rcx, rax");                                        // rcx = owned reference cell for the destination entry
+    emitter.instruction("xor r8d, r8d");                                        // reference entries carry no high payload word
+    emitter.instruction("mov r9, QWORD PTR [rbp - 56]");                        // r9 = reference value_tag copied as-is
+    emitter.instruction("jmp __rt_hash_slice_insert");                          // insert the owned reference cell
 
     emitter.label("__rt_hash_slice_value_ref");
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // load the shared refcounted child pointer into the incref helper's input register

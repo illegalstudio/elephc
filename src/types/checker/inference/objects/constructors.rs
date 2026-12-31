@@ -92,6 +92,15 @@ impl Checker {
                 ),
             ));
         }
+        // php-src throws `Cannot directly construct Directory` before it evaluates the
+        // arguments, and EIR lowering emits that throw alone, so none of them is checked.
+        if self
+            .classes
+            .get(class_name.as_str())
+            .is_some_and(|class| class.is_internal && php_symbol_key(&class_name) == "directory")
+        {
+            return Ok(PhpType::Object(class_name));
+        }
         if class_name == "Fiber" {
             self.validate_fiber_constructor_args(args, expr, env)?;
         }
@@ -796,7 +805,17 @@ impl Checker {
     ) -> Result<Option<FunctionSig>, CompileError> {
         let lookup_name = function_name.trim_start_matches('\\');
         let builtin_key = php_symbol_key(lookup_name);
-        if let Some(sig) = crate::types::first_class_callable_builtin_sig(&builtin_key) {
+        // Compiler-only builtins are invisible to PHP code, reflection included; a user function
+        // may take the name.
+        let compiler_only =
+            crate::types::checker::builtins::catalog::compiler_only_builtin(&builtin_key);
+        if compiler_only && !self.has_function_decl_folded(lookup_name) {
+            return Ok(None);
+        }
+        if let Some(sig) = (!compiler_only)
+            .then(|| crate::types::first_class_callable_builtin_sig(&builtin_key))
+            .flatten()
+        {
             return Ok(Some(sig));
         }
         let canonical =

@@ -2877,6 +2877,15 @@ jobs:
         if: always()
         uses: ./.github/actions/assert-consumer-builds
 
+  upstream-watch-tests:
+    name: php-src watcher tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run watcher tests
+        run: bash .github/scripts/test_php-upstream-watch.sh
+
   benchmark-tooling:
     name: Benchmark tooling
     runs-on: ubuntu-latest
@@ -2952,6 +2961,7 @@ jobs:
       - action-pins
       - crate-package
       - frame-assertions-release
+      - upstream-watch-tests
       - benchmark-tooling
       - phpext-host-sdk
     if: always()
@@ -2981,7 +2991,7 @@ jobs:
             true/true|true/false|false/false) ;;
             *) echo '::error::Missing or invalid tier outputs'; exit 1 ;;
           esac
-          always="plan build phpext-host-sdk image-api-sync generated-docs-untouched security-audit action-pins crate-package benchmark-tooling"
+          always="plan build phpext-host-sdk image-api-sync generated-docs-untouched security-audit action-pins crate-package upstream-watch-tests benchmark-tooling"
           run_tier="gmp-php-src-corpus sodium-corpus build-archive-macos-aarch64 build-archive-linux-x86_64
             build-archive-linux-aarch64 builtins-docs-sync tokenizer-tests tokenizer-native-smoke differential-tests difffuzz
             curl-feature-contract frame-assertions-release

@@ -9,6 +9,8 @@
 //! - The compiler receives lexemes directly and applies its source-span and trivia rules.
 //! - Inline HTML, open/close tags, heredoc/nowdoc bodies and interpolation retain Zend boundaries.
 //! - Malformed input remains tokenizable without TOKEN_PARSE; lexical errors are reported separately.
+//! - The token, error and warning lists are `ScanList`s: under a host's `ScanBudget` (the
+//!   highlight scan) their growth is charged before it happens; otherwise they are plain vectors.
 
 use super::keywords::{
     cast_id, is_label, is_label_start, is_whitespace, keyword_id,
@@ -19,6 +21,7 @@ use super::strings::{
     braced_interpolation, heredoc_closing, heredoc_opening, quoted_len, BracedInterpolation,
     HeredocProfile,
 };
+use super::budget::{ScanBudget, ScanEntry, ScanList};
 use super::{digits_len, identifier_len, newline_count, operator, Operator, Token};
 
 /// Compile-time PHP 8.5 token IDs used by the scanner.
@@ -171,14 +174,41 @@ struct Lexer<'a, C> {
     heredoc_at_line: bool,
     halt: Option<u8>,
     halt_done: bool,
-    tokens: Vec<Token>,
-    errors: Vec<LexError>,
-    warnings: Vec<LexWarning>,
+    /// Whether the rest after `__halt_compiler();` becomes one `T_INLINE_HTML`, as
+    /// ext/tokenizer's loop does; Zend's own `lex_scan()` loop keeps scanning PHP.
+    halt_cutoff: bool,
+    /// Whether the TOKEN_PARSE validation passes run after the scan. The highlight scan, which
+    /// discards lexical errors, skips them and the token-sized index they build.
+    validate: bool,
+    tokens: ScanList<'a, Token>,
+    errors: ScanList<'a, LexError>,
+    warnings: ScanList<'a, LexWarning>,
+}
+
+impl ScanEntry for Token {
+    /// A token owns nothing outside the list.
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+}
+
+impl ScanEntry for LexError {
+    /// An error owns its message text.
+    fn heap_bytes(&self) -> usize {
+        self.message.capacity()
+    }
+}
+
+impl ScanEntry for LexWarning {
+    /// A warning owns its message text.
+    fn heap_bytes(&self) -> usize {
+        self.message.capacity()
+    }
 }
 
 impl<'a, C: CompilerOutput> Lexer<'a, C> {
-    /// Creates a scanner for one source buffer.
-    fn new(source: &'a [u8], compiler: C) -> Self {
+    /// Creates a scanner for one source buffer, its lists charged against `budget` when given.
+    fn new(source: &'a [u8], compiler: C, budget: Option<&'a ScanBudget>) -> Self {
         Self {
             source,
             i: 0,
@@ -196,10 +226,17 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
             heredoc_at_line: false,
             halt: None,
             halt_done: false,
-            tokens: Vec::new(),
-            errors: Vec::new(),
-            warnings: Vec::new(),
+            halt_cutoff: true,
+            validate: true,
+            tokens: ScanList::new(budget),
+            errors: ScanList::new(budget),
+            warnings: ScanList::new(budget),
         }
+    }
+
+    /// Hands over the tokens, errors and warnings in scan order.
+    fn into_lists(self) -> (Vec<Token>, Vec<LexError>, Vec<LexWarning>) {
+        (self.tokens.into_vec(), self.errors.into_vec(), self.warnings.into_vec())
     }
 
     /// Runs the shared scanner until it reaches EOF or the compiler reports an error.
@@ -221,7 +258,7 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
                 self.i = before + 1;
             }
         }
-        if !C::ACTIVE && !self.runtime {
+        if !C::ACTIVE && !self.runtime && self.validate {
             self.validate_heredocs();
             self.validate_halt_compiler();
         }
@@ -888,7 +925,7 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
                 .is_some_and(|previous| is_halt_name_separator(previous.id));
         self.push(token_id, start, j);
         self.i = j;
-        if !self.runtime && token_id == tok::T_HALT_COMPILER && !follows_name_separator {
+        if !self.runtime && self.halt_cutoff && token_id == tok::T_HALT_COMPILER && !follows_name_separator {
             self.halt = Some(3);
         }
     }
@@ -1388,7 +1425,7 @@ fn validate_octal_escapes(
     source: &[u8],
     start: usize,
     end: usize,
-    warnings: &mut Vec<LexWarning>,
+    warnings: &mut ScanList<'_, LexWarning>,
 ) {
     let mut i = start;
     while i < end {
@@ -1425,7 +1462,7 @@ fn validate_octal_escapes(
 }
 
 /// Validates PHP's `\u{...}` escapes in one literal run.
-fn validate_unicode_escapes(source: &[u8], start: usize, end: usize, errors: &mut Vec<LexError>) {
+fn validate_unicode_escapes(source: &[u8], start: usize, end: usize, errors: &mut ScanList<'_, LexError>) {
     let mut i = start;
     while i < end {
         if source[i] != b'\\' {
@@ -1476,17 +1513,30 @@ fn validate_unicode_escapes(source: &[u8], start: usize, end: usize, errors: &mu
 
 /// Tokenizes one source buffer and returns lexical diagnostics for TOKEN_PARSE.
 pub(crate) fn scan(source: &[u8]) -> (Vec<Token>, Vec<LexError>, Vec<LexWarning>) {
-    let mut lexer = Lexer::new(source, ());
+    let mut lexer = Lexer::new(source, (), None);
     lexer.run();
-    (lexer.tokens, lexer.errors, lexer.warnings)
+    lexer.into_lists()
+}
+
+/// Scans PHP tokens as Zend's `lex_scan()` loop in `zend_highlight()` and `zend_strip()` does:
+/// like [`scan`], except that the source after `__halt_compiler();` is scanned as PHP and the
+/// TOKEN_PARSE validation passes are skipped, since highlighting raises no lexical error. Its
+/// lists are charged against `budget` when one is given; a refused budget leaves them cut short.
+pub(crate) fn scan_highlight(
+    source: &[u8],
+    budget: Option<&ScanBudget>,
+) -> (Vec<Token>, Vec<LexError>, Vec<LexWarning>) {
+    let mut lexer = Lexer { halt_cutoff: false, validate: false, ..Lexer::new(source, (), budget) };
+    lexer.run();
+    lexer.into_lists()
 }
 
 /// Scans runtime source starting in PHP code for eval or HTML for included files.
 pub(super) fn scan_runtime(source: &[u8], file: bool) -> (Vec<Token>, Vec<LexError>, Vec<LexWarning>) {
     let mode = if file { Mode::InlineHtml } else { Mode::Php };
-    let mut lexer = Lexer { mode, runtime: true, number_profile: NumberProfile::Runtime, ..Lexer::new(source, ()) };
+    let mut lexer = Lexer { mode, runtime: true, number_profile: NumberProfile::Runtime, ..Lexer::new(source, (), None) };
     lexer.run();
-    (lexer.tokens, lexer.errors, lexer.warnings)
+    lexer.into_lists()
 }
 
 /// Scans compiler source and streams its syntax projection to the supplied output.
@@ -1498,7 +1548,7 @@ pub(crate) fn scan_compiler<C: CompilerOutput>(
     compiler: C,
 ) -> C {
     let number_profile = if validation { NumberProfile::Validation } else { NumberProfile::Compiler };
-    let mut lexer = Lexer { mode: Mode::Php, forbid_tags, number_profile, ..Lexer::new(source, compiler) };
+    let mut lexer = Lexer { mode: Mode::Php, forbid_tags, number_profile, ..Lexer::new(source, compiler, None) };
     if requires_open_tag {
         lexer.i = compiler_trivia_len(source);
         if !source[lexer.i..].starts_with(b"<?php") {

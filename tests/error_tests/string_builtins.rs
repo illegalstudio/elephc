@@ -241,6 +241,17 @@ expect_builtin_arity_error!(
     "chop() takes 1 or 2 arguments"
 );
 
+/// `strlen` converts Stringable objects only in weak mode; other objects are never strings.
+#[test]
+fn test_error_strlen_object_arguments() {
+    for source in [
+        "<?php class Plain {} strlen(new Plain());",
+        "<?php declare(strict_types=1); strlen(new Exception('x'));",
+    ] {
+        expect_error(source, "strlen() argument must be string");
+    }
+}
+
 /// Verifies that `substr()` with only one string argument produces the correct arity error.
 #[test]
 fn test_error_substr_wrong_args() {

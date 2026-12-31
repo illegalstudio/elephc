@@ -311,7 +311,7 @@ fn emit_guard_assembly(dir: &Path, target: &str) -> String {
     command.arg("build");
     command.env("XDG_CACHE_HOME", dir.join("cache-root"));
     command.current_dir(dir);
-    command.args(["--emit-asm", "--target", target]);
+    command.args(["--emit-asm", "--source-map", "--target", target]);
     if target.starts_with("ios") {
         command.args(["--emit", "staticlib"]);
     }

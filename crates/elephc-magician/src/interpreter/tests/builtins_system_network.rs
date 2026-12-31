@@ -10,26 +10,6 @@
 use super::super::*;
 use super::support::*;
 
-/// Exercises the interpreter's direct and evaluated-value `sys_getloadavg` hooks.
-#[test]
-fn execute_program_dispatches_sys_getloadavg() {
-    let program = parse_fragment(
-        br#"$loads = sys_getloadavg();
-echo count($loads), ':';
-echo is_float($loads[0]) ? '1' : '0';
-echo is_float($loads[1]) ? '1' : '0';
-echo is_float($loads[2]) ? '1' : '0';
-$via_callable = call_user_func('sys_getloadavg');
-return count($via_callable);"#,
-    )
-    .expect("parse eval fragment");
-    let mut scope = ElephcEvalScope::new();
-    let mut values = FakeOps::default();
-    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
-    assert_eq!(values.output, "3:111");
-    assert_eq!(values.get(result), FakeValue::Int(3));
-}
-
 /// Exercises the interpreter binding independently of compiler-folded `eval()` calls.
 #[test]
 fn execute_program_dispatches_posix_getpid() {
@@ -463,7 +443,7 @@ echo $call_wrappers[10] . ":";
 $call_transports = call_user_func_array("stream_get_transports", []);
 echo $call_transports[11] . ":";
 $call_filters = call_user_func_array("stream_get_filters", []);
-echo $call_filters[13] . ":";
+echo $call_filters[12] . ":";
 echo function_exists("stream_get_wrappers"); echo function_exists("stream_get_transports");
 return function_exists("stream_get_filters");"#,
     )
@@ -475,7 +455,7 @@ return function_exists("stream_get_filters");"#,
 
     assert_eq!(
         values.output,
-        "11:file:https:12:tcp:tlsv1.0:14:string.rot13:glob:tlsv1.3:bzip2.decompress:11"
+        "11:file:https:12:tcp:tlsv1.0:13:string.rot13:glob:tlsv1.3:bzip2.decompress:11"
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }

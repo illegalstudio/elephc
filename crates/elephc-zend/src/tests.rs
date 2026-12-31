@@ -1238,6 +1238,60 @@ unsafe extern "C" fn close_persistent(_res: *mut zend_resource) {
     event("pld");
 }
 
+/// Verifies the `--web` master's startup: MINIT runs alone, the first use inside a worker's request
+/// starts nothing more, and a module given before one it requires waits for it instead of failing.
+#[test]
+fn the_web_master_starts_modules_outside_any_request() {
+    static STARTED: std::sync::Mutex<Vec<&str>> = std::sync::Mutex::new(Vec::new());
+    /// Records the required module's MINIT.
+    unsafe extern "C" fn base_minit(_: c_int, _: c_int) -> zend_result {
+        STARTED.lock().unwrap().push("base MINIT");
+        SUCCESS
+    }
+    /// Records the dependent module's MINIT.
+    unsafe extern "C" fn dependent_minit(_: c_int, _: c_int) -> zend_result {
+        STARTED.lock().unwrap().push("dependent MINIT");
+        SUCCESS
+    }
+    /// Records the dependent module's RINIT.
+    unsafe extern "C" fn dependent_rinit(_: c_int, _: c_int) -> zend_result {
+        STARTED.lock().unwrap().push("dependent RINIT");
+        SUCCESS
+    }
+    let _guard = lock();
+    unsafe {
+        let new_module = |name: &'static CStr| -> &'static mut zend_module_entry {
+            let module: &'static mut zend_module_entry = Box::leak(Box::new(std::mem::zeroed()));
+            module.size = std::mem::size_of::<zend_module_entry>() as u16;
+            module.zend_api = ZEND_MODULE_API_NO as u32;
+            module.name = name.as_ptr();
+            module.version = c"1".as_ptr();
+            module.build_id = c"API20250925,NTS".as_ptr();
+            module
+        };
+        let base = new_module(c"master_base");
+        base.module_startup_func = Some(base_minit);
+        let dependent = new_module(c"master_dependent");
+        dependent.module_startup_func = Some(dependent_minit);
+        dependent.request_startup_func = Some(dependent_rinit);
+        let deps: &'static mut [zend_module_dep; 2] = Box::leak(Box::new(std::mem::zeroed()));
+        deps[0].name = c"master_base".as_ptr();
+        deps[0].r#type = MODULE_DEP_REQUIRED as _;
+        dependent.deps = deps.as_ptr();
+
+        let dependent: *mut zend_module_entry = dependent;
+        let base: *mut zend_module_entry = base;
+        crate::host::elephc_php_ext_start_module(dependent.cast());
+        assert!(STARTED.lock().unwrap().is_empty(), "it waits for the module it requires");
+        crate::host::elephc_php_ext_start_module(base.cast());
+        assert_eq!(*STARTED.lock().unwrap(), ["base MINIT", "dependent MINIT"]);
+        crate::host::elephc_php_ext_request_startup();
+        assert!(crate::host::boot_module(dependent));
+        assert_eq!(*STARTED.lock().unwrap(), ["base MINIT", "dependent MINIT", "dependent RINIT"]);
+        crate::host::elephc_php_ext_exit_hook();
+    }
+}
+
 /// Verifies a hosted module sees PHP's lifecycle: MINIT then RINIT when first used, a request
 /// boundary (the `--web` worker's next request) runs RSHUTDOWN then RINIT again, and the program's
 /// exit runs RSHUTDOWN then MSHUTDOWN once, in that order, however often the hook is called.

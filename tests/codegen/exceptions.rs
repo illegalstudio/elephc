@@ -125,9 +125,9 @@ fn test_builtin_exception_message_api() {
 #[test]
 fn test_builtin_exception_get_message_does_not_consume_payload() {
     let out = compile_and_run(
-        "<?php $e = new Exception(\"boom\"); echo $e->getMessage(); echo \":\"; echo $e->getMessage(); echo \":\"; echo $e->__toString();",
+        "<?php $e = new Exception(\"boom\"); echo $e->getMessage(); echo \":\"; echo $e->getMessage(); echo \":\"; echo str_replace(__FILE__, \"F\", $e->__toString());",
     );
-    assert_eq!(out, "boom:boom:boom");
+    assert_eq!(out, "boom:boom:Exception: boom in F:1\nStack trace:\n#0 {main}");
 }
 
 /// Checks that Exception messages built from temporary string results survive the throw.
@@ -203,14 +203,17 @@ try {
 /// every run. `getLine()` is `1` because the whole probe is one line — and it is the line of the
 /// `new`, which is what PHP records; the two coincide here only because they are the same line.
 ///
-/// `getTrace()`/`getTraceAsString()` stay empty: elephc keeps no call stack to render, where
-/// reference PHP would report `#0 {main}`.
+/// `getTrace()` stays empty: elephc records the trace as text, not as an array of frames. It is
+/// empty in PHP as well here, because the exception is created outside every function.
 #[test]
 fn test_builtin_throwable_catch_exposes_standard_api() {
     let out = compile_and_run(
-        "<?php try { throw new Exception(\"caught\", 42); } catch (Throwable $e) { echo $e->getMessage(); echo \":\"; echo $e->getCode(); echo \":\"; echo $e->getFile() === __FILE__ ? \"file\" : \"BAD(\" . $e->getFile() . \")\"; echo \":\"; echo $e->getLine(); echo \":\"; echo count($e->getTrace()); echo \":\"; echo $e->getTraceAsString(); echo \":\"; echo $e->getPrevious() === null ? \"none\" : \"some\"; echo \":\"; echo $e->__toString(); }",
+        "<?php try { throw new Exception(\"caught\", 42); } catch (Throwable $e) { echo $e->getMessage(); echo \":\"; echo $e->getCode(); echo \":\"; echo $e->getFile() === __FILE__ ? \"file\" : \"BAD(\" . $e->getFile() . \")\"; echo \":\"; echo $e->getLine(); echo \":\"; echo count($e->getTrace()); echo \":\"; echo $e->getTraceAsString(); echo \":\"; echo $e->getPrevious() === null ? \"none\" : \"some\"; echo \":\"; echo str_replace(__FILE__, \"F\", $e->__toString()); }",
     );
-    assert_eq!(out, "caught:42:file:1:0::none:caught");
+    assert_eq!(
+        out,
+        "caught:42:file:1:0:#0 {main}:none:Exception: caught in F:1\nStack trace:\n#0 {main}"
+    );
 }
 
 /// Tests a user-defined interface (AppThrowable) that extends Throwable and an
@@ -1284,4 +1287,579 @@ echo "n=$n\n";
          iter CAUGHT:iter2\n\
          n=3\n"
     );
+}
+
+/// Every string context on a builtin Throwable reaches the same `Exception::__toString()` text:
+/// echo, interpolation, concatenation, casts, `strlen()`, `sprintf()`, `implode()`, and values
+/// passed as `mixed`, `Stringable`, `Throwable` or `Exception`.
+///
+/// These contexts used to call a method symbol or a vtable slot that nothing filled in.
+#[test]
+fn test_throwable_string_contexts_use_the_builtin_to_string() {
+    let out = compile_and_run(
+        r#"<?php
+function via_mixed(mixed $v): string { return "$v"; }
+function echo_mixed(mixed $v): void { echo $v; }
+function via_stringable(Stringable $v): string { return (string) $v; }
+function echo_stringable(Stringable $v): void { echo $v; }
+function via_throwable(Throwable $v): string { return $v . ""; }
+function via_exception(Exception $v): string { return $v->__toString(); }
+function length(mixed $v): int { return strlen($v); }
+$e = new RuntimeException("boo", 3);
+$text = "RuntimeException: boo in " . __FILE__ . ":9\nStack trace:\n#0 {main}";
+ob_start(); echo $e; $echoed = ob_get_clean();
+ob_start(); echo_mixed($e); $mixed = ob_get_clean();
+ob_start(); echo_stringable($e); $stringable = ob_get_clean();
+$list = [$e, "tail", 1];
+foreach ([
+    "echo" => $echoed === $text,
+    "interpolation" => "x$e" === "x" . $text,
+    "concat" => "<" . $e . ">" === "<$text>",
+    "cast" => (string) $e === $text,
+    "strval" => strval($e) === $text,
+    "strlen" => strlen($e) === strlen($text),
+    "strlen mixed" => length($e) === strlen($text),
+    "echo mixed" => $mixed === $text,
+    "mixed" => via_mixed($e) === $text,
+    "echo stringable" => $stringable === $text,
+    "stringable" => via_stringable($e) === $text,
+    "throwable" => via_throwable($e) === $text,
+    "direct" => via_exception($e) === $text,
+    "sprintf" => sprintf("[%s]", $e) === "[$text]",
+    "implode" => implode(",", $list) === "$text,tail,1",
+] as $context => $same) {
+    if (!$same) { echo "WRONG ", $context, "\n"; }
+}
+echo str_replace(__FILE__, "F", $text), "\n", str_replace(__FILE__, "F", $echoed);
+"#,
+    );
+    let text = "RuntimeException: boo in F:9\nStack trace:\n#0 {main}";
+    assert_eq!(out, format!("{text}\n{text}"));
+}
+
+/// User subclasses that inherit `__toString()` print their own class name, whether they keep the
+/// compact builtin layout, add properties, or run their own constructor. An empty message drops
+/// the `": "` separator, as in PHP.
+#[test]
+fn test_throwable_subclasses_inherit_the_builtin_to_string() {
+    let out = compile_and_run(
+        r#"<?php
+class Plain extends Exception {}
+class Fields extends LogicException { public array $extra = [1]; }
+class Built extends Error {
+    public function __construct(string $m, public int $k = 9) { parent::__construct($m, 4); }
+}
+class Late extends Exception { public function __construct() { $this->message = "late"; } }
+interface AppThrowable extends Throwable {}
+class App extends Exception implements AppThrowable {}
+function show(mixed $v): void { echo str_replace(__FILE__, "F", (string) $v), "\n"; }
+function app(AppThrowable $v): void { echo str_replace(__FILE__, "F", "$v"), "\n"; }
+show(new Plain("p"));
+show(new Plain());
+show(new Fields("f"));
+show(new Built("b"));
+show(new Late());
+app(new App("a"));
+"#,
+    );
+    let block = |head: &str, line: u32| format!("{head} in F:{line}\nStack trace:\n#0 {{main}}\n");
+    assert_eq!(
+        out,
+        [
+            block("Plain: p", 12),
+            block("Plain", 13),
+            block("Fields: f", 14),
+            block("Built: b", 15),
+            block("Late: late", 16),
+            block("App: a", 17),
+        ]
+        .concat()
+    );
+}
+
+/// A user `__toString()` wins in every context, including a call through a `Throwable` receiver,
+/// which used to bypass the override; `parent::__toString()` still reaches the builtin text.
+#[test]
+fn test_throwable_user_to_string_override_wins_in_every_context() {
+    let out = compile_and_run(
+        r#"<?php
+class Loud extends RuntimeException {
+    public function __toString(): string { return "loud:" . $this->getMessage(); }
+}
+class LoudError extends TypeError { public function __toString(): string { return "error"; } }
+class Wrapped extends Exception {
+    public function __toString(): string { return "[" . parent::__toString() . "]"; }
+}
+function by_mixed(mixed $v): void { echo $v, "|"; }
+function by_stringable(Stringable $v): void { echo $v, "|"; }
+function by_throwable(Throwable $v): void { echo $v, "|", $v->__toString(), "|"; }
+function by_nullable(?Throwable $v): void { echo $v->__toString(), "|"; }
+foreach ([new Loud("m"), new LoudError("n")] as $e) {
+    by_mixed($e); by_stringable($e); by_throwable($e); by_nullable($e);
+    echo $e, "|", "$e", "\n";
+}
+$loud = new Loud("d");
+echo $loud, "|", $loud->__toString(), "|", strlen($loud), "|", sprintf("%s", $loud), "\n";
+echo str_replace(__FILE__, "F", new Wrapped("w") . "");
+"#,
+    );
+    assert_eq!(
+        out,
+        "loud:m|loud:m|loud:m|loud:m|loud:m|loud:m|loud:m\n\
+         error|error|error|error|error|error|error\n\
+         loud:d|loud:d|6|loud:d\n\
+         [Wrapped: w in F:19\nStack trace:\n#0 {main}]"
+    );
+}
+
+/// Fixture for the trace tests: frames of functions, methods, static methods, a generator and
+/// runtime-raised errors, with previous exceptions chained.
+const THROWABLE_TRACE_FIXTURE: &str = r#"<?php
+function deep(int $n, string $long, array $a, ?object $o, float $f, bool $b): Throwable {
+    return new DomainException("deep $n");
+}
+final class Maker {
+    public function make(string $q): Throwable {
+        return new LogicException($q, 1, deep(3, "abcdefghijklmnopqrstuvwxyz", [1], $this, 1.5, true));
+    }
+    public static function build(): Throwable { return (new Maker())->make("x"); }
+    public function guard(bool $full): int {
+        if ($full) { throw new OverflowException("full"); }
+        return 1;
+    }
+}
+function inner(): void { throw new Exception("inner", 1); }
+function outer(): void {
+    try { inner(); } catch (Exception $e) { throw new RuntimeException("outer", 2, $e); }
+}
+function rethrow(): void { try { inner(); } catch (Exception $e) { throw $e; } }
+function remainder(int $a, int $b): int { return $a % $b; }
+function numbers() { yield 1; throw new RangeException("in generator"); }
+function consume(): void { foreach (numbers() as $n) { echo $n, "\n"; } }
+function show(Throwable $e): void { echo str_replace(__FILE__, "F", (string) $e), "\n"; }
+show(Maker::build());
+try { outer(); } catch (Exception $e) { show($e); }
+try { rethrow(); } catch (Exception $e) { show($e); }
+try { (new Maker())->guard($argc > 0); } catch (Exception $e) { show($e); }
+try { remainder(3, $argc - 1); } catch (Error $e) { show($e); }
+try { consume(); } catch (Exception $e) { show($e); }
+$kept = deep(1, "s", [], null, 2.0, false);
+echo str_replace(__FILE__, "F", $kept->getTraceAsString()), "\n";
+"#;
+
+/// The text PHP 8 prints for [`THROWABLE_TRACE_FIXTURE`].
+const THROWABLE_TRACE_EXPECTED: &str = "\
+DomainException: deep 3 in F:3\n\
+Stack trace:\n\
+#0 F(7): deep(3, 'abcdefghijklmno...', Array, Object(Maker), 1.5, true)\n\
+#1 F(9): Maker->make('x')\n\
+#2 F(24): Maker::build()\n\
+#3 {main}\n\
+\n\
+Next LogicException: x in F:7\n\
+Stack trace:\n\
+#0 F(9): Maker->make('x')\n\
+#1 F(24): Maker::build()\n\
+#2 {main}\n\
+Exception: inner in F:15\n\
+Stack trace:\n\
+#0 F(17): inner()\n\
+#1 F(25): outer()\n\
+#2 {main}\n\
+\n\
+Next RuntimeException: outer in F:17\n\
+Stack trace:\n\
+#0 F(25): outer()\n\
+#1 {main}\n\
+Exception: inner in F:15\n\
+Stack trace:\n\
+#0 F(19): inner()\n\
+#1 F(26): rethrow()\n\
+#2 {main}\n\
+OverflowException: full in F:11\n\
+Stack trace:\n\
+#0 F(27): Maker->guard(true)\n\
+#1 {main}\n\
+DivisionByZeroError: Modulo by zero in F:20\n\
+Stack trace:\n\
+#0 F(28): remainder(3, 0)\n\
+#1 {main}\n\
+1\n\
+RangeException: in generator in F:21\n\
+Stack trace:\n\
+#0 F(22): numbers()\n\
+#1 F(29): consume()\n\
+#2 {main}\n\
+#0 F(30): deep(1, 's', Array, NULL, 2.0, false)\n\
+#1 {main}\n";
+
+/// The trace lists the frames live when each exception was created, innermost first, with their
+/// call sites and arguments; a rethrow keeps it and every previous exception prints its own.
+#[test]
+fn test_throwable_to_string_matches_php_traces_and_previous_chain() {
+    assert_eq!(compile_and_run(THROWABLE_TRACE_FIXTURE), THROWABLE_TRACE_EXPECTED);
+}
+
+/// A trace is program output, so inlining a small raising callee must not drop its frame.
+#[test]
+fn test_throwable_traces_do_not_depend_on_ir_optimization() {
+    let out = without_ir_opt(|| compile_and_run(THROWABLE_TRACE_FIXTURE));
+    assert_eq!(out, THROWABLE_TRACE_EXPECTED);
+}
+
+/// Turning tail recursion into a loop must not collapse the levels a trace lists, while
+/// recursion that cannot raise still runs in constant stack space.
+#[test]
+fn test_throwable_traces_list_every_level_of_tail_recursion() {
+    let out = compile_and_run(
+        r#"<?php
+function leaf(int $n): int { if ($n > 0) { throw new Exception("leaf"); } return 1; }
+function level(int $n, int $acc): int { if ($n === 0) { return leaf($acc); } return level($n - 1, $acc + 1); }
+function even(int $n): bool { if ($n === 0) { return true; } return odd($n - 1); }
+function odd(int $n): bool { if ($n === 0) { return false; } return even($n - 1); }
+try { level(2, $argc); } catch (Exception $e) { echo str_replace(__FILE__, "F", (string) $e), "\n"; }
+echo even(3000000 + $argc) ? "even" : "odd";
+"#,
+    );
+    assert_eq!(
+        out,
+        "Exception: leaf in F:2\n\
+         Stack trace:\n\
+         #0 F(3): leaf(3)\n\
+         #1 F(3): level(0, 3)\n\
+         #2 F(3): level(1, 2)\n\
+         #3 F(6): level(2, 1)\n\
+         #4 {main}\n\
+         odd"
+    );
+}
+
+/// A discarded string conversion still runs a user `__toString()`, whose writes, output and
+/// exceptions are visible to the code around it. `strlen()` used to be dropped as a pure call.
+#[test]
+fn test_strlen_runs_to_string_side_effects() {
+    let out = compile_and_run(
+        r#"<?php
+$g = 1;
+class Counter { public int $p = 0; public function __toString(): string { global $g; $g++; $this->p++; echo "[ts]"; return str_repeat("x", $g); } }
+class Thrower { public function __toString(): string { throw new DomainException("no text"); } }
+function around(Counter $c): string { global $g; $before = $g + $c->p; $length = strlen($c); return $before . "," . ($g + $c->p) . "," . $length; }
+function boxed(mixed $value): void { strlen($value); }
+$c = new Counter();
+echo around($c), "|";
+strlen($c); echo $g, "|";
+boxed($c); echo $g, "|";
+(string) $c; echo $g, "|";
+echo strlen($c) + strlen($c), "|";
+try { strlen(new Thrower()); echo "missed"; } catch (DomainException $e) { echo $e->getMessage(), "|"; }
+try { boxed(new Thrower()); echo "missed"; } catch (DomainException $e) { echo $e->getMessage(); }
+"#,
+    );
+    assert_eq!(out, "[ts]1,3,2|[ts]3|[ts]4|[ts]5|[ts][ts]13|no text|no text");
+}
+
+/// A user method may be called `__elephc...`: only the compiler's own helpers leave a trace. A
+/// throwing `__toString()` is listed with the line that converted the object.
+#[test]
+fn test_throwable_traces_keep_user_frames_around_string_conversions() {
+    let out = compile_and_run(
+        r#"<?php
+class User { public function __elephcCustom(): void { throw new Exception("user"); } }
+class Thrower { public function __toString(): string { throw new Exception("text"); } }
+final class Reader {
+    public function length(Thrower $t): int {
+        return strlen($t);
+    }
+    public function cast(Thrower $t): string {
+        return (string) $t;
+    }
+}
+function user(): void { (new User())->__elephcCustom(); }
+function length(): int { return (new Reader())->length(new Thrower()); }
+function cast(): string { return (new Reader())->cast(new Thrower()); }
+try { user(); } catch (Exception $e) { echo str_replace(__FILE__, "F", $e->getTraceAsString()), "\n"; }
+try { length(); } catch (Exception $e) { echo str_replace(__FILE__, "F", $e->getTraceAsString()), "\n"; }
+try { cast(); } catch (Exception $e) { echo str_replace(__FILE__, "F", $e->getTraceAsString()), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "#0 F(12): User->__elephcCustom()\n\
+         #1 F(15): user()\n\
+         #2 {main}\n\
+         #0 F(6): Thrower->__toString()\n\
+         #1 F(13): Reader->length(Object(Thrower))\n\
+         #2 F(16): length()\n\
+         #3 {main}\n\
+         #0 F(9): Thrower->__toString()\n\
+         #1 F(14): Reader->cast(Object(Thrower))\n\
+         #2 F(17): cast()\n\
+         #3 {main}\n"
+    );
+}
+
+/// Rendered strings, recorded traces and previous links are all released: repeated conversions
+/// in every context leave a clean heap, for compact, extended and overriding classes and for an
+/// exception that is part of a collected cycle.
+#[test]
+fn test_throwable_string_conversions_balance_ownership() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Extended extends Exception { public $self = null; }
+class Loud extends Exception { public function __toString(): string { return "loud" . $this->getMessage(); } }
+function by_mixed(mixed $v): int { ob_start(); echo $v; $s = "<$v>"; return strlen(ob_get_clean()) + strlen($s); }
+function by_stringable(Stringable $v): int { $s = (string) $v; return strlen($s) + strlen($v); }
+function make(string $m, array $a, ?Throwable $p): Exception { return new Extended($m . count($a), 1, $p); }
+function exercise(int $i): int {
+    $previous = new RuntimeException("p" . $i);
+    $total = 0;
+    foreach ([$previous, make("m" . $i, [$i, "x"], $previous), new Loud("l" . $i)] as $e) {
+        $total += by_mixed($e) + by_stringable($e) + strlen($e->getTraceAsString());
+        $total += strlen(sprintf("%s", $e)) + strlen($e->__toString());
+    }
+    $cycle = new Extended("cycle");
+    $cycle->self = $cycle;
+    try { throw $cycle; } catch (Exception $caught) { $total += strlen($caught); }
+    return $total;
+}
+function run(): void {
+    $first = exercise(1);
+    for ($i = 2; $i < 9; $i++) { if (exercise($i) !== $first) { echo "unstable "; } }
+    echo $first > 0 ? "ok" : "empty";
+}
+run();
+gc_collect_cycles();
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "ok", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An exception created outside every function records only `#0 {main}` and owns no trace cell.
+#[test]
+fn test_throwable_created_at_top_level_leaves_a_clean_heap() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Extended extends Exception { public int $extra = 1; }
+$e = new Exception("a");
+$x = new Extended("b", 2, $e);
+echo $e->getTraceAsString(), "|", substr_count((string) $x, "{main}");
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "#0 {main}|2", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A destructor run by a returning function creates an exception after that function's locals
+/// started to be released: as in PHP, the trace lists the destructor and not the function.
+#[test]
+fn test_throwable_created_by_a_destructor_during_function_exit() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Closer {
+    public function __destruct() {
+        try { throw new Exception("closing"); }
+        catch (Exception $e) { echo substr_count((string) $e, "\n"), ";"; }
+    }
+}
+function work(string $s, array $a): int { $c = new Closer(); $q = $s . "x"; return strlen($q) + count($a); }
+echo work(str_repeat("ab", $argc + 2), [$argc, "z"]);
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "3;9", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `eval()` code converts native exceptions through the same runtime text, in echo, method-call
+/// and trace form, and receives overrides from native subclasses.
+#[test]
+fn test_throwable_string_conversion_from_eval() {
+    let out = compile_and_run(
+        r#"<?php
+class Loud extends Exception { public function __toString(): string { return "loud"; } }
+function native(): Exception { return new RuntimeException("n", 1, new Exception("p")); }
+$code = $argc > 0 ? '$e = native(); $s = (string) $e; echo strlen($s) > 0 ? "cast " : "EMPTY ";
+echo $s === $e->__toString() ? "same " : "DIFF ";
+echo strpos($s, "RuntimeException: n in ") > 0 ? "chain " : "NO-CHAIN ";
+echo substr($e->getTraceAsString(), -6), " ", new Loud("x"), "\n";' : '';
+eval($code);
+"#,
+    );
+    assert_eq!(out, "cast same chain {main} loud\n");
+}
+
+/// A trace lists variadic arguments as PHP does: by value, through the caller's references,
+/// and with the names of the ones passed by name.
+#[test]
+fn test_throwable_trace_lists_variadic_arguments() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Holder { public ?int $value = null; public ?string $text = "str"; }
+function other(&...$items): void { echo "unexpected"; }
+function first(string $trace): string {
+    $line = explode("\n", $trace)[0];
+    return substr($line, strpos($line, ": ") + 2) . "\n";
+}
+function show(&...$items): void {
+    try { throw new Exception("x"); } catch (Exception $e) { echo first($e->getTraceAsString()); }
+}
+function vals(...$items): void {
+    try { throw new Exception("x"); } catch (Exception $e) { echo first($e->getTraceAsString()); }
+}
+function mix(int $a, ...$items): void {
+    try { throw new Exception("x"); } catch (Exception $e) { echo first($e->getTraceAsString()); }
+}
+function floats(float ...$items): void {
+    try { throw new Exception("x"); } catch (Exception $e) { echo first($e->getTraceAsString()); }
+}
+function bools(bool ...$items): void {
+    try { throw new Exception("x"); } catch (Exception $e) { echo first($e->getTraceAsString()); }
+}
+function hidden(#[SensitiveParameter] ...$items): void {
+    try { throw new Exception("x"); } catch (Exception $e) { echo first($e->getTraceAsString()); }
+}
+function run(int $argc): void {
+    $h = new Holder(); $v =& $h->value; $s =& $h->text;
+    $t = $argc > 0 ? 'show' : 'other';
+    $t($v); $v = 7; $t($v); $t($v, $s); $t(last: $v); $t($v, last: $s);
+    $i = 3; $z = "zz"; show($i); show($i, $z);
+    vals(1, 2); vals("a", x: 3); mix(1, 2, y: "s");
+    $a = ["k" => 1, "j" => "s"]; vals(...$a);
+    $u = 'vals'; $u(1, z: [1]);
+    floats(1.5, 2.0); bools(true, false); hidden("secret", key: "secret");
+}
+run($argc);
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "show(NULL)\nshow(7)\nshow(7, 'str')\nshow(last: 7)\nshow(7, last: 'str')\n\
+         show(3)\nshow(3, 'zz')\nvals(1, 2)\nvals('a', x: 3)\nmix(1, 2, y: 's')\n\
+         vals(k: 1, j: 's')\nvals(1, z: Array)\nfloats(1.5, 2.0)\n\
+         bools(true, false)\nhidden(Object(SensitiveParameterValue), \
+         key: 'secret')\n",
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `FiberError`s raised by the runtime are complete exceptions: code, previous, trace and text
+/// are readable and their storage is released.
+#[test]
+fn test_runtime_fiber_errors_are_complete_throwables() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function raise(): void {
+    $fiber = new Fiber(function (): void { Fiber::suspend(1); });
+    $fiber->start();
+    try { $fiber->start(); } catch (FiberError $e) {
+        echo $e->getCode(), $e->getPrevious() === null ? "|none|" : "|some|";
+        echo substr($e->getTraceAsString(), -6), "|", strpos((string) $e, "FiberError: Cannot start") === 0 ? "text" : "bad";
+    }
+    $fiber->resume();
+}
+for ($i = 0; $i < 3; $i++) { raise(); echo "\n"; }
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "0|none|{main}|text\n".repeat(3), "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A destructor that throws while a `catch` clause binds its exception still runs the `finally`
+/// of that `try`, whether it retires the caught exception or the variable's previous value.
+#[test]
+fn test_throwing_destructor_while_binding_a_catch_runs_finally() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Bomb extends Exception { public function __destruct() { echo "[d]"; throw new LogicException("boom"); } }
+function unbound(): void { try { throw new Bomb("a"); } catch (Bomb) { echo "body "; } finally { echo "finally "; } echo "after "; }
+function returning(): string { try { throw new Bomb("b"); } catch (Bomb) { return "body "; } finally { echo "finally "; } }
+function sibling(): void { try { throw new Bomb("c"); } catch (Bomb) { echo "body "; } catch (LogicException) { echo "sibling "; } finally { echo "finally "; } }
+function replaced(): void { $x = new Bomb("d"); try { throw new Exception("e"); } catch (Exception $x) { echo "body "; } finally { echo "finally ", $x->getMessage(), " "; } }
+function plain(): void { try { throw new Bomb("f"); } catch (Bomb) { echo "body "; } echo "after "; }
+foreach (['unbound', 'returning', 'sibling', 'replaced', 'plain'] as $f) {
+    try { $f(); echo "missed"; } catch (LogicException $e) { echo "outer:", $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "[d]finally outer:boom\n[d]finally outer:boom\n[d]finally outer:boom\n\
+         [d]finally e outer:boom\n[d]outer:boom\n",
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A trace read only through a callable lists the same frames as one read by a direct call,
+/// including those of a small method the optimizer would otherwise inline.
+#[test]
+fn test_trace_read_through_a_callable_keeps_every_frame() {
+    let out = compile_and_run(
+        r#"<?php
+final class Guard { public function check(int $n): int { if ($n > 0) { throw new OverflowException("x"); } return $n; } }
+function run(Guard $g, int $n): int { return $g->check($n); }
+function text(Exception $e): string { $f = $e->__toString(...); return $f(); }
+try { echo run(new Guard(), $argc); } catch (Exception $e) {
+    $s = text($e);
+    echo str_replace(__FILE__, "F", $s);
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "OverflowException: x in F:2\nStack trace:\n#0 F(3): Guard->check(1)\n\
+         #1 F(5): run(Object(Guard), 1)\n#2 {main}"
+    );
+}
+
+/// Calls that print a formatted exception, or hand it to a builtin callback, read its trace too:
+/// the function that forwards to the throwing one stays listed.
+#[test]
+fn test_trace_read_through_printed_formats_keeps_every_frame_bundle() {
+    let expected = "LogicException: g in F:2\nStack trace:\n#0 F(3): guard(1)\n#1 F(4): tail(1)\n#2 {main}";
+    for show in [
+        "printf('%s', $e);",
+        "vprintf('%s', [$e]);",
+        "fprintf(STDOUT, '%s', $e);",
+        "vfprintf(STDOUT, '%s', [$e]);",
+        "call_user_func('printf', '%s', $e);",
+        "print_r(array_map('strval', [$e])[0]);",
+    ] {
+        // Printed text cannot be rewritten, so the path is cut from the captured output.
+        let out = compile_and_run(&format!(
+            r#"<?php
+function guard(int $n): int {{ if ($n > 0) {{ throw new LogicException("g"); }} return $n + 1; }}
+function tail(int $n): int {{ return guard($n); }}
+try {{ echo tail($argc); }} catch (Exception $e) {{ echo __FILE__, "|"; {show} }}
+"#
+        ));
+        let (file, text) = out.split_once('|').expect("the program prints its path first");
+        assert_eq!(text.replace(file, "F"), expected, "{show}");
+    }
+}
+
+/// An exception caught without a variable is destroyed before the catch body runs.
+#[test]
+fn test_catch_without_variable_releases_the_exception_first() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Noisy extends Exception { public function __destruct() { echo "[d]"; } }
+function run(): void { try { throw new Noisy("a"); } catch (Noisy) { echo "in "; } echo "after "; }
+for ($i = 0; $i < 2; $i++) { run(); }
+try { throw new Noisy("b"); } catch (Noisy) { echo "in "; }
+echo "end";
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "[d]in after [d]in after [d]in end", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

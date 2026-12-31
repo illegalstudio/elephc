@@ -189,7 +189,7 @@ pub(super) fn pop_number_format_args(ctx: &mut FunctionContext<'_>) {
 }
 
 /// Loads a concrete scalar value as a floating-point runtime argument.
-pub(super) fn load_as_float(ctx: &mut FunctionContext<'_>, value: ValueId, name: &str) -> Result<()> {
+pub(crate) fn load_as_float(ctx: &mut FunctionContext<'_>, value: ValueId, name: &str) -> Result<()> {
     match ctx.load_value_to_result(value)?.codegen_repr() {
         PhpType::Float => Ok(()),
         PhpType::Int | PhpType::Bool => {

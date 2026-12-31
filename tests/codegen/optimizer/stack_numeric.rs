@@ -214,7 +214,7 @@ sum_echo($argc + 1000);
     let path = dir.join("main.php");
     fs::write(&path, source).unwrap();
     let mut command = elephc_cli_command(&dir);
-    command.args(["--emit-asm"]);
+    command.args(["--emit-asm", "--source-map"]);
     let output = command.arg(&path).output().unwrap();
     assert!(
         output.status.success(),
@@ -272,7 +272,7 @@ sum_tagged_rhs($argc + 9);
     let path = dir.join("main.php");
     fs::write(&path, source).unwrap();
     let mut command = elephc_cli_command(&dir);
-    command.args(["--emit-asm"]);
+    command.args(["--emit-asm", "--source-map"]);
     let output = command.arg(&path).output().unwrap();
     assert!(
         output.status.success(),
@@ -438,7 +438,7 @@ function numeric_triple(int $n, int $seed, int $step): void {
             let path = dir.join("main.php");
             fs::write(&path, &source).unwrap();
             let mut command = elephc_cli_command(&dir);
-            command.args(["--emit-asm", "--target", target]);
+            command.args(["--emit-asm", "--source-map", "--target", target]);
             if target.starts_with("ios-") {
                 command.args(["--emit", "staticlib"]);
             }
@@ -543,7 +543,7 @@ fn test_stack_numeric_typed_chain_emits_on_all_supported_targets() {
             let path = dir.join("main.php");
             fs::write(&path, &source).unwrap();
             let mut command = elephc_cli_command(&dir);
-            command.args(["--emit-asm", "--target", target]);
+            command.args(["--emit-asm", "--source-map", "--target", target]);
             if target.starts_with("ios-") { command.args(["--emit", "staticlib"]); }
             if !optimized { command.arg("--no-ir-opt"); }
             let output = command.arg(&path).output().unwrap();

@@ -946,7 +946,7 @@ echo fill($argc + 9);
         let path = dir.join("main.php");
         fs::write(&path, source).unwrap();
         let mut cmd = elephc_cli_command(&dir);
-        cmd.args(["--emit-asm", "--target", target]);
+        cmd.args(["--emit-asm", "--source-map", "--target", target]);
         if target.starts_with("ios-") {
             cmd.args(["--emit", "staticlib"]);
         }

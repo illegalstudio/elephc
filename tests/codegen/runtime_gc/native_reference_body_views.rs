@@ -36,7 +36,7 @@ function nativeHeaderlessStringMutation(string &$target): void {
 }
 if ($argc < 0) {
     $target = 1; nativeCanonicalBodyView($target); nativeCanonicalArrayMutation($target); unset($target);
-    $raw = 'before'; nativeHeaderlessStringMutation($raw); unset($raw);
+    $raw = 'before'; nativeHeaderlessStringMutation($raw);
 }
 "#;
     for optimize in [false, true] {

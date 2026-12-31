@@ -305,3 +305,11 @@ rsort($temps);
 echo "\nWarmest first: ";
 foreach ($temps as $t) { echo $t, " "; }
 echo "\n";
+
+// The string-array builtins of #675: reverse, pad, merge and diff all accept
+// an indexed array<string> and keep each survivor's original key.
+$words = ["alpha", "bravo", "charlie", "delta"];
+echo "reverse: " . implode(",", array_reverse($words)) . "\n";
+echo "pad: " . implode(",", array_pad($words, 6, "x")) . "\n";
+echo "merge: " . implode(",", array_merge($words, ["echo", "foxtrot"])) . "\n";
+echo "diff: " . implode(",", array_diff($words, ["bravo", "delta"])) . "\n";

@@ -62,6 +62,7 @@ mod schema;
 /// question by the checker, by EIR lowering, and by the runtime callable invoker. A contract
 /// three layers must agree on cannot be re-spelled behind a narrow re-export in each of them.
 pub(crate) mod signatures;
+pub(crate) mod static_local_references;
 /// Target-dependent values of `ICONV_IMPL` / `ICONV_VERSION`.
 pub(crate) mod iconv_constants;
 /// The compiler's view over the shared builtin class catalog.

@@ -165,6 +165,43 @@ impl LocalSlotAnalysis {
     }
 }
 
+/// Storage layouts of one function's by-reference arguments, analyzed once for all its calls.
+pub(crate) struct ReferenceArgumentStorage<'f> {
+    function: &'f Function,
+    analysis: LocalSlotAnalysis,
+}
+
+impl<'f> ReferenceArgumentStorage<'f> {
+    /// Runs the whole-function slot analysis that every `is_boxed` query reads.
+    pub(crate) fn new(function: &'f Function) -> Self {
+        Self { function, analysis: LocalSlotAnalysis::new(function) }
+    }
+
+    /// Returns whether the storage a by-reference argument addresses at `inst` holds a boxed
+    /// `Mixed`.
+    ///
+    /// A slot's own type is not enough: a reference parameter's cell keeps its declared layout
+    /// even when the frame slot widened. A slot that is a cell on some paths only is boxed if
+    /// either representation is, matching `FunctionContext::ref_cell_payload_type`.
+    pub(crate) fn is_boxed(&self, inst: InstId, slot: LocalSlotId) -> bool {
+        let is_boxed = |ty: &PhpType| ty.codegen_repr() == PhpType::Mixed;
+        let raw_is_boxed = self
+            .function
+            .locals
+            .get(slot.as_raw() as usize)
+            .is_some_and(|local| is_boxed(&local.php_type));
+        if !self.analysis.inst_may_observe_ref_cell(inst, slot) {
+            return raw_is_boxed;
+        }
+        let cell_is_boxed = self
+            .analysis
+            .ref_cell_payload_type_before_inst(inst, slot)
+            .or_else(|| self.analysis.stable_ref_cell_payload_type(slot))
+            .map_or(raw_is_boxed, is_boxed);
+        cell_is_boxed || (raw_is_boxed && self.analysis.has_dynamic_ref_cell_state(slot))
+    }
+}
+
 /// Returns by-reference parameter slots, whose incoming representation is already a cell pointer.
 fn initially_ref_cell_slots(function: &Function) -> HashSet<LocalSlotId> {
     function

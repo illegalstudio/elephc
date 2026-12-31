@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use super::FunctionSig;
 use crate::names::php_symbol_key;
 use crate::parser::ast::{
     BinOp, CastType, ClassMethod, Expr, ExprKind, Program, Stmt, StmtKind, TypeExpr,
@@ -50,6 +51,26 @@ impl ReturnArgAlias {
                 Self::Parameters(lhs.union(rhs).copied().collect())
             }
         }
+    }
+
+    /// Drops the parameters whose storage `signature` proves a result can never reuse.
+    ///
+    /// A callee acquires its own owner for a by-value array, hash or `Mixed` parameter, so even
+    /// an unproven body returns a reference separate from the caller's argument. A variadic
+    /// signature, hidden collectors included, leaves `Unknown` alone: a raw argument past the
+    /// regular parameters has no signature entry that could prove it independent.
+    pub(crate) fn narrowed_by_signature(&self, signature: &FunctionSig) -> Self {
+        let candidates = match self {
+            Self::None => return Self::None,
+            Self::Unknown if signature.variadic.is_some() => return Self::Unknown,
+            Self::Unknown => (0..signature.params.len()).collect(),
+            Self::Parameters(parameters) => parameters.clone(),
+        };
+        let remaining: BTreeSet<usize> = candidates
+            .into_iter()
+            .filter(|index| !signature.returned_parameter_has_independent_owner(*index))
+            .collect();
+        if remaining.is_empty() { Self::None } else { Self::Parameters(remaining) }
     }
 
     /// Returns whether this summary permits the result to reuse `parameter_index`.
@@ -1387,6 +1408,32 @@ mod tests {
     fn parse(source: &str) -> Program {
         let tokens = crate::lexer::tokenize(source).expect("tokenization failed");
         crate::parser::parse(&tokens).expect("parse failed")
+    }
+
+    /// A signature removes its callee-owned parameters from a summary and keeps the others. A
+    /// variadic signature cannot vouch for raw arguments past its regular parameters.
+    #[test]
+    fn signature_narrows_only_callee_owned_parameters() {
+        let mut signature = crate::types::signatures::closure_factory_signature();
+        signature.params = vec![
+            ("n".to_string(), crate::types::PhpType::Str),
+            ("a".to_string(), crate::types::PhpType::Mixed),
+        ];
+        signature.ref_params = vec![false, false];
+        signature.return_type = crate::types::PhpType::Mixed;
+        signature.variadic = None;
+        let first = ReturnArgAlias::parameter(0);
+        assert_eq!(ReturnArgAlias::Unknown.narrowed_by_signature(&signature), first);
+        assert_eq!(first.narrowed_by_signature(&signature), first);
+        assert_eq!(
+            ReturnArgAlias::parameter(1).narrowed_by_signature(&signature),
+            ReturnArgAlias::None
+        );
+        signature.variadic = Some("rest".to_string());
+        assert_eq!(
+            ReturnArgAlias::Unknown.narrowed_by_signature(&signature),
+            ReturnArgAlias::Unknown
+        );
     }
 
     /// Verifies a locally-created array remains independent through loop appends.

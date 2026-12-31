@@ -12,6 +12,12 @@ use super::super::cursor::Cursor;
 use super::super::token::Token;
 use crate::syntax::errors::CompileError;
 
+/// Returns true if `c` may start a PHP identifier: an ASCII letter, `_`, or any non-ASCII
+/// character. Matches PHP's `[a-zA-Z_\x80-\xff]` start class, so a digit never starts a name.
+pub(in crate::syntax::lexer) fn is_ident_start(c: char) -> bool {
+    is_ident_continue(c) && !c.is_ascii_digit()
+}
+
 /// Returns true if `c` may continue a PHP identifier: an ASCII alphanumeric, `_`, or any
 /// non-ASCII character. Matches PHP's `[a-zA-Z0-9_\x80-\xff]*` continuation class.
 pub(in crate::syntax::lexer) fn is_ident_continue(c: char) -> bool {

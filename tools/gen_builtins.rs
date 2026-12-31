@@ -224,7 +224,7 @@ fn eval_support_json(contract: &BuiltinContract) -> Value {
     if matches!(eval_support(contract), BackendSupport::Implemented(BackendImplementation::Prelude)) {
         let home_file = match contract.area {
             Area::Sodium => "src/sodium_prelude/mutators.rs",
-            Area::Io if contract.requirements.contains(&elephc_builtin_contract::BuiltinRequirement::Bridge("elephc_sysv")) => "src/sysv_prelude/surface.php",
+            Area::Io if contract.requirements.contains(&elephc_builtin_contract::BuiltinRequirement::Bridge("elephc_sysv")) => "src/sysv_prelude/build.rs",
             _ => panic!("missing native eval prelude for {}", contract.name),
         };
         return json!({

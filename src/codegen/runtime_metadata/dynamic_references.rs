@@ -58,11 +58,17 @@ pub(in crate::codegen) fn referenced_dynamic_object_new_class_names(module: &Mod
                 inst.op,
                 Op::DynamicObjectNewMixed | Op::DynamicObjectNewWithoutConstructorMixed
             ) {
+                // A restricted native factory only ever allocates its own class tree.
+                let required_parent = module.constructorless_required_parent(inst);
                 names.extend(
                     module
                         .class_infos
                         .keys()
                         .filter(|class_name| is_dynamic_new_mixed_metadata_candidate(class_name))
+                        .filter(|class_name| {
+                            required_parent
+                                .is_none_or(|parent| is_same_or_descendant(module, class_name, parent))
+                        })
                         .cloned(),
                 );
                 continue;
@@ -121,6 +127,7 @@ pub(in crate::codegen) fn supported_dynamic_new_builtin_class_name(class_name: &
             | "outofrangeexception"
             | "overflowexception"
             | "rangeexception"
+            | "recursivearrayiterator"
             | "recursivecallbackfilteriterator"
             | "reflectionclass"
             | "reflectionmethod"

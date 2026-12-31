@@ -6,9 +6,11 @@ sidebar:
 ---
 
 A compile is a fixed sequence of phases. Each one transforms the program and
-hands it to the next. The phase names below match the labels printed by
-[`--timings`](output-and-diagnostics.md#--timings), so you can map a slow compile
-directly back to a stage here.
+hands it to the next. The phase names below are the compiler's phase
+identifiers. [`--timings`](output-and-diagnostics.md#--timings) prints a friendly
+label for most of them (`typecheck` is listed as "Checking types", `ir-opt` as
+"Optimizing EIR") and the identifier itself for the rest, so you can map a slow
+compile directly back to a stage here.
 
 ## Phase order
 
@@ -59,6 +61,7 @@ Physical source (.php or .lfc)
   -> object-cast-prelude inject stdClass declarations when object casts need them
   -> apm-prelude        inject transaction boundaries for --apm-transaction and Messenger
   -> func-args          desugar func_num_args/get_args/get_arg to a hidden variadic
+  -> (assertions)       apply zend.assertions to direct assert() calls
   -> opcache-manifest-bake complete and bake the post-autoload OPcache script manifest
   -> opt-fold           seed CLI superglobals + AST constant folding
   -> typecheck          Type checking, generic specialization, and warnings
@@ -134,6 +137,11 @@ Physical source (.php or .lfc)
   `func_get_arg()` into a hidden variadic parameter plus ordinary PHP operations.
   This happens after autoloading but before manifest baking, optimization, and
   checking, so those later passes see the desugared callable shape.
+- **assertions**: applies the startup value of
+  [`zend.assertions`](cli-reference.md#assertions) to every direct `assert()`
+  call, right after func-args and with no timing label of its own. With `-1`
+  each call is replaced by `true`; with any other value the call is guarded so
+  that a run-time `0` skips it together with its arguments.
 - **autoload-prelude-probe**: the autoload pass runs after name resolution, so
   a prelude needed only by an autoloaded file would be missed. When autoload
   rules exist, a probe (`src/autoload/prelude_probe.rs`) first runs name
@@ -181,8 +189,12 @@ normalization), **dce** (dead-code elimination), and **decl-reach**
 (whole-program declaration reachability). The last pass removes unreachable
 functions, classes, and methods and reconciles checked method/vtable metadata
 before EIR lowering. It remains conservative around `eval`, dynamic calls,
-`unserialize`, and Reflection. The forced preludes `--with-pdo`, `--with-mysqli`,
-`--with-tz`, and `--with-image` are roots; `--web` keeps only the web surface
+`unserialize`, and Reflection. The forced preludes of `--with-pdo`,
+`--with-pgsql`, `--with-mysqli`, `--with-tz`, `--with-image`, `--with-curl`,
+`--with-xml`, `--with-tidy`, `--with-zip`, `--with-bcmath`, `--with-gmp`,
+`--with-sodium`, `--with-password`, `--with-random`, `--with-uri`,
+`--with-filter`, `--with-ftp`, `--with-readline`, `--with-ffi`, and
+`--with-intl` are roots; `--web` keeps only the web surface
 reachable from its bootstrap and user program. See
 [The Optimizer](../internals/the-optimizer.md). These always run; they are not
 behind a flag.
@@ -204,7 +216,8 @@ behind a flag.
   After the module fixed point, eligible self/mutual tail recursion becomes EIR
   loops, scalar passes optimize those loops, and fresh numeric assignment
   ownership is finalized without restarting representation-changing passes. In
-  debug/test builds the function is re-validated after every pass. This phase
+  debug/test builds the function is re-validated after every pass that reports
+  a change, and once more when the driver leaves it. This phase
   can be turned off with [`--no-ir-opt`](optimization.md#eir-optimization-passes).
 - **ir-print** — only present with [`--emit-ir`](output-and-diagnostics.md#--emit-ir);
   formats the optimized or unoptimized EIR textual form, prints it to stdout,

@@ -24,7 +24,9 @@ pub(in crate::codegen::lower_inst::builtins) enum SprintfSpecCat {
 ///
 /// A literal `"%d"` over one integer or `"%s"` over one scalar skips the formatter entirely:
 /// the result is exactly PHP's string coercion of that operand, already produced by the shared
-/// borrowed-string helpers (`__rt_itoa` for integers).
+/// borrowed-string helpers (`__rt_itoa` for integers). A string operand is copied, because the
+/// result contract (`BuiltinResultOwnership::Independent`) lets callers release the operand and
+/// the result separately.
 pub(crate) fn lower_sprintf(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     if !try_lower_simple_sprintf(ctx, inst)? {
         emit_sprintf_runtime_call(ctx, inst, "sprintf")?;
@@ -78,6 +80,10 @@ fn try_lower_simple_sprintf(
     match ctx.emitter.target.arch {
         Arch::AArch64 => load_value_as_string_to_regs(ctx, value, "sprintf", "x1", "x2")?,
         Arch::X86_64 => load_value_as_string_to_regs(ctx, value, "sprintf", "rax", "rdx")?,
+    }
+    if value_ty == PhpType::Str {
+        // The registers hold the operand's own storage; detach the result from it.
+        abi::emit_call_label(ctx.emitter, "__rt_strcopy");
     }
     Ok(true)
 }
@@ -389,8 +395,19 @@ pub(in crate::codegen::lower_inst::builtins) fn pack_sprintf_like_arg(
             pack_sprintf_float_arg(ctx)
         }
         Some(SprintfSpecCat::Str) => {
-            load_sprintf_arg_as_string(ctx, value, owner)?;
-            pack_sprintf_string_arg(ctx)
+            // A statically typed float keeps its double payload in a FLOAT record so the
+            // runtime `%s` conversion coerces it per USE: php-src warns on every NAN
+            // coercion, so `sprintf('%1$s %1$s', $nan)` must warn twice, not once when the
+            // argument is packed. The runtime branch formats through `__rt_ftoa_into` and
+            // applies the specifier's width/precision to the resulting text, so the rendered
+            // bytes are identical to the pack-time string record this replaces.
+            if matches!(raw_ty.codegen_repr(), PhpType::Float) {
+                load_sprintf_arg_as_float(ctx, value, owner)?;
+                pack_sprintf_float_arg(ctx)
+            } else {
+                load_sprintf_arg_as_string(ctx, value, owner)?;
+                pack_sprintf_string_arg(ctx)
+            }
         }
         None => pack_static_sprintf_arg(ctx, value, owner),
     }

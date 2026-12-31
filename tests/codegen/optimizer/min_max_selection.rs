@@ -343,7 +343,7 @@ pub(super) fn function_assembly(source: &str, target: &str, name: &str) -> Strin
     let path = dir.join("main.php");
     fs::write(&path, source).unwrap();
     let mut command = elephc_cli_command(&dir);
-    command.args(["--emit-asm", "--target", target]);
+    command.args(["--emit-asm", "--source-map", "--target", target]);
     if target.starts_with("ios-") { command.args(["--emit", "staticlib"]); }
     let output = command.arg(&path).output().unwrap();
     assert!(output.status.success(), "{target}: {}", String::from_utf8_lossy(&output.stderr));

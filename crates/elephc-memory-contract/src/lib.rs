@@ -4,8 +4,8 @@
 //! the limit PHP itself would enforce instead of an arbitrary fixed cap.
 //!
 //! Called from:
-//! - `elephc-ffi`, `elephc-ftp`, `elephc-pgsql`, `elephc-crypto` and `elephc-magician`
-//!   around every allocation whose size comes from PHP code or from a peer.
+//! - `elephc-ffi`, `elephc-ftp`, `elephc-pgsql`, `elephc-crypto`, `elephc-tokenizer` and
+//!   `elephc-magician` around every allocation whose size comes from PHP code or from a peer.
 //!
 //! Key details:
 //! - The compiled runtime exports `elephc_memory_charge` / `elephc_memory_release`

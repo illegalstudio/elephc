@@ -144,7 +144,8 @@ fn load_capture_argument(emitter: &mut Emitter, index: usize, offset: usize) {
 /// Branches on `_print_r_mode`: 1 → append to the capture buffer via
 /// `__rt_pr_append`; 0 → the plain write path, which itself appends to the top
 /// output buffer via `__rt_ob_append` while `_ob_level` is non-zero and only
-/// falls through to the raw `write(1, buf, len)` syscall otherwise.
+/// falls through to `__rt_vd_write` otherwise, so terminal bytes reach the checked
+/// `__rt_stdout_write` loop (a broken stdout aborts with status 255, like echo).
 ///
 /// Inputs match the walker's pre-syscall register layout:
 /// AArch64 x1=buf, x2=len / x86_64 rsi=buf, rdx=len. No result.
@@ -186,8 +187,9 @@ pub fn emit_pr_write(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_ob_append");                                   // append the bytes to the top output buffer
     emitter.instruction("b __rt_pr_write_done");                                // capture handled the bytes — skip the syscall path
     emitter.label("__rt_pr_write_raw");
-    emitter.instruction("mov x0, #1");                                          // syscall fd = stdout (buf already in x1, len already in x2)
-    emitter.syscall(4);                                                         // write the bytes to stdout
+    // -- terminal bytes take the checked stdout funnel (EPIPE aborts with status 255 like
+    //    php-cli) through the register-preserving var_dump shim (buf in x1, len in x2) --
+    emitter.instruction("bl __rt_vd_write");                                    // write the bytes to stdout through __rt_stdout_write
 
     emitter.label("__rt_pr_write_done");
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore frame pointer and return address
@@ -229,10 +231,9 @@ fn emit_pr_write_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_ob_append");                                 // append the bytes to the top output buffer
     emitter.instruction("jmp __rt_pr_write_done");                              // capture handled the bytes — skip the syscall path
     emitter.label("__rt_pr_write_raw_x86");
-    emitter.instruction("mov rdi, 1");                                          // syscall fd = stdout
-    // buf is already in rsi; len is already in rdx
-    emitter.instruction("mov eax, 1");                                          // Linux x86_64 syscall 1 = write
-    emitter.instruction("syscall");                                             // write the bytes to stdout
+    // -- terminal bytes take the checked stdout funnel (EPIPE aborts with status 255 like
+    //    php-cli) through the register-preserving var_dump shim (buf in rsi, len in rdx) --
+    emitter.instruction("call __rt_vd_write");                                  // write the bytes to stdout through __rt_stdout_write
 
     emitter.label("__rt_pr_write_done");
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
@@ -357,5 +358,29 @@ mod tests {
         assert!(linux_x86.contains("call __rt_str_persist"));
         assert!(linux_x86.contains("_print_r_off"));
         assert!(linux_x86.contains("_print_r_ptr"));
+    }
+}
+
+#[cfg(test)]
+mod pr_write_funnel_tests {
+    use super::*;
+    use crate::codegen_support::platform::{Platform, Target};
+
+    /// print_r's terminal bytes must reach the checked stdout funnel (through the
+    /// register-preserving `__rt_vd_write` shim) instead of an unchecked `write(1, …)`,
+    /// so a closed stdout aborts with status 255 like echo rather than being ignored.
+    #[test]
+    fn pr_write_routes_terminal_bytes_through_the_checked_funnel() {
+        for (platform, arch, call) in [
+            (Platform::MacOS, Arch::AArch64, "bl __rt_vd_write"),
+            (Platform::Linux, Arch::AArch64, "bl __rt_vd_write"),
+            (Platform::Linux, Arch::X86_64, "call __rt_vd_write"),
+        ] {
+            let mut emitter = Emitter::new(Target::new(platform, arch));
+            emit_pr_write(&mut emitter);
+            let asm = emitter.output();
+            assert!(asm.contains(call), "{platform:?}/{arch:?}: {asm}");
+            assert!(!asm.contains("svc #0x80") && !asm.contains("\n    syscall\n"), "{platform:?}/{arch:?}: {asm}");
+        }
     }
 }

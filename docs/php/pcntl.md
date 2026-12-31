@@ -126,6 +126,10 @@ a child created by `pcntl_fork()` does.
 
 ## Signal handlers and dispatch
 
+A compiled executable starts with `SIGPIPE` ignored, like the PHP CLI (see
+[Broken pipes](system-and-io.md#broken-pipes)); `pcntl_signal(SIGPIPE, SIG_DFL)`
+restores the default.
+
 Register `SIG_DFL`, `SIG_IGN`, or any supported PHP callable with
 `pcntl_signal()`. The default `$restart_syscalls` value follows PHP: it is
 `false` for `SIGALRM` and `true` for other signals when the third argument is
@@ -319,6 +323,7 @@ Classes: `Pcntl\QosClass`.
 | [`posix_get_last_error()`](./builtins/misc/posix_get_last_error.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_geteuid()`](./builtins/misc/posix_geteuid.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_getpgrp()`](./builtins/misc/posix_getpgrp.md) | `(): int` | `int` | ✓ | ✓ |
+| [`posix_getpid()`](./builtins/misc/posix_getpid.md) | `(): int` | `int` | ✓ | ✓ |
 | [`posix_isatty()`](./builtins/misc/posix_isatty.md) | `(mixed $file_descriptor): bool` | `bool` | ✓ | ✓ |
 | [`posix_kill()`](./builtins/misc/posix_kill.md) | `(int $process_id, int $signal): bool` | `bool` | ✓ | ✓ |
 | [`posix_setpgid()`](./builtins/misc/posix_setpgid.md) | `(int $process_id, int $process_group_id): bool` | `bool` | ✓ | ✓ |

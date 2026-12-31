@@ -9,6 +9,13 @@
 
 use super::*;
 
+/// Returns what follows the `phar://` scheme of `url`, which php's `phar_parse_url()` matches
+/// without regard to ASCII case (`PHAR://`, `Phar://`), or `None` for another scheme.
+pub(crate) fn strip_phar_scheme(url: &[u8]) -> Option<&[u8]> {
+    let scheme = url.get(..7)?;
+    scheme.eq_ignore_ascii_case(b"phar://").then(|| &url[7..])
+}
+
 /// Extracts a `phar://archive/entry` URL into bytes.
 ///
 /// The archive portion is found by scanning slash-delimited prefixes until one
@@ -16,14 +23,198 @@ use super::*;
 /// also supporting `.phar`, `.tar`, and `.zip` suffixes without hardcoding an
 /// extension list.
 pub fn extract_url_bytes(url: &[u8]) -> Option<Vec<u8>> {
-    let rest = url.strip_prefix(b"phar://")?;
-    let (archive_path, entry) = split_archive_entry(rest)?;
+    let rest = strip_phar_scheme(url)?;
+    let (archive_path, internal) = split_archive_entry(rest)?;
+    // php's open checks the name first (`phar_get_entry_info_dir()`); the root names no file.
+    let entry = php_open_entry_name(&internal)?;
     let archive_path = std::str::from_utf8(archive_path).ok()?;
     let path = std::path::Path::new(archive_path);
     let data = std::fs::read(path).ok()?;
     let openssl_expected = archive_public_key_path(path).exists();
     let public_key = read_archive_public_key(path);
-    extract_archive_entry(&data, entry, public_key.as_ref(), openssl_expected, require_hash())
+    extract_archive_entry(
+        &data,
+        archive_path.as_bytes(),
+        entry,
+        public_key.as_ref(),
+        openssl_expected,
+        require_hash(),
+    )
+}
+
+/// What [`url_stat_kind`] finds: nothing, an entry of the manifest, or a directory.
+pub const URL_STAT_MISSING: usize = 0;
+pub const URL_STAT_FILE: usize = 1;
+pub const URL_STAT_DIRECTORY: usize = 2;
+
+/// Reports what php's phar `url_stat` (`phar_wrapper_stat()`) finds at a `phar://` URL, which
+/// `php_resolve_path()` asks before it settles on a candidate: [`URL_STAT_FILE`] for an entry,
+/// [`URL_STAT_DIRECTORY`] for a directory record (a tar type `5` record, a ZIP or native name
+/// ending in `/`) or a path some entry lies under (php's virtual directories), and
+/// [`URL_STAT_MISSING`] when the archive does not load or holds neither. The URL is split, read and authenticated
+/// as [`extract_url_bytes`] does, and the archive is loaded as its extraction loads it, from
+/// the manifest alone: an entry whose payload does not decode is still found, as in php. The
+/// folded entry name is looked up as it is, without the open's checks, so the archive root
+/// (an empty name) is a directory and `//a.ini` (the name `/a.ini`) finds nothing.
+pub fn url_stat_kind(url: &[u8]) -> usize {
+    let Some((archive_path, entry)) = strip_phar_scheme(url).and_then(split_archive_entry) else {
+        return URL_STAT_MISSING;
+    };
+    let Some(names) = load_manifest_names(archive_path) else {
+        return URL_STAT_MISSING;
+    };
+    let entry = entry.as_slice();
+    if entry.is_empty() {
+        return URL_STAT_DIRECTORY;
+    }
+    if let Some((_, directory)) = names.iter().find(|(name, _)| name == entry) {
+        return if *directory { URL_STAT_DIRECTORY } else { URL_STAT_FILE };
+    }
+    if is_virtual_dir(&names, entry) {
+        URL_STAT_DIRECTORY
+    } else {
+        URL_STAT_MISSING
+    }
+}
+
+/// Answers php's `Phar::offsetExists()` for `name` in the archive at `archive_path`: a name
+/// the manifest keys an entry under (a directory record included) exists unless it is one of
+/// the magic `.phar` names ([`php_is_magic_phar`]), which php hides from the array interface,
+/// and any other name exists when it is one of php's virtual directories (a path some entry
+/// lies under, `.phar` ones included).
+/// The name is looked up as written, never folded, so `a.ini/`, `./a.ini` and `/a.ini` miss.
+/// The archive loads as [`url_stat_kind`] loads it; one that does not load holds nothing.
+pub fn has_entry(archive_path: &[u8], name: &[u8]) -> bool {
+    let Some(names) = load_manifest_names(archive_path) else {
+        return false;
+    };
+    if names.iter().any(|(entry, _)| entry == name) {
+        return !php_is_magic_phar(name);
+    }
+    is_virtual_dir(&names, name)
+}
+
+/// Reports whether `name` is a magic `.phar` name, as php's `phar_path_is_magic_phar_ex()`
+/// decides: after one leading `/`, `.phar` itself or a name under `.phar/` or `.phar\`, so
+/// `.pharx` is an ordinary entry.
+pub(super) fn php_is_magic_phar(name: &[u8]) -> bool {
+    let name = name.strip_prefix(b"/").unwrap_or(name);
+    match name.strip_prefix(b".phar") {
+        Some(rest) => rest.is_empty() || rest[0] == b'/' || rest[0] == b'\\',
+        None => false,
+    }
+}
+
+/// Loads the manifest names of the archive at `archive_path` as the `phar://` reader loads the
+/// archive (the same container detection, walk and authentication under the current
+/// `phar.require_hash` policy), or `None` when the path is not UTF-8 or the archive does not
+/// read or load.
+pub(super) fn load_manifest_names(archive_path: &[u8]) -> Option<Vec<(Vec<u8>, bool)>> {
+    let archive_path = std::str::from_utf8(archive_path).ok()?;
+    let path = std::path::Path::new(archive_path);
+    let data = std::fs::read(path).ok()?;
+    let openssl_expected = archive_public_key_path(path).exists();
+    let public_key = read_archive_public_key(path);
+    archive_manifest_names(
+        &data,
+        archive_path.as_bytes(),
+        public_key.as_ref(),
+        openssl_expected,
+        require_hash(),
+    )
+}
+
+/// Reports whether `dir` is one of php's virtual directories for these manifest names, which
+/// `phar_add_virtual_dirs()` builds from every name's prefixes that end before a `/`: a
+/// non-empty `dir` that some name continues with `/`.
+pub(super) fn is_virtual_dir(names: &[(Vec<u8>, bool)], dir: &[u8]) -> bool {
+    !dir.is_empty()
+        && names.iter().any(|(name, _)| {
+            name.len() > dir.len() && name.starts_with(dir) && name[dir.len()] == b'/'
+        })
+}
+
+/// The container php's `phar_open_from_fp()` takes an archive for.
+pub(super) enum PharContainer {
+    Zip,
+    Tar,
+    Native,
+}
+
+/// Removes an archive's whole-file gzip and bzip2 layers and picks its container as php's
+/// `phar_open_from_fp()` does: fewer than 18 bytes (a `__HALT_COMPILER();` token) or a third
+/// compressed layer fail, a `PK\x03\x04` start is ZIP, a first header [`php_is_tar`] accepts
+/// (by checksum, or by the `.tar` in `archive_name`'s base name) is tar, and anything else is
+/// searched as a native PHAR.
+pub(super) fn php_loader_container<'d>(
+    archive: &'d [u8],
+    archive_name: &[u8],
+) -> Option<(std::borrow::Cow<'d, [u8]>, PharContainer)> {
+    let mut bytes = std::borrow::Cow::Borrowed(archive);
+    let mut layers = 0;
+    loop {
+        if bytes.len() < 18 {
+            return None;
+        }
+        let gzip = bytes.starts_with(b"\x1f\x8b\x08");
+        if !gzip && !bytes.starts_with(b"BZh") {
+            break;
+        }
+        layers += 1;
+        if layers > 2 {
+            return None;
+        }
+        let inflated = if gzip {
+            decompress_gzip_stream(&bytes)?
+        } else {
+            decompress_bzip2_stream(&bytes)?
+        };
+        bytes = std::borrow::Cow::Owned(inflated);
+    }
+    let container = if bytes.starts_with(b"PK\x03\x04") {
+        PharContainer::Zip
+    } else if php_is_tar(&bytes, archive_name) {
+        PharContainer::Tar
+    } else {
+        PharContainer::Native
+    };
+    Some((bytes, container))
+}
+
+/// Loads an archive's manifest as its extraction does ([`php_loader_container`], then the ZIP,
+/// tar or native PHAR walk, with the same authentication), without decoding an entry, and
+/// lists the names php keys its entries under with whether each is a directory record. The
+/// `.phar/` files stay in, as php's stream wrapper reaches them, but for the ZIP signature
+/// record, which php's loader does not keep. A ZIP name loses the trailing `/` that makes it a
+/// directory, as a native one does from API 1.1.1 ([`NativeRecord::key`]); a tar record is a
+/// directory by its type.
+pub(super) fn archive_manifest_names(
+    archive: &[u8],
+    archive_name: &[u8],
+    public_key: Option<&rsa::RsaPublicKey>,
+    openssl_expected: bool,
+    require_hash: bool,
+) -> Option<Vec<(Vec<u8>, bool)>> {
+    let (bytes, container) = php_loader_container(archive, archive_name)?;
+    Some(match container {
+        PharContainer::Zip => zip_records(&bytes, public_key, openssl_expected, require_hash)?
+            .into_iter()
+            .filter(|record| zip_loader_name(record.name) != PHAR_SIGNATURE_ENTRY)
+            .map(|record| {
+                let name = zip_loader_name(record.name);
+                (name.to_vec(), name.len() != record.name.len())
+            })
+            .collect(),
+        PharContainer::Tar => load_tar_manifest(&bytes, public_key, openssl_expected, require_hash)?
+            .entries
+            .into_iter()
+            .map(|entry| (entry.name, entry.directory))
+            .collect(),
+        PharContainer::Native => native_phar_records(&bytes, public_key, openssl_expected, require_hash)?
+            .into_iter()
+            .map(|record| (record.key().to_vec(), record.directory))
+            .collect(),
+    })
 }
 
 /// Reports whether a path is readable under the current `phar.require_hash` policy.
@@ -79,6 +270,14 @@ pub fn archive_validation_error(archive_path: &[u8], is_data: bool) -> Option<St
         Ok(raw) => raw,
         Err(_) => return Some(generic()),
     };
+    // An archive php's loader refuses whatever the signature policy is (a corrupted tar,
+    // a truncated manifest, a broken digest) gets the generic text: php names the loader's
+    // error there, which the bridge does not report (#2942). Only an archive that loads once
+    // the policy is relaxed was refused for its signature, which the messages below name.
+    let public_key = read_archive_public_key(path);
+    if archive_manifest_names(&raw, archive_path, public_key.as_ref(), false, false).is_none() {
+        return Some(generic());
+    }
     let data = match uncompressed_archive_bytes(&raw) {
         Some(data) => data,
         None => return Some(generic()),
@@ -99,45 +298,38 @@ pub fn archive_validation_error(archive_path: &[u8], is_data: bool) -> Option<St
 /// filesystem path from which to load `<archive>.pubkey`; use [`extract_url_bytes`]
 /// when signature authentication is required.
 pub fn extract_entry_bytes(archive: &[u8], entry: &[u8]) -> Option<Vec<u8>> {
-    extract_archive_entry(archive, entry, None, false, false)
+    extract_archive_entry(archive, b"", entry, None, false, false)
 }
 
-/// Extracts one entry after authenticating and dispatching the archive family.
+/// Extracts one entry after authenticating and dispatching the archive family as php's loader
+/// does ([`php_loader_container`]); `archive_name` is the archive's path, whose base name lets
+/// php take a `.tar` file for a tar archive even when its first checksum fails.
 ///
 /// Each container parser authenticates and scans archive structure globally but
 /// copies or decompresses only the requested payload.
 fn extract_archive_entry(
     archive: &[u8],
+    archive_name: &[u8],
     entry: &[u8],
     public_key: Option<&rsa::RsaPublicKey>,
     openssl_expected: bool,
     require_hash: bool,
 ) -> Option<Vec<u8>> {
-    // Whole-archive gzip/bzip2 wrappers are decoded transparently before extraction.
-    if archive.starts_with(b"\x1f\x8b") {
-        return extract_archive_entry(
-            &decompress_gzip_stream(archive)?,
+    let (bytes, container) = php_loader_container(archive, archive_name)?;
+    match container {
+        PharContainer::Zip => {
+            parse_zip_entry_with_public_key(&bytes, entry, public_key, openssl_expected, require_hash)
+        }
+        PharContainer::Tar => {
+            parse_tar_entry_with_public_key(&bytes, entry, public_key, openssl_expected, require_hash)
+        }
+        PharContainer::Native => parse_native_phar_entry_with_public_key(
+            &bytes,
             entry,
             public_key,
             openssl_expected,
             require_hash,
-        );
-    }
-    if archive.starts_with(b"BZh") {
-        return extract_archive_entry(
-            &decompress_bzip2_stream(archive)?,
-            entry,
-            public_key,
-            openssl_expected,
-            require_hash,
-        );
-    }
-    if archive.starts_with(b"PK\x03\x04") || archive.starts_with(b"PK\x05\x06") {
-        parse_zip_entry_with_public_key(archive, entry, public_key, openssl_expected, require_hash)
-    } else if archive.get(257..262) == Some(b"ustar") {
-        parse_tar_entry_with_public_key(archive, entry, public_key, openssl_expected, require_hash)
-    } else {
-        parse_native_phar_entry_with_public_key(archive, entry, public_key, openssl_expected, require_hash)
+        ),
     }
 }
 
@@ -145,10 +337,11 @@ fn extract_archive_entry(
 ///
 /// The output is a packed sequence of `u64 little-endian length` followed by
 /// raw entry-name bytes. This keeps the C ABI simple while letting generated
-/// code build a PHP string array without knowing the archive format.
+/// code build a PHP string array without knowing the archive format. An entry whose payload
+/// does not read is still listed ([`parse_archive_listing_path`]), as php lists it.
 pub fn entry_names_bytes(archive_path: &[u8]) -> Option<Vec<u8>> {
     let archive_path = std::str::from_utf8(archive_path).ok()?;
-    let entries = parse_archive_path(std::path::Path::new(archive_path))?.entries;
+    let entries = parse_archive_listing_path(std::path::Path::new(archive_path))?.1.entries;
     let mut out = Vec::new();
     for entry in entries {
         let name_len = u64::try_from(entry.name.len()).ok()?;
@@ -183,6 +376,9 @@ pub fn put_entry_bytes(
     } else {
         empty_archive_for_path(path)
     };
+    if write_target_is_directory(archive_path.as_bytes(), entry_name) {
+        return None;
+    }
     upsert_entry(&mut archive.entries, entry_name, payload);
     let out = build_archive_value(&archive)?;
     std::fs::write(path, out).ok()?;
@@ -195,9 +391,22 @@ pub fn put_entry_bytes(
 /// first `.phar/` boundary when present, otherwise use the final slash as the
 /// archive/entry separator.
 pub fn put_url_bytes(url: &[u8], payload: &[u8]) -> Option<usize> {
-    let rest = url.strip_prefix(b"phar://")?;
+    let rest = strip_phar_scheme(url)?;
     let (archive_path, entry_name) = split_write_url_entry(rest)?;
-    put_entry_bytes(archive_path, entry_name, payload)
+    put_entry_bytes(archive_path, &entry_name, payload)
+}
+
+/// Reports whether php 8.5.10 refuses a write of `entry_name` into the archive at
+/// `archive_path` because its manifest keys a directory under that name: `phar_get_entry_info()`
+/// finds the record and the new entry cannot be added over it, so `fopen()`,
+/// `file_put_contents()` and `offsetSet()` fail and the directory stays. The record is the one
+/// php's loader keeps: the first zip or native record of the key, the last tar one. A virtual
+/// directory has no record, and php writes a file of that name. False when the archive is
+/// missing or does not load.
+pub(super) fn write_target_is_directory(archive_path: &[u8], entry_name: &[u8]) -> bool {
+    load_manifest_names(archive_path)
+        .and_then(|names| names.into_iter().find(|(key, _)| key == entry_name))
+        .is_some_and(|(_, directory)| directory)
 }
 
 /// Removes one entry from an archive on disk.
@@ -223,9 +432,9 @@ pub fn delete_entry_bytes(archive_path: &[u8], entry_name: &[u8]) -> Option<()> 
 
 /// Removes one entry described by a full `phar://` URL.
 pub fn delete_url_bytes(url: &[u8]) -> Option<()> {
-    let rest = url.strip_prefix(b"phar://")?;
+    let rest = strip_phar_scheme(url)?;
     let (archive_path, entry_name) = split_write_url_entry(rest)?;
-    delete_entry_bytes(archive_path, entry_name)
+    delete_entry_bytes(archive_path, &entry_name)
 }
 
 /// Updates all supported entry compression flags in an archive on disk.
@@ -258,16 +467,18 @@ pub fn set_archive_compression(archive_path: &[u8], compression_code: usize) -> 
     Some(())
 }
 
-/// Reads an archive's serialized global metadata blob (empty when unset).
+/// Reads an archive's serialized global metadata blob (empty when unset), also when an entry's
+/// payload does not read ([`parse_archive_listing_path`]).
 pub(super) fn get_metadata_bytes(archive_path: &[u8]) -> Option<Vec<u8>> {
     let path = std::str::from_utf8(archive_path).ok()?;
-    Some(parse_archive_path(std::path::Path::new(path))?.metadata)
+    Some(parse_archive_listing_path(std::path::Path::new(path))?.1.metadata)
 }
 
-/// Reads an archive's stub bytes (empty when unset / default).
+/// Reads an archive's stub bytes (empty when unset / default), also when an entry's payload
+/// does not read ([`parse_archive_listing_path`]).
 pub(super) fn get_stub_bytes(archive_path: &[u8]) -> Option<Vec<u8>> {
     let path = std::str::from_utf8(archive_path).ok()?;
-    Some(parse_archive_path(std::path::Path::new(path))?.stub)
+    Some(parse_archive_listing_path(std::path::Path::new(path))?.1.stub)
 }
 
 /// Sets an archive's global metadata, preserving all entries and the stub.

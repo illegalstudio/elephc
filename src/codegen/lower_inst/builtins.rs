@@ -28,7 +28,7 @@ use super::{
     class_implements_interface, exceptions, expect_data, expect_operand,
     instruction_strict_php_profile, load_value_to_first_int_arg,
     lower_instance_runtime_intrinsic, lower_runtime_object_method_call,
-    object_name_satisfies_interface, predicates, runtime_backed_instance_intrinsic,
+    object_name_satisfies_interface, predicates, receiver_instance_intrinsic,
     store_if_result,
 };
 use crate::codegen::{CodegenIrError, Result};
@@ -74,6 +74,10 @@ pub(crate) mod pcntl_signals;
 pub(crate) mod pcntl_handlers;
 pub(crate) mod pointers;
 pub(crate) mod posix;
+pub(crate) mod process_info;
+pub(crate) mod process_title;
+pub(crate) mod syslog;
+pub(crate) mod time_sleep;
 pub(crate) mod regex;
 pub(crate) mod regex_compiled;
 pub(crate) mod regex_errors;
@@ -85,6 +89,7 @@ pub(crate) mod spl;
 pub(crate) mod system;
 pub(crate) mod ini_config;
 pub(crate) mod parse_ini;
+pub(crate) mod highlight;
 pub(crate) mod time_limit;
 pub(crate) mod assert;
 pub(crate) mod strings;

@@ -719,7 +719,8 @@ value identity, basic blocks, or dominance belong here.
    operands/terminators. Keep rewrites dominance-safe and PHP-equivalent;
    cross-check edge cases (division by zero, signed-zero/`NaN` floats) with `php -r`.
 4. The driver re-validates each function with `validate_function` after every pass
-   in debug/test builds and panics (naming the pass) on malformed IR or
+   that reports a change, and once more when it leaves the function, in debug/test
+   builds and panics (naming the pass) on malformed IR or
    non-convergence; both guards compile out of `--release`. Rely on this during
    development.
 5. Add unit tests under `src/ir_passes/tests/` (hand-built EIR via
@@ -1029,7 +1030,7 @@ implement it as a bridge crate and register a `--with-<crate>` flag** instead of
 hand-writing it in the runtime. A *bridge crate* is a `staticlib` under
 `crates/elephc-<name>/` that elephc links into compiled PHP programs on demand.
 The whole linking model is table-driven from the `BRIDGES` table in
-`src/linker.rs`, so wiring a new bridge is a single table entry plus the PHP-facing
+`src/linker/bridges.rs`, so wiring a new bridge is a single table entry plus the PHP-facing
 surface.
 
 Follow these technical specifications in full.
@@ -1163,18 +1164,21 @@ bridge automatically when the feature is used.
   it from the descriptor's source-dependent `requirements` resolver. The PHP names
   are always available, so no prelude is needed.
 
-- **A prelude** — when the feature is a set of classes/functions written in
-  elephc-PHP that wrap the crate (PDO, timezone introspection, image). Add
-  `src/<name>_prelude.rs`:
-  - a static elephc-PHP source string declaring `extern "elephc_<name>" { ... }`
-    plus the wrapper classes/functions;
+- **A prelude** — when the feature is a set of PHP classes/functions that wrap the
+  crate (PDO, timezone introspection, image). Add `src/<name>_prelude.rs`:
+  - a `build` submodule that constructs the `elephc_<name>` externs and the wrapper
+    classes/functions as AST with the `crate::synthetic_class` builders, under
+    `prelude_declarations(...)`. The compiler parses no PHP text of its own. When the
+    declarations are easier to review as PHP, keep that form under
+    `tests/fixtures/preludes/` and compare the two in a unit test with
+    `synthetic_class::oracle::assert_matches_php`;
   - `pub fn inject_if_used(program: Program, force: bool) -> Program` that returns
     `program` unchanged when `!force && !detect::program_uses_<name>(&program)`,
-    and otherwise tokenizes/parses the prelude and prepends it (declarations are
+    and otherwise builds the declarations and prepends them (declarations are
     hoisted, so prepending does not change execution order);
   - a `detect` submodule that scans the AST for the feature's symbols.
   Wire the call into `src/pipeline.rs` after include resolution, mirroring the PDO
-  block. The injected `extern "elephc_<name>"` block is what adds the bridge to
+  block. The injected `elephc_<name>` externs are what add the bridge to
   `required_libraries`, so usage auto-links it.
 
 ### 5. Register the `--with-<name>` flag
@@ -1211,7 +1215,7 @@ cannot see it.
 
 ### 6. Tests
 
-- Unit-test the `BRIDGES`/flag mapping in `src/linker.rs` and the CLI parsing in
+- Unit-test the `BRIDGES`/flag mapping in `src/linker/bridges.rs` and the CLI parsing in
   `src/cli.rs` (both are fast, no assembler/linker).
 - Add codegen/end-to-end tests that exercise the feature, and error tests for
   argument-count/usage diagnostics, per the test-coverage rules in `CLAUDE.md`.

@@ -45,7 +45,7 @@ pub(super) fn emit_target_assembly(source: &str, target: &str) -> String {
         command.args(["--emit", "staticlib"]);
     }
     command
-        .arg("--emit-asm")
+        .arg("--emit-asm").arg("--source-map")
         .arg("--target")
         .arg(target)
         .arg(&php_path);

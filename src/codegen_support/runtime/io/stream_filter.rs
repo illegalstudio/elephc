@@ -40,8 +40,6 @@ pub fn emit_apply_stream_filter(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_asf_lower");                                 // dispatch to the lowercase transform
     emitter.instruction("cmp x3, #3");                                          // filter id 3 = string.rot13
     emitter.instruction("b.eq __rt_asf_rot13");                                 // dispatch to the rot13 transform
-    emitter.instruction("cmp x3, #4");                                          // filter id 4 = string.strip_tags
-    emitter.instruction("b.eq __rt_asf_strip_tags");                            // dispatch to the strip-tags state machine
     emitter.instruction("cmp x3, #7");                                          // filter id 7 = convert.base64-decode
     emitter.instruction("b.eq __rt_asf_b64_decode");                            // dispatch to the base64-decode state machine
     emitter.instruction("cmp x3, #5");                                          // filter id 5 = dechunk
@@ -98,38 +96,6 @@ pub fn emit_apply_stream_filter(emitter: &mut Emitter) {
     emitter.instruction("b __rt_asf_loop");                                     // continue the transform loop
     emitter.label("__rt_asf_done");
     // x2 already holds the input (and output) length for stateless transforms.
-    emitter.instruction("ret");                                                 // return to the stream-filter caller
-
-    // -- string.strip_tags: state-machine compaction. Output ≤ input;
-    //    returns the compacted length in x0 so fread/fwrite can use it. --
-    emitter.label("__rt_asf_strip_tags");
-    emitter.instruction("mov x5, #0");                                          // read index
-    emitter.instruction("mov x6, #0");                                          // write index
-    emitter.instruction("mov x7, #0");                                          // in_tag flag (0 = outside tag, 1 = inside)
-    emitter.label("__rt_asf_strip_loop");
-    emitter.instruction("cmp x5, x2");                                          // check whether the current cursor reached its bound
-    emitter.instruction("b.ge __rt_asf_strip_done");                            // finish the strip-tags operation when the bound is reached
-    emitter.instruction("ldrb w8, [x1, x5]");                                   // load the next byte from the stream buffer
-    emitter.instruction("cbnz x7, __rt_asf_strip_in_tag");                      // use the active-state path when the flag is set
-    // not in tag: '<' enters tag; everything else is written.
-    emitter.instruction("cmp w8, #60");                                         // test for '<' to enter an HTML tag
-    emitter.instruction("b.eq __rt_asf_strip_enter");                           // dispatch to __rt_asf_strip_enter when the comparison matches
-    emitter.instruction("strb w8, [x1, x6]");                                   // write byte
-    emitter.instruction("add x6, x6, #1");                                      // advance the write cursor
-    emitter.instruction("b __rt_asf_strip_advance");                            // continue at __rt_asf_strip_advance
-    emitter.label("__rt_asf_strip_enter");
-    emitter.instruction("mov x7, #1");                                          // initialize the filter accumulator or state flag
-    emitter.instruction("b __rt_asf_strip_advance");                            // continue at __rt_asf_strip_advance
-    emitter.label("__rt_asf_strip_in_tag");
-    // inside tag: '>' exits; otherwise skip the byte.
-    emitter.instruction("cmp w8, #62");                                         // test for '>' to leave an HTML tag
-    emitter.instruction("b.ne __rt_asf_strip_advance");                         // continue scanning when the delimiter was not found
-    emitter.instruction("mov x7, #0");                                          // initialize the filter accumulator or state flag
-    emitter.label("__rt_asf_strip_advance");
-    emitter.instruction("add x5, x5, #1");                                      // advance the read cursor
-    emitter.instruction("b __rt_asf_strip_loop");                               // continue the strip-tags loop
-    emitter.label("__rt_asf_strip_done");
-    emitter.instruction("mov x2, x6");                                          // return compacted length via the same register fread/fwrite use for length
     emitter.instruction("ret");                                                 // return to the stream-filter caller
 
     // -- convert.base64-decode: walk 4-char groups, emit 3 bytes each.
@@ -603,8 +569,6 @@ fn emit_apply_stream_filter_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_asf_lower_x86");                               // dispatch to the lowercase transform
     emitter.instruction("cmp rcx, 3");                                          // filter id 3 = string.rot13
     emitter.instruction("je __rt_asf_rot13_x86");                               // dispatch to the rot13 transform
-    emitter.instruction("cmp rcx, 4");                                          // filter id 4 = string.strip_tags
-    emitter.instruction("je __rt_asf_strip_tags_x86");                          // dispatch to the strip-tags state machine
     emitter.instruction("cmp rcx, 7");                                          // filter id 7 = convert.base64-decode
     emitter.instruction("je __rt_asf_b64_decode_x86");                          // dispatch to the base64-decode state machine
     emitter.instruction("cmp rcx, 5");                                          // filter id 5 = dechunk
@@ -661,36 +625,6 @@ fn emit_apply_stream_filter_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_asf_loop_x86");                               // continue the transform loop
     emitter.label("__rt_asf_done_x86");
     // rdx already holds the input (and output) length for stateless transforms.
-    emitter.instruction("ret");                                                 // return to the stream-filter caller
-
-    // -- string.strip_tags: state-machine compaction. --
-    emitter.label("__rt_asf_strip_tags_x86");
-    emitter.instruction("xor r9, r9");                                          // read index
-    emitter.instruction("xor r10, r10");                                        // write index
-    emitter.instruction("xor r11, r11");                                        // in_tag flag
-    emitter.label("__rt_asf_strip_loop_x86");
-    emitter.instruction("cmp r9, rdx");                                         // check whether the current cursor reached its bound
-    emitter.instruction("jge __rt_asf_strip_done_x86");                         // finish the strip-tags operation when the bound is reached
-    emitter.instruction("movzx r8d, BYTE PTR [rax + r9]");                      // load the next byte from the stream buffer
-    emitter.instruction("test r11, r11");                                       // check whether the current counter or flag is zero
-    emitter.instruction("jnz __rt_asf_strip_in_tag_x86");                       // use the active-state path when the flag is set
-    emitter.instruction("cmp r8b, 60");                                         // test for '<' to enter an HTML tag
-    emitter.instruction("je __rt_asf_strip_enter_x86");                         // dispatch to __rt_asf_strip_enter_x86 when the comparison matches
-    emitter.instruction("mov BYTE PTR [rax + r10], r8b");                       // write output back into the stream buffer
-    emitter.instruction("inc r10");                                             // advance the write cursor
-    emitter.instruction("jmp __rt_asf_strip_advance_x86");                      // continue at __rt_asf_strip_advance_x86
-    emitter.label("__rt_asf_strip_enter_x86");
-    emitter.instruction("mov r11, 1");                                          // initialize the filter accumulator or state flag
-    emitter.instruction("jmp __rt_asf_strip_advance_x86");                      // continue at __rt_asf_strip_advance_x86
-    emitter.label("__rt_asf_strip_in_tag_x86");
-    emitter.instruction("cmp r8b, 62");                                         // test for '>' to leave an HTML tag
-    emitter.instruction("jne __rt_asf_strip_advance_x86");                      // continue scanning when the delimiter was not found
-    emitter.instruction("xor r11, r11");                                        // initialize the filter accumulator or state flag
-    emitter.label("__rt_asf_strip_advance_x86");
-    emitter.instruction("inc r9");                                              // advance the read cursor
-    emitter.instruction("jmp __rt_asf_strip_loop_x86");                         // continue the strip-tags loop
-    emitter.label("__rt_asf_strip_done_x86");
-    emitter.instruction("mov rdx, r10");                                        // return compacted length via the same register fread/fwrite use for length
     emitter.instruction("ret");                                                 // return to the stream-filter caller
 
     // -- convert.base64-decode (x86_64) --

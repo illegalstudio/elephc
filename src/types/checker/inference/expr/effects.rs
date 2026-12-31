@@ -756,14 +756,40 @@ impl Checker {
             },
         };
         if result.is_ok() {
-            let captures = std::mem::take(&mut self.pending_ref_capture_invalidations);
-            for name in captures {
-                self.invalidate_local_flow_narrowing(&name, env);
-            }
-            self.apply_boxed_reference_outputs(expr.span, env);
-            self.record_operation_exception_flow(expr, env);
+            self.finish_assignment_effects(expr, env);
         }
         result
+    }
+
+    /// Applies the effects an operand has on the environment once its value has been produced.
+    fn finish_assignment_effects(&mut self, expr: &Expr, env: &mut TypeEnv) {
+        let captures = std::mem::take(&mut self.pending_ref_capture_invalidations);
+        for name in captures {
+            self.invalidate_local_flow_narrowing(&name, env);
+        }
+        self.apply_boxed_reference_outputs(expr.span, env);
+        self.record_operation_exception_flow(expr, env);
+    }
+
+    /// Infers the array literal `expr` as [`Self::infer_type_with_assignment_effects`] does and
+    /// reports, per item of `items`, whether that item may be `null`.
+    ///
+    /// Each item is judged before the next one runs, because a later item can reassign the local
+    /// an earlier one read: `[$src, ($src = 's')]` holds the old `$src`.
+    pub(crate) fn infer_array_literal_item_nullability(
+        &mut self,
+        expr: &Expr,
+        items: &[Expr],
+        env: &mut TypeEnv,
+    ) -> Result<(PhpType, Vec<bool>), CompileError> {
+        let mut nullable = Vec::with_capacity(items.len());
+        for item in items {
+            let item_ty = self.infer_type_with_assignment_effects(item, env)?;
+            nullable.push(self.stored_value_may_be_null(item, &item_ty, env));
+        }
+        let ty = self.infer_type(expr, env)?;
+        self.finish_assignment_effects(expr, env);
+        Ok((ty, nullable))
     }
 
     /// Returns true for a never-declared bare variable argument.

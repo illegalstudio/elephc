@@ -77,7 +77,8 @@ fn gc_request_timing_initialization_is_pay_for_use() {
     assert!(module_uses_gc_timing(&module));
 }
 
-/// Process-exit inventory cleanup is emitted only when a program can own an OS resource.
+/// Process-exit inventory cleanup is emitted only when a program can own an OS resource: a
+/// direct opener, eval, or the descriptor invoker that can reach `dir()` by a run-time name.
 #[test]
 fn resource_inventory_cleanup_is_pay_for_use() {
     let target = Target::new(Platform::Linux, Arch::X86_64);
@@ -108,6 +109,11 @@ fn resource_inventory_cleanup_is_pay_for_use() {
     module.functions.clear();
     module.required_runtime_features.eval_bridge = true;
     assert!(module_uses_resource_inventory_cleanup(&module));
+
+    module.required_runtime_features.eval_bridge = false;
+    assert!(!module_uses_resource_inventory_cleanup(&module));
+    module.required_runtime_features.descriptor_invoker = true;
+    assert!(module_uses_resource_inventory_cleanup(&module), "a run-time name can reach dir()");
 }
 
 /// Descriptor-only backtrace reachability is carried by the frontend's hidden frame snapshot.
@@ -165,6 +171,26 @@ fn hidden_argument_snapshot_enables_backtrace_activations_without_a_core_instruc
     );
     assert!(layout.backtrace_activation);
     assert!(layout.exception_activation_offset.is_some());
+}
+
+/// Only reserved free-function names identify a compiler helper without its class metadata: a PHP
+/// method may be called `__elephc...` and must stay in traces.
+#[test]
+fn compiler_helpers_are_not_recognized_by_method_name_alone() {
+    let module = Module::new(Target::new(Platform::Linux, Arch::X86_64));
+    for (name, helper) in [
+        ("__elephc_sodium_fail", true),
+        ("__ELEPHC_SODIUM_FAIL", true),
+        ("__eir_boxed_operator@div", true),
+        ("__eir_string_bitwise@and", true),
+        ("__elephcCustom", false),
+        ("__eir_custom", false),
+        ("User::__elephcCustom", false),
+        ("User::__elephc_custom", false),
+    ] {
+        let function = Function::new(name.to_string(), IrType::Void, PhpType::Void);
+        assert_eq!(is_compiler_helper(&module, &function), helper, "{name}");
+    }
 }
 
 /// Both dynamic constructor opcodes reserve the hand-used receiver register on every target.

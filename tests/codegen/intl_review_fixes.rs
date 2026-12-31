@@ -1151,3 +1151,45 @@ echo $fmt->format(0), $num->format(1.5), $col->compare('a', 'b'), intltz_get_id(
     let _ = std::fs::remove_dir_all(&dir);
     assert!(user_asm.contains("__elephc_handle_value"), "the accessor must be emitted");
 }
+
+/// Verifies a bundle behind a `mixed` parameter keeps its own silent read on `??`, while a
+/// user `ArrayAccess` object there is still asked `offsetExists` first.
+#[test]
+fn test_review_resource_bundle_mixed_coalesce_keeps_silent_read() {
+    if skip_without_intl("test_review_resource_bundle_mixed_coalesce_keeps_silent_read") {
+        return;
+    }
+    let out = compile_and_run(
+        r#"<?php
+class Box implements ArrayAccess {
+    public function offsetExists(mixed $o): bool { echo "exists "; return false; }
+    public function offsetGet(mixed $o): mixed { throw new Exception("get"); }
+    public function offsetSet(mixed $o, mixed $v): void {}
+    public function offsetUnset(mixed $o): void {}
+}
+function read(mixed $o): mixed { return $o["missing"] ?? "default"; }
+echo read(new ResourceBundle("en_US", null)), "|", read(new Box()), "|", read(["missing" => 1]), "\n";
+"#,
+    );
+    assert_eq!(out, "default|exists default|1\n");
+}
+
+/// ICU reads the constructor's pattern only for the two pattern styles; every other style
+/// ignores it, as php-src's `unum_open()` call does.
+#[test]
+fn test_number_formatter_ignores_the_pattern_of_other_styles() {
+    if skip_without_intl("test_number_formatter_ignores_the_pattern_of_other_styles") { return; }
+    let out = compile_and_run(
+        r#"<?php
+$a = new NumberFormatter("en_US", NumberFormatter::DECIMAL, "000.00");
+echo $a->format(12.5), "|";
+$b = new NumberFormatter("en_US", NumberFormatter::CURRENCY, "000.00");
+echo $b->format(12.5), "|";
+$c = numfmt_create("en_US", NumberFormatter::DECIMAL, "000.00");
+echo numfmt_format($c, 12.5), "|";
+$d = new NumberFormatter("en_US", NumberFormatter::PATTERN_DECIMAL, "000.00");
+echo $d->format(12.5), "\n";
+"#,
+    );
+    assert_eq!(out, "12.5|$12.50|12.5|012.50\n");
+}

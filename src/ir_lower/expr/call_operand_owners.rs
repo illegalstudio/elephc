@@ -1216,6 +1216,16 @@ pub(crate) fn pinned_transfer_owner(
     Some(owner.value)
 }
 
+/// Reads a pinned operand back as a borrowed view, so its consumer leaves the release to the pin.
+/// An operand that needed no pin is returned unchanged.
+pub(super) fn pinned_operand_view(
+    ctx: &mut LoweringContext<'_, '_>, pins: &[PinnedInFlightOwner], operand: LoweredValue, span: Span,
+) -> LoweredValue {
+    if pins.is_empty() { return operand; }
+    let value = pinned_transfer_owner(ctx, pins, span).expect("one operand has one pin");
+    LoweredValue { value, ir_type: ctx.builder.value_type(value) }
+}
+
 /// Releases argument owners after their call returns, clearing each slot before PHP cleanup.
 /// An escaping destructor therefore finds an empty record rather than releasing the owner twice.
 pub(crate) fn release_pinned_in_flight_owners(
@@ -1225,6 +1235,28 @@ pub(crate) fn release_pinned_in_flight_owners(
         let slot = record.into_temporary_slot();
         ctx.emit_void(Op::ReleaseLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)),
             Op::ReleaseLocalSlot.default_effects(), Some(span));
+        unregister_owned_call_operand(ctx, slot, span);
+    }
+}
+
+/// Releases pinned owners in source order, as php-src frees a call's arguments first to last.
+///
+/// The owner records form a stack whose pop always removes the newest one, so every record stays
+/// published until the last value was released and the records are then removed newest first.
+/// Each slot is cleared before its release: if a destructor throws, the unwinder skips the slots
+/// already released and still releases the later ones before a catch in the same frame runs.
+pub(crate) fn release_pinned_in_flight_owners_in_source_order(
+    ctx: &mut LoweringContext<'_, '_>, records: Vec<(PinnedInFlightOwner, Span)>,
+) {
+    let slots: Vec<_> = records
+        .into_iter()
+        .map(|(record, span)| (record.into_temporary_slot(), span))
+        .collect();
+    for (slot, span) in &slots {
+        ctx.emit_void(Op::ReleaseLocalSlot, Vec::new(), Some(Immediate::LocalSlot(*slot)),
+            Op::ReleaseLocalSlot.default_effects(), Some(*span));
+    }
+    for (slot, span) in slots.into_iter().rev() {
         unregister_owned_call_operand(ctx, slot, span);
     }
 }

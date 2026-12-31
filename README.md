@@ -528,8 +528,10 @@ elephc build main.php
 
 `elephc native` manages a small, runtime/builtin-oriented catalog of verified C
 sources: PCRE2 10.47, zlib 1.3.2, OpenSSL 3.5.8, nghttp2 1.70.0, libssh2 1.11.1,
-curl 8.21.0, Oniguruma 6.9.10, libxml2 2.15.3, libtidy 5.8.0, bzip2 1.0.8,
-XZ Utils 5.8.1, and libzip 1.11.4. Adding curl declares and links its complete
+curl 8.21.0, Oniguruma 6.9.10, libxml2 2.15.3, libtidy 5.8.0, GMP 6.3.0,
+libmagic 5.46, the libcrypto-only `openssl-crypto` 3.6.4, libsodium 1.0.22,
+ICU 78.3, bzip2 1.0.8, XZ Utils 5.8.1, libzip 1.11.4, and libpq 18.7. Adding
+curl declares and links its complete
 pinned dependency closure. This is intentionally **not** the mechanism used for
 Composer packages, Rust bridge crates, compilers/SDKs, or arbitrary FFI
 libraries:
@@ -747,7 +749,7 @@ elephc already performs a small but useful AST-level optimization pipeline befor
 - **Control-flow pruning after type checking**: removes constant-dead `if` / `elseif` / `while (false)` / `for (...; false; ...)` branches, materializes constant `switch` execution, prunes `match` arms, and trims unreachable statements after terminating constructs such as `return`, `throw`, `break`, and `continue`.
 - **Control-flow normalization after pruning**: canonicalizes equivalent residual shapes such as nested `elseif` chains, merged `if` heads/tails, negated two-way `if` branches swapped onto the positive test, single-case or fallthrough-only `switch` shells, canonical multi-catch handlers, folded outer `finally` wrappers, and identical `if` branches so later passes see fewer structurally different but semantically identical trees. Loop shells are canonicalized too: `for` loops without an update clause become `while` loops, `do ... while (true)` becomes `while (true)`, leading `if (...) break;` guards fold into the loop test, an endless loop ending in a break guard rotates into `do ... while`, and redundant trailing `continue` / final-`switch`-body `break` / bare function `return;` terminators are dropped.
 - **Dead-code elimination after normalization**: removes empty control shells, simplifies single-path conditionals, and prunes guard contradictions across boolean, strict-scalar, loose-equality, proven-integer range, and cross-variable relational checks. Exact `int` parameters and typed locals seed discrete ranges; strict relational substitution feeds the full exact/truthiness/switch model; and pure, non-throwing `while` / `for` conditions strengthen their body entry. The pass also uses CFG-lite reachability for local `if` / `switch` / `try` shapes, hoists safe non-throwing `try` prefixes, and drops unused pure expression statements and dead pure subexpressions when the surrounding expression already determines the result.
-- **Whole-program declaration reachability after DCE**: removes unreachable functions, unused classes, and unused methods from user code and injected preludes before EIR lowering, while keeping `CheckResult` method/vtable metadata aligned. Dynamic calls, builtin callback parameters, `eval`, `unserialize`, and Reflection conservatively retain wider surfaces only when their containing body is executable; inherited and trait-flattened bodies follow checker ownership, while interface-required symbols remain structurally available without activating dormant dynamic branches. Prelude-producing `--with-pdo`, `--with-tz`, and `--with-image` root their injected groups; `--with-crypto` only force-links its bridge, and `--web` remains demand-pruned.
+- **Whole-program declaration reachability after DCE**: removes unreachable functions, unused classes, and unused methods from user code and injected preludes before EIR lowering, while keeping `CheckResult` method/vtable metadata aligned. Dynamic calls, builtin callback parameters, `eval`, `unserialize`, and Reflection conservatively retain wider surfaces only when their containing body is executable; inherited and trait-flattened bodies follow checker ownership, while interface-required symbols remain structurally available without activating dormant dynamic branches. Prelude-producing flags such as `--with-pdo`, `--with-mysqli`, `--with-tz`, `--with-image`, `--with-curl`, and `--with-xml` root their injected groups; `--with-crypto` only force-links its bridge, and `--web` remains demand-pruned.
 - **Local effect summaries for purity / may-throw reasoning**: tracks known pure and non-throwing builtins, user functions, static methods, private `$this` methods, closures, first-class callables, and merged callable aliases through `if` / `switch` / `try` control flow so the optimizer can simplify `try` regions and prune dead handlers more precisely.
 
 The optimizer is intentionally conservative. It does not yet do full function-level CFG fixed-point propagation, aggressive whole-program optimization, or assembly-level peephole rewriting, but it does compute lightweight effect summaries and local CFG-lite reachability for known call targets and structured control flow so AST rewrites can stay more precise without becoming risky.
@@ -811,10 +813,12 @@ src/
 ├── main.rs              # CLI binary entry point: calls entry::run, declares no modules
 ├── entry.rs             # Top-level command dispatch
 ├── cli.rs               # Command-line argument parsing and options
+├── api/                 # Stable Rust library API re-exported at the crate root
 ├── pipeline.rs          # Frontend/backend compilation pipeline
 ├── link_plan.rs         # Ordered typed archives/libraries and Linux link mode
 ├── link_planning.rs     # Compiler inputs to one final ordered link plan
 ├── linker/              # Assembler/linker rendering, bridges, SDK, archive handling
+├── bundles/             # Bridge bundles: `elephc bridges`, fetch, verify, cache, pack, index
 ├── native_deps/         # Curated native CLI/catalog/cache/recipe/resolver
 ├── timings.rs           # Phase timing collection/reporting
 ├── conditional/         # Build-time `ifdef` pass driven by --define
@@ -824,6 +828,7 @@ src/
 ├── generics/            # Class, method, constructor, trait, and variance support
 ├── magic_constants.rs   # Per-file PHP magic constant lowering
 ├── magic_constants/     # File/scope/trait magic-constant walkers
+├── assertions.rs        # Applies `zend.assertions` to direct `assert()` calls
 ├── autoload/            # Composer/SPL AOT autoload indexing and file insertion
 ├── resolver/            # Include/require resolution, declaration discovery, once guards
 ├── eval_aot.rs          # Compile-time planning for literal eval AOT vs bridge fallback
@@ -837,7 +842,6 @@ src/
 ├── termination.rs       # Structured terminal-effect analysis
 ├── optimize.rs          # Optimizer public entry points and effect context
 ├── optimize/            # AST optimizer: folding, propagation, DCE, declaration reachability
-├── names.rs             # Qualified/FQN name model + symbol mangling helpers
 ├── name_resolver/       # Namespace/use resolution to canonical names
 ├── pdo_prelude.rs       # PDO standard-library prelude (Rust-built AST) injection entry point
 ├── pdo_prelude/         # PDO driver detection, version gates, and driver subclasses
@@ -902,7 +906,7 @@ crates/
 ├── elephc-chopper/
 │   └── src/
 │       ├── scanner/     # Shared PHP byte scanner
-│       └── syntax/      # Compiler lexer, Pratt parser and AST, source spans, TOKEN_PARSE
+│       └── syntax/      # Compiler lexer, Pratt parser and AST, names and symbol mangling, source spans, TOKEN_PARSE
 ├── elephc-bcmath/       # Exact arbitrary-precision decimal bridge
 ├── elephc-gmp/          # php-src GMP surface over pinned libgmp 6.3.0
 ├── elephc-sodium/       # php-src Sodium surface over pinned libsodium 1.0.22
@@ -927,6 +931,21 @@ crates/
 ├── elephc-tz/           # IANA timezone bridge
 ├── elephc-tidy/         # ext/tidy bridge over the catalog's static libtidy
 ├── elephc-xml/          # XML parser, writer, and SimpleXML bridge over static libxml2
+├── elephc-ffi/          # ext/ffi bridge: C declaration parser, CData/CType model, dynamic C calls
+├── elephc-fileinfo/     # fileinfo bridge over the managed libmagic
+├── elephc-filter/       # ext/filter validation and sanitization bridge
+├── elephc-ftp/          # FTP and FTPS client bridge for ext/ftp
+├── elephc-generics/     # Generic type terms, binding, and specialization limits shared with Magician
+├── elephc-intl/         # ext/intl bridge over the managed ICU package
+├── elephc-openssl/      # libcrypto-backed OpenSSL cipher catalog and EVP bridge
+├── elephc-proc/         # posix_spawn-backed proc_open family bridge
+├── elephc-process-context/ # Shared signal deferral context for worker callbacks and process creation
+├── elephc-readline/     # Line editor and history bridge for ext/readline
+├── elephc-reference/    # Native property reference metadata and validation coordination
+├── elephc-sysv/         # Host System V IPC bridge
+├── elephc-tokenizer/    # Standalone PHP tokenizer bridge
+├── elephc-uri/          # PHP 8.5 ext/uri engine: RFC 3986 and WHATWG URL parsing
+├── elephc-zend/         # Elephc's implementation of the PHP extension ABI for hosted PECL/PIE extensions
 └── elephc-web/          # Prefork HTTP server bridge
 ```
 
@@ -960,6 +979,7 @@ The **[docs/](docs/)** directory is a complete wiki covering every aspect of the
 
 - **PHP syntax reference**: types, operators, control structures, functions, classes, namespaces, and the generated built-in function reference with signatures and examples
 - **Compiler extensions** — pointers, `buffer<T>`, `packed class`, FFI with `extern`, and conditional compilation with `ifdef` — the features that take PHP beyond the web
+- **Rust library API**: compile PHP from a Rust program with the `elephc` crate (sources, options, artifacts, diagnostics, and failures as values); see [Using elephc from Rust](docs/compiling/rust-library.md)
 - **Compiler internals** — a step-by-step walkthrough of the full pipeline, from lexing to Pratt parsing to type checking to code generation and runtime structure
 - **ARM64 primer** — an introduction to ARM64 assembly for people who've never seen it, plus a quick reference of the ARM64 instruction set used by elephc's AArch64 backend
 - **Memory model** — how the stack, heap, concat buffer, and hash tables work under the hood

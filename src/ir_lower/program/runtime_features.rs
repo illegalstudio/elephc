@@ -200,9 +200,10 @@ fn lowered_runtime_features_with(module: &Module, count_opcache_links: bool) -> 
                         features.descriptor_invoker |=
                             typed_builtin_requires_descriptor_invoker(function, inst, target);
                         // The resource a builtin boxes is the ONLY way its cleanup kind reaches
-                        // `__rt_mixed_free_deep`: eval boxes its own handles as kind 0, and a
-                        // callable named by a runtime-unknown string is a fatal, not a dispatch.
-                        // So a call in this stream is exactly the condition for the arm.
+                        // `__rt_mixed_free_deep`. A call in this stream enables the arm; the
+                        // wrappers codegen generates later (callables, the eval bridge, the open
+                        // runtime callable table) enable it through
+                        // `SharedCodegenState::record_generated_runtime_features`.
                         match target.resource_cleanup_kind() {
                             Some(ResourceCleanupKind::PopenPipe) => features.popen_resource = true,
                             Some(ResourceCleanupKind::Directory) => {

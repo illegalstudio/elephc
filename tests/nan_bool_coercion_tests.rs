@@ -506,6 +506,139 @@ echo m(), "\n";
     );
 }
 
+/// A boxed `mixed` NAN under `%s` warns on every conversion, in `printf`, `sprintf` and
+/// `vsprintf`: php-src coerces at each use, so the runtime formatter owns the probe.
+/// Reference PHP 8.5.10 prints three warnings and the stdout asserted here.
+#[test]
+fn nan_string_printf_family_mixed_percent_s_warns_per_conversion() {
+    assert_run(
+        "nan_string_printf_mixed",
+        r#"<?php
+function m(): mixed { return NAN; }
+printf("%s\n", m());
+echo sprintf("%s,%s\n", m(), 1.25);
+echo vsprintf("%s,%s\n", [m(), 1.25]);
+"#,
+        "NAN\nNAN,1.25\nNAN,1.25\n",
+        &NAN_STRING_WARNING.repeat(3),
+    );
+}
+
+/// A statically typed float NAN under `%s` warns per CONVERSION, not per argument:
+/// `%1$s %1$s` reuses one packed operand twice and php-src warns twice. The literal
+/// `"%s"` shortcut still warns exactly once because it performs exactly one coercion.
+#[test]
+fn nan_string_typed_float_percent_s_warns_per_conversion() {
+    assert_run(
+        "nan_string_typed_repeat",
+        r#"<?php
+function f(): float { return NAN; }
+echo sprintf('%1$s %1$s', f()), "\n";
+printf("%s %s\n", f(), f());
+echo sprintf("%s\n", f());
+echo sprintf("%s", f()), "\n";
+"#,
+        "NAN NAN\nNAN NAN\nNAN\nNAN\n",
+        &NAN_STRING_WARNING.repeat(6),
+    );
+}
+
+/// Routing float operands through runtime float records must not change the rendered
+/// text: the specifier's width and precision apply to the coerced TEXT, and PHP's
+/// precision-14 spelling (mantissa fraction, unpadded exponent) is preserved for both
+/// statically typed and boxed `mixed` operands. Reference PHP 8.5.10 stdout asserted.
+#[test]
+fn nan_string_percent_s_float_keeps_width_precision_and_php_spelling() {
+    assert_run(
+        "nan_string_printf_spelling",
+        r#"<?php
+function f(): float { return 1.567; }
+function m(): mixed { return 1.567; }
+function b(): float { return 1.0E+300; }
+function mb(): mixed { return 1.0E+300; }
+function s(): float { return 1.0E-7; }
+function ms(): mixed { return 1.0E-7; }
+echo "[", sprintf("%.2s", f()), "]\n";
+echo "[", sprintf("%8.2s", f()), "]\n";
+echo "[", sprintf("%.2s", m()), "]\n";
+echo "[", sprintf("%8.2s", m()), "]\n";
+echo "[", sprintf("%s", b()), "]\n";
+echo "[", sprintf("%s", mb()), "]\n";
+echo "[", sprintf("%s", s()), "]\n";
+echo "[", sprintf("%s", ms()), "]\n";
+"#,
+        "[1.]\n[      1.]\n[1.]\n[      1.]\n[1.0E+300]\n[1.0E+300]\n[1.0E-7]\n[1.0E-7]\n",
+        "",
+    );
+}
+
+/// Only a NAN warns under `%s`: `INF`, `-INF`, `-0.0` and an ordinary float coerce
+/// silently through both the typed and the boxed `mixed` packing paths.
+#[test]
+fn nan_string_percent_s_other_floats_stay_silent() {
+    assert_run(
+        "nan_string_printf_controls",
+        r#"<?php
+function i(): float { return INF; }
+function n(): float { return -INF; }
+function z(): float { return -0.0; }
+function o(): float { return 1.5; }
+function mi(): mixed { return INF; }
+function mz(): mixed { return -0.0; }
+function mo(): mixed { return 1.5; }
+echo "[", sprintf("%s", i()), "][", sprintf("%s", n()), "][", sprintf("%s", z()), "][", sprintf("%s", o()), "]\n";
+echo "[", sprintf("%s", mi()), "][", sprintf("%s", mz()), "][", sprintf("%s", mo()), "]\n";
+"#,
+        "[INF][-INF][-0][1.5]\n[INF][-0][1.5]\n",
+        "",
+    );
+}
+
+/// A concatenating warning handler must preserve the partial sprintf result: the bytes
+/// already formatted are published before the NAN probe runs, so the handler's own
+/// output starts after them and the final result keeps every byte. Mirrors the implode
+/// guarantee; reference PHP 8.5.10 stdout asserted.
+#[test]
+fn nan_string_sprintf_preserves_output_across_concatenating_handler() {
+    assert_run(
+        "nan_string_sprintf_handler",
+        r#"<?php
+set_error_handler(function($n, $m) { echo "w:" . $m . "\n"; return $n === E_WARNING; });
+function f(): float { return NAN; }
+function m(): mixed { return NAN; }
+echo sprintf("%s-%s", "a", f()), "\n";
+echo sprintf("%s-%s", m(), "b"), "\n";
+echo sprintf('%1$s %1$s', f()), "\n";
+"#,
+        "w:unexpected NAN value was coerced to string\na-NAN\n\
+w:unexpected NAN value was coerced to string\nNAN-b\n\
+w:unexpected NAN value was coerced to string\n\
+w:unexpected NAN value was coerced to string\nNAN NAN\n",
+        "",
+    );
+}
+
+/// The printf-family probes are profile-gated like every other NAN diagnostic: older
+/// `--php-version` builds coerce silently on all of these sites while keeping the text.
+#[test]
+fn nan_string_printf_family_stays_silent_before_php_8_5() {
+    for version in ["8.2", "8.3", "8.4"] {
+        assert_run_for_version(
+            "nan_string_printf_old",
+            r#"<?php
+function f(): float { return NAN; }
+function m(): mixed { return NAN; }
+printf("%s\n", m());
+echo sprintf('%1$s %1$s', f()), "\n";
+echo vsprintf("%s\n", [m()]);
+"#,
+            Some(version),
+            "NAN\nNAN NAN\nNAN\n",
+            "",
+        );
+    }
+}
+
 /// Only a NAN warns: `INF`, `-INF`, `0.0`, `-0.0` and an ordinary float coerce silently, and
 /// `var_dump()`, `print_r()` and `var_export()` render a NAN without coercing it.
 #[test]

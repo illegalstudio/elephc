@@ -158,15 +158,24 @@ pub(super) fn read_method(open_basedir: Option<&str>) -> MethodBuilder {
             e_call("str_starts_with", vec![e_var("_zip_entry"), e_str("/")])),
             super::streams::failure(e_str("Invalid zip entry")), vec![], None),
         s_if(e_call("str_ends_with", vec![e_var("_zip_entry"), e_str("/")]), vec![
-            // Only claim a directory after the archive/entry actually opens. This keeps a
-            // hostile `../` or nonexistent entry from being classified as a directory.
-            s_assign("_zip_probe", e_call("fopen", vec![
-                e_binop(e_binop(e_str("phar://"), BinOp::Concat, e_var("_zip_archive")),
-                    BinOp::Concat, e_binop(e_str("/"), BinOp::Concat, e_var("_zip_entry"))),
-                e_str("rb"),
-            ])),
-            s_if(eq(e_var("_zip_probe"), e_bool(false)), super::streams::failure(e_str("operation failed")), vec![], None),
-            s_expr(e_call("fclose", vec![e_var("_zip_probe")])),
+            // php's zip wrapper (libzip) opens a directory only by its own record: claim one
+            // when the archive loads and holds a directory record named exactly `_zip_entry`.
+            // A virtual directory, a file named without the `/`, or a missing entry fails as
+            // php's does (a `phar://` open of a directory fails in php, so it cannot probe).
+            s_if(
+                e_binop(
+                    e_call("__elephc_phar_entry_op", vec![e_binop(
+                        e_binop(e_str("r"), BinOp::Concat, e_var("_zip_archive")),
+                        BinOp::Concat,
+                        e_binop(e_str("\0"), BinOp::Concat, e_var("_zip_entry")),
+                    )]),
+                    BinOp::StrictNotEq,
+                    e_str("."),
+                ),
+                super::streams::failure(e_str("operation failed")),
+                vec![],
+                None,
+            ),
             s_assign("_directory", e_bool(true)),
             s_assign("_pending", e_int(-2)),
             s_return(e_str("")),
@@ -320,7 +329,7 @@ fn local_bytes(open_basedir: Option<&str>) -> Vec<Stmt> {
 /// Applies one filter through the existing stream implementation and its PHP callbacks.
 pub(super) fn filter_method() -> MethodBuilder {
     let mut attach = vec![s_assign("_attached", e_call("stream_filter_append", vec![e_var("_stream"), e_var("name"), e_const("STREAM_FILTER_READ")]))];
-    for name in ["string.toupper", "string.tolower", "string.rot13", "string.strip_tags", "dechunk",
+    for name in ["string.toupper", "string.tolower", "string.rot13", "dechunk",
         "convert.base64-encode", "convert.base64-decode", "convert.quoted-printable-encode",
         "convert.quoted-printable-decode", "bzip2.decompress"].into_iter().rev() {
         attach = vec![s_if(eq(e_var("name"), e_str(name)), vec![

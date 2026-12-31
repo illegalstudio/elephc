@@ -94,9 +94,13 @@ impl BuildRecord {
     }
 }
 
+/// What every generated module accessor's name starts with. No engine entry point may share it:
+/// the `--web` process entry finds the accessors a program declares by this prefix.
+pub const MODULE_ACCESSOR_PREFIX: &str = "elephc_php_ext_module_";
+
 /// `elephc_php_ext_module_<extension>`, the generated accessor for a module entry.
 pub fn module_accessor(extension: &str) -> String {
-    format!("elephc_php_ext_module_{extension}")
+    format!("{MODULE_ACCESSOR_PREFIX}{extension}")
 }
 
 /// Builds a native error of kind Build with the given message.
