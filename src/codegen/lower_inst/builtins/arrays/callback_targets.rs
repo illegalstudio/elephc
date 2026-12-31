@@ -246,6 +246,41 @@ pub(super) fn static_callback_env_source(ctx: &FunctionContext<'_>) -> Result<St
     )))
 }
 
+/// Returns the class-qualified static name when an `object::method` callback actually names a
+/// STATIC method of the receiver's class. PHP invokes `[$obj, 'staticMethod']` as a static call
+/// on the object's class, so the sort fast path must not look for an instance method only.
+/// Returns `None` for instance methods (the instance path handles those) and non-object names.
+pub(super) fn object_static_method_callback_name(
+    ctx: &FunctionContext<'_>,
+    callback: &StaticCallbackName,
+) -> Result<Option<String>> {
+    let Some((receiver_label, method)) = callback.name.rsplit_once("::") else {
+        return Ok(None);
+    };
+    if receiver_label != "object" {
+        return Ok(None);
+    }
+    let Some(receiver) = callback.receiver else {
+        return Ok(None);
+    };
+    let receiver_ty = ctx.value_php_type(receiver)?.codegen_repr();
+    let PhpType::Object(class_name) = receiver_ty else {
+        return Ok(None);
+    };
+    let normalized = class_name.trim_start_matches('\\');
+    let Some(class_info) = ctx.module.class_infos.get(normalized) else {
+        return Ok(None);
+    };
+    let method_key = php_symbol_key(method);
+    if class_info.methods.contains_key(&method_key) {
+        return Ok(None);
+    }
+    if class_info.static_methods.contains_key(&method_key) {
+        return Ok(Some(format!("{}::{}", normalized, method)));
+    }
+    Ok(None)
+}
+
 /// Resolves an `object::method(...)` callback target and its captured receiver for sort helpers.
 pub(super) fn instance_method_sort_callback_target(
     ctx: &FunctionContext<'_>,

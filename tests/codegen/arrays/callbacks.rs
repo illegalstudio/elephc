@@ -2649,3 +2649,36 @@ echo count($named), $named[1]->n, "\n";
     assert_eq!(output.stdout, "u=1.5,v=2.5,p=1,q=2,1two3,1,25\n");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// Issue #3301: an inline `[$this, 'staticMethod']` callable array names a STATIC method;
+/// usort must invoke it as `get_class($this)::staticMethod()`, not fail to compile looking for
+/// an instance method. The instance-method control row must keep working too.
+#[test]
+fn test_usort_with_inline_object_static_method_callable_array() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Sorter {
+    public static function staticCmp(int $a, int $b): int { return $a <=> $b; }
+    public function run(): void {
+        $xs = [3, 1, 2];
+        usort($xs, [$this, 'staticCmp']);
+        echo implode(',', $xs), "\n";
+    }
+}
+(new Sorter())->run();
+class Desc {
+    public static function cmp(int $a, int $b): int { return $b <=> $a; }
+    public function run(): void { $xs = [3, 1, 2]; uasort($xs, [$this, 'cmp']); echo implode(',', $xs), "\n"; }
+}
+(new Desc())->run();
+class Inst {
+    public function cmp(int $a, int $b): int { return $a <=> $b; }
+    public function run(): void { $xs = [3, 1, 2]; usort($xs, [$this, 'cmp']); echo implode(',', $xs), "\n"; }
+}
+(new Inst())->run();
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "1,2,3\n3,2,1\n1,2,3\n", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
