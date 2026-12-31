@@ -8,7 +8,7 @@ description: "Compiler internals for curl_share_errno(): lowering path, type che
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_curl.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_curl.rs)
-- **Lowering**: [`src/curl_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/curl_prelude.rs) (`curl_share_errno`)
+- **Lowering**: [`src/curl_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/curl_prelude/build.rs) (`curl_share_errno`)
 - **Function symbol**: `curl_share_errno()`
 
 

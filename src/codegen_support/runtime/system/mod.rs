@@ -16,11 +16,13 @@ mod date_default_timezone;
 mod getdate;
 mod getopt;
 mod last_error;
+mod locale_info;
 mod process_info;
 mod process_title;
 mod syslog;
 mod time_sleep;
 mod assertions;
+mod browscap;
 mod highlight;
 mod ini_config;
 mod ini_parse;
@@ -91,22 +93,33 @@ pub(crate) use date::emit_date;
 pub(crate) use date_data::emit_date_data;
 pub(crate) use checkdate::emit_checkdate;
 pub(crate) use getdate::emit_getdate;
-pub(crate) use getopt::{emit_getopt, GETOPT_REST_INDEX};
+pub(crate) use getopt::{
+    emit_getopt, getopt_settle_input_regs, GETOPT_ARRAY_TEXT, GETOPT_DEFERRED_THROW,
+    GETOPT_LONG_OPTIONS, GETOPT_REST_INDEX,
+};
 pub(crate) use last_error::{emit_last_error, LAST_ERROR_TEXTS, LAST_ERROR_WORDS};
 pub(crate) use process_title::{emit_process_title, emit_process_title_data};
 pub(crate) use syslog::{emit_syslog, emit_syslog_data};
 pub(crate) use time_sleep::{
     emit_time_sleep, emit_time_sleep_data, SLEEP_UNTIL_CEILING, SLEEP_UNTIL_PAST, SLEEP_UNTIL_RANGE,
 };
+pub(crate) use locale_info::{emit_locale_info, emit_locale_info_data};
 pub(crate) use process_info::{
     emit_process_info, emit_process_info_data, SCRIPT_GID, SCRIPT_INODE, SCRIPT_MTIME, SCRIPT_UID,
+};
+pub(crate) use browscap::{
+    emit_browscap, emit_browscap_data, DISPLAY_LOG as BROWSCAP_DISPLAY_LOG,
+    DISPLAY_STDERR as BROWSCAP_DISPLAY_STDERR, DISPLAY_STDOUT as BROWSCAP_DISPLAY_STDOUT, GET_BROWSER,
+    HEADERS as BROWSCAP_HEADERS, STARTUP as BROWSCAP_STARTUP, STARTUP_CAPTURE as BROWSCAP_STARTUP_CAPTURE,
+    STARTUP_STATUS as BROWSCAP_STARTUP_STATUS,
 };
 pub(crate) use highlight::{
     emit_highlight, emit_highlight_data, FLAG_BOX, FLAG_RETURN, HIGHLIGHT, KIND_FILE, KIND_SHOW,
     KIND_SOURCE, KIND_STRIP, RELEASE_FN as HIGHLIGHT_RELEASE_FN, SCAN_FN as HIGHLIGHT_SCAN_FN,
 };
 pub(crate) use assertions::{
-    emit_assertions, emit_assertions_data, BINDING_CURRENT, BINDING_STARTUP, DESCRIPTION_STRICT,
+    emit_assertions, emit_assertions_data, BINDING_CURRENT, BINDING_FAILURE, BINDING_STARTUP, DESCRIPTION_STRICT,
+    RESOLVE_UNBOUND_ONLY,
 };
 pub(crate) use ini_config::{emit_ini_config, emit_ini_config_data};
 pub(crate) use ini_parse::{emit_ini_parse_data, emit_parse_ini, CORE as PARSE_INI_CORE, FILE as PARSE_INI_FILE};

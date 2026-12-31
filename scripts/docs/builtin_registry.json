@@ -41095,6 +41095,119 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "directory",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "chroot",
+    "description": "Changes the root directory of the process and moves into it.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.chroot` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/chroot.rs"
+    },
+    "module": "standard",
+    "name": "chroot",
+    "semantics": {
+      "argument_lowering": "preserve_values",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "chroot"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "alloc_heap",
+          "may_throw",
+          "may_warn"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "chroot"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "non_heap"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "chroot"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "directory",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "chroot",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
           "name": "string",
           "optional": false,
           "type": "string"
@@ -42839,6 +42952,216 @@
   {
     "aot": {
       "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "cli_get_process_title",
+    "description": "Returns the process title set by cli_set_process_title().",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.cli_get_process_title` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/cli_get_process_title.rs"
+    },
+    "module": "standard",
+    "name": "cli_get_process_title",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "cli_get_process_title"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "alloc_heap",
+          "may_throw",
+          "may_warn"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "cli_get_process_title"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "shared",
+      "runtime_functions": [
+        "cli_get_process_title"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [],
+      "return_type": "?string",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "cli_get_process_title",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "title",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "cli_set_process_title",
+    "description": "Sets the process title that ps and top show.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.cli_set_process_title` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/cli_set_process_title.rs"
+    },
+    "module": "standard",
+    "name": "cli_set_process_title",
+    "semantics": {
+      "argument_lowering": "preserve_values",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "cli_set_process_title"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "alloc_heap",
+          "may_throw",
+          "may_warn"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "cli_set_process_title"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "non_heap"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "cli_set_process_title"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "title",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "bool",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "cli_set_process_title",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
+      "kind": "registry",
       "params": [
         {
           "by_ref": false,
@@ -43136,6 +43459,102 @@
     "since": null,
     "slug": "closedir",
     "sub_area": "IO"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [],
+      "required_param_count": 0,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "closelog",
+    "description": "Closes the connection to the system logger that openlog() or syslog() opened.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.closelog` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/closelog.rs"
+    },
+    "module": "standard",
+    "name": "closelog",
+    "semantics": {
+      "argument_lowering": "standard",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "closelog"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "may_throw",
+          "may_warn"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "closelog"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "non_heap"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "closelog"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "signature"
+      }
+    },
+    "sig": {
+      "params": [],
+      "return_type": "true",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "closelog",
+    "sub_area": "System"
   },
   {
     "aot": {
@@ -46671,7 +47090,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_close",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -46752,7 +47171,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_copy_handle",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -46833,7 +47252,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_errno",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -46914,7 +47333,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_error",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -47009,7 +47428,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_escape",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -47097,7 +47516,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_exec",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -47206,7 +47625,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_file_create",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -47315,7 +47734,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_getinfo",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -47403,7 +47822,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_init",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -47498,7 +47917,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_multi_add_handle",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -47586,7 +48005,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_multi_close",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -47667,7 +48086,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_multi_errno",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -47762,7 +48181,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_multi_exec",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -47850,7 +48269,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_multi_get_handles",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -47931,7 +48350,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_multi_getcontent",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -48026,7 +48445,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_multi_info_read",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -48098,7 +48517,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_multi_init",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -48185,7 +48604,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_multi_remove_handle",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -48287,7 +48706,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_multi_select",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -48403,7 +48822,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_multi_setopt",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -48498,7 +48917,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_multi_strerror",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -48593,7 +49012,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_pause",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -48681,7 +49100,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_reset",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -48790,7 +49209,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_setopt",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -48899,7 +49318,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_setopt_array",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -48987,7 +49406,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_share_close",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -49068,7 +49487,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_share_errno",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -49133,7 +49552,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_share_init",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -49206,7 +49625,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_share_init_persistent",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -49315,7 +49734,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_share_setopt",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -49410,7 +49829,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_share_strerror",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -49491,7 +49910,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_strerror",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -49586,7 +50005,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_unescape",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -49674,7 +50093,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_upkeep",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -49739,7 +50158,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/curl_prelude.rs",
+      "codegen_file": "src/curl_prelude/build.rs",
       "codegen_function": "curl_version",
       "notes": [
         "Implemented by the compiler-injected curl prelude."
@@ -55015,6 +55434,140 @@
     "since": null,
     "slug": "die",
     "sub_area": "Process"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "directory",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
+        }
+      ],
+      "required_param_count": 1,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "IO",
+    "canonical_name": "dir",
+    "description": "Open a directory as a Directory object.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.dir` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/io/dir.rs"
+    },
+    "module": "standard",
+    "name": "dir",
+    "semantics": {
+      "argument_lowering": "preserve_values",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "dir"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_local",
+          "writes_local",
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "reads_fs",
+          "writes_fs",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "alloc_concat",
+          "may_throw",
+          "may_fatal",
+          "may_warn",
+          "may_deopt"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "dir"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "fresh"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "checked",
+      "runtime_functions": [
+        "dir"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "checker_hook",
+        "lazy": false
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "directory",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": "null",
+          "name": "context",
+          "optional": true,
+          "type": "mixed"
+        }
+      ],
+      "return_type": "Directory|false",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "dir",
+    "sub_area": "IO"
   },
   {
     "aot": {
@@ -65984,7 +66537,7 @@
     "canonical_name": "ftok",
     "description": "Derives an IPC key from a path and project identifier.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -65995,7 +66548,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "ftok",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -135542,7 +136095,7 @@
     "canonical_name": "msg_get_queue",
     "description": "Opens or creates a message queue.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -135553,7 +136106,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "msg_get_queue",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -135610,7 +136163,7 @@
     "canonical_name": "msg_queue_exists",
     "description": "Tests whether a message queue exists.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -135621,7 +136174,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "msg_queue_exists",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -135720,7 +136273,7 @@
     "canonical_name": "msg_receive",
     "description": "Receives a message and writes its type and payload to caller variables.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -135731,7 +136284,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "msg_receive",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -135830,7 +136383,7 @@
     "canonical_name": "msg_remove_queue",
     "description": "Removes a message queue.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -135841,7 +136394,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "msg_remove_queue",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -135926,7 +136479,7 @@
     "canonical_name": "msg_send",
     "description": "Sends a typed message to a queue.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -135937,7 +136490,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "msg_send",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -136029,7 +136582,7 @@
     "canonical_name": "msg_set_queue",
     "description": "Changes queue permissions, ownership or byte limits.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -136040,7 +136593,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "msg_set_queue",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -136097,7 +136650,7 @@
     "canonical_name": "msg_stat_queue",
     "description": "Reads queue ownership, limits and activity counters.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -136108,7 +136661,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "msg_stat_queue",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -149391,6 +149944,146 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "prefix",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "flags",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "facility",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "required_param_count": 3,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "openlog",
+    "description": "Opens the connection to the system logger with a prefix, LOG_* options and a facility.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.openlog` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/openlog.rs"
+    },
+    "module": "standard",
+    "name": "openlog",
+    "semantics": {
+      "argument_lowering": "preserve_values",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "openlog"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "may_throw",
+          "may_warn"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "openlog"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "non_heap"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "openlog"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "shared"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "prefix",
+          "optional": false,
+          "type": "string"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "flags",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "facility",
+          "optional": false,
+          "type": "int"
+        }
+      ],
+      "return_type": "true",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "openlog",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
           "name": "cipher_algo",
           "optional": false,
           "type": "string"
@@ -156678,7 +157371,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_cancel_query",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -157491,7 +158184,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_connection_busy",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -157734,7 +158427,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_consume_input",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -158015,7 +158708,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_copy.php",
+      "codegen_file": "src/pgsql_prelude/advanced_copy.rs",
       "codegen_function": "pg_copy_from",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -158166,7 +158859,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_copy.php",
+      "codegen_file": "src/pgsql_prelude/advanced_copy.rs",
       "codegen_function": "pg_copy_to",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -158495,7 +159188,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_copy.php",
+      "codegen_file": "src/pgsql_prelude/advanced_copy.rs",
       "codegen_function": "pg_end_copy",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -159765,7 +160458,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/fetch_object.php",
+      "codegen_file": "src/pgsql_prelude/fetch_object.rs",
       "codegen_function": "pg_fetch_object",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -161648,7 +162341,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_flush",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -161907,7 +162600,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_get_notify",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -161995,7 +162688,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_get_pid",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -162076,7 +162769,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_get_result",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -162812,7 +163505,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_lob.php",
+      "codegen_file": "src/pgsql_prelude/advanced_lob.rs",
       "codegen_function": "pg_lo_close",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -162907,7 +163600,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_lob.php",
+      "codegen_file": "src/pgsql_prelude/advanced_lob.rs",
       "codegen_function": "pg_lo_create",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -163023,7 +163716,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_lob.php",
+      "codegen_file": "src/pgsql_prelude/advanced_lob.rs",
       "codegen_function": "pg_lo_export",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -163146,7 +163839,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_lob.php",
+      "codegen_file": "src/pgsql_prelude/advanced_lob.rs",
       "codegen_function": "pg_lo_import",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -163269,7 +163962,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_lob.php",
+      "codegen_file": "src/pgsql_prelude/advanced_lob.rs",
       "codegen_function": "pg_lo_open",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -163378,7 +164071,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_lob.php",
+      "codegen_file": "src/pgsql_prelude/advanced_lob.rs",
       "codegen_function": "pg_lo_read",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -163466,7 +164159,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_lob.php",
+      "codegen_file": "src/pgsql_prelude/advanced_lob.rs",
       "codegen_function": "pg_lo_read_all",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -163577,7 +164270,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_lob.php",
+      "codegen_file": "src/pgsql_prelude/advanced_lob.rs",
       "codegen_function": "pg_lo_seek",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -163672,7 +164365,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_lob.php",
+      "codegen_file": "src/pgsql_prelude/advanced_lob.rs",
       "codegen_function": "pg_lo_tell",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -163767,7 +164460,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_lob.php",
+      "codegen_file": "src/pgsql_prelude/advanced_lob.rs",
       "codegen_function": "pg_lo_truncate",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -163869,7 +164562,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_lob.php",
+      "codegen_file": "src/pgsql_prelude/advanced_lob.rs",
       "codegen_function": "pg_lo_unlink",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -163985,7 +164678,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_lob.php",
+      "codegen_file": "src/pgsql_prelude/advanced_lob.rs",
       "codegen_function": "pg_lo_write",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -166071,7 +166764,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_copy.php",
+      "codegen_file": "src/pgsql_prelude/advanced_copy.rs",
       "codegen_function": "pg_put_copy_data",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -166173,7 +166866,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_copy.php",
+      "codegen_file": "src/pgsql_prelude/advanced_copy.rs",
       "codegen_function": "pg_put_copy_end",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -166275,7 +166968,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_copy.php",
+      "codegen_file": "src/pgsql_prelude/advanced_copy.rs",
       "codegen_function": "pg_put_line",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -167378,7 +168071,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_send_execute",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -167501,7 +168194,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_send_prepare",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -167610,7 +168303,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_send_query",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -167726,7 +168419,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_send_query_params",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -167835,7 +168528,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_set_chunked_rows_size",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -168331,7 +169024,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_socket",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -168454,7 +169147,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_socket_poll",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -168598,7 +169291,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_trace",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -168943,7 +169636,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/pgsql_prelude/advanced_async.php",
+      "codegen_file": "src/pgsql_prelude/advanced_async.rs",
       "codegen_function": "pg_untrace",
       "notes": [
         "Implemented by the compiler-injected pgsql prelude."
@@ -182579,7 +183272,7 @@
     "canonical_name": "sem_acquire",
     "description": "Acquires one permit, optionally without waiting.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -182590,7 +183283,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "sem_acquire",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -182668,7 +183361,7 @@
     "canonical_name": "sem_get",
     "description": "Opens a counting semaphore.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -182679,7 +183372,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "sem_get",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -182750,7 +183443,7 @@
     "canonical_name": "sem_release",
     "description": "Returns a permit held by this handle.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -182761,7 +183454,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "sem_release",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -182811,7 +183504,7 @@
     "canonical_name": "sem_remove",
     "description": "Removes a semaphore set.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -182822,7 +183515,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "sem_remove",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -185930,7 +186623,7 @@
     "canonical_name": "shm_attach",
     "description": "Attaches a shared memory segment.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -185941,7 +186634,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "shm_attach",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -186005,7 +186698,7 @@
     "canonical_name": "shm_detach",
     "description": "Detaches a shared memory handle.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -186016,7 +186709,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "shm_detach",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -186073,7 +186766,7 @@
     "canonical_name": "shm_get_var",
     "description": "Reads a serialized variable from shared memory.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -186084,7 +186777,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "shm_get_var",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -186148,7 +186841,7 @@
     "canonical_name": "shm_has_var",
     "description": "Tests whether a segment contains a variable.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -186159,7 +186852,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "shm_has_var",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -186230,7 +186923,7 @@
     "canonical_name": "shm_put_var",
     "description": "Stores a serialized variable in shared memory.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -186241,7 +186934,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "shm_put_var",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -186305,7 +186998,7 @@
     "canonical_name": "shm_remove",
     "description": "Marks a shared memory segment for removal.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -186316,7 +187009,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "shm_remove",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -186373,7 +187066,7 @@
     "canonical_name": "shm_remove_var",
     "description": "Removes a variable from shared memory.",
     "eval": {
-      "home_file": "src/sysv_prelude/surface.php",
+      "home_file": "src/sysv_prelude/build.rs",
       "kind": "native-prelude",
       "supported": true
     },
@@ -186384,7 +187077,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/sysv_prelude/surface.php",
+      "codegen_file": "src/sysv_prelude/build.rs",
       "codegen_function": "shm_remove_var",
       "notes": [
         "Implemented by the compiler-injected System V IPC prelude."
@@ -221779,6 +222472,132 @@
         {
           "by_ref": false,
           "default": null,
+          "name": "priority",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "message",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "required_param_count": 2,
+      "signature_override_reason": null,
+      "supported": true,
+      "variadic": null
+    },
+    "area": "Misc",
+    "canonical_name": "syslog",
+    "description": "Sends a message to the system logger, one entry per line.",
+    "eval": {
+      "home_file": "src/codegen/lower_inst/builtins/eval/runtime_bridge.rs",
+      "kind": "runtime-bridge",
+      "supported": true
+    },
+    "eval_only": false,
+    "examples": [],
+    "in_catalog": true,
+    "is_extension": false,
+    "is_internal": false,
+    "lowering": {
+      "checker_file": null,
+      "codegen_file": "src/builtins/semantics.rs",
+      "codegen_function": "lower_registry_call",
+      "notes": [
+        "Uses the `runtime_call` strategy from the single-source builtin descriptor.",
+        "Emits the typed EIR target `runtime.syslog` through `BuiltinLoweringContext`.",
+        "The backend resolves that typed target through `src/codegen/lower_inst/runtime_calls.rs`; PHP builtin names do not participate in dispatch."
+      ],
+      "runtime_helpers": [],
+      "sig_arm": null,
+      "sig_file": "src/builtins/system/syslog.rs"
+    },
+    "module": "standard",
+    "name": "syslog",
+    "semantics": {
+      "argument_lowering": "preserve_values",
+      "callable": {
+        "kind": "dynamic_target",
+        "target": "syslog"
+      },
+      "effects": {
+        "kind": "static",
+        "names": [
+          "reads_heap",
+          "writes_heap",
+          "reads_global",
+          "writes_global",
+          "reads_process",
+          "writes_process",
+          "output",
+          "alloc_heap",
+          "may_throw",
+          "may_warn"
+        ]
+      },
+      "lowering": {
+        "kind": "runtime_call",
+        "target": "syslog"
+      },
+      "ownership": {
+        "argument_indexes": [],
+        "kind": "non_heap"
+      },
+      "requirements": {
+        "kind": "static",
+        "values": []
+      },
+      "result_type": "declared",
+      "runtime_functions": [
+        "syslog"
+      ],
+      "target_strategy": "runtime_call",
+      "target_support": [
+        "macos-aarch64",
+        "ios-arm64",
+        "ios-sim-arm64",
+        "linux-aarch64",
+        "linux-x86_64"
+      ],
+      "target_support_kind": "all",
+      "validation": {
+        "kind": "shared"
+      }
+    },
+    "sig": {
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "priority",
+          "optional": false,
+          "type": "int"
+        },
+        {
+          "by_ref": false,
+          "default": null,
+          "name": "message",
+          "optional": false,
+          "type": "string"
+        }
+      ],
+      "return_type": "true",
+      "variadic": null
+    },
+    "since": null,
+    "slug": "syslog",
+    "sub_area": "System"
+  },
+  {
+    "aot": {
+      "kind": "registry",
+      "params": [
+        {
+          "by_ref": false,
+          "default": null,
           "name": "command",
           "optional": false,
           "type": "string"
@@ -225604,7 +226423,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/tokenizer_prelude.rs",
+      "codegen_file": "src/tokenizer_prelude/build.rs",
       "codegen_function": "token_get_all",
       "notes": [
         "Implemented by the compiler-injected tokenizer prelude."
@@ -225692,7 +226511,7 @@
     "is_internal": false,
     "lowering": {
       "checker_file": null,
-      "codegen_file": "src/tokenizer_prelude.rs",
+      "codegen_file": "src/tokenizer_prelude/build.rs",
       "codegen_function": "token_name",
       "notes": [
         "Implemented by the compiler-injected tokenizer prelude."

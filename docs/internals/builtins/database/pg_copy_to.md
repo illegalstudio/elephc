@@ -8,7 +8,7 @@ description: "Compiler internals for pg_copy_to(): lowering path, type checks, a
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_pgsql.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_pgsql.rs)
-- **Lowering**: [`src/pgsql_prelude/advanced_copy.php`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_copy.php) (`pg_copy_to`)
+- **Lowering**: [`src/pgsql_prelude/advanced_copy.rs`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_copy.rs) (`pg_copy_to`)
 - **Function symbol**: `pg_copy_to()`
 
 

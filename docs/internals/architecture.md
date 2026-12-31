@@ -512,7 +512,7 @@ src/
 ├── tidy_prelude.rs            Usage-gated `tidy`/`tidyNode` and `tidy_*` declaration injection over the elephc_tidy bridge
 ├── tidy_prelude/              Tidy usage detection, built class/function declarations, and fragments
 ├── uri_prelude/               `Uri\Rfc3986\Uri`, `Uri\WhatWg\Url`, and related declarations over the elephc_uri bridge
-├── locale_prelude.rs          libc-backed `setlocale()` and `nl_langinfo()` declarations when referenced
+├── locale_prelude.rs          libc-backed `setlocale()` declaration when referenced
 ├── pcre_prelude.rs            `preg_grep()` declaration backed by reusable PCRE2 pattern handles
 ├── filter_prelude.rs          Usage-gated `filter_*` declarations and request-input initialization
 ├── filter_prelude/            Filter declaration builders, input snapshots, and configuration
