@@ -20,10 +20,12 @@ pub(super) fn reflection_class_constant_metadata(
     let Some(constant_operand) = inst.operands.get(1).copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let reflected_class =
-        const_string_or_class_operand(ctx, class_operand, "ReflectionClassConstant")?;
-    let constant_name =
-        const_required_string_operand(ctx, constant_operand, "ReflectionClassConstant")?;
+    let Some(reflected_class) = const_string_or_class_operand_opt(ctx, class_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
+    let Some(constant_name) = const_required_string_operand_opt(ctx, constant_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
     if let Some((enum_name, case)) =
         resolve_reflection_enum_case(ctx, &reflected_class, &constant_name)
     {
@@ -102,8 +104,12 @@ pub(super) fn reflection_enum_case_metadata(
     let Some(case_operand) = inst.operands.get(1).copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let reflected_enum = const_string_or_class_operand(ctx, enum_operand, class_name)?;
-    let case_name = const_required_string_operand(ctx, case_operand, class_name)?;
+    let Some(reflected_enum) = const_string_or_class_operand_opt(ctx, enum_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
+    let Some(case_name) = const_required_string_operand_opt(ctx, case_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
     Ok(
         resolve_reflection_enum_case(ctx, &reflected_enum, &case_name)
             .map(|(enum_name, case)| ReflectionOwnerMetadata {

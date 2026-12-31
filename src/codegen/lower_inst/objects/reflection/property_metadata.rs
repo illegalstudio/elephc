@@ -20,8 +20,12 @@ pub(super) fn reflection_property_metadata(
     let Some(property_operand) = inst.operands.get(1).copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let reflected_class = const_string_or_class_operand(ctx, class_operand, "ReflectionProperty")?;
-    let property_name = const_required_string_operand(ctx, property_operand, "ReflectionProperty")?;
+    let Some(reflected_class) = const_string_or_class_operand_opt(ctx, class_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
+    let Some(property_name) = const_required_string_operand_opt(ctx, property_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
     Ok(resolve_reflection_class(ctx, &reflected_class)
         .and_then(|(_, info)| {
             let declaring_class_name =
@@ -109,9 +113,15 @@ pub(super) fn reflection_parameter_metadata(
     let Some(parameter_operand) = inst.operands.get(2).copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let reflected_class = const_string_or_class_operand(ctx, class_operand, "ReflectionParameter")?;
-    let method_name = const_required_string_operand(ctx, method_operand, "ReflectionParameter")?;
-    let selector = const_parameter_selector_operand(ctx, parameter_operand)?;
+    let Some(reflected_class) = const_string_or_class_operand_opt(ctx, class_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
+    let Some(method_name) = const_required_string_operand_opt(ctx, method_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
+    let Some(selector) = const_parameter_selector_operand_opt(ctx, parameter_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
     let method_key = php_symbol_key(&method_name);
     let method = reflection_method_member_for_class_like(ctx, &reflected_class, &method_key)?;
     let Some(parameter) = method
@@ -134,9 +144,12 @@ pub(super) fn reflection_function_parameter_metadata(
     let Some(parameter_operand) = inst.operands.get(1).copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let function_name =
-        const_required_string_operand(ctx, function_operand, "ReflectionParameter")?;
-    let selector = const_parameter_selector_operand(ctx, parameter_operand)?;
+    let Some(function_name) = const_required_string_operand_opt(ctx, function_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
+    let Some(selector) = const_parameter_selector_operand_opt(ctx, parameter_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
     let Some(function) = ctx.function_by_name(&function_name) else {
         if let Some((builtin_name, signature)) =
             reflection_builtin_function_signature(&function_name)

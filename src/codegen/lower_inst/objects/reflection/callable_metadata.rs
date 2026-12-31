@@ -17,7 +17,9 @@ pub(super) fn reflection_function_metadata(
     let Some(function_operand) = inst.operands.first().copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let function_name = const_required_string_operand(ctx, function_operand, "ReflectionFunction")?;
+    let Some(function_name) = const_required_string_operand_opt(ctx, function_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
     let Some(function) = ctx.function_by_name(&function_name) else {
         if let Some((builtin_name, signature)) =
             reflection_builtin_function_signature(&function_name)
@@ -226,8 +228,12 @@ pub(super) fn reflection_method_metadata(
     let Some(method_operand) = inst.operands.get(1).copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let reflected_class = const_string_or_class_operand(ctx, class_operand, "ReflectionMethod")?;
-    let method_name = const_required_string_operand(ctx, method_operand, "ReflectionMethod")?;
+    let Some(reflected_class) = const_string_or_class_operand_opt(ctx, class_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
+    let Some(method_name) = const_required_string_operand_opt(ctx, method_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
     let method_key = php_symbol_key(&method_name);
     if let Some((_, info)) = resolve_reflection_class(ctx, &reflected_class) {
         if let Some(member) =

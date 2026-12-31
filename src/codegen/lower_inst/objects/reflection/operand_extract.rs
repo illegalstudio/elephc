@@ -76,97 +76,125 @@ pub(super) fn const_required_string_operand(
     const_data_operand(ctx, value, owner, false)
 }
 
+/// `const_string_or_class_operand` for constructor operands that may be runtime values
+/// (e.g. a spread `...$args` in an inherited prelude body): non-literals yield `Ok(None)`
+/// so the caller can fall back to empty metadata instead of rejecting the module.
+pub(super) fn const_string_or_class_operand_opt(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+) -> Result<Option<String>> {
+    const_data_operand_opt(ctx, value, true)
+}
+
+/// `const_required_string_operand` variant that yields `Ok(None)` on non-literal operands.
+pub(super) fn const_required_string_operand_opt(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+) -> Result<Option<String>> {
+    const_data_operand_opt(ctx, value, false)
+}
+
 /// Extracts a constant ReflectionParameter name or offset selector from EIR.
 pub(super) fn const_parameter_selector_operand(
     ctx: &FunctionContext<'_>,
     value: ValueId,
 ) -> Result<ReflectionParameterSelector> {
-    let value_ref = ctx
-        .function
-        .value(value)
-        .ok_or_else(|| CodegenIrError::missing_entry("value", value.as_raw()))?;
-    let ValueDef::Instruction { inst, .. } = value_ref.def else {
-        return Err(CodegenIrError::unsupported(
+    const_parameter_selector_operand_opt(ctx, value)?.ok_or_else(|| {
+        CodegenIrError::unsupported(
             "ReflectionParameter constructor with non-literal parameter selector",
-        ));
+        )
+    })
+}
+
+/// `const_parameter_selector_operand` variant that yields `Ok(None)` on non-literal
+/// operands (e.g. a spread in an inherited prelude body).
+pub(super) fn const_parameter_selector_operand_opt(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+) -> Result<Option<ReflectionParameterSelector>> {
+    let Some(value_ref) = ctx.function.value(value) else {
+        return Ok(None);
     };
-    let inst_ref = ctx
-        .function
-        .instruction(inst)
-        .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
+    let ValueDef::Instruction { inst, .. } = value_ref.def else {
+        return Ok(None);
+    };
+    let Some(inst_ref) = ctx.function.instruction(inst) else {
+        return Ok(None);
+    };
     match inst_ref.op {
         Op::ConstI64 => match inst_ref.immediate {
-            Some(Immediate::I64(value)) => Ok(ReflectionParameterSelector::Position(value)),
+            Some(Immediate::I64(value)) => Ok(Some(ReflectionParameterSelector::Position(value))),
             _ => Err(CodegenIrError::invalid_module(
                 "ReflectionParameter position selector missing i64 immediate",
             )),
         },
         Op::ConstStr => {
             let Some(Immediate::Data(data)) = inst_ref.immediate else {
-                return Err(CodegenIrError::invalid_module(
-                    "ReflectionParameter name selector missing data id",
-                ));
+                return Ok(None);
             };
-            ctx.module
-                .data
-                .strings
-                .get(data.as_raw() as usize)
-                .ok_or_else(|| CodegenIrError::missing_entry("data string", data.as_raw()))
-                .and_then(|value| reflection_literal_operand_string(value))
-                .map(ReflectionParameterSelector::Name)
+            let Some(literal) = ctx.module.data.strings.get(data.as_raw() as usize) else {
+                return Err(CodegenIrError::missing_entry("data string", data.as_raw()));
+            };
+            Ok(Some(ReflectionParameterSelector::Name(
+                reflection_literal_operand_string(literal)?,
+            )))
         }
-        _ => Err(CodegenIrError::unsupported(
-            "ReflectionParameter constructor with non-literal parameter selector",
-        )),
+        _ => Ok(None),
     }
 }
 
-/// Reads a `ConstStr` or optional `ConstClassName` value from the module data pool.
+/// Reads a `ConstStr` or optional `ConstClassName` value from the module data pool, rejecting
+/// non-literal operands.
 pub(super) fn const_data_operand(
     ctx: &FunctionContext<'_>,
     value: ValueId,
     owner: &str,
     allow_class_name: bool,
 ) -> Result<String> {
-    let value_ref = ctx
-        .function
-        .value(value)
-        .ok_or_else(|| CodegenIrError::missing_entry("value", value.as_raw()))?;
-    let ValueDef::Instruction { inst, .. } = value_ref.def else {
-        return Err(CodegenIrError::unsupported(format!(
+    const_data_operand_opt(ctx, value, allow_class_name)?.ok_or_else(|| {
+        CodegenIrError::unsupported(format!(
             "{} constructor with non-literal reflection argument",
             owner
-        )));
+        ))
+    })
+}
+
+/// `const_data_operand` core that yields `Ok(None)` for non-literal operands (runtime
+/// values, spread arguments) instead of failing, so metadata lookups can fall back to
+/// empty metadata — the same result the zero-operand case produces.
+pub(super) fn const_data_operand_opt(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+    allow_class_name: bool,
+) -> Result<Option<String>> {
+    let Some(value_ref) = ctx.function.value(value) else {
+        return Ok(None);
     };
-    let inst_ref = ctx
-        .function
-        .instruction(inst)
-        .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
+    let ValueDef::Instruction { inst, .. } = value_ref.def else {
+        return Ok(None);
+    };
+    let Some(inst_ref) = ctx.function.instruction(inst) else {
+        return Ok(None);
+    };
     let Some(Immediate::Data(data)) = inst_ref.immediate else {
-        return Err(CodegenIrError::invalid_module(format!(
-            "{} reflection literal missing data id",
-            owner
-        )));
+        return Ok(None);
     };
     match inst_ref.op {
-        Op::ConstStr => ctx
-            .module
-            .data
-            .strings
-            .get(data.as_raw() as usize)
-            .ok_or_else(|| CodegenIrError::missing_entry("data string", data.as_raw()))
-            .and_then(|value| reflection_literal_operand_string(value)),
-        Op::ConstClassName if allow_class_name => ctx
-            .module
-            .data
-            .class_names
-            .get(data.as_raw() as usize)
-            .cloned()
-            .ok_or_else(|| CodegenIrError::missing_entry("class data", data.as_raw())),
-        _ => Err(CodegenIrError::unsupported(format!(
-            "{} constructor with non-literal reflection argument",
-            owner
-        ))),
+        Op::ConstStr => {
+            let Some(literal) = ctx.module.data.strings.get(data.as_raw() as usize) else {
+                return Err(CodegenIrError::missing_entry("data string", data.as_raw()));
+            };
+            Ok(Some(reflection_literal_operand_string(literal)?))
+        }
+        Op::ConstClassName if allow_class_name => Ok(Some(
+            ctx.module
+                .data
+                .class_names
+                .get(data.as_raw() as usize)
+                .cloned()
+                .ok_or_else(|| CodegenIrError::missing_entry("class data", data.as_raw()))?,
+        )),
+        _ => Ok(None),
     }
 }
 
