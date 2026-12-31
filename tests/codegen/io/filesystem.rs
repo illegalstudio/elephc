@@ -210,7 +210,9 @@ fn test_glob_stream_wrapper_iterates_matches() {
     // Phase 6: opendir("glob://pattern") returns a synthetic directory
     // resource backed by libc glob; readdir iterates the matches, closedir
     // releases the gl_pathv, rewinddir restarts the iteration. libc glob
-    // returns the matches in sorted order on every target we support.
+    // returns the matches in sorted order on every target we support, and
+    // php's glob stream answers the entry name only, not the matched path
+    // (#3202).
     let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("gw");
@@ -229,7 +231,7 @@ unlink("gw/b.txt");
 rmdir("gw");
 "#,
     );
-    assert_eq!(out, "gw/a.txt|gw/b.txt|end|gw/a.txt");
+    assert_eq!(out, "a.txt|b.txt|end|a.txt");
 }
 
 /// Verifies canonical paths, fallback notices, and rejection of truncated C paths.
