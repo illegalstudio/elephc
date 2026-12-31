@@ -6738,6 +6738,26 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
         lowered
     }
 
+    /// Parks the owned `values` in the unwind chain via the shared in-flight owner helper.
+    fn pin_unwind_owners(
+        &mut self,
+        values: &[ValueId],
+        span: Span,
+    ) -> crate::builtins::semantics::UnwindPins {
+        crate::builtins::semantics::UnwindPins(
+            crate::ir_lower::expr::call_operand_owners::pin_in_flight_owners(self, values, span),
+        )
+    }
+
+    /// Clears the unwind-chain pins once the throwing store window has closed.
+    fn unpin_unwind_owners(
+        &mut self,
+        pins: crate::builtins::semantics::UnwindPins,
+        span: Span,
+    ) {
+        crate::ir_lower::expr::call_operand_owners::unpin_in_flight_owners(self, pins.0, span)
+    }
+
     /// Resolves the operand back to the variable it was loaded from and stores through
     /// `store_local`, which routes by storage kind (frame slot, `static`, `global`,
     /// reference cell, extern global, eval scope), so the variable is (re)declared at the

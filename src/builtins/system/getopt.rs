@@ -132,7 +132,13 @@ fn lower(
         RuntimeFnId::GetoptRestIndex.effects(),
         Some(call.span),
     );
-    if !ctx.store_operand_local(target, rest_index.value, PhpType::Int, Some(call.span)) {
+    // The `$rest_index` store can run a destructor that throws; pin the call result in the
+    // unwind chain across it so the unwinder releases it exactly once instead of leaking it
+    // when the store's exception escapes (#3136).
+    let pins = ctx.pin_unwind_owners(&[options.value], call.span);
+    let stored = ctx.store_operand_local(target, rest_index.value, PhpType::Int, Some(call.span));
+    ctx.unpin_unwind_owners(pins, call.span);
+    if !stored {
         return Err(BuiltinLoweringError::new(
             "getopt() parameter $rest_index must be a variable the lowering can store into",
         ));

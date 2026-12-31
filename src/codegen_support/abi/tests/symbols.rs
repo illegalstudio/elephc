@@ -10,25 +10,33 @@
 
 use super::*;
 
-/// Retiring a refcounted symbol keeps callback calls aligned on every supported target.
+/// Retiring a refcounted symbol publishes the replacement BEFORE releasing the previous
+/// occupant, so a destructor that throws or reenters the slot cannot leave it reading freed
+/// memory — the assignment completes first, as PHP does (#3136).
 #[test]
-fn test_refcounted_symbol_replacement_preserves_call_alignment() {
+fn test_refcounted_symbol_replacement_publishes_before_retire() {
     for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
         for ty in [PhpType::Mixed, PhpType::Object("stdClass".into()), PhpType::Array(Box::new(PhpType::Int))] {
             let target = Target::parse(name).unwrap();
             let mut emitter = Emitter::new(target);
             emit_store_result_to_symbol(&mut emitter, "_demo_symbol", &ty, true);
             let asm = emitter.output();
-            if target.arch == Arch::X86_64 {
-                assert!(!asm.contains("push ") && !asm.contains("pop "), "{name}: {ty:?}");
-                let save = asm.find("sub rsp, 16").unwrap();
-                let call = asm.find("call ").unwrap();
-                let restore = asm.find("add rsp, 16").unwrap();
-                assert!(save < call && call < restore, "{name}: {ty:?}");
+            let (publish, release, rethrow) = if target.arch == Arch::X86_64 {
+                (
+                    asm.find("mov QWORD PTR [rip + _demo_symbol], rax").expect("{name}: {ty:?}: publish store"),
+                    asm.find("call __rt_cleanup_preserve_exception").expect("{name}: {ty:?}: retire call"),
+                    asm.rfind("__rt_throw_current").expect("{name}: {ty:?}: rethrow branch"),
+                )
             } else {
-                assert!(asm.contains("str x0, [sp, #-16]!"), "{name}: {ty:?}");
-                assert!(asm.contains("ldr x0, [sp], #16"), "{name}: {ty:?}");
-            }
+                (
+                    asm.find("str x0, [x9]").expect("{name}: {ty:?}: publish store"),
+                    asm.find("bl __rt_cleanup_preserve_exception").expect("{name}: {ty:?}: retire call"),
+                    asm.rfind("__rt_throw_current").expect("{name}: {ty:?}: rethrow branch"),
+                )
+            };
+            assert!(publish < release, "{name}: {ty:?}: replacement must be published before the previous occupant is released");
+            assert!(release < rethrow, "{name}: {ty:?}: the destructor exception propagates only after the store");
+            assert!(!asm.contains("str x0, [sp, #-16]!"), "{name}: {ty:?}: no result spill needed once the store ran first");
         }
     }
 }

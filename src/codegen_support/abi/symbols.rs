@@ -22,7 +22,7 @@ use super::registers::{
     float_result_reg, int_result_reg, is_float_register, secondary_scratch_reg, string_result_regs,
     symbol_scratch_reg,
 };
-use super::values::{emit_decref_if_refcounted, emit_load_int_immediate};
+use super::values::{emit_branch_if_int_result_nonzero, emit_decref_preserving_exception, emit_load_int_immediate};
 
 /// Stores a local variable from its frame slot into a static/global symbol.
 /// Loads the value from `offset` relative to the frame pointer, then writes it
@@ -489,16 +489,16 @@ pub fn emit_load_symbol_to_result(emitter: &mut Emitter, symbol: &str, ty: &PhpT
 }
 
 /// Stores the current result registers into a static/global symbol.
-/// If `release_previous` is true, first loads the old symbol value and
-/// releases it: strings call `__rt_heap_free_safe`, refcounted types call
-/// `emit_decref_if_refcounted`.  Incoming results are preserved on the stack
-/// during the release call. Handles Float, Str (pointer + length pair),
-/// TaggedScalar (payload + tag pair), Void (null sentinel), and scalar/pointer types.
+/// Stores the current result registers into a static/global symbol, publishing the new value
+/// BEFORE retiring the previous occupant when `release_previous` is true: releasing a string,
+/// refcounted heap value, or callable can run a destructor that throws or reenters this same
+/// slot, and PHP completes the assignment first and then lets that exception propagate, so a
+/// retire-before-publish order would leave the slot reading freed memory when the destructor
+/// throws. Handles Float, Str (pointer + length pair), TaggedScalar (payload + tag pair),
+/// Void (null sentinel), and scalar/pointer types.
 ///
-/// `Callable` storage is delegated to `emit_store_callable_result_to_symbol`, which performs a
-/// publish-before-retire descriptor transfer instead of the retire-before-publish discipline used
-/// by strings and refcounted heap values, because releasing a callable descriptor can run
-/// captured-object destructors that throw or reenter the same slot.
+/// `Callable` storage is delegated to `emit_store_callable_result_to_symbol`, which uses the
+/// same publish-before-retire discipline with its own descriptor release helper.
 pub fn emit_store_result_to_symbol(
     emitter: &mut Emitter,
     symbol: &str,
@@ -510,36 +510,12 @@ pub fn emit_store_result_to_symbol(
         emit_store_callable_result_to_symbol(emitter, symbol, release_previous);
         return;
     }
-    if release_previous {
-        if matches!(ty, PhpType::Str) {
-            let (ptr_reg, len_reg) = string_result_regs(emitter);
-            match emitter.target.arch {
-                Arch::AArch64 => {
-                    emitter.instruction("stp x1, x2, [sp, #-16]!");             // preserve the incoming string result while releasing the previous symbol payload
-                }
-                Arch::X86_64 => {
-                    emitter.instruction(&format!("push {}", ptr_reg));          // preserve the incoming string pointer result while releasing the previous symbol payload
-                    emitter.instruction(&format!("push {}", len_reg));          // preserve the incoming string length result while releasing the previous symbol payload
-                }
-            }
-            emit_load_symbol_to_reg(emitter, int_result_reg(emitter), symbol, 0);
-            emit_call_label(emitter, "__rt_heap_free_safe"); // release the previous string allocation before overwriting the symbol slot
-            match emitter.target.arch {
-                Arch::AArch64 => {
-                    emitter.instruction("ldp x1, x2, [sp], #16");               // restore the incoming string result after the release helper call
-                }
-                Arch::X86_64 => {
-                    emitter.instruction(&format!("pop {}", len_reg));           // restore the incoming string length result after the release helper call
-                    emitter.instruction(&format!("pop {}", ptr_reg));           // restore the incoming string pointer result after the release helper call
-                }
-            }
-        } else if ty.is_refcounted() {
-            let result = int_result_reg(emitter);
-            emit_push_reg(emitter, result);
-            emit_load_symbol_to_reg(emitter, int_result_reg(emitter), symbol, 0);
-            emit_decref_if_refcounted(emitter, &ty);
-            emit_pop_reg(emitter, result);
-        }
+    // Capture the previous occupant before the slot is overwritten; it is retired only after
+    // the replacement is published below.
+    let retire_previous = release_previous && (matches!(ty, PhpType::Str) || ty.is_refcounted());
+    let previous_reg = secondary_scratch_reg(emitter);
+    if retire_previous {
+        emit_load_symbol_to_reg(emitter, previous_reg, symbol, 0); // capture the previous occupant before the slot is overwritten
     }
 
     match ty {
@@ -569,6 +545,17 @@ pub fn emit_store_result_to_symbol(
         _ => {
             emit_store_reg_to_symbol(emitter, int_result_reg(emitter), symbol, 0);
             // store the scalar or pointer-like result into symbol storage
+        }
+    }
+
+    if retire_previous {
+        // -- retire the previous occupant only after its replacement is published --
+        emit_reg_move(emitter, int_result_reg(emitter), previous_reg); // move the captured previous value into the release argument register
+        if matches!(ty, PhpType::Str) {
+            emit_call_label(emitter, "__rt_heap_free_safe"); // strings have no destructor, a plain safe free suffices
+        } else {
+            emit_decref_preserving_exception(emitter, &ty); // contain a throwing destructor, report it in the result register
+            emit_branch_if_int_result_nonzero(emitter, "__rt_throw_current"); // propagate the destructor's exception only after the store completed
         }
     }
 }
