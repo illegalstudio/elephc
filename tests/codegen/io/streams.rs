@@ -8450,6 +8450,25 @@ var_dump(opendir("/nonexistent/path/elephc-xyz") === false);
     assert_eq!(out, "bool(true)\n");
 }
 
+/// Verifies readdir(), rewinddir() and closedir() refuse a closed directory handle with a
+/// catchable TypeError, like PHP 8.5 (#3201).
+#[test]
+fn test_dir_functions_refuse_a_closed_handle() {
+    let out = compile_and_run(
+        r#"<?php
+$h = opendir(".");
+closedir($h);
+try { readdir($h); echo "read\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { rewinddir($h); echo "rewound\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { closedir($h); echo "closed\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    let expected = "readdir(): Argument #1 ($dir_handle) must be an open stream resource\n\
+                    rewinddir(): Argument #1 ($dir_handle) must be an open stream resource\n\
+                    closedir(): Argument #1 ($dir_handle) must be an open stream resource\n";
+    assert_eq!(out, expected);
+}
+
 /// Verifies compiled PHP output for readdir returns false at end of directory.
 #[test]
 fn test_readdir_returns_false_at_end_of_directory() {

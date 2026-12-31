@@ -216,6 +216,33 @@ pub(super) fn emit_unbox_stream_or_type_error(
     emit_stream_type_error_and_exit(ctx, &label, len);
     ctx.emitter.label(&ok_label);
     emit_unboxed_payload_to_result(ctx);
+    // -- a negative payload is the release sentinel a closer stamped: the handle is closed,
+    //    and php-src's PHP_Z_PARAM_STREAM refuses it with a catchable TypeError (#3201) --
+    let closed_label = ctx.next_label("stream_resource_closed");
+    let open_label = ctx.next_label("stream_resource_open");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #0");                              // a negative unboxed payload marks a closed resource
+            ctx.emitter.instruction(&format!("b.ge {open_label}"));
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rax, rax");                           // a negative unboxed payload marks a closed resource
+            ctx.emitter.instruction(&format!("jns {open_label}"));
+        }
+    }
+    ctx.emitter.label(&closed_label);
+    let parameter = match function_name {
+        "pclose" => "handle",
+        "readdir" | "rewinddir" | "closedir" => "dir_handle",
+        _ => "stream",
+    };
+    super::super::exceptions::emit_type_error(
+        ctx,
+        &format!(
+            "{function_name}(): Argument #1 (${parameter}) must be an open stream resource"
+        ),
+    );
+    ctx.emitter.label(&open_label);
 }
 
 /// Moves an unboxed resource's low payload word into the integer result register.
