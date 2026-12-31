@@ -31,6 +31,9 @@ fn execute_program_dispatches_user_stream_wrapper_file_io() {
     }
     public function stream_write($data): int {
         echo "W(" . $data . ")";
+        if ($data === "fail") { return -1; }
+        if ($data === "stop") { return 0; }
+        if ($data === "retry") { return 2; }
         return strlen($data);
     }
     public function stream_eof(): bool {
@@ -46,6 +49,10 @@ $lines = file("fio://read");
 echo count($lines) === 2 && $lines[0] === "aa\n" && $lines[1] === "bb" ? "file" : "bad"; echo ":";
 echo readfile("fio://read") === 5 ? "readfile" : "bad"; echo ":";
 echo file_put_contents("fio://write", "xyz") === 3 ? "put" : "bad";
+echo file_put_contents("fio://write", "fail") === false ? "failed" : "bad";
+echo file_put_contents("fio://write", "stop") === false ? "stopped" : "bad";
+echo file_put_contents("fio://write", "retry") === 5 ? "retried" : "bad";
+echo file_put_contents("fio://write", "") === 0 ? "empty" : "bad";
 return true;"#,
     )
     .expect("parse eval fragment");
@@ -56,7 +63,40 @@ return true;"#,
 
     assert_eq!(
         values.output,
-        "O(r)Cfgc:O(r)Cfile:O(r)aa\nbbCreadfile:O(w)W(xyz)Cput"
+        "O(r)Cfgc:O(r)Cfile:O(r)aa\nbbCreadfile:O(w)W(xyz)Cput\
+         O(w)W(fail)CfailedO(w)W(stop)CstoppedO(w)W(retry)W(try)CretriedO(w)Cempty"
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
+/// A thrown write skips stream_close. Both throwing hooks release the temporary stream.
+#[test]
+fn file_put_contents_closes_wrapper_after_a_throw() {
+    let program = parse_fragment(
+        br#"class ShortWriter {
+    public function stream_open($path, $mode, $options, &$opened_path): bool { return true; }
+    public function stream_write($data): int {
+        if ($data === "retry") { return 2; }
+        if ($data === "ok") { return 2; }
+        throw new Exception($data);
+    }
+    public function stream_close(): void { throw new Exception("close"); }
+}
+stream_wrapper_register("fio", "ShortWriter");
+foreach (["first", "retry", "ok"] as $data) {
+    try { file_put_contents("fio://write", $data); }
+    catch (Exception $e) { echo $e->getMessage(); }
+}"#,
+    )
+    .expect("parse eval fragment");
+    let mut context = ElephcEvalContext::new();
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    execute_program_with_context(&mut context, &program, &mut scope, &mut values)
+        .expect("catch wrapper exceptions");
+
+    let entries = context.stream_resources().resource_entries();
+    assert_eq!(entries.iter().filter(|(_, kind)| *kind == "stream").count(), 0);
+    assert_eq!(values.output, "firsttryclose");
 }

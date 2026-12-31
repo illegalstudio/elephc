@@ -64,6 +64,19 @@ function dump_file(): int {
     );
 }
 
+/// Verifies `file_put_contents()` returning `false` is incompatible with declared `int` return type.
+#[test]
+fn test_error_file_put_contents_false_return_rejects_int_return_type() {
+    expect_error(
+        r#"<?php
+function write_file(): int {
+    return file_put_contents("file", "x");
+}
+"#,
+        "Function 'write_file' return type expects int, got int|false",
+    );
+}
+
 /// Verifies `file_put_contents()` rejects one argument (requires 2) with arity error.
 ///
 /// The wording moved with the signature: `$flags` was added in issue #506, so the accepted

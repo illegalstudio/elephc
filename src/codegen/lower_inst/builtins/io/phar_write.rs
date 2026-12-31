@@ -12,8 +12,7 @@ use super::*;
 /// Lowers `file_put_contents(path, data, flags = 0)` through the target-aware runtime writer.
 ///
 /// The optional `$flags` reaches `__rt_file_put_contents_flagged`, which honours `FILE_APPEND`
-/// and `LOCK_EX`. Without it the call keeps the original two-argument entry point, so every
-/// existing write lowers to exactly the instructions it did before (issue #506).
+/// and `LOCK_EX`. All writers return a raw count or a negative error to the PHP boundary.
 ///
 /// A phar destination rejects `$flags` rather than dropping it: a phar write replaces one entry
 /// in an archive that is rebuilt wholesale, so there is nothing for `FILE_APPEND` to append to
@@ -22,6 +21,13 @@ pub(crate) fn lower_file_put_contents(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
+    emit_file_put_contents_result(ctx, inst)?;
+    box_negative_int_or_false_result(ctx, "file_put_contents");
+    store_if_result(ctx, inst)
+}
+
+/// Leaves the signed write result in the target's integer result register.
+fn emit_file_put_contents_result(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::super::ensure_arg_count_between(inst, "file_put_contents", 2, 3)?;
     let path = expect_operand(inst, 0)?;
     let data = expect_operand(inst, 1)?;
@@ -40,7 +46,7 @@ pub(crate) fn lower_file_put_contents(
                         .to_string(),
                 ));
             }
-            return lower_literal_phar_file_put_contents(ctx, inst, path_literal, data);
+            return lower_literal_phar_file_put_contents(ctx, path_literal, data);
         }
     }
     let helper = match (path_literal.is_none(), flags.is_some()) {
@@ -56,16 +62,14 @@ pub(crate) fn lower_file_put_contents(
         (false, false) => "__rt_file_put_contents",
     };
     match ctx.emitter.target.arch {
-        Arch::AArch64 => lower_file_put_contents_arm64(ctx, path, data, flags, helper)?,
-        Arch::X86_64 => lower_file_put_contents_x86_64(ctx, path, data, flags, helper)?,
+        Arch::AArch64 => lower_file_put_contents_arm64(ctx, path, data, flags, helper),
+        Arch::X86_64 => lower_file_put_contents_x86_64(ctx, path, data, flags, helper),
     }
-    store_if_result(ctx, inst)
 }
 
 /// Lowers one-shot `file_put_contents("phar://archive/entry", data)`.
-pub(super) fn lower_literal_phar_file_put_contents(
+fn lower_literal_phar_file_put_contents(
     ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
     path: &str,
     data: ValueId,
 ) -> Result<()> {
@@ -78,7 +82,7 @@ pub(super) fn lower_literal_phar_file_put_contents(
                 ctx.emitter.instruction("mov rax, -1");                         // unresolved phar write target returns failure
             }
         }
-        return store_if_result(ctx, inst);
+        return Ok(());
     }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -115,7 +119,7 @@ pub(super) fn lower_literal_phar_file_put_contents(
             ctx.emitter.instruction("mov rax, rcx");                            // return the file_put_contents result
         }
     }
-    store_if_result(ctx, inst)
+    Ok(())
 }
 
 /// Lowers the compiler-internal native PHAR compression-control helper.

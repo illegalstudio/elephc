@@ -25,8 +25,7 @@
 //! - `rows()` calls a data provider inside a `try`: a provider that throws (or returns a
 //!   non-array) is reported as an ERROR for that test, whatever `--filter` says (the filter
 //!   may name one of its data sets, which no longer exist), and the suite continues.
-//! - A JUnit report that cannot be written (a short write counts, since this compiler's
-//!   `file_put_contents()` returns -1 rather than false, journal task 1548b060) is reported
+//! - A JUnit report that cannot be written (a short write counts) is reported
 //!   on stderr and fails the run. `xmlEscape` replaces the C0 controls XML 1.0 forbids and,
 //!   in `scrubUtf8`, every byte that is not valid UTF-8 (overlong forms, surrogates and
 //!   U+FFFE/U+FFFF included) with `?`: `htmlspecialchars()` here ignores `ENT_SUBSTITUTE`

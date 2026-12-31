@@ -141,7 +141,10 @@ pub fn emit_file_put_contents(emitter: &mut Emitter) {
     emit_raw_file_error_errno(emitter);
     emitter.instruction("mov x0, #-1");                                         // file_put_contents()'s failure result
     emitter.label("__rt_fpc_wrote");
-    emitter.instruction("str x0, [sp, #32]");                                   // save bytes written
+    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the requested byte count
+    emitter.instruction("cmp x0, x9");                                          // did the whole payload reach the file?
+    emitter.instruction("csinv x0, x0, xzr, eq");                               // a short write also reports -1
+    emitter.instruction("str x0, [sp, #32]");                                   // save the result across close
 
     // -- close the file --
     emitter.instruction("ldr x0, [sp, #8]");                                    // reload fd
@@ -265,12 +268,15 @@ fn emit_file_put_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // pass the source data pointer as the second libc write() argument
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // pass the source data length as the third libc write() argument
     emitter.instruction("call write");                                          // write the requested bytes into the opened destination file
-    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the number of written bytes for the final return value
+    emitter.instruction("cmp rax, QWORD PTR [rbp - 16]");                       // did the whole payload reach the file?
+    emitter.instruction("mov rcx, -1");                                         // failure result for an incomplete write
+    emitter.instruction("cmovne rax, rcx");                                     // keep the count only for a complete write
+    emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the result across close
 
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // pass the file descriptor as the first libc close() argument
     emitter.instruction("call close");                                          // close the destination file after the write completes
 
-    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the number of bytes reported by libc write()
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // return the complete count or -1
     emitter.instruction("jmp __rt_fpc_return_linux_x86_64");                    // skip the lock-failure exit
 
     emitter.label("__rt_fpc_lock_failed_linux_x86_64");
@@ -320,6 +326,20 @@ mod tests {
                 asm.contains(write_check),
                 "{platform:?}: a failed write is reported as -1, not as a byte count"
             );
+        }
+    }
+
+    /// A successful syscall can still have written fewer bytes than requested.
+    #[test]
+    fn test_file_put_contents_rejects_short_writes() {
+        for (arch, compare, reject) in [
+            (Arch::AArch64, "cmp x0, x9", "csinv x0, x0, xzr, eq"),
+            (Arch::X86_64, "cmp rax, QWORD PTR [rbp - 16]", "cmovne rax, rcx"),
+        ] {
+            let mut emitter = Emitter::new(Target::new(Platform::Linux, arch));
+            emit_file_put_contents(&mut emitter);
+            let asm = emitter.output();
+            assert!(asm.split_once(compare).unwrap().1.contains(reject), "{arch:?}: {asm}");
         }
     }
 

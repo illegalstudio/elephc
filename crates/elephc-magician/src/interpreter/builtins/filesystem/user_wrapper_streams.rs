@@ -73,13 +73,25 @@ pub(in crate::interpreter) fn eval_user_wrapper_fclose_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    close_user_wrapper_stream(id, true, context, values)?
+        .map(|closed| values.bool_value(closed))
+        .transpose()
+}
+
+/// Removes the stream and releases its wrapper even when the close hook is skipped or throws.
+pub(super) fn close_user_wrapper_stream(
+    id: i64,
+    call_hook: bool,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<bool>, EvalStatus> {
     let Some(info) = context.stream_resources().user_wrapper_stream_info(id) else {
         return Ok(None);
     };
-    if let Some((declaring_class, stream_close)) =
-        eval_user_wrapper_method(&info.class_name, "stream_close", context)
+    let hook = if let Some((declaring_class, stream_close)) =
+        eval_user_wrapper_method(&info.class_name, "stream_close", context).filter(|_| call_hook)
     {
-        let result = eval_dynamic_method_with_owned_values(
+        eval_dynamic_method_with_owned_values(
             &declaring_class,
             &info.class_name,
             &stream_close,
@@ -87,12 +99,15 @@ pub(in crate::interpreter) fn eval_user_wrapper_fclose_result(
             Vec::new(),
             context,
             values,
-        )?;
-        values.release(result)?;
-    }
+        )
+        .and_then(|result| values.release(result))
+    } else {
+        Ok(())
+    };
     let closed = context.stream_resources_mut().close(id);
-    values.release(info.object)?;
-    values.bool_value(closed).map(Some)
+    let released = values.release(info.object);
+    hook.and(released)?;
+    Ok(Some(closed))
 }
 
 /// Dispatches `fread()` or `fgetc()` to a wrapper object's `stream_read()`.
@@ -301,7 +316,7 @@ pub(in crate::interpreter) fn eval_user_wrapper_read_bytes(
 }
 
 /// Writes one byte slice to a userspace-wrapper stream.
-fn eval_user_wrapper_write_bytes(
+pub(super) fn eval_user_wrapper_write_bytes(
     id: i64,
     data: &[u8],
     context: &mut ElephcEvalContext,

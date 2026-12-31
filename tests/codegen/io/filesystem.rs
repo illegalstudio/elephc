@@ -505,11 +505,13 @@ fn test_file_put_contents_into_a_missing_directory_fails_without_writing() {
 $literal = file_put_contents("elephc-missing-dir-xyz/out.txt", "SECRET-PAYLOAD-1");
 $dir = "elephc-missing-dir-" . strlen("xyz");
 $dynamic = file_put_contents($dir . "/out.txt", "SECRET-PAYLOAD-2");
-echo ($literal === strlen("SECRET-PAYLOAD-1") ? "wrote" : "failed"), "\n";
-echo ($dynamic === strlen("SECRET-PAYLOAD-2") ? "wrote" : "failed"), "\n";
+var_dump($literal);
+var_dump($dynamic === false);
+var_dump(@file_put_contents("unknown-scheme://example", "x"));
+var_dump(file_put_contents("empty.txt", ""));
 "#,
     );
-    assert_eq!(out.stdout, "failed\nfailed\n", "stderr: {}", out.stderr);
+    assert_eq!(out.stdout, "bool(false)\nbool(true)\nbool(false)\nint(0)\n", "stderr: {}", out.stderr);
     assert!(
         !out.stderr.contains("SECRET-PAYLOAD"),
         "the payload must not reach another descriptor: {}",

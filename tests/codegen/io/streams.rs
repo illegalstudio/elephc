@@ -2402,8 +2402,7 @@ echo file_get_contents("phar://" . $archive . "/note.txt");
 /// write URLs and reads are: `./n.txt`, `q.txt/`, `a.ini?x`, `//x.txt` and `sub/../f.txt` store
 /// `n.txt`, `q.txt`, `a.ini`, `x.txt` and `f.txt`, and `s*t.txt` is refused, so runtime reads
 /// of php's names find them (the literal write used to store the name as written). The output
-/// is php 8.5.10's with `phar.readonly=0`, except the refused `file_put_contents()`, which php
-/// answers `false` and elephc `-1`, as it does for every failed write (#3006).
+/// is php 8.5.10's with `phar.readonly=0`.
 #[test]
 fn test_literal_phar_writes_store_php_entry_names() {
     let out = compile_and_run(
@@ -2431,7 +2430,7 @@ echo implode(",", $names), "\n";
     );
     assert_eq!(
         out,
-        "int(1)\nint(1)\nint(1)\nint(1)\nint(-1)\nbool(false)\nn.txt = 'N'\nq.txt = 'Q'\n\
+        "int(1)\nint(1)\nint(1)\nint(1)\nbool(false)\nbool(false)\nn.txt = 'N'\nq.txt = 'Q'\n\
          a.ini = 'A'\nx.txt = 'X'\nf.txt = 'F'\n./n.txt = 'N'\ns*t.txt = false\n\
          a.ini,f.txt,n.txt,q.txt,x.txt\n"
     );
@@ -2957,7 +2956,7 @@ unlink("short.zip");
 /// `unset($p["dir"])` remove it, and a `phar://` write onto it, named with or without the `/`,
 /// fails and leaves it. elephc answered the delete and the unset without removing the stored
 /// `dir/`, and added a file beside the directory on a write. The archives are written by the
-/// program; the output is php 8.5.10's, with a refused write compared to 0 (#3006).
+/// program; the output is php 8.5.10's.
 #[test]
 fn test_phar_directory_records_delete_and_refuse_writes_as_php_does() {
     let out = compile_and_run(
@@ -2998,7 +2997,7 @@ function data_state(string $file): string {
     return count($p) . (isset($p["empty"]) ? " empty" : " no empty");
 }
 function written(string $url): string {
-    return @file_put_contents($url, "X") > 0 ? "written" : "refused";
+    return @file_put_contents($url, "X") === false ? "refused" : "written";
 }
 $native = native_phar(["a.ini" => "k=1\n", "dir/" => ""]);
 file_put_contents("d.phar", $native);
@@ -3034,7 +3033,7 @@ foreach (["d.phar", "u.phar", "w.phar", "w.zip"] as $file) {
 /// which the parsed entry list leaves out, became a file. The directories are checked with
 /// `offsetExists()`, as `is_dir()` does not answer `phar://` paths yet (#2964) and a tar
 /// listing leaves directories out (#3002). The output is
-/// php 8.5.10's, with a refused write compared to 0 (#3006).
+/// php 8.5.10's.
 #[test]
 fn test_literal_phar_writes_onto_directories_fail_as_php_does() {
     let out = compile_and_run(
@@ -3079,8 +3078,8 @@ function tar_record(string $name, string $type, string $contents): string {
     $padding = (512 - strlen($contents) % 512) % 512;
     return $header . $contents . str_repeat("\0", $padding);
 }
-function written(int $result): string {
-    return $result > 0 ? "written" : "refused";
+function written(int|false $result): string {
+    return $result === false ? "refused" : "written";
 }
 function opened($stream): string {
     return $stream === false ? "refused" : "opened";
