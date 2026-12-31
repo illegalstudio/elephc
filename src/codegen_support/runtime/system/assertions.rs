@@ -160,6 +160,9 @@ pub(crate) fn emit_assertions_data(out: &mut String, target: crate::codegen_supp
     }
     out.push_str(&comm_directive("_assert_texts", 16 * ASSERT_DIRECTIVES.len(), target));
     out.push_str(&comm_directive("_assert_callback", 8, target));
+    // The descriptor `call_callback` retains while the callback runs; `__rt_assert_reset`
+    // releases it when a web request ends under an `exit()` inside the callback.
+    out.push_str(&comm_directive("_assert_callback_in_flight", 8, target));
     out.push_str(&comm_directive("_assert_bindings", BINDING_BYTES * 2, target));
     out.push_str(&comm_directive("_assert_callback_pending", 8, target));
     out.push_str(&comm_directive("_assert_deferred_throw", 8, target));
@@ -349,6 +352,14 @@ fn emit_reset(emitter: &mut Emitter) {
     a.bri(Cond::Eq, ret, 0, "unbind");
     a.call("__rt_decref_mixed");
     a.label("unbind");
+    a.note("-- a callback still in flight (exit() inside it unwound past its call) goes too --");
+    a.symbol(t1, "_assert_callback_in_flight");
+    a.load_word(ret, t1, 0);
+    a.li(t0, 0);
+    a.store_word(t0, t1, 0);
+    a.bri(Cond::Eq, ret, 0, "in_flight_cleared");
+    a.call("__rt_callable_descriptor_release");
+    a.label("in_flight_cleared");
     drop_current_binding(&mut a);
     a.note("-- a deferred exception no binding settled goes with the program or request --");
     a.symbol(t1, "_assert_deferred_throw");
@@ -1048,9 +1059,11 @@ fn call_callback(a: &mut Asm<'_>) {
     a.store(t0, A_DESCRIPTOR);
     a.load_word(t0, t1, BINDING_SCOPE);
     a.store(t0, A_SCOPE);
-    a.note("-- the call owns a retained descriptor: the callback may install another one --");
+    a.note("-- the call borrows a retained descriptor: the callback may install another one --");
     a.load(ret, A_DESCRIPTOR);
     a.call("__rt_incref");
+    a.symbol(t1, "_assert_callback_in_flight");
+    a.store_word(ret, t1, 0);
     for (symbol, slot) in diagnostic_site {
         a.symbol(t1, symbol);
         a.load_word(t0, t1, 0);
@@ -1072,6 +1085,14 @@ fn call_callback(a: &mut Asm<'_>) {
         a.symbol(t1, symbol);
         a.store_word(t0, t1, 0);
     }
+    a.note("-- the call borrowed the descriptor: release the retained owner, and leave the --");
+    a.note("-- in-flight slot empty so __rt_assert_reset cannot release it a second time --");
+    a.symbol(t1, "_assert_callback_in_flight");
+    a.load_word(ret, t1, 0);
+    a.li(t0, 0);
+    a.store_word(t0, t1, 0);
+    a.bri(Cond::Eq, ret, 0, "callback_done");
+    a.call("__rt_callable_descriptor_release");
     a.jmp("callback_done");
 
     a.label("callback_invalid");
@@ -1695,8 +1716,10 @@ fn emit_callback_bindings(emitter: &mut Emitter) {
 }
 
 /// Emits `__rt_assert_callback_call(descriptor, arguments, scope)`, which calls the callback
-/// below its own exception boundary: it consumes the descriptor owner and the boxed argument
-/// array, discards the result, and answers 0, or 2 with the throwable left in `_exc_value`.
+/// below its own exception boundary: it borrows the descriptor (the caller's `_assert_callback_in_flight`
+/// slot owns the retained reference, released by the caller or by `__rt_assert_reset` when an
+/// `exit()` unwinds past the call) and consumes the boxed argument array, discards the result,
+/// and answers 0, or 2 with the throwable left in `_exc_value`.
 fn emit_callback_call(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: assertion callback call ---");
@@ -1707,17 +1730,17 @@ fn emit_callback_call(emitter: &mut Emitter) {
 fn callback_call_body(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
-            emitter.instruction("ldr x0, [sp, #224]");                          // the retained descriptor, consumed by the call
+            emitter.instruction("ldr x0, [sp, #224]");                          // the retained descriptor, borrowed by the call
             emitter.instruction("ldr x1, [sp, #232]");                          // the boxed argument array, consumed by the call
             emitter.instruction("ldr x2, [sp, #240]");                          // the scope word of the site that bound the callback
-            emitter.instruction("bl __rt_callable_invoke_owned_descriptor_args"); // call the callback as call_user_function() does
+            emitter.instruction("bl __rt_callable_invoke_owned_args");          // call the callback as call_user_function() does
             emitter.instruction("bl __rt_decref_mixed");                        // php-src discards the callback's return value
         }
         Arch::X86_64 => {
-            emitter.instruction("mov rdi, QWORD PTR [rsp + 224]");              // the retained descriptor, consumed by the call
+            emitter.instruction("mov rdi, QWORD PTR [rsp + 224]");              // the retained descriptor, borrowed by the call
             emitter.instruction("mov rsi, QWORD PTR [rsp + 232]");              // the boxed argument array, consumed by the call
             emitter.instruction("mov rdx, QWORD PTR [rsp + 240]");              // the scope word of the site that bound the callback
-            emitter.instruction("call __rt_callable_invoke_owned_descriptor_args"); // call the callback as call_user_function() does
+            emitter.instruction("call __rt_callable_invoke_owned_args");        // call the callback as call_user_function() does
             emitter.instruction("call __rt_decref_mixed");                      // php-src discards the callback's return value
         }
     }
