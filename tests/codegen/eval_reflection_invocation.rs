@@ -201,3 +201,21 @@ unset($parameter);
 "#);
     assert_eq!(out, r#"argument|argument|a:1:{s:4:"name";s:8:"argument";}"#);
 }
+
+/// `ReflectionClass::newInstance()` / `newInstanceArgs()` forward their arguments and run the
+/// constructor even when the call is not lowered at the call site (nullable `?->` receiver,
+/// eval) (#3216).
+#[test]
+fn test_reflection_new_instance_forwards_args_and_runs_constructor_indirectly() {
+    let out = compile_and_run(
+        r#"<?php
+class K {
+    public function __construct(public int $a = 7) { echo "constructor ran\n"; }
+}
+$reflection = $argc > 5 ? null : new ReflectionClass("K");
+var_dump($reflection?->newInstance(5)->a);
+var_dump((new ReflectionClass("K"))->newInstanceArgs([9])->a);
+"#,
+    );
+    assert_eq!(out, "constructor ran\nint(5)\nconstructor ran\nint(9)\n");
+}
