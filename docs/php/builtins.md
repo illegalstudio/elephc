@@ -491,6 +491,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`filter_var_array()`](./builtins/filter/filter_var_array.md) | `(array $array, array|int $options = FILTER_DEFAULT, bool $add_empty = true): array|false|null` | `array|false|null` | ✓ | ✓ |
 | [`closedir()`](./builtins/io/closedir.md) | `(resource $dir_handle): void` | `void` | ✓ | ✓ |
 | [`debug_zval_dump()`](./builtins/io/debug_zval_dump.md) | `(mixed $value, ...$values): void` | `void` | ✓ | - |
+| [`dir()`](./builtins/io/dir.md) | `(string $directory, mixed $context = null): Directory|false` | `Directory|false` | ✓ | ✓ |
 | [`diskfreespace()`](./builtins/io/diskfreespace.md) | `(string $directory): mixed` | `mixed` | ✓ | ✓ |
 | [`fclose()`](./builtins/io/fclose.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
 | [`fdatasync()`](./builtins/io/fdatasync.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
@@ -1097,7 +1098,11 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`tanh()`](./builtins/math/tanh.md) | `(float $num): float` | `float` | ✓ | ✓ |
 | [`assert()`](./builtins/misc/assert.md) | `(mixed $assertion, Throwable|string|null $description = null): bool` | `bool` | ✓ | ✓ |
 | [`assert_options()`](./builtins/misc/assert_options.md) | `(int $option, mixed $value = null): mixed` | `mixed` | ✓ | ✓ |
+| [`chroot()`](./builtins/misc/chroot.md) | `(string $directory): bool` | `bool` | ✓ | ✓ |
+| [`cli_get_process_title()`](./builtins/misc/cli_get_process_title.md) | `(): ?string` | `?string` | ✓ | ✓ |
+| [`cli_set_process_title()`](./builtins/misc/cli_set_process_title.md) | `(string $title): bool` | `bool` | ✓ | ✓ |
 | [`clone()`](./builtins/misc/clone.md) | `(object $object, array $withProperties = []): object` | `object` | ✓ | ✓ |
+| [`closelog()`](./builtins/misc/closelog.md) | `(): true` | `true` | ✓ | ✓ |
 | [`constant()`](./builtins/misc/constant.md) | `(string $name): mixed` | `mixed` | ✓ | ✓ |
 | [`debug_backtrace()`](./builtins/misc/debug_backtrace.md) | `(int $options = 1, int $limit = 0): array` | `array` | ✓ | ✓ |
 | [`debug_print_backtrace()`](./builtins/misc/debug_print_backtrace.md) | `(int $options = 0, int $limit = 0): void` | `void` | ✓ | ✓ |
@@ -1156,6 +1161,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`opcache_is_script_cached_in_file_cache()`](./builtins/misc/opcache_is_script_cached_in_file_cache.md) | `(mixed $filename): bool` | `bool` | ✓ | ✓ |
 | [`opcache_jit_blacklist()`](./builtins/misc/opcache_jit_blacklist.md) | `(mixed $closure): void` | `void` | ✓ | ✓ |
 | [`opcache_reset()`](./builtins/misc/opcache_reset.md) | `(): bool` | `bool` | ✓ | ✓ |
+| [`openlog()`](./builtins/misc/openlog.md) | `(string $prefix, int $flags, int $facility): true` | `true` | ✓ | ✓ |
 | [`pcntl_alarm()`](./builtins/misc/pcntl_alarm.md) | `(int $seconds): int` | `int` | ✓ | ✓ |
 | [`pcntl_async_signals()`](./builtins/misc/pcntl_async_signals.md) | `(bool $enable = null): bool` | `bool` | ✓ | ✓ |
 | [`pcntl_daemon()`](./builtins/misc/pcntl_daemon.md) | `(bool $no_chdir = false, bool $no_close = false): bool` | `bool` | ✓ | ✓ |
@@ -1220,6 +1226,7 @@ Browse by category: [Array](./builtins/array.md) · [Buffer](./builtins/buffer.m
 | [`set_exception_handler()`](./builtins/misc/set_exception_handler.md) | `(mixed $callback): mixed` | `mixed` | ✓ | ✓ |
 | [`show_source()`](./builtins/misc/show_source.md) | `(string $filename, bool $return = false): string|bool` | `string|bool` | ✓ | ✓ |
 | [`sys_getloadavg()`](./builtins/misc/sys_getloadavg.md) | `(): array|false` | `array|false` | ✓ | ✓ |
+| [`syslog()`](./builtins/misc/syslog.md) | `(int $priority, string $message): true` | `true` | ✓ | ✓ |
 | [`time_nanosleep()`](./builtins/misc/time_nanosleep.md) | `(int $seconds, int $nanoseconds): array|bool` | `array|bool` | ✓ | ✓ |
 | [`time_sleep_until()`](./builtins/misc/time_sleep_until.md) | `(float $timestamp): bool` | `bool` | ✓ | ✓ |
 | [`trigger_error()`](./builtins/misc/trigger_error.md) | `(string $message, int $error_level = E_USER_NOTICE): bool` | `bool` | ✓ | ✓ |

@@ -430,6 +430,42 @@ echo "response-alive";
     );
 }
 
+/// Under `--web` the browscap file loads once in the master, before the workers fork, and a
+/// `get_browser()` without an agent reads the current request's `User-Agent` header in any
+/// spelling `$_SERVER` files as `HTTP_USER_AGENT`, the last one winning as under `php -S`; a
+/// request without one warns and answers false. Every request sends more headers after the
+/// agent (`http_request` ends with `Content-Length`), so the agent must survive the later
+/// header lookups.
+#[test]
+fn web_get_browser_reads_the_request_user_agent() {
+    let dir = make_test_dir("web_get_browser");
+    let ini = dir.join("browscap.ini");
+    fs::write(&ini, "[exact agent]\nBrowser=Exact\n[Firefox*]\nBrowser=Firefox\n").unwrap();
+    let source = r#"<?php
+$b = get_browser(null, true);
+echo $b === false ? "false" : $b["browser"];
+"#;
+    let setting = format!("browscap={}", ini.display());
+    let bin = compile_web_with_flags(&dir, source, "app", &["--ini", &setting]);
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let mut server = spawn_server(&bin, &addr, "1");
+    let exact = http_request(&addr, "GET", "/", &[("User-Agent", "Exact Agent"), ("X-After", "b")], "");
+    let lower = http_request(&addr, "GET", "/", &[("user_agent", "Firefox/120.0")], "");
+    let both = http_request(&addr, "GET", "/", &[("user_agent", "Firefox/120.0"), ("User-Agent", "Exact Agent")], "");
+    let missing = http_get(&addr, "/");
+    let _ = server.kill();
+    let _ = server.wait();
+
+    assert!(exact.ends_with("Exact"), "exact response: {exact:?}");
+    assert!(lower.ends_with("Firefox"), "lower-case response: {lower:?}");
+    assert!(both.ends_with("Exact"), "last-spelling response: {both:?}");
+    assert!(
+        missing.contains("HTTP_USER_AGENT variable is not set") && missing.ends_with("false"),
+        "missing response: {missing:?}"
+    );
+}
+
 /// Verifies a session handler that cannot produce a non-empty identifier makes
 /// `session_start()` fail closed without entering the ACTIVE state.
 #[test]
@@ -2823,9 +2859,9 @@ echo implode('#', $parts);"#;
     let shared_count = core_ini::DIRECTIVES.len() + mbstring_ini::DIRECTIVES.len();
     // The dynamic `memory_limit`, `include_path` and `max_execution_time` Core rows join the
     // static shared rows, and so do the six assertion directives (`zend.assertions` and the
-    // five `assert.*` of `standard`) and the five `highlight.*` directives of Core;
-    // `zend.assertions` sorts last.
-    let all_count = 33 + 54 + shared_count + 3 + 6 + 5;
+    // five `assert.*` of `standard`), the five `highlight.*` directives of Core and Core's
+    // `browscap`; `zend.assertions` sorts last.
+    let all_count = 33 + 54 + shared_count + 3 + 6 + 5 + 1;
     let first_shared_key = core_ini::DIRECTIVES.iter().chain(mbstring_ini::DIRECTIVES.iter())
         .map(|directive| directive.name).min().expect("shared INI catalog");
     let expected = format!("1440,PHPSESSID,,files,nocache,180,0,/,,,,1,,1,1,,1,100,32,4,,php,\

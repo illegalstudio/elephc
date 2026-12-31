@@ -79,7 +79,9 @@ pub(crate) use strings::{UNPACK_BAD_FORMAT, UNPACK_BAD_OFFSET, UNPACK_OK};
 pub(crate) use strings::MB_STRIPOS_BAD_OFFSET;
 mod system;
 /// The data word `getopt()` leaves its `$rest_index` in.
-pub(crate) use system::GETOPT_REST_INDEX;
+pub(crate) use system::{
+    getopt_settle_input_regs, GETOPT_DEFERRED_THROW, GETOPT_LONG_OPTIONS, GETOPT_REST_INDEX,
+};
 /// The selectors `__rt_script_identity` takes for `getmyuid()`, `getmygid()`, `getmyinode()`
 /// and `getlastmod()`.
 pub(crate) use system::{SCRIPT_GID, SCRIPT_INODE, SCRIPT_MTIME, SCRIPT_UID};
@@ -87,6 +89,10 @@ pub(crate) use system::{SCRIPT_GID, SCRIPT_INODE, SCRIPT_MTIME, SCRIPT_UID};
 /// ceiling for its target.
 pub(crate) use system::{SLEEP_UNTIL_CEILING, SLEEP_UNTIL_PAST, SLEEP_UNTIL_RANGE};
 pub(crate) use system::{ini_parse_env, PARSE_INI_CORE, PARSE_INI_FILE};
+pub(crate) use system::{
+    BROWSCAP_DISPLAY_LOG, BROWSCAP_DISPLAY_STDERR, BROWSCAP_DISPLAY_STDOUT, BROWSCAP_HEADERS,
+    BROWSCAP_STARTUP, BROWSCAP_STARTUP_CAPTURE, BROWSCAP_STARTUP_STATUS, GET_BROWSER,
+};
 pub(crate) use system::{
     FLAG_BOX, FLAG_RETURN, HIGHLIGHT, HIGHLIGHT_RELEASE_FN, HIGHLIGHT_SCAN_FN, KIND_FILE, KIND_SHOW,
     KIND_SOURCE, KIND_STRIP,
@@ -122,7 +128,10 @@ pub(crate) use objects::{
 pub(crate) use resource_ids::RESOURCE_ID_TABLE_SLOTS;
 /// The strict-types flag of `__rt_assert`'s description kind, which the `assert()` lowering sets.
 pub(crate) use system::DESCRIPTION_STRICT as ASSERT_DESCRIPTION_STRICT;
-pub(crate) use system::{BINDING_CURRENT as ASSERT_BINDING_CURRENT, BINDING_STARTUP as ASSERT_BINDING_STARTUP};
+pub(crate) use system::{
+    BINDING_CURRENT as ASSERT_BINDING_CURRENT, BINDING_FAILURE as ASSERT_BINDING_FAILURE,
+    BINDING_STARTUP as ASSERT_BINDING_STARTUP, RESOLVE_UNBOUND_ONLY as ASSERT_RESOLVE_UNBOUND_ONLY,
+};
 pub(crate) use data::{
     OB_CLOSURE_INVOKE_NAME, OB_DEFAULT_HANDLER_NAME, OB_NTC_CREATE_FAIL,
     OB_WARN_BAD_CALLBACK_GENERIC, OB_WARN_BAD_CALLBACK_PREFIX, OB_WARN_BAD_CALLBACK_SUFFIX,

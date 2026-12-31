@@ -19,7 +19,7 @@ use crate::codegen_support::platform::{Platform, Target};
 use crate::parser::ast::{Expr, ExprKind, Program, Stmt, StmtKind};
 use crate::types::iconv_constants::{iconv_impl, ICONV_VERSION};
 use crate::types::pcntl_constants::pcntl_int_constants;
-use crate::types::predefined_constants::{literal_of, php_type_of, registered_constants};
+use crate::types::predefined_constants::{literal_of, php_type_of, registered_constants_on};
 use crate::types::PhpType;
 
 /// Seeds the constant map with built-in PHP constants and user-defined constants.
@@ -46,7 +46,7 @@ pub(crate) fn collect_constants(
 ) -> HashMap<String, (ExprKind, PhpType)> {
     let target_platform = target.platform;
     let mut constants = HashMap::new();
-    for constant in registered_constants() {
+    for constant in registered_constants_on(target) {
         let value = elephc_builtin_contract::core_environment_constant(
             constant.name, target.platform == Platform::MacOS,
         ).unwrap_or(constant.value);
@@ -91,7 +91,6 @@ pub(crate) fn collect_constants(
         ("CHAR_MAX", int_const(if target_platform == Platform::Linux && target.arch == crate::codegen_support::platform::Arch::AArch64 { 255 } else { 127 })),
         ("FNM_NOESCAPE", int_const(fnm_noescape)),
         ("FNM_PATHNAME", int_const(fnm_pathname)),
-        ("CODESET", int_const(match target_platform { Platform::MacOS => 0, Platform::Linux => 14, Platform::Windows => panic!("Windows target is not yet supported (see issue #379)") })),
         ("LC_ALL", int_const(i64::from(target_platform.lc_all()))),
         ("LC_COLLATE", int_const(match target_platform { Platform::MacOS => 1, Platform::Linux => 3, Platform::Windows => panic!("Windows target is not yet supported (see issue #379)") })),
         ("LC_CTYPE", int_const(i64::from(target_platform.lc_ctype()))),
@@ -364,15 +363,18 @@ mod tests {
     }
 
     /// Verifies every catalogued constant the compiler registers gets a value here, on every
-    /// target, with the type the catalog declares — including each `TargetDependent` one.
+    /// target its contract supports, with the type the catalog declares (including each
+    /// `TargetDependent` one), and stays undefined on a target it does not support.
     #[test]
     fn every_target_dependent_constant_is_computed() {
         for platform in [Platform::MacOS, Platform::Linux] {
-            let constants = collect_constants(
-                &vec![],
-                Target::new(platform, crate::codegen_support::platform::Arch::AArch64),
-            );
-            for constant in registered_constants() {
+            let target = Target::new(platform, crate::codegen_support::platform::Arch::AArch64);
+            let constants = collect_constants(&vec![], target);
+            for constant in crate::types::predefined_constants::registered_constants() {
+                if !crate::types::predefined_constants::is_defined_on(constant, target) {
+                    assert!(!constants.contains_key(constant.name), "{} on {platform:?}", constant.name);
+                    continue;
+                }
                 let (_, ty) = constants
                     .get(constant.name)
                     .unwrap_or_else(|| panic!("{} has no value on {platform:?}", constant.name));

@@ -1325,6 +1325,30 @@ pub(crate) fn lower_clone_override_function(
     constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) -> FunctionSig {
+    lower_scoped_synthetic_function(
+        function_name, params, scope, body, module, check_result, functions, constants,
+        fiber_return_sigs,
+    )
+}
+
+/// Lowers a void synthetic function whose body runs as if it were written inside `scope` (a
+/// class name, or the global scope), and adds it to `module.functions` unless the module already
+/// defines `function_name`. Answers the function's signature.
+///
+/// The clone override applicators and the assertion callback resolvers
+/// (`crate::ir_lower::assert_resolvers`) are built this way.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_scoped_synthetic_function(
+    function_name: &str,
+    params: &[(String, PhpType)],
+    scope: Option<&str>,
+    body: &[Stmt],
+    module: &mut Module,
+    check_result: &CheckResult,
+    functions: &std::collections::HashMap<String, FunctionSig>,
+    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
+) -> FunctionSig {
     let sig = FunctionSig {
         params: params.to_vec(),
         param_type_exprs: vec![None; params.len()],
@@ -2094,6 +2118,7 @@ fn lower_body_into_function(
     let owner_name = function.name.clone();
     let eager_parameters = function.flags.is_generator;
     let binds_startup_assert_callback = function.flags.is_main;
+    let resolves_assert_callback = crate::ir_lower::assert_resolvers::is_resolver_name(&function.name);
     let function_by_ref_return = function.flags.by_ref_return;
     let by_ref_params = function
         .params
@@ -2331,6 +2356,9 @@ fn lower_body_into_function(
             }
             if binds_startup_assert_callback {
                 crate::ir_lower::expr::assert_callback::bind_startup(ctx);
+            }
+            if resolves_assert_callback {
+                crate::ir_lower::expr::assert_callback::bind_for_failure(ctx);
             }
             crate::ir_lower::reflection_deprecations::emit_pending_prologue(ctx);
             crate::ir_lower::numeric_storage::lower_body(ctx, body);

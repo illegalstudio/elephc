@@ -3,7 +3,8 @@
 // Demonstrates: PHP_EOL, PHP_OS, DIRECTORY_SEPARATOR, time(), microtime(),
 //               getenv() in all three forms, $_ENV, $_SERVER, phpversion(),
 //               php_uname(), exec(), shell_exec(), system(), passthru(),
-//               escapeshellarg(), escapeshellcmd(), setlocale(), getmyuid(),
+//               escapeshellarg(), escapeshellcmd(), setlocale(), localeconv(),
+//               nl_langinfo(), getmyuid(),
 //               getmygid(), getmyinode(), getlastmod(), get_current_user(),
 //               getrusage(), sys_getloadavg(), time_nanosleep(),
 //               time_sleep_until(), cli_set_process_title(),
@@ -123,6 +124,10 @@ echo "escapeshellcmd(): " . escapeshellcmd("ls *.txt; cat secret > /tmp/x") . PH
 // both keep valid UTF-8 characters.
 echo "startup LC_CTYPE: " . setlocale(LC_CTYPE, 0) . PHP_EOL;
 echo "UTF-8 kept: " . escapeshellarg("caff\u{e8}") . PHP_EOL;
+// localeconv() and nl_langinfo() read the C library's data for the current locale.
+echo "codeset: " . nl_langinfo(CODESET) . PHP_EOL;
+echo "decimal point: " . localeconv()["decimal_point"] . PHP_EOL;
+echo "first month: " . nl_langinfo(MON_1) . PHP_EOL;
 
 echo PHP_EOL . "=== Timing ===" . PHP_EOL;
 $start = microtime(true);

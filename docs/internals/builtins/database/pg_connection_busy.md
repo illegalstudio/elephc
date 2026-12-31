@@ -8,7 +8,7 @@ description: "Compiler internals for pg_connection_busy(): lowering path, type c
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_pgsql.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_pgsql.rs)
-- **Lowering**: [`src/pgsql_prelude/advanced_async.php`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_async.php) (`pg_connection_busy`)
+- **Lowering**: [`src/pgsql_prelude/advanced_async.rs`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_async.rs) (`pg_connection_busy`)
 - **Function symbol**: `pg_connection_busy()`
 
 
