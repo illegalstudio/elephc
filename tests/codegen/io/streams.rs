@@ -8450,6 +8450,26 @@ var_dump(opendir("/nonexistent/path/elephc-xyz") === false);
     assert_eq!(out, "bool(true)\n");
 }
 
+/// Verifies a failed opendir() warns with the path, the system reason, and the call's line,
+/// like PHP 8.5, before answering false (#3200).
+#[test]
+fn test_opendir_missing_warns_with_path_reason_and_line() {
+    let out = compile_and_run_capture(
+        r#"<?php
+$r = opendir("missing-dir-xyz");
+echo $r === false ? "false" : "resource";
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "false");
+    assert!(
+        out.stderr.contains("Warning: opendir(missing-dir-xyz): Failed to open directory: No such file or directory in ")
+            && out.stderr.contains(" on line 2"),
+        "expected opendir warning with path, reason and line 2, got stderr={}",
+        out.stderr
+    );
+}
+
 /// Verifies compiled PHP output for readdir returns false at end of directory.
 #[test]
 fn test_readdir_returns_false_at_end_of_directory() {

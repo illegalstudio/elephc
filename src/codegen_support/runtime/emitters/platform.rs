@@ -83,6 +83,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_popen(emitter, features.web);
     io::emit_pclose(emitter);
     io::emit_opendir(emitter);
+    io::emit_opendir_warn(emitter);
     io::emit_readdir(emitter);
     io::emit_closedir(emitter);
     io::emit_rewinddir(emitter);

@@ -40,9 +40,11 @@ pub(crate) const OBJECT_SIZE: i64 = 40;
 const DIRECTORY_KIND: i64 = 4;
 
 /// The texts the helpers use: their symbols and contents, as of PHP 8.5.
-const TEXTS: [(&str, &str); 6] = [
+const TEXTS: [(&str, &str); 8] = [
     ("_rt_dir_warning_prefix", "Warning: dir("),
     ("_rt_dir_warning_reason", "): Failed to open directory: "),
+    ("_rt_opendir_warning_prefix", "Warning: opendir("),
+    ("_rt_opendir_warning_reason", "): Failed to open directory: "),
     ("_rt_directory_altered", "Internal directory stream has been altered"),
     ("_rt_directory_closed_read", "Directory::read(): cannot use Directory resource after it has been closed"),
     ("_rt_directory_closed_rewind", "Directory::rewind(): cannot use Directory resource after it has been closed"),
@@ -97,7 +99,7 @@ fn text_of(symbol: &str, version: PhpVersion) -> &'static str {
 }
 
 /// The byte length of the text at `symbol` in the program's profile.
-fn text_length(symbol: &str) -> usize {
+pub(crate) fn text_length(symbol: &str) -> usize {
     text_of(symbol, compile_php_version()).len()
 }
 
@@ -131,7 +133,7 @@ fn emit_dir(emitter: &mut Emitter) {
     a.note("-- the call's line: a user wrapper's dir_opendir() publishes the lines of its body --");
     abi::emit_load_symbol_to_reg(a.e, t1, "_php_diagnostic_line", 0);
     a.store(t1, D_LINE);
-    a.call("__rt_opendir");
+    a.call("__rt_opendir_quiet");
     a.bri(Cond::Lt, ret, 0, "failed");
     a.store(ret, D_HANDLE);
 
