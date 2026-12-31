@@ -98,10 +98,15 @@ pub(in crate::codegen::lower_inst) fn lower_object_new(ctx: &mut FunctionContext
                 padding_thunk: None,
             })
         } else if !inst.operands.is_empty() {
-            return Err(CodegenIrError::unsupported(format!(
-                "constructor arguments for class {} without __construct",
-                class_name
-            )));
+            // No constructor anywhere in the ancestry: php-src evaluates the arguments and
+            // discards them (issue #3206). Their side effects already ran at lowering, so only
+            // their temporary owners remain to release here.
+            for &operand in &inst.operands {
+                let ty = ctx.value_php_type(operand)?.codegen_repr();
+                ctx.load_value_to_result(operand)?;
+                abi::emit_decref_if_refcounted(ctx.emitter, &ty);
+            }
+            None
         } else {
             None
         };
