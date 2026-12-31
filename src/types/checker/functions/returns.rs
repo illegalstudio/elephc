@@ -91,13 +91,7 @@ impl Checker {
                     .get(&(stmt as *const Stmt as usize))
                     .filter(|(span, _)| *span == stmt.span)
                     .map(|(_, ty)| ty.clone());
-                if let Some(ty) = recorded.or_else(|| self.infer_type(expr, env).ok()) {
-                    returns.push(ReturnInfo {
-                        ty,
-                        has_value: true,
-                        self_call: self.is_call_to_current_body(expr),
-                    });
-                }
+                self.collect_return_expr(expr, env, recorded, returns);
             }
             StmtKind::Return(None) => {
                 returns.push(ReturnInfo {
@@ -697,6 +691,68 @@ impl Checker {
         match fold(false) {
             Some(settled @ (PhpType::Str | PhpType::Float)) => Some(settled),
             _ => fold(true),
+        }
+    }
+
+    /// Records the return contributions of one returned expression.
+    ///
+    /// A recursive self-call nested inside a returned ternary, short ternary, `match`, or
+    /// `??` no longer boxes the whole return as `mixed` (#3322): the expression is split into
+    /// its branch contributions, so the branch that is the self-call keeps `self_call: true`
+    /// (and stays out of the narrow `Str`/`Float` fold in `fold_inferred_returns`) while the
+    /// other branches contribute their own types. Any other expression keeps the historical
+    /// single contribution, marked `self_call` only when the whole expression is the call.
+    fn collect_return_expr(
+        &mut self,
+        expr: &Expr,
+        env: &TypeEnv,
+        recorded: Option<PhpType>,
+        returns: &mut Vec<ReturnInfo>,
+    ) {
+        if self.is_call_to_current_body(expr) {
+            if let Some(ty) = recorded.or_else(|| self.infer_type(expr, env).ok()) {
+                returns.push(ReturnInfo {
+                    ty,
+                    has_value: true,
+                    self_call: true,
+                });
+            }
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Ternary {
+                then_expr,
+                else_expr,
+                ..
+            }
+            | ExprKind::ShortTernary {
+                value: then_expr,
+                default: else_expr,
+            } => {
+                self.collect_return_expr(then_expr, env, None, returns);
+                self.collect_return_expr(else_expr, env, None, returns);
+            }
+            ExprKind::NullCoalesce { value, default } => {
+                self.collect_return_expr(value, env, None, returns);
+                self.collect_return_expr(default, env, None, returns);
+            }
+            ExprKind::Match { arms, default, .. } => {
+                for (_, arm_expr) in arms {
+                    self.collect_return_expr(arm_expr, env, None, returns);
+                }
+                if let Some(default) = default {
+                    self.collect_return_expr(default, env, None, returns);
+                }
+            }
+            _ => {
+                if let Some(ty) = recorded.or_else(|| self.infer_type(expr, env).ok()) {
+                    returns.push(ReturnInfo {
+                        ty,
+                        has_value: true,
+                        self_call: false,
+                    });
+                }
+            }
         }
     }
 

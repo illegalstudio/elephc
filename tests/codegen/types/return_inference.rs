@@ -665,6 +665,21 @@ fn assert_output_and_clean_heap(source: &str, expected: &str) {
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
+/// Recursive self-calls nested in a returned ternary, `match` or `??` still return the base-case
+/// value and stay heap-clean (#3322); `ir_lower::tests` pins the unboxed string storage.
+#[test]
+fn test_nested_recursive_self_call_returns_base_case() {
+    assert_output_and_clean_heap(
+        r#"<?php
+function pick(int $n) { return $n == 0 ? "z" : pick($n - 1); }
+function pickMatch(int $n) { return match ($n) { 0 => "z", default => pickMatch($n - 1) }; }
+function pickCoalesce(int $n) { $base = [0 => "z"]; return $base[$n] ?? pickCoalesce(0); }
+var_dump(pick(2), pickMatch(2), pickCoalesce(2));
+"#,
+        "string(1) \"z\"\nstring(1) \"z\"\nstring(1) \"z\"\n",
+    );
+}
+
 /// A returned self-call adds no type of its own beside a string base case, in a function, a
 /// method and a ternary. `ir_lower::tests` pins the unboxed storage.
 #[test]

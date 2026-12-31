@@ -48,6 +48,26 @@ echo mixed_pair($argc), pad("z"), half(0);
     });
 }
 
+/// A recursive self-call nested in a returned ternary, `match` or `??` keeps the base-case
+/// string return unboxed instead of widening the whole return to `mixed` (#3322).
+#[test]
+fn nested_recursive_self_call_keeps_the_base_case_string() {
+    let source = r#"<?php
+function pick(int $n) { return $n == 0 ? "z" : pick($n - 1); }
+function pickMatch(int $n) { return match ($n) { 0 => "z", default => pickMatch($n - 1) }; }
+function pickCoalesce(int $n) { $base = [0 => "z"]; return $base[$n] ?? pickCoalesce(0); }
+var_dump(pick(2), pickMatch(2), pickCoalesce(2));
+"#;
+    check_returns(source, 3, |name, ty| {
+        let expected = match name {
+            "pick" | "pickMatch" | "pickCoalesce" => PhpType::Str,
+            _ => return false,
+        };
+        assert_eq!(ty.codegen_repr(), expected, "{name}");
+        true
+    });
+}
+
 /// A closure returning `$x++` on a captured or parameter float never returns an int slot.
 #[test]
 fn closure_step_returns_follow_the_operand_storage() {
