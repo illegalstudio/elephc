@@ -86,8 +86,51 @@ pub(crate) fn lower_stream_context_create(
         store_stream_context_options(ctx, options, true)?;
     }
     capture_stream_notification_callback(ctx, inst.operands.get(1).copied())?;
-    emit_fd_result(ctx, crate::codegen_support::runtime::DEFAULT_CONTEXT_PAYLOAD);
+    emit_fresh_stream_context_payload(ctx);
     store_if_result(ctx, inst)
+}
+
+/// Emits a fresh synthetic payload for one user-created stream context into the result register.
+///
+/// Every context needs its own payload so `__rt_resource_id_of` mints a distinct resource id
+/// per context (PHP numbers each `stream_context_create()` result; issue #3203). The payload
+/// band starts just below the reserved default-context payload and counts down
+/// (`DEFAULT_CONTEXT_PAYLOAD - k`), staying clear of userspace addresses, of descriptor
+/// numbers, and of the eval-owned band that starts at `1 << 62`.
+fn emit_fresh_stream_context_payload(ctx: &mut FunctionContext<'_>) {
+    let symbol = "_stream_context_payload";
+    ctx.data.add_comm(symbol.to_string(), 8);
+    let (result_reg, scratch) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x0", "x9"),
+        Arch::X86_64 => ("rax", "r10"),
+    };
+    let init_label = ctx.next_label("stream_context_payload_init");
+    let dec_label = ctx.next_label("stream_context_payload_dec");
+    abi::emit_symbol_address(ctx.emitter, scratch, symbol);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("ldr {}, [{}]", result_reg, scratch));
+            ctx.emitter.instruction(&format!("cbz {}, {}", result_reg, init_label));
+            ctx.emitter.instruction(&format!("b {}", dec_label));
+            ctx.emitter.label(&init_label);
+            abi::emit_load_int_immediate(ctx.emitter, result_reg, crate::codegen_support::runtime::DEFAULT_CONTEXT_PAYLOAD);
+            ctx.emitter.label(&dec_label);
+            ctx.emitter.instruction(&format!("sub x1, {}, #1", result_reg));
+            ctx.emitter.instruction(&format!("str x1, [{}]", scratch));
+            ctx.emitter.instruction(&format!("mov {}, x1", result_reg));
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("mov {}, QWORD PTR [{}]", result_reg, scratch));
+            ctx.emitter.instruction(&format!("test {}, {}", result_reg, result_reg));
+            ctx.emitter.instruction(&format!("jnz {}", dec_label));
+            ctx.emitter.label(&init_label);
+            abi::emit_load_int_immediate(ctx.emitter, result_reg, crate::codegen_support::runtime::DEFAULT_CONTEXT_PAYLOAD);
+            ctx.emitter.label(&dec_label);
+            ctx.emitter.instruction(&format!("lea r11, [{}-1]", result_reg));
+            ctx.emitter.instruction(&format!("mov QWORD PTR [{}], r11", scratch));
+            ctx.emitter.instruction(&format!("mov {}, r11", result_reg));
+        }
+    }
 }
 
 /// Lowers `stream_context_get_default(options?)`.

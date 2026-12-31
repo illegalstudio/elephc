@@ -170,11 +170,13 @@ fn check_runtime_context(ctx: &mut FunctionContext<'_>, context: crate::ir::Valu
 /// Branches to `accepted` when `payload` may be a stream context's resource payload, and
 /// otherwise throws php-src's `TypeError` for a resource that is not a stream context.
 ///
-/// Every context the compiled runtime creates carries the reserved default-context payload, so
-/// a compiled file or directory handle, or a closed handle's negative release sentinel, is
-/// refused at the call line. Eval-owned payloads start right above the reserved one, and compiled
-/// code cannot yet tell an eval context from an eval file handle (#3234), so every eval-owned
-/// resource still binds, through the same signed comparison.
+/// Every stream context the compiled runtime creates carries a payload from the reserved band
+/// just below the default-context sentinel (the default itself, or `DEFAULT_CONTEXT_PAYLOAD - k`
+/// for the k-th `stream_context_create()` call; issue #3203), so a compiled file or directory
+/// handle, or a closed handle's negative release sentinel, is refused at the call line.
+/// Eval-owned payloads start right above the reserved one, and compiled code cannot yet tell an
+/// eval context from an eval file handle (#3234), so every eval-owned resource still binds,
+/// through the same signed comparison.
 fn emit_stream_context_check(ctx: &mut FunctionContext<'_>, payload: &str, accepted: &str) {
     let scratch = match ctx.emitter.target.arch {
         Arch::AArch64 => "x9",
@@ -183,15 +185,16 @@ fn emit_stream_context_check(ctx: &mut FunctionContext<'_>, payload: &str, accep
     abi::emit_load_int_immediate(
         ctx.emitter,
         scratch,
-        crate::codegen_support::runtime::DEFAULT_CONTEXT_PAYLOAD,
+        crate::codegen_support::runtime::DEFAULT_CONTEXT_PAYLOAD
+            - crate::codegen_support::runtime::STREAM_CONTEXT_PAYLOAD_BAND,
     );
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction(&format!("cmp {payload}, {scratch}"));      // compare with the reserved stream context payload
+            ctx.emitter.instruction(&format!("cmp {payload}, {scratch}"));      // compare with the bottom of the reserved context band
             ctx.emitter.instruction(&format!("b.ge {accepted}"));               // a context, or an eval-owned resource, binds
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("cmp {payload}, {scratch}"));      // compare with the reserved stream context payload
+            ctx.emitter.instruction(&format!("cmp {payload}, {scratch}"));      // compare with the bottom of the reserved context band
             ctx.emitter.instruction(&format!("jge {accepted}"));                // a context, or an eval-owned resource, binds
         }
     }

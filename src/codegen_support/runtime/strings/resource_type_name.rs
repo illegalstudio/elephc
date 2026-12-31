@@ -36,7 +36,9 @@
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::runtime::resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
+use crate::codegen_support::runtime::resource_inventory::{
+    DEFAULT_CONTEXT_PAYLOAD, STREAM_CONTEXT_PAYLOAD_BAND,
+};
 
 /// Byte length of the open-resource type name `"stream"`.
 const RESOURCE_TYPE_STREAM_LEN: i64 = 6;
@@ -102,12 +104,23 @@ pub fn emit_resource_type_name(emitter: &mut Emitter, pgsql: bool) {
     emitter.comment("--- runtime: resource_type_name (PHP type label for a resource payload) ---");
     emitter.label_global("__rt_resource_type_name");
 
+    let band_skip = "__rt_resource_type_name_band_skip";
     abi::emit_load_int_immediate(emitter, "x9", DEFAULT_CONTEXT_PAYLOAD);
     emitter.instruction("cmp x0, x9");                                          // recognize PHP's implicit default stream context
     emitter.instruction("b.eq __rt_resource_type_name_context");                // the reserved context has its own type label
+    abi::emit_load_int_immediate(emitter, "x9", DEFAULT_CONTEXT_PAYLOAD - STREAM_CONTEXT_PAYLOAD_BAND);
+    emitter.instruction("cmp x0, x9");
+    emitter.instruction(&format!("b.lt {band_skip}"));                         // below the user-context band: not a context
+    abi::emit_load_int_immediate(emitter, "x9", DEFAULT_CONTEXT_PAYLOAD);
+    emitter.instruction("cmp x0, x9");
+    emitter.instruction(&format!("b.gt {band_skip}"));                         // above it (eval-owned): not a compiled user context
+    emitter.instruction("b __rt_resource_type_name_context");                  // user-created contexts count down inside the band (#3203)
+    emitter.label(band_skip);
     emitter.instruction("tbnz x0, #63, __rt_resource_type_name_closed");        // a negative payload is the -id sentinel an explicit close stamped
     emitter.instruction("cmp x3, #9");                                          // stream-filter resources carry subtype 9 in their Mixed cell
     emitter.instruction("b.eq __rt_resource_type_name_filter");                 // preserve PHP's distinct stream filter resource name
+    emitter.instruction("cmp x3, #14");                                         // user-created stream contexts carry subtype 14 (issue #3203)
+    emitter.instruction("b.eq __rt_resource_type_name_context");                // report PHP's stream-context name
     emitter.instruction(&format!("cmp x3, #{PROCESS_RESOURCE_KIND}"));          // proc_open() resources carry the process kind
     emitter.instruction("b.eq __rt_resource_type_name_process");                // report PHP's process resource name
     if pgsql {
@@ -147,13 +160,24 @@ fn emit_resource_type_name_x86_64(emitter: &mut Emitter, pgsql: bool) {
     emitter.comment("--- runtime: resource_type_name (PHP type label for a resource payload) ---");
     emitter.label_global("__rt_resource_type_name");
 
+    let band_skip = "__rt_resource_type_name_band_skip_x86";
     abi::emit_load_int_immediate(emitter, "r10", DEFAULT_CONTEXT_PAYLOAD);
     emitter.instruction("cmp rax, r10");                                        // recognize PHP's implicit default stream context
     emitter.instruction("je __rt_resource_type_name_context_x86");              // the reserved context has its own type label
+    abi::emit_load_int_immediate(emitter, "r10", DEFAULT_CONTEXT_PAYLOAD - STREAM_CONTEXT_PAYLOAD_BAND);
+    emitter.instruction("cmp rax, r10");
+    emitter.instruction(&format!("jl {band_skip}"));                            // below the user-context band: not a context
+    abi::emit_load_int_immediate(emitter, "r10", DEFAULT_CONTEXT_PAYLOAD);
+    emitter.instruction("cmp rax, r10");
+    emitter.instruction(&format!("jg {band_skip}"));                            // above it (eval-owned): not a compiled user context
+    emitter.instruction("jmp __rt_resource_type_name_context_x86");              // user-created contexts count down inside the band (#3203)
+    emitter.label(band_skip);
     emitter.instruction("test rax, rax");                                       // inspect the payload sign before rax is reused as the result pointer
     emitter.instruction("js __rt_resource_type_name_closed_x86");               // a negative payload is the -id sentinel an explicit close stamped
     emitter.instruction("cmp rcx, 9");                                          // stream-filter resources carry subtype 9 in their Mixed cell
     emitter.instruction("je __rt_resource_type_name_filter_x86");               // preserve PHP's distinct stream filter resource name
+    emitter.instruction("cmp rcx, 14");                                         // user-created stream contexts carry subtype 14 (issue #3203)
+    emitter.instruction("je __rt_resource_type_name_context_x86");              // report PHP's stream-context name
     emitter.instruction(&format!("cmp rcx, {PROCESS_RESOURCE_KIND}"));          // proc_open() resources carry the process kind
     emitter.instruction("je __rt_resource_type_name_process_x86");              // report PHP's process resource name
     if pgsql {

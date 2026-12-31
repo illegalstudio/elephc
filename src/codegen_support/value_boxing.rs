@@ -144,13 +144,38 @@ pub(crate) fn emit_box_current_value_as_mixed(emitter: &mut Emitter, ty: &PhpTyp
                 emitter.instruction("call __rt_mixed_from_value");              // box the tagged scalar payload into a mixed cell
             }
         },
+        PhpType::Resource(_) => {
+            // A resource keeps its kind in the Mixed high word so `get_resource_type()` can
+            // name it: 9 = stream filter, 14 = stream context (issue #3203), 15 = process.
+            let subtype = match ty {
+                PhpType::Resource(Some(kind)) if kind == "stream filter" => 9,
+                PhpType::Resource(Some(kind)) if kind == "stream context" => 14,
+                PhpType::Resource(Some(kind)) if kind == "process" => {
+                    crate::codegen_support::runtime::PROCESS_RESOURCE_KIND
+                }
+                _ => 0,
+            };
+            match emitter.target.arch {
+                Arch::AArch64 => {
+                    emitter.instruction("mov x1, x0");                          // move the current payload into the mixed helper argument register
+                    emitter.instruction(&format!("mov x2, #{subtype}"));         // resource-kind subtype in the Mixed high word
+                    emitter.instruction("mov x0, #9");                          // runtime tag 9 = resource
+                    emitter.instruction("bl __rt_mixed_from_value");            // box the resource payload into a mixed cell
+                }
+                Arch::X86_64 => {
+                    emitter.instruction("mov rdi, rax");                        // move the current payload into the mixed helper low-word register
+                    emitter.instruction(&format!("mov esi, {subtype}"));         // resource-kind subtype in the Mixed high word
+                    abi::emit_load_int_immediate(emitter, "rax", 9);             // runtime tag 9 = resource
+                    emitter.instruction("call __rt_mixed_from_value");          // box the resource payload into a mixed cell
+                }
+            }
+        }
         PhpType::Int
         | PhpType::Bool
         | PhpType::False
         | PhpType::Void
         | PhpType::Never
-        | PhpType::Narrow(_)
-        | PhpType::Resource(_) => match emitter.target.arch {
+        | PhpType::Narrow(_) => match emitter.target.arch {
             Arch::AArch64 => {
                 emitter.instruction("mov x1, x0");                              // move the current scalar payload into the mixed helper argument register
                 emitter.instruction("mov x2, xzr");                             // scalar mixed payloads do not use a second word
