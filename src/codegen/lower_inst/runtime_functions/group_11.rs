@@ -160,6 +160,12 @@ pub(super) fn lower(
         RuntimeFnId::SysGetloadavg => Some({
             crate::codegen::lower_inst::builtins::process_info::lower_sys_getloadavg(ctx, inst)
         }),
+        RuntimeFnId::NlLanginfo => Some({
+            crate::codegen::lower_inst::builtins::locale_info::lower_nl_langinfo(ctx, inst)
+        }),
+        RuntimeFnId::Localeconv => Some({
+            crate::codegen::lower_inst::builtins::locale_info::lower_localeconv(ctx, inst)
+        }),
         RuntimeFnId::TimeNanosleep => Some({
             crate::codegen::lower_inst::builtins::time_sleep::lower_time_nanosleep(ctx, inst)
         }),

@@ -591,7 +591,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     let pack_used = elephc::pack_prelude::program_uses_pack(&resolved);
     let resolved = elephc::pack_prelude::inject_if_used(resolved, pack_used);
     let locale_used = elephc::locale_prelude::program_uses_locale(&resolved);
-    let resolved = elephc::locale_prelude::inject_if_used(resolved, locale_used, target().platform);
+    let resolved = elephc::locale_prelude::inject_if_used(resolved, locale_used);
     // Mirrors `pipeline::compile`: Intl declarations call `pack`, so they must be visible
     // before prelude usage scans, and the managed ICU archive is reachable only when the
     // corpus actually uses the bridge.
