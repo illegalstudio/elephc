@@ -38,7 +38,12 @@ pub(super) fn reflection_class_metadata(
     let Some(class_operand) = inst.operands.first().copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let reflected_class = const_string_or_class_operand(ctx, class_operand, "ReflectionClass")?;
+    // A non-literal operand (e.g. the spread `...$args` in an inherited
+    // `ReflectionClass::newInstance` prelude body) has no compile-time metadata; fall back
+    // to empty metadata exactly like the zero-operand case.
+    let Some(reflected_class) = const_string_or_class_operand_opt(ctx, class_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
     reflection_class_metadata_for_name(ctx, &reflected_class)
 }
 
@@ -50,7 +55,9 @@ pub(super) fn reflection_enum_metadata(
     let Some(enum_operand) = inst.operands.first().copied() else {
         return Ok(empty_reflection_metadata());
     };
-    let reflected_enum = const_string_or_class_operand(ctx, enum_operand, "ReflectionEnum")?;
+    let Some(reflected_enum) = const_string_or_class_operand_opt(ctx, enum_operand)? else {
+        return Ok(empty_reflection_metadata());
+    };
     reflection_enum_class_metadata_for_name(ctx, &reflected_enum)
 }
 

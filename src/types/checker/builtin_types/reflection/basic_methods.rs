@@ -140,6 +140,17 @@ pub(super) fn builtin_reflection_attribute_new_instance_method() -> ClassMethod 
 /// constructor arguments for the reflected class. The no-argument body keeps
 /// indirect calls and metadata emission coherent when no argument forwarding is
 /// required.
+/// `...$var` as a constructor-argument spread.
+fn spread_variable(var: &str, span: crate::span::Span) -> Expr {
+    Expr::new(
+        ExprKind::Spread(Box::new(Expr::new(
+            ExprKind::Variable(var.to_string()),
+            span,
+        ))),
+        span,
+    )
+}
+
 pub(super) fn builtin_reflection_class_new_instance_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
     ClassMethod {
@@ -167,7 +178,8 @@ pub(super) fn builtin_reflection_class_new_instance_method() -> ClassMethod {
                         },
                         dummy_span,
                     )),
-                    args: Vec::new(),
+                    // forward the variadic arguments to the constructor (#3216)
+                    args: vec![spread_variable("args", dummy_span)],
                 },
                 dummy_span,
             ))),
@@ -390,10 +402,23 @@ pub(super) fn builtin_reflection_class_new_instance_args_method() -> ClassMethod
         variadic: None,
         variadic_by_ref: false,
         variadic_type: None,
-        return_type: Some(mixed_type()),
+        return_type: Some(object_type()),
         by_ref_return: false,
         body: vec![Stmt::new(
-            StmtKind::Return(Some(Expr::new(ExprKind::Null, dummy_span))),
+            StmtKind::Return(Some(Expr::new(
+                ExprKind::NewDynamic {
+                    name_expr: Box::new(Expr::new(
+                        ExprKind::PropertyAccess {
+                            object: Box::new(Expr::new(ExprKind::This, dummy_span)),
+                            property: "__name".to_string(),
+                        },
+                        dummy_span,
+                    )),
+                    // forward the argument list to the constructor (#3216)
+                    args: vec![spread_variable("args", dummy_span)],
+                },
+                dummy_span,
+            ))),
             dummy_span,
         )],
         span: dummy_span,
