@@ -3,8 +3,8 @@
 //!
 //! Called from:
 //! - `crate::builtins::array::count` while validating countable union members.
-//! - `crate::builtins::array::{array_values, array_flip, in_array}` while accepting a boxed
-//!   receiver whose array-ness is only known at run time.
+//! - `crate::builtins::array::{array_values, array_flip, in_array, array_search}` while accepting
+//!   a boxed receiver whose array-ness is only known at run time.
 //!
 //! Key details:
 //! - `Mixed` remains countable because runtime tags decide the concrete container shape.
