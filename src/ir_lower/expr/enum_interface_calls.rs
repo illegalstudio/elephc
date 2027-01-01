@@ -116,7 +116,9 @@ pub(super) fn lower_enum_interface_call(
         if reference_assignment {
             ctx.reference_call_context.as_mut().unwrap().adopted = false;
         }
-        let call = lower_method_call_with_receiver_direct(ctx, fallback, method, args, op, expr);
+        // Class implementations whose method binds its arguments differently get their own arms.
+        let call = super::selected_override_dispatch::lower(ctx, fallback, method, args, op, expr)
+            .unwrap_or_else(|| lower_method_call_with_receiver_direct(ctx, fallback, method, args, op, expr));
         // A class interface adapter can erase an added reference return. Leave a
         // non-adopting fallback false so the enclosing assignment refuses that shape.
         if let Some(result) = &result {
