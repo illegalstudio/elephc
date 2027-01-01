@@ -39,6 +39,7 @@ use crate::parser::ast::{
 use crate::span::Span;
 use crate::types::{PhpType, ThrowAccessKind};
 
+mod reference_getter;
 mod statement_basics;
 mod local_assignments;
 mod string_append;
@@ -193,6 +194,9 @@ fn predeclare_loop_array_pointer_cursors(ctx: &mut LoweringContext<'_, '_>, stmt
 fn lower_stmt_once(ctx: &mut LoweringContext<'_, '_>, stmt: &Stmt) {
     lower_statement_concat_reset(ctx, stmt.span);
     predeclare_loop_array_pointer_cursors(ctx, stmt);
+    if reference_getter::lower(ctx, stmt) {
+        return;
+    }
     match &stmt.kind {
         StmtKind::Echo(expr) => lower_echo(ctx, expr, stmt.span),
         // A nested append below a second dimension reads its bucket in write context: a missing
