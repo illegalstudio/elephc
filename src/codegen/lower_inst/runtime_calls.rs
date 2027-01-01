@@ -99,6 +99,9 @@ pub(super) fn lower(
         }
         RuntimeCallTarget::AutoVivifyArray => lower_auto_vivify_array(ctx, inst, false),
         RuntimeCallTarget::AutoVivifyHash => lower_auto_vivify_array(ctx, inst, true),
+        RuntimeCallTarget::RequireArray { message, unpacking } => {
+            super::null_containers::lower_require_array(ctx, inst, message, unpacking)
+        }
         RuntimeCallTarget::HashEntryBindReference => lower_hash_entry_bind_reference(ctx, inst),
         RuntimeCallTarget::ReferenceCellShareStorage => lower_reference_cell_share_storage(ctx, inst),
         RuntimeCallTarget::HashEntrySetReference => {
@@ -138,6 +141,8 @@ pub(super) fn lower(
             crate::codegen::lower_inst::builtins::pcntl::lower(ctx, inst, target)
         }
         RuntimeCallTarget::PositionalImplode => {
+            super::null_containers::guard_builtin_arrays(
+                ctx, inst, crate::ir::RuntimeFnId::Implode)?;
             super::builtins::strings::lower_implode(ctx, inst, "implode")
         }
         RuntimeCallTarget::Function(target) => super::runtime_functions::lower(ctx, inst, target),

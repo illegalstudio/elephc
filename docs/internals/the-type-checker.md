@@ -380,7 +380,7 @@ keep their widening rule.
 
 The checker types `$o->next ?? null` over an object or array as the bare class or array, and
 `array_pop()` / `array_shift()` as the bare element, so that the result still fits an `array`
-parameter or a `: Foo` return. Two rules keep the `null` observable:
+parameter or a `: Foo` return. Three rules keep the `null` observable:
 
 - An array, an object or a closure is one heap word, and that word can be null (`0`, or the
   null-container sentinel of a missed read). Null-sensitive operations test the word whatever the
@@ -388,6 +388,13 @@ parameter or a `: Foo` return. Two rules keep the `null` observable:
   predicates, `json_encode()`, string casts, array identity and boxing into `mixed`
   (`heap_word_carries_null`). A new operation that answers from the static type alone has to do the
   same.
+- An operation on such an array checks the word before it uses the storage. An append or element
+  write creates the array, in the variable, property or reference cell the null came from. A builtin
+  that needs an array and array `+` throw PHP's `TypeError`, and unpacking null throws `Error`.
+  `RuntimeFnId::null_array_argument_error` lists the builtin parameters and their messages: a new
+  builtin that takes an array needs an entry there. Operations that are not one builtin call place
+  `RuntimeCallTarget::RequireArray` in EIR. The backend drops a check when it proves the array live
+  (`src/codegen/live_container_proof.rs`), so a loop that fills a fresh array stays unchecked.
 - An `int`, `float`, `bool` or `string` has no spare value for `null`. When a function or method
   without a return type can return the `null` of an emptied `array_pop()` / `array_shift()`,
   directly, through a local or through another such function, `Checker::box_hidden_null_returns`

@@ -56,6 +56,7 @@ mod str_nul_guard;
 pub(in crate::codegen) use scalar_param_guard::{
     invoker_numeric_status_reg, INVOKER_FLOAT_PARAM_HELPER, INVOKER_INT_PARAM_HELPER,
 };
+mod null_containers;
 mod numeric_payloads;
 mod numeric_comparisons;
 mod numeric_cast;

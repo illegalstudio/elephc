@@ -76,6 +76,7 @@ pub(crate) struct FunctionContext<'a> {
     pub(super) numeric_values: HashSet<ValueId>,
     ref_cell_state_offsets: HashMap<LocalSlotId, usize>,
     local_analysis: LocalSlotAnalysis,
+    live_containers: super::live_container_proof::LiveContainerFacts,
     callable_reachability: CallableReachabilityAnalysis,
     /// Runtime names a declared-`callable` conversion may resolve when provenance is open
     /// (see `lower_elephc_normalize_callable`); `None` outside such a conversion.
@@ -258,6 +259,7 @@ impl<'a> FunctionContext<'a> {
             numeric_values: layout.numeric_values,
             ref_cell_state_offsets: layout.ref_cell_state_offsets,
             local_analysis: layout.local_analysis,
+            live_containers: Default::default(),
             callable_reachability,
             declared_callable_candidates: None,
             shared_selector_candidates: None,
@@ -666,6 +668,18 @@ impl<'a> FunctionContext<'a> {
             slot,
             slot_may_hold_ref_cell,
         )
+    }
+
+    /// Returns whether a typed array or hash value is proven to hold a container, never null.
+    pub(super) fn container_is_proven_live(&mut self, value: ValueId) -> bool {
+        let mut facts = std::mem::take(&mut self.live_containers);
+        let live = facts.value_is_live(self.function, value, |slot| {
+            self.local_analysis.ever_stores_ref_cell_pointer(slot)
+                || self.local_analysis.has_dynamic_ref_cell_state(slot)
+                || self.is_by_ref_param_slot(slot)
+        });
+        self.live_containers = facts;
+        live
     }
 
     /// Selects the EIR instruction whose CFG-local representation facts codegen must use.

@@ -33,16 +33,35 @@ mod promotion_owner_tests;
 /// Lowers indexed-array allocation through the shared runtime constructor.
 pub(super) fn lower_array_new(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let capacity = expect_capacity(inst)?.max(4);
-    let result_ty = inst.result_php_type.codegen_repr();
-    let elem_ty = indexed_array_element_type(&result_ty, inst)?;
-    let elem_size = array_element_size(&result_ty)?;
+    emit_new_array(ctx, &inst.result_php_type.codegen_repr(), capacity as i64, inst)?;
+    store_if_result(ctx, inst)
+}
+
+/// Allocates an empty indexed array of `array_ty` into the integer result register.
+pub(super) fn emit_empty_array(
+    ctx: &mut FunctionContext<'_>,
+    array_ty: &PhpType,
+    inst: &Instruction,
+) -> Result<()> {
+    emit_new_array(ctx, array_ty, 4, inst)
+}
+
+/// Allocates an indexed array and stamps its element type, leaving it in the result register.
+fn emit_new_array(
+    ctx: &mut FunctionContext<'_>,
+    array_ty: &PhpType,
+    capacity: i64,
+    inst: &Instruction,
+) -> Result<()> {
+    let elem_ty = indexed_array_element_type(array_ty, inst)?;
+    let elem_size = array_element_size(array_ty)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
+            abi::emit_load_int_immediate(ctx.emitter, "x0", capacity);
             abi::emit_load_int_immediate(ctx.emitter, "x1", elem_size);
         }
         Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
+            abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity);
             abi::emit_load_int_immediate(ctx.emitter, "rsi", elem_size);
         }
     }
@@ -56,7 +75,7 @@ pub(super) fn lower_array_new(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     if matches!(elem_ty, PhpType::TaggedScalar) {
         emit_tagged_scalar_array_value_type_stamp(ctx, result_reg);
     }
-    store_if_result(ctx, inst)
+    Ok(())
 }
 
 /// Lowers an indexed-array length read by loading the first header word.
@@ -615,7 +634,7 @@ pub(super) fn lower_array_get_for_write(
             elem_ty
         ))
     })?;
-    separate_get_for_write_receiver(ctx, array, "__rt_array_ensure_unique")?;
+    separate_get_for_write_receiver(ctx, inst, array, "__rt_array_ensure_unique")?;
     lower_array_get_in_mode(ctx, inst, true, ArrayGetMode::ForWrite { helper })
 }
 
@@ -637,12 +656,17 @@ pub(super) fn lower_array_get_for_write(
 /// `__rt_array_ensure_unique` for an indexed receiver, `__rt_hash_ensure_unique` for a hash one.
 pub(super) fn separate_get_for_write_receiver(
     ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
     array: ValueId,
     helper: &str,
 ) -> Result<()> {
     let receiver = ReceiverPlace::resolve(ctx, array)?;
-    if receiver.slot().is_none() { return Ok(()); }
+    if receiver.slot().is_none() {
+        return super::null_containers::create_null_write_receiver(ctx, inst, array);
+    }
     receiver.reload_local_value(ctx, array)?;
+    // The reload reads the variable again, so a missing container is created after it.
+    super::null_containers::create_null_write_receiver(ctx, inst, array)?;
     receiver.prepare_consuming_storeback(ctx, array)?;
     let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, 0);
     ctx.load_value_to_reg(array, arg_reg)?;
@@ -736,6 +760,8 @@ pub(super) fn lower_load_array_elem_ref_cell(
         let receiver = ReceiverPlace::resolve(ctx, array)?;
         receiver.require_writable("runtime-shaped array element reference")?;
         receiver.reload_local_value(ctx, array)?;
+        // The reload reads the variable again, so a missing array is created after it.
+        super::null_containers::create_null_write_receiver(ctx, inst, array)?;
         receiver.prepare_consuming_storeback(ctx, array)?;
         ctx.load_value_to_result(array)?;
         super::iterators::convert_loaded_indexed_source_to_hash(ctx);
@@ -782,6 +808,9 @@ fn lower_hash_elem_ref_cell(
     let receiver = ReceiverPlace::resolve(ctx, hash)?;
     receiver.require_writable("hash element reference")?;
     receiver.reload_local_value(ctx, hash)?;
+    if create_missing {
+        super::null_containers::create_null_write_receiver(ctx, inst, hash)?;
+    }
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             lower_hash_elem_ref_cell_aarch64(ctx, hash, key, &receiver, create_missing)?
@@ -1326,6 +1355,7 @@ pub(super) fn lower_array_elem_addr(
     require_indexed_array(array_ty.clone(), inst)?;
     require_integer_like_index(ctx.value_php_type(index)?, inst)?;
     let elem_size = array_element_size(&array_ty)?;
+    super::null_containers::create_null_write_receiver(ctx, inst, array)?;
     let source_local = source_load_local_slot(ctx, array)?;
     if let Some(slot) = source_local {
         ctx.prepare_mutated_source_local_owner(slot, array)?;
@@ -1375,6 +1405,7 @@ pub(super) fn lower_array_set(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     if !promotable_write {
         require_integer_like_index(ctx.value_php_type(index)?, inst)?;
     }
+    super::null_containers::create_null_write_receiver(ctx, inst, array)?;
     let source_local = source_load_local_slot(ctx, array)?;
     if let Some(slot) = source_local {
         ctx.prepare_mutated_source_local_owner(slot, array)?;
@@ -1790,6 +1821,7 @@ pub(super) fn lower_array_set_mixed_key(
     let key = expect_operand(inst, 1)?;
     let value = expect_operand(inst, 2)?;
     require_indexed_array(ctx.value_php_type(array)?.codegen_repr(), inst)?;
+    super::null_containers::create_null_write_receiver(ctx, inst, array)?;
     if let Some(slot) = source_load_local_slot(ctx, array)? {
         // Late Mixed storage leaves the load owning a child lease. Retire its previous box
         // before the consuming mutation so publication cannot abandon that outer owner.
@@ -1987,6 +2019,7 @@ pub(super) fn lower_array_push_value(
 ) -> Result<()> {
     let array_ty = ctx.value_php_type(array)?;
     require_indexed_array(array_ty.clone(), inst)?;
+    super::null_containers::create_null_write_receiver(ctx, inst, array)?;
     let elem_ty = indexed_array_element_type(&array_ty, inst)?;
     let source_local = source_load_local_slot(ctx, array)?;
     let stored_type = if matches!(elem_ty.codegen_repr(), PhpType::Void | PhpType::Never) {

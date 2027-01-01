@@ -291,6 +291,34 @@ pub(crate) fn emit_branch_if_null_container(
     }
 }
 
+/// Branches to `live` when the container pointer in `value_reg` is not PHP null, and falls through
+/// otherwise. `null` is a fresh label this helper places for the zero check. Clobbers `scratch_reg`.
+/// The live path takes one branch, so a check that almost always passes costs no extra jump.
+pub(crate) fn emit_branch_if_live_container(
+    emitter: &mut Emitter,
+    value_reg: &str,
+    scratch_reg: &str,
+    null: &str,
+    live: &str,
+) {
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cbz {}, {}", value_reg, null));       // a zero container pointer is PHP null
+            super::abi::emit_load_int_immediate(emitter, scratch_reg, NULL_SENTINEL);
+            emitter.instruction(&format!("cmp {}, {}", value_reg, scratch_reg)); // does the container carry the in-band null sentinel?
+            emitter.instruction(&format!("b.ne {}", live));                     // any other word is a live container
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("test {}, {}", value_reg, value_reg)); // is the container pointer zero (PHP null)?
+            emitter.instruction(&format!("jz {}", null));                       // a zero container pointer is PHP null
+            super::abi::emit_load_int_immediate(emitter, scratch_reg, NULL_SENTINEL);
+            emitter.instruction(&format!("cmp {}, {}", value_reg, scratch_reg)); // does the container carry the in-band null sentinel?
+            emitter.instruction(&format!("jne {}", live));                      // any other word is a live container
+        }
+    }
+    emitter.label(null);
+}
+
 /// Replaces the in-band `NULL_SENTINEL` in `value_reg` with a zero pointer, leaving any
 /// other value untouched. Clobbers `scratch_reg` with the sentinel bit pattern. Used where
 /// a null container must be representable by the cheap zero check alone — e.g. the

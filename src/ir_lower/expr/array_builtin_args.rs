@@ -73,6 +73,14 @@ pub(super) fn lower_static_array_push(
     // call performs: `$a = [10]; array_push($a, 1, count($a));` appends `1`, not `2`.
     // Interleaving the two loops was invisible while the arity was pinned at one value.
     let values: Vec<LoweredValue> = args[1..].iter().map(|arg| lower_expr(ctx, arg)).collect();
+    let receiver = ctx.load_local(array_name, Some(args[0].span));
+    super::null_array_checks::require_array(
+        ctx,
+        receiver,
+        &values,
+        "array_push(): Argument #1 ($array) must be of type array, null given",
+        expr.span,
+    );
     for value in values {
         let appended = try_append_indexed_array_local_value(ctx, array_name, value, expr.span);
         debug_assert!(appended, "static array_push receiver stopped being an indexed array");

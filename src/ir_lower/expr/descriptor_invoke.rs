@@ -241,6 +241,13 @@ pub(super) fn lower_call_user_func_array_from_lowered_callback(
     let result_type = descriptor_invoker_result_type(signature);
     let callback = root_descriptor_callback(ctx, callback, result_type, expr.span);
     let arg_array = lower_descriptor_invoker_arg_array(ctx, arg_array_expr, signature, &[]);
+    null_array_checks::require_array(
+        ctx,
+        arg_array,
+        &[],
+        "call_user_func_array(): Argument #2 ($args) must be of type array, null given",
+        expr.span,
+    );
     emit_callable_descriptor_invoke(ctx, callback, arg_array, true, expr.span)
 }
 

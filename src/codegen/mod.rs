@@ -39,6 +39,7 @@ mod frame;
 mod function_variants;
 mod literal_defaults;
 mod literal_method_index;
+mod live_container_proof;
 mod local_analysis;
 pub(crate) use local_analysis::ReferenceArgumentStorage;
 mod mbstring_configuration;

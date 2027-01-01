@@ -115,6 +115,17 @@ pub enum RuntimeCallTarget {
     AutoVivifyArray,
     /// Returns an existing hash or allocates an empty one for an undefined local.
     AutoVivifyHash,
+    /// Throws an interned message when a typed array operand is null.
+    ///
+    /// Used where PHP checks the array of an operation that is not one builtin call. The backend
+    /// drops the check for an operand it can prove live. Later operands are owned temporaries that
+    /// are released only when the check throws.
+    RequireArray {
+        /// Complete PHP message in the module string pool.
+        message: super::DataId,
+        /// Throws `Error`, as unpacking does, instead of `TypeError`.
+        unpacking: bool,
+    },
     /// Rebinds an existing hash entry to an already-live managed reference cell.
     ///
     /// The entry must already exist (the caller inserts the source value first); the
@@ -289,6 +300,10 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Heap(IrHeapKind::Hash)],
                 result: IrType::Heap(IrHeapKind::Hash),
             }),
+            RuntimeCallTarget::RequireArray { .. } => Some(RuntimeCallSignature::Polymorphic {
+                min_operands: 1,
+                max_operands: None,
+            }),
             RuntimeCallTarget::ReferenceCellShareStorage => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::I64],
                 result: IrType::I64,
@@ -419,6 +434,7 @@ impl RuntimeCallTarget {
             }
             RuntimeCallTarget::AutoVivifyArray => "array.auto_vivify",
             RuntimeCallTarget::AutoVivifyHash => "hash.auto_vivify",
+            RuntimeCallTarget::RequireArray { .. } => "array.require",
             RuntimeCallTarget::HashEntryBindReference => "array.hash_entry_bind_reference",
             RuntimeCallTarget::ReferenceCellShareStorage => "reference.cell_share_storage",
             RuntimeCallTarget::HashEntrySetReference => "array.hash_entry_set_reference",

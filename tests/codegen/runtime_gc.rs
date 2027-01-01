@@ -384,6 +384,8 @@ mod magic_call_argument_owners;
 mod formatter_argument_owners;
 #[path = "runtime_gc/hidden_null_returns.rs"]
 mod hidden_null_returns;
+#[path = "runtime_gc/null_array_operands.rs"]
+mod null_array_operands;
 #[path = "runtime_gc/loop_object_cursors.rs"]
 mod loop_object_cursors;
 #[path = "runtime_gc/scalar_default_storage.rs"]

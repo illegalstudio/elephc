@@ -983,6 +983,15 @@ pub fn resolve_builtin_effects(
     if weak_float_int {
         effects |= Effects::MAY_WARN | Effects::MAY_THROW;
     }
+    // A typed array argument can hold null at run time, and the call then throws PHP's `TypeError`.
+    if let BuiltinRuntimeFunctions::One(function) = def.spec.semantics.runtime_functions {
+        if input.arg_types.iter().enumerate().any(|(index, ty)| {
+            matches!(ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
+                && function.null_array_argument_error(index).is_some()
+        }) {
+            effects |= Effects::MAY_THROW;
+        }
+    }
     // A path argument that may hold a NUL byte makes the call throw php's `ValueError`, so a
     // surrounding try/catch must not be pruned and operand pins must cover the call.
     if def

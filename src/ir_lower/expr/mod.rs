@@ -190,6 +190,7 @@ mod generators;
 mod instanceof_coercions;
 mod merge_temps;
 mod array_splice;
+mod null_array_checks;
 
 use array_splice::lower_array_splice_args;
 
@@ -1181,6 +1182,13 @@ fn lower_array_internal_pointer(
         }
     };
     let container = ctx.load_local(&variable, Some(args[0].span));
+    null_array_checks::require_array(
+        ctx,
+        container,
+        &[],
+        &format!("{canonical}(): Argument #1 ($array) must be of type array, null given"),
+        expr.span,
+    );
     let cursor_slot = ctx.array_pointer_cursor_slot(&variable);
     let cursor = ctx
         .builder

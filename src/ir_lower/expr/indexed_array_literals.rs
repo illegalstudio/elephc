@@ -42,6 +42,7 @@ pub(super) fn lower_array_literal(ctx: &mut LoweringContext<'_, '_>, items: &[Ex
                 } else {
                     source
                 };
+                null_array_checks::require_unpackable(ctx, source, &[], item.span);
                 if matches!(
                     ctx.builder.value_php_type(source.value).codegen_repr(),
                     PhpType::AssocArray { .. } | PhpType::Mixed
@@ -425,6 +426,7 @@ pub(super) fn lower_mixed_array_literal(
                 } else {
                     source
                 };
+                null_array_checks::require_unpackable(ctx, source, &[hash], span);
                 lower_hash_spread_into_hash_from_value(ctx, hash, source, span);
             }
             ArrayEntry::Keyed(key, value) => {

@@ -157,6 +157,10 @@ fn lower_numeric_binary_values(
 ) -> LoweredValue {
     if matches!(op, BinOp::Add) {
         if let Some((op, result_ty)) = array_union_plan(ctx, lhs.value, rhs.value) {
+            null_array_checks::require_array(
+                ctx, lhs, &[rhs], "Unsupported operand types: null + array", expr.span);
+            null_array_checks::require_array(
+                ctx, rhs, &[lhs], "Unsupported operand types: array + null", expr.span);
             // Union helpers borrow both inputs and return fresh storage. Retire expression
             // temporaries only after the helper has retained every payload needed by its result.
             let result = ctx.emit_value(

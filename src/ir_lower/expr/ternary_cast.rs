@@ -333,6 +333,38 @@ fn php_string_local_load_name(ctx: &LoweringContext<'_, '_>, value: LoweredValue
     Some(name.strip_suffix("#cow").unwrap_or(name).to_string())
 }
 
+/// Returns a typed array unchanged, or a fresh empty one when it holds null at run time.
+///
+/// A literal needs no check. Anything else goes through the auto-vivification helper, whose
+/// result owns its reference, so an owned source is released afterwards.
+fn array_or_empty(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: crate::span::Span,
+) -> LoweredValue {
+    let ty = ctx.builder.value_php_type(value.value);
+    let target = match ty.codegen_repr() {
+        PhpType::Array(_) => crate::ir::RuntimeCallTarget::AutoVivifyArray,
+        PhpType::AssocArray { .. } => crate::ir::RuntimeCallTarget::AutoVivifyHash,
+        _ => return value,
+    };
+    if matches!(ctx.builder.value_defining_op(value.value), Some(Op::ArrayNew | Op::HashNew)) {
+        return value;
+    }
+    let result = ctx.emit_owned_value(
+        Op::RuntimeCall,
+        vec![value.value],
+        Some(Immediate::RuntimeCall(target)),
+        ty,
+        crate::ir_lower::effects_lookup::runtime_effects(),
+        Some(span),
+    );
+    if ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+    }
+    result
+}
+
 /// Lowers PHP's `(array)` cast by the source classification it shares with the checker.
 ///
 /// An array is returned UNCHANGED (PHP's `(array)` is the identity on an array), `null` becomes
@@ -346,7 +378,7 @@ fn lower_array_cast(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, expr: &Expr
     let cast = crate::types::ArrayCast::for_source(&source_type);
     let result_type = cast.result_type(&source_type);
     match cast {
-        crate::types::ArrayCast::Identity => value,
+        crate::types::ArrayCast::Identity => array_or_empty(ctx, value, expr.span),
         crate::types::ArrayCast::Empty => ctx.emit_value(
             Op::ArrayNew,
             Vec::new(),

@@ -94,6 +94,7 @@ mod integer_destinations;
 mod callable_flow_safety;
 mod loop_closures;
 mod hidden_null_returns;
+mod null_array_checks;
 mod loop_null_stores;
 mod method_loop_counters;
 mod nullable_fallback_flow;

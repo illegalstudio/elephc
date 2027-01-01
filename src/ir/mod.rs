@@ -18,6 +18,7 @@ pub(crate) mod function_variants;
 mod instr;
 mod module;
 pub(crate) mod native_mbstring;
+mod null_array_arguments;
 mod pcntl_runtime;
 pub(crate) mod parameter_roots;
 mod print;

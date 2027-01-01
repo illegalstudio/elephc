@@ -38,19 +38,30 @@ use crate::codegen::{CodegenIrError, Result};
 /// Lowers associative-array allocation through the shared runtime constructor.
 pub(super) fn lower_hash_new(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let capacity = (expect_capacity(inst)? * 2).max(16);
-    let value_tag = hash_value_type_tag(&inst.result_php_type)?;
+    emit_new_hash(ctx, &inst.result_php_type, capacity as i64)?;
+    store_if_result(ctx, inst)
+}
+
+/// Allocates an empty hash of `hash_ty` into the integer result register.
+pub(super) fn emit_empty_hash(ctx: &mut FunctionContext<'_>, hash_ty: &PhpType) -> Result<()> {
+    emit_new_hash(ctx, hash_ty, 16)
+}
+
+/// Allocates a hash carrying its static value tag, leaving it in the result register.
+fn emit_new_hash(ctx: &mut FunctionContext<'_>, hash_ty: &PhpType, capacity: i64) -> Result<()> {
+    let value_tag = hash_value_type_tag(hash_ty)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x0", capacity as i64);
+            abi::emit_load_int_immediate(ctx.emitter, "x0", capacity);
             abi::emit_load_int_immediate(ctx.emitter, "x1", value_tag);
         }
         Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity as i64);
+            abi::emit_load_int_immediate(ctx.emitter, "rdi", capacity);
             abi::emit_load_int_immediate(ctx.emitter, "rsi", value_tag);
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_hash_new");
-    store_if_result(ctx, inst)
+    Ok(())
 }
 
 /// Lowers an associative-array length read by loading the hash count header.
@@ -223,7 +234,7 @@ pub(super) fn lower_hash_get_for_write(
     let helper = super::arrays::array_get_for_write_cow_helper(&value_ty).ok_or_else(|| {
         CodegenIrError::unsupported(format!("hash_get_for_write value PHP type {:?}", value_ty))
     })?;
-    super::arrays::separate_get_for_write_receiver(ctx, hash, "__rt_hash_ensure_unique")?;
+    super::arrays::separate_get_for_write_receiver(ctx, inst, hash, "__rt_hash_ensure_unique")?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => lower_hash_get_for_write_aarch64(ctx, inst, hash, key, &result_ty, helper, key_already_diagnosed),
         Arch::X86_64 => lower_hash_get_for_write_x86_64(ctx, inst, hash, key, &result_ty, helper, key_already_diagnosed),
@@ -357,6 +368,7 @@ fn lower_hash_set_with_replacement(
         &storage_value_ty,
         inst,
     )?;
+    super::null_containers::create_null_write_receiver(ctx, inst, hash)?;
     let normalization = if matches!(inst.immediate, Some(Immediate::Bool(true))) {
         HashKeyNormalization::PhpAlreadyDiagnosed
     } else {
@@ -400,6 +412,7 @@ pub(super) fn lower_hash_reference_set(
     let key = expect_operand(inst, 1)?;
     let cell = expect_operand(inst, 2)?;
     require_hash(ctx.value_php_type(hash)?, inst)?;
+    super::null_containers::create_null_write_receiver(ctx, inst, hash)?;
     if let Some(property) = super::objects::in_place_property_container(ctx, hash)? {
         // The property lent its own separated table, so only a relocated table is published back.
         let reload = hash_key_materialization_may_run_user_code(ctx, key)?.then_some(&property);
@@ -644,6 +657,27 @@ pub(super) fn lower_throw_named_parameter_overwrite(
 /// replaced the receiver meanwhile. A missing key remains a runtime no-op.
 pub(super) fn lower_hash_unset(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let hash = expect_operand(inst, 0)?;
+    let missing = ctx.next_label("hash_unset_null");
+    let done = ctx.next_label("hash_unset_done");
+    super::null_containers::branch_if_null(ctx, hash, &missing)?;
+    lower_live_hash_unset(ctx, inst, hash)?;
+    abi::emit_jump(ctx.emitter, &done);
+    // Unsetting an element of null changes nothing and retires no value.
+    ctx.emitter.label(&missing);
+    if inst.result.is_some() {
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    }
+    super::store_if_result(ctx, inst)?;
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// Emits `lower_hash_unset` for a hash operand that is known to hold a table.
+fn lower_live_hash_unset(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    hash: ValueId,
+) -> Result<()> {
     let key = expect_operand(inst, 1)?;
     let hash_ty = ctx.value_php_type(hash)?;
     require_hash(hash_ty.clone(), inst)?;
@@ -698,6 +732,7 @@ pub(super) fn store_unset_result(ctx: &mut FunctionContext<'_>, inst: &Instructi
 pub(super) fn lower_hash_append(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let hash = expect_operand(inst, 0)?;
     let value = expect_operand(inst, 1)?;
+    super::null_containers::create_null_write_receiver(ctx, inst, hash)?;
     if let Some(property) = super::objects::in_place_property_container(ctx, hash)? {
         // Same in-place contract as `lower_hash_set`: no helper owner, publish-only write-back.
         append_one_value_to_hash(ctx, hash, value, inst, &ReceiverPlace::Opaque, false)?;

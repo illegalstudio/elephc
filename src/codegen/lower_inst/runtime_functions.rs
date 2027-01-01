@@ -35,6 +35,7 @@ pub(super) fn lower(
     inst: &Instruction,
     target: RuntimeFnId,
 ) -> Result<()> {
+    super::null_containers::guard_builtin_arrays(ctx, inst, target)?;
     if let Some(result) = group_00::lower(ctx, inst, target) {
         return result;
     }
