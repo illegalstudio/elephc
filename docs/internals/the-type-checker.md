@@ -312,7 +312,7 @@ environment, and EIR lowering consumes the recorded contract instead of
 re-inferring, which keeps non-literal right-hand sides aligned across the two
 layers.
 
-Only locals that need an up-front representation are reported. Three entry shapes
+Only locals that need an up-front representation are reported. Four entry shapes
 qualify:
 
 - **Array locals** whose stable form needs boxed payloads (`array<int>` that
@@ -322,6 +322,13 @@ qualify:
   else inside the body becomes boxed `Mixed`.
 - **Tagged nullable integers** whose loop writes can produce a float or boxed value
   need a boxed contract. Externally shared tagged references retain their fixed layout.
+- **Raw scalars set to null and another kind** — an `int`, `float`, `bool` or `string`
+  local that the body may store a nullable value of another kind into (a `?int` call result
+  into a `string`) becomes boxed `Mixed`. A nullable value of the local's own kind gets no
+  contract: EIR lowering boxes it from `null_stores` (below), which respects guards this
+  fixed point does not see. A `static` local gets the contract in both cases, because
+  lowering does not box its persistent slot. A reference-bound local keeps its cell
+  (`stabilize_loop_storage()`), and tagged `?int` storage already holds `null`.
 
 The null contract is boxed `Mixed` rather than the fixed point's own join. The
 join of `null` and `int` is already `Mixed`, but the join of `null` and `array`
@@ -339,6 +346,10 @@ for ($i = 0; $i < 3; $i++) {
     echo $n;                       // ...so this printed 111, not 123
 }
 ```
+
+A local declared `int`, `float`, `bool` or `string` never gets a contract. Its stores
+bind to the declared type and refuse `null`, and that check applies only while the local
+keeps its declared storage.
 
 The widening is driven by evidence, not by the entry type alone: a loop that
 never assigns the local leaves it `null`, so a null local a loop only reads is

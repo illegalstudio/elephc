@@ -72,6 +72,8 @@ pub(super) fn stabilize_loop_storage(
             .filter(|name| checker.local_storage_is_boxed_volatile(name)).cloned().collect(),
         // Integer arithmetic the body check converts to a declared `array<int>` element.
         integer_appends: super::super::integer_locals::loop_integer_appends(checker, body, update, &snapshot),
+        static_locals: snapshot.keys()
+            .filter(|name| checker.static_local_names.contains(name.as_str())).cloned().collect(),
     };
     let entry_storage = checker.guarded_union_types.clone();
     let entry_origins = checker.narrowed_local_origins.clone();
@@ -229,6 +231,25 @@ pub(super) fn stabilize_loop_storage(
         }
     }
     let mut contracts = analysis.contracts;
+    // A reference-bound local (captured `use (&$t)` or bound with `=&`) lives in a reference
+    // cell the loop-entry box cannot retype, so it keeps the handling it had before the
+    // null-store contract (`scalar_null_store_contract`).
+    contracts.retain(|(name, contract)| {
+        let raw_scalar_entry = snapshot.get(name).is_some_and(|entry| {
+            matches!(entry.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str)
+        });
+        !(raw_scalar_entry
+            && *contract == PhpType::Mixed
+            && !tagged_integer_locals.contains(name)
+            && (checker.by_ref_captured_locals.contains(name)
+                || evidence.references.iter().any(|reference| reference == name)
+                || backedges.references.iter().any(|reference| reference == name)))
+    });
+    // A declared `int`, `float`, `string` or `bool` local never holds `null`: each store binds to
+    // the declared type or is refused (`Checker::bind_declared_scalar_local`). That check applies
+    // only while the local keeps its declared storage, so no contract may retype it. A declared
+    // `?T` holding a raw scalar is not such a binding and keeps its contract.
+    contracts.retain(|(name, _)| checker.declared_scalar_binding(name, &snapshot).is_none());
     // The scalar slot cannot hold that `null`, so the loop head boxes the local, as it does for
     // one that enters holding `null`. A local narrowed from nullable storage already has room for it.
     nullable_scalars.retain(|name| !narrowed.contains(name)
