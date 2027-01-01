@@ -67,19 +67,24 @@ fi
 
 # The zip prelude registers a `zip://` stream wrapper and calls fopen(), which switches
 # on the runtime's phar stream feature: every program linking the zip bridge references
-# `elephc_phar_*`, exactly as the Linux managed-native smoke documents. Neither bridge
-# is whole-archived, so both are plain archive inputs below.
+# `elephc_phar_*`, exactly as the Linux managed-native smoke documents. No bridge is
+# whole-archived, so all are plain archive inputs below.
 echo "==> cross-building the Rust zip and phar bridges for $RUST_TARGET"
 if [[ ${ELEPHC_CI_PREBUILT_IOS_BRIDGES:-0} == 1 ]]; then
     test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_zip.a"
     test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_phar.a"
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_crypto.a"
 else
-    (cd "$PROJECT_DIR" && cargo build -p elephc-zip -p elephc-phar --target "$RUST_TARGET")
+    (cd "$PROJECT_DIR" && cargo build -p elephc-zip -p elephc-phar -p elephc-crypto --target "$RUST_TARGET")
 fi
 BRIDGE_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_zip.a"
 PHAR_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_phar.a"
+# The program can call builtins by a run-time name, so it carries the callable wrapper of
+# crypt(), which references `elephc_crypto`; the compiler's own link plan names that bridge.
+CRYPTO_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_crypto.a"
 test -s "$BRIDGE_ARCHIVE"
 test -s "$PHAR_ARCHIVE"
+test -s "$CRYPTO_ARCHIVE"
 
 # Read the pinned version/recipe for each package from the lock instead of hardcoding
 # them, so a recipe bump cannot leave this job looking at an older artifact directory.
@@ -179,6 +184,7 @@ xcrun --sdk "$APPLE_SDK" clang \
   "$WORK_DIR/libmain.a" \
   "$BRIDGE_ARCHIVE" \
   "$PHAR_ARCHIVE" \
+  "$CRYPTO_ARCHIVE" \
   "$LIBZIP_ARCHIVE" \
   "$BZIP2_ARCHIVE" \
   "$LZMA_ARCHIVE" \

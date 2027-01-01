@@ -275,17 +275,34 @@ fn emit_array_append_operation(
     ctx: &mut LoweringContext<'_, '_>, op: Op, array: LoweredValue,
     value: LoweredValue, span: Span,
 ) {
-    let user_array_access = op == Op::RuntimeCall
-        && matches!(ctx.builder.value_php_type(array.value).codegen_repr(), PhpType::Object(name)
-            if ctx.interfaces.contains_key(&name)
-                || ctx.classes.get(&name).is_some_and(|info| !info.is_internal));
-    let operands = if user_array_access {
-        let null = ctx.builder.emit_const_null();
-        vec![array.value, null, value.value]
+    let operands = if op == Op::RuntimeCall {
+        object_append_operands(ctx, array, value)
     } else {
         vec![array.value, value.value]
     };
     ctx.emit_void(op, operands, None, op.default_effects(), Some(span));
+}
+
+/// Builds the `RuntimeCall` operands of `$object[] = $value`.
+///
+/// PHP calls `offsetSet(null, $value)`. An internal receiver keeps its own append helper, which
+/// has the same effect, unless a user subclass overrides `offsetSet` and may be the runtime class.
+fn object_append_operands(
+    ctx: &mut LoweringContext<'_, '_>, array: LoweredValue, value: LoweredValue,
+) -> Vec<crate::ir::ValueId> {
+    let calls_offset_set = matches!(
+        ctx.builder.value_php_type(array.value).codegen_repr(),
+        PhpType::Object(name) if ctx.interfaces.contains_key(&name)
+            || ctx.classes.get(&name).is_some_and(|info| !info.is_internal)
+            || (!crate::types::builtin_classes::has_native_dimensions(&name, ctx.classes)
+                && crate::types::builtin_classes::user_subclass_overrides_method(
+                    &name, "offsetset", ctx.classes))
+    );
+    if !calls_offset_set {
+        return vec![array.value, value.value];
+    }
+    let null = ctx.builder.emit_const_null();
+    vec![array.value, null, value.value]
 }
 
 /// Extracts an admitted value into a declared builder's scalar or callable element storage.

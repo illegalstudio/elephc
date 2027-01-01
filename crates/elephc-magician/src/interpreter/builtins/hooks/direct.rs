@@ -157,6 +157,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     HashContext,
     /// Dispatches `hash_equals(...)`.
     HashEquals,
+    /// Dispatches `crypt(...)`.
+    Crypt,
     /// Dispatches the rest of `ext/hash` by name: key derivation, file and stream
     /// digests, `hash_hmac_algos()` and the deprecated `mhash*` family.
     HashExtended,
@@ -472,6 +474,7 @@ impl EvalDirectHook {
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::HashEquals => eval_builtin_hash_equals(args, context, scope, values),
+            Self::Crypt => eval_builtin_crypt(args, context, scope, values),
             Self::HashExtended => eval_builtin_hash_extended(name, args, context, scope, values),
             Self::HashOneShot => match name {
                 "hash" => eval_builtin_hash(args, context, scope, values),

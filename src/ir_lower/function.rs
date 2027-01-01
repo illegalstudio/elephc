@@ -1325,6 +1325,30 @@ pub(crate) fn lower_clone_override_function(
     constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
     fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
 ) -> FunctionSig {
+    lower_scoped_synthetic_function(
+        function_name, params, scope, body, module, check_result, functions, constants,
+        fiber_return_sigs,
+    )
+}
+
+/// Lowers a void synthetic function whose body runs as if it were written inside `scope` (a
+/// class name, or the global scope), and adds it to `module.functions` unless the module already
+/// defines `function_name`. Answers the function's signature.
+///
+/// The clone override applicators and the assertion callback resolvers
+/// (`crate::ir_lower::assert_resolvers`) are built this way.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_scoped_synthetic_function(
+    function_name: &str,
+    params: &[(String, PhpType)],
+    scope: Option<&str>,
+    body: &[Stmt],
+    module: &mut Module,
+    check_result: &CheckResult,
+    functions: &std::collections::HashMap<String, FunctionSig>,
+    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &std::collections::HashMap<String, FunctionSig>,
+) -> FunctionSig {
     let sig = FunctionSig {
         params: params.to_vec(),
         param_type_exprs: vec![None; params.len()],
@@ -2094,6 +2118,7 @@ fn lower_body_into_function(
     let owner_name = function.name.clone();
     let eager_parameters = function.flags.is_generator;
     let binds_startup_assert_callback = function.flags.is_main;
+    let resolves_assert_callback = crate::ir_lower::assert_resolvers::is_resolver_name(&function.name);
     let function_by_ref_return = function.flags.by_ref_return;
     let by_ref_params = function
         .params
@@ -2331,6 +2356,9 @@ fn lower_body_into_function(
             }
             if binds_startup_assert_callback {
                 crate::ir_lower::expr::assert_callback::bind_startup(ctx);
+            }
+            if resolves_assert_callback {
+                crate::ir_lower::expr::assert_callback::bind_for_failure(ctx);
             }
             crate::ir_lower::reflection_deprecations::emit_pending_prologue(ctx);
             crate::ir_lower::numeric_storage::lower_body(ctx, body);
@@ -3168,6 +3196,19 @@ fn direct_closure_return_expr_type(
             return php_type.clone();
         }
     }
+    // The syntactic fallback answers `int` for a step and truncated a float operand.
+    if let ExprKind::PreIncrement(name)
+    | ExprKind::PostIncrement(name)
+    | ExprKind::PreDecrement(name)
+    | ExprKind::PostDecrement(name) = &expr.kind
+    {
+        let operand = captures
+            .iter()
+            .find(|(capture_name, _, _)| capture_name == name)
+            .map(|(_, ty, _)| ty)
+            .or_else(|| params.iter().find(|(param_name, _)| param_name == name).map(|(_, ty)| ty));
+        return crate::ir_lower::expr::step_result_type(expr, operand.unwrap_or(&PhpType::Mixed));
+    }
     if let ExprKind::BinaryOp { left, op, right } = &expr.kind {
         let left_ty = direct_closure_return_expr_type(left, captures, params, ctx);
         let right_ty = direct_closure_return_expr_type(right, captures, params, ctx);
@@ -3220,7 +3261,68 @@ fn direct_closure_return_expr_type(
             }
         }
     }
-    crate::types::checker::infer_expr_type_syntactic(expr)
+    guessed_closure_return_expr_type(expr, captures, params, ctx)
+        .unwrap_or_else(|| crate::types::checker::infer_expr_type_syntactic(expr))
+}
+
+/// Types the closure return shapes that `infer_expr_type_syntactic` cannot see into.
+///
+/// That function ends in `_ => Int`, so a read or an update it does not recognize came back as
+/// an integer whatever it held: `return $x = 2.5;` returned `int(2)`, and `return $names[0];`
+/// returned `int(0)`. A shape is given a concrete type here only when its storage is known.
+/// Otherwise it is boxed `Mixed`, which holds any PHP value. `None` means that the syntactic
+/// answer is a real one.
+fn guessed_closure_return_expr_type(
+    expr: &crate::parser::ast::Expr,
+    captures: &[(String, PhpType, bool)],
+    params: &[(String, PhpType)],
+    ctx: &LoweringContext<'_, '_>,
+) -> Option<PhpType> {
+    match &expr.kind {
+        // Negating the smallest int promotes it to a float, so only a float or a literal operand
+        // has one static answer.
+        ExprKind::Negate(inner) => {
+            Some(match direct_closure_return_expr_type(inner, captures, params, ctx) {
+                PhpType::Float => PhpType::Float,
+                PhpType::Int if matches!(inner.kind, ExprKind::IntLiteral(_)) => PhpType::Int,
+                _ => PhpType::Mixed,
+            })
+        }
+        ExprKind::ArrayAccess { array, .. } => {
+            Some(match direct_closure_return_expr_type(array, captures, params, ctx) {
+                // A buffer read never yields null, and a record element is its raw address.
+                PhpType::Buffer(element) => match *element {
+                    PhpType::Packed(record) => PhpType::Pointer(Some(record)),
+                    element => element,
+                },
+                PhpType::Array(element) | PhpType::AssocArray { value: element, .. }
+                    if matches!(*element, PhpType::Pointer(_) | PhpType::Buffer(_)) =>
+                {
+                    *element
+                }
+                PhpType::Str => PhpType::Str,
+                // A missing element reads as null, which no unboxed slot can hold.
+                _ => PhpType::Mixed,
+            })
+        }
+        ExprKind::StaticPropertyAccess { receiver, property } => {
+            let ty = crate::ir_lower::expr::static_property_result_type(ctx, receiver, property, expr);
+            // A slot that only ever holds null is boxed, like a returned `null` literal.
+            Some(if matches!(ty, PhpType::Void | PhpType::Never) { PhpType::Mixed } else { ty })
+        }
+        ExprKind::ConstRef(name) => ctx.constant_value(name.as_str()).map(|(value, _)| {
+            let value = crate::parser::ast::Expr::new(value, expr.span);
+            direct_closure_return_expr_type(&value, captures, params, ctx)
+        }),
+        ExprKind::Assignment { .. }
+        | ExprKind::PropertyAccess { .. }
+        | ExprKind::DynamicPropertyAccess { .. }
+        | ExprKind::NewDynamic { .. }
+        | ExprKind::Cast { target: crate::parser::ast::CastType::Object, .. } => {
+            Some(PhpType::Mixed)
+        }
+        _ => None,
+    }
 }
 
 /// Returns literal storage for a closure return, resolving elements and spread keys
@@ -3309,6 +3411,17 @@ fn direct_closure_return_array_item_type(
     // `ExprKind::Null` arm decides.
     if matches!(item.kind, ExprKind::Null) {
         return PhpType::Mixed;
+    }
+    // A literal slot takes the element type of the container it reads, as
+    // `array_literal_element_type_for_ir` decides while lowering the body.
+    if let ExprKind::ArrayAccess { array, .. } = &item.kind {
+        if let PhpType::Array(element) | PhpType::AssocArray { value: element, .. } =
+            direct_closure_return_expr_type(array, captures, params, ctx)
+        {
+            if !matches!(*element, PhpType::Void | PhpType::Never) {
+                return crate::ir_lower::expr::ir_array_storage_type(*element);
+            }
+        }
     }
     crate::ir_lower::expr::ir_array_storage_type(direct_closure_return_expr_type(
         item,

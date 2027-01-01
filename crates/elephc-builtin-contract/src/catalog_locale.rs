@@ -1,12 +1,13 @@
 //! Purpose:
-//! Canonical contracts for PHP's locale functions declared by the injected locale prelude.
+//! Canonical contract for PHP's `setlocale()`, declared by the injected locale prelude.
 //!
 //! Called from:
 //! - `crate::registry` when assembling the complete shared contract catalog.
 //!
 //! Key details:
-//! - Both entries are `BuiltinKind::PreludeProvided`: `elephc::locale_prelude` injects the
-//!   PHP declarations, and their bodies call the internal libc helpers.
+//! - The entry is `BuiltinKind::PreludeProvided`: `elephc::locale_prelude` injects the PHP
+//!   declaration, and its body calls the internal libc helpers. `nl_langinfo()` and
+//!   `localeconv()` are ordinary native builtins in `crate::catalog_data::standard_string`.
 //! - `setlocale` keeps PHP's first `$locales` parameter plus the `...$rest` tail so array
 //!   candidates and additional locale arguments are both accepted.
 //! - The `LC_*` and `CODESET` constants live in `crate::catalog_constants_locale`.
@@ -89,7 +90,7 @@ macro_rules! locale_contract {
     };
 }
 
-/// The locale function contracts, in PHP stub order.
+/// The locale prelude's function contract.
 pub(crate) static CONTRACTS: &[BuiltinContract] = &[
     locale_contract!(
         "setlocale",
@@ -99,10 +100,5 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         ],
         variadic: "rest",
         "Sets the process locale from one or more candidates and returns the active locale, or false on failure."
-    ),
-    locale_contract!(
-        "nl_langinfo",
-        [param!("item", TypeSpec::Int)],
-        "Returns locale information for one item; elephc exposes the portable CODESET query."
     ),
 ];

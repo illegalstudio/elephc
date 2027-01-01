@@ -1,5 +1,5 @@
 //! Purpose:
-//! Lowers hash, HMAC, streaming hash, CRC32, and fixed digest builtins.
+//! Lowers hash, HMAC, streaming hash, CRC32, fixed digest and `crypt()` builtins.
 //!
 //! Called from:
 //! - The string builtin lowering facade.
@@ -158,6 +158,48 @@ pub(crate) fn lower_crc32(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
 /// Lowers `md5(data, binary?)` through the shared crypto-backed runtime helper.
 pub(crate) fn lower_md5(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     lower_fixed_hash(ctx, inst, "md5", "__rt_md5")
+}
+
+/// Lowers `crypt(string, salt)`: both strings go to `__rt_crypt`, which asks the crypto bridge
+/// through the `_elephc_crypto_crypt_fn` slot published here.
+///
+/// The slot is published only when the compilation links the bridge, on its own or embedded in
+/// Magician: an open-name callable
+/// selector (the one `ini_set()` lowers, for instance) emits this call in programs that never
+/// name `crypt()`, and naming the bridge's symbol there would fail their link.
+pub(crate) fn lower_crypt(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let name = "crypt";
+    if inst.operands.len() != 2 {
+        return Err(CodegenIrError::invalid_module(format!(
+            "{} expected 2 args, got {}",
+            name,
+            inst.operands.len()
+        )));
+    }
+    // -- evaluate the password, then the salt, as PHP strings --
+    let (pointer, length) = abi::string_result_regs(ctx.emitter);
+    load_value_as_string_to_regs(ctx, expect_operand(inst, 0)?, name, pointer, length)?;
+    abi::emit_push_reg_pair(ctx.emitter, pointer, length);
+    load_value_as_string_to_regs(ctx, expect_operand(inst, 1)?, name, pointer, length)?;
+    // -- place the password and the salt in __rt_crypt's argument registers --
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x3, x1");                              // pass the salt pointer
+            ctx.emitter.instruction("mov x4, x2");                              // pass the salt length
+            abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rcx, rdx");                            // pass the salt length
+            ctx.emitter.instruction("mov rdx, rax");                            // pass the salt pointer
+            abi::emit_pop_reg_pair(ctx.emitter, "rdi", "rsi");
+        }
+    }
+    // -- publish the bridge entry when it is linked, then hash --
+    if crate::codegen::linked_stream_readers().crypto {
+        crate::codegen::hash_crypto::publish_elephc_crypto_crypt_function_pointer(ctx.emitter);
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_crypt");
+    store_if_result(ctx, inst)
 }
 
 /// Lowers `sha1(data, binary?)` through the shared crypto-backed runtime helper.

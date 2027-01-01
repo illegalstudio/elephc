@@ -14,7 +14,13 @@ use crate::ConstValue;
 pub const EXECUTABLE_PATH_DEFAULT_KIND: u64 = 6;
 
 /// Returns target/build Core metadata without embedding the compiler host's installation paths.
+///
+/// An `nl_langinfo()` item answers its number on the selected libc, and `None` on Apple's when
+/// that libc lacks it, which leaves the name undefined there as in PHP.
 pub fn core_environment_constant(name: &str, apple: bool) -> Option<ConstValue> {
+    if crate::LANGINFO_ITEMS.iter().any(|(item, _, _)| *item == name) {
+        return crate::langinfo_item(name, apple).map(ConstValue::Int);
+    }
     Some(match name {
         "DEFAULT_INCLUDE_PATH" => ConstValue::Str("."),
         "PEAR_EXTENSION_DIR" | "PEAR_INSTALL_DIR" | "PHP_BINDIR" | "PHP_CONFIG_FILE_PATH"
@@ -22,7 +28,9 @@ pub fn core_environment_constant(name: &str, apple: bool) -> Option<ConstValue> 
         | "PHP_LOCALSTATEDIR" | "PHP_MANDIR" | "PHP_PREFIX" | "PHP_SBINDIR" | "PHP_SYSCONFDIR" => ConstValue::Str(""),
         "PHP_BUILD_DATE" => ConstValue::Str(env!("ELEPHC_CORE_BUILD_DATE")),
         "PHP_BUILD_PROVIDER" => ConstValue::Str("elephc"),
-        "PHP_CLI_PROCESS_TITLE" => ConstValue::Bool(!apple),
+        // PHP's CLI clobbers argv for its title on Linux and Darwin alike (`PS_USE_CLOBBER_ARGV`),
+        // and every supported target emits the title helpers.
+        "PHP_CLI_PROCESS_TITLE" => ConstValue::Bool(true),
         "PHP_FD_SETSIZE" => ConstValue::Int(1024),
         "PHP_MAXPATHLEN" => ConstValue::Int(if apple { 1024 } else { 4096 }),
         "PHP_SHLIB_SUFFIX" => ConstValue::Str(if apple { "dylib" } else { "so" }),

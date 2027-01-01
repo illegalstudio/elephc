@@ -224,7 +224,7 @@ fn eval_support_json(contract: &BuiltinContract) -> Value {
     if matches!(eval_support(contract), BackendSupport::Implemented(BackendImplementation::Prelude)) {
         let home_file = match contract.area {
             Area::Sodium => "src/sodium_prelude/mutators.rs",
-            Area::Io if contract.requirements.contains(&elephc_builtin_contract::BuiltinRequirement::Bridge("elephc_sysv")) => "src/sysv_prelude/surface.php",
+            Area::Io if contract.requirements.contains(&elephc_builtin_contract::BuiltinRequirement::Bridge("elephc_sysv")) => "src/sysv_prelude/build.rs",
             _ => panic!("missing native eval prelude for {}", contract.name),
         };
         return json!({
@@ -409,7 +409,7 @@ fn print_symbol_catalogs() {
     let constants: Vec<Value> = constants()
         .iter()
         .map(|constant| {
-            json!({
+            let mut entry = json!({
                 "name": constant.name,
                 "module": constant.module.php_name(),
                 "bundled": constant.module.is_bundled(),
@@ -424,7 +424,11 @@ fn print_symbol_catalogs() {
                 "eval": route_json(eval_constant_support(constant)),
                 "extension": constant.extension,
                 "internal": constant.internal,
-            })
+            });
+            if let Some(targets) = constant.target_support {
+                entry["target_support"] = json!(targets);
+            }
+            entry
         })
         .collect();
     let value = json!({ "classes": classes, "constants": constants });

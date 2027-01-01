@@ -101,4 +101,8 @@ pub struct ConstantContract {
     /// constant `#[\Deprecated]`; `None` when it is not deprecated. The deprecation warning is
     /// emitted at run time when the constant is evaluated, exactly like reference PHP.
     pub deprecation: Option<&'static str>,
+    /// Supported compiler targets when PHP defines the constant only on some platforms, as for
+    /// the `nl_langinfo()` items glibc has and Apple's libc lacks. `None` means every supported
+    /// target; elsewhere the name is undefined, as in PHP built for that platform.
+    pub target_support: Option<&'static [&'static str]>,
 }

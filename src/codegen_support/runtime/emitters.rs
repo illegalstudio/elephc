@@ -171,6 +171,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_rawurlencode(emitter);
     strings::emit_parse_url(emitter);
     strings::emit_md5(emitter);
+    strings::emit_crypt(emitter);
     strings::emit_sha1(emitter);
     strings::emit_crc32(emitter);
     strings::ctype::emit_ctype(emitter);
@@ -244,13 +245,17 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_getdate(emitter);
     system::emit_last_error(emitter);
     system::emit_process_info(emitter);
+    system::emit_locale_info(emitter);
     system::emit_time_sleep(emitter);
+    system::emit_process_title(emitter);
+    system::emit_syslog(emitter);
     system::emit_getopt(emitter);
     system::emit_ini_config(emitter);
     system::emit_parse_ini(emitter);
     system::emit_time_limit(emitter);
     system::emit_assertions(emitter, features.eval_bridge);
     system::emit_highlight(emitter);
+    system::emit_browscap(emitter);
     system::emit_shutdown_functions(emitter);
     system::emit_tick_functions(emitter);
     system::emit_localtime(emitter);

@@ -233,8 +233,12 @@ fn assert_inherited_vtable_slots_aligned(classes: &HashMap<String, ClassInfo>) {
         }
         for (method, parent_slot) in &parent.static_vtable_slots {
             if let Some(child_slot) = child.static_vtable_slots.get(method) {
-                debug_assert_eq!(
-                    child_slot, parent_slot,
+                let retired = child.narrowed_static_vtable_slots.iter().any(|(key, narrowed)| {
+                    narrowed.method == *method
+                        && child.static_vtable_slots.get(key) == Some(parent_slot)
+                });
+                debug_assert!(
+                    child_slot == parent_slot || retired,
                     "static vtable slot for {class_name}::{method} diverged from {parent_name}",
                 );
             }
@@ -359,9 +363,15 @@ fn prune_class_methods(
         .filter(|(key, _)| info.vtable_methods.contains(key))
         .collect();
     info.vtable_slots = compact_slots(&info.vtable_methods);
+    let narrowed = std::mem::take(&mut info.narrowed_static_vtable_slots);
     info.static_vtable_methods.retain(|key| {
-        instantiated || keep_static.contains(key) || reachable_static_slots.contains(key.as_str())
+        let method = narrowed.get(key).map_or(key.as_str(), |slot| slot.method.as_str());
+        instantiated || keep_static.contains(method) || reachable_static_slots.contains(method)
     });
+    info.narrowed_static_vtable_slots = narrowed
+        .into_iter()
+        .filter(|(key, _)| info.static_vtable_methods.contains(key))
+        .collect();
     info.static_vtable_slots = compact_slots(&info.static_vtable_methods);
 }
 

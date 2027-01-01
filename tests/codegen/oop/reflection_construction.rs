@@ -91,3 +91,24 @@ $ref->newInstance(right: "N", left: "M");
     );
     assert_eq!(out.stdout, "AC|XY|MN|");
 }
+
+/// A `newInstance*()` form the compiler cannot forward yet ends its block with a runtime fatal;
+/// the expression around it (a typed return, an arrow function's body) must still lower, so the
+/// program compiles and runs whenever that call is not reached.
+#[test]
+fn test_reflection_class_unsupported_forwarding_lowers_inside_returns() {
+    let out = compile_and_run(r#"<?php
+function spread(ReflectionClass $reflection, array $args): object {
+    return $reflection->newInstance(...$args);
+}
+function from_array(ReflectionClass $reflection, array $args) {
+    return $reflection->newInstanceArgs($args);
+}
+$make = fn(ReflectionClass $reflection, array $args) => $reflection->newInstance(...$args);
+if ($argc > 5) {
+    var_dump(spread(new ReflectionClass("stdClass"), []), from_array(new ReflectionClass("stdClass"), []), $make(new ReflectionClass("stdClass"), []));
+}
+echo "compiled\n";
+"#);
+    assert_eq!(out, "compiled\n");
+}

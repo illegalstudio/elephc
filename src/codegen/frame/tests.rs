@@ -77,7 +77,8 @@ fn gc_request_timing_initialization_is_pay_for_use() {
     assert!(module_uses_gc_timing(&module));
 }
 
-/// Process-exit inventory cleanup is emitted only when a program can own an OS resource.
+/// Process-exit inventory cleanup is emitted only when a program can own an OS resource: a
+/// direct opener, eval, or the descriptor invoker that can reach `dir()` by a run-time name.
 #[test]
 fn resource_inventory_cleanup_is_pay_for_use() {
     let target = Target::new(Platform::Linux, Arch::X86_64);
@@ -108,6 +109,11 @@ fn resource_inventory_cleanup_is_pay_for_use() {
     module.functions.clear();
     module.required_runtime_features.eval_bridge = true;
     assert!(module_uses_resource_inventory_cleanup(&module));
+
+    module.required_runtime_features.eval_bridge = false;
+    assert!(!module_uses_resource_inventory_cleanup(&module));
+    module.required_runtime_features.descriptor_invoker = true;
+    assert!(module_uses_resource_inventory_cleanup(&module), "a run-time name can reach dir()");
 }
 
 /// Descriptor-only backtrace reachability is carried by the frontend's hidden frame snapshot.

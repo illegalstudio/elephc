@@ -56,9 +56,7 @@ fn sodium_by_ref_storage(name: &str) -> bool {
 
 /// Every injected prelude's declarations, as the AST the pipeline really injects.
 ///
-/// All are built in Rust except `curl_prelude`, which still tokenizes and parses PHP text
-/// at injection time; this function parses it exactly as the pipeline does so both kinds of
-/// surface sit inside the same structural audits.
+/// All are built in Rust; none parses PHP text at injection time.
 fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program)> {
     let mut built = vec![
         ("bcmath_prelude", crate::bcmath_prelude::bcmath_declarations()),
@@ -95,7 +93,7 @@ fn injected_prelude_programs() -> Vec<(&'static str, crate::parser::ast::Program
         ),
         ("image_prelude", crate::image_prelude::image_declarations()),
         ("intl_prelude", crate::intl::declaration_program()),
-        ("curl_prelude", parsed_curl_prelude()),
+        ("curl_prelude", crate::curl_prelude::declarations()),
         ("xml_prelude", crate::xml_prelude::xml_declarations()),
         ("simplexml_prelude", crate::simplexml_prelude::declarations()),
         ("tidy_prelude", crate::tidy_prelude::tidy_declarations()),
@@ -216,13 +214,6 @@ fn opcache_api_program() -> crate::parser::ast::Program {
         .collect()
 }
 
-/// Parses `CURL_PRELUDE_SRC` exactly as `curl_prelude::inject_if_used_for_version` does.
-fn parsed_curl_prelude() -> crate::parser::ast::Program {
-    let tokens = crate::lexer::tokenize(crate::curl_prelude::CURL_PRELUDE_SRC)
-        .expect("curl prelude must tokenize");
-    crate::parser::parse_internal(&tokens).expect("curl prelude must parse")
-}
-
 /// Every injected prelude rendered back to PHP source, for the two audits that read
 /// DECLARATION TEXT rather than call sites.
 ///
@@ -230,8 +221,7 @@ fn parsed_curl_prelude() -> crate::parser::ast::Program {
 /// EXPRESSION against the catalog, and `crate::synthetic_class::print` is the faithful
 /// rendering of a built program — `printing_round_trips` re-parses its output and compares
 /// node for node over every built prelude, so an assertion made against this text is as
-/// strong as one made against hand-written source. The curl prelude contributes its real
-/// source, which is the artifact in its case.
+/// strong as one made against hand-written source.
 ///
 /// `prelude_contracts_match_their_injected_signatures` requires each
 /// `BackendImplementation::Prelude` contract to be declared by exactly one of these, so a
@@ -240,9 +230,7 @@ fn prelude_sources() -> Vec<(&'static str, String)> {
     injected_prelude_programs()
         .into_iter()
         .map(|(name, program)| {
-            let source = if name == "curl_prelude" {
-                crate::curl_prelude::CURL_PRELUDE_SRC.to_string()
-            } else if name == "pgsql_prelude" {
+            let source = if name == "pgsql_prelude" {
                 // The runtime accepts boxed handles and validates them against these
                 // declarations when the PHP function is called.
                 let public = crate::pgsql_prelude::public_declarations(
@@ -250,10 +238,9 @@ fn prelude_sources() -> Vec<(&'static str, String)> {
                 );
                 crate::synthetic_class::print::print_program(&public)
             } else if name == "web_application" {
-                // The source is already PHP and includes an explicitly global namespace block.
-                // The built-prelude printer deliberately does not model that parsed construct.
-                format!("{}\n{}", crate::web_prelude::application::CONTRACT_SOURCE,
-                    crate::web_prelude::application::ADAPTER_SOURCE.replacen("<?php", "", 1))
+                // The printer does not model global functions beside a namespace block, so the
+                // PHP reference stands in; a parity test keeps it equal to the declarations.
+                crate::web_prelude::application::reference_source()
             } else {
                 crate::synthetic_class::print::print_program(&program)
             };
@@ -304,10 +291,6 @@ const UNCONTRACTED_PRELUDE_DECLARATIONS: &[(&str, &str)] = &[
 /// the call sites off the AST — and `called_function_names` panics on any node it does not
 /// model, so a prelude that grows a construct this audit cannot see fails loudly instead of
 /// silently leaving the net.
-///
-/// `curl_prelude` is parsed rather than built (see `injected_prelude_programs`); it is audited
-/// through the same AST path, because the gate is about what a prelude CALLS, not about how
-/// its declarations were produced.
 ///
 /// The extension-hosting prelude is audited too, on a sample hosted surface: it depends on the
 /// project's installed extensions, and its extern declarations have no PHP text, so it sits

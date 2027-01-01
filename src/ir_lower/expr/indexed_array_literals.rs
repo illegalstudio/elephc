@@ -433,9 +433,13 @@ pub(super) fn lower_mixed_array_literal(
                     ExprKind::Reference(inner) => Some(inner.as_ref()),
                     _ => None,
                 };
-                let value_expr = reference_source.unwrap_or(value);
                 let key = lower_expr(ctx, key);
                 let (key, key_owner) = root_owned_call_operand(ctx, key, span);
+                let staged = reference_source.and_then(|source| {
+                    crate::ir_lower::expr::assoc_array_literals::stage_reference_literal_source(ctx, source)
+                });
+                let reference_source = staged.as_ref().or(reference_source);
+                let value_expr = reference_source.unwrap_or(value);
                 let value_span = value_expr.span;
                 let value = if reference_source.is_some() {
                     // A reference bind creates an undefined variable silently in PHP.
@@ -465,6 +469,7 @@ pub(super) fn lower_mixed_array_literal(
                         ctx, hash.value, key.value, source, value_span,
                     );
                 }
+                crate::ir_lower::expr::assoc_array_literals::retire_reference_literal_source(ctx, staged.as_ref());
                 if let Some(owner) = key_owner {
                     retire_owned_call_operand(ctx, owner, span);
                 }

@@ -11,6 +11,7 @@
 //! - EIR is the only production backend; unsupported lowering must fail explicitly.
 
 mod array_pointer_scan;
+pub(crate) mod assert_resolvers;
 mod boxed_array_appends;
 mod builtin_datetime;
 mod clone_overrides;
@@ -52,6 +53,7 @@ mod property_initializers;
 mod property_default_errors;
 mod reflection_deprecations;
 mod reflection;
+mod static_local_references;
 mod stmt;
 mod scoped_writes;
 mod throwable_constructors;

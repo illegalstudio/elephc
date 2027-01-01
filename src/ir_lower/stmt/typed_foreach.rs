@@ -297,7 +297,7 @@ fn lower_foreach_selected(
     // an iterated-and-mutated array is loaded with its stable payload representation.
     apply_loop_storage_contracts(ctx, loop_span, Some(array.span));
     apply_null_entry_boxing(ctx, None, body, None);
-    let boxed = apply_null_store_boxing(ctx, None, body, None);
+    let boxed = apply_null_store_boxing(ctx, None, body, None, loop_span);
     if value_by_ref {
         if let ExprKind::Variable(name) = &array.kind {
             if let Some(view) = ctx.live_native_mutation_locals.get(name).cloned() {

@@ -48,6 +48,11 @@ pub(crate) const HIDDEN_ARGS_PARAM: &str = "__elephc_func_args#gen";
 /// Hidden regular parameter carrying the actual count when a source variadic owns the tail slot.
 pub(crate) const HIDDEN_ARGC_PARAM: &str = "__elephc_func_argc#gen";
 
+/// Local of a method adapter holding its caller's actual count, which a forwarded call passes on.
+///
+/// The adapter spreads the caller's variadic tail, whose length also counts named entries.
+pub(crate) const FORWARDED_ARGC_LOCAL: &str = "__elephc_forwarded_argc#gen";
+
 /// Name of the hidden local that holds the evaluated `func_get_arg()` position when the
 /// position expression is not already side-effect free, so it is evaluated exactly once
 /// across the range checks and the indexed read.

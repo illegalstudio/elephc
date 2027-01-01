@@ -566,9 +566,12 @@ fn core_constant_array(
         }
         return Ok(result.finish());
     }
+    // A constant PHP defines only on other platforms (an `nl_langinfo()` item Apple's libc
+    // lacks) is absent from this host's inventory, not an internal fatal.
     let supported = constants()
         .iter()
         .filter(|c| !exclude_pgsql || !pgsql_constant(c.name))
+        .filter(|constant| constant_defined_on_host(constant))
         .filter(|constant| {
             matches!(
                 eval_constant_support(constant),

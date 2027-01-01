@@ -8,6 +8,9 @@
 //! - Preserves callback ABI, target parity, array storage, and ownership contracts.
 
 use super::*;
+use crate::codegen::lower_inst::{
+    instance_method_overrides, method_call_types::MethodCallTarget, resolve_method_call_target,
+};
 
 /// Resolved static-method callback metadata for a small runtime helper wrapper.
 pub(super) struct StaticMethodCallbackTarget {
@@ -22,6 +25,8 @@ pub(super) struct StaticMethodCallbackTarget {
 /// Resolved instance-method callback metadata for sort runtime wrappers.
 pub(super) struct InstanceMethodCallbackTarget {
     pub(super) entry_label: String,
+    /// Dispatch by the receiver's runtime class, when a subclass overrides the method.
+    pub(super) dynamic: Option<MethodCallTarget>,
     pub(super) receiver: ValueId,
     pub(super) param_types: Vec<PhpType>,
     pub(super) return_ty: PhpType,
@@ -310,7 +315,12 @@ pub(super) fn instance_method_sort_callback_target(
         .get(&method_key)
         .map(String::as_str)
         .unwrap_or(normalized);
-    if !instance_method_already_emitted(ctx, impl_class, &method_key) {
+    let dynamic = if instance_method_overrides(ctx, normalized, &method_key).is_empty() {
+        None
+    } else {
+        Some(resolve_method_call_target(ctx, normalized, method, visible_arg_types.len() + 1)?)
+    };
+    if dynamic.is_none() && !instance_method_already_emitted(ctx, impl_class, &method_key) {
         return Err(CodegenIrError::unsupported(format!(
             "{} '{}' without emitted EIR method body",
             owner, callback.name
@@ -324,6 +334,7 @@ pub(super) fn instance_method_sort_callback_target(
             crate::codegen_support::source_method_adapters::MethodKind::Instance,
         )
         .map_err(CodegenIrError::unsupported)?,
+        dynamic,
         receiver,
         param_types: source_sig
             .params

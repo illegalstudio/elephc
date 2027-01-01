@@ -591,7 +591,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     let pack_used = elephc::pack_prelude::program_uses_pack(&resolved);
     let resolved = elephc::pack_prelude::inject_if_used(resolved, pack_used);
     let locale_used = elephc::locale_prelude::program_uses_locale(&resolved);
-    let resolved = elephc::locale_prelude::inject_if_used(resolved, locale_used, target().platform);
+    let resolved = elephc::locale_prelude::inject_if_used(resolved, locale_used);
     // Mirrors `pipeline::compile`: Intl declarations call `pack`, so they must be visible
     // before prelude usage scans, and the managed ICU archive is reachable only when the
     // corpus actually uses the bridge.
@@ -776,9 +776,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     drop(codegen_phase);
     let mut runtime_features = ir_module.required_runtime_features;
     if let Ok(output) = &generated_user_asm {
-        runtime_features.handler_state |= output.handler_state;
-        runtime_features.object_clone |= output.object_clone;
-        runtime_features.addcslashes |= output.addcslashes;
+        output.add_runtime_features(&mut runtime_features);
     }
     let user_asm = generated_user_asm.map(|output| output.asm);
     // Generated only when something dereferences it: a runtime object found on disk by its
@@ -794,7 +792,8 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
 
 /// Mirrors `pipeline::backend`'s seed of the stream readers a fixture links, before its code
 /// generation: a dynamic-name stream site (a callable wrapper of `parse_ini_file()` included)
-/// publishes only the phar, zlib and bzip2 entry points the link resolves.
+/// publishes only the phar, zlib and bzip2 entry points the link resolves, and a callable
+/// wrapper of `crypt()` names the crypto bridge only when it, or Magician, is linked.
 pub(crate) fn seed_fixture_stream_readers(
     required_libraries: &[String],
     runtime_features: elephc::codegen::RuntimeFeatures,
@@ -809,11 +808,22 @@ pub(crate) fn seed_fixture_stream_readers(
                 elephc::codegen::LinkRequirement::NativePackage(_) => false,
             })
     };
+    let provides = |bridge: &str| {
+        required_libraries.iter().any(|library| elephc::link_plan::library_provides_bridge(library, bridge))
+            || runtime_link_requirements.iter().any(|requirement| match requirement {
+                elephc::codegen::LinkRequirement::Bridge(library) => {
+                    elephc::link_plan::library_provides_bridge(library, bridge)
+                }
+                elephc::codegen::LinkRequirement::SystemLibrary(_)
+                | elephc::codegen::LinkRequirement::NativePackage(_) => false,
+            })
+    };
     elephc::codegen::set_linked_stream_readers(elephc::codegen::LinkedStreamReaders {
         phar: links("elephc_phar"),
         zlib: links("z"),
         bz2: links("bz2"),
         tokenizer: links("elephc_tokenizer"),
+        crypto: provides("elephc_crypto"),
     });
 }
 
@@ -1572,6 +1582,58 @@ pub(crate) fn compile_and_run_capture_with_ini(
     elephc::codegen::set_ini_overrides(ini.to_vec());
     let _guard = IniOverrideGuard;
     compile_and_run_capture(source)
+}
+
+/// Compiles a fixture with compiler-level INI overrides, writes `files` into its directory and
+/// runs it from there with `env`, keeping php's display copy on stdout, and answers the output
+/// with the directory. A startup directive that reads a file relative to the working directory
+/// (`browscap`) needs all three.
+pub(crate) fn compile_and_run_raw_with_ini_files_and_env(
+    source: &str,
+    ini: &[(String, String)],
+    files: &[(&str, &[u8])],
+    env: &[(&str, &std::ffi::OsStr)],
+) -> (ProgramOutput, String) {
+    compile_and_run_raw_with_ini_files_env_and_heap(source, ini, files, env, 8_388_608)
+}
+
+/// `compile_and_run_raw_with_ini_files_and_env()` with a `--heap-size` of `heap_size` bytes.
+pub(crate) fn compile_and_run_raw_with_ini_files_env_and_heap(
+    source: &str,
+    ini: &[(String, String)],
+    files: &[(&str, &[u8])],
+    env: &[(&str, &std::ffi::OsStr)],
+    heap_size: usize,
+) -> (ProgramOutput, String) {
+    TEST_INI_OVERRIDES.with(|slot| *slot.borrow_mut() = ini.to_vec());
+    elephc::codegen::set_ini_overrides(ini.to_vec());
+    let _guard = IniOverrideGuard;
+    let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
+    let tid = std::thread::current().id();
+    let pid = std::process::id();
+    let dir = TestDir::create(std::env::temp_dir().join(format!("elephc_test_ini_files_{}_{:?}_{}", pid, tid, id)));
+    for (name, bytes) in files {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, bytes).unwrap();
+    }
+    let (user_asm, runtime_asm, requirements) =
+        compile_source_to_asm_with_options_and_regex(source, &dir, heap_size, false, false, false, false);
+    let runtime_obj = runtime_obj_for_asm(&runtime_asm);
+    let obj_path = dir.join("test.o");
+    let bin_path = dir.join("test");
+    assemble_from_stdin(&user_asm, &obj_path);
+    link_binary(&obj_path, &runtime_obj, &bin_path, &requirements, &default_link_paths(), &[]);
+    let output = run_binary_with_env(&bin_path, &dir, env);
+    let output = ProgramOutput {
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
+        success: output.status.success(),
+        status: output.status,
+    };
+    (output, dir.display().to_string())
 }
 
 /// Compiles and runs a fixture with the same explicit regex capability as `--with-regex`.

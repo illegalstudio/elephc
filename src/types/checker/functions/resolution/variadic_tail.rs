@@ -8,8 +8,8 @@
 //!
 //! Key details:
 //! - One element type describes the whole collector, so arguments that disagree make it
-//!   `array<mixed>`. PHP performs no conversion here, so the coercion order of `wider_type`
-//!   (`string` absorbs `float`) must not decide it.
+//!   `array<mixed>`. PHP performs no conversion here, so the coercion order of
+//!   `wider_type_syntactic` (`string` absorbs `float`) must not decide it.
 //! - The container only widens: `array<T>` → `array<mixed>` → `iterable`, which bounds every
 //!   re-walk of the body.
 //! - A call reached while the callee's body is being walked cannot re-specialize it. Its tail is

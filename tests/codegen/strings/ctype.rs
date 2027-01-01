@@ -107,16 +107,17 @@ check(new It());
     assert_eq!(out, "ctype_alpha(): Argument of type It will be interpreted as string in the futurebool(false)\n");
 }
 
-/// Verifies computed eval does not duplicate a program's own global locale functions.
+/// Verifies computed eval does not duplicate a program's own global `setlocale()`, the one
+/// locale function the prelude declares (`nl_langinfo()` is an ordinary builtin, which a user
+/// function cannot redeclare).
 #[test]
 fn test_computed_eval_keeps_global_locale_declarations() {
     let out = compile_and_run(r#"<?php
 function setlocale(int $category, mixed $locales, mixed ...$rest): string|false { return "custom"; }
-function nl_langinfo(int $item): string|false { return "custom"; }
-$code = $argc > 0 ? 'var_dump(setlocale(0, "C"), nl_langinfo(0));' : '';
+$code = $argc > 0 ? 'var_dump(setlocale(0, "C"));' : '';
 eval($code);
 "#);
-    assert_eq!(out, "string(6) \"custom\"\nstring(6) \"custom\"\n");
+    assert_eq!(out, "string(6) \"custom\"\n");
 }
 
 /// Verifies locale constants are available without any locale function call.

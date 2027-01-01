@@ -26,7 +26,6 @@
 
 #[cfg(test)]
 use std::borrow::Cow;
-use std::sync::OnceLock;
 
 use crate::parser::ast::{Program, Stmt, StmtKind};
 use crate::php_version::PhpVersion;
@@ -35,28 +34,6 @@ pub(crate) mod build;
 mod bridge_externs;
 mod detect;
 
-
-static PARSED_BRIDGE_EXTERNS: OnceLock<Program> = OnceLock::new();
-
-/// Returns the shared `extern "elephc_pdo"` block source, for source-level scans
-/// (the prelude parity gates) and any consumer that needs the raw fragment text.
-#[allow(dead_code)] // consumed by the cfg(test) parity gate; unused in the bin target
-pub fn bridge_externs_src() -> &'static str {
-    bridge_externs::SRC
-}
-
-/// Returns an independent clone of the parsed shared `extern "elephc_pdo"` block.
-/// Cached like the class prelude: later passes mutate injected ASTs, so the cache
-/// stores an immutable template and clones it per compilation.
-fn parsed_bridge_externs() -> Program {
-    PARSED_BRIDGE_EXTERNS
-        .get_or_init(|| {
-            let tokens = crate::lexer::tokenize(bridge_externs::SRC)
-                .expect("elephc_pdo extern block must tokenize");
-            crate::parser::parse_internal(&tokens).expect("elephc_pdo extern block must parse")
-        })
-        .clone()
-}
 
 /// Returns whether the program references the PDO surface. Exposed so the
 /// pipeline can record the "PDO" PHP surface for `extension_loaded()` reporting
@@ -93,7 +70,7 @@ pub fn inject_bridge_externs(program: Program) -> Program {
             _ => None,
         })
         .collect();
-    let missing: Program = parsed_bridge_externs()
+    let missing: Program = bridge_externs::declarations()
         .into_iter()
         .filter(|stmt| match &stmt.kind {
             StmtKind::ExternFunctionDecl { name, .. } => !existing.contains(name),

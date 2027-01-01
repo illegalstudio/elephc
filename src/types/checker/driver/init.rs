@@ -8,7 +8,7 @@
 //! Key details:
 //! - Phase order controls diagnostics, available declarations, required libraries, and function-local environments.
 
-use crate::types::predefined_constants::{php_type_of, registered_constants};
+use crate::types::predefined_constants::{php_type_of, registered_constants_on};
 use std::collections::{HashMap, HashSet};
 
 use crate::codegen::platform::Target;
@@ -34,11 +34,11 @@ impl Checker {
     /// # Returns
     /// A `Checker` instance ready for the program to be loaded into.
     pub(super) fn new(target: Target) -> Self {
-        // Every unconditionally registered constant comes from the shared catalog; only its
+        // Every constant the shared catalog registers for this target comes from it; only its
         // TYPE is declared here, the value is baked per compilation by
         // `codegen_support::prescan::collect_constants`.
         let mut constants = HashMap::new();
-        for constant in registered_constants() {
+        for constant in registered_constants_on(target) {
             constants.insert(constant.name.to_string(), php_type_of(constant.value));
         }
         for (name, _) in pcntl_int_constants(target) {
@@ -79,6 +79,7 @@ impl Checker {
             param_specialization_seen: HashSet::new(),
             in_flight_variadic_tails: HashMap::new(),
             function_return_readers: HashMap::new(),
+            placeholder_return_readers: HashMap::new(),
             stale_in_flight_return_readers: HashSet::new(),
             class_children_index: None,
             method_impl_users_index: None,
@@ -192,6 +193,7 @@ impl Checker {
             string_incdec_locals: HashSet::new(),
             typed_scalar_store_sites: HashMap::new(),
             strict_locals: false,
+            nulled_scalar_locals: HashMap::new(),
             local_conditional_depth: 0,
             local_binding_depth: HashMap::new(),
             definitely_bound_locals: HashSet::new(),
@@ -214,6 +216,7 @@ impl Checker {
             boxed_ref_aliased_locals: HashSet::new(),
             conditional_boxed_ref_invalidations: Vec::new(),
             static_local_names: HashSet::new(),
+            referenced_static_locals: HashSet::new(),
             local_parameter_names: HashSet::new(),
             boxed_parameter_locals: HashSet::new(),
             numeric_region_sites: HashMap::new(),

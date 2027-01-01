@@ -243,7 +243,7 @@ pub(crate) fn lower_unserialize(ctx: &mut FunctionContext<'_>, inst: &Instructio
     abi::emit_load_int_immediate(
         ctx.emitter,
         line_reg,
-        i64::from(inst.span.map_or(0, |span| span.line)),
+        i64::from(inst.span.map_or(0, |span| span.reported_line())),
     );
     abi::emit_store_reg_to_symbol(ctx.emitter, line_reg, "_unser_call_line", 0);
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);

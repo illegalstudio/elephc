@@ -51,6 +51,8 @@ mod dynamic_dispatch;
 mod optional_parameter_widening;
 #[path = "oop/return_representation_override.rs"]
 mod return_representation_override;
+#[path = "oop/array_access_override.rs"]
+mod array_access_override;
 #[path = "oop/misc.rs"]
 mod misc;
 #[path = "oop/attributes.rs"]
@@ -90,6 +92,8 @@ mod mixed_receiver_property_writes;
 mod static_receiver_lifetime;
 #[path = "oop/static_receiver_dynamic.rs"]
 mod static_receiver_dynamic;
+#[path = "oop/receiver_class_callables.rs"]
+mod receiver_class_callables;
 #[path = "oop/reflection_attribute_filter.rs"]
 mod reflection_attribute_filter;
 #[path = "oop/reflection_to_string.rs"]

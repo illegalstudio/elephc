@@ -1192,6 +1192,176 @@ if (($_SERVER["REQUEST_URI"] ?? "") === "/set") {
     );
 }
 
+/// Opens the log on `/open` with `LOG_PERROR` and logs one entry for every request.
+const SYSLOG_REQUESTS: &str = r#"<?php
+if (($_SERVER["REQUEST_URI"] ?? "") === "/open") {
+    openlog("web-syslog", LOG_PERROR, LOG_USER);
+}
+syslog(LOG_ERR, "entry of " . ($_SERVER["REQUEST_URI"] ?? ""));
+echo "logged";
+"#;
+
+/// Serves `bin` with one worker, requests `/open` and then `/next`, which both answer `logged`,
+/// and returns what the worker wrote to stderr.
+fn syslog_of_two_requests(dir: &Path, bin: &Path) -> String {
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let stderr_path = dir.join("server.stderr");
+    let stderr = fs::File::create(&stderr_path).expect("create syslog stderr capture");
+    let mut child = Command::new(bin)
+        .args(["--listen", &addr, "--workers", "1"])
+        .stderr(Stdio::from(stderr))
+        .spawn_group()
+        .expect("spawn syslog server");
+    wait_until_ready(&addr);
+    let first = http_get(&addr, "/open");
+    let second = http_get(&addr, "/next");
+    let pid = child.id();
+    let _ = Command::new("kill").args(["-TERM", &pid.to_string()]).status();
+    let _ = child.wait();
+    let logged = fs::read_to_string(&stderr_path).expect("read syslog stderr");
+    assert!(first.ends_with("logged") && second.ends_with("logged"), "responses: {first:?} {second:?}");
+    logged
+}
+
+/// Verifies the system logger a request opened is closed at the end of that request, as
+/// php-src's request shutdown does since GH-24308: the next request's `syslog()` opens the log
+/// again as `php`, without the first request's `LOG_PERROR`, so only the first entry reaches the
+/// worker's stderr.
+#[test]
+fn web_reset_closes_syslog_between_requests() {
+    let dir = make_test_dir("web_reset_syslog");
+    let bin = compile_web(&dir, SYSLOG_REQUESTS, "app");
+    let logged = syslog_of_two_requests(&dir, &bin);
+    assert!(logged.contains("entry of /open"), "missing the first entry: {logged:?}");
+    assert!(!logged.contains("entry of /next"), "the first request's log stayed open: {logged:?}");
+}
+
+/// Verifies a request's log is still open for the destructors of the cycles it leaves, which run
+/// when the worker resets the request: their entry has the request's prefix and `LOG_PERROR`,
+/// and the next request's own entry does not.
+#[test]
+fn web_syslog_stays_open_for_the_destructors_of_cycles() {
+    let dir = make_test_dir("web_syslog_cycle");
+    let src = r#"<?php
+class Node {
+    public ?Node $other = null;
+    public function __destruct() { syslog(LOG_ERR, "cycle destructor"); }
+}
+$uri = $_SERVER["REQUEST_URI"] ?? "";
+if ($uri === "/open") {
+    openlog("web-syslog", LOG_PERROR, LOG_USER);
+    $a = new Node();
+    $b = new Node();
+    $a->other = $b;
+    $b->other = $a;
+}
+syslog(LOG_ERR, "entry of " . $uri);
+echo "logged";
+"#;
+    let bin = compile_web(&dir, src, "app");
+    let logged = syslog_of_two_requests(&dir, &bin);
+    assert!(logged.contains("entry of /open"), "missing the first entry: {logged:?}");
+    assert_eq!(logged.matches("cycle destructor").count(), 2, "{logged:?}");
+    if cfg!(target_os = "linux") {
+        assert_eq!(logged.matches("web-syslog: cycle destructor").count(), 2, "{logged:?}");
+    }
+    assert!(!logged.contains("entry of /next"), "the first request's log stayed open: {logged:?}");
+}
+
+/// Verifies what a request leaves to the next one in older versions: php 8.0 does not close the
+/// log, so the second entry still has the first request's prefix and `LOG_PERROR`; php 8.1 to 8.3
+/// close it, but glibc keeps the options and names the entry after the program.
+#[test]
+fn web_syslog_between_requests_before_php_8_4() {
+    for (version, linux) in [("8.0", "web-syslog: entry of /next"), ("8.3", "app: entry of /next")] {
+        let dir = make_test_dir("web_syslog_by_version");
+        let bin = compile_web_with_flags(&dir, SYSLOG_REQUESTS, "app", &["--php-version", version]);
+        let logged = syslog_of_two_requests(&dir, &bin);
+        assert!(logged.contains("entry of /open"), "{version}: missing the first entry: {logged:?}");
+        if cfg!(target_os = "linux") {
+            assert!(logged.contains(linux), "{version}: {logged:?}");
+        }
+    }
+}
+
+/// Verifies the application lifecycle closes the system logger at the end of each request too:
+/// the retained application survives, but the log its first request opened with `LOG_PERROR`
+/// does not, so the second request's entry never reaches the worker's stderr.
+#[test]
+fn web_application_closes_syslog_between_requests() {
+    let dir = make_test_dir("web_application_syslog");
+    let src = r#"<?php
+use Elephc\Web\Request;
+use Elephc\Web\Worker;
+use Elephc\Web\WorkerApplication;
+class LogApplication implements WorkerApplication {
+    public function handle(Request $request): void {
+        $uri = $_SERVER["REQUEST_URI"] ?? "";
+        if ($uri === "/open") {
+            openlog("web-app-syslog", LOG_PERROR, LOG_USER);
+        }
+        syslog(LOG_ERR, "entry of " . $uri);
+        echo "logged";
+    }
+    public function shutdown(): void {}
+}
+Worker::register(new LogApplication());
+"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--web-lifecycle=application"]);
+    let logged = syslog_of_two_requests(&dir, &bin);
+    assert!(logged.contains("entry of /open"), "missing the first entry: {logged:?}");
+    assert!(!logged.contains("entry of /next"), "the first request's log stayed open: {logged:?}");
+}
+
+/// Verifies the log a worker's `shutdown()` opens stays open for every destructor that runs after
+/// it: those of a plain cycle, and those of a cycle only a native callback holds, which the
+/// worker collects last.
+#[test]
+fn web_application_shutdown_keeps_syslog_open_for_the_last_destructors() {
+    let dir = make_test_dir("web_application_syslog_shutdown");
+    let src = r#"<?php
+use Elephc\Web\Request;
+use Elephc\Web\Worker;
+use Elephc\Web\WorkerApplication;
+extern function signal(int $n, callable $handler): ptr;
+class Node {
+    public ?Node $other = null;
+    public string $kind = "";
+    public function __destruct() { syslog(LOG_ERR, "destructor of a " . $this->kind); }
+}
+function cycle(string $kind): Node {
+    $a = new Node();
+    $b = new Node();
+    $a->kind = $kind;
+    $b->kind = $kind;
+    $a->other = $b;
+    $b->other = $a;
+    return $a;
+}
+class LogApplication implements WorkerApplication {
+    public function handle(Request $request): void { echo "logged"; }
+    public function shutdown(): void {
+        openlog("web-app-shutdown", LOG_PERROR, LOG_USER);
+        cycle("plain cycle");
+        $held = cycle("callback cycle");
+        signal(SIGUSR2, function (int $n) use ($held): void { echo $held->kind; });
+    }
+}
+Worker::register(new LogApplication());
+"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--web-lifecycle=application"]);
+    let logged = syslog_of_two_requests(&dir, &bin);
+    for kind in ["plain cycle", "callback cycle"] {
+        let entry = format!("destructor of a {kind}");
+        assert_eq!(logged.matches(&entry).count(), 2, "{kind}: {logged:?}");
+        if cfg!(target_os = "linux") {
+            let named = format!("web-app-shutdown: {entry}");
+            assert_eq!(logged.matches(&named).count(), 2, "{kind}: {logged:?}");
+        }
+    }
+}
+
 /// Verifies state created by a destructor during the request reset cannot survive into
 /// the next handler. Static-property release runs PHP destructors inside `__rt_web_reset`;
 /// this destructor re-opens an output buffer and publishes a fresh stream context after

@@ -40,7 +40,7 @@ The compiler injects these SPL-related interfaces:
 | `RecursiveIterator` | Extends `Iterator` with recursive traversal hooks |
 | `SeekableIterator` | Extends `Iterator` with `seek()` |
 | `Countable` | `count($obj)` dispatches to `count()` |
-| `ArrayAccess` | Subscript syntax dispatches to offset methods |
+| `ArrayAccess` | Subscript syntax dispatches to the offset methods of the object's runtime class |
 | `SplObserver`, `SplSubject` | Observer/subject contracts |
 
 The full interface method signatures are listed in [Classes](classes.md).
