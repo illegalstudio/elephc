@@ -1156,3 +1156,44 @@ echo strlen($s), "\n";
     assert!(out.success, "stderr: {}", out.stderr);
     assert_eq!(out.stdout, "3000000\n", "stderr: {}", out.stderr);
 }
+
+/// The array fits the limit alone. Both native scratch runs together exceed it.
+#[test]
+fn test_merge_sort_scratch_obeys_memory_limit() {
+    let out = compile_and_run_with_flags("sort_limit", r#"<?php
+$a = array_fill(0, 100000, 1);
+ini_set("memory_limit", "2M");
+echo "sorting";
+sort($a);
+echo "done";
+"#, &[]);
+    assert_eq!(out.stdout, "sorting");
+    assert!(!out.success);
+    assert!(out.stderr.contains("Allowed memory size of 2097152 bytes exhausted"), "{}", out.stderr);
+}
+
+/// PHP observes both runs during comparison and no residual charge after either exit.
+#[test]
+fn test_merge_sort_scratch_balance() {
+    let out = compile_and_run_with_flags("sort_balance", r#"<?php
+function fail_compare(int $a, int $b): int {
+    echo memory_get_usage(), "|";
+    throw new Exception("stop");
+}
+$a = array_fill(0, 4096, 1);
+echo memory_get_usage(), "|";
+try { usort($a, "fail_compare"); } catch (Exception $e) { unset($e); }
+echo memory_get_usage(), "|";
+sort($a);
+rsort($a);
+echo memory_get_usage(), "|", memory_get_peak_usage();
+"#, &["--heap-debug"]);
+    assert!(out.success, "{}", out.stderr);
+    let usage: Vec<usize> = out.stdout.split('|').map(|s| s.parse().unwrap()).collect();
+    assert_eq!(usage.len(), 5);
+    assert!(usage[1] >= usage[0] + 2 * 4096 * 8, "{usage:?}");
+    assert_eq!(usage[2], usage[0], "{usage:?}");
+    assert_eq!(usage[3], usage[0], "{usage:?}");
+    assert!(usage[4] >= usage[1], "{usage:?}");
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}

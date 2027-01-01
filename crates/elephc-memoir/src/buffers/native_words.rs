@@ -14,39 +14,69 @@ use crate::portable::{Asm, Cond};
 
 const SORT_CLEANUP: &str = "__rt_merge_sort_unwind";
 
-/// Allocates two adjacent runs and guards their single libc owner across comparator calls.
-/// The packed heap payload has a 32-bit byte bound, so doubling fits both target ABIs.
+// Keep the charged size beside the guard, outside the two payload runs.
+// The unwinder supplies the guard address even after leaving the sort frame.
+const SORT_SIZE: usize = crate::activation_records::GUARD_BYTES;
+const SORT_RECORD: usize = SORT_SIZE + 16;
+
+/// Allocates both runs against the PHP budget before entering any comparator.
 pub fn emit_guard_sort_runs(emitter: &mut impl Emitter, bytes: usize, slot: usize) {
-    use crate::activation_records::{GUARD_BYTES, GUARD_OWNER};
-    emitter.load_at_offset(emitter.int_arg_reg_name(0), bytes);
+    use crate::activation_records::GUARD_OWNER;
+    let arg = emitter.int_arg_reg_name(0);
+    let result = emitter.int_result_reg();
+    let record = emitter.secondary_scratch_reg();
+    emitter.load_at_offset(arg, bytes);
     emitter.instruction(match emitter.arch() {
         Arch::AArch64 => "lsl x0, x0, #1",
         Arch::X86_64 => "shl rdi, 1",
-    });                                                                         // keep both merge runs in one allocation
+    });                                                                         // doubling the bounded 32-bit payload fits both target ABIs
+    emitter.emit_reserve_temporary_stack(SORT_RECORD);
+    emitter.emit_temporary_stack_address(record, 0);
+    emitter.emit_store_to_address(arg, record, SORT_SIZE);
+    emitter.bl_c(crate::bridge_memory::CHARGE_SYMBOL);
+    emitter.emit_branch_if_int_result_zero("__rt_merge_sort_refused");
+    emitter.emit_load_temporary_stack_slot(arg, SORT_SIZE);
     emitter.bl_c("malloc");
-    let result = emitter.int_result_reg();
-    emitter.store_at_offset(result, slot);
-    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_merge_sort_allocated");
+    emitter.emit_branch_if_int_result_nonzero("__rt_merge_sort_allocated");
+    emitter.emit_load_temporary_stack_slot(arg, SORT_SIZE);
+    emitter.bl_c(crate::bridge_memory::RELEASE_SYMBOL);
+    emitter.label("__rt_merge_sort_refused");
+    emitter.emit_load_temporary_stack_slot(result, SORT_SIZE);
+    emitter.emit_release_temporary_stack(SORT_RECORD);
     emitter.emit_jump("__rt_heap_allocation_failed");
     emitter.label("__rt_merge_sort_allocated");
-    emitter.emit_reserve_temporary_stack(GUARD_BYTES);
+    emitter.store_at_offset(result, slot);
     crate::guarded_owners::emit_publish_at_stack(
-        emitter, result, SORT_CLEANUP, emitter.secondary_scratch_reg(),
-        crate::RecordOffset::new(0), crate::RecordOffset::new(GUARD_OWNER),
+        emitter, result, SORT_CLEANUP, record, crate::RecordOffset::new(0), crate::RecordOffset::new(GUARD_OWNER),
     );
 }
 
 /// Cancels exceptional cleanup before freeing both runs on successful copy-back.
 pub fn emit_release_sort_runs(emitter: &mut impl Emitter, slot: usize) {
     crate::guarded_owners::emit_detach_at_stack(emitter, crate::RecordOffset::new(0));
-    emitter.emit_release_temporary_stack(crate::activation_records::GUARD_BYTES);
     emit_release_frame_vector(emitter, slot);
+    emitter.emit_load_temporary_stack_slot(emitter.int_arg_reg_name(0), SORT_SIZE);
+    emitter.emit_release_temporary_stack(SORT_RECORD);
+    emitter.bl_c(crate::bridge_memory::RELEASE_SYMBOL);
 }
 
-/// Frees only the detached scratch allocation, leaving the original array intact.
+/// Keeps the charge live through free, including when a comparator unwinds.
 pub fn emit_sort_run_cleanup(emitter: &mut impl Emitter) {
-    let free = emitter.extern_symbol("free");
-    crate::foreign_release::emit_foreign_record_cleanup(emitter, SORT_CLEANUP, &free);
+    emitter.label_global(SORT_CLEANUP);
+    emitter.emit_frame_prologue(32);
+    let record = emitter.secondary_scratch_reg();
+    let arg = emitter.int_arg_reg_name(0);
+    emitter.emit_reg_move(record, arg);
+    emitter.emit_load_from_address(arg, record, SORT_SIZE);
+    emitter.store_at_offset(arg, 8);
+    crate::frame_owners::emit_take_addressed(
+        emitter, record, crate::RecordOffset::new(crate::activation_records::GUARD_OWNER),
+    );
+    emitter.emit_reg_move(arg, emitter.int_result_reg());
+    emitter.bl_c("free");
+    emitter.load_at_offset(arg, 8);
+    emitter.emit_frame_restore(32);
+    emitter.emit_jump(&emitter.extern_symbol(crate::bridge_memory::RELEASE_SYMBOL));
 }
 
 /// Controls when a frame slot stops publishing its libc-owned pointer.

@@ -14,7 +14,7 @@
 
 use crate::support::*;
 
-/// Scratch is allocated by libc, so PHP heap counters cannot detect a missing unwind release.
+/// Every target charges scratch before allocation and balances both cleanup paths.
 #[test]
 fn test_merge_sort_guards_scratch_across_comparisons() {
     for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
@@ -31,7 +31,14 @@ fn test_merge_sort_guards_scratch_across_comparisons() {
         let free = target.extern_symbol("free");
         let (call, jump) = if name == "linux-x86_64" { ("call", "jmp") } else { ("bl", "b") };
         assert!(detached.contains(&format!("{call} {free}\n")), "{name}");
-        assert!(unwind.lines().take(8).any(|line| line.trim() == format!("{jump} {free}")), "{name}");
+        let charge = target.extern_symbol("elephc_memory_charge");
+        let release = target.extern_symbol("elephc_memory_release");
+        let (_, allocation) = setup.split_once(&format!("{call} {charge}\n")).expect("charge before malloc");
+        let (_, failure) = allocation.split_once(&format!("{call} {}\n", target.extern_symbol("malloc"))).unwrap();
+        assert!(failure.contains(&format!("{call} {release}\n")), "{name}");
+        assert!(detached.contains(&format!("{call} {release}\n")), "{name}");
+        let (cleanup, _) = unwind.split_once(&format!("{jump} {release}\n")).expect("unwind refund");
+        assert!(cleanup.contains(&format!("{call} {free}\n")), "{name}");
     }
 }
 
