@@ -1008,30 +1008,51 @@ fn array_search_strict_never_matches(needle_ty: &PhpType, array_ty: &PhpType) ->
         && needle_ty != element_ty
 }
 
-/// Emits `array_search()`'s ordinary (non-strict-impossible) element scan.
+/// Emits `array_search()`'s element scan for one comparison mode over scalar elements.
 ///
 /// Leaves the boxed `int|string|false` result in the integer result register for the caller's
-/// `store_if_result`, dispatching between the associative, empty, scalar, and string paths.
-fn lower_array_search_loose(
+/// `store_if_result`. Needle and element types that differ are a constant miss under `===` and use
+/// the boxed scan under `==`; equal types dispatch between the associative, empty, scalar, and
+/// string paths.
+fn lower_array_search_with_mode(
     ctx: &mut FunctionContext<'_>,
     needle: ValueId,
     array: ValueId,
     needle_ty: PhpType,
     array_ty: PhpType,
+    mode: InArrayMode,
 ) -> Result<()> {
+    if array_search_strict_never_matches(&needle_ty, &array_ty) {
+        return match mode {
+            InArrayMode::Loose => {
+                boxed_membership::lower_dynamic_array_search(ctx, needle, array, None)
+            }
+            InArrayMode::Strict => {
+                box_array_search_miss(ctx);
+                Ok(())
+            }
+        };
+    }
     if search::try_lower_assoc_array_search(
         ctx,
         needle,
         array,
         needle_ty.clone(),
         array_ty.clone(),
+        mode,
     )? {
         return Ok(());
     }
     match supported_array_search_case(needle_ty, array_ty)? {
         ArraySearchCase::Empty => box_array_search_miss(ctx),
         ArraySearchCase::Scalar => lower_array_search_scalar(ctx, needle, array)?,
-        ArraySearchCase::String => lower_array_search_string(ctx, needle, array)?,
+        ArraySearchCase::String => {
+            let equality_label = match mode {
+                InArrayMode::Loose => "__rt_str_loose_eq",
+                InArrayMode::Strict => "__rt_str_eq",
+            };
+            lower_array_search_string(ctx, needle, array, equality_label)?
+        }
     }
     Ok(())
 }

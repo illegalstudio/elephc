@@ -26,6 +26,7 @@ pub(super) fn try_lower_assoc_array_search(
     array: ValueId,
     needle_ty: PhpType,
     array_ty: PhpType,
+    mode: InArrayMode,
 ) -> Result<bool> {
     let PhpType::AssocArray { value, .. } = array_ty.codegen_repr() else {
         return Ok(false);
@@ -33,7 +34,7 @@ pub(super) fn try_lower_assoc_array_search(
     let needle_ty = needle_ty.codegen_repr();
     let value_ty = value.codegen_repr();
     require_assoc_search_value("array_search", &needle_ty, &value_ty)?;
-    lower_assoc_array_search(ctx, needle, array, &needle_ty, &value_ty)?;
+    lower_assoc_array_search(ctx, needle, array, &needle_ty, &value_ty, mode)?;
     Ok(true)
 }
 
@@ -87,21 +88,21 @@ fn emit_false(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
 }
 
-/// Returns the runtime string equality helper for the requested assoc membership mode.
-fn assoc_string_eq_helper(in_array_mode: Option<InArrayMode>) -> &'static str {
+/// Returns the runtime string equality helper for the requested assoc comparison mode.
+fn assoc_string_eq_helper(in_array_mode: InArrayMode) -> &'static str {
     match in_array_mode {
-        Some(InArrayMode::Loose) => "__rt_str_loose_eq",
-        Some(InArrayMode::Strict) | None => "__rt_str_eq",
+        InArrayMode::Loose => "__rt_str_loose_eq",
+        InArrayMode::Strict => "__rt_str_eq",
     }
 }
 
 /// Returns true when assoc int/bool loose membership should compare truthiness.
 fn assoc_scalar_compare_truthiness(
-    in_array_mode: Option<InArrayMode>,
+    in_array_mode: InArrayMode,
     needle_ty: &PhpType,
     value_ty: &PhpType,
 ) -> bool {
-    matches!(in_array_mode, Some(InArrayMode::Loose))
+    matches!(in_array_mode, InArrayMode::Loose)
         && matches!(needle_ty, PhpType::Int | PhpType::Bool)
         && matches!(value_ty, PhpType::Int | PhpType::Bool)
         && needle_ty != value_ty
@@ -129,10 +130,15 @@ fn lower_assoc_array_search(
     array: ValueId,
     needle_ty: &PhpType,
     value_ty: &PhpType,
+    mode: InArrayMode,
 ) -> Result<()> {
     match ctx.emitter.target.arch {
-        Arch::AArch64 => lower_assoc_array_search_aarch64(ctx, needle, array, needle_ty, value_ty),
-        Arch::X86_64 => lower_assoc_array_search_x86_64(ctx, needle, array, needle_ty, value_ty),
+        Arch::AArch64 => {
+            lower_assoc_array_search_aarch64(ctx, needle, array, needle_ty, value_ty, mode)
+        }
+        Arch::X86_64 => {
+            lower_assoc_array_search_x86_64(ctx, needle, array, needle_ty, value_ty, mode)
+        }
     }
 }
 
@@ -203,6 +209,7 @@ fn lower_assoc_array_search_aarch64(
     array: ValueId,
     needle_ty: &PhpType,
     value_ty: &PhpType,
+    mode: InArrayMode,
 ) -> Result<()> {
     let found_label = ctx.next_label("assoc_array_search_found");
     let miss_label = ctx.next_label("assoc_array_search_miss");
@@ -222,7 +229,7 @@ fn lower_assoc_array_search_aarch64(
     ctx.emitter.instruction(&format!("b.eq {}", miss_label));                   // return false when no associative-array value matches
     ctx.emitter.instruction("str x0, [sp]");                                    // save the next iterator cursor for the following scan step
     abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
-    emit_assoc_value_match_aarch64(ctx, needle_ty, value_ty, 32, &found_label, None)?;
+    emit_assoc_value_match_aarch64(ctx, needle_ty, value_ty, 32, &found_label, mode)?;
     ctx.emitter.instruction("add sp, sp, #16");                                 // discard the preserved key after a non-matching entry
     ctx.emitter.instruction(&format!("b {}", loop_label));                      // continue scanning associative-array entries
 
@@ -245,6 +252,7 @@ fn lower_assoc_array_search_x86_64(
     array: ValueId,
     needle_ty: &PhpType,
     value_ty: &PhpType,
+    mode: InArrayMode,
 ) -> Result<()> {
     let found_label = ctx.next_label("assoc_array_search_found");
     let miss_label = ctx.next_label("assoc_array_search_miss");
@@ -265,7 +273,7 @@ fn lower_assoc_array_search_x86_64(
     ctx.emitter.instruction(&format!("je {}", miss_label));                     // return false when no associative-array value matches
     ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                        // save the next iterator cursor for the following scan step
     abi::emit_push_reg_pair(ctx.emitter, "rdi", "rdx");
-    emit_assoc_value_match_x86_64(ctx, needle_ty, value_ty, 32, &found_label, None)?;
+    emit_assoc_value_match_x86_64(ctx, needle_ty, value_ty, 32, &found_label, mode)?;
     ctx.emitter.instruction("add rsp, 16");                                     // discard the preserved key after a non-matching entry
     ctx.emitter.instruction(&format!("jmp {}", loop_label));                    // continue scanning associative-array entries
 
@@ -307,7 +315,7 @@ fn lower_assoc_in_array_aarch64(
     ctx.emitter.instruction("cmn x0, #1");                                      // check whether hash iteration reached the end sentinel
     ctx.emitter.instruction(&format!("b.eq {}", miss_label));                   // return false when no associative-array value matches
     ctx.emitter.instruction("str x0, [sp]");                                    // save the next iterator cursor for the following scan step
-    emit_assoc_value_match_aarch64(ctx, needle_ty, value_ty, 16, &found_label, Some(mode))?;
+    emit_assoc_value_match_aarch64(ctx, needle_ty, value_ty, 16, &found_label, mode)?;
     ctx.emitter.instruction(&format!("b {}", loop_label));                      // continue scanning associative-array entries
 
     ctx.emitter.label(&found_label);
@@ -347,7 +355,7 @@ fn lower_assoc_in_array_x86_64(
     ctx.emitter.instruction("cmp rax, -1");                                     // check whether hash iteration reached the end sentinel
     ctx.emitter.instruction(&format!("je {}", miss_label));                     // return false when no associative-array value matches
     ctx.emitter.instruction("mov QWORD PTR [rsp], rax");                        // save the next iterator cursor for the following scan step
-    emit_assoc_value_match_x86_64(ctx, needle_ty, value_ty, 16, &found_label, Some(mode))?;
+    emit_assoc_value_match_x86_64(ctx, needle_ty, value_ty, 16, &found_label, mode)?;
     ctx.emitter.instruction(&format!("jmp {}", loop_label));                    // continue scanning associative-array entries
 
     ctx.emitter.label(&found_label);
@@ -367,7 +375,7 @@ fn emit_assoc_value_match_aarch64(
     value_ty: &PhpType,
     needle_offset: i32,
     found_label: &str,
-    in_array_mode: Option<InArrayMode>,
+    in_array_mode: InArrayMode,
 ) -> Result<()> {
     match value_ty {
         PhpType::Str => {
@@ -416,7 +424,7 @@ fn emit_assoc_value_match_x86_64(
     value_ty: &PhpType,
     needle_offset: i32,
     found_label: &str,
-    in_array_mode: Option<InArrayMode>,
+    in_array_mode: InArrayMode,
 ) -> Result<()> {
     match value_ty {
         PhpType::Str => {
@@ -468,7 +476,7 @@ fn emit_mixed_assoc_value_match_aarch64(
     needle_ty: &PhpType,
     needle_offset: i32,
     found_label: &str,
-    in_array_mode: Option<InArrayMode>,
+    in_array_mode: InArrayMode,
 ) -> Result<()> {
     let concrete_label = ctx.next_label("assoc_mixed_search_concrete");
     let mismatch_label = ctx.next_label("assoc_mixed_search_mismatch");
@@ -549,7 +557,7 @@ fn emit_mixed_assoc_value_match_x86_64(
     needle_ty: &PhpType,
     needle_offset: i32,
     found_label: &str,
-    in_array_mode: Option<InArrayMode>,
+    in_array_mode: InArrayMode,
 ) -> Result<()> {
     let concrete_label = ctx.next_label("assoc_mixed_search_concrete");
     let mismatch_label = ctx.next_label("assoc_mixed_search_mismatch");

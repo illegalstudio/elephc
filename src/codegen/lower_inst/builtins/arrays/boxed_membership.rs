@@ -81,9 +81,10 @@ pub(super) fn lower_dynamic_array_search(
     store_borrowed_cell(ctx, array, 32)?;
     let result = abi::int_result_reg(ctx.emitter);
     match strict {
-        Some(strict) => {
-            ctx.load_value_to_result(strict)?;
-        }
+        // An untyped `$strict` arrives boxed: its raw word is a cell pointer, never zero.
+        Some(strict) => crate::codegen::lower_inst::predicates::emit_value_truthiness(
+            ctx, strict, "strict flag",
+        )?,
         None => abi::emit_load_int_immediate(ctx.emitter, result, 0),
     }
     abi::emit_store_to_sp(ctx.emitter, result, STRICT_SLOT);

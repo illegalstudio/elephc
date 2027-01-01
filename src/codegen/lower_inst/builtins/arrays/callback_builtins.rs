@@ -160,13 +160,12 @@ pub(crate) fn lower_array_walk_recursive(
 
 
 
-/// Lowers `array_search()` for indexed arrays with integer-like payloads.
+/// Lowers `array_search()` for indexed and associative arrays with PHP loose or strict comparison.
 ///
-/// PHP's third parameter (`bool $strict = false`) selects `===` instead of `==`. Every
-/// comparison this emitter can already lower is value-exact, so the two modes only diverge
-/// when the needle and the element type are statically different scalar types — the case
-/// `array_search_strict_never_matches()` detects. There, the strict answer is unconditionally
-/// `false`, so the flag is resolved with a runtime branch around the ordinary search.
+/// PHP's third parameter (`bool $strict = false`) selects `===` instead of `==`. For scalar
+/// elements the modes diverge when the needle and element types differ, and also when both are
+/// strings, because `==` compares numeric strings by value (`"1e1" == "10"`). Those shapes resolve
+/// the flag with a runtime branch; int/int and bool/bool searches give one answer for both modes.
 pub(crate) fn lower_array_search(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count_between(inst, "array_search", 2, 3)?;
     let needle = expect_operand(inst, 0)?;
@@ -180,22 +179,27 @@ pub(crate) fn lower_array_search(ctx: &mut FunctionContext<'_>, inst: &Instructi
         super::boxed_membership::lower_dynamic_array_search(ctx, needle, array, strict)?;
         return store_if_result(ctx, inst);
     }
-    match strict {
-        Some(strict) if array_search_strict_never_matches(&needle_ty, &array_ty) => {
-            let strict_label = ctx.next_label("array_search_strict");
-            let done_label = ctx.next_label("array_search_strict_done");
-            branch_if_bool_value_true(ctx, strict, &strict_label)?;
-            lower_array_search_loose(ctx, needle, array, needle_ty, array_ty)?;
-            abi::emit_jump(ctx.emitter, &done_label);
-            ctx.emitter.label(&strict_label);
-            box_array_search_miss(ctx);
-            ctx.emitter.label(&done_label);
-        }
-        // Either `strict` was omitted, or the needle and element types agree (or one side is
-        // a boxed `Mixed` compared tag-exactly), in which case `===` and `==` pick the same
-        // element and the flag has no observable effect on the emitted search.
-        _ => lower_array_search_loose(ctx, needle, array, needle_ty, array_ty)?,
-    }
+    let modes_diverge = needle_ty.codegen_repr() == PhpType::Str
+        || array_search_strict_never_matches(&needle_ty, &array_ty);
+    let Some(strict) = strict.filter(|_| modes_diverge) else {
+        lower_array_search_with_mode(ctx, needle, array, needle_ty, array_ty, InArrayMode::Loose)?;
+        return store_if_result(ctx, inst);
+    };
+    let strict_label = ctx.next_label("array_search_strict");
+    let done_label = ctx.next_label("array_search_strict_done");
+    branch_if_bool_value_true(ctx, strict, &strict_label)?;
+    lower_array_search_with_mode(
+        ctx,
+        needle,
+        array,
+        needle_ty.clone(),
+        array_ty.clone(),
+        InArrayMode::Loose,
+    )?;
+    abi::emit_jump(ctx.emitter, &done_label);
+    ctx.emitter.label(&strict_label);
+    lower_array_search_with_mode(ctx, needle, array, needle_ty, array_ty, InArrayMode::Strict)?;
+    ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
 
