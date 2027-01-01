@@ -10,6 +10,9 @@ echo $interactive
 
 echo 'Effective user id: ' . posix_geteuid() . "\n";
 echo 'Process group id: ' . posix_getpgrp() . "\n";
+echo 'Parent process id: ' . posix_getppid() . "\n";
+echo 'Current process group lookup: ' . posix_getpgid(0) . "\n";
+echo 'Session id: ' . posix_getsid(0) . "\n";
 echo 'Process id: ' . posix_getpid() . "\n";
 
 $worker = pcntl_fork();

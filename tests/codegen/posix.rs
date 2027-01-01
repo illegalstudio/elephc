@@ -1,7 +1,7 @@
 //! Purpose:
 //! End-to-end codegen coverage for the ext/posix builtins served by the PCNTL bridge:
-//! `posix_kill`, `posix_isatty`, `posix_geteuid`, `posix_getpgrp`, `posix_getpid`, `posix_get_last_error`,
-//! `posix_errno` and `posix_strerror`, natively and inside `eval()`.
+//! process identity and lookup, signal delivery, terminal checks, and POSIX errors,
+//! natively and inside `eval()`.
 //!
 //! Called from:
 //! - `cargo test --test codegen_tests posix` through Rust's test harness.
@@ -171,6 +171,58 @@ fn test_posix_geteuid_and_getpgrp_report_process_identity() {
         pcntl_waitpid($child, $status);"#,
     );
     assert_eq!(out, "euid|pgrp|leader");
+}
+
+/// Checks native process lookups, failure values, and the shared POSIX error state.
+#[test]
+fn test_posix_process_lookups_match_host() {
+    let out = compile_and_run(
+        r#"<?php
+        $parent = posix_getpid();
+        $pid = pcntl_fork();
+        if ($pid === 0) {
+            echo posix_getppid() === $parent ? 'parent' : 'wrong';
+            echo '|', \PoSiX_GeTpGiD(process_id: 0) === posix_getpgrp() ? 'group' : 'wrong';
+            $session = posix_getsid(0);
+            echo '|', is_int($session) && $session === posix_getsid(posix_getpid()) ? 'session' : 'wrong';
+            echo '|', posix_getpgid(2147483647) === false && posix_get_last_error() === 3 ? 'missing-group' : 'wrong';
+            echo '|', posix_getsid(2147483647) === false && posix_get_last_error() === 3 ? 'missing-session' : 'wrong';
+            posix_getsid(0);
+            echo '|', posix_get_last_error();
+            exit(0);
+        }
+        pcntl_waitpid($pid, $status);"#,
+    );
+    assert_eq!(out, "parent|group|session|missing-group|missing-session|3");
+}
+
+/// Verifies catchable PHP errors for native range and integer argument checks.
+#[test]
+fn test_posix_process_lookups_reject_invalid_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+        try { posix_getsid(-1); } catch (ValueError $e) { echo 'negative|'; }
+        try { posix_getsid(2147483648); } catch (ValueError $e) { echo 'oversized|'; }
+        try { posix_getpgid('invalid'); } catch (TypeError $e) { echo 'group-type|'; }
+        try { posix_getsid('invalid'); } catch (TypeError $e) { echo 'session-type'; }"#,
+    );
+    assert_eq!(out, "negative|oversized|group-type|session-type");
+}
+
+/// Checks cleanup of boxed integer and false results across repeated lookups.
+#[test]
+fn test_posix_process_lookups_release_boxed_results() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+        for ($i = 0; $i < 16; $i++) {
+            $group = posix_getpgid($i % 2 === 0 ? 0 : 2147483647);
+            $session = posix_getsid($i % 2 === 0 ? 0 : 2147483647);
+            echo is_int($group) && is_int($session) ? 'i' : 'f';
+        }"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "if".repeat(8));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Reads the process id through direct, case-insensitive and eval calls, including after fork.
