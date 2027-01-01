@@ -35,6 +35,33 @@ pub(super) fn is_zero_arity_signature(sig: &FunctionSig) -> bool {
     crate::types::call_args::regular_param_count(sig) == 0 && sig.variadic.is_none()
 }
 
+/// Lowers `strval()` of an element read, such as `strval(@$a[$k])`, as a `(string)` cast.
+///
+/// The cast replaces the missing-entry marker of a typed string array with `""`. Other
+/// arguments keep the builtin call: a borrowed cast of a local is not pinned while later
+/// arguments run, so it could outlive the local's bytes.
+pub(super) fn lower_static_strval(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    args: &[Expr],
+    expr: &Expr,
+) -> Option<LoweredValue> {
+    if php_symbol_key(name.trim_start_matches('\\')) != "strval" {
+        return None;
+    }
+    let [value] = args else {
+        return None;
+    };
+    let read = match &value.kind {
+        ExprKind::ErrorSuppress(inner) => &inner.kind,
+        kind => kind,
+    };
+    if !matches!(read, ExprKind::ArrayAccess { .. }) {
+        return None;
+    }
+    Some(super::ternary_cast::lower_cast(ctx, &CastType::String, value, expr))
+}
+
 /// Lowers `settype($local, "type")` and updates subsequent local type facts.
 pub(super) fn lower_static_settype(
     ctx: &mut LoweringContext<'_, '_>,
@@ -84,7 +111,11 @@ pub(super) fn lower_static_settype(
     // Every replacement must publish an EIR store and retire the previous occupant.
     let boxed_storage = ctx.local_slots.get(local_name)
         .is_some_and(|slot| ctx.builder.local_php_type(*slot).codegen_repr() == PhpType::Mixed);
-    if ctx.local_type(local_name).codegen_repr() == PhpType::Mixed || boxed_storage {
+    // A string target that is already a string still has to replace the missing-entry
+    // marker with "", which the `(string)` cast below does.
+    let local_repr = ctx.local_type(local_name).codegen_repr();
+    let string_to_string = target_ty == PhpType::Str && local_repr == PhpType::Str;
+    if local_repr == PhpType::Mixed || boxed_storage || string_to_string {
         if boxed_storage {
             ctx.set_local_logical_type(local_name, PhpType::Mixed);
         }
