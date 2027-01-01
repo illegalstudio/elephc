@@ -113,6 +113,82 @@ echo "static-forms "; var_dump($s1 === $s2);
     ));
 }
 
+/// Loose equality of two closures made from one callable is true even though they are two
+/// objects, as PHP's closure comparison does; closure literals equal only themselves.
+#[test]
+fn test_closure_loose_equality_between_closure_values() {
+    assert_factory_output(r#"<?php
+function f($x) { return $x; }
+function g($x) { return $x; }
+class K {
+    public function m() {} public function n() {}
+    public static function s() {} public static function t() {}
+    public function __invoke() {}
+}
+$a = Closure::fromCallable('f'); $b = Closure::fromCallable('f');
+echo "issue "; var_dump($a == $b, $a === $b, $a != $b);
+echo "functions "; var_dump(f(...) == f(...), f(...) == g(...), $a == f(...), Closure::fromCallable('F') == f(...));
+$o = new K(); $p = new K();
+echo "methods "; var_dump($o->m(...) == $o->m(...), $o->m(...) == $o->n(...), $o->m(...) == $p->m(...), Closure::fromCallable([$o, 'm']) == $o->m(...));
+echo "statics "; var_dump(K::s(...) == K::s(...), K::s(...) == K::t(...), Closure::fromCallable('K::s') == K::s(...));
+echo "builtins "; var_dump(strlen(...) == strlen(...), strlen(...) == strrev(...), strlen(...) == Closure::fromCallable('strlen'));
+echo "invokable "; var_dump(Closure::fromCallable($o) == Closure::fromCallable($o), Closure::fromCallable($o) == Closure::fromCallable($p));
+$c1 = function () {}; $c2 = $c1;
+$mk = fn() => function () {};
+echo "literals "; var_dump($c1 == $c2, $c1 == function () {}, $mk() == $mk(), $c1 == $a);
+echo "containers "; var_dump(in_array(f(...), [$a]), [$o->m(...)] == [$o->m(...)], in_array($mk(), [$mk()]));
+"#, concat!(
+        "issue bool(true)\nbool(false)\nbool(false)\n",
+        "functions bool(true)\nbool(false)\nbool(true)\nbool(true)\n",
+        "methods bool(true)\nbool(false)\nbool(false)\nbool(true)\n",
+        "statics bool(true)\nbool(false)\nbool(true)\n",
+        "builtins bool(true)\nbool(false)\nbool(true)\n",
+        "invokable bool(true)\nbool(false)\n",
+        "literals bool(true)\nbool(false)\nbool(false)\nbool(false)\n",
+        "containers bool(true)\nbool(true)\nbool(false)\n",
+    ));
+}
+
+/// A `static::m(...)` closure compares by the class it was called on, like PHP: one site
+/// called on two classes makes two targets, and it equals the same method named on its class.
+#[test]
+fn test_closure_loose_equality_of_late_static_method_closures() {
+    assert_factory_output(r#"<?php
+class Base {
+    public static function s() {} public static function t() {}
+    public static function make() { return static::s(...); }
+    public static function makeT() { return static::t(...); }
+}
+class Child extends Base {}
+echo "scopes "; var_dump(Base::make() == Child::make(), Base::make() == Base::make(), Child::make() == Child::make());
+echo "named "; var_dump(Base::make() == Base::s(...), Child::make() == Child::s(...), Child::make() == Base::s(...), Base::s(...) == Child::make());
+echo "methods "; var_dump(Base::make() == Base::makeT(), Closure::fromCallable('Child::s') == Child::make(), Closure::fromCallable('Base::s') == Child::make());
+"#, concat!(
+        "scopes bool(false)\nbool(true)\nbool(true)\n",
+        "named bool(true)\nbool(true)\nbool(false)\nbool(false)\n",
+        "methods bool(false)\nbool(true)\nbool(false)\n",
+    ));
+}
+
+/// An invokable object kept as a callable descriptor, as a declared `callable` or a prelude
+/// callback is, still makes a Closure equal to `$o->__invoke(...)` and
+/// `Closure::fromCallable($o)` on the same object.
+#[test]
+fn test_closure_loose_equality_of_kept_invokable_object() {
+    assert_factory_output(r#"<?php
+class K { public function __invoke() {} }
+$o = new K(); $p = new K();
+$m = mt_rand(0, 0) ? 'strlen' : $o;
+$kept = __elephc_normalize_callable($m);
+$c = Closure::fromCallable($kept);
+echo "same "; var_dump($c == Closure::fromCallable($o), $c == $o->__invoke(...), $o->__invoke(...) == $c, $c == Closure::fromCallable($kept));
+echo "other "; var_dump($c == Closure::fromCallable($p), $c == $p->__invoke(...));
+"#, concat!(
+        "same bool(true)\nbool(true)\nbool(true)\nbool(true)\n",
+        "other bool(false)\nbool(false)\n",
+    ));
+}
+
 /// Every conversion of a name, a method string or a static callable array creates a new
 /// closure, like PHP, while converting an existing closure keeps returning that closure.
 #[test]
