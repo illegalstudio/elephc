@@ -418,6 +418,10 @@ value fits it unchanged (`Checker::type_contains_values`, which does not count P
 - A `static` local initialized with `null`, or with nothing, names no type for later stores and is
   always boxed. It reads as `mixed` from its declaration, so
   `static $s = null; if ($s === null) { $s = new Service(); }` sees what an earlier call stored.
+- A `static` local initialized with `[]` is boxed too, and elements written to it are stored boxed.
+  A function without a return type that can return such a static has an inferred return of
+  `array<mixed>` instead of the element type of its visible writes
+  (`src/types/checker/static_array_returns.rs`).
 
 An inferred return type depends on that storage. `function rd(P $p) { return $p->i; }` can be walked
 before the store that widens `P::$i`, so `src/types/checker/storage_readers.rs` records the type of

@@ -2142,6 +2142,11 @@ Static variables persist their value across calls to the same function. Each sta
 
 The naming pattern is `_static_FUNCNAME_VARNAME`. The init flag ensures the initial value expression is evaluated only on the first call. At function epilogue, variables marked as static are saved back to their BSS storage.
 
+Returning a static array by value retains it for the caller, unlike an ordinary local, whose array
+moves out as the frame ends. The static keeps its reference, so the next write in a later call
+separates from the array the caller holds. A return conversion that consumes its operand (boxing the
+elements, or passing the array on as `iterable`) runs on that extra reference.
+
 ### Static properties (`ClassName::$prop`)
 
 Static properties are class-scoped storage rather than object fields. During `emit_runtime_data_user()`, each effective declaring class property gets one 24-byte BSS slot:

@@ -658,7 +658,7 @@ pub(super) fn persist_scratch_return_string(
     persist_pending_string(ctx, value, span)
 }
 
-/// Gives typed object returns an independent owner and stabilizes borrowed heap reads.
+/// Gives typed object and static array returns an independent owner and stabilizes borrowed heap reads.
 ///
 /// A borrowed string-to-string cast is persisted too. It aliases its operand except
 /// when that operand is the missing-entry sentinel, which the cast turns into the
@@ -675,7 +675,12 @@ pub(super) fn acquire_borrowed_return_value(
 ) -> LoweredValue {
     let temporary = ctx.value_is_owning_temporary(value);
     let php_type = ctx.builder.value_php_type(value.value);
-    if !ctx.by_ref_return && matches!(php_type.codegen_repr(), PhpType::Object(_)) {
+    // A plain local hands its array over as the frame ends. A static keeps its own for the next
+    // call, which would otherwise write into the caller's result or free it.
+    let static_container = is_static_container_load(ctx, value);
+    if !ctx.by_ref_return
+        && (static_container || matches!(php_type.codegen_repr(), PhpType::Object(_)))
+    {
         // Concrete local loads are provisional owners until final slot widening is known.
         // Acquire the return independently, then release a possible owned Mixed unbox.
         // Builder finalization removes that release when the local remains concrete.
@@ -744,6 +749,8 @@ pub(super) fn acquire_borrowed_return_value(
 }
 
 /// Identifies local-backed values whose return transfers the frame's existing reference.
+///
+/// A by-value return of a static array or object is retained first, so it never gets here.
 fn pending_return_uses_local_owner(ctx: &LoweringContext<'_, '_>, mut value: crate::ir::ValueId) -> bool {
     while let Some(inst) = ctx.builder.value_defining_instruction(value) {
         match inst.op {

@@ -1,0 +1,133 @@
+//! Purpose:
+//! Gives a function without a return type boxed elements in its inferred return when it can return
+//! a `static` array that started empty and was written to.
+//!
+//! Called from:
+//! - The return inference of functions, methods and closures, for bodies without a declared return.
+//!
+//! Key details:
+//! - `ir_lower::stmt::declarations::lower_static_var` keeps `static $s = []` boxed, and an element
+//!   write into a boxed container stores a boxed element. The environment still types `$s` from
+//!   its visible writes, so an inferred `array<int>` would describe slots the array does not have.
+//! - Only packed results change: keyed results are converted while they are returned.
+//! - A static the body only assigns as a whole keeps the element type of what it was assigned.
+
+use std::collections::HashSet;
+
+use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
+use crate::types::PhpType;
+
+use super::loop_storage::{array_write_names, local_assignments};
+
+/// Returns `inferred` with boxed elements when `body` can return a boxed static array.
+pub(super) fn inferred_return_of_static_array(body: &[Stmt], inferred: PhpType) -> PhpType {
+    if !matches!(&inferred, PhpType::Array(element) if **element != PhpType::Mixed) {
+        return inferred;
+    }
+    if returns_boxed_static_array(body) {
+        PhpType::Array(Box::new(PhpType::Mixed))
+    } else {
+        inferred
+    }
+}
+
+/// Returns whether `body` can return an appended or element-written static that started as `[]`,
+/// directly or through a local it was copied to. The order of the statements does not matter:
+/// a write further down runs before the next call's return.
+fn returns_boxed_static_array(body: &[Stmt]) -> bool {
+    let mut names = HashSet::new();
+    visit_statements(body, &mut |stmt| {
+        if let StmtKind::StaticVar { name, init } = &stmt.kind {
+            if matches!(&init.kind, ExprKind::ArrayLiteral(items) if items.is_empty()) {
+                names.insert(name.as_str());
+            }
+        }
+    });
+    if names.is_empty() {
+        return false;
+    }
+    let written = array_write_names(body);
+    names.retain(|name| written.contains(name));
+    let assignments = local_assignments(body);
+    loop {
+        let known = names.len();
+        for (name, value) in &assignments {
+            if can_yield(value, &names) {
+                names.insert(*name);
+            }
+        }
+        if names.len() == known {
+            break;
+        }
+    }
+    let mut found = false;
+    visit_statements(body, &mut |stmt| {
+        if let StmtKind::Return(Some(value)) = &stmt.kind {
+            found |= can_yield(value, &names);
+        }
+    });
+    found
+}
+
+/// Returns whether the value of `expr` can be one of the locals in `names` itself.
+fn can_yield(expr: &Expr, names: &HashSet<&str>) -> bool {
+    match &expr.kind {
+        ExprKind::Variable(name) => names.contains(name.as_str()),
+        ExprKind::ErrorSuppress(value) | ExprKind::Assignment { value, .. } => {
+            can_yield(value, names)
+        }
+        ExprKind::NullCoalesce { value, default } | ExprKind::ShortTernary { value, default } => {
+            can_yield(value, names) || can_yield(default, names)
+        }
+        ExprKind::Ternary { then_expr, else_expr, .. } => {
+            can_yield(then_expr, names) || can_yield(else_expr, names)
+        }
+        ExprKind::Match { arms, default, .. } => {
+            arms.iter().any(|(_, value)| can_yield(value, names))
+                || default.as_ref().is_some_and(|value| can_yield(value, names))
+        }
+        _ => false,
+    }
+}
+
+/// Calls `visitor` for every statement of `body`, including those in nested blocks. Declarations
+/// nested in the body are other bodies and are not entered.
+fn visit_statements<'a>(body: &'a [Stmt], visitor: &mut dyn FnMut(&'a Stmt)) {
+    for stmt in body {
+        visitor(stmt);
+        match &stmt.kind {
+            StmtKind::If { then_body, elseif_clauses, else_body, .. } => {
+                visit_statements(then_body, visitor);
+                for (_, clause) in elseif_clauses {
+                    visit_statements(clause, visitor);
+                }
+                visit_statements(else_body.as_deref().unwrap_or_default(), visitor);
+            }
+            StmtKind::IfDef { then_body, else_body, .. } => {
+                visit_statements(then_body, visitor);
+                visit_statements(else_body.as_deref().unwrap_or_default(), visitor);
+            }
+            StmtKind::While { body, .. }
+            | StmtKind::DoWhile { body, .. }
+            | StmtKind::For { body, .. }
+            | StmtKind::Foreach { body, .. }
+            | StmtKind::IncludeOnceGuard { body, .. }
+            | StmtKind::NamespaceBlock { body, .. }
+            | StmtKind::Synthetic(body) => visit_statements(body, visitor),
+            StmtKind::Switch { cases, default, .. } => {
+                for (_, case) in cases {
+                    visit_statements(case, visitor);
+                }
+                visit_statements(default.as_deref().unwrap_or_default(), visitor);
+            }
+            StmtKind::Try { try_body, catches, finally_body } => {
+                visit_statements(try_body, visitor);
+                for catch in catches {
+                    visit_statements(&catch.body, visitor);
+                }
+                visit_statements(finally_body.as_deref().unwrap_or_default(), visitor);
+            }
+            _ => {}
+        }
+    }
+}

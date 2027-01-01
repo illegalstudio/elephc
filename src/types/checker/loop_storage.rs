@@ -1199,6 +1199,27 @@ fn local_container_write_root(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// Names every local an element write or `array_push()` in `body` stores into.
+pub(super) fn array_write_names(body: &[Stmt]) -> HashSet<&str> {
+    let mut writes = Vec::new();
+    collect_array_writes(body, &mut writes, false);
+    writes.into_iter().map(|write| write.name).collect()
+}
+
+/// Lists the assignments of `body` whose right-hand side is an expression, with their target.
+pub(super) fn local_assignments(body: &[Stmt]) -> Vec<(&str, &Expr)> {
+    let mut writes = LoopWrites::default();
+    collect_value_assignments(body, &mut writes);
+    writes
+        .values
+        .into_iter()
+        .filter_map(|(name, value)| match value {
+            AssignedValue::Expr(value) => Some((name, value)),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Collects local indexed/associative array element writes from executable statements.
 fn collect_array_writes<'a>(
     statements: &'a [Stmt],

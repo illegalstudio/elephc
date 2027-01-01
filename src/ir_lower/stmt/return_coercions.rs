@@ -215,6 +215,12 @@ fn coerce_heap_return_source(
             return ctx.emit_value(op, vec![payload.value], None, return_ty, op.default_effects(), span);
         }
     }
+    // An array returned as `iterable` passes through unchanged, along with its reference.
+    let value = if return_ty.codegen_repr() == PhpType::Iterable {
+        retain_static_container(ctx, value, span)
+    } else {
+        value
+    };
     let converted = ctx.emit_value(
         Op::RuntimeCall,
         vec![value.value],
@@ -325,6 +331,30 @@ pub(super) fn coerce_to_tagged_scalar(
     )
 }
 
+/// Gives a return conversion that consumes its operand a reference of its own to a static's array.
+///
+/// A plain local gives up its array as the frame ends, so the conversion may take it. A static
+/// keeps its array for the next call: without this retain the conversion freed or rewrote it.
+fn retain_static_container(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Option<Span>,
+) -> LoweredValue {
+    if !is_static_container_load(ctx, value) {
+        return value;
+    }
+    crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, span)
+}
+
+/// Returns whether `value` reads the array a `static` local stores unboxed.
+pub(super) fn is_static_container_load(ctx: &LoweringContext<'_, '_>, value: LoweredValue) -> bool {
+    ctx.builder.value_defining_op(value.value) == Some(Op::LoadStaticLocal)
+        && matches!(
+            ctx.builder.value_php_type(value.value).codegen_repr(),
+            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable
+        )
+}
+
 /// Widens returned container payload storage to the current function return contract.
 pub(super) fn coerce_container_to_return_type(
     ctx: &mut LoweringContext<'_, '_>,
@@ -361,6 +391,7 @@ pub(super) fn coerce_container_to_return_type(
         }
         _ => return None,
     };
+    let value = if op == Op::ArrayToHash { value } else { retain_static_container(ctx, value, span) };
     Some(ctx.emit_value(
         op,
         vec![value.value],

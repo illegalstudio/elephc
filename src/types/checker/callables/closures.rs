@@ -277,6 +277,8 @@ impl Checker {
             for return_info in &all_return_infos[1..] {
                 inferred_return = Self::wider_type(&inferred_return, &return_info.ty);
             }
+            let inferred_return =
+                super::super::static_array_returns::inferred_return_of_static_array(body, inferred_return);
             Ok((self.caller_visible_direct_call_return(body, inferred_return), false))
         }
     }

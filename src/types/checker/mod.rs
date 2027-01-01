@@ -57,6 +57,7 @@ mod promotable_arrays;
 mod array_layout_changes;
 pub(crate) mod null_probe;
 mod schema;
+mod static_array_returns;
 mod static_local_storage;
 mod storage_readers;
 mod stmt_check;
