@@ -43,6 +43,8 @@ use super::validation::build_method_sig;
 /// - `checker.classes`: populated class metadata including methods, static_methods, parent chain
 ///
 /// Side effects: Mutates `parent_sig.return_type` on abstract method signatures in checker.classes.
+/// An untyped abstract method already has the type all its overrides share, from
+/// `Checker::type_untyped_abstract_returns`; one override's type must not replace it.
 pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
     let mut sorted_classes: Vec<(String, u64)> = checker
         .classes
@@ -72,11 +74,15 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
                     break;
                 }
                 if let Some(parent_mut) = checker.classes.get_mut(&name) {
-                    if let Some(parent_sig) = parent_mut.methods.get_mut(method_name) {
+                    if let Some(parent_sig) = parent_mut
+                        .methods
+                        .get_mut(method_name)
                         // The call site converts a reference result for a by-value declaration.
-                        if parent_sig.by_ref_return || !sig.by_ref_return {
-                            parent_sig.return_type = sig.return_type.clone();
-                        }
+                        .filter(|parent_sig| {
+                            parent_sig.by_ref_return || parent_sig.declared_return && !sig.by_ref_return
+                        })
+                    {
+                        parent_sig.return_type = sig.return_type.clone();
                     }
                 }
                 parent_name = parent_info.parent.clone();
@@ -102,11 +108,15 @@ pub(crate) fn propagate_abstract_return_types(checker: &mut Checker) {
                     break;
                 }
                 if let Some(parent_mut) = checker.classes.get_mut(&name) {
-                    if let Some(parent_sig) = parent_mut.static_methods.get_mut(method_name) {
+                    if let Some(parent_sig) = parent_mut
+                        .static_methods
+                        .get_mut(method_name)
                         // The call site converts a reference result for a by-value declaration.
-                        if parent_sig.by_ref_return || !sig.by_ref_return {
-                            parent_sig.return_type = sig.return_type.clone();
-                        }
+                        .filter(|parent_sig| {
+                            parent_sig.by_ref_return || parent_sig.declared_return && !sig.by_ref_return
+                        })
+                    {
+                        parent_sig.return_type = sig.return_type.clone();
                     }
                 }
                 parent_name = parent_info.parent.clone();
