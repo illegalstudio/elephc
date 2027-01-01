@@ -500,3 +500,38 @@ echo $g(); readCapturedGlobal();
             .unwrap_or_else(|error| panic!("{target}: {error:?}"));
     }
 }
+
+/// A string capture is one owned copy that the descriptor adopts and every direct call passes,
+/// and the closure returns a copy of it, on every target.
+#[test]
+fn by_value_string_captures_share_the_descriptor_copy_on_every_target() {
+    let source = r#"<?php
+function callCapturedString(int $seed): void {
+    $text = 'old' . $seed; $closure = fn(): string => $text; $text = 'new' . $seed;
+    echo $closure(), $closure(), $text;
+}
+callCapturedString($argc);
+"#;
+    for target in TARGETS {
+        let (module, function) = lower_function(source, target, "callCapturedString");
+        let closure_new = function.instructions.iter().find(|inst| inst.op == Op::ClosureNew)
+            .unwrap_or_else(|| panic!("{target}: the arrow function lowers to closure_new"));
+        let capture = closure_new.operands[0];
+        assert!(function.instructions.iter().any(|inst| {
+            inst.op == Op::StrPersist && inst.result == Some(capture)
+        }), "{target}: the descriptor adopts an owned copy");
+        assert!(!function.instructions.iter().any(|inst| {
+            inst.op == Op::Release && inst.operands == [capture]
+        }), "{target}: only the descriptor releases the copy");
+        assert_eq!(function.instructions.iter().filter(|inst| {
+            inst.op == Op::Call && inst.operands == [capture]
+        }).count(), 2, "{target}: both direct calls pass the descriptor's copy");
+        let closure = module.closures.iter().find(|closure| {
+            closure.params.iter().any(|param| param.name == "text")
+        }).unwrap_or_else(|| panic!("{target}: missing closure"));
+        assert!(closure.instructions.iter().any(|inst| inst.op == Op::Acquire),
+            "{target}: the closure returns its own copy");
+        crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{target}: {error:?}"));
+    }
+}

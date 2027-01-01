@@ -725,6 +725,9 @@ pub(super) fn acquire_borrowed_return_value(
         }
         return crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
     }
+    if returns_captured_string(ctx, value) {
+        return crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
+    }
     if !matches!(
         ctx.builder.value_defining_op(value.value),
         Some(
@@ -741,6 +744,30 @@ pub(super) fn acquire_borrowed_return_value(
         return value;
     }
     crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span))
+}
+
+/// Returns whether a closure is returning a string it reads from a by-value capture.
+///
+/// The closure descriptor keeps owning those bytes, and the alias summary callers consult covers
+/// only visible parameters, so a caller releases the result as its own. Without a copy the first
+/// `$f()` frees the capture and the next call, or a result that outlives `$f`, reads freed memory.
+fn returns_captured_string(ctx: &LoweringContext<'_, '_>, value: LoweredValue) -> bool {
+    let function = ctx.builder.function();
+    if ctx.by_ref_return || value.ir_type != IrType::Str || !function.flags.is_closure {
+        return false;
+    }
+    let Some(Immediate::LocalSlot(slot)) = ctx
+        .builder
+        .value_defining_instruction(value.value)
+        .filter(|inst| inst.op == Op::LoadLocal)
+        .and_then(|inst| inst.immediate.as_ref())
+    else {
+        return false;
+    };
+    let visible = function.signature.as_ref().map_or(0, |signature| signature.params.len());
+    function.params.iter().skip(visible).any(|param| {
+        !param.by_ref && ctx.local_slots.get(&param.name) == Some(slot)
+    })
 }
 
 /// Identifies local-backed values whose return transfers the frame's existing reference.
