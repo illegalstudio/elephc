@@ -168,6 +168,10 @@ const CORPUS: &[Case] = &[
         source: r#"<?php var_dump(cli_set_process_title(str_repeat("x", 4 << 20)));"#,
     },
     Case {
+        name: "closed_directory_error",
+        source: r#"<?php $d = dir("."); $d->close(); try { $d->read(); } catch (TypeError $e) { echo $e->getMessage(); }"#,
+    },
+    Case {
         name: "version_gate_branches",
         source: r#"<?php if (PHP_VERSION_ID >= 80400) { echo "new"; } else { echo "old"; }"#,
     },
@@ -352,6 +356,7 @@ case_tests!(
     phpversion_printed,
     zend_version_printed,
     process_title_that_does_not_fit,
+    closed_directory_error,
     version_gate_branches,
     opcache_configuration_shape,
     ini_get_opcache_directive,

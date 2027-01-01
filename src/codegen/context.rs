@@ -681,7 +681,7 @@ impl<'a> FunctionContext<'a> {
             .current_inst
             .and_then(|inst| self.function.instruction(inst))
             .and_then(|inst| inst.span)
-            .map(|span| span.line)
+            .map(|span| span.reported_line())
             .filter(|line| *line > 0)?;
         Some((self.module.source_path.clone()?, line))
     }

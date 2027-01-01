@@ -11,6 +11,7 @@ sidebar:
 |---|---|---|:-:|:-:|
 | [`closedir()`](./io/closedir.md) | `(resource $dir_handle): void` | `void` | ✓ | ✓ |
 | [`debug_zval_dump()`](./io/debug_zval_dump.md) | `(mixed $value, ...$values): void` | `void` | ✓ | - |
+| [`dir()`](./io/dir.md) | `(string $directory, mixed $context = null): Directory|false` | `Directory|false` | ✓ | ✓ |
 | [`diskfreespace()`](./io/diskfreespace.md) | `(string $directory): mixed` | `mixed` | ✓ | ✓ |
 | [`fclose()`](./io/fclose.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |
 | [`fdatasync()`](./io/fdatasync.md) | `(resource $stream): bool` | `bool` | ✓ | ✓ |

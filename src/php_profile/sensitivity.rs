@@ -175,6 +175,13 @@ const WATCHED: &[Watched] = &[
         detail: "a title that does not fit is refused from 8.5 and shortened before",
     },
     Watched {
+        symbol: "dir",
+        symbol_kind: SymbolKind::Function,
+        args: ArgFilter::Any,
+        web_only: false,
+        detail: "the errors of a closed Directory object are worded differently before 8.5",
+    },
+    Watched {
         symbol: "opcache_get_configuration",
         symbol_kind: SymbolKind::Function,
         args: ArgFilter::Any,

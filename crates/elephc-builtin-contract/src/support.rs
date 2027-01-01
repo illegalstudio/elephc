@@ -361,6 +361,7 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "closelog",
     "convert_uudecode",
     "convert_uuencode",
+    "dir",
     "dl",
     "error_clear_last",
     "error_get_last",

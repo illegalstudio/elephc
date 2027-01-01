@@ -746,7 +746,12 @@ fn emit_static_local_reset(
     abi::emit_branch_if_int_result_zero(emitter, &skip_label);
 
     if !forget {
-        emit_release_symbol_value(emitter, &record.symbol, &ty);
+        if record.is_ref_cell {
+            abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), &record.symbol, 0);
+            abi::emit_call_label(emitter, "__rt_reference_cell_release");
+        } else {
+            emit_release_symbol_value(emitter, &record.symbol, &ty);
+        }
     }
     // Zero the 16-byte value slot and the init marker so the initializer re-runs.
     abi::emit_store_zero_to_symbol(emitter, &record.symbol, 0);

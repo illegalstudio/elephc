@@ -216,6 +216,7 @@ impl Checker {
             boxed_ref_aliased_locals: HashSet::new(),
             conditional_boxed_ref_invalidations: Vec::new(),
             static_local_names: HashSet::new(),
+            referenced_static_locals: HashSet::new(),
             local_parameter_names: HashSet::new(),
             boxed_parameter_locals: HashSet::new(),
             numeric_region_sites: HashMap::new(),

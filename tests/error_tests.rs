@@ -410,6 +410,8 @@ mod time_sleep;
 mod process_title;
 #[path = "error_tests/syslog.rs"]
 mod syslog;
+#[path = "error_tests/dir.rs"]
+mod dir;
 #[path = "error_tests/assert.rs"]
 mod assert;
 #[path = "error_tests/callables.rs"]
