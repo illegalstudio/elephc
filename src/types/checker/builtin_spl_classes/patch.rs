@@ -10,13 +10,56 @@
 //! - Object and callable storage types are tightened here without changing source-level declarations.
 
 use crate::names::php_symbol_key;
+use crate::types::builtin_classes::spl_native_storage_ancestor;
 use crate::types::PhpType;
 
-use super::common::null_expr;
+use super::common::{
+    null_expr, SPL_ITER_INDEX_PROPERTY, SPL_ITER_MODE_PROPERTY, SPL_STORAGE_PROPERTY,
+};
 use super::super::Checker;
+
+/// Gives the hidden native slots of the runtime-backed containers their physical types.
+///
+/// A user subclass carries its own copy of the inherited slots, so every descendant is visited.
+/// The slots lead the property list; a user property that reuses one of their names comes later
+/// and keeps its declared type.
+fn patch_native_storage_types(checker: &mut Checker) {
+    let containers: Vec<(String, usize)> = checker
+        .classes
+        .keys()
+        .filter_map(|name| {
+            let slots = match spl_native_storage_ancestor(name, &checker.classes)? {
+                "SplFixedArray" => 1,
+                _ => 3,
+            };
+            Some((name.clone(), slots))
+        })
+        .collect();
+    for (class_name, slots) in containers {
+        let Some(class_info) = checker.classes.get_mut(&class_name) else { continue };
+        for (name, ty) in class_info.properties.iter_mut().take(slots) {
+            if name == SPL_STORAGE_PROPERTY {
+                *ty = PhpType::Array(Box::new(PhpType::Mixed));
+            } else if name == SPL_ITER_INDEX_PROPERTY || name == SPL_ITER_MODE_PROPERTY {
+                *ty = PhpType::Int;
+            }
+        }
+    }
+}
 
 /// Patches builtin SPL storage signatures in the compiler metadata registry.
 pub(super) fn patch_builtin_spl_storage_signatures(checker: &mut Checker) {
+    patch_native_storage_types(checker);
+    // `json_encode()` calls the method through `JsonSerializable`, whose result is a boxed `mixed`.
+    // A subclass holds its own copy of the signature, which must describe the body it inherits.
+    let json_key = php_symbol_key("jsonSerialize");
+    for class_info in checker.classes.values_mut() {
+        if class_info.method_impl_classes.get(&json_key).is_some_and(|class| class == "SplFixedArray") {
+            if let Some(sig) = class_info.methods.get_mut(&json_key) {
+                sig.return_type = PhpType::Mixed;
+            }
+        }
+    }
     let return_type = PhpType::AssocArray {
         key: Box::new(PhpType::Mixed),
         value: Box::new(PhpType::Mixed),

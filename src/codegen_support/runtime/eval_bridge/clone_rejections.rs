@@ -18,10 +18,6 @@ pub(super) fn emit_aarch64_reject_runtime_managed_clone_classes(
     for symbol in [
         "_fiber_class_id",
         "_generator_class_id",
-        "_spl_dll_class_id",
-        "_spl_stack_class_id",
-        "_spl_queue_class_id",
-        "_spl_fixed_array_class_id",
     ] {
         abi::emit_symbol_address(emitter, "x10", symbol);
         emitter.instruction("ldr x10, [x10]");                                  // load one runtime-managed class id sentinel
@@ -39,10 +35,6 @@ pub(super) fn emit_x86_64_reject_runtime_managed_clone_classes(
     for symbol in [
         "_fiber_class_id",
         "_generator_class_id",
-        "_spl_dll_class_id",
-        "_spl_stack_class_id",
-        "_spl_queue_class_id",
-        "_spl_fixed_array_class_id",
     ] {
         abi::emit_load_symbol_to_reg(emitter, "r11", symbol, 0);
         emitter.instruction(&format!("cmp {}, r11", class_id_reg));             // compare source class id with the unsupported payload sentinel

@@ -102,6 +102,39 @@ fn emit_class_native_xml_table(
     }
 }
 
+/// Emits the per-class native SPL storage selector read by `__rt_spl_storage_init` and
+/// `__rt_spl_storage_separate`: 0 is none, otherwise a `SPL_STORAGE_KIND_*` value, to which a
+/// list class adds the default iterator mode it inherits.
+fn emit_class_spl_storage_table(
+    out: &mut String,
+    max_class_id: Option<u64>,
+    class_name_by_id: &HashMap<u64, &String>,
+    classes: &HashMap<String, ClassInfo>,
+) {
+    out.push_str(".globl _class_spl_storage\n_class_spl_storage:\n");
+    let last = max_class_id.unwrap_or(0);
+    for class_id in 0..=last {
+        let kind = class_name_by_id
+            .get(&class_id)
+            .map_or(0, |name| spl_storage_kind(name, classes));
+        out.push_str(&format!("    .byte {kind}\n"));
+    }
+}
+
+/// Returns the `_class_spl_storage` value of a class from its nearest runtime-backed ancestor.
+fn spl_storage_kind(class_name: &str, classes: &HashMap<String, ClassInfo>) -> usize {
+    use crate::codegen_support::runtime::spl::{
+        SPL_ITER_MODE_FIX, SPL_ITER_MODE_LIFO, SPL_STORAGE_KIND_FIXED, SPL_STORAGE_KIND_LIST,
+    };
+    match crate::types::builtin_classes::spl_native_storage_ancestor(class_name, classes) {
+        Some("SplFixedArray") => SPL_STORAGE_KIND_FIXED,
+        Some("SplStack") => SPL_STORAGE_KIND_LIST + SPL_ITER_MODE_FIX + SPL_ITER_MODE_LIFO,
+        Some("SplQueue") => SPL_STORAGE_KIND_LIST + SPL_ITER_MODE_FIX,
+        Some(_) => SPL_STORAGE_KIND_LIST,
+        None => 0,
+    }
+}
+
 /// Returns whether `class_name` is `ArrayObject` or one of its subclasses.
 fn class_descends_from_array_object(class_name: &str, classes: &HashMap<String, ClassInfo>) -> bool {
     let mut current = Some(class_name.to_string());
@@ -284,6 +317,7 @@ pub(crate) fn emit_runtime_data_user(
     emit_ffi_dump_name_data(&mut out, classes);
     super::throwable_previous::emit_previous_slots(&mut out, max_class_id, &class_info_by_id);
     emit_class_native_xml_table(&mut out, max_class_id, &class_name_by_id, classes);
+    emit_class_spl_storage_table(&mut out, max_class_id, &class_name_by_id, classes);
     let weak_map_retire = classes.get("WeakMap")
         .filter(|class| class.is_internal)
         .map(|class| source_static_vtable_entry(class, "__elephc_retire", classes))

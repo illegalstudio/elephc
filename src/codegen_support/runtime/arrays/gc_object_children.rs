@@ -1,5 +1,5 @@
 //! Purpose:
-//! Combines external eval owners and native coroutine and SPL owners into one object child boundary.
+//! Combines external eval owners and native coroutine owners into one object child boundary.
 //!
 //! Called from:
 //! - Both collectors, shared marking and structural object scan accounting.
@@ -25,7 +25,7 @@ pub fn emit_gc_object_children(e: &mut Emitter) {
     arguments(e, true);
     op(e, "mov x0, #0", "xor eax, eax", "initialize the combined count without creating PHP owners");
     save(e, 24);
-    for helper in ["__rt_gc_eval_object_children", "__rt_gc_fiber_children", "__rt_gc_generator_children", "__rt_gc_spl_children", "__rt_gc_incomplete_children", "__rt_gc_frame_children"] {
+    for helper in ["__rt_gc_eval_object_children", "__rt_gc_fiber_children", "__rt_gc_generator_children", "__rt_gc_incomplete_children", "__rt_gc_frame_children"] {
         arguments(e, false);
         abi::emit_call_label(e, helper);
         op(e, "ldr x9, [sp, #24]", "mov r10, QWORD PTR [rsp + 24]", "recover the preceding independent object-owner count");
@@ -41,8 +41,6 @@ pub fn emit_gc_object_children(e: &mut Emitter) {
     use crate::codegen_support::runtime::generators::coro;
     generator_fields.extend([coro::GEN_LAST_KEY_OFFSET, coro::GEN_LAST_VALUE_OFFSET, coro::GEN_RETURN_VALUE_OFFSET]);
     fixed(e, "generator", &["_generator_class_id"], fibers::FIBER_OBJECT_SIZE, &generator_fields);
-    fixed(e, "spl", &["_spl_dll_class_id", "_spl_stack_class_id", "_spl_queue_class_id", "_spl_fixed_array_class_id"], 16,
-        &[crate::codegen_support::runtime::spl::SPL_DLL_STORAGE_OFFSET as i32]);
     incomplete(e);
 }
 

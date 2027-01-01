@@ -130,6 +130,33 @@ Container slots store `mixed`, so scalar and object values can be mixed in the
 same container. Runtime ownership is handled by the SPL helpers, including
 cleanup when the owning object is released.
 
+`SplDoublyLinkedList`, `SplQueue`, `SplStack`, and `SplFixedArray` can be extended.
+A subclass keeps the container's storage next to its own properties, so inherited
+methods, `parent::` calls, `clone` (which copies the elements and rewinds a list),
+`foreach`, dynamic `new $class`, and garbage collection work as for the parent. An
+overridden method also runs when the object is reached through a parameter typed as
+the container: `$list[] = $v` calls an overridden `offsetSet(null, $v)`, `count($list)`
+an overridden `count()`, and `foreach` over a list an overridden `current()`. As in
+PHP, `foreach` over a `SplFixedArray` subclass reads the storage and does not call an
+overridden `offsetGet()`.
+
+```php
+<?php
+class History extends SplStack {
+    public int $recorded = 0;
+
+    public function push(mixed $value): void {
+        $this->recorded++;
+        parent::push($value);
+    }
+}
+
+$history = new History();
+$history->push("open");
+$history->push("edit");
+echo $history->pop(), " ", count($history), " ", $history->recorded; // edit 1 2
+```
+
 ### SplDoublyLinkedList
 
 Supported methods:
@@ -555,12 +582,10 @@ not supported.
 
 `foreach` and method calls on a statically typed object reach the runtime
 class's overrides, including overrides whose return type travels in another
-shape than the parent's (`current(): int` over `current(): mixed`). Two cases
-still use the parent's implementation: subclasses declared inside `eval()`
-when compiled code iterates or calls them through a compiled parent type, and
-iteration overrides on subclasses of the native-intrinsic SPL containers such
-as `SplQueue` (and iterating an `SplDoublyLinkedList` subclass that overrides
-`current()` is a known crash). `IteratorIterator` accepts any `Traversable`;
+shape than the parent's (`current(): int` over `current(): mixed`). One case
+still uses the parent's implementation: subclasses declared inside `eval()`
+when compiled code iterates or calls them through a compiled parent type.
+`IteratorIterator` accepts any `Traversable`;
 when passed an `IteratorAggregate`, it calls `getIterator()` once and wraps the
 returned iterator. `LimitIterator`, `NoRewindIterator`, and `InfiniteIterator`
 follow PHP's constructors and require an `Iterator` directly.

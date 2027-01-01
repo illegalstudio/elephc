@@ -35,6 +35,28 @@ echo ", ";
 echo $fixed[1];
 echo "\n";
 
+// A user class can extend a container and add its own state.
+class History extends SplStack
+{
+    public int $recorded = 0;
+
+    public function push(mixed $value): void
+    {
+        $this->recorded++;
+        parent::push($value);
+    }
+}
+
+$history = new History();
+$history->push("open");
+$history->push("edit");
+$snapshot = clone $history;
+echo "history: ";
+echo $history->pop();
+echo ", ";
+echo count($history), " left, ", count($snapshot), " in the snapshot, ";
+echo $history->recorded, " recorded\n";
+
 $max = new SplMaxHeap();
 $min = new SplMinHeap();
 foreach ([3, 1, 5, 2] as $value) {

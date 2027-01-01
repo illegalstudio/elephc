@@ -101,6 +101,20 @@ pub(super) fn class_method_already_emitted(
         .has_emitted_method(class_name, method_key, is_static)
 }
 
+/// Returns true when a constructor can be called through its method symbol.
+///
+/// Besides compiled bodies this covers runtime-backed constructors
+/// (`SplFixedArray::__construct`), whose symbol is the wrapper around their native helper.
+pub(super) fn constructor_has_symbol(
+    ctx: &FunctionContext<'_>,
+    impl_class: &str,
+    constructor_key: &str,
+) -> bool {
+    class_method_already_emitted(ctx, impl_class, constructor_key, false)
+        || IntrinsicCall::instance_method(impl_class, constructor_key)
+            .is_some_and(|intrinsic| intrinsic.runtime_helper().is_some())
+}
+
 /// Collects property high-word offsets that should start with the typed-property sentinel.
 pub(super) fn uninitialized_property_marker_offsets(class_info: &ClassInfo) -> Vec<usize> {
     class_info

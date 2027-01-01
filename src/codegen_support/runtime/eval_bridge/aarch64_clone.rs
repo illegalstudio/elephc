@@ -168,6 +168,8 @@ pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, n
     emitter.instruction("str xzr, [x11, x13]");                                 // clear the clone's dynamic-property hash slot
 
     emitter.label("__rt_object_clone_shallow_boxed_box");
+    emitter.instruction("ldr x0, [sp, #8]");                                    // pass the completed clone to the SPL storage helper
+    emitter.instruction("bl __rt_spl_storage_separate");                        // give a cloned SPL container its own native storage
     if native_validation {
         emitter.instruction("ldr x0, [sp, #8]");                                // register the completed clone before a PHP-visible box owns it
         abi::emit_call_label(emitter, "__rt_reference_sources_bind_object");

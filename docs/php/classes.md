@@ -1347,10 +1347,11 @@ rejected.
 
 Runtime-managed built-in objects whose storage is not represented as ordinary
 declared properties are not cloneable yet. This includes `Fiber`, `Generator`,
-Reflection objects, and SPL containers/iterators with native storage such as
-`SplFixedArray`, `SplDoublyLinkedList`, `SplStack`, `SplQueue`,
+Reflection objects, and SPL iterators with native storage such as
 `IteratorIterator`, `CallbackFilterIterator`, and
-`RecursiveCallbackFilterIterator`.
+`RecursiveCallbackFilterIterator`. The SPL containers `SplDoublyLinkedList`,
+`SplStack`, `SplQueue`, and `SplFixedArray` are cloneable, and so are their
+subclasses: the clone gets its own copy of the elements.
 
 ## Destructors (`__destruct`)
 

@@ -16,8 +16,6 @@ use crate::codegen_support::platform::Arch;
 use super::offset_convert::{SPL_OFFSET_MODE_LIST, SPL_OFFSET_MODE_LIST_NULLABLE};
 use super::{SPL_DLL_ITER_INDEX_OFFSET, SPL_DLL_ITER_MODE_OFFSET, SPL_DLL_STORAGE_OFFSET};
 
-const SPL_DLL_OBJECT_SIZE: i64 = 32;
-const SPL_DLL_INITIAL_CAPACITY: i64 = 4;
 const NULL_TAG: i64 = 8;
 const INT_TAG: i64 = 0;
 const STR_TAG: i64 = 1;
@@ -58,7 +56,6 @@ pub(crate) fn emit_doubly_linked_list_runtime(emitter: &mut Emitter) {
 fn emit_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: spl doubly linked list ---");
-    emit_new_aarch64(emitter);
     emit_count_aarch64(emitter);
     emit_is_empty_aarch64(emitter);
     emit_push_aarch64(emitter);
@@ -81,43 +78,6 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emit_offset_get_aarch64(emitter);
     emit_offset_set_aarch64(emitter);
     emit_offset_unset_aarch64(emitter);
-}
-
-/// Emits `__rt_spl_dll_new` on ARM64: receiver's concrete class id in x0 and the class's
-/// default iterator mode in x1. Allocates an SPL list object, initializes internal Mixed-array
-/// storage with capacity 4, stores the iterator index and seeds the iterator mode from x1
-/// (`SplStack` 6, `SplQueue` 4, plain list 0). Returns the initialized object pointer in x0.
-fn emit_new_aarch64(emitter: &mut Emitter) {
-    emitter.label_global("__rt_spl_dll_new");
-    emitter.instruction("sub sp, sp, #48");                                     // reserve constructor spill slots (class id, object, default mode)
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #32");                                    // establish a frame for nested allocator calls
-    emitter.instruction("str x0, [sp, #0]");                                    // save the concrete SPL class id
-    emitter.instruction("str x1, [sp, #16]");                                   // save the requested default iterator mode
-    emitter.instruction(&format!("mov x0, #{}", SPL_DLL_OBJECT_SIZE));          // request the fixed SPL list object payload size
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate the SPL list object payload
-    emitter.instruction("mov x9, #4");                                          // heap kind 4 = object instance
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp the allocation as an object instance
-    emitter.instruction("bl __rt_object_handle_acquire");                       // bind the new object to its PHP object handle
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the concrete SPL class id
-    emitter.instruction("str x9, [x0]");                                        // store the class id at the object header
-    emitter.instruction("str x0, [sp, #8]");                                    // save the object pointer while allocating storage
-    emitter.instruction(&format!("mov x0, #{}", SPL_DLL_INITIAL_CAPACITY));     // initial internal storage capacity
-    emitter.instruction("mov x1, #8");                                          // each internal storage slot holds one Mixed pointer
-    emitter.instruction("bl __rt_array_new");                                   // allocate the owned internal mixed-pointer storage
-    emitter.instruction("ldr x9, [x0, #-8]");                                   // load the internal array packed kind word
-    emitter.instruction("mov x10, #0x700");                                     // runtime value_type tag 7 = boxed Mixed cells
-    emitter.instruction("orr x9, x9, x10");                                     // mark internal storage as an array of Mixed cells
-    emitter.instruction("str x9, [x0, #-8]");                                   // persist the Mixed value_type tag on internal storage
-    emitter.instruction("ldr x9, [sp, #8]");                                    // reload the object pointer
-    emitter.instruction(&format!("str x0, [x9, #{}]", SPL_DLL_STORAGE_OFFSET)); // object.storage = internal Mixed array
-    emitter.instruction(&format!("str xzr, [x9, #{}]", SPL_DLL_ITER_INDEX_OFFSET)); // iterator index starts at zero
-    emitter.instruction("ldr x10, [sp, #16]");                                  // reload the class default iterator mode
-    emitter.instruction(&format!("str x10, [x9, #{}]", SPL_DLL_ITER_MODE_OFFSET)); // seed the class's default mode (FIX/LIFO bits)
-    emitter.instruction("mov x0, x9");                                          // return the initialized SPL object
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release constructor spill slots
-    emitter.instruction("ret");                                                 // return the object pointer
 }
 
 /// Emits `__rt_spl_dll_count` on ARM64: loads the internal storage array and returns its length
@@ -213,12 +173,20 @@ fn emit_shift_aarch64(emitter: &mut Emitter) {
 }
 
 /// Emits `__rt_spl_dll_unshift` on ARM64: receiver in x0, owned value in x1. Moves x1 to
-/// the insert helper's value argument and sets index to zero before tail-calling
-/// `__rt_spl_dll_insert`.
+/// the insert helper's value argument and passes the logical index of the storage front, which
+/// is the last one in LIFO order, before tail-calling `__rt_spl_dll_insert`.
 fn emit_unshift_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_dll_unshift");
     emitter.instruction("mov x2, x1");                                          // move value to the insert helper's value argument
-    emitter.instruction("mov x1, #0");                                          // unshift inserts at index zero
+    emitter.instruction("mov x1, #0");                                          // FIFO lists insert at logical index zero
+    emitter.instruction(&format!("ldr x9, [x0, #{}]", SPL_DLL_ITER_MODE_OFFSET)); // load iterator mode bits for logical index mapping
+    emitter.instruction(&format!("tst x9, #{}", ITER_MODE_LIFO));               // does logical indexing run in LIFO order?
+    emitter.instruction("b.eq __rt_spl_dll_unshift_insert");                    // FIFO index zero is already the storage front
+    emitter.instruction(&format!("ldr x9, [x0, #{}]", SPL_DLL_STORAGE_OFFSET)); // load internal storage
+    emitter.instruction("ldr x9, [x9]");                                        // read current storage length
+    emitter.instruction("cbz x9, __rt_spl_dll_unshift_insert");                 // an empty list has a single insertion point
+    emitter.instruction("sub x1, x9, #1");                                      // the last LIFO index is the storage front
+    emitter.label("__rt_spl_dll_unshift_insert");
     emitter.instruction("b __rt_spl_dll_insert");                               // tail-call the shared insertion helper
 }
 
@@ -1286,7 +1254,6 @@ fn emit_tail_boxed_null_aarch64(emitter: &mut Emitter) {
 fn emit_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: spl doubly linked list ---");
-    emit_new_x86_64(emitter);
     emit_count_x86_64(emitter);
     emit_is_empty_x86_64(emitter);
     emit_push_x86_64(emitter);
@@ -1309,42 +1276,6 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emit_offset_get_x86_64(emitter);
     emit_offset_set_x86_64(emitter);
     emit_offset_unset_x86_64(emitter);
-}
-
-/// Emits `__rt_spl_dll_new` on x86_64: concrete class id in rdi and the class's default iterator
-/// mode in rsi. Allocates an SPL list object, initializes internal Mixed-array storage with
-/// capacity 4, stores the iterator index and seeds the iterator mode from rsi (`SplStack` 6,
-/// `SplQueue` 4, plain list 0). Returns the initialized object pointer in rax.
-fn emit_new_x86_64(emitter: &mut Emitter) {
-    emitter.label_global("__rt_spl_dll_new");
-    emitter.instruction("push rbp");                                            // preserve caller frame pointer for constructor spills
-    emitter.instruction("mov rbp, rsp");                                        // establish constructor frame
-    emitter.instruction("sub rsp, 32");                                         // reserve class-id, object-pointer, and default-mode spill slots
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save concrete SPL class id
-    emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                       // save the requested default iterator mode
-    emitter.instruction(&format!("mov rax, {}", SPL_DLL_OBJECT_SIZE));          // request fixed SPL list object payload size
-    emitter.instruction("call __rt_heap_alloc");                                // allocate the SPL list object payload
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(4))); // materialize object heap kind with x86 marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp allocation as an object instance
-    emitter.instruction("call __rt_object_handle_acquire");                     // bind the new object to its PHP object handle
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload concrete SPL class id
-    emitter.instruction("mov QWORD PTR [rax], r10");                            // store class id at object header
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save object pointer while allocating storage
-    emitter.instruction(&format!("mov rdi, {}", SPL_DLL_INITIAL_CAPACITY));     // initial internal storage capacity
-    emitter.instruction("mov rsi, 8");                                          // each internal slot holds one Mixed pointer
-    emitter.instruction("call __rt_array_new");                                 // allocate internal mixed-pointer storage
-    emitter.instruction("mov r10, QWORD PTR [rax - 8]");                        // load internal array packed kind word
-    emitter.instruction("or r10, 0x700");                                       // mark internal storage as an array of Mixed cells
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // persist Mixed value_type tag on storage
-    emitter.instruction("mov r11, QWORD PTR [rbp - 16]");                       // reload object pointer
-    emitter.instruction(&format!("mov QWORD PTR [r11 + {}], rax", SPL_DLL_STORAGE_OFFSET)); // object.storage = internal Mixed array
-    emitter.instruction(&format!("mov QWORD PTR [r11 + {}], 0", SPL_DLL_ITER_INDEX_OFFSET)); // iterator index starts at zero
-    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the class default iterator mode
-    emitter.instruction(&format!("mov QWORD PTR [r11 + {}], r10", SPL_DLL_ITER_MODE_OFFSET)); // seed the class's default mode (FIX/LIFO bits)
-    emitter.instruction("mov rax, r11");                                        // return initialized SPL object
-    emitter.instruction("add rsp, 32");                                         // release constructor spills
-    emitter.instruction("pop rbp");                                             // restore caller frame pointer
-    emitter.instruction("ret");                                                 // return object pointer
 }
 
 /// Emits `__rt_spl_dll_count` on x86_64: receiver in rdi. Loads the internal storage array
@@ -1443,12 +1374,19 @@ fn emit_shift_x86_64(emitter: &mut Emitter) {
 }
 
 /// Emits `__rt_spl_dll_unshift` on x86_64: receiver in rdi, owned value in rsi. Moves rsi
-/// to rdx for the insert helper's value argument and sets rsi to zero (index zero) before
-/// tail-calling `__rt_spl_dll_insert`.
+/// to rdx for the insert helper's value argument and passes the logical index of the storage
+/// front, which is the last one in LIFO order, before tail-calling `__rt_spl_dll_insert`.
 fn emit_unshift_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_dll_unshift");
     emitter.instruction("mov rdx, rsi");                                        // move value to insert helper's value argument
-    emitter.instruction("xor rsi, rsi");                                        // unshift inserts at index zero
+    emitter.instruction("xor rsi, rsi");                                        // FIFO lists insert at logical index zero
+    emitter.instruction(&format!("test QWORD PTR [rdi + {}], {}", SPL_DLL_ITER_MODE_OFFSET, ITER_MODE_LIFO)); // does logical indexing run in LIFO order?
+    emitter.instruction("jz __rt_spl_dll_insert");                              // FIFO index zero is already the storage front
+    emitter.instruction(&format!("mov r9, QWORD PTR [rdi + {}]", SPL_DLL_STORAGE_OFFSET)); // load internal storage
+    emitter.instruction("mov r9, QWORD PTR [r9]");                              // read current storage length
+    emitter.instruction("test r9, r9");                                         // is the list empty?
+    emitter.instruction("jz __rt_spl_dll_insert");                              // an empty list has a single insertion point
+    emitter.instruction("lea rsi, [r9 - 1]");                                   // the last LIFO index is the storage front
     emitter.instruction("jmp __rt_spl_dll_insert");                             // tail-call shared insertion helper
 }
 

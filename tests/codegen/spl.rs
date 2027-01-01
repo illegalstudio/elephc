@@ -40,6 +40,8 @@ mod recursive;
 mod regex;
 #[path = "spl/storage.rs"]
 mod storage;
+#[path = "spl/container_subclasses.rs"]
+mod container_subclasses;
 #[path = "spl/object_identity.rs"]
 mod object_identity;
 

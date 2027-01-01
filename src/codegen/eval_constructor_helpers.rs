@@ -205,7 +205,7 @@ fn collect_class_constructor_slot(
         .get(&method_key)
         .map(String::as_str)
         .unwrap_or(class_name);
-    let runtime_helper = eval_runtime_backed_constructor_helper(class_name, &method_key);
+    let runtime_helper = eval_runtime_backed_constructor_helper(impl_class, &method_key);
     if runtime_helper.is_none()
         && !emitted_methods.contains(&(impl_class.to_string(), method_key.clone(), false))
     {
@@ -235,7 +235,7 @@ fn collect_class_constructor_slot(
         supported,
         runtime_helper,
         zero_default_first_arg: constructor_uses_zero_default_first_arg(
-            class_name,
+            impl_class,
             &method_key,
             sig,
             runtime_helper,

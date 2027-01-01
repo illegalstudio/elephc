@@ -111,6 +111,18 @@ pub(super) fn protected_storage_property_untyped(name: &str) -> ClassProperty {
     storage_property_with_visibility(name, None, None, Visibility::Protected)
 }
 
+/// Hidden slot holding a runtime-backed container's `Mixed` cell array.
+pub(super) const SPL_STORAGE_PROPERTY: &str = "__elephc_spl_storage";
+/// Hidden slot holding a list-family object's iterator index.
+pub(super) const SPL_ITER_INDEX_PROPERTY: &str = "__elephc_spl_index";
+/// Hidden slot holding a list-family object's iterator mode bits.
+pub(super) const SPL_ITER_MODE_PROPERTY: &str = "__elephc_spl_mode";
+
+/// Builds a private storage slot without a declared type or default value.
+pub(super) fn storage_property_untyped(name: &str) -> ClassProperty {
+    storage_property_with_visibility(name, None, None, Visibility::Private)
+}
+
 /// Provides the Storage property with default helper used by the common module.
 pub(super) fn storage_property_with_default(
     name: &str,

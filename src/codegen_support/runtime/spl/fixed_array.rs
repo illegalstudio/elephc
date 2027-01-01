@@ -16,7 +16,6 @@ use crate::codegen_support::platform::Arch;
 use super::offset_convert::SPL_OFFSET_MODE_FIXED;
 use super::SPL_FIXED_STORAGE_OFFSET;
 
-const SPL_FIXED_OBJECT_SIZE: i64 = 16;
 const INT_TAG: i64 = 0;
 const NULL_TAG: i64 = 8;
 const SPL_FIXED_CONSTRUCT_SIZE_MSG_LEN: usize =
@@ -45,6 +44,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: spl fixed array ---");
     emit_new_aarch64(emitter);
+    emit_construct_aarch64(emitter);
     emit_count_aarch64(emitter);
     emit_set_size_aarch64(emitter);
     emit_offset_exists_aarch64(emitter);
@@ -57,53 +57,60 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emit_copy_from_array_aarch64(emitter);
 }
 
-/// Emits `__rt_spl_fixed_new` on aarch64: constructs an initialized SplFixedArray object.
-/// Allocates the object header and fixed-size storage array, stamps the heap kind, stores
-/// the class id, zeroes all slots to unset/null, and returns the object pointer.
-/// Clobbers: x0, x1, x2, x9, x10, x11, x12. Saves and restores x29, x30.
+/// Emits `__rt_spl_fixed_new` on aarch64: builds a constructed fixed array of a given class.
+/// x0 = class id, x1 = size. Allocates through `__rt_new_by_class_id`, so the object has the
+/// layout every other instance of the class has, then runs the native constructor.
+/// Returns the object pointer in x0; a negative size raises ValueError.
 fn emit_new_aarch64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_fixed_new");
-    emitter.instruction("sub sp, sp, #48");                                     // reserve constructor spill slots
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #32");                                    // establish constructor frame
-    emitter.instruction("str x0, [sp, #0]");                                    // save concrete SplFixedArray class id
+    emitter.instruction("sub sp, sp, #32");                                     // reserve the object, size and frame spill slots
+    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #16");                                    // establish the construction frame
+    emitter.instruction("str x1, [sp, #8]");                                    // save the requested size across the allocation
+    emitter.instruction("bl __rt_new_by_class_id");                             // allocate the object with its empty native storage
+    emitter.instruction("str x0, [sp]");                                        // save the object across its construction
+    emitter.instruction("ldr x1, [sp, #8]");                                    // pass the requested size to the native constructor
+    emitter.instruction("bl __rt_spl_fixed_construct");                         // size the storage
+    emitter.instruction("ldr x0, [sp]");                                        // return the constructed object
+    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #32");                                     // release the construction frame
+    emitter.instruction("ret");                                                 // return the object pointer
+}
+
+/// Emits `__rt_spl_fixed_construct` on aarch64: the native `SplFixedArray::__construct()`.
+/// x0 = receiver, x1 = size. Raises ValueError for a negative size and, like PHP, leaves an
+/// array that already has elements unchanged when the constructor runs a second time. The storage
+/// is allocated at its exact size, so an unrepresentable size hits the `__rt_array_new` guard.
+fn emit_construct_aarch64(emitter: &mut Emitter) {
+    emitter.label_global("__rt_spl_fixed_construct");
     emitter.instruction("cmp x1, #0");                                          // reject negative sizes
-    emitter.instruction("b.lt __rt_spl_fixed_new_size_throw");                  // negative sizes raise ValueError
-    emitter.instruction("str x1, [sp, #8]");                                    // save requested fixed size
-    emitter.instruction(&format!("mov x0, #{}", SPL_FIXED_OBJECT_SIZE));        // request fixed-array object payload size
-    emitter.instruction("bl __rt_heap_alloc");                                  // allocate SplFixedArray object payload
-    emitter.instruction("mov x9, #4");                                          // heap kind 4 = object instance
-    emitter.instruction("str x9, [x0, #-8]");                                   // stamp allocation as an object instance
-    emitter.instruction("bl __rt_object_handle_acquire");                       // bind the new object to its PHP object handle
-    emitter.instruction("ldr x9, [sp, #0]");                                    // reload concrete class id
-    emitter.instruction("str x9, [x0]");                                        // store class id at object header
-    emitter.instruction("str x0, [sp, #16]");                                   // save object pointer while allocating storage
-    emitter.instruction("ldr x0, [sp, #8]");                                    // reload requested fixed size as array capacity
-    emitter.instruction("mov x1, #8");                                          // each slot holds one Mixed pointer
-    emitter.instruction("bl __rt_array_new");                                   // allocate fixed-array storage
-    emitter.instruction("ldr x9, [x0, #-8]");                                   // load storage packed kind word
-    emitter.instruction("orr x9, x9, #0x700");                                  // mark storage as containing Mixed cells
-    emitter.instruction("str x9, [x0, #-8]");                                   // persist Mixed value_type tag
-    emitter.instruction("ldr x10, [sp, #8]");                                   // reload fixed size
-    emitter.instruction("str x10, [x0]");                                       // logical length is the fixed size
-    emitter.instruction("add x11, x0, #24");                                    // point at first storage slot
-    emitter.instruction("mov x12, #0");                                         // initialize slot-zeroing cursor
-    emitter.label("__rt_spl_fixed_new_zero_loop");
-    emitter.instruction("cmp x12, x10");                                        // have all slots been initialized?
-    emitter.instruction("b.ge __rt_spl_fixed_new_done");                        // finish once every slot is zeroed
-    emitter.instruction("str xzr, [x11, x12, lsl #3]");                         // initialize slot as unset/null
-    emitter.instruction("add x12, x12, #1");                                    // advance zeroing cursor
-    emitter.instruction("b __rt_spl_fixed_new_zero_loop");                      // continue zeroing storage slots
-    emitter.label("__rt_spl_fixed_new_done");
-    emitter.instruction("ldr x9, [sp, #16]");                                   // reload object pointer
-    emitter.instruction(&format!("str x0, [x9, #{}]", SPL_FIXED_STORAGE_OFFSET)); // object.storage = fixed-array storage
-    emitter.instruction("mov x0, x9");                                          // return initialized SplFixedArray object
+    emitter.instruction("b.lt __rt_spl_fixed_construct_throw");                 // negative sizes raise ValueError
+    emitter.instruction(&format!("ldr x9, [x0, #{}]", SPL_FIXED_STORAGE_OFFSET)); // load the storage installed at allocation
+    emitter.instruction("ldr x10, [x9]");                                       // load the current size
+    emitter.instruction("cbnz x10, __rt_spl_fixed_construct_done");             // a repeated constructor call keeps the existing elements
+    emitter.instruction("cbz x1, __rt_spl_fixed_construct_done");               // the storage installed at allocation is already empty
+    emitter.instruction("sub sp, sp, #48");                                     // reserve the receiver, size, old storage and frame spill slots
+    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #32");                                    // establish the constructor frame
+    emitter.instruction("stp x0, x1, [sp]");                                    // save the receiver and the requested size
+    emitter.instruction("str x9, [sp, #16]");                                   // save the empty storage that is being replaced
+    emitter.instruction("mov x0, x1");                                          // allocate exactly the requested number of slots
+    emitter.instruction("mov x1, #8");                                          // each storage slot holds one Mixed pointer
+    emitter.instruction("bl __rt_array_new");                                   // allocate the storage, rejecting sizes that overflow
+    emitter.instruction("ldr x10, [x0, #-8]");                                  // load the storage packed kind word
+    emitter.instruction("orr x10, x10, #0x700");                                // mark the storage as an array of Mixed cells
+    emitter.instruction("str x10, [x0, #-8]");                                  // persist the Mixed value_type tag
+    emitter.instruction("ldr x9, [sp]");                                        // reload the receiver
+    emitter.instruction(&format!("str x0, [x9, #{}]", SPL_FIXED_STORAGE_OFFSET)); // publish the sized storage
+    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the replaced storage
+    emitter.instruction("bl __rt_decref_any");                                  // release the replaced storage
+    emitter.instruction("ldp x0, x1, [sp]");                                    // pass the receiver and size to the slot initializer
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // release constructor frame
-    emitter.instruction("ret");                                                 // return object pointer
-    emitter.label("__rt_spl_fixed_new_size_throw");
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer before throwing
-    emitter.instruction("add sp, sp, #48");                                     // release constructor frame before throwing
+    emitter.instruction("add sp, sp, #48");                                     // release the constructor frame
+    emitter.instruction("b __rt_spl_fixed_set_size");                           // null-initialize every slot and set the size
+    emitter.label("__rt_spl_fixed_construct_done");
+    emitter.instruction("ret");                                                 // return with the storage unchanged
+    emitter.label("__rt_spl_fixed_construct_throw");
     emit_throw_exception_aarch64(
         emitter,
         "_spl_value_error_class_id",
@@ -459,7 +466,8 @@ fn emit_to_array_aarch64(emitter: &mut Emitter) {
 }
 
 /// Emits `__rt_spl_fixed_from_array` on aarch64: constructs a SplFixedArray from a PHP array.
-/// x0 = SplFixedArray class id, x1 = source PHP array, x2 = preserveKeys flag.
+/// x0 = called class id (ignored: PHP always builds a `SplFixedArray`), x1 = source PHP array,
+/// x2 = preserveKeys flag.
 /// Computes the required size from indexed or hash sources, allocates via `__rt_spl_fixed_new`,
 /// then imports values via `__rt_spl_fixed_copy_from_array`. Throws InvalidArgumentException
 /// if a hash source with preserveKeys=true contains non-integer or negative keys.
@@ -468,7 +476,8 @@ fn emit_from_array_aarch64(emitter: &mut Emitter) {
     emitter.instruction("sub sp, sp, #96");                                     // reserve fromArray frame and hash sizing cursor
     emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #80");                                    // establish fromArray frame
-    emitter.instruction("str x0, [sp, #0]");                                    // save SplFixedArray class id
+    abi::emit_load_symbol_to_reg(emitter, "x0", "_spl_fixed_array_class_id", 0);
+    emitter.instruction("str x0, [sp, #0]");                                    // save SplFixedArray class id: a subclass call builds the base class
     emitter.instruction("str x1, [sp, #8]");                                    // save source PHP array
     emitter.instruction("str x2, [sp, #16]");                                   // save preserveKeys flag
     emitter.instruction("ldr x9, [x1, #-8]");                                   // load source heap kind metadata
@@ -718,6 +727,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: spl fixed array ---");
     emit_new_x86_64(emitter);
+    emit_construct_x86_64(emitter);
     emit_count_x86_64(emitter);
     emit_set_size_x86_64(emitter);
     emit_offset_exists_x86_64(emitter);
@@ -730,59 +740,65 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emit_copy_from_array_x86_64(emitter);
 }
 
-/// Emits `__rt_spl_fixed_new` on x86_64: constructs an initialized SplFixedArray object.
-/// Allocates the object header and fixed-size storage array, stamps the heap kind, stores
-/// the class id, zeroes all slots to unset/null, and returns the object pointer in rax.
-/// Clobbers: rax, r9, r10, r11, r12. Preserves rbp.
+/// Emits `__rt_spl_fixed_new` on x86_64: builds a constructed fixed array of a given class.
+/// rdi = class id, rsi = size. Allocates through `__rt_new_by_class_id`, so the object has the
+/// layout every other instance of the class has, then runs the native constructor.
+/// Returns the object pointer in rax; a negative size raises ValueError.
 fn emit_new_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_spl_fixed_new");
-    emitter.instruction("push rbp");                                            // preserve caller frame pointer for constructor spills
-    emitter.instruction("mov rbp, rsp");                                        // establish constructor frame
-    emitter.instruction("sub rsp, 32");                                         // ROUNDED UP to a 16-byte multiple: `push rbp` already landed rsp on a 16-byte boundary, so reserving an odd multiple of 8 here would leave every `call` in this body misaligned and hand the callee a stack SysV x86_64 forbids. Pinned by `every_x86_64_runtime_call_site_is_sysv_aligned`; see arrays/array_free_deep.rs for the curl SIGSEGV that class of bug produced.
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save concrete SplFixedArray class id
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish the construction frame
+    emitter.instruction("sub rsp, 16");                                         // reserve the object and size spill slots
+    emitter.instruction("mov QWORD PTR [rbp - 8], rsi");                        // save the requested size across the allocation
+    emitter.instruction("call __rt_new_by_class_id");                           // allocate the object with its empty native storage
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the object across its construction
+    emitter.instruction("mov rdi, rax");                                        // pass the object to the native constructor
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // pass the requested size to the native constructor
+    emitter.instruction("call __rt_spl_fixed_construct");                       // size the storage
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the constructed object
+    emitter.instruction("leave");                                               // release the construction frame
+    emitter.instruction("ret");                                                 // return the object pointer
+}
+
+/// Emits `__rt_spl_fixed_construct` on x86_64: the native `SplFixedArray::__construct()`.
+/// rdi = receiver, rsi = size. Raises ValueError for a negative size and, like PHP, leaves an
+/// array that already has elements unchanged when the constructor runs a second time. The storage
+/// is allocated at its exact size, so an unrepresentable size hits the `__rt_array_new` guard.
+fn emit_construct_x86_64(emitter: &mut Emitter) {
+    emitter.label_global("__rt_spl_fixed_construct");
     emitter.instruction("cmp rsi, 0");                                          // reject negative sizes
-    emitter.instruction("jge __rt_spl_fixed_new_size_ok");                      // keep non-negative sizes
-    emitter.instruction("add rsp, 32");                                         // release constructor spills before throwing
-    emitter.instruction("pop rbp");                                             // restore caller frame pointer before throwing
+    emitter.instruction("jl __rt_spl_fixed_construct_throw");                   // negative sizes raise ValueError
+    emitter.instruction("je __rt_spl_fixed_construct_done");                    // the storage installed at allocation is already empty
+    emitter.instruction(&format!("mov r10, QWORD PTR [rdi + {}]", SPL_FIXED_STORAGE_OFFSET)); // load the storage installed at allocation
+    emitter.instruction("cmp QWORD PTR [r10], 0");                              // does the array already have elements?
+    emitter.instruction("jne __rt_spl_fixed_construct_done");                   // a repeated constructor call keeps the existing elements
+    emitter.instruction("push rbp");                                            // preserve the caller frame pointer
+    emitter.instruction("mov rbp, rsp");                                        // establish the constructor frame
+    emitter.instruction("sub rsp, 32");                                         // reserve the receiver, size and old storage spill slots
+    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the receiver
+    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the requested size
+    emitter.instruction("mov QWORD PTR [rbp - 24], r10");                       // save the empty storage that is being replaced
+    emitter.instruction("mov rdi, rsi");                                        // allocate exactly the requested number of slots
+    emitter.instruction("mov esi, 8");                                          // each storage slot holds one Mixed pointer
+    emitter.instruction("call __rt_array_new");                                 // allocate the storage, rejecting sizes that overflow
+    emitter.instruction("or QWORD PTR [rax - 8], 0x700");                       // mark the storage as an array of Mixed cells
+    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the receiver
+    emitter.instruction(&format!("mov QWORD PTR [r10 + {}], rax", SPL_FIXED_STORAGE_OFFSET)); // publish the sized storage
+    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the replaced storage
+    emitter.instruction("call __rt_decref_any");                                // release the replaced storage
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the receiver to the slot initializer
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // pass the size to the slot initializer
+    emitter.instruction("leave");                                               // release the constructor frame
+    emitter.instruction("jmp __rt_spl_fixed_set_size");                         // null-initialize every slot and set the size
+    emitter.label("__rt_spl_fixed_construct_done");
+    emitter.instruction("ret");                                                 // return with the storage unchanged
+    emitter.label("__rt_spl_fixed_construct_throw");
     emit_throw_exception_x86_64(
         emitter,
         "_spl_value_error_class_id",
         "_spl_fixed_construct_size_msg",
         SPL_FIXED_CONSTRUCT_SIZE_MSG_LEN,
     );
-    emitter.label("__rt_spl_fixed_new_size_ok");
-    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save requested fixed size
-    emitter.instruction(&format!("mov rax, {}", SPL_FIXED_OBJECT_SIZE));        // request fixed-array object payload size
-    emitter.instruction("call __rt_heap_alloc");                                // allocate SplFixedArray object payload
-    emitter.instruction(&format!("mov r10, 0x{:x}", crate::codegen_support::sentinels::x86_64_heap_kind_word(4))); // materialize object heap kind with x86 marker
-    emitter.instruction("mov QWORD PTR [rax - 8], r10");                        // stamp allocation as an object instance
-    emitter.instruction("call __rt_object_handle_acquire");                     // bind the new object to its PHP object handle
-    emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload concrete class id
-    emitter.instruction("mov QWORD PTR [rax], r10");                            // store class id at object header
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save object pointer while allocating storage
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // pass requested size as storage capacity
-    emitter.instruction("mov rsi, 8");                                          // each slot holds one Mixed pointer
-    emitter.instruction("call __rt_array_new");                                 // allocate fixed-array storage
-    emitter.instruction("mov r9, QWORD PTR [rax - 8]");                         // load storage packed kind word
-    emitter.instruction("or r9, 0x700");                                        // mark storage as containing Mixed cells
-    emitter.instruction("mov QWORD PTR [rax - 8], r9");                         // persist Mixed value_type tag
-    emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload fixed size
-    emitter.instruction("mov QWORD PTR [rax], r10");                            // logical length is fixed size
-    emitter.instruction("lea r11, [rax + 24]");                                 // point at first storage slot
-    emitter.instruction("xor r12, r12");                                        // initialize slot-zeroing cursor
-    emitter.label("__rt_spl_fixed_new_zero_loop");
-    emitter.instruction("cmp r12, r10");                                        // have all slots been initialized?
-    emitter.instruction("jge __rt_spl_fixed_new_done");                         // finish once every slot is zeroed
-    emitter.instruction("mov QWORD PTR [r11 + r12 * 8], 0");                    // initialize slot as unset/null
-    emitter.instruction("add r12, 1");                                          // advance zeroing cursor
-    emitter.instruction("jmp __rt_spl_fixed_new_zero_loop");                    // continue zeroing storage slots
-    emitter.label("__rt_spl_fixed_new_done");
-    emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload object pointer
-    emitter.instruction(&format!("mov QWORD PTR [r11 + {}], rax", SPL_FIXED_STORAGE_OFFSET)); // object.storage = fixed-array storage
-    emitter.instruction("mov rax, r11");                                        // return initialized SplFixedArray object
-    emitter.instruction("add rsp, 32");                                         // release constructor spills
-    emitter.instruction("pop rbp");                                             // restore caller frame pointer
-    emitter.instruction("ret");                                                 // return object pointer
 }
 
 /// Emits `__rt_spl_fixed_count` on x86_64: returns the logical fixed size of the array.
@@ -1134,7 +1150,8 @@ fn emit_to_array_x86_64(emitter: &mut Emitter) {
 }
 
 /// Emits `__rt_spl_fixed_from_array` on x86_64: constructs a SplFixedArray from a PHP array.
-/// rdi = SplFixedArray class id, rsi = source PHP array, rdx = preserveKeys flag.
+/// rdi = called class id (ignored: PHP always builds a `SplFixedArray`), rsi = source PHP array,
+/// rdx = preserveKeys flag.
 /// Computes the required size from indexed or hash sources, allocates via `__rt_spl_fixed_new`,
 /// then imports values via `__rt_spl_fixed_copy_from_array`. Throws InvalidArgumentException
 /// if a hash source with preserveKeys=true contains non-integer or negative keys.
@@ -1143,7 +1160,8 @@ fn emit_from_array_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push rbp");                                            // preserve caller frame pointer for fromArray
     emitter.instruction("mov rbp, rsp");                                        // establish fromArray frame
     emitter.instruction("sub rsp, 48");                                         // reserve class id, source array, preserve flag, size, object, and cursor spills
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save SplFixedArray class id
+    abi::emit_load_symbol_to_reg(emitter, "rdi", "_spl_fixed_array_class_id", 0);
+    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save SplFixedArray class id: a subclass call builds the base class
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save source PHP array
     emitter.instruction("mov QWORD PTR [rbp - 24], rdx");                       // save preserveKeys flag
     emitter.instruction("mov r10, QWORD PTR [rsi - 8]");                        // load source heap kind metadata

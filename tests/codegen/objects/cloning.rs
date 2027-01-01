@@ -363,7 +363,8 @@ echo $b->n . ":" . $b->s;
 fn test_clone_function_reports_uncloneable_objects() {
     let out = compile_and_run(
         r#"<?php
-$s = new SplFixedArray(2);
+function gen() { yield 1; }
+$s = gen();
 try {
     $c = clone($s);
     echo "no throw";
@@ -373,6 +374,21 @@ try {
 "#,
     );
     assert_eq!(out, "Trying to clone an uncloneable object");
+}
+
+/// Verifies the `clone()` function gives a fixed array its own storage, like the operator.
+#[test]
+fn test_clone_function_copies_a_fixed_array() {
+    let out = compile_and_run(
+        r#"<?php
+$s = new SplFixedArray(2);
+$s[0] = 1;
+$c = clone($s);
+$c[0] = 2;
+echo $s[0], $c[0], count($c);
+"#,
+    );
+    assert_eq!(out, "122");
 }
 
 /// Verifies hook visibility follows the CALLER's lexical scope, not the runtime class alone.
