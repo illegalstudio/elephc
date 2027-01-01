@@ -2100,6 +2100,54 @@ var_dump(isset($neverIndexed["k"]));
     assert_eq!(out, "bool(false)\n");
 }
 
+/// Verifies `isset()` two or more levels into an `int`, `float` or `bool` answers `false`, the
+/// way PHP does, instead of refusing the chain with `Cannot index non-array`.
+#[test]
+fn test_isset_nested_index_into_scalar_is_false() {
+    let out = compile_and_run(
+        r#"<?php
+$row = ["id" => 5];
+var_dump(isset($row["id"]["x"]["y"]));
+function p(int $x, bool $b, float $f) {
+    var_dump(isset($x["a"]["b"]), isset($b["a"]["b"]), isset($f["a"]["b"]));
+}
+p(1, true, 1.5);
+$n = 3;
+var_dump(isset($n["a"]["b"]));
+class C { public int $v = 1; }
+$c = new C();
+var_dump(isset($c->v["a"]["b"]));
+"#,
+    );
+    assert_eq!(out, "bool(false)\n".repeat(6));
+}
+
+/// Verifies `isset()` and `??` on a string offset named by a non-numeric literal answer
+/// `false` / the default, the way PHP does, instead of `String index must be integer`.
+#[test]
+fn test_isset_and_coalesce_non_numeric_string_offset_answer_false() {
+    let out = compile_and_run(
+        r#"<?php
+function f(string $s) { return isset($s["a"]) ? 1 : 0; }
+function g(string $s) { return $s["a"] ?? "d"; }
+echo f("s"), g("s"), "\n";
+function h(string $s) {
+    var_dump(isset($s["a"]["b"]), $s["a"]["b"] ?? "d", isset($s["0"]), $s[0] ?? "z");
+    var_dump(empty($s["a"]), f($s . "x"), strtoupper($s)["a"] ?? "d");
+}
+h("s");
+function k(?string $s) { var_dump(isset($s["a"]), $s["a"] ?? "d"); }
+k("s");
+k(null);
+"#,
+    );
+    assert_eq!(
+        out,
+        "0d\nbool(false)\nstring(1) \"d\"\nbool(true)\nstring(1) \"s\"\n\
+         bool(true)\nint(0)\nstring(1) \"d\"\nbool(false)\nstring(1) \"d\"\nbool(false)\nstring(1) \"d\"\n"
+    );
+}
+
 
 /// Four string writes into an array that started empty must stay inside its own buffer.
 ///
