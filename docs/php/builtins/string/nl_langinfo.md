@@ -1,6 +1,6 @@
 ---
 title: "nl_langinfo()"
-description: "Returns locale information for one item; elephc exposes the portable CODESET query."
+description: "Queries one item of language and locale information."
 ---
 
 ## nl_langinfo()
@@ -9,7 +9,7 @@ description: "Returns locale information for one item; elephc exposes the portab
 function nl_langinfo(int $item): string|false
 ```
 
-Returns locale information for one item; elephc exposes the portable CODESET query.
+Queries one item of language and locale information.
 
 **Parameters**:
 - `$item` (`int`)
