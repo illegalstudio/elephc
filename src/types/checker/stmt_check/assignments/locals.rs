@@ -2011,7 +2011,9 @@ pub(super) fn check_global(
         checker.active_globals.insert(var.clone());
         if !env.contains_key(var) {
             if let Some(global_ty) = checker.top_level_env.get(var) {
-                env.insert(var.clone(), global_ty.clone());
+                // A global that is null at the top level names no type for what another body stores.
+                let global_ty = if *global_ty == PhpType::Void { PhpType::Mixed } else { global_ty.clone() };
+                env.insert(var.clone(), global_ty);
             } else {
                 // Function-like bodies are checked before the top-level statement walk has
                 // necessarily reached the global's first assignment. PHP globals have no

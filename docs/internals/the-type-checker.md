@@ -421,7 +421,12 @@ value fits it unchanged (`Checker::type_contains_values`, which does not count P
 - A `static` local initialized with `[]` is boxed too, and elements written to it are stored boxed.
   A function without a return type that can return such a static has an inferred return of
   `array<mixed>` instead of the element type of its visible writes
-  (`src/types/checker/static_array_returns.rs`).
+  (`src/types/checker/boxed_array_returns.rs`).
+- Every global is boxed, so the same applies to a returned `global` array. Any body of the program can
+  write its elements: `collect_element_written_globals` in `src/global_decls.rs` collects those names
+  once per program. A global that is only assigned as a whole keeps its element type.
+- A global that is `null` at the top level reads as `mixed` in the functions that declare it, because
+  another body may have stored something else.
 
 An inferred return type depends on that storage. `function rd(P $p) { return $p->i; }` can be walked
 before the store that widens `P::$i`, so `src/types/checker/storage_readers.rs` records the type of

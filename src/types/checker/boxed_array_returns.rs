@@ -1,16 +1,20 @@
 //! Purpose:
 //! Gives a function without a return type boxed elements in its inferred return when it can return
-//! a `static` array that started empty and was written to.
+//! an array whose elements were written into boxed storage: a `static` that started empty, or a
+//! `global`.
 //!
 //! Called from:
 //! - The return inference of functions, methods and closures, for bodies without a declared return.
 //!
 //! Key details:
-//! - `ir_lower::stmt::declarations::lower_static_var` keeps `static $s = []` boxed, and an element
-//!   write into a boxed container stores a boxed element. The environment still types `$s` from
-//!   its visible writes, so an inferred `array<int>` would describe slots the array does not have.
+//! - `ir_lower::stmt::declarations::lower_static_var` keeps `static $s = []` boxed and
+//!   `LoweringContext::global_alias_type` keeps every global boxed. An element write into a boxed
+//!   container stores a boxed element. The environment still types the variable from its visible
+//!   writes, so an inferred `array<int>` would describe slots the array does not have.
+//! - A static is written only by its own body. A global can be written by any body, so its writes
+//!   come from the whole program (`crate::global_decls::collect_element_written_globals`).
 //! - Only packed results change: keyed results are converted while they are returned.
-//! - A static the body only assigns as a whole keeps the element type of what it was assigned.
+//! - A variable that is only assigned as a whole keeps the element type of what it was assigned.
 
 use std::collections::HashSet;
 
@@ -18,36 +22,47 @@ use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
 use crate::types::PhpType;
 
 use super::loop_storage::{array_write_names, local_assignments};
+use super::Checker;
 
-/// Returns `inferred` with boxed elements when `body` can return a boxed static array.
-pub(super) fn inferred_return_of_static_array(body: &[Stmt], inferred: PhpType) -> PhpType {
-    if !matches!(&inferred, PhpType::Array(element) if **element != PhpType::Mixed) {
-        return inferred;
-    }
-    if returns_boxed_static_array(body) {
-        PhpType::Array(Box::new(PhpType::Mixed))
-    } else {
-        inferred
+impl Checker {
+    /// Returns `inferred` with boxed elements when `body` can return an array written in boxed
+    /// storage.
+    pub(super) fn inferred_return_of_boxed_array(&self, body: &[Stmt], inferred: PhpType) -> PhpType {
+        if !matches!(&inferred, PhpType::Array(element) if **element != PhpType::Mixed) {
+            return inferred;
+        }
+        if returns_boxed_array(body, &self.element_written_globals) {
+            PhpType::Array(Box::new(PhpType::Mixed))
+        } else {
+            inferred
+        }
     }
 }
 
-/// Returns whether `body` can return an appended or element-written static that started as `[]`,
-/// directly or through a local it was copied to. The order of the statements does not matter:
-/// a write further down runs before the next call's return.
-fn returns_boxed_static_array(body: &[Stmt]) -> bool {
+/// Returns whether `body` can return an element-written static that started as `[]` or one of
+/// `written_globals`, directly or through a local it was copied to. The order of the statements
+/// does not matter: a write further down runs before the next call's return.
+fn returns_boxed_array(body: &[Stmt], written_globals: &HashSet<String>) -> bool {
+    let mut statics = HashSet::new();
     let mut names = HashSet::new();
-    visit_statements(body, &mut |stmt| {
-        if let StmtKind::StaticVar { name, init } = &stmt.kind {
+    visit_statements(body, &mut |stmt| match &stmt.kind {
+        StmtKind::StaticVar { name, init } => {
             if matches!(&init.kind, ExprKind::ArrayLiteral(items) if items.is_empty()) {
-                names.insert(name.as_str());
+                statics.insert(name.as_str());
             }
         }
+        StmtKind::Global { vars } => {
+            names.extend(vars.iter().map(String::as_str).filter(|name| written_globals.contains(*name)));
+        }
+        _ => {}
     });
+    if !statics.is_empty() {
+        let written = array_write_names(body);
+        names.extend(statics.into_iter().filter(|name| written.contains(name)));
+    }
     if names.is_empty() {
         return false;
     }
-    let written = array_write_names(body);
-    names.retain(|name| written.contains(name));
     let assignments = local_assignments(body);
     loop {
         let known = names.len();

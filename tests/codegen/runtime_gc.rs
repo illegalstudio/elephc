@@ -388,6 +388,8 @@ mod hidden_null_returns;
 mod null_array_operands;
 #[path = "runtime_gc/static_array_returns.rs"]
 mod static_array_returns;
+#[path = "runtime_gc/global_array_returns.rs"]
+mod global_array_returns;
 #[path = "runtime_gc/loop_object_cursors.rs"]
 mod loop_object_cursors;
 #[path = "runtime_gc/scalar_default_storage.rs"]

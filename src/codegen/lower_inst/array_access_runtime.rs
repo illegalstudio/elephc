@@ -156,13 +156,8 @@ pub(super) fn lower_runtime_call(ctx: &mut FunctionContext<'_>, inst: &Instructi
                 emit_unbox_mixed_to_owned_refcounted_result(ctx, &result_ty);
                 emit_boxed_element_slots_fatal_guard(ctx);
             }
-            // The associative form keeps the plain unbox: its value_type lives in the hash
-            // header rather than the indexed-array kind word, and no builtin has been measured
-            // handing a boxed-value hash to a typed-value contract. Adding the guard here would
-            // mean reading a header this function has no test for.
-            PhpType::AssocArray { .. } => {
-                emit_unbox_mixed_to_owned_refcounted_result(ctx, &result_ty);
-            }
+            // The associative form needs no such check: every hash entry carries its own tag.
+            PhpType::AssocArray { .. } => emit_unbox_mixed_to_owned_hash(ctx),
             PhpType::Callable | PhpType::Iterable | PhpType::Object(_) => {
                 emit_unbox_mixed_to_owned_refcounted_result(ctx, &result_ty);
             }
@@ -539,29 +534,57 @@ pub(super) fn lower_mixed_to_mixed_indexed_array(ctx: &mut FunctionContext<'_>) 
 
 /// Converts an untyped boxed Mixed payload into associative-array storage with Mixed values.
 ///
-/// Same ownership rule as [`lower_mixed_to_mixed_indexed_array`]: `__rt_hash_to_mixed` consumes an
-/// owner through `__rt_hash_ensure_unique`, so the borrowed unboxed hash is retained first or the
-/// conversion decrements the Mixed cell's reference and the cell's release double-frees the
-/// caller's array (issue #1790).
+/// `__rt_hash_to_mixed` consumes the owner [`emit_unbox_mixed_to_owned_hash`] hands out.
 pub(super) fn lower_mixed_to_mixed_assoc_array(ctx: &mut FunctionContext<'_>) -> Result<()> {
-    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
-    let mixed_hash_ty = PhpType::AssocArray {
+    let done = ctx.next_label("mixed_to_assoc_done");
+    emit_unbox_mixed_to_owned_hash(ctx);
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
+    if ctx.emitter.target.arch == Arch::X86_64 {
+        ctx.emitter.instruction("mov rdi, rax");                                // pass the owned hash to the conversion helper
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// Unboxes a Mixed cell holding a PHP array into an owned hash.
+///
+/// The static type says the array is keyed, but the cell of a `static` or `global` holds packed
+/// storage until the first key that needs a hash is written. Reading that storage as a hash
+/// crashes, so a packed payload is copied into a new one. A hash is retained, because the cell
+/// keeps its own reference. A null cell stays the null container word.
+fn emit_unbox_mixed_to_owned_hash(ctx: &mut FunctionContext<'_>) {
+    let hash_ty = PhpType::AssocArray {
         key: Box::new(PhpType::Mixed),
         value: Box::new(PhpType::Mixed),
     };
+    let keep_hash = ctx.next_label("unbox_keep_hash");
+    let done = ctx.next_label("unbox_hash_done");
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x0, x1");                              // pass the unboxed associative-array payload to the Mixed conversion helper
-            abi::emit_incref_if_refcounted(ctx.emitter, &mixed_hash_ty);        // give the conversion its own owner before it consumes one
+            ctx.emitter.instruction("mov x0, x1");                              // move the borrowed array payload into the result register
+            ctx.emitter.instruction(&format!("cbz x0, {done}"));                // a null cell stays the null container word
+            ctx.emitter.instruction("ldr x9, [x0, #-8]");                       // load the payload's packed kind word
+            ctx.emitter.instruction("and x9, x9, #0xff");                       // isolate the runtime storage kind
+            ctx.emitter.instruction("cmp x9, #2");                              // kind 2 = packed indexed storage
+            ctx.emitter.instruction(&format!("b.ne {keep_hash}"));              // keyed storage is used as is
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rax, rdi");                            // move the unboxed associative-array payload into the incref argument register
-            abi::emit_incref_if_refcounted(ctx.emitter, &mixed_hash_ty);        // give the conversion its own owner before it consumes one
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the retained associative-array payload to the conversion helper
+            ctx.emitter.instruction("mov rax, rdi");                            // move the borrowed array payload into the result register
+            ctx.emitter.instruction("test rax, rax");                           // did the cell hold PHP null?
+            ctx.emitter.instruction(&format!("jz {done}"));                     // a null cell stays the null container word
+            ctx.emitter.instruction("mov r10, QWORD PTR [rax - 8]");            // load the payload's packed kind word
+            ctx.emitter.instruction("and r10, 0xff");                           // isolate the runtime storage kind
+            ctx.emitter.instruction("cmp r10, 2");                              // kind 2 = packed indexed storage
+            ctx.emitter.instruction(&format!("jne {keep_hash}"));               // keyed storage is used as is
         }
     }
-    abi::emit_call_label(ctx.emitter, "__rt_hash_to_mixed");
-    Ok(())
+    abi::emit_call_label(ctx.emitter, "__rt_array_to_hash");
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&keep_hash);
+    abi::emit_incref_if_refcounted(ctx.emitter, &hash_ty);
+    ctx.emitter.label(&done);
 }
 
 /// Fatals when the just-unboxed indexed array carries BOXED element slots.

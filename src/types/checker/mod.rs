@@ -9,6 +9,7 @@
 //! - Checker state is populated in ordered phases; later passes assume schemas, builtins, and signatures are complete.
 
 mod binding_decision_ambiguity;
+mod boxed_array_returns;
 mod builtin_enums;
 mod builtin_interfaces;
 pub(crate) mod core_attributes;
@@ -57,7 +58,6 @@ mod promotable_arrays;
 mod array_layout_changes;
 pub(crate) mod null_probe;
 mod schema;
-mod static_array_returns;
 mod static_local_storage;
 mod storage_readers;
 mod stmt_check;
@@ -447,6 +447,8 @@ pub(crate) struct Checker {
     /// which is exactly where a `global $a;` elsewhere aliases the top-level local's storage. See
     /// [`Checker::top_level_binding_is_program_global`].
     pub program_global_names: HashSet<String>,
+    /// Program globals some body writes elements of, collected with `program_global_names`.
+    pub element_written_globals: HashSet<String>,
     /// Names introduced via `static` declarations in the current local scope.
     pub active_statics: HashSet<String>,
     /// Names bound as `foreach` loop keys in the current function/closure scope.
