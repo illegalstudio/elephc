@@ -725,7 +725,7 @@ The collector of an untyped by-value variadic follows the same rule for free fun
 
 A re-specialization can also change the callee's inferred return type. The free functions that call it were checked against the old one, so `src/types/checker/functions/resolution/return_readers.rs` walks them again, transitively; a caller whose body is still being walked repeats its own walk when it ends.
 
-The same file covers mutual recursion between functions without a return hint. While `ev()` is being walked, its provisional signature says `int`, and `od()`, resolved inside that walk, may infer its own return from it. Functions that read an incomplete signature are recorded, and are walked again when the completed return type is a different one. Include-loaded variant groups follow the same rule under their public name, and a group whose variants no longer agree after such a walk is refused with `Function variants for '...' must have identical signatures`.
+The same file covers mutual recursion between functions without a return hint. While `ev()` is being walked, its provisional signature says `int`, and `od()`, resolved inside that walk, may infer its own return from it. Functions that read an incomplete signature are recorded, and are walked again when the completed return type is a different one. Include-loaded variant groups follow the same rule under their public name, and a group whose variants infer different returns after such a walk is joined again (see "Closure arms and include variants" below). Variants that disagree on anything else are refused with `Function variants for '...' must have identical signatures`.
 
 The same accumulation applies to instance-method and static-method parameters. Closure parameters specialize to the first observed argument type but do not widen to a union, so a closure invoked with incompatible argument types is rejected rather than coerced.
 
@@ -847,6 +847,16 @@ declaration included. Static methods follow the same rule for `static::m()`. A m
 declares its return type keeps it, and a caller typed as the ancestor reaches it through a
 retired vtable slot whose adapter converts the result (see `narrowed_vtable_slots` and
 `narrowed_static_vtable_slots` under [Class type checking](#class-type-checking)).
+
+**Closure arms and include variants join the same way.** A closure or arrow function that
+directly returns a ternary, `?:` or `match` whose arms are different scalars, or a scalar beside a
+container or boxed arm, is typed `mixed` by EIR lowering (`direct_closure_return_branch_type` in
+`src/ir_lower/function.rs`), as the checker's branch join does. Conditionally included variants of
+one unhinted function (`left.php` or `right.php`, each declaring `pick()`) may infer different
+returns: only one is ever loaded, so `Checker::unify_variant_signatures` joins them through
+`wider_type` and republishes every variant with the join, and `refresh_readers_of_changed_return`
+joins them again after walking one of them anew. Declared returns and parameters must still be
+identical.
 
 Unions are built through `normalize_union_members`
 (`src/types/checker/type_compat/unions.rs`), the same normalizer declared types use: it

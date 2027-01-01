@@ -19,8 +19,8 @@ use crate::types::PhpType;
 builtin! {
     contract: "array_search",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::ArraySearch,
+    semantics: crate::builtins::semantics::with_boxed_element_effects(
+        crate::builtins::semantics::runtime_fn_semantics(crate::ir::RuntimeFnId::ArraySearch),
     ),
 }
 
