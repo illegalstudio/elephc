@@ -77,6 +77,11 @@ pub enum RuntimeCallTarget {
     PhpextCollectObjectCycles,
     /// Returns an owned string naming the currently running executable.
     ExecutablePath,
+    /// Returns the live `html_errors` as phpinfo()'s borrowed static `On`/`Off`.
+    HtmlErrorsLabel,
+    /// Escapes an internal function's message under the live `html_errors` (php_verror),
+    /// answering a copy in concat scratch or, when that is full, an owned heap block.
+    ErrorDocrefEscape,
     /// Returns the unique live weak wrapper for an object, acquiring its returned owner.
     WeakReferenceCreate,
     /// Reads the stable identity of a validated boxed object or Closure.
@@ -278,10 +283,12 @@ impl RuntimeCallTarget {
                 min_operands: 1,
                 max_operands: Some(1),
             }),
-            RuntimeCallTarget::ExecutablePath => Some(RuntimeCallSignature::Fixed {
-                parameters: &[],
-                result: IrType::Str,
-            }),
+            RuntimeCallTarget::ExecutablePath | RuntimeCallTarget::HtmlErrorsLabel => {
+                Some(RuntimeCallSignature::Fixed { parameters: &[], result: IrType::Str })
+            }
+            RuntimeCallTarget::ErrorDocrefEscape => {
+                Some(RuntimeCallSignature::Fixed { parameters: &[IrType::Str], result: IrType::Str })
+            }
             RuntimeCallTarget::ThrowableInitialize => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Str, IrType::I64, IrType::Heap(IrHeapKind::Mixed)],
                 result: IrType::Void,
@@ -434,6 +441,8 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::DirectoryClassName => "object.directory_class_name",
             RuntimeCallTarget::DirectoryRefuseNew => "object.directory_refuse_new",
             RuntimeCallTarget::ExecutablePath => "process.executable_path",
+            RuntimeCallTarget::HtmlErrorsLabel => "diagnostics.html_errors_label",
+            RuntimeCallTarget::ErrorDocrefEscape => "diagnostics.error_docref_escape",
             RuntimeCallTarget::ThrowableInitialize => "object.throwable_initialize",
             RuntimeCallTarget::ThrowableToString => "object.throwable_to_string",
             RuntimeCallTarget::ExceptionChain => "object.exception_chain",

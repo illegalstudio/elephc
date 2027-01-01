@@ -41,7 +41,7 @@ mod entry;
 pub(crate) mod force_close;
 mod switch;
 
-pub(crate) use alloc::{emit_fiber_alloc_stack, emit_fiber_free_stack};
+pub(crate) use alloc::{emit_fiber_alloc_stack, emit_fiber_free_stack, FIBER_GUARD_PAGE_SIZE};
 pub(crate) use api::{
     emit_fiber_construct, emit_fiber_get_current, emit_fiber_get_return, emit_fiber_resume,
     emit_fiber_start, emit_fiber_state_getter, emit_fiber_suspend, emit_fiber_throw,

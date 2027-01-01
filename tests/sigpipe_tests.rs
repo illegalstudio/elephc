@@ -10,9 +10,9 @@
 //!   the executable with its stdout connected to a pipe the test closes. Rust's `Command`
 //!   resets `SIGPIPE` to `SIG_DFL` in the child, so the program starts with the default
 //!   disposition a shell gives it, and only its own entry code can ignore the signal.
-//! - Expected output comes from PHP 8.5 (`php -d display_errors=stderr -d log_errors=0`).
-//!   elephc writes every diagnostic to stderr with the leading newline PHP's display path
-//!   prints, so each notice line here starts with `\n`.
+//! - Expected output comes from PHP (`php -d display_errors=stderr -d log_errors=0`). PHP's
+//!   CLI writes a `display_errors=stderr` diagnostic with no leading newline (php_error_cb's
+//!   stderr branch is a bare `fputs`), so each notice line here starts at `Notice:`.
 //! - Unix-only: the scenarios use pipes, `sh`, `yes`, and `head`.
 
 use std::fs;

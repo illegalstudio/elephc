@@ -235,6 +235,11 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_callable", 0);
     abi::emit_load_symbol_to_reg(emitter, "x22", "_php_exception_handler_value", 0);
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_value", 0);
+    // -- take the eval context owner too, so the handler's own restore cannot free it mid-call --
+    abi::emit_load_symbol_to_reg(emitter, "x23", "_php_exception_handler_context", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_context", 0);
+    abi::emit_load_symbol_to_reg(emitter, "x24", "_php_exception_handler_context_release", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_context_release", 0);
     abi::emit_load_symbol_to_reg(emitter, "x21", "_exc_value", 0);
 
     emitter.instruction("mov x0, #6");                                          // runtime tag 6 boxes the thrown object for the handler argument
@@ -272,6 +277,11 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_callable_descriptor_release");                 // static descriptors are ignored, runtime descriptors are decref'd
     emitter.instruction("mov x0, x22");                                         // release the PHP-visible callback cell retained at registration
     emitter.instruction("bl __rt_decref_mixed");                                // drop the callback value after terminal dispatch
+    emitter.instruction("cbz x23, 3f");                                         // a non-eval registration owns no eval context
+    emitter.instruction("cbz x24, 3f");                                         // an eval context without a release callback has no owner to drop
+    emitter.instruction("mov x0, x23");                                         // pass the eval context the handler's descriptor captured
+    emitter.instruction("blr x24");                                             // release it only after the descriptor that captures it
+    emitter.label("3");
     abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
     emitter.instruction("bl __rt_decref_any");                                  // release the uncaught Throwable after the callback returns
     abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
@@ -279,7 +289,7 @@ fn emit_uncaught_exception_handler_aarch64(emitter: &mut Emitter) {
     // escaped one of them: force the run in progress to drain the rest.
     abi::emit_shutdown_functions_call(emitter, true);
     emitter.instruction("bl __rt_ob_flush_all");                                // flush output produced by the terminal handler
-    abi::emit_exit(emitter, 0);
+    abi::emit_runtime_exit(emitter, 0);
 }
 
 /// Emits the Linux x86_64 terminal dispatcher for a registered PHP exception handler.
@@ -292,6 +302,13 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_callable", 0);
     abi::emit_load_symbol_to_reg(emitter, "r13", "_php_exception_handler_value", 0);
     abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_value", 0);
+    // -- take the eval context owner too, so the handler's own restore cannot free it mid-call --
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_php_exception_handler_context", 0);
+    emitter.instruction("push r10");                                            // keep the eval context owner on the aligned terminal stack
+    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_context", 0);
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_php_exception_handler_context_release", 0);
+    emitter.instruction("push r10");                                            // keep its release callback beside it, preserving 16-byte alignment
+    abi::emit_store_zero_to_symbol(emitter, "_php_exception_handler_context_release", 0);
     abi::emit_load_symbol_to_reg(emitter, "r15", "_exc_value", 0);
 
     emitter.instruction("mov rax, 6");                                          // runtime tag 6 boxes the thrown object
@@ -329,6 +346,14 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_callable_descriptor_release");               // static descriptors are ignored, runtime descriptors are decref'd
     emitter.instruction("mov rax, r13");                                        // release the PHP-visible callback cell retained at registration
     emitter.instruction("call __rt_decref_mixed");                              // drop the callback value after terminal dispatch
+    emitter.instruction("pop r11");                                             // reload the detached eval context release callback
+    emitter.instruction("pop rdi");                                             // reload the detached eval context as the C argument
+    emitter.instruction("test rdi, rdi");                                       // does the registration own an eval context?
+    emitter.instruction("jz 3f");                                               // no, nothing to release
+    emitter.instruction("test r11, r11");                                       // is there a release callback for it?
+    emitter.instruction("jz 3f");                                               // no, the context has no owner to drop
+    emitter.instruction("call r11");                                            // release it only after the descriptor that captures it (the pops restored alignment)
+    emitter.label("3");
     abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
     emitter.instruction("call __rt_decref_any");                                // release the uncaught Throwable after the callback returns
     abi::emit_store_zero_to_symbol(emitter, "_exc_value", 0);
@@ -336,7 +361,7 @@ fn emit_uncaught_exception_handler_x86_64(emitter: &mut Emitter) {
     // escaped one of them: force the run in progress to drain the rest.
     abi::emit_shutdown_functions_call(emitter, true);
     emitter.instruction("call __rt_ob_flush_all");                              // flush output produced by the terminal handler
-    abi::emit_exit(emitter, 0);
+    abi::emit_runtime_exit(emitter, 0);
 }
 
 #[cfg(test)]

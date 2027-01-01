@@ -1818,11 +1818,12 @@ fn parse_ini_assignment(assignment: &str) -> Result<(String, String), String> {
         return Err(format!("Invalid --ini '{assignment}': empty key"));
     }
     // PHP's INI scanner strips one pair of surrounding double quotes from a directive
-    // value (`--INI-- open_basedir="/tmp"` in the fixtures reads back as `/tmp`), so the
-    // flag's value is normalized the same way before any start-up application.
-    let value = value
-        .strip_prefix('"')
-        .and_then(|stripped| stripped.strip_suffix('"'))
+    // value (`--INI-- open_basedir="/tmp"` in the fixtures reads back as `/tmp`), and reads a
+    // single-quoted value as a raw string (`php -d "error_log=''"` is empty), so the flag's
+    // value is normalized the same way before any start-up application.
+    let value = ['"', '\'']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote).and_then(|stripped| stripped.strip_suffix(quote)))
         .unwrap_or(value);
     Ok((key.to_string(), value.to_string()))
 }

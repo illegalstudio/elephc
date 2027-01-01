@@ -217,7 +217,9 @@ impl Instruction {
                     ) || matches!(target, RuntimeFnId::GetClass | RuntimeFnId::GetParentClass)
                 }
                 Some(Immediate::RuntimeCall(
-                    RuntimeCallTarget::UnaryString(_) | RuntimeCallTarget::StringOffsetSet,
+                    RuntimeCallTarget::UnaryString(_)
+                    | RuntimeCallTarget::StringOffsetSet
+                    | RuntimeCallTarget::ErrorDocrefEscape,
                 )) => true,
                 Some(Immediate::RuntimeCall(
                     RuntimeCallTarget::ExecutablePath | RuntimeCallTarget::ThrowableToString,

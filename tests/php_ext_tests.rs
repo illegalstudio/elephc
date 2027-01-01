@@ -728,6 +728,12 @@ fn the_extension_is_shut_down_when_the_program_ends() {
     assert_eq!(status, Some(255));
     assert_eq!(traced, ["RINIT", "RSHUTDOWN", "MSHUTDOWN"]);
 
+    // The exit after a user exception handler is a runtime helper's, which knows no program's
+    // exit hook: it still shuts the extension down (#2816).
+    let (traced, status, stdout) = run_traced(&dir, "<?php\nset_exception_handler(function ($e) { echo \"handled\\n\"; });\necho demo_add(1, 2), \"\\n\";\nthrow new RuntimeException('x');\n");
+    assert_eq!((status, stdout.as_str()), (Some(0), "3\nhandled\n"));
+    assert_eq!(traced, ["RINIT", "RSHUTDOWN", "MSHUTDOWN"]);
+
     let (traced, status, stdout) = run_traced(&dir, "<?php\necho \"no extension call\\n\";\n");
     assert_eq!((status, stdout.as_str()), (Some(0), "no extension call\n"));
     assert!(traced.is_empty(), "{traced:?}");

@@ -27,9 +27,14 @@
 //!   uncaught-exception path instead of a `catch` around the `exit()` that started shutdown.
 //!   It also releases an uncaught exception that was already reported, so a later throw does
 //!   not chain it as its previous exception.
+//! - The release unlinks each node (clearing the tail with the last one) and frees its block
+//!   before any destructor runs, then releases both owners under a cleanup scope: a destructor
+//!   that registers a shutdown function starts a fresh queue the loop also drains, and one that
+//!   throws propagates only once every node is released.
 
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::portable::{Asm, Cond};
+use crate::codegen_support::runtime::CleanupScope;
 use crate::codegen_support::{abi, emit::Emitter};
 
 /// The data words of the queue, each eight bytes.
@@ -59,12 +64,16 @@ const RUN_NODE: usize = 40;
 const RUN_FRAME: usize = 64;
 
 const RELEASE_NODE: usize = 8;
-const RELEASE_FRAME: usize = 32;
+const RELEASE_DESCRIPTOR: usize = 16;
+const RELEASE_ARGUMENTS: usize = 24;
+const RELEASE_FRAME: usize = 64;
+/// The cleanup record of `__rt_shutdown_release`, in the two words below its slots.
+const RELEASE_CLEANUP: CleanupScope = CleanupScope { arm: 0, x86: RELEASE_FRAME - 16 };
 
 /// Emits `__rt_shutdown_hook`, `__rt_shutdown_register`, `__rt_shutdown_run` and
 /// `__rt_shutdown_release`.
 pub fn emit_shutdown_functions(emitter: &mut Emitter) {
-    assert!(REGISTER_FRAME - 16 >= R_SCOPE && RUN_FRAME - 16 >= RUN_NODE && RELEASE_FRAME - 16 >= RELEASE_NODE);
+    assert!(REGISTER_FRAME - 16 >= R_SCOPE && RUN_FRAME - 16 >= RUN_NODE && RELEASE_FRAME - 32 >= RELEASE_ARGUMENTS);
     emit_hook(emitter);
     emit_register(emitter);
     emit_run(emitter);
@@ -201,6 +210,12 @@ fn emit_run(emitter: &mut Emitter) {
 
 /// Emits `__rt_shutdown_release`, which drops every queued callback without calling it and
 /// rearms the queue. `--web` uses it between requests.
+///
+/// Each node is unlinked, with the tail cleared when it was the last one, and its block freed
+/// before its owners are released: a destructor that calls `register_shutdown_function()` then
+/// starts a new queue instead of linking into the freed block, and the loop releases that node
+/// too. The owners are released under a cleanup scope, so a throwing destructor neither skips
+/// the descriptor nor the remaining nodes; the throw propagates once the queue is empty.
 fn emit_release(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: shutdown_release ---");
@@ -209,6 +224,7 @@ fn emit_release(emitter: &mut Emitter) {
     let mut a = Asm::new(emitter, "__rt_shutdown_release");
     let [t0, t1, ..] = a.t;
     let ret = a.ret;
+    RELEASE_CLEANUP.begin(a.e);
     a.label("next");
     abi::emit_load_symbol_to_reg(a.e, t0, "_rt_shutdown_head", 0);
     a.bri(Cond::Eq, t0, 0, "done");
@@ -217,13 +233,23 @@ fn emit_release(emitter: &mut Emitter) {
     a.load_word(t1, t0, NODE_NEXT);
     abi::emit_store_reg_to_symbol(a.e, t1, "_rt_shutdown_head", 0);
     a.load(t0, RELEASE_NODE);
-    a.load_word(ret, t0, NODE_ARGUMENTS);
-    a.call("__rt_decref_mixed");
+    a.load_word(t1, t0, NODE_NEXT);
+    a.bri(Cond::Ne, t1, 0, "unlinked");
+    a.note("-- the last node leaves an empty queue, which a registration then starts afresh --");
+    abi::emit_store_zero_to_symbol(a.e, "_rt_shutdown_tail", 0);
+    a.label("unlinked");
     a.load(t0, RELEASE_NODE);
-    a.load_word(ret, t0, NODE_DESCRIPTOR);
-    a.call("__rt_callable_descriptor_release");
-    a.load(ret, RELEASE_NODE);
+    a.load_word(t1, t0, NODE_ARGUMENTS);
+    a.store(t1, RELEASE_ARGUMENTS);
+    a.load_word(t1, t0, NODE_DESCRIPTOR);
+    a.store(t1, RELEASE_DESCRIPTOR);
+    a.mov(ret, t0);
     a.call("__rt_heap_free_safe");
+    a.note("-- both owners are released even when a destructor throws --");
+    a.load(ret, RELEASE_ARGUMENTS);
+    RELEASE_CLEANUP.call(a.e, "__rt_decref_mixed", false);
+    a.load(ret, RELEASE_DESCRIPTOR);
+    RELEASE_CLEANUP.call(a.e, "__rt_callable_descriptor_release", false);
     a.jmp("next");
     a.label("done");
     for symbol in SHUTDOWN_WORDS {
@@ -231,6 +257,12 @@ fn emit_release(emitter: &mut Emitter) {
             abi::emit_store_zero_to_symbol(a.e, symbol, 0);
         }
     }
+    RELEASE_CLEANUP.finish(a.e);
+    a.bri(Cond::Eq, ret, 0, "released");
+    a.note("-- an escaping destructor propagates once every node is released --");
+    abi::emit_frame_restore(a.e, RELEASE_FRAME);
+    abi::emit_jump(a.e, "__rt_throw_current");
+    a.label("released");
     abi::emit_frame_restore(a.e, RELEASE_FRAME);
     abi::emit_return(a.e);
 }
@@ -267,6 +299,28 @@ mod tests {
             ] {
                 assert!(assembly.contains(helper), "{name}: {helper}");
             }
+        }
+    }
+
+    /// Verifies the release clears the tail and frees each node before any destructor can run,
+    /// releases both owners through the cleanup boundary, and rethrows only after the queue is
+    /// rearmed (#2802).
+    #[test]
+    fn shutdown_release_frees_each_node_before_its_owners_on_all_targets() {
+        for name in ["macos-aarch64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).expect("supported target");
+            let mut emitter = Emitter::new(target);
+            emit_shutdown_functions(&mut emitter);
+            let assembly = emitter.output();
+            let release = assembly.split_once("__rt_shutdown_release:").expect("release is emitted").1;
+            let position = |needle: &str| release.find(needle).unwrap_or_else(|| panic!("{name}: {needle}"));
+            let tail = position("_rt_shutdown_tail");
+            let free = position("__rt_heap_free_safe");
+            let arguments = position("__rt_decref_mixed");
+            let descriptor = position("__rt_callable_descriptor_release");
+            let rethrow = position("__rt_throw_current");
+            assert!(tail < free && free < arguments && arguments < descriptor && descriptor < rethrow, "{name}");
+            assert_eq!(release.matches("__rt_cleanup_call").count(), 2, "{name}: both owners are guarded");
         }
     }
 }

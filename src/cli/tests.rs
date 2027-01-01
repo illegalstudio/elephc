@@ -526,6 +526,19 @@ fn ini_assignment_splits_on_first_equals() {
         parse_ini_assignment("open_basedir=\"/tmp\"").unwrap(),
         ("open_basedir".to_string(), "/tmp".to_string())
     );
+    // A single-quoted value is PHP's raw string: `''` is empty and the quotes go.
+    assert_eq!(
+        parse_ini_assignment("error_log=''").unwrap(),
+        ("error_log".to_string(), String::new())
+    );
+    assert_eq!(
+        parse_ini_assignment("error_log='/x/a\".log'").unwrap(),
+        ("error_log".to_string(), "/x/a\".log".to_string())
+    );
+    assert_eq!(
+        parse_ini_assignment("error_log='").unwrap(),
+        ("error_log".to_string(), "'".to_string())
+    );
     assert!(parse_ini_assignment("no_equals_here").is_err());
     assert!(parse_ini_assignment("=value").is_err());
 }

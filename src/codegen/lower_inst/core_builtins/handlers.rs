@@ -257,9 +257,8 @@ pub(super) fn lower_trigger_error(
     emit_bool_result(ctx, true);
     ctx.emitter.instruction(&branch_instruction(ctx, &done_label));             // skip PHP's default diagnostic after handler suppression
     ctx.emitter.label(&default_label);
-    emit_default_user_error(
-        ctx, message, level, TriggerSite::for_call(file, line, caller_site), internal_category,
-    )?;
+    let site = TriggerSite::for_call(file, line, caller_site);
+    emit_default_user_error(ctx, message, level, site)?;
     ctx.emitter.label(&done_label);
     Ok(())
 }
@@ -564,84 +563,28 @@ fn emit_release_handler_result_and_branch_on_false(
 }
 
 /// Emits PHP's default user-error path and terminates for an unhandled E_USER_ERROR.
+///
+/// Records the error for `error_get_last()`, then hands it to `__rt_php_error_emit`, the
+/// shared `php_error_cb` path that writes the `log_errors` copy and the display copy
+/// (`display_errors`, `html_errors`). The category text comes from the level, so an internal
+/// notice or warning reaching this path renders exactly like a user one of the same level.
+/// An injected prelude's `name(): ...` message arrives already HTML-escaped under html_errors
+/// (`diagnostics.error_docref_escape`, php_verror's single escape), so this path never escapes.
 fn emit_default_user_error(
     ctx: &mut FunctionContext<'_>,
     message: ValueId,
     level: ValueId,
     site: TriggerSite,
-    internal_category: Option<&[u8]>,
 ) -> Result<()> {
     let skip_output = ctx.next_label("trigger_error_skip_output");
-    let html = crate::codegen_support::html_errors_enabled();
-    emit_record_last_error(ctx, message, level, site)?;
+    emit_error_site_call(ctx, message, level, site, "__rt_last_error_record")?;
     load_integer_operand(ctx, level)?;
     let level_reg = abi::nested_call_reg(ctx.emitter);
     abi::emit_reg_move(ctx.emitter, level_reg, abi::int_result_reg(ctx.emitter));
     let mask_reg = abi::secondary_scratch_reg(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, mask_reg, "_php_error_reporting", 0);
     emit_branch_if_no_mask_overlap(ctx, mask_reg, level_reg, &skip_output);
-    // php-src prefixes every plain diagnostic with one newline, even when the previous
-    // output already ended its line. The HTML category wrapper starts with its own
-    // `<br />` line break, so a second newline would open a blank line. The shared
-    // `_rt_diag_leading_newline` byte lets `__rt_diag_write` drop it for display_errors=stderr,
-    // where php-src writes the diagnostic without the leading newline.
-    if !html {
-        emit_user_error_leading_newline(ctx);
-    }
-    if let Some(category) = internal_category {
-        emit_user_error_category_bytes(ctx, category, html);
-    } else { emit_user_error_category(ctx, level_reg, html); }
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => ctx.load_string_value_to_regs(message, "x1", "x2")?,
-        Arch::X86_64 => ctx.load_string_value_to_regs(message, "rdi", "rsi")?,
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_diag_write");
-    emit_user_error_fragment(ctx, if html { b" in <b>" as &[u8] } else { b" in " });
-    match site {
-        TriggerSite::Operands { file, .. } => match ctx.emitter.target.arch {
-            Arch::AArch64 => ctx.load_string_value_to_regs(file, "x1", "x2")?,
-            Arch::X86_64 => ctx.load_string_value_to_regs(file, "rdi", "rsi")?,
-        },
-        TriggerSite::Caller => {
-            // `__rt_diag_write` takes (pointer, length) in the target's diagnostic ABI
-            // registers: x1/x2 on AArch64, rdi/rsi on x86_64. Do not use the string-result
-            // pair here: rax/rdx on x86_64 would hand the writer the caller's stale
-            // registers and print an empty diagnostic filename.
-            match ctx.emitter.target.arch {
-                Arch::AArch64 => {
-                    abi::emit_load_symbol_to_reg(ctx.emitter, "x1", "_php_diagnostic_file", 0);
-                    abi::emit_load_symbol_to_reg(ctx.emitter, "x2", "_php_diagnostic_file_len", 0);
-                }
-                Arch::X86_64 => {
-                    abi::emit_load_symbol_to_reg(ctx.emitter, "rdi", "_php_diagnostic_file", 0);
-                    abi::emit_load_symbol_to_reg(ctx.emitter, "rsi", "_php_diagnostic_file_len", 0);
-                }
-            }
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_diag_write");
-    emit_user_error_fragment(ctx, if html { b"</b> on line <b>" as &[u8] } else { b" on line " });
-    match site {
-        TriggerSite::Operands { line, .. } => load_integer_operand(ctx, line)?,
-        TriggerSite::Caller => {
-            abi::emit_load_symbol_to_reg(
-                ctx.emitter,
-                abi::int_result_reg(ctx.emitter),
-                "_php_diagnostic_line",
-                0,
-            );
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_itoa");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {}
-        Arch::X86_64 => {
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the formatted line-number pointer to the diagnostic helper
-            ctx.emitter.instruction("mov rsi, rdx");                            // pass the formatted line-number length to the diagnostic helper
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_diag_write");
-    emit_user_error_fragment(ctx, if html { b"</b><br />\n" as &[u8] } else { b"\n" });
+    emit_error_site_call(ctx, message, level, site, "__rt_php_error_emit")?;
     ctx.emitter.label(&skip_output);
     load_integer_operand(ctx, level)?;
     let level_reg = abi::int_result_reg(ctx.emitter);
@@ -650,16 +593,18 @@ fn emit_default_user_error(
     Ok(())
 }
 
-/// Records one default-path user error for `error_get_last()`.
+/// Calls `callee(level, message, message_len, file, file_len, line)` for one default-path
+/// user error: `__rt_last_error_record` or `__rt_php_error_emit`.
 ///
 /// php-src's `php_error_cb` stores the last error before it consults `error_reporting` or
-/// `@`, so this runs ahead of the reporting mask. The six values travel through the
+/// `@`, so the record call runs ahead of the reporting mask. The six values travel through the
 /// temporary stack because loading a later operand may reuse an earlier argument register.
-fn emit_record_last_error(
+fn emit_error_site_call(
     ctx: &mut FunctionContext<'_>,
     message: ValueId,
     level: ValueId,
     site: TriggerSite,
+    callee: &str,
 ) -> Result<()> {
     let (ptr, len) = match ctx.emitter.target.arch {
         Arch::AArch64 => ("x1", "x2"),
@@ -691,106 +636,8 @@ fn emit_record_last_error(
     for index in (0..5).rev() {
         abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, index));
     }
-    abi::emit_call_label(ctx.emitter, "__rt_last_error_record");
+    abi::emit_call_label(ctx.emitter, callee);
     Ok(())
-}
-
-/// Writes one diagnostic category, using PHP's HTML markup when `html_errors` is on.
-fn emit_user_error_category_bytes(ctx: &mut FunctionContext<'_>, category: &[u8], html: bool) {
-    let bytes = if html {
-        match category {
-            b"\nFatal error: " | b"Fatal error: " => b"<br />\n<b>Fatal error</b>:  " as &[u8],
-            b"\nWarning: " | b"Warning: " => b"<br />\n<b>Warning</b>:  " as &[u8],
-            b"\nDeprecated: " | b"Deprecated: " => b"<br />\n<b>Deprecated</b>:  " as &[u8],
-            b"\nNotice: " | b"Notice: " => b"<br />\n<b>Notice</b>:  " as &[u8],
-            _ => category,
-        }
-    } else {
-        category
-    };
-    emit_user_error_fragment(ctx, bytes);
-}
-
-/// Writes the PHP diagnostic category selected by one validated user-error level.
-fn emit_user_error_category(ctx: &mut FunctionContext<'_>, level_reg: &str, html: bool) {
-    let warning = ctx.next_label("trigger_error_category_warning");
-    let deprecated = ctx.next_label("trigger_error_category_deprecated");
-    let notice = ctx.next_label("trigger_error_category_notice");
-    let done = ctx.next_label("trigger_error_category_done");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter
-                .instruction(&format!("cmp {level_reg}, #{E_USER_ERROR}"));     // select Fatal error for E_USER_ERROR
-            ctx.emitter.instruction(&format!("b.ne {warning}"));                // inspect the remaining nonfatal categories
-        }
-        Arch::X86_64 => {
-            ctx.emitter
-                .instruction(&format!("cmp {level_reg}, {E_USER_ERROR}"));      // select Fatal error for E_USER_ERROR
-            ctx.emitter.instruction(&format!("jne {warning}"));                 // inspect the remaining nonfatal categories
-        }
-    }
-    emit_user_error_category_bytes(ctx, b"Fatal error: ", html);
-    abi::emit_jump(ctx.emitter, &done);
-    ctx.emitter.label(&warning);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter
-                .instruction(&format!("cmp {level_reg}, #{E_USER_WARNING}"));   // select Warning for E_USER_WARNING
-            ctx.emitter.instruction(&format!("b.ne {deprecated}"));             // inspect deprecation and notice categories next
-        }
-        Arch::X86_64 => {
-            ctx.emitter
-                .instruction(&format!("cmp {level_reg}, {E_USER_WARNING}"));    // select Warning for E_USER_WARNING
-            ctx.emitter.instruction(&format!("jne {deprecated}"));              // inspect deprecation and notice categories next
-        }
-    }
-    emit_user_error_category_bytes(ctx, b"Warning: ", html);
-    abi::emit_jump(ctx.emitter, &done);
-    ctx.emitter.label(&deprecated);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            ctx.emitter
-                .instruction(&format!("cmp {level_reg}, #{E_USER_DEPRECATED}")); // select Deprecated for E_USER_DEPRECATED
-            ctx.emitter.instruction(&format!("b.ne {notice}"));                 // the only remaining validated level is E_USER_NOTICE
-        }
-        Arch::X86_64 => {
-            ctx.emitter
-                .instruction(&format!("cmp {level_reg}, {E_USER_DEPRECATED}")); // select Deprecated for E_USER_DEPRECATED
-            ctx.emitter.instruction(&format!("jne {notice}"));                  // the only remaining validated level is E_USER_NOTICE
-        }
-    }
-    emit_user_error_category_bytes(ctx, b"Deprecated: ", html);
-    abi::emit_jump(ctx.emitter, &done);
-    ctx.emitter.label(&notice);
-    emit_user_error_category_bytes(ctx, b"Notice: ", html);
-    ctx.emitter.label(&done);
-}
-
-/// Writes one static fragment through the suppressible PHP diagnostic channel.
-fn emit_user_error_fragment(ctx: &mut FunctionContext<'_>, bytes: &[u8]) {
-    let (label, len) = ctx.data.add_string(bytes);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_symbol_address(ctx.emitter, "x1", &label);
-            abi::emit_load_int_immediate(ctx.emitter, "x2", len as i64);
-        }
-        Arch::X86_64 => {
-            abi::emit_symbol_address(ctx.emitter, "rdi", &label);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", len as i64);
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_diag_write");
-}
-
-/// Writes the shared diagnostic leading newline that `__rt_diag_write` omits on stderr.
-fn emit_user_error_leading_newline(ctx: &mut FunctionContext<'_>) {
-    let (ptr, len) = match ctx.emitter.target.arch {
-        Arch::AArch64 => ("x1", "x2"),
-        Arch::X86_64 => ("rdi", "rsi"),
-    };
-    abi::emit_symbol_address(ctx.emitter, ptr, "_rt_diag_leading_newline");
-    abi::emit_load_int_immediate(ctx.emitter, len, 1);
-    abi::emit_call_label(ctx.emitter, "__rt_diag_write");
 }
 
 /// Exits with PHP's fatal status when the unhandled level is E_USER_ERROR.

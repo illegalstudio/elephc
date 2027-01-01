@@ -215,6 +215,19 @@ pub trait RuntimeValueOps {
         self.warning(message)
     }
 
+    /// Renders a diagnostic that reached PHP's default error path and passed
+    /// `error_reporting`. Implementations without a native runtime write php's plain
+    /// `<Category>: <message> in <file> on line <n>` text through `warning_unhandled`.
+    fn php_error_unhandled(&mut self, level: i64, message: &str, file: &str, line: i64) -> Result<(), EvalStatus> {
+        let category = match level {
+            256 => "Fatal error",
+            2 | 512 => "Warning",
+            8192 | 16384 => "Deprecated",
+            _ => "Notice",
+        };
+        self.warning_unhandled(&format!("{category}: {message} in {file} on line {line}\n"))
+    }
+
     /// Records a diagnostic that reached PHP's default error path for `error_get_last()`.
     /// Implementations without a native runtime keep no such record.
     fn record_last_error(&mut self, _level: i64, _message: &str, _file: &str, _line: i64) -> Result<(), EvalStatus> {

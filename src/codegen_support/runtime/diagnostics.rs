@@ -31,6 +31,7 @@ use crate::codegen_support::RuntimeFeatures;
 pub(crate) fn emit_diagnostics(emitter: &mut Emitter, features: RuntimeFeatures) {
     if features.handler_state || features.eval_bridge || features.web {
         super::handler_state::emit_handler_state(emitter);
+        super::shutdown_destructors::emit_shutdown_destructors(emitter, features.eval_bridge);
     }
     super::error_handlers::emit_error_handler_invoke(emitter);
     super::error_handlers::emit_has_warning_handler(emitter);

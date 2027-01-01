@@ -33,6 +33,19 @@ pub fn arguments(overrides: &[(String, String)]) -> Vec<Vec<u8>> {
     args
 }
 
+/// Prepends the SAPI's own startup defaults to the configured overrides.
+///
+/// php's web SAPIs keep the built-in `html_errors=On`, while the CLI hardcodes `Off`, which
+/// is also the catalog default. A configured `html_errors` comes later and still wins.
+pub fn with_sapi_defaults(overrides: &[(String, String)], web: bool) -> Vec<(String, String)> {
+    let mut settings = Vec::with_capacity(overrides.len() + 1);
+    if web {
+        settings.push(("html_errors".to_string(), "1".to_string()));
+    }
+    settings.extend_from_slice(overrides);
+    settings
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -47,6 +60,15 @@ mod tests {
         let expected: Vec<_> = ["8bit", "SJIS", "SJIS", "default_charset", "SJIS", "mbstring.language", "Japanese",
             "mbstring.language", "neutral"].map(|value| value.as_bytes().to_vec()).into();
         assert_eq!(arguments(&settings), expected);
+    }
+
+    /// The web SAPI starts with html_errors on unless a configured value overrides it.
+    #[test]
+    fn web_sapi_defaults_html_errors_on() {
+        let configured = [("html_errors".to_string(), "0".to_string())];
+        assert!(with_sapi_defaults(&[], false).is_empty());
+        assert_eq!(with_sapi_defaults(&[], true), [("html_errors".to_string(), "1".to_string())]);
+        assert_eq!(with_sapi_defaults(&configured, true).last(), configured.last());
     }
 
     /// Initializes default-only programs while excluding unrelated and unknown startup directives.

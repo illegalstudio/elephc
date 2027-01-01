@@ -178,7 +178,8 @@ pub(super) fn emit_and_link(inputs: BackendInputs<'_>) -> PipelineResult {
         ir_module.required_runtime_features.mbstring_mime |= ini_overrides.iter().any(|(name, _)| {
             name == "mbstring.http_output_conv_mimetypes"
         });
-        ir_module.mbstring_startup = Some(crate::mbstring_startup::arguments(ini_overrides));
+        let startup = crate::mbstring_startup::with_sapi_defaults(ini_overrides, web);
+        ir_module.mbstring_startup = Some(crate::mbstring_startup::arguments(&startup));
     }
     let mut runtime_features = ir_module.required_runtime_features;
     // `--web` selects the output-capture variant of `__rt_stdout_write`. This is the
