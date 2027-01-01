@@ -291,7 +291,7 @@ routing and web transport verification remain open.
 | `strstr()` | `strstr($hay, $needle, $before_needle = false): string\|false` | Find first occurrence and return the rest, or the part before it when `$before_needle` is truthy. Returns `false` if not found |
 | `strchr()` | `strchr($hay, $needle, $before_needle = false): string\|false` | Alias of `strstr()` |
 | `stristr()` | `stristr($haystack, $needle, $before_needle = false): string\|false` | Case-insensitive `strstr()`. Searches with ASCII-only case folding and returns the original bytes; `$before_needle` selects the prefix. Returns `false` if not found |
-| `str_replace()` | `str_replace($search, $replace, $subject): string` | Replace all occurrences. Array searches are supported only as a non-empty literal array of strings with a literal replacement and three positional arguments; other array-search forms are rejected during type checking |
+| `str_replace()` | `str_replace($search, $replace, $subject): string` | Replace all occurrences. A `Stringable` argument is converted; any other object throws PHP's `TypeError`. Array searches are supported only as a non-empty literal array of strings with a literal replacement and three positional arguments; other array-search forms are rejected during type checking |
 | `str_ireplace()` | `str_ireplace($search, $replace, $subject): string` | Case-insensitive replace |
 | `substr_replace()` | `substr_replace($str, $repl, $start [, $len]): string` | Replace a substring. Negative `$start` counts from the end; a negative `$len` preserves that many trailing bytes after the replacement, matching PHP |
 | `strtolower()` | `strtolower($str): string` | Convert to lowercase |
@@ -346,7 +346,7 @@ routing and web transport verification remain open.
 | `chr()` | `chr($code): string` | Character from ASCII code |
 | `explode()` | `explode($separator, $str [, $limit]): array` | Split string into array. An empty `$separator` throws `\ValueError`. |
 | `implode()` | `implode($separator, $array): string`<br>`implode($array): string` | Join array into string; the one-argument form joins with an empty separator. Takes an indexed or associative array (keys are ignored) of any element type, including one reached through a `?array`, `mixed` or union slot whose shape is only known at run time. A value that is not an array throws `\TypeError`. |
-| `number_format()` | `number_format($n [, $dec [, $dec_point, $thou_sep]]): string` | Format number. A negative `$dec` is not an error: it rounds to that power of ten and formats with no decimals. |
+| `number_format()` | `number_format($n [, $dec [, $dec_point, $thou_sep]]): string` | Format number. A `null` separator selects the default one and an empty one writes nothing; only the first byte of a longer separator is used. A negative `$dec` is not an error: it rounds to that power of ten and formats with no decimals. |
 | `sprintf()` | `sprintf($fmt, ...): string` | Format string (%s, %d, %f, %x, %e, %g, %o, %c, %%) |
 | `printf()` | `printf($fmt, ...): int` | Format and print |
 | `vsprintf()` | `vsprintf($fmt, array $values): string` | Like `sprintf()`, with the arguments supplied as an array. Each element becomes one format argument — int/float/bool/string, including the elements of a mixed array. |

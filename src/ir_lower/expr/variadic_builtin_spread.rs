@@ -36,6 +36,9 @@ pub(super) fn lower_variadic_builtin_spread(
         return None;
     }
     let def = crate::builtins::registry::lookup(&php_symbol_key(name.trim_start_matches('\\')))?;
+    if matches!(def.name, "min" | "max") {
+        return super::unpacked_min_max::lower_spread(ctx, def.name, sig?, args, expr);
+    }
     let BuiltinLowering::Runtime(RuntimeCallTarget::Function(target)) = def.spec.semantics.lowering
     else {
         return None;

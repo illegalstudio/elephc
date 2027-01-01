@@ -1539,6 +1539,13 @@ impl RuntimeFnId {
                     *ty = PhpType::Union(vec![PhpType::Str, PhpType::Void]);
                 }
             }
+            RuntimeFnId::NumberFormat => {
+                // The lowering binds both separators: a null one selects the default, unlike an
+                // empty one, and PHP refuses arrays and most objects.
+                for (_, ty) in sig.params.iter_mut().skip(2) {
+                    *ty = PhpType::Mixed;
+                }
+            }
             RuntimeFnId::PregReplaceCallback => {
                 if let Some((_, callback_ty)) = sig.params.get_mut(1) {
                     *callback_ty = PhpType::Callable;
@@ -1730,6 +1737,27 @@ impl RuntimeFnId {
                 }
             }
             RuntimeFnId::SysGetloadavg => sig.return_type = PhpType::Mixed,
+            // These read their arguments' run-time types themselves (`builtins::argument_helpers`).
+            RuntimeFnId::Abs | RuntimeFnId::Range | RuntimeFnId::NumberFormat | RuntimeFnId::FilePutContents
+            | RuntimeFnId::StrReplace | RuntimeFnId::StrIreplace => {
+                if matches!(self, RuntimeFnId::StrReplace | RuntimeFnId::StrIreplace) {
+                    truncate_callable_params(sig, 3);
+                }
+                if self == RuntimeFnId::Range {
+                    sig.return_type = PhpType::Array(Box::new(PhpType::Mixed));
+                }
+                let converted = match self {
+                    RuntimeFnId::NumberFormat => 2..4,
+                    RuntimeFnId::FilePutContents => 1..2,
+                    _ => 0..3,
+                };
+                for index in converted {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
             // `nl_langinfo()` binds `$item` like `getrusage()`'s `$mode` and boxes its
             // `string|false`; `localeconv()` boxes its array.
             RuntimeFnId::NlLanginfo => {
@@ -1801,6 +1829,12 @@ impl RuntimeFnId {
                 | RuntimeFnId::HighlightFile
                 | RuntimeFnId::ShowSource
                 | RuntimeFnId::PhpStripWhitespace
+                | RuntimeFnId::Abs
+                | RuntimeFnId::Range
+                | RuntimeFnId::NumberFormat
+                | RuntimeFnId::FilePutContents
+                | RuntimeFnId::StrReplace
+                | RuntimeFnId::StrIreplace
                 | RuntimeFnId::GetBrowser
         )
     }

@@ -72,12 +72,12 @@ pub(in crate::interpreter) fn eval_number_format_result(
         None => 0,
     };
     let decimal_separator = match decimal_separator {
-        Some(separator) => values.string_bytes(separator)?,
-        None => b".".to_vec(),
+        Some(separator) if !values.is_null(separator)? => values.string_bytes(separator)?,
+        _ => b".".to_vec(),
     };
     let thousands_separator = match thousands_separator {
-        Some(separator) => values.string_bytes(separator)?,
-        None => b",".to_vec(),
+        Some(separator) if !values.is_null(separator)? => values.string_bytes(separator)?,
+        _ => b",".to_vec(),
     };
     let output =
         eval_number_format_bytes(value, decimals, &decimal_separator, &thousands_separator)?;

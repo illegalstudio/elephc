@@ -121,6 +121,7 @@ use dynamic_constructors::*;
 mod named_args;
 mod named_spreads;
 mod variadic_args;
+mod unpacked_min_max;
 mod variadic_builtin_spread;
 pub(crate) use variadic_args::expand_static_call_spread_args;
 pub(in crate::ir_lower) use variadic_args::forwarded_collector_local;

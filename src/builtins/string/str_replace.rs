@@ -12,7 +12,12 @@
 
 builtin! {
     contract: "str_replace",
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::StrReplace,
+    semantics: crate::builtins::semantics::with_argument_lowering(
+        crate::builtins::argument_helpers::converting_semantics(
+            crate::ir::RuntimeFnId::StrReplace,
+            super::replace_arguments::lower,
+            super::replace_arguments::effects,
+        ),
+        crate::builtins::semantics::BuiltinArgumentLowering::PreserveValues,
     ),
 }

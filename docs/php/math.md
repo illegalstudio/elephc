@@ -9,7 +9,7 @@ sidebar:
 
 | Function | Signature | Description |
 |---|---|---|
-| `abs()` | `abs($val): int\|float` | Absolute value (preserves type); `abs(PHP_INT_MIN)` has no `int` result and promotes to `float` |
+| `abs()` | `abs($val): int\|float` | Absolute value (preserves type; a numeric string gives an `int` or a `float`, as in PHP); `abs(PHP_INT_MIN)` has no `int` result and promotes to `float` |
 | `floor()` | `floor($val): float` | Round down |
 | `ceil()` | `ceil($val): float` | Round up |
 | `round()` | `round($num [, $precision [, $mode]]): float` | Round to nearest. `$mode` is one of `PHP_ROUND_HALF_UP` (default), `PHP_ROUND_HALF_DOWN`, `PHP_ROUND_HALF_EVEN`, `PHP_ROUND_HALF_ODD`; any other value throws `\ValueError` |
@@ -100,6 +100,17 @@ try {
 } catch (ValueError $e) {
     echo $e->getMessage(); // min(): Argument #1 ($value) must contain at least one element
 }
+```
+
+A lone argument whose type is only known at run time is checked there, and throws PHP's
+`TypeError` when it is not an array. An argument list can also be unpacked, whatever its length;
+a list of one value is then the single-array form:
+
+```php
+function largest(mixed $values): mixed { return max($values); }
+$scores = [3, 8, 5];
+var_dump(largest($scores), max(...$scores), max(9, ...$scores)); // int(8) int(8) int(9)
+largest(3); // TypeError: max(): Argument #1 ($value) must be of type array, int given
 ```
 
 The single-array form accepts indexed arrays of `int`, `float`, `bool` and `string`,

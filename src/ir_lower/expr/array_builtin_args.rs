@@ -195,7 +195,7 @@ pub(super) fn lower_builtin_call_args(
         Some(crate::builtins::semantics::BuiltinArgumentLowering::BareArrayValues { arg, sole })
             if !chunks_hash_view =>
         {
-            lower_bare_array_values_operand(ctx, sig, args, operands, arg, sole)
+            lower_bare_array_values_operand(ctx, &canonical, sig, args, operands, arg, sole)
         }
         Some(crate::builtins::semantics::BuiltinArgumentLowering::WeakStringUnion { arg }) => {
             lower_weak_string_union_operand(ctx, args, operands, arg)
@@ -441,6 +441,7 @@ fn builtin_string_callbacks_as_first_class(
 /// call owned, and the fresh list is rooted in its place.
 fn lower_bare_array_values_operand(
     ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
     sig: Option<&FunctionSig>,
     args: &[Expr],
     mut operands: Vec<crate::ir::ValueId>,
@@ -474,7 +475,9 @@ fn lower_bare_array_values_operand(
         ir_type: ctx.builder.value_type(operands[arg]),
     };
     let source_ty = ctx.builder.value_php_type(source.value).clone();
-    let values = if let Some(payload_ty) = nullable_concrete_container_payload(&source_ty) {
+    let values = if sole && !source_ty.is_php_array() {
+        super::unpacked_min_max::lower_lone_argument(ctx, name, source, span)
+    } else if let Some(payload_ty) = nullable_concrete_container_payload(&source_ty) {
         coerce_container_to_mixed_payload(ctx, source, &source_ty.codegen_repr(), &payload_ty, span)
     } else {
         let values = ctx.emit_owned_value(

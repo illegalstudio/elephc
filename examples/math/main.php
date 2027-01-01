@@ -42,6 +42,16 @@ try {
     echo "caught: " . $e->getMessage() . "\n";
 }
 
+echo "\n=== Values typed at run time ===\n";
+function describe(mixed $value): string {
+    return is_array($value) ? min($value) . ".." . max($value) : (string) abs($value);
+}
+$scores = [12, 7.5, 31];
+echo "describe([12, 7.5, 31]) = " . describe($scores) . "\n";
+echo "describe(\"-4.5\") = " . describe("-4.5") . "\n";
+echo "max(20, ...scores) = " . max(20, ...$scores) . "\n";
+echo "range(0, 1, 0.25) = " . implode(" ", range(0, 1, 0.25)) . "\n";
+
 echo "\n=== Randomness ===\n";
 echo "rand(1, 10) = " . rand(1, 10) . "\n";
 echo "mt_rand(100, 105) = " . mt_rand(100, 105) . "\n";

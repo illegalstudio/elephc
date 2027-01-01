@@ -246,6 +246,7 @@ fn lower_on_compiler_stack(
             function.flags.is_synthetic = true;
         }
     }
+    super::builtin_helpers::lower_requested(&mut module);
     super::boxed_operators::lower_requested(&mut module);
     super::string_bitwise::lower_requested(&mut module);
     include_lowered_runtime_features(&mut module);

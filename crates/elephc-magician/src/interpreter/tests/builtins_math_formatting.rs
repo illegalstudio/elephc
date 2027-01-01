@@ -157,6 +157,7 @@ fn execute_program_dispatches_number_format_builtin() {
 echo number_format(1234.5678, 2); echo ":";
 echo number_format(num: 1234567.89, decimals: 2, decimal_separator: ",", thousands_separator: "."); echo ":";
 echo number_format(1234567.89, 2, ".", ""); echo ":";
+echo number_format(1234.5, 1, null, null); echo ":";
 echo call_user_func("number_format", -1234.5, 1); echo ":";
 echo call_user_func_array("number_format", ["num" => 1234, "decimals" => 0, "decimal_separator" => ".", "thousands_separator" => " "]); echo ":";
 return function_exists("number_format");"#,
@@ -169,7 +170,7 @@ return function_exists("number_format");"#,
 
     assert_eq!(
         values.output,
-        "1,234,567:1,234.57:1.234.567,89:1234567.89:-1,234.5:1 234:"
+        "1,234,567:1,234.57:1.234.567,89:1234567.89:1,234.5:-1,234.5:1 234:"
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
