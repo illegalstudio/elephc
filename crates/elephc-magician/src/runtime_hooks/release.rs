@@ -8,6 +8,7 @@
 //! - All owners are released, even if several destructors throw.
 //! - The native boundary consumes and updates one owned Throwable accumulator.
 //! - A pre-existing throw is preserved without turning successful cleanup or writeback into a failure.
+//! - An `exit()` a destructor parked (`pending_exit`) is reported as `EvalStatus::Exit`.
 
 use super::{ElephcRuntimeOps, EvalStatus, RuntimeCellHandle};
 
@@ -24,6 +25,8 @@ fn release_native_cells_with_status(
     cells: impl IntoIterator<Item = RuntimeCellHandle>,
     pending: Option<RuntimeCellHandle>,
 ) -> (Option<RuntimeCellHandle>, bool) {
+    // Destructors run below these Rust frames: an exit() they raise must be parked, not jumped.
+    let _activation = super::pending_exit::RustActivation::enter();
     let mut thrown = pending.map_or(std::ptr::null_mut(), RuntimeCellHandle::as_ptr);
     let mut caught = false;
     for cell in cells {
@@ -55,6 +58,7 @@ impl ElephcRuntimeOps {
         let caught = unsafe {
             super::externs::__elephc_eval_value_native_reference_pin_release_v1(pin, &mut thrown)
         } != 0;
+        // `self` keeps this activation marked live across the native release above.
         self.finish_native_cleanup(
             (!thrown.is_null()).then(|| RuntimeCellHandle::from_raw(thrown)), caught,
         )
@@ -67,6 +71,10 @@ impl ElephcRuntimeOps {
         let has_throwable = thrown.is_some();
         if let Some(thrown) = thrown {
             self.schedule_pending_throw(thrown)?;
+        }
+        // A destructor below parked an exit(): unwind the interpreter like its own exit.
+        if super::pending_exit::exit_parked() {
+            return Err(EvalStatus::Exit);
         }
         match (caught, has_throwable) {
             (true, true) => Err(EvalStatus::UncaughtThrowable),
