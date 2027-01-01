@@ -281,8 +281,20 @@ impl Checker {
                     // An inferred parameter's "expected" type is just what earlier call sites
                     // produced, so coercing against it would invent a conversion PHP does not
                     // perform.
+                    let closure_bound = !supplied_reference
+                        && !runtime_unboxed_callable
+                        && self.bind_closure_param_arg(
+                            effective_sig.param_type_exprs.get(param_idx).and_then(Option::as_ref),
+                            expected_ty,
+                            &actual_ty,
+                            arg,
+                            caller_env,
+                            &format!("Function '{}' parameter ${}", name, param_name),
+                            Some((name, param_name.as_str())),
+                        )?;
                     if !runtime_unboxed_callable
                         && !proven_callable_array
+                        && !closure_bound
                         && effective_sig
                         .declared_params
                         .get(param_idx)
@@ -309,7 +321,7 @@ impl Checker {
                             supplied_reference,
                             param_idx + 1,
                         )?;
-                    } else if !runtime_unboxed_callable && !proven_callable_array {
+                    } else if !runtime_unboxed_callable && !proven_callable_array && !closure_bound {
                         self.require_compatible_arg_type(
                             expected_ty,
                             &actual_ty,

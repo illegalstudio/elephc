@@ -452,10 +452,19 @@ impl Checker {
                             && !decl.ref_params.get(i).copied().unwrap_or(false)
                             && declared_ty.codegen_repr() == PhpType::Callable
                             && ty.codegen_repr() == PhpType::Mixed;
-                        // A boxed unpack slot bound to a class-like or `array` parameter is
+                        // A boxed unpack slot bound to a class-like, `Closure` or `array` parameter is
                         // checked at run time by EIR lowering (`boxed_slot_object_param`), which
                         // is also what a call checked after this signature is resolved relies on.
-                        let runtime_checked_slot = !decl.ref_params.get(i).copied().unwrap_or(false)
+                        let by_value = !decl.ref_params.get(i).copied().unwrap_or(false);
+                        let closure_slot = by_value
+                            && crate::types::object_boundary::runtime_checked_closure_source(&ty)
+                            && crate::types::object_boundary::closure_param_boundary(
+                                &declared_ty, decl.param_types.get(i).and_then(Option::as_ref),
+                            ).is_some();
+                        if closure_slot {
+                            self.record_scalar_guard_arg_site(arg.span);
+                        }
+                        let runtime_checked_slot = closure_slot || by_value
                             && crate::types::object_boundary::runtime_param_boundary(&declared_ty, &ty)
                                 .is_some();
                         if !descriptor_projected_callable && !runtime_checked_slot {
@@ -663,7 +672,17 @@ impl Checker {
                             &format!("Function '{}' parameter ${}", name, param_name),
                         )?;
                     }
-                    if !proven_callable_array {
+                    let closure_bound = !supplied_reference
+                        && self.bind_closure_param_arg(
+                            decl.param_types.get(arg_idx).and_then(Option::as_ref),
+                            &declared_ty,
+                            &ty,
+                            arg,
+                            caller_env,
+                            &format!("Function '{}' parameter ${}", name, param_name),
+                            Some((name, decl.params[arg_idx].as_str())),
+                        )?;
+                    if !proven_callable_array && !closure_bound {
                         self.require_bound_param_arg_type(
                             &declared_ty,
                             &ty,

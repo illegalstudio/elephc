@@ -383,12 +383,14 @@ fn test_typed_scalar_locals_accept_parameter_conversions() {
     );
 }
 
-/// Verifies a boxed `mixed` value cannot leave a function through an array return boundary.
+/// Verifies a boxed `mixed` value cannot leave a function through an `array<T>` return: the
+/// element layout is a storage contract no run-time array test establishes. A plain `array`
+/// return is checked at run time (`codegen::types::mixed_container_boundaries`).
 #[test]
-fn test_error_mixed_rejected_at_array_return_boundary() {
+fn test_error_mixed_rejected_at_typed_array_return_boundary() {
     expect_error(
-        "<?php function relay(mixed $value): array { return $value; }",
-        "Function 'relay' return type expects array, got mixed",
+        "<?php function relay(mixed $value): array<int> { return $value; }",
+        "Function 'relay' return type expects array<int>, got mixed",
     );
 }
 

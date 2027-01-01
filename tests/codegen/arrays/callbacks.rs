@@ -2038,13 +2038,9 @@ echo c([1, 2])[1];
 ///
 /// The CONTRACT is written in a doc block rather than as `: array`, and that is not a detail. A
 /// bare `array` declaration is now `array<mixed>|array<mixed, mixed>`, a type that names no
-/// element at all, so `array_pop` on one is `mixed` and the return is refused — `Function 'last'
-/// return type expects array, got mixed` — for this program and for the one that really does
-/// return an int. Neither is decidable from that declaration any more, and relaxing the boundary
-/// to accept `mixed` was measured and rejected: it compiles `function bad(array $a): array {
-/// return array_pop($a); } bad([1, 2])` into a program that prints `int(2)` where php throws a
-/// TypeError. A concrete element type is what makes the question answerable, so that is what
-/// these two fixtures declare.
+/// element at all, so `array_pop` on one is `mixed` and an `array` return checks it at run time
+/// (`types::mixed_container_boundaries`) without knowing its slots. A concrete element type is
+/// what makes the slot question answerable, so that is what these two fixtures declare.
 #[test]
 fn test_popped_container_unboxes_into_a_typed_element_contract() {
     let out = compile_and_run(

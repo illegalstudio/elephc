@@ -113,8 +113,9 @@ fn spl_recursive_callback_filter_iterator_methods() -> Vec<ClassMethod> {
                 param("iterator", named_type("RecursiveIterator")),
                 // The callback is stored as a descriptor (`$callback` is patched to
                 // `Callable`), so the constructor binds it through the descriptor-typed
-                // `Closure` slot rather than a value-preserving declared `callable`.
-                param("callback", named_type("Closure")),
+                // `callable(...)` slot rather than a value-preserving declared `callable`. It is
+                // not a `Closure`: PHP accepts every callable here.
+                param("callback", callable_descriptor_type()),
             ],
             Some(TypeExpr::Void),
             callback_filter_construct_body(),

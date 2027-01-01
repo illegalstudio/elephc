@@ -189,6 +189,11 @@ fn apply_static_property(
         validate_static_property_override(state, class, prop, declared_ty.as_ref(), parent_declaring_class)?;
     }
 
+    if prop.type_expr.as_ref().is_some_and(crate::types::object_boundary::hint_names_closure) {
+        state.closure_static_properties.insert(prop.name.clone());
+    } else {
+        state.closure_static_properties.remove(&prop.name);
+    }
     let ty = if let Some(declared_ty) = declared_ty {
         checker.validate_schema_declared_default_type(
             &declared_ty,

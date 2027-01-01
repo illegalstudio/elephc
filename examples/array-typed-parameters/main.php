@@ -53,3 +53,28 @@ try {
 } catch (TypeError $e) {
     echo $e->getMessage(), "\n";
 }
+
+// The same check guards an `array` return and an `iterable` parameter.
+function decodeList(string $json): array {
+    return json_decode($json, true);
+}
+
+function joinAll(iterable $items): string {
+    $out = "";
+    foreach ($items as $item) { $out .= "[" . $item . "]"; }
+    return $out;
+}
+
+echo joinAll(decodeList('["x","y"]')), " ", joinAll($payload["tags"]), "\n";
+foreach (['3', '"text"'] as $json) {
+    try {
+        echo joinAll(json_decode($json, true)), decodeList($json), "\n";
+    } catch (TypeError $e) {
+        echo explode(", called in", $e->getMessage())[0], "\n";
+    }
+}
+try {
+    decodeList('false');
+} catch (TypeError $e) {
+    echo $e->getMessage(), "\n";
+}

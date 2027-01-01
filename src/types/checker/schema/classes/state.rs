@@ -49,6 +49,7 @@ pub(super) struct ClassBuildState {
     pub(super) static_property_declaring_classes: HashMap<String, String>,
     pub(super) static_property_visibilities: HashMap<String, Visibility>,
     pub(super) declared_static_properties: HashSet<String>,
+    pub(super) closure_static_properties: HashSet<String>,
     pub(super) final_static_properties: HashSet<String>,
     pub(super) method_sigs: HashMap<String, FunctionSig>,
     pub(super) static_sigs: HashMap<String, FunctionSig>,
@@ -228,6 +229,7 @@ impl ClassBuildState {
             static_property_declaring_classes: self.static_property_declaring_classes,
             static_property_visibilities: self.static_property_visibilities,
             declared_static_properties: self.declared_static_properties,
+            closure_static_properties: self.closure_static_properties,
             final_static_properties: self.final_static_properties,
             method_decls: class.methods.clone(),
             methods: self.method_sigs,
@@ -384,6 +386,9 @@ impl ClassBuildState {
             }
             if parent.declared_static_properties.contains(name) {
                 self.declared_static_properties.insert(name.clone());
+            }
+            if parent.closure_static_properties.contains(name) {
+                self.closure_static_properties.insert(name.clone());
             }
             if let Some(declaring_class) = parent.static_property_declaring_classes.get(name) {
                 self.static_property_declaring_classes

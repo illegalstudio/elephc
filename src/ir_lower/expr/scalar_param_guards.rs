@@ -183,7 +183,7 @@ pub(super) fn param_decl_site(callee: &str, index: usize) -> Option<Span> {
 /// Spells the callee of a parameter `TypeError`: an anonymous class's method is named by the
 /// class alone (`class@anonymous`, `Parent@anonymous`), as PHP prints it, because the NUL in
 /// the class's runtime name ends the string before `::method`.
-fn guard_callee_label(ctx: &LoweringContext<'_, '_>, callable: &str) -> String {
+pub(super) fn guard_callee_label(ctx: &LoweringContext<'_, '_>, callable: &str) -> String {
     match callable.split_once("::") {
         Some((class, _)) if crate::parser::is_anonymous_class_name(class) => ctx.php_class_label(class),
         _ => callable.to_string(),
@@ -376,6 +376,54 @@ pub(super) fn plain_scalar_guard_param(sig: &FunctionSig, index: usize) -> Optio
         .filter(|declared| !matches!(declared, PhpType::Union(_)))
 }
 
+/// Lists, in name order, the classes the current call's receiver can have and the signature of
+/// the method each one runs; empty when the call names the method PHP runs. `description` is
+/// that method's `Declaring::method`. Abstract classes are listed only where `static::` can name
+/// one, or with `with_abstract`.
+pub(super) fn late_bound_receivers<'a>(
+    ctx: &'a LoweringContext<'_, '_>,
+    description: &str,
+    dispatch: &GuardDispatch,
+    with_abstract: bool,
+) -> Vec<(String, &'a FunctionSig)> {
+    let (class, is_static) = match dispatch {
+        GuardDispatch::Exact => return Vec::new(),
+        GuardDispatch::Receiver { class, is_static, .. } | GuardDispatch::LateStatic { class, is_static } => {
+            (class.trim_start_matches('\\'), *is_static)
+        }
+    };
+    let Some((declaring, method)) = description.rsplit_once("::") else { return Vec::new(); };
+    let method_key = crate::names::php_symbol_key(method);
+    let class_key = crate::names::php_symbol_key(class);
+    // `static::m()` on an instance method dispatches like `$this->m()`.
+    let is_static = is_static
+        && ctx.classes.get(class).is_none_or(|info| info.static_methods.contains_key(&method_key));
+    // A private method is never overridden: a subclass's method of the same name is another
+    // method, and the call runs the one its scope names. `static::m()` to a private static
+    // method is the exception: php-src looks `m` up in the late-bound class, so a subclass's
+    // redeclaration runs and its parameter is the one checked (`private_late_static_calls`).
+    let late_static_lookup = is_static && matches!(dispatch, GuardDispatch::LateStatic { .. });
+    let private = !late_static_lookup && ctx.classes.get(declaring.trim_start_matches('\\')).is_some_and(|info| {
+        let visibilities = if is_static { &info.static_method_visibilities } else { &info.method_visibilities };
+        visibilities.get(&method_key) == Some(&crate::parser::ast::Visibility::Private)
+    });
+    if private {
+        return Vec::new();
+    }
+    let mut receivers = ctx.classes.iter().filter_map(|(name, info)| {
+        let related = super::property_access::class_extends_class(ctx, name, class)
+            || info.interfaces.iter().any(|interface| crate::names::php_symbol_key(interface) == class_key);
+        // An abstract class has no instance of its own, but `static::` can name it.
+        if !related || (info.is_abstract && !is_static && !with_abstract) {
+            return None;
+        }
+        let table = if is_static { &info.static_methods } else { &info.methods };
+        table.get(&method_key).map(|selected| (name.clone(), selected))
+    }).collect::<Vec<_>>();
+    receivers.sort_by(|left, right| left.0.cmp(&right.0));
+    receivers
+}
+
 /// Decides how the check of parameter `index` follows the method PHP selects at run time.
 ///
 /// `None` leaves the argument unchecked; `Some` with no group checks it as `description`
@@ -391,35 +439,16 @@ pub(super) fn override_groups(
     if !description.contains("::") {
         return Some(Vec::new());
     }
-    let (class, is_static) = match &ctx.call_guard_dispatch {
-        Some(GuardDispatch::Exact) => return Some(Vec::new()),
-        Some(GuardDispatch::Receiver { class, is_static, .. } | GuardDispatch::LateStatic { class, is_static }) => {
-            (class.trim_start_matches('\\'), *is_static)
-        }
-        None => {
-            return overrides_keep_scalar_param(ctx, description, index, declared).then(Vec::new);
-        }
+    let Some(dispatch) = &ctx.call_guard_dispatch else {
+        return overrides_keep_scalar_param(ctx, description, index, declared).then(Vec::new);
     };
-    let (_, method) = description.rsplit_once("::")?;
-    let method_key = crate::names::php_symbol_key(method);
-    let class_key = crate::names::php_symbol_key(class);
-    // `static::m()` on an instance method dispatches like `$this->m()`.
-    let is_static = is_static
-        && ctx.classes.get(class).is_none_or(|info| info.static_methods.contains_key(&method_key));
-    // A private method is never overridden: a subclass's method of the same name is another
-    // method, and the call runs the one its scope names. `static::m()` to a private static
-    // method is the exception: php-src looks `m` up in the late-bound class, so a subclass's
-    // redeclaration runs and its parameter is the one checked (`private_late_static_calls`).
-    let late_static_lookup =
-        is_static && matches!(ctx.call_guard_dispatch, Some(GuardDispatch::LateStatic { .. }));
-    let (declaring, _) = description.rsplit_once("::")?;
-    let private = !late_static_lookup && ctx.classes.get(declaring.trim_start_matches('\\')).is_some_and(|info| {
-        let visibilities = if is_static { &info.static_method_visibilities } else { &info.method_visibilities };
-        visibilities.get(&method_key) == Some(&crate::parser::ast::Visibility::Private)
-    });
-    if private {
+    let receivers = late_bound_receivers(ctx, description, dispatch, false);
+    if receivers.is_empty() {
         return Some(Vec::new());
     }
+    let is_static = matches!(dispatch,
+        GuardDispatch::Receiver { is_static: true, .. } | GuardDispatch::LateStatic { is_static: true, .. });
+    let (_, method) = description.rsplit_once("::")?;
     let label = guard_callee_label(ctx, description);
     let default = OverrideGroup {
         accept: false,
@@ -428,21 +457,8 @@ pub(super) fn override_groups(
         site: param_decl_site(description, index),
     };
     let mut groups: Vec<OverrideGroup> = Vec::new();
-    let mut names = ctx.classes.keys().collect::<Vec<_>>();
-    names.sort();
-    for name in names {
-        let info = &ctx.classes[name];
-        let related = super::property_access::class_extends_class(ctx, name, class)
-            || info.interfaces.iter().any(|interface| crate::names::php_symbol_key(interface) == class_key);
-        // An abstract class has no instance of its own, but `static::` can name it.
-        if !related || (info.is_abstract && !is_static) {
-            continue;
-        }
-        let table = if is_static { &info.static_methods } else { &info.methods };
-        let Some(selected) = table.get(&method_key) else {
-            continue;
-        };
-        let selected_description = method_guard_description(ctx, name, method, is_static);
+    for (name, selected) in receivers {
+        let selected_description = method_guard_description(ctx, &name, method, is_static);
         let outcome = match plain_scalar_guard_param(selected, index) {
             // PHP requires an override's parameter to accept everything the overridden one
             // does, so a different guarded scalar cannot occur; stay unchecked if it does.

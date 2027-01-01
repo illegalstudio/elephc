@@ -348,7 +348,32 @@ pub(super) fn guard_return(
     reject_null(ctx, value, message, span.unwrap_or_else(Span::dummy), false);
 }
 
-/// Checks a `mixed` or `object|null` value against a declared class-like return type.
+/// Returns whether [`guard_runtime_object_return`] checks a value of type `source`.
+pub(super) fn return_checks_source(ctx: &LoweringContext<'_, '_>, source: &PhpType) -> bool {
+    runtime_return_boundary(ctx, source).is_some()
+}
+
+/// Returns the declared return type and the accept set a value of type `source` is checked
+/// against, or `None` when the declaration needs no runtime check for it.
+fn runtime_return_boundary(
+    ctx: &LoweringContext<'_, '_>, source: &PhpType,
+) -> Option<(PhpType, crate::types::object_boundary::ObjectBoundary)> {
+    if !ctx.return_type_is_declared || *source == ctx.return_php_type { return None; }
+    let closure = ctx.builder.function().flags.returns_closure;
+    if !crate::types::object_boundary::runtime_checked_return_source(closure, source) {
+        return None;
+    }
+    let declared = late_static_return_type(ctx);
+    let boundary = if closure {
+        crate::types::object_boundary::closure_return_boundary(&declared)
+    } else {
+        crate::types::object_boundary::declared_param_boundary(&declared)
+    }?;
+    Some((declared, boundary))
+}
+
+/// Checks a `mixed` or `object|null` value, or one declared `callable` for a `Closure` return,
+/// against a declared class-like, `array` or `iterable` return type.
 ///
 /// The checker admits that return because PHP checks it at run time; the rejected branch throws
 /// `Return value must be of type T, <type> returned`. The value stays boxed for the caller's
@@ -357,10 +382,7 @@ pub(super) fn guard_runtime_object_return(
     ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Option<Span>,
 ) -> LoweredValue {
     let source = ctx.builder.value_php_type(value.value);
-    if !ctx.return_type_is_declared || source == ctx.return_php_type { return value; }
-    let declared = late_static_return_type(ctx);
-    let Some(boundary) = crate::types::object_boundary::runtime_object_boundary(&declared, &source)
-    else { return value; };
+    let Some((declared, boundary)) = runtime_return_boundary(ctx, &source) else { return value; };
     let callable = callable_label(ctx);
     let expected = return_type_label(ctx).unwrap_or_else(||
         Expr::string_lit(crate::types::diagnostic_names::php_type_name(&declared)));

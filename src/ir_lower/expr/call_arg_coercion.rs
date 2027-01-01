@@ -1174,7 +1174,7 @@ fn guard_runtime_object_param(
     arg: &Expr,
 ) -> Option<LoweredValue> {
     let (_, param_ty) = sig.params.get(index)?;
-    let boundary = runtime_object_param_boundary(ctx, param_ty, value.value, arg)?;
+    let boundary = runtime_object_param_boundary(ctx, sig, index, value.value, arg)?;
     // The re-reading guard tests `instanceof`, which a closure passes for a bare `object`
     // parameter; this one keeps closures out of that raw object storage.
     let bare_object = matches!(param_ty, PhpType::Object(class)
@@ -1197,8 +1197,8 @@ fn guard_runtime_object_param(
     Some(emit_object_param_guard(ctx, sig, index, value, &boundary, arg.span))
 }
 
-/// Emits the runtime class check of regular parameter `index` and, for raw object storage,
-/// unboxes the accepted value.
+/// Emits the runtime class check of regular parameter `index` and, for raw object or closure
+/// storage, unboxes the accepted value.
 fn emit_object_param_guard(
     ctx: &mut LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -1208,11 +1208,25 @@ fn emit_object_param_guard(
     span: Span,
 ) -> LoweredValue {
     let param_ty = &sig.params[index].1;
-    let (prefix, suffix) = object_param_error_parts(ctx, sig, index, param_ty, span);
     let release = ctx.value_needs_release_after_use(value);
-    let value = crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
-        ctx, value, boundary, prefix, &suffix, release, span,
+    let (value, widened) = super::late_bound_param_checks::guard_late_bound_param(
+        ctx, sig, index, value, boundary, release, span,
     );
+    if *param_ty == PhpType::Callable {
+        if widened {
+            // The selected method may accept more than a `Closure`, but the slot holds only a
+            // callable's descriptor.
+            let (prefix, suffix) = object_param_error_parts(ctx, sig, index, param_ty, span);
+            let value = crate::ir_lower::object_boundary_checks::guard_callable_value(
+                ctx, value, prefix, &suffix, release, span,
+            );
+            return super::declared_callables::callable_descriptor(ctx, value, span);
+        }
+        return unbox_callable_param_storage(ctx, value, Some(span));
+    }
+    if *param_ty == PhpType::Iterable {
+        return unbox_iterable_param_storage(ctx, value, Some(span));
+    }
     if !matches!(param_ty, PhpType::Object(_)) || callee_reflects_boxed_object(ctx) {
         return value;
     }
@@ -1231,18 +1245,30 @@ fn object_param_error_parts(
     (Expr::string_lit(prefix), suffix)
 }
 
-/// The text of `object_param_error_parts`.
-fn param_error_text(
-    ctx: &LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, declared: &PhpType, span: Span,
-) -> (String, String) {
-    let param_name = &sig.params[index].0;
-    let callable = ctx.call_description.as_deref().unwrap_or("call").to_string();
-    let source = ctx.source_path().unwrap_or("unknown").to_string();
-    let prefix = format!(
+/// `f(): Argument #N ($p) must be of type T, ` for the method `callee` and its signature.
+pub(super) fn param_error_prefix(
+    ctx: &LoweringContext<'_, '_>, callee: &str, sig: &FunctionSig, index: usize,
+) -> String {
+    let callee = super::scalar_param_guards::guard_callee_label(ctx, callee);
+    argument_error_prefix(&callee, &sig.params[index].0, index, &sig.params[index].1)
+}
+
+/// Spells the part of an argument `TypeError` before the given value's type.
+fn argument_error_prefix(callable: &str, param_name: &str, index: usize, declared: &PhpType) -> String {
+    format!(
         "{callable}(): Argument #{} (${param_name}) must be of type {}, ",
         index + 1,
         crate::types::diagnostic_names::php_type_name(declared),
-    );
+    )
+}
+
+/// The text of `object_param_error_parts`.
+pub(super) fn param_error_text(
+    ctx: &LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, declared: &PhpType, span: Span,
+) -> (String, String) {
+    let callable = ctx.call_description.as_deref().unwrap_or("call").to_string();
+    let source = ctx.source_path().unwrap_or("unknown").to_string();
+    let prefix = argument_error_prefix(&callable, &sig.params[index].0, index, declared);
     // PHP names the calling file and line only for a callee declared in PHP source; the
     // TypeError of an internal method (`Exception::__construct()`) ends at "given".
     if super::scalar_param_guards::is_internal_class_callee(ctx, &callable) {
@@ -1435,7 +1461,7 @@ pub(super) fn run_deferred_param_check(
         super::guard_declared_callable_value(ctx, lowered, &param_ty, prefix, &suffix, check.span);
         return value;
     }
-    let boundary = crate::types::object_boundary::declared_param_boundary(&param_ty)
+    let boundary = crate::types::object_boundary::signature_param_boundary(sig, index)
         .expect("deferred object parameter check names a class-like or array parameter");
     let guarded = emit_object_param_guard(ctx, sig, index, lowered, &boundary, check.span);
     root_evaluated_call_argument(ctx, guarded, Span::dummy()).value
@@ -1523,10 +1549,7 @@ pub(super) fn record_object_param_source(
     if sig.ref_params.get(index).copied().unwrap_or(false) {
         return value;
     }
-    let Some((_, param_ty)) = sig.params.get(index) else {
-        return value;
-    };
-    if runtime_object_param_boundary(ctx, param_ty, value, source).is_some()
+    if runtime_object_param_boundary(ctx, sig, index, value, source).is_some()
         && defer_object_param_check(ctx, sig, index, source.span)
     {
         let lowered = lowered_value_from_id(ctx, value);
@@ -1538,10 +1561,21 @@ pub(super) fn record_object_param_source(
 }
 
 /// Returns the runtime class or array check a `mixed` or `object|null` argument needs at
-/// `param_ty`.
+/// regular parameter `index`.
+///
+/// A parameter whose hint names `Closure` checks every boxed value not proven to be one: the
+/// box can hold the string, array or invokable object a `callable` source was given.
 fn runtime_object_param_boundary(
-    ctx: &LoweringContext<'_, '_>, param_ty: &PhpType, value: crate::ir::ValueId, arg: &Expr,
+    ctx: &LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, value: crate::ir::ValueId, arg: &Expr,
 ) -> Option<crate::types::object_boundary::ObjectBoundary> {
+    let (_, param_ty) = sig.params.get(index)?;
+    let hint = sig.param_type_exprs.get(index).and_then(Option::as_ref);
+    if let Some(boundary) = crate::types::object_boundary::closure_param_boundary(param_ty, hint) {
+        let boxed = matches!(ctx.builder.value_type(value),
+            IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union));
+        return (boxed && !crate::types::object_boundary::proven_closure_source(
+            &ctx.builder.value_php_type(value))).then_some(boundary);
+    }
     let source_ty = argument_static_type(ctx, arg)
         .unwrap_or_else(|| ctx.builder.value_php_type(value));
     crate::types::object_boundary::runtime_param_boundary(param_ty, &source_ty)
@@ -1707,7 +1741,7 @@ pub(super) fn unbox_hash_param_storage(
 
 /// Extracts a statically checked callable whose merge storage became a Mixed cell.
 /// The backend retains the descriptor, so the extracted EIR value must own that lease.
-pub(super) fn unbox_callable_param_storage(
+pub(crate) fn unbox_callable_param_storage(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
     span: Option<crate::span::Span>,
@@ -1800,13 +1834,11 @@ pub(super) fn check_boxed_slot_object_param(
     if !boxed_slot_object_param(sig, index) {
         return;
     }
-    let param_ty = &sig.params[index].1;
-    let Some(boundary) = crate::types::object_boundary::declared_param_boundary(param_ty) else {
+    let Some(boundary) = crate::types::object_boundary::signature_param_boundary(sig, index) else {
         return;
     };
-    let (prefix, suffix) = object_param_error_parts(ctx, sig, index, param_ty, span);
-    crate::ir_lower::object_boundary_checks::guard_runtime_object_value(
-        ctx, value, &boundary, prefix, &suffix, false, span,
+    super::late_bound_param_checks::guard_late_bound_param(
+        ctx, sig, index, value, &boundary, false, span,
     );
 }
 
@@ -2387,6 +2419,7 @@ pub(super) fn coerce_boxed_operands_to_params(
         coerce_operands_to_params_with_checks(ctx, sig, operands, Some(sources), false, &object_checks);
     for index in (0..limit).filter(|index| boxed_slot_object_param(sig, *index) && checked(*index)) {
         let param_ty = sig.params[index].1.clone();
+        // The coercion pass above already unboxed a `Closure` or `iterable` parameter.
         if !matches!(param_ty, PhpType::Object(_)) || callee_reflects_boxed_object(ctx) {
             continue;
         }
@@ -2403,8 +2436,7 @@ pub(super) fn coerce_boxed_operands_to_params(
 pub(super) fn boxed_slot_object_param(sig: &FunctionSig, index: usize) -> bool {
     !sig.ref_params.get(index).copied().unwrap_or(false)
         && sig.declared_params.get(index).copied().unwrap_or(false)
-        && sig.params.get(index).is_some_and(|(_, ty)|
-            crate::types::object_boundary::declared_param_boundary(ty).is_some())
+        && crate::types::object_boundary::signature_param_boundary(sig, index).is_some()
 }
 
 /// Normalizes a call's operands and runs, in parameter order after every argument was

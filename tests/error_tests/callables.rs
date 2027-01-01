@@ -1250,16 +1250,26 @@ fn test_error_callable_parameter_spread_rejects_callable_array_elements() {
     );
 }
 
-/// A direct Mixed argument is not a descriptor projection and stays outside Callable unboxing.
-/// The fixture declares `Closure`, which keeps the descriptor boundary these flow facts feed; a
-/// declared `callable` keeps the PHP value and checks it at run time instead.
+/// A Mixed argument of a call made through a closure value is not a descriptor projection and
+/// stays outside Callable unboxing: that call names no function whose lowering checks it. A
+/// direct call checks it at run time (`codegen::types::closure_boundaries`).
 #[test]
-fn test_error_direct_mixed_argument_does_not_gain_descriptor_unboxing() {
-    for source in [
-        "<?php function consume(Closure $callback): int { return $callback(); } function forward(mixed $value): int { return consume($value); } echo forward(null);",
+fn test_error_mixed_argument_through_closure_value_does_not_gain_descriptor_unboxing() {
+    expect_error(
         "<?php function consume(Closure $callback): int { return $callback(); } function forward(Closure $dispatch, mixed $value): int { return $dispatch($value); } echo forward(consume(...), null);",
-    ] {
-        expect_error(source, "parameter $callback expects callable, got mixed");
+        "parameter $callback expects callable, got mixed",
+    );
+}
+
+/// PHP converts no callable name or callable array to a `Closure`, so a direct argument of
+/// either kind always throws and is refused at compile time.
+#[test]
+fn test_error_closure_parameter_rejects_callable_literals() {
+    for argument in ["'strtoupper'", "[Target::class, 'hit']"] {
+        expect_error(
+            &format!("<?php class Target {{ public static function hit(): int {{ return 1; }} }} function consume(Closure $callback): void {{}} consume({argument});"),
+            "PHP converts no callable name or array to a Closure",
+        );
     }
 }
 
@@ -1347,4 +1357,69 @@ fn test_property_ref_argument_to_incompatible_typed_parameter_is_a_runtime_error
     expect_no_error(
         "<?php class C { public array $a = []; public static function set(int &$n): void {} } $c = new C(); C::set($c->a);",
     );
+}
+
+/// Returns that all share one closure signature still type the call of the result.
+#[test]
+fn test_error_agreeing_callable_returns_type_the_result_call() {
+    expect_error(
+        "<?php function same(bool $b): Closure { if ($b) { return fn(int $x): int => $x + 1; } return fn(int $x): int => $x + 2; } echo same(true)(\"b\");",
+        "parameter $x expects int, got string",
+    );
+}
+
+/// A nullable callable is refused at a class method's `Closure` parameter that an override widens:
+/// the raw slot would reach the override unadapted.
+#[test]
+fn test_error_nullable_callable_to_an_overridden_closure_parameter() {
+    expect_error(
+        "<?php class A { function on(Closure $f) {} } class B extends A { function on(?callable $f) {} } function go(A $a, ?callable $c): void { $a->on($c); } go(new B, null);",
+        "Method A::on parameter $f expects callable, got callable|null",
+    );
+}
+
+/// Expects `source` to be refused at `A::on($f)` declared `named` when a subclass declares
+/// `selected`, for an instance, an abstract and a `static::` call.
+fn expect_unmodelled_override_error(named: &str, selected: &str, source: &str, got: &str) {
+    let instance = format!("function go(A $a, {source} $c): void {{ $a->on($c); }}");
+    for (class, body, modifier, caller) in [
+        ("class A", "{}", "", instance.as_str()),
+        ("abstract class A", ";", "abstract", instance.as_str()),
+        ("class A", "{}", "static", ""),
+    ] {
+        let late = if modifier == "static" {
+            format!("static function go({source} $c): void {{ static::on($c); }}")
+        } else {
+            String::new()
+        };
+        let own = if modifier == "static" { "static" } else { "" };
+        expect_error(
+            &format!("<?php {class} {{ {modifier} function on({named} $f) {body} {late} }} \
+                class B extends A {{ {own} function on({selected} $f) {{}} }} {caller}"),
+            &format!("ethod A::on parameter $f expects {got}"),
+        );
+    }
+}
+
+/// A `?callable` that may be `null` is refused where an override declares `Closure|array|string`.
+#[test]
+fn test_error_nullable_callable_to_an_unmodelled_array_string_override() {
+    expect_unmodelled_override_error("Closure|array", "Closure|array|string", "?callable",
+        "callable|array<mixed>|array<mixed, mixed>, got callable|null");
+}
+
+/// A `callable|int` is refused where an override declares `Closure|array|string`: PHP converts
+/// the integer to a string there.
+#[test]
+fn test_error_callable_union_to_an_unmodelled_array_string_override() {
+    expect_unmodelled_override_error("Closure|array", "Closure|array|string", "callable|int",
+        "callable|array<mixed>|array<mixed, mixed>, got callable|int");
+}
+
+/// A `callable|int` is refused where an override declares `Closure|string|null`: PHP refuses a
+/// callable array there and converts an integer.
+#[test]
+fn test_error_callable_union_to_an_unmodelled_nullable_string_override() {
+    expect_unmodelled_override_error("?Closure", "Closure|string|null", "callable|int",
+        "callable|null, got callable|int");
 }

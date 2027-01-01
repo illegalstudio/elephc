@@ -80,10 +80,11 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
 /// non-nullable `int`/`float`/`string`/`bool` parameter can reject one with `TypeError` even
 /// when the callback body is pure. Only a closure literal's parameters are visible here; a
 /// builtin's first-class callable is never checked, and any other callback (a user function's
-/// first-class callable, an alias) is assumed to declare one.
+/// first-class callable, an alias) is assumed to declare one. A class-like (`Closure` included),
+/// `array`, `iterable` or `callable` parameter rejects a value the same way, `null` or not.
 pub(super) fn callback_binding_may_throw(callback: &Expr) -> bool {
-    let params = match &callback.kind {
-        ExprKind::Closure { params, .. } => params,
+    let (params, variadic_hint) = match &callback.kind {
+        ExprKind::Closure { params, variadic_type, .. } => (params, variadic_type.as_ref()),
         // A builtin bound as a callback keeps its own argument rules: the runtime check only
         // covers user callables (a user function cannot reuse a builtin's name).
         ExprKind::FirstClassCallable(CallableTarget::Function(name)) => {
@@ -93,9 +94,10 @@ pub(super) fn callback_binding_may_throw(callback: &Expr) -> bool {
     };
     params.iter().any(|(_, hint, default, by_ref)| {
         !*by_ref
-            && matches!(hint, Some(TypeExpr::Int | TypeExpr::Float | TypeExpr::Str | TypeExpr::Bool))
-            && !matches!(default, Some(Expr { kind: ExprKind::Null, .. }))
-    })
+            && (matches!(hint, Some(TypeExpr::Int | TypeExpr::Float | TypeExpr::Str | TypeExpr::Bool))
+                && !matches!(default, Some(Expr { kind: ExprKind::Null, .. }))
+                || hint.as_ref().is_some_and(super::super::return_boundaries::hint_checks_runtime_value))
+    }) || variadic_hint.is_some_and(super::super::return_boundaries::hint_checks_runtime_value)
 }
 
 /// Returns the callback operands and callback-free intrinsic effects for a typed runtime builtin.

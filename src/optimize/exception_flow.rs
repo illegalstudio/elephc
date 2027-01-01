@@ -1208,7 +1208,11 @@ impl ExceptionFlowAnalysis {
                 .combined(operands(args))
                 .combined(self.operand_cleanup_throws(args, class_context))
                 .combined(self.callable_value_retirement_throws(callee, class_context))
-                .combined(self.callable_expr_throws(callee, bindings, class_context)),
+                .combined(self.callable_expr_throws(callee, bindings, class_context))
+                // Binding an argument runs the callee's parameter check, as for a piped value.
+                .combined(if callable_value_binding_effect(callee, args).may_throw {
+                    ThrownTypes::unknown()
+                } else { ThrownTypes::default() }),
             ExprKind::Pipe { value, callable } => operand(value)
                 .combined(operand(callable))
                 .combined(self.temporary_destruction_throws(value, class_context))

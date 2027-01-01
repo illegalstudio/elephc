@@ -121,7 +121,13 @@ pub(super) fn check_static_property_assign(
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
     let target = resolve_static_property_assignment_target(checker, receiver, property, span)?;
 
-    if target.property_has_declared_type {
+    // A `mixed` value reaches a `Closure` property behind the runtime check its store emits.
+    let closure_checked = val_ty == PhpType::Mixed
+        && checker.classes.get(&target.class_name).is_some_and(|class| {
+            crate::types::object_boundary::closure_property_boundary(class, property, &target.prop_ty)
+                .is_some()
+        });
+    if target.property_has_declared_type && !closure_checked {
         checker.require_compatible_arg_type(
             &target.prop_ty,
             &val_ty,

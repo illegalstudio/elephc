@@ -1553,8 +1553,8 @@ impl Checker {
             _ => {}
         }
 
-        // No statically-known signature — fall back to syntactic return-type inference
-        // (matches the unknown-callable path in infer_expr_call_type).
+        // No statically-known signature: the result is `mixed` unless a closure's body or recorded
+        // return type tells more, as for an ordinary call of an unknown callable.
         //
         // The pipe is a call, so the unknown-callee rule applies to it too: with no signature there
         // are no `ref_params` to consult, and the piped value is the one argument such a callee
@@ -1579,7 +1579,7 @@ impl Checker {
             }
             _ => {}
         }
-        Ok(PhpType::Int)
+        Ok(PhpType::Mixed)
     }
 
     /// Validates and delegates to `check_known_callable_call` for pipe operator

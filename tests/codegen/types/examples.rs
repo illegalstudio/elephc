@@ -34,13 +34,13 @@ fn test_example_class_typed_boundaries_compiles_and_runs() {
 }
 
 /// Compiles and runs `examples/array-typed-parameters/main.php`: `mixed` values from decoded
-/// JSON and untyped constructor parameters reaching `array`, `?array` and `?Throwable`
-/// parameters, accepted or rejected with PHP's runtime `TypeError`.
+/// JSON and untyped constructor parameters reaching `array`, `?array`, `iterable` and `?Throwable`
+/// parameters and an `array` return, accepted or rejected with PHP's runtime `TypeError`.
 #[test]
 fn test_example_array_typed_parameters_compiles_and_runs() {
     let out = compile_and_run(include_str!("../../../examples/array-typed-parameters/main.php"));
     assert_eq!(
         out,
-        "9\nfast, native\nuntagged\naverage(): Argument #1 ($values) must be of type array, string given\nweekly 27 stale cache\nReport::__construct(): Argument #1 ($rows) must be of type array, string given\nException::__construct(): Argument #3 ($previous) must be of type ?Throwable, string given\n",
+        "9\nfast, native\nuntagged\naverage(): Argument #1 ($values) must be of type array, string given\nweekly 27 stale cache\nReport::__construct(): Argument #1 ($rows) must be of type array, string given\nException::__construct(): Argument #3 ($previous) must be of type ?Throwable, string given\n[x][y] [fast][native]\njoinAll(): Argument #1 ($items) must be of type Traversable|array, int given\njoinAll(): Argument #1 ($items) must be of type Traversable|array, string given\ndecodeList(): Return value must be of type array, false returned\n",
     );
 }

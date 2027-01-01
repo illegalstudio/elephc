@@ -40,7 +40,11 @@ enum CalleeParamBinding {
     /// `Coercive`, except that a runtime-typed argument is refused at an `array` parameter:
     /// the caller-side array check reads the static signature, while the override PHP runs may
     /// declare a wider parameter and accept the value.
-    CoerciveLateBound,
+    /// `widens_closure` tells that an implementation below declares a parameter wider than the
+    /// `Closure` this signature names, so a callable name or array bound there can be valid.
+    /// `unmodelled_closure` tells that one of them declares a type nothing checks at run time
+    /// (`Closure|string`), so a nullable or union source is refused at compile time.
+    CoerciveLateBound { widens_closure: bool, unmodelled_closure: bool },
 }
 
 /// Maps a `CallArgPlanError` from the shared call-argument planner to a typed `CompileError`
@@ -1156,10 +1160,41 @@ impl Checker {
             self.classes.get(descendant).and_then(implementation) != selected
         });
         if overridden {
-            CalleeParamBinding::CoerciveLateBound
+            let (widens_closure, unmodelled_closure) =
+                self.descendant_closure_param_widening(class_name, method_key);
+            CalleeParamBinding::CoerciveLateBound { widens_closure, unmodelled_closure }
         } else {
             binding
         }
+    }
+
+    /// Compares the parameters of `method_key` whose hint names `Closure` in `class_name` with the
+    /// ones the classes below it declare. Returns whether one has another accept set, and whether
+    /// one has a type the runtime check cannot model. `mixed` accepts every value and a type
+    /// naming `callable` is checked on entry, so neither counts as unmodelled.
+    fn descendant_closure_param_widening(&mut self, class_name: &str, method_key: &str) -> (bool, bool) {
+        let signature = |info: &crate::types::ClassInfo| {
+            info.methods.get(method_key).or_else(|| info.static_methods.get(method_key)).cloned()
+        };
+        let Some(named) = self.classes.get(class_name).and_then(signature) else {
+            return (false, false);
+        };
+        let boundary = crate::types::object_boundary::signature_param_boundary;
+        let closures = (0..named.params.len()).filter(|index| {
+            named.param_type_exprs.get(*index).and_then(Option::as_ref)
+                .is_some_and(crate::types::object_boundary::hint_names_closure)
+        }).collect::<Vec<_>>();
+        let selected = self.class_and_descendants(class_name).iter()
+            .filter_map(|descendant| self.classes.get(descendant).and_then(signature))
+            .collect::<Vec<_>>();
+        let any = |test: &dyn Fn(&FunctionSig, usize) -> bool| selected.iter()
+            .any(|sig| closures.iter().any(|index| test(sig, *index)));
+        (
+            any(&|sig, index| boundary(sig, index) != boundary(&named, index)),
+            any(&|sig, index| sig.declared_params.get(index).copied().unwrap_or(false)
+                && sig.params[index].1 != PhpType::Mixed && !sig.params[index].1.declares_callable()
+                && boundary(sig, index).is_none()),
+        )
     }
 
     /// `check_user_declared_call` for a method call PHP dispatches on the receiver's runtime
@@ -1573,10 +1608,34 @@ impl Checker {
                             &format!("{} parameter ${}", callee_desc, param_name),
                         )?;
                     }
+                    // A `mixed` source needs the user callee whose lowering checks it, selected
+                    // at compile time: an override may declare a wider parameter, which can
+                    // also accept a callable name or array this signature refuses. A raw
+                    // `Closure` slot reaches such an override through no adapter, so a nullable or
+                    // union source stays refused there, as it does when an override's type is unmodelled.
+                    let closure_bound = !supplied_reference
+                        && !runtime_descriptor_projection
+                        && sig.declared_params.get(param_idx).copied().unwrap_or(false)
+                        && (param_binding == CalleeParamBinding::Coercive
+                            || matches!(param_binding, CalleeParamBinding::CoerciveLateBound { widens_closure, unmodelled_closure }
+                                if !crate::types::object_boundary::runtime_checked_object_source(&actual_ty)
+                                    && (!widens_closure
+                                        || actual_ty == PhpType::DeclaredCallable
+                                        || !unmodelled_closure && actual_ty.declares_callable()
+                                            && expected_ty.codegen_repr() == PhpType::Mixed)))
+                        && self.bind_closure_param_arg(
+                            sig.param_type_exprs.get(param_idx).and_then(Option::as_ref),
+                            expected_ty,
+                            &actual_ty,
+                            arg,
+                            caller_env,
+                            &format!("{} parameter ${}", callee_desc, param_name),
+                            None,
+                        )?;
                     if !proven_callable_array && !runtime_descriptor_projection
-                        && !literal_str_replace_search
+                        && !literal_str_replace_search && !closure_bound
                     {
-                        if param_binding == CalleeParamBinding::CoerciveLateBound
+                        if matches!(param_binding, CalleeParamBinding::CoerciveLateBound { .. })
                             && !supplied_reference
                             && sig.declared_params.get(param_idx).copied().unwrap_or(false)
                             && crate::types::object_boundary::runtime_param_boundary(expected_ty, &actual_ty)
@@ -1592,7 +1651,7 @@ impl Checker {
                         }
                         if (matches!(
                             param_binding,
-                            CalleeParamBinding::Coercive | CalleeParamBinding::CoerciveLateBound
+                            CalleeParamBinding::Coercive | CalleeParamBinding::CoerciveLateBound { .. }
                         ) && sig.declared_params.get(param_idx).copied().unwrap_or(false))
                             || (supplied_reference && matches!(expected_ty, PhpType::Object(_)))
                             || (supplied_reference

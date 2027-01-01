@@ -28,6 +28,9 @@ pub(super) fn coerce_to_return_type(
     crate::ir_lower::object_boundaries::guard_return(ctx, value, span);
     guard_declared_callable_return_value(ctx, value, span.unwrap_or_else(Span::dummy));
     let value = crate::ir_lower::object_boundaries::guard_runtime_object_return(ctx, value, span);
+    if let Some(descriptor) = callable_return_descriptor(ctx, value, span) {
+        return descriptor;
+    }
     let value = match guard_declared_scalar_return(ctx, value, span, source) {
         ScalarReturnGuard::Converted(converted) => return converted,
         ScalarReturnGuard::Checked(value) => value,
@@ -96,6 +99,27 @@ pub(super) fn coerce_to_return_type(
         IrType::Heap(_) => coerce_heap_return_source(ctx, value, span),
         IrType::Void => value,
     }
+}
+
+/// Materializes the descriptor a declared `Closure` or `callable(T): U` return stores from a
+/// boxed value. The class check already proved a `Closure`, whose descriptor is unboxed; a
+/// value declared `callable` is converted for a signature return.
+fn callable_return_descriptor(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Option<Span>,
+) -> Option<LoweredValue> {
+    if !ctx.return_type_is_declared || ctx.return_php_type != PhpType::Callable
+        || !matches!(value.ir_type, IrType::Heap(IrHeapKind::Mixed | IrHeapKind::Union))
+    {
+        return None;
+    }
+    if ctx.builder.function().flags.returns_closure {
+        return Some(crate::ir_lower::expr::unbox_callable_param_storage(ctx, value, span));
+    }
+    (ctx.builder.value_php_type(value.value) == PhpType::DeclaredCallable).then(|| {
+        crate::ir_lower::expr::normalize_declared_callable(ctx, value, span.unwrap_or_else(Span::dummy))
+    })
 }
 
 /// What the declared scalar return check left for the rest of the return coercion.

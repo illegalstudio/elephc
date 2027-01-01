@@ -27,6 +27,15 @@ pub(crate) fn normalize_declared_callable(
     if ctx.builder.value_php_type(value.value) != PhpType::DeclaredCallable {
         return value;
     }
+    callable_descriptor(ctx, value, span)
+}
+
+/// Converts a boxed callable (a closure, name, array or invokable object) to an owned descriptor.
+pub(super) fn callable_descriptor(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    span: Span,
+) -> LoweredValue {
     // The immediate marks a declared callable: a runtime name it resolves is limited to user
     // functions, static methods and the names written as literals at declared callables
     // (`module.declared_callable_names`), not every builtin wrapper.

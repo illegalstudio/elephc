@@ -261,6 +261,7 @@ fn class_info(_class_name: &str) -> ClassInfo {
         static_property_declaring_classes: HashMap::new(),
         static_property_visibilities: HashMap::new(),
         declared_static_properties: Default::default(),
+        closure_static_properties: Default::default(),
         final_static_properties: Default::default(),
         method_decls: Vec::new(),
         methods,
