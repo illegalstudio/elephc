@@ -32,9 +32,18 @@ pub(super) fn lower_load_global(ctx: &mut FunctionContext<'_>, inst: &Instructio
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("load_global missing result value"))?;
     let ty = ctx.value_php_type(result)?;
-    ctx.data
-        .add_comm(symbol.clone(), ty.codegen_repr().stack_size().max(8));
+    let referenced = ty.codegen_repr() == PhpType::Mixed
+        && ctx.shared.global_has_reference(ctx.module, name);
+    ctx.data.add_comm(
+        symbol.clone(),
+        if referenced { 16 } else { ty.codegen_repr().stack_size().max(8) },
+    );
     abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
+    if referenced {
+        // A by-value use must see the current value: retaining the persistent wrapper itself
+        // would make the copy another alias of the global.
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_deref");
+    }
     store_if_result(ctx, inst)
 }
 
@@ -370,5 +379,33 @@ pub(super) fn lower_clear_global_written(
     let data = expect_global_name(inst)?;
     let name = ctx.global_name_data(data)?.to_string();
     emit_global_written_marker(ctx, &name, 0);
+    Ok(())
+}
+
+/// Detaches a program global from its PHP reference set ahead of the null store of an `unset`.
+///
+/// Stores publish through a persistent wrapper, so without this the null would reach every
+/// alias. Only the symbol's share is dropped: other owners keep the wrapper and its value.
+/// The symbol is cleared first, because releasing the last share can run a destructor.
+pub(super) fn lower_detach_global_reference(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let data = expect_global_name(inst)?;
+    let name = ctx.global_name_data(data)?.to_string();
+    if !ctx.shared.global_has_reference(ctx.module, &name) {
+        return Ok(());
+    }
+    let symbol = ir_global_symbol(&name);
+    ctx.data.add_comm(symbol.clone(), 16);
+    let result = abi::int_result_reg(ctx.emitter);
+    let done = ctx.next_label("global_reference_detached");
+    abi::emit_load_symbol_to_reg(ctx.emitter, result, &symbol, 0);
+    abi::emit_call_label(ctx.emitter, "__rt_reference_is");
+    abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
+    abi::emit_load_symbol_to_reg(ctx.emitter, result, &symbol, 0);
+    abi::emit_store_zero_to_symbol(ctx.emitter, &symbol, 0);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
+    ctx.emitter.label(&done);
     Ok(())
 }

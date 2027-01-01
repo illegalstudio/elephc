@@ -512,7 +512,7 @@ src/
 ├── tidy_prelude.rs            Usage-gated `tidy`/`tidyNode` and `tidy_*` declaration injection over the elephc_tidy bridge
 ├── tidy_prelude/              Tidy usage detection, built class/function declarations, and fragments
 ├── uri_prelude/               `Uri\Rfc3986\Uri`, `Uri\WhatWg\Url`, and related declarations over the elephc_uri bridge
-├── locale_prelude.rs          libc-backed `setlocale()` and `nl_langinfo()` declarations when referenced
+├── locale_prelude.rs          libc-backed `setlocale()` declaration when referenced
 ├── pcre_prelude.rs            `preg_grep()` declaration backed by reusable PCRE2 pattern handles
 ├── filter_prelude.rs          Usage-gated `filter_*` declarations and request-input initialization
 ├── filter_prelude/            Filter declaration builders, input snapshots, and configuration
@@ -563,7 +563,8 @@ src/
 ├── object_cast_prelude.rs     `__elephc_cast_object*` helpers behind the `(object)` cast
 ├── pack_prelude.rs            `pack()` built from synthetic AST when referenced
 ├── parse_str_prelude.rs       `parse_str` as a native call plus the configured `filter.default` post-pass
-├── tokenizer_prelude.rs       Tokenizer functions and `PhpToken` declarations
+├── tokenizer_prelude.rs       Tokenizer usage detection and injection
+├── tokenizer_prelude/         Tokenizer functions and `PhpToken` declarations, built as AST
 ├── version_prelude.rs         PHP version/environment functions and the shared INI restore wrapper
 ├── shared_ini_prelude.rs      Shared Core/mbstring INI routing for the CLI and web compatibility wrappers
 ├── mbstring_startup.rs        mbstring startup defaults and supplied settings for the native shared engine

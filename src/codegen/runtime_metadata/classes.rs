@@ -167,9 +167,19 @@ fn compute_runtime_referenced_class_names(module: &Module) -> HashSet<String> {
     names.extend(static_default_enum_class_names(module));
     seed_runtime_throwable_class_names(module, &mut names);
     seed_runtime_stdclass_name(module, &mut names);
+    seed_runtime_directory_class_name(module, &mut names);
     seed_builtin_reflection_class_names(module, &mut names);
     expand_class_dependencies(&mut names, &module.class_infos);
     names
+}
+
+/// Keeps `Directory`, which `__rt_dir` stamps from `_directory_class_id` with no EIR class
+/// reference. The checker registers the class only for a program that can reach `dir()`, names
+/// the class, or introspects, so its presence is the condition.
+fn seed_runtime_directory_class_name(module: &Module, names: &mut HashSet<String>) {
+    if module.class_infos.contains_key("Directory") {
+        names.insert("Directory".to_string());
+    }
 }
 
 /// Returns whether emitted EIR can deserialize a runtime-selected declared class.
@@ -530,10 +540,10 @@ pub(in crate::codegen) fn class_method_symbols_supported(
     methods.iter().all(|method_name| {
         // A slot retired by a widening override is backed by the adapter EIR always lowers
         // beside its method, so it is supported exactly when the method's own slot is.
-        let method_name = match class_info.narrowed_vtable_slots.get(method_name) {
-            Some(slot) if !is_static => &slot.method,
-            _ => method_name,
-        };
+        let method_name = class_info
+            .narrowed_slots(is_static)
+            .get(method_name)
+            .map_or(method_name, |slot| &slot.method);
         let impl_class = impl_classes
             .get(method_name)
             .map(String::as_str)

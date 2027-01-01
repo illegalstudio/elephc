@@ -91,6 +91,9 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "rewind"
                 | "__elephcspilltofile"
         ),
+        // The internal class `dir()` returns; `core_methods` puts the native routines in place
+        // of the checker's placeholder bodies.
+        "Directory" => matches!(method_key, "read" | "rewind" | "close"),
         "DirectoryIterator" => matches!(
             method_key,
             "__construct"

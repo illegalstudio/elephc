@@ -6,7 +6,8 @@
 //!
 //! Key details:
 //! - Preserves the original first-match function/closure and dispatch-group order.
-//! - Leaves out the script body (`flags.is_main`), which no PHP name can call.
+//! - Leaves out the script body (`flags.is_main`) and the assertion callback resolvers, which
+//!   no PHP name can call.
 //! - Wrapper snapshots extend literals but retain the source declaration tables.
 //! - One SharedCodegenState owns one index; separate emissions never share names.
 
@@ -41,8 +42,12 @@ impl ModuleCallableIndex {
     /// Builds the name tables once from finalized source declarations and metadata.
     fn new(module: &Module) -> Self {
         let mut functions = HashMap::new();
-        // The script body is the program entry, not a PHP function: no name resolves to it.
-        for (index, function) in module.functions.iter().enumerate().filter(|(_, function)| !function.flags.is_main) {
+        // The script body is the program entry, not a PHP function, and an assertion callback
+        // resolver is runtime scaffolding: no name resolves to either.
+        let named = |function: &Function| {
+            !function.flags.is_main && !crate::ir_lower::assert_resolvers::is_resolver_name(&function.name)
+        };
+        for (index, function) in module.functions.iter().enumerate().filter(|(_, function)| named(function)) {
             functions.entry(key(&function.name)).or_insert(FunctionSlot::Function(index));
         }
         let mut groups = HashMap::new();

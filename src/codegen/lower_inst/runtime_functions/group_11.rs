@@ -67,6 +67,18 @@ pub(super) fn lower(
         RuntimeFnId::GetoptRestIndex => Some({
             crate::codegen::lower_inst::builtins::getopt::lower_getopt_rest_index(ctx, inst)
         }),
+        RuntimeFnId::GetoptLongOptionsGuard => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_long_options_guard(ctx, inst)
+        }),
+        RuntimeFnId::GetoptTakeThrow => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_take_throw(ctx, inst)
+        }),
+        RuntimeFnId::GetoptTakeLongOptions => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_take_long_options(ctx, inst)
+        }),
+        RuntimeFnId::GetoptSettle => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_settle(ctx, inst)
+        }),
         RuntimeFnId::GetCfgVar => Some({
             crate::codegen::lower_inst::builtins::ini_config::lower_get_cfg_var(ctx, inst)
         }),
@@ -136,6 +148,7 @@ pub(super) fn lower(
         RuntimeFnId::PhpStripWhitespace => Some({
             crate::codegen::lower_inst::builtins::highlight::lower_highlight(ctx, inst, crate::codegen_support::runtime::KIND_STRIP)
         }),
+        RuntimeFnId::GetBrowser => Some(crate::codegen::lower_inst::builtins::get_browser::lower_get_browser(ctx, inst)),
         RuntimeFnId::Getmypid => Some({
             crate::codegen::lower_inst::builtins::system::lower_getmypid(ctx, inst)
         }),
@@ -160,12 +173,30 @@ pub(super) fn lower(
         RuntimeFnId::SysGetloadavg => Some({
             crate::codegen::lower_inst::builtins::process_info::lower_sys_getloadavg(ctx, inst)
         }),
+        RuntimeFnId::NlLanginfo => Some({
+            crate::codegen::lower_inst::builtins::locale_info::lower_nl_langinfo(ctx, inst)
+        }),
+        RuntimeFnId::Localeconv => Some({
+            crate::codegen::lower_inst::builtins::locale_info::lower_localeconv(ctx, inst)
+        }),
         RuntimeFnId::TimeNanosleep => Some({
             crate::codegen::lower_inst::builtins::time_sleep::lower_time_nanosleep(ctx, inst)
         }),
         RuntimeFnId::TimeSleepUntil => Some({
             crate::codegen::lower_inst::builtins::time_sleep::lower_time_sleep_until(ctx, inst)
         }),
+        RuntimeFnId::Chroot => Some({
+            crate::codegen::lower_inst::builtins::process_title::lower_chroot(ctx, inst)
+        }),
+        RuntimeFnId::CliSetProcessTitle => Some({
+            crate::codegen::lower_inst::builtins::process_title::lower_cli_set_process_title(ctx, inst)
+        }),
+        RuntimeFnId::CliGetProcessTitle => Some({
+            crate::codegen::lower_inst::builtins::process_title::lower_cli_get_process_title(ctx, inst)
+        }),
+        RuntimeFnId::Openlog => Some(crate::codegen::lower_inst::builtins::syslog::lower_openlog(ctx, inst)),
+        RuntimeFnId::Syslog => Some(crate::codegen::lower_inst::builtins::syslog::lower_syslog(ctx, inst)),
+        RuntimeFnId::Closelog => Some(crate::codegen::lower_inst::builtins::syslog::lower_closelog(ctx, inst)),
         RuntimeFnId::Gmdate => Some({
             crate::codegen::lower_inst::builtins::system::lower_gmdate(ctx, inst)
         }),

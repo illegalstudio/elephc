@@ -3,10 +3,13 @@
 // Demonstrates: PHP_EOL, PHP_OS, DIRECTORY_SEPARATOR, time(), microtime(),
 //               getenv() in all three forms, $_ENV, $_SERVER, phpversion(),
 //               php_uname(), exec(), shell_exec(), system(), passthru(),
-//               escapeshellarg(), escapeshellcmd(), setlocale(), getmyuid(),
+//               escapeshellarg(), escapeshellcmd(), setlocale(), localeconv(),
+//               nl_langinfo(), getmyuid(),
 //               getmygid(), getmyinode(), getlastmod(), get_current_user(),
 //               getrusage(), sys_getloadavg(), time_nanosleep(),
-//               time_sleep_until()
+//               time_sleep_until(), cli_set_process_title(),
+//               cli_get_process_title(), chroot(), openlog(), syslog(),
+//               closelog()
 
 echo "=== System Info ===" . PHP_EOL;
 echo "OS: " . PHP_OS . PHP_EOL;
@@ -74,6 +77,20 @@ if ($loads !== false) {
     echo "load averages: " . implode(" ", array_map(fn ($load) => number_format($load, 2), $loads)) . PHP_EOL;
 }
 
+// The title is what ps and top show for this process; it fits in the space
+// of the program's arguments and environment.
+echo "title before: \"" . cli_get_process_title() . "\"" . PHP_EOL;
+if (cli_set_process_title("system-info: reporting")) {
+    echo "title after: \"" . cli_get_process_title() . "\"" . PHP_EOL;
+}
+// Only a privileged process may change its root directory; others get a
+// warning (silenced here) and false.
+echo "chroot(\"/\") allowed: " . (@chroot("/") ? "yes" : "no") . PHP_EOL;
+// The entry goes to the system logger; LOG_PERROR also copies it to stderr.
+openlog("system-info", LOG_PERROR, LOG_USER);
+syslog(LOG_INFO, "report generated");
+closelog();
+
 echo PHP_EOL . "=== Time ===" . PHP_EOL;
 $t = time();
 echo "Unix timestamp: " . $t . PHP_EOL;
@@ -107,6 +124,10 @@ echo "escapeshellcmd(): " . escapeshellcmd("ls *.txt; cat secret > /tmp/x") . PH
 // both keep valid UTF-8 characters.
 echo "startup LC_CTYPE: " . setlocale(LC_CTYPE, 0) . PHP_EOL;
 echo "UTF-8 kept: " . escapeshellarg("caff\u{e8}") . PHP_EOL;
+// localeconv() and nl_langinfo() read the C library's data for the current locale.
+echo "codeset: " . nl_langinfo(CODESET) . PHP_EOL;
+echo "decimal point: " . localeconv()["decimal_point"] . PHP_EOL;
+echo "first month: " . nl_langinfo(MON_1) . PHP_EOL;
 
 echo PHP_EOL . "=== Timing ===" . PHP_EOL;
 $start = microtime(true);

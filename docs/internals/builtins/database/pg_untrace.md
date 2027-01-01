@@ -8,7 +8,7 @@ description: "Compiler internals for pg_untrace(): lowering path, type checks, a
 ## Where it lives
 
 - **Signature**: [`crates/elephc-builtin-contract/src/catalog_pgsql.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_pgsql.rs)
-- **Lowering**: [`src/pgsql_prelude/advanced_async.php`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_async.php) (`pg_untrace`)
+- **Lowering**: [`src/pgsql_prelude/advanced_async.rs`](https://github.com/illegalstudio/elephc/blob/main/src/pgsql_prelude/advanced_async.rs) (`pg_untrace`)
 - **Function symbol**: `pg_untrace()`
 
 

@@ -171,6 +171,23 @@ impl Checker {
         // retype both consult and which `--strict-locals` does not switch off (the kill is
         // mode-independent). Installed before the early return below for exactly that reason.
         self.body_contains_eval = facts.contains_eval;
+        self.referenced_static_locals =
+            crate::types::static_local_references::referenced_static_locals(
+                crate::types::static_local_references::KnownCallees {
+                    function_ref_params: &|name| {
+                        self.fn_decls.get(name).map(|decl| decl.ref_params.as_slice())
+                            .or_else(|| self.functions.get(name).map(|sig| sig.ref_params.as_slice()))
+                    },
+                    classes: &self.classes,
+                },
+                self.current_by_ref_return,
+                &|name| {
+                    pre_bound_own_storage.contains_key(name)
+                        || self.local_parameter_names.contains(name)
+                        || self.active_ref_params.contains(name)
+                },
+                body,
+            );
         self.program_contains_eval |= facts.contains_eval;
         self.reference_entry_locals = std::mem::take(&mut facts.reference_entry_receivers);
 
@@ -669,7 +686,10 @@ fn record_assign(
 /// its DECLARED return type when that type is concrete: `grapheme_substr()` answers
 /// `string|false`, which is enough to detect a branch-divergent store against
 /// `grapheme_strlen()`'s `int|false` without consulting the flow environment. Calls whose return
-/// type is `mixed`, `void` or `never` stay guesses and disqualify the name.
+/// type is `mixed`, `void` or `never` stay guesses and disqualify the name, and so does a union
+/// with a `mixed` member: a contract's neutral `object` converts to `mixed`, so
+/// `get_browser()`'s `object|array|false` is as open as `mixed` and two stores of it are no
+/// divergence.
 fn exact_assignment_type(checker: &Checker, value: &Expr) -> Option<PhpType> {
     if has_exact_syntactic_type(value) {
         return Some(infer_expr_type_syntactic(value));
@@ -695,6 +715,11 @@ fn exact_assignment_type(checker: &Checker, value: &Expr) -> Option<PhpType> {
     };
     if matches!(ty, PhpType::Mixed | PhpType::Void | PhpType::Never) {
         return None;
+    }
+    if let PhpType::Union(members) = &ty {
+        if members.iter().any(|member| matches!(member, PhpType::Mixed)) {
+            return None;
+        }
     }
     Some(ty)
 }

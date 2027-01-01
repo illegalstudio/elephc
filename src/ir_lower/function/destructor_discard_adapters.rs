@@ -14,7 +14,7 @@
 
 use std::collections::BTreeMap;
 
-use super::interface_adapters::lower_interface_adapter;
+use super::interface_adapters::lower_method_adapter;
 use super::*;
 
 /// Adds one void EIR adapter for every destructor whose result needs releasing.
@@ -33,7 +33,7 @@ pub(crate) fn lower_destructor_discard_adapters(module: &mut Module) {
         adapters.insert(name, (owner.clone(), caller));
     }
     for (name, (owner, caller)) in adapters {
-        let function = lower_interface_adapter(module, &name, &owner, &key, &caller);
+        let function = lower_method_adapter(module, &name, &owner, &key, &caller, false);
         module.add_function(function);
     }
 }

@@ -550,12 +550,23 @@ pub(crate) fn emit_runtime_data_fixed(
     for (symbol, value) in crate::codegen_support::runtime::system::LAST_ERROR_TEXTS {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{value}\"\n"));
     }
-    // -- the argument index getopt() stopped at, for its $rest_index --
+    // -- the argument index getopt() stopped at, for its $rest_index, the throwable of a long
+    // option conversion waiting for the caller's settle, and an array's string form --
     out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_REST_INDEX, 8, target));
+    out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_DEFERRED_THROW, 8, target));
+    out.push_str(&comm_directive(crate::codegen_support::runtime::system::GETOPT_LONG_OPTIONS, 8, target));
+    let array_text = crate::codegen_support::runtime::system::GETOPT_ARRAY_TEXT;
+    out.push_str(&format!(".globl {array_text}\n{array_text}:\n    .ascii \"Array\"\n"));
     // -- the running executable's identity, its stat state and the getrusage() keys --
     crate::codegen_support::runtime::system::emit_process_info_data(&mut out, target);
+    // -- the nl_langinfo() warning texts and the localeconv() keys --
+    crate::codegen_support::runtime::system::emit_locale_info_data(&mut out, target);
     // -- the keys of time_nanosleep()'s array of the time left --
     crate::codegen_support::runtime::system::emit_time_sleep_data(&mut out, target);
+    // -- the process title state and the chroot()/title warning texts --
+    crate::codegen_support::runtime::system::emit_process_title_data(&mut out, target);
+    // -- the system logger's state, php-src's default prefix and the entry format --
+    crate::codegen_support::runtime::system::emit_syslog_data(&mut out, target);
     // -- the live include_path and the ini_parse_quantity() diagnostic texts --
     crate::codegen_support::runtime::system::emit_ini_config_data(&mut out, target);
     // -- the ini parser's scanner classes, bison tables and diagnostic texts --
@@ -564,9 +575,12 @@ pub(crate) fn emit_runtime_data_fixed(
     crate::codegen_support::runtime::system::emit_time_limit_data(&mut out, target);
     // -- the run-time stream wrapper texts, quiet-open flag and filter-name table --
     crate::codegen_support::runtime::io::emit_stream_url_data(&mut out, target);
+    // -- the dir() warning and the Directory methods' refusals --
+    crate::codegen_support::runtime::io::emit_directory_object_data(&mut out, target);
     // -- the assertion directives: their values, owned texts, callback and diagnostic texts --
     crate::codegen_support::runtime::system::emit_assertions_data(&mut out, target);
     crate::codegen_support::runtime::system::emit_highlight_data(&mut out, target);
+    crate::codegen_support::runtime::system::emit_browscap_data(&mut out, target);
     // -- the register_shutdown_function() queue and the runner slot the exit paths call --
     for symbol in crate::codegen_support::runtime::system::SHUTDOWN_WORDS {
         out.push_str(&comm_directive(symbol, 8, target));
@@ -1575,6 +1589,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // shared runtime can release unfinalized HashContext handles without naming
     // elephc-crypto directly.
     out.push_str(&comm_directive("_elephc_crypto_free_fn", 8, target));
+    // _elephc_crypto_crypt_fn: indirect pointer to elephc_crypto_crypt, published only at
+    // a crypt() call site so the shared runtime __rt_crypt can call through it without
+    // naming elephc-crypto. Programs that never call crypt() leave it null.
+    out.push_str(&comm_directive("_elephc_crypto_crypt_fn", 8, target));
     // ext/curl bridge slots, published together by every curl call site
     // (`codegen_support::curl::publish_elephc_curl_function_pointers`) and read by the
     // `__rt_curl_*` helpers. A curl-free program leaves all of them null and therefore

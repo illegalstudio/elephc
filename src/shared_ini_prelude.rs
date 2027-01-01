@@ -19,6 +19,8 @@
 //!   `ini_get_all()` under Core (`zend.assertions`) and `standard` (`assert.*`).
 //! - The `highlight.*` colours live in the runtime store `highlight_*()` reads, through
 //!   `__elephc_ini_highlight_get` and `__elephc_ini_highlight_set`; they are Core directives.
+//! - `browscap` is a `PHP_INI_SYSTEM` Core directive: its startup text is baked in, `ini_set()`
+//!   refuses it and `ini_restore()` leaves it alone.
 //!   For the memory limit, `ini_get()` answers the raw configured
 //!   string from a hidden static store and `ini_set()` moves both that string and the live
 //!   allocator ceiling (`_heap_limit`) through `__elephc_set_memory_limit`.
@@ -136,6 +138,7 @@ pub(crate) fn directive(operation: u32) -> Stmt {
                 option_is_one_of(&crate::codegen_support::HIGHLIGHT_DIRECTIVES),
                 highlight_directive(operation),
             ),
+            (e_binop(e_var("option"), BinOp::StrictEq, e_str("browscap")), browscap_directive(operation)),
             (condition, body),
         ],
         None,
@@ -185,6 +188,36 @@ fn time_limit_directive(operation: u32) -> Vec<Stmt> {
             s_return_void(),
         ],
         _ => unreachable!("single-directive INI operation"),
+    }
+}
+
+/// Routes `browscap`, which php-src registers `PHP_INI_SYSTEM` with no default: `ini_get()`
+/// answers the startup text, `""` when none was given, `ini_set()` answers `false` without a
+/// warning, and `ini_restore()` changes nothing.
+fn browscap_directive(operation: u32) -> Vec<Stmt> {
+    match operation {
+        INI_GET => vec![s_return(e_str(&crate::codegen_support::startup_browscap_text().unwrap_or_default()))],
+        INI_SET => vec![s_return(e_bool(false))],
+        INI_RESTORE => vec![s_return_void()],
+        _ => unreachable!("single-directive INI operation"),
+    }
+}
+
+/// Returns the `ini_get_all()` row of `browscap`: its startup text, or `null` when none was
+/// given, as both values, with `PHP_INI_SYSTEM` access.
+fn browscap_row(details: bool) -> Expr {
+    let value = || match crate::codegen_support::startup_browscap_text() {
+        Some(text) => e_str(&text),
+        None => e_null(),
+    };
+    if details {
+        e_array_assoc(vec![
+            (e_str("global_value"), value()),
+            (e_str("local_value"), value()),
+            (e_str("access"), e_int(4)),
+        ])
+    } else {
+        value()
     }
 }
 
@@ -918,6 +951,7 @@ pub(crate) fn all_result(legacy: Expr, details: bool) -> Vec<Stmt> {
             s_array_assign(&result, e_str("memory_limit"), memory_limit_row),
             s_array_assign(&result, e_str("include_path"), include_path_row),
             s_array_assign(&result, e_str("max_execution_time"), time_limit_row),
+            s_array_assign(&result, e_str("browscap"), browscap_row(details)),
         ]
         .into_iter()
         // `zend.assertions` is a Core directive and the `assert.*` ones belong to `standard`;

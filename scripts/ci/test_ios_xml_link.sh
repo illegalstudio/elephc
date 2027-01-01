@@ -65,22 +65,28 @@ fi
   --target "$ELEPHC_TARGET" \
   --manifest-path "$PROJECT_DIR/examples/xml/elephc.toml"
 
-# Two Rust bridges take part in the host link. `elephc_xml` is the one under test; the
+# Three Rust bridges take part in the host link. `elephc_xml` is the one under test; the
 # xml prelude also calls fopen(), which switches on the runtime's phar stream feature,
 # so every program linking the xml bridge references `elephc_phar_*` (plus the SDK's
-# zlib/bzip2) exactly as the Linux managed-native smoke documents. Neither bridge is
-# whole-archived, so both are plain archive inputs below.
+# zlib/bzip2) exactly as the Linux managed-native smoke documents. The third is
+# `elephc_crypto`, explained at `CRYPTO_ARCHIVE`. No bridge is whole-archived, so all are
+# plain archive inputs below.
 echo "==> cross-building the Rust xml and phar bridges for $RUST_TARGET"
 if [[ ${ELEPHC_CI_PREBUILT_IOS_BRIDGES:-0} == 1 ]]; then
     test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_xml.a"
     test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_phar.a"
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_crypto.a"
 else
-    (cd "$PROJECT_DIR" && cargo build -p elephc-xml -p elephc-phar --target "$RUST_TARGET")
+    (cd "$PROJECT_DIR" && cargo build -p elephc-xml -p elephc-phar -p elephc-crypto --target "$RUST_TARGET")
 fi
 BRIDGE_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_xml.a"
 PHAR_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_phar.a"
+# The program can call builtins by a run-time name, so it carries the callable wrapper of
+# crypt(), which references `elephc_crypto`; the compiler's own link plan names that bridge.
+CRYPTO_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_crypto.a"
 test -s "$BRIDGE_ARCHIVE"
 test -s "$PHAR_ARCHIVE"
+test -s "$CRYPTO_ARCHIVE"
 
 # Read the pinned package version and recipe from the lock: hardcoding them here silently
 # diverged when the lock moved to recipe 11, leaving this job looking under r9.
@@ -162,6 +168,7 @@ xcrun --sdk "$APPLE_SDK" clang \
   "$WORK_DIR/libmain.a" \
   "$BRIDGE_ARCHIVE" \
   "$PHAR_ARCHIVE" \
+  "$CRYPTO_ARCHIVE" \
   "$SHIM_ARCHIVE" \
   "$LIBXML2_ARCHIVE" \
   -liconv \

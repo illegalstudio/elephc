@@ -165,6 +165,7 @@ pub(crate) static CLASSES: &[ClassContract] = &[
     class!("DateUnknownException", "dateunknownexception", Class, Date, CheckerInjected, extension: true),
     class!("DelayedTargetValidation", "delayedtargetvalidation", Class, Core, Prelude, since: Php85),
     class!("Deprecated", "deprecated", Class, Core, Prelude, since: Php84),
+    class!("Directory", "directory", Class, Standard, CheckerInjected, cloneable: false, no_dynamic: true, not_serializable: true),
     class!("DirectoryIterator", "directoryiterator", Class, Spl, CheckerInjected),
     class!("DivisionByZeroError", "divisionbyzeroerror", Class, Core, CheckerInjected),
     class!("DomainException", "domainexception", Class, Spl, CheckerInjected),

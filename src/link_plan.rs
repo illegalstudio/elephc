@@ -10,7 +10,8 @@
 //! - Exact managed archives remain compatible with Elephc's preferred static Linux link.
 //! - Named libraries and bridge archives conservatively select dynamic Linux linking.
 //! - Item order is preserved because static archive order affects symbol resolution.
-//! - Embedded Rust bridge dependencies replace duplicate standalone archive inputs.
+//! - Embedded Rust bridge dependencies replace duplicate standalone archive inputs, and
+//!   `library_provides_bridge()` lets code generation count them as linked.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -19,6 +20,17 @@ const EMBEDDED_BRIDGE_RELATIONSHIPS: &[(&str, &[&str])] = &[(
     "elephc_magician",
     &["elephc_crypto", "elephc_iconv", "elephc_phar"],
 )];
+
+/// Reports whether linking `library` provides the C exports of the bridge `bridge`: the
+/// library is that bridge, or a staticlib that embeds it, as Magician embeds crypto, iconv
+/// and phar. Code generation reads this before naming a bridge entry point that only a
+/// linked archive resolves.
+pub fn library_provides_bridge(library: &str, bridge: &str) -> bool {
+    library == bridge
+        || EMBEDDED_BRIDGE_RELATIONSHIPS
+            .iter()
+            .any(|(container, embedded)| *container == library && embedded.contains(&bridge))
+}
 
 /// Identifies which compiler surface contributed a linker input.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -418,5 +430,16 @@ mod tests {
         ]);
 
         assert_eq!(plan.without_redundant_embedded_bridges(), plan);
+    }
+
+    /// Verifies a bridge is provided by its own archive and by Magician, which embeds it, but
+    /// not by an unrelated bridge, nor does an embedded bridge provide its container.
+    #[test]
+    fn embedding_staticlib_provides_its_bridges() {
+        assert!(library_provides_bridge("elephc_crypto", "elephc_crypto"));
+        assert!(library_provides_bridge("elephc_magician", "elephc_crypto"));
+        assert!(library_provides_bridge("elephc_magician", "elephc_phar"));
+        assert!(!library_provides_bridge("elephc_tls", "elephc_crypto"));
+        assert!(!library_provides_bridge("elephc_crypto", "elephc_magician"));
     }
 }

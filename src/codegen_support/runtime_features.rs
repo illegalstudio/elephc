@@ -103,7 +103,7 @@ pub struct RuntimeFeatures {
     /// PHP 8.0 registers the four PostgreSQL resource type names.
     pub pgsql_legacy_resources: bool,
     /// True when the program can hold an `opendir()` directory resource, i.e. when its EIR calls
-    /// `RuntimeFnId::Opendir` — the only producer of resource kind 4.
+    /// `RuntimeFnId::Opendir` or `RuntimeFnId::Dir`, the only producers of resource kind 4.
     ///
     /// Scope cleanup releases such a handle through `__rt_closedir`, whose two paths (libc `DIR*`
     /// and the `glob://` handle minted by `__rt_opendir_glob`) between them imported `closedir`,

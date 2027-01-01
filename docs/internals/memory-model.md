@@ -1712,8 +1712,9 @@ the allocator hot paths, heap-debug output and GC statistics never see foreign b
   (an FFI `CData`) stays charged until it is freed.
 
 Charged today: FFI `CData` storage and the buffers sized by C types, the FTP directory listing,
-`pg_lo_read`, the `hash_pbkdf2()` / `mhash_keygen_s2k()` outputs (compiled and `eval`), and the
-highlight scan of `highlight_string()`, `highlight_file()`, `show_source()` and
+`pg_lo_read`, the `hash_pbkdf2()` / `mhash_keygen_s2k()` outputs (compiled and `eval`), the
+password-sized P and S sequences of `crypt()`'s SHA-256 and SHA-512 schemes (compiled and `eval`),
+and the highlight scan of `highlight_string()`, `highlight_file()`, `show_source()` and
 `php_strip_whitespace()` (the tokenizer bridge and Magician's scan for `eval`). The chopper
 links no host, so its scan takes the charge function as a `ChargeFn`; a `ScanBudget` charges the
 scanner's token, error and warning lists before they grow, in chunks of at least 64 KiB, and
@@ -2014,6 +2015,7 @@ The runtime data layer is split into fixed shared data, user-program data, and d
 - `_rt_tempnam_*` - `tempnam()` notice and error texts, the `/tmp` fallback directory, and path fragments
 - `_std_streams_marked`, `_fd_slot_sink` - the once flag that marks descriptors 0-2 as `php://` streams, and the scratch entry per-descriptor tables return for synthetic fds
 - `_elephc_proc_release_fn` - `elephc_proc_release`'s address, published by `proc_open()` so the shared resource destructor can reap a dropped process without naming the bridge
+- `_directory_class_id` - the class id `__rt_dir` stamps into the `Directory` object it allocates; `-1` when the program cannot reach `Directory`
 - `_ffi_cdata_class_id`, `_ffi_cdata_type_name_offset`, `_ffi_ctype_class_id`, `_ffi_ctype_type_name_offset` - the `FFI\CData`/`FFI\CType` class ids and hidden type-name slot offsets `var_dump()` uses to print `FFI\CData:<C type>`; `(-1, 0)` without FFI
 - `_json_true`, `_json_false`, `_json_null` — JSON keyword strings (4, 5, and 4 bytes) used by `json_encode` for boolean and null values
 - `_json_int_max_str`, `_json_int_min_str` — decimal threshold strings used by `JSON_BIGINT_AS_STRING`
@@ -2038,7 +2040,7 @@ The runtime data layer is split into fixed shared data, user-program data, and d
 - `_zlib_fwrite_fn`, `_zlib_close_fn`, `_bz2_fwrite_fn`, `_bz2_close_fn`, `_iconv_fwrite_fn`, `_iconv_close_fn` — late-bound stream compression and iconv bridge entry points
 - `_zlib_inflate_init2_fn`, `_zlib_inflate_fn`, `_zlib_inflate_end_fn`, `_bz2_decompress_init_fn`, `_bz2_decompress_fn`, `_bz2_decompress_end_fn` — late-bound zlib and bzip2 decoder entry points used by the run-time stream wrappers and read-chain filters (`__rt_stream_inflate`, `__rt_stream_bunzip`)
 - `_elephc_tls_connect_fn`, `_elephc_tls_connect_relaxed_fn`, `_elephc_tls_connect_cafile_fn`, `_elephc_tls_connect_capath_fn`, `_elephc_tls_connect_peer_name_fn`, `_elephc_tls_connect_client_cert_fn`, `_elephc_tls_attach_fd_fn`, `_elephc_tls_attach_fd_client_cert_fn`, `_elephc_tls_read_fn`, `_elephc_tls_write_fn`, `_elephc_tls_close_fn` — late-bound TLS session entry points
-- `_elephc_crypto_hash_fn`, `_elephc_crypto_hmac_fn`, `_elephc_crypto_init_fn`, `_elephc_crypto_update_fn`, `_elephc_crypto_final_fn`, `_elephc_crypto_clone_fn`, `_elephc_crypto_free_fn`, `_elephc_crypto_is_finalized_fn`, `_elephc_openssl_cipher_iv_length_fn`, `_elephc_openssl_cipher_methods_fn`, `_elephc_openssl_encrypt_fn`, `_elephc_openssl_decrypt_fn` — late-bound hashing, incremental-context, and OpenSSL-compatible symmetric-crypto entry points
+- `_elephc_crypto_hash_fn`, `_elephc_crypto_hmac_fn`, `_elephc_crypto_init_fn`, `_elephc_crypto_update_fn`, `_elephc_crypto_final_fn`, `_elephc_crypto_clone_fn`, `_elephc_crypto_free_fn`, `_elephc_crypto_is_finalized_fn`, `_elephc_crypto_crypt_fn`, `_elephc_openssl_cipher_iv_length_fn`, `_elephc_openssl_cipher_methods_fn`, `_elephc_openssl_encrypt_fn`, `_elephc_openssl_decrypt_fn` — late-bound hashing, incremental-context, `crypt()`, and OpenSSL-compatible symmetric-crypto entry points
 - `_elephc_bcmath_add_fn`, `_elephc_bcmath_sub_fn`, `_elephc_bcmath_mul_fn`, `_elephc_bcmath_div_fn`, `_elephc_bcmath_mod_fn`, `_elephc_bcmath_divmod_fn`, `_elephc_bcmath_pow_fn`, `_elephc_bcmath_powmod_fn`, `_elephc_bcmath_sqrt_fn`, `_elephc_bcmath_comp_fn`, `_elephc_bcmath_ceil_fn`, `_elephc_bcmath_floor_fn`, `_elephc_bcmath_round_fn`, `_elephc_bcmath_get_scale_fn`, `_elephc_bcmath_set_scale_fn`, `_elephc_bcmath_last_error_fn`, `_elephc_bcmath_free_fn` — late-bound decimal bridge entry points shared by arithmetic lowering and error/result marshalling
 - `_elephc_iconv_call_fn`, `_elephc_iconv_release_fn`, and `_elephc_curl_*_fn`: late-bound character-set conversion and curl easy, multi, share, callback, and multipart bridge entry points
 - enum-case `.comm` symbols produced via `enum_case_symbol(...)` — one 8-byte singleton storage slot per declared enum case
@@ -2085,14 +2087,16 @@ borrowed pointers rather than a second copy of the runtime heap.
 | `_stream_error_code`, `_stream_error_tls`, `_stream_close_silent` | 8 bytes each | Stream error state and silent-close flag |
 | `_stream_empty_error` | 1 byte | Empty stream-error string storage |
 | `_php_exit_hook`, `_uncaught_report_mode` | 8 bytes each | Hosted-extension shutdown callback and uncaught `__debugInfo()` report mode |
-| `_assert_values`, `_assert_texts`, `_assert_bindings` | 48, 96 and 64 bytes | The six assertion directives (`zend.assertions`, then the five `assert.*` ones): the value each parses to, a 16-byte owned-text slot per directive (a zero pointer means "never modified"), and the two 32-byte `assert.callback` bindings (current and startup) |
+| `_assert_values`, `_assert_texts`, `_assert_bindings` | 48, 96 and 96 bytes | The six assertion directives (`zend.assertions`, then the five `assert.*` ones): the value each parses to, a 16-byte owned-text slot per directive (a zero pointer means "never modified"), and the three 32-byte `assert.callback` bindings: the current one, the startup one, and the one a failed `assert()` resolves in its caller's scope, which is dropped once the callback returned |
 | `_assert_callback`, `_assert_callback_pending`, `_assert_deferred_throw` | 8 bytes each | The installed `assert.callback` as an owned `Mixed` cell, the flag telling that it changed since it was bound, and an exception an error handler threw for its deprecation, held until the new callback is bound |
 | `_rt_tick_head`, `_rt_tick_tail`, `_rt_tick_count` | 8 bytes each | The `register_tick_function()` list (40-byte raw heap entries) and the program-wide `declare(ticks=N)` counter |
 | `_time_limit_ptr`, `_time_limit_len`, `_time_limit_seconds`, `_time_limit_mode` | 8 bytes each | Owned `max_execution_time` text once the program changed it, the armed seconds the fatal error reports, and the timer selection (0 none, 1 `ITIMER_PROF`, 2 `ITIMER_VIRTUAL`) |
 | `_include_path_ptr`, `_include_path_len` | 8 bytes each | Owned copy of `include_path` once the program changed it; a zero pointer means the startup value is live |
 | `_rt_getopt_optind` | 8 bytes | The argument index `getopt()` stopped at, read by the lowering for `$rest_index` |
+| `_rt_getopt_deferred_throw`, `_rt_getopt_long_options` | 8 bytes each | What `__rt_getopt` hands its caller, which takes and clears both words right after the call: the first throwable of a long option conversion, and the runtime's own reference to the long options (0 for none) |
 | `_rt_stdout_aborted` | 8 bytes | Set once a stdout write fails for good; the checked write then drops every later byte |
 | `_vd_zval`, `_vd_zref` | 8 bytes each | 1 while `debug_zval_dump()` renders a value, and the owner count of the reference cell holding the next value |
+| `_browscap_state`, `_browscap_env`, `_browscap_headers` | 72, 32 and 24 bytes | `get_browser()`'s state: the table loaded at startup (null while `browscap` is empty), how startup messages are shown, the file name, the startup `HTTP_USER_AGENT`, and the status mode of a library; the empty lookup tables its ini parse reads; and the request header count, name and value accessors a `--web` build publishes |
 | `_web_exit_handler`, `_web_shutdown_phase` | one exception-handler record, 8 bytes | `--web` builds only: the handler record the request prologue pushes so a late `exit()` has a handler to land in, and the flag set while the epilogue runs the shutdown functions |
 
 ### Global variables
@@ -2132,7 +2136,9 @@ Static variables persist their value across calls to the same function. Each sta
 .comm _static_counter_count_init, 8, 3 ; 8-byte init flag (0 = uninitialized)
 ```
 
-The naming pattern is `_static_FUNCNAME_VARNAME`. The init flag ensures the initial value expression is evaluated only on the first call. At function epilogue, variables marked as static are saved back to their BSS storage.
+The naming pattern is `_static_FUNCNAME_VARNAME`. The init flag ensures the initial value expression is evaluated only on the first call. Reads and writes of the variable go directly to its BSS storage.
+
+A static that its function uses as a reference (`$r = &$n`, a by-reference argument or capture, `unset($n)`, …) needs storage that other names can share and that outlives each of them. Its symbol then holds one owning pointer to a managed reference cell with a boxed `Mixed` payload, and the variable is an ordinary local that every call binds to that cell with an owner of its own. `src/types/static_local_references.rs` selects these statics for both the type checker and EIR lowering. Program exit and the web request reset release the symbol's share of the cell.
 
 ### Static properties (`ClassName::$prop`)
 

@@ -144,12 +144,23 @@ fn needs_eir_call_adapter(caller: &FunctionSig, physical: &FunctionSig) -> bool 
         .map(|(index, _)| index).collect::<Vec<_>>();
     let mut source = visible(caller);
     let target = visible(physical);
+    let rewrites_fixed_slot = |retagged: fn(&PhpType, &PhpType) -> bool| {
+        source.iter().zip(&target).any(|(&source, &target)| {
+            caller.variadic.as_deref() != Some(caller.params[source].0.as_str())
+                && !caller.ref_params.get(source).copied().unwrap_or(false)
+                && retagged(&caller.params[source].1, &physical.params[target].1)
+        })
+    };
+    let adds_null_tag = rewrites_fixed_slot(can_tag_param_as_nullable);
+    // Assembly wrappers never forward a source variadic, so boxing beside one needs EIR too.
+    let boxes_fixed_slot = rewrites_fixed_slot(can_box_param_as_mixed);
     if source_variadic {
         if physical.variadic.is_none() || crate::func_args::sig_collects_surplus_args(physical) {
             return false;
         }
         if !added_reference && source.len() == target.len()
             && !has_promoted_variadic_transport(caller, physical, &source, &target)
+            && !adds_null_tag && !boxes_fixed_slot
         {
             return false;
         }
@@ -159,7 +170,20 @@ fn needs_eir_call_adapter(caller: &FunctionSig, physical: &FunctionSig) -> bool 
         return true;
     }
     if target.len() < source.len() { return false; }
-    if target.len() == source.len() && !added_reference { return false; }
+    // A surplus collector starts with the actual argument count only when its signature has
+    // optional parameters. When the implementation is the side that made a parameter optional,
+    // neither the caller's collector nor an empty one carries that count: call it normally.
+    let adds_actual_count = crate::func_args::sig_collects_optional_arg_count(physical)
+        && !crate::func_args::sig_collects_optional_arg_count(caller)
+        && source.iter().zip(&target).any(|(&source, &target)| {
+            let has_default = |sig: &FunctionSig, index: usize| {
+                sig.defaults.get(index).is_some_and(Option::is_some)
+            };
+            has_default(physical, target) && !has_default(caller, source)
+        });
+    if target.len() == source.len() && !added_reference && !adds_actual_count && !adds_null_tag {
+        return false;
+    }
     let prefix = source.iter().zip(&target).all(|(&source, &target)| {
         let source_ref = caller.ref_params.get(source).copied().unwrap_or(false);
         let target_ref = physical.ref_params.get(target).copied().unwrap_or(false);
@@ -171,7 +195,9 @@ fn needs_eir_call_adapter(caller: &FunctionSig, physical: &FunctionSig) -> bool 
             && matches!(target_ty, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed);
         source_ref == target_ref
             && (same_physical_param_abi(source_ty, target_ty)
-                || (!source_ref && (can_box_param_as_mixed(source_ty, target_ty) || transported_variadic)))
+                || (!source_ref && (can_box_param_as_mixed(source_ty, target_ty)
+                    || can_tag_param_as_nullable(source_ty, target_ty)
+                    || transported_variadic)))
     });
     let optional_tail = target.iter().skip(source.len()).all(|&index| {
         physical.defaults.get(index).is_some_and(Option::is_some)
@@ -565,6 +591,12 @@ fn can_box_param_as_mixed(source: &PhpType, target: &PhpType) -> bool {
         && !matches!(source.codegen_repr(), PhpType::Never)
 }
 
+/// Returns whether an `int` parameter widens to the inline two-word `?int` representation.
+/// Only an ordinary EIR call materializes the tag word; the assembly wrappers cannot.
+fn can_tag_param_as_nullable(source: &PhpType, target: &PhpType) -> bool {
+    source.codegen_repr() == PhpType::Int && target.codegen_repr() == PhpType::TaggedScalar
+}
+
 /// Selects the raw instance or static method symbol for the physical ABI.
 fn physical_method_symbol(class_name: &str, method_name: &str, kind: MethodKind) -> String {
     match kind {
@@ -704,7 +736,9 @@ mod tests {
         physical.defaults[0] = Some(crate::parser::ast::Expr::new(
             crate::parser::ast::ExprKind::StringLiteral("default".into()), crate::span::Span::dummy(),
         ));
-        assert!(plan_method_abi(&source, &physical).is_err());
+        // The optional parameter makes the collector start with an actual count the caller's
+        // tail lacks: it must be rebuilt by an ordinary call, never forwarded.
+        assert_eq!(plan_method_abi(&source, &physical), Ok(MethodAbiPlan::OptionalDefaults));
     }
 
     /// Every target forwards an existing collector while boxing fixed values and a void result.
@@ -773,6 +807,51 @@ mod tests {
         assert!(plan_method_abi(&incompatible_tail, &physical).is_err());
         physical.params[0].1 = PhpType::Array(Box::new(PhpType::Str));
         assert!(plan_method_abi(&fixed, &physical).is_err());
+    }
+
+    /// A parameter that became optional needs EIR only when the frame differs: a null tag word,
+    /// or a surplus collector that must start with the actual argument count.
+    #[test]
+    fn planner_routes_newly_optional_parameters_by_frame() {
+        let default = || Some(crate::parser::ast::Expr::new(
+            crate::parser::ast::ExprKind::IntLiteral(3), crate::span::Span::dummy(),
+        ));
+        let source = signature(vec![("x".to_string(), PhpType::Int)], None);
+        let mut physical = source.clone();
+        physical.defaults[0] = default();
+        assert_eq!(plan_method_abi(&source, &physical), Ok(MethodAbiPlan::Direct));
+        physical.params[0].1 = PhpType::TaggedScalar;
+        assert_eq!(plan_method_abi(&source, &physical), Ok(MethodAbiPlan::OptionalDefaults));
+        physical.ref_params[0] = true;
+        assert!(plan_method_abi(&source, &physical).is_err());
+
+        let hidden = crate::func_args::HIDDEN_ARGS_PARAM.to_string();
+        let counting = signature(vec![
+            ("x".to_string(), PhpType::Int),
+            (hidden.clone(), PhpType::Array(Box::new(PhpType::Mixed))),
+        ], Some(hidden));
+        let mut optional_counting = counting.clone();
+        optional_counting.defaults[0] = default();
+        for caller in [&source, &counting] {
+            assert_eq!(plan_method_abi(caller, &optional_counting), Ok(MethodAbiPlan::OptionalDefaults));
+        }
+        assert_eq!(plan_method_abi(&counting, &counting), Ok(MethodAbiPlan::Direct));
+    }
+
+    /// A fixed parameter widened in front of an unchanged source variadic is rebuilt through EIR.
+    #[test]
+    fn planner_routes_widened_parameter_before_source_variadic_to_eir() {
+        let source = signature(vec![
+            ("x".into(), PhpType::Int), ("rest".into(), PhpType::Array(Box::new(PhpType::Int))),
+        ], Some("rest".into()));
+        assert_eq!(plan_method_abi(&source, &source), Ok(MethodAbiPlan::Direct));
+        for widened in [PhpType::TaggedScalar, PhpType::Mixed] {
+            let mut physical = source.clone();
+            physical.params[0].1 = widened;
+            assert_eq!(plan_method_abi(&source, &physical), Ok(MethodAbiPlan::OptionalDefaults));
+            physical.ref_params[0] = true;
+            assert!(plan_method_abi(&source, &physical).is_err());
+        }
     }
 
     /// Extra optional parameters select EIR adaptation without weakening required or reference shapes.

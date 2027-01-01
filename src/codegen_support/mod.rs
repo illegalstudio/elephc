@@ -61,7 +61,8 @@ pub use compilation_context::{
     set_opcache_manifest_len, LinkedStreamReaders,
 };
 pub(crate) use compilation_context::{
-    assertion_startup_diagnostics, startup_assertion_texts, startup_assertion_values,
+    assertion_startup_diagnostics, display_startup_errors_enabled, startup_assertion_texts,
+    startup_assertion_values, startup_browscap, startup_browscap_text, startup_server_variables_enabled,
     startup_highlight_texts, ASSERT_DIRECTIVES, HIGHLIGHT_DIRECTIVES, startup_include_path, startup_max_execution_time, startup_memory_limit_value, startup_time_limit_seconds,
 };
 pub(crate) use declaration_order::{

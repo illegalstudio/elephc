@@ -196,7 +196,13 @@ pub(super) fn lower_positional_spread_args_with_signature(
             args[spread_idx].span,
         );
         if crate::func_args::sig_has_hidden_argc_param(sig) {
-            operands.push(lower_expr(ctx, &actual_count).value);
+            let forwarded = crate::func_args::FORWARDED_ARGC_LOCAL;
+            let count = if ctx.local_slots.contains_key(forwarded) {
+                Expr::new(ExprKind::Variable(forwarded.to_string()), args[spread_idx].span)
+            } else {
+                actual_count.clone()
+            };
+            operands.push(lower_expr(ctx, &count).value);
         }
         let tail = if crate::func_args::sig_collects_optional_arg_count(sig) {
             let tail = positional_spread_tail_expr(
