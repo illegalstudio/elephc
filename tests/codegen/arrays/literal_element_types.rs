@@ -251,3 +251,24 @@ echo render([new Nav(), new Foot()]), "\n";
     );
     assert_eq!(out, "2:<nav>/x<nav>/y<nav>/z|2:<foot>/x<foot>/y<foot>/z|\n");
 }
+
+/// `@expr` in a literal keeps the type of the silenced expression, not the `int` fallback.
+#[test]
+fn test_literal_of_silenced_values_keeps_their_type() {
+    let out = compile_and_run(
+        r#"<?php
+function probe(string $s, float $f): void {
+    $list = [@$s];
+    $keyed = ["k" => @$s];
+    $spread = [...[@$s]];
+    [$first] = [@$s];
+    var_dump($list[0], $keyed["k"], $spread[0], $first, [@$f][0]);
+}
+probe("q", 1.5);
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(1) \"q\"\nstring(1) \"q\"\nstring(1) \"q\"\nstring(1) \"q\"\nfloat(1.5)\n"
+    );
+}
