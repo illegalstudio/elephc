@@ -1063,12 +1063,15 @@ fn test_untyped_call_user_func_targets_accept_traversable_spreads() {
     );
 }
 
-/// Traversable unpack remains limited to descriptor invokers until direct-call lowering owns
-/// the same runtime iterator walk. Scalar sources remain invalid on the descriptor surface.
+/// A direct call unpacks a Traversable too (#2827): the run-time binder walks its iterator.
+/// Scalar sources remain invalid on every unpack surface.
 #[test]
-fn test_descriptor_traversable_spread_does_not_weaken_other_unpack_surfaces() {
-    expect_error(
+fn test_traversable_spread_is_accepted_beside_descriptor_invokers() {
+    expect_no_error(
         "<?php class DescriptorValues implements IteratorAggregate { public function getIterator(): Traversable { yield 5; } } function direct($value): int { return $value; } $values = new DescriptorValues(); echo direct(...$values);",
+    );
+    expect_error(
+        "<?php function direct($value): int { return $value; } echo direct(...1);",
         "Spread operator requires an array",
     );
     expect_error(
