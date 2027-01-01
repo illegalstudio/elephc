@@ -4,7 +4,7 @@
 //! the limit PHP itself would enforce instead of an arbitrary fixed cap.
 //!
 //! Called from:
-//! - `elephc-ffi`, `elephc-ftp`, `elephc-pgsql`, `elephc-crypto`, `elephc-tokenizer` and
+//! - `elephc-ffi`, `elephc-ftp`, `elephc-pgsql`, `elephc-crypto`, `elephc-tokenizer`, `elephc-web` and
 //!   `elephc-magician` around every allocation whose size comes from PHP code or from a peer.
 //!
 //! Key details:

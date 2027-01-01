@@ -185,6 +185,9 @@ pub const PRELOAD_STARTUP_FN: &str = "__elephc_opcache_run_preload";
 /// Optional post-fork application bootstrap and typed request dispatch.
 pub mod application;
 
+/// Background workers and shared snapshots, declared for the programs that name them.
+pub mod runtime_contract;
+
 /// Moves `opcache.preload`'s inlined body out of the per-request handler.
 ///
 /// Under `--web` the top-level body IS the request handler, so the preload's executable
@@ -360,11 +363,14 @@ fn inject_if_web_on_compiler_stack(
     // the declarations it scopes, leaving them in the wrong namespace. A namespaced
     // program — a framework's `App\…` classes, or the PDO prelude's `Pdo\…` ones —
     // is wrapped once the name resolver has flattened its namespaces instead
-    // (`wrap_resolved_catch_all`).
+    // (`wrap_resolved_catch_all`). An import has the same problem: moved into the `try`,
+    // it would no longer precede the functions and classes that use its alias.
     if combined.iter().any(|s| {
         matches!(
             s.kind,
-            StmtKind::NamespaceDecl { .. } | StmtKind::NamespaceBlock { .. }
+            StmtKind::NamespaceDecl { .. }
+                | StmtKind::NamespaceBlock { .. }
+                | StmtKind::UseDecl { .. }
         )
     }) {
         return combined;
