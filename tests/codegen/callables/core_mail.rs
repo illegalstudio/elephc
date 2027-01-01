@@ -265,7 +265,8 @@ bool(true)
 }
 
 /// Verifies the exit statuses that count as a delivery (0 and 75), the warnings for the others and
-/// for a signal, and that the extra parameters reach the command escaped.
+/// for a signal, and that the extra parameters reach the command escaped. `exec`
+/// replaces the shell that runs the command: one that forks it reports the signal as status 137.
 #[test]
 fn test_core_mail_reports_how_the_command_ended() {
     let out = run(
@@ -283,7 +284,7 @@ file_put_contents("cmd.sh", "exit 4");
 var_dump(mail("a", "s", str_repeat("m", 1 << 20)));
 t("cat > /dev/null; printf '%s\n' \"$@\"", "-f a;b `x` \"q $(id)");
 "###,
-        &[("sendmail_path", "sh cmd.sh")],
+        &[("sendmail_path", "exec sh cmd.sh")],
     );
     assert_eq!(out, r###"bool(true)
 bool(true)
