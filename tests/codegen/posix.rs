@@ -1,6 +1,6 @@
 //! Purpose:
 //! End-to-end codegen coverage for the ext/posix builtins served by the PCNTL bridge:
-//! `posix_kill`, `posix_isatty`, `posix_geteuid`, `posix_getpgrp`, `posix_getpid`, `posix_get_last_error`,
+//! `posix_kill`, `posix_isatty`, `posix_geteuid`, `posix_getegid`, `posix_getpgrp`, `posix_getpid`, `posix_get_last_error`,
 //! `posix_errno` and `posix_strerror`, natively and inside `eval()`.
 //!
 //! Called from:
@@ -171,6 +171,21 @@ fn test_posix_geteuid_and_getpgrp_report_process_identity() {
         pcntl_waitpid($child, $status);"#,
     );
     assert_eq!(out, "euid|pgrp|leader");
+}
+
+/// Reads the effective group id through native and eval calls without resetting ext/posix errno.
+#[test]
+fn test_posix_getegid_reports_effective_group_id() {
+    let out = compile_and_run(
+        r#"<?php
+        $effective_gid = (int) trim(shell_exec('id -g'));
+        posix_kill(2147483647, 0);
+        echo \PoSiX_GeTeGiD() === $effective_gid ? 'effective' : 'wrong';
+        echo '|', eval('return posix_getegid();') === $effective_gid ? 'eval' : 'wrong';
+        echo '|', function_exists('posix_getegid') && call_user_func('posix_getegid') === $effective_gid ? 'callable' : 'missing';
+        echo '|', posix_get_last_error();"#,
+    );
+    assert_eq!(out, "effective|eval|callable|3");
 }
 
 /// Reads the process id through direct, case-insensitive and eval calls, including after fork.
