@@ -1484,14 +1484,15 @@ fn parse_property_hooks(
             }
         }
 
-        // Optional set-hook parameter list: `set(Type $value)` (the type is accepted but the
-        // property type governs); the default parameter name is `$value`.
+        // Optional set-hook parameter list: `set(Type $value)`; the default parameter name is
+        // `$value`. A declared type may be WIDER than the property's (PHP checks a write
+        // against it, `set(mixed $value)` included); without one the property type governs.
         let mut set_param = "value".to_string();
-        let mut set_param_type = None;
+        let mut set_type = None;
         if is_set && matches!(tokens.get(*pos).map(|(t, _)| t), Some(Token::LParen)) {
             *pos += 1;
             if looks_like_typed_param(tokens, *pos) {
-                set_param_type = Some(parse_type_expr(tokens, pos, hook_span)?);
+                set_type = Some(parse_type_expr(tokens, pos, hook_span)?);
             } else if crate::syntax::parser::runtime_fragment() && prop_type.is_some() {
                 return Err(CompileError::runtime_unsupported(hook_span, "Typed property requires a typed set hook parameter"));
             }
@@ -1606,7 +1607,7 @@ fn parse_property_hooks(
                     has_body: true,
                     params: vec![(
                         set_param,
-                        if runtime_fragment { set_param_type } else { prop_type.cloned() },
+                        if runtime_fragment { set_type } else { prop_type.cloned() },
                         None,
                         false,
                     )],

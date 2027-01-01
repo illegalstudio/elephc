@@ -269,7 +269,7 @@ $targetXPathXml->registerXPathNamespace('q', 'urn:p');
 $targetXPathClone = clone $targetXPathXml;
 echo count($targetXPathClone->xpath('//p:c'));
 class TargetXmlSaveDocument extends DOMDocument {
-    public function saveXML(mixed $node = null, int $options = 0): string { return parent::saveXML($node, $options); }
+    public function saveXML(mixed $node = null, int $options = 0): string|false { return parent::saveXML($node, $options); }
 }
 $saveDocument = new TargetXmlSaveDocument();
 $saveDocument->loadHTML('<html><body>target</body></html>');
@@ -492,6 +492,15 @@ echo $doc->saveXML();
             if module.data.strings.get(id.as_raw() as usize).is_some_and(|name| name == "__elephc_dom_nodes"))),
         "{target}: cache insertion must not use the stdClass-only mixed property fallback");
     let arithmetic_caller = module.functions.iter().find(|function| function.name == "xmlMixedArithmetic")
+        .expect("mixed arithmetic caller must exist");
+    // The DOM identity cache: a node wrapper is remembered through a WeakReference whose own
+    // object handle goes back to the pool, so wrappers die like php-src's and ids stay php's.
+    let cache_assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
+    assert!(cache_assembly.contains(&crate::names::static_method_symbol("__ElephcDOM", "remember")),
+        "{target}: the DOM identity cache helper must be emitted");
+    assert!(cache_assembly.contains("__rt_object_handle_release"),
+        "{target}: the cache's weak reference must release its object handle");
+    let arithmetic = module.functions.iter().find(|function| function.name == "xmlMixedArithmetic")
         .expect("mixed arithmetic fixture must remain reachable");
     let arithmetic = module.functions.iter().find(|function| function.name == "__eir_boxed_operator@add")
         .expect("mixed arithmetic must retain its shared dispatch graph");

@@ -58,7 +58,8 @@ fn xml_functions() -> &'static [&'static str] {
     })
 }
 
-/// The XMLParser, XMLWriter, SimpleXMLElement, and SimpleXMLIterator catalog classes.
+/// The XMLParser, XMLWriter, SimpleXMLElement, SimpleXMLIterator, and LibXMLError catalog
+/// classes.
 fn xml_classes() -> &'static [&'static str] {
     static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
@@ -72,6 +73,9 @@ fn xml_classes() -> &'static [&'static str] {
         names.extend_from_slice(crate::types::builtin_classes::class_names_in_module(
             elephc_builtin_contract::PhpModule::Simplexml,
         ));
+        names.extend_from_slice(crate::types::builtin_classes::class_names_in_module(
+            elephc_builtin_contract::PhpModule::Libxml,
+        ));
         names
     })
 }
@@ -81,6 +85,11 @@ fn xml_classes() -> &'static [&'static str] {
 /// name-resolution phase; an invalid program does not need speculative bridge injection.
 pub(super) fn program_uses_xml(program: &[Stmt]) -> bool {
     let dom_available = crate::dom_html_prelude::program_uses_dom_html(program);
+    // Every DOM class is backed by the libxml2 bridge (and reports parse warnings through the
+    // SimpleXML diagnostics channel), so any DOM use needs the xml surface.
+    if dom_available {
+        return true;
+    }
     let mut classes = xml_classes().to_vec();
     classes.push("DOMDocument");
     classes.push("DOMNode");
@@ -697,10 +706,14 @@ mod tests {
     /// The catalog names both modules' functions and nothing else.
     #[test]
     fn the_function_set_is_the_catalog() {
-        assert_eq!(xml_functions().len(), 67);
+        assert_eq!(xml_functions().len(), 71);
         assert!(xml_functions().contains(&"xml_parse_into_struct"));
         assert!(xml_functions().contains(&"xmlwriter_flush"));
-        assert_eq!(xml_classes(), &["XMLParser", "XMLWriter", "SimpleXMLElement", "SimpleXMLIterator"]);
+        assert!(xml_functions().contains(&"libxml_use_internal_errors"));
+        assert_eq!(
+            xml_classes(),
+            &["XMLParser", "XMLWriter", "SimpleXMLElement", "SimpleXMLIterator", "LibXMLError"]
+        );
     }
 
     /// Every enumerated function is detected on its own, so a helper that only consumes
@@ -877,7 +890,7 @@ mod tests {
         assert!(!program_uses_xml(&crate::var_export_prelude::var_export_declarations()));
     }
 
-    /// A user loadXML method stays independent of libxml2, including alongside HTML-only DOM use.
+    /// A user loadXML method stays independent of libxml2; only real DOM use brings it in.
     #[test]
     fn ignores_unrelated_load_xml_receivers() {
         for source in [
@@ -922,7 +935,13 @@ mod tests {
             "class Config { function loadXML(): void {} } $doc = new DOMDocument(); while (($doc = new Config()) && $argc) { try { $doc = new DOMDocument(); break; } finally { $doc = new Config(); } } $doc->loadXML();",
             "class Config { function loadXML(): void {} } $doc = new Config(); while ($argc) { try { $doc = new DOMDocument(); continue; } finally { $doc = new Config(); } } $doc->loadXML();",
         ] {
-            assert!(!program_uses_xml(&parse(&format!("<?php {source}"))), "{source}");
+            // The legacy DOM classes are libxml2-backed (as in php), so a program naming the
+            // global `DOMDocument`/`DOMElement` needs the xml surface whatever its user
+            // `loadXML()` does; one without them must stay free of it.
+            let uses_global_dom = source.contains("new DOMDocument()") && !source.starts_with("namespace")
+                || source.contains("\\DOMDocument()")
+                || source.contains("extends DOMElement");
+            assert_eq!(program_uses_xml(&parse(&format!("<?php {source}"))), uses_global_dom, "{source}");
         }
     }
 

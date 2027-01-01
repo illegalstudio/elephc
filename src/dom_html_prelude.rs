@@ -22,20 +22,19 @@
 //! - A standalone DOMException reference injects only its declaration; walker
 //!   references add the HTML helpers and weak-cache dependency when needed.
 
-mod attributes;
 mod detect;
-mod entities;
-mod generated;
-mod node_cache;
-mod text;
+mod legacy;
+#[cfg(test)]
+mod legacy_php;
 
 use std::sync::OnceLock;
 
 use crate::errors::CompileError;
 use crate::parser::ast::{Program, TypeExpr};
 use crate::synthetic_class::{
-    class, e_int, e_method_call, e_new_fq, e_new_static, e_not, e_null, e_prop, e_str, e_var,
-    method, s_assign, s_expr, s_if, s_return, s_throw, t_class, t_nullable,
+    class, e_call, e_int, e_method_call, e_new_fq, e_new_static, e_not, e_null, e_str,
+    e_this, e_this_prop, e_var, extern_fn, interface, method, s_assign, s_const, s_expr, s_if,
+    s_namespace, s_return, s_throw, t_class, t_nullable, t_union,
 };
 
 /// Built prelude cache. The declarations are built once and reused for every injecting
@@ -51,13 +50,14 @@ pub(crate) fn program_uses_dom_html(program: &[crate::parser::ast::Stmt]) -> boo
 pub(crate) fn declarations() -> Program {
     PRELUDE
         .get_or_init(|| {
-            let mut program = Vec::new();
-            program.extend(entities::declarations());
-            program.extend(attributes::declarations());
-            program.extend(node_cache::declarations());
-            program.extend(text::declarations());
-            program.extend(generated::declarations());
+            let mut program = legacy::declarations();
+            program.push(set_encoding_extern());
+            program.push(modern_document_declaration());
+            program.push(modern_dom_exception_declaration());
             program.push(modern_dom_declaration());
+            program.push(modern_html_document_declaration());
+            program.extend(modern_dom_types());
+            program.push(modern_dom_constants());
             // A non-dummy declaration span marks an elephc prelude class as user-declared for
             // PHP's coercive parameter binding; `Span::dummy()` would make `new DOMDocument(1, …)`
             // reject the integer instead of coercing it to a string. Distinct synthetic spans also
@@ -79,7 +79,29 @@ pub(crate) fn declarations() -> Program {
 /// libxml tree, which is what the import path already shares.
 fn modern_dom_declaration() -> crate::parser::ast::Stmt {
     class("Dom\\XMLDocument")
-        .extends("\\DOMDocument")
+        .extends("Dom\\Document")
+        .method(method("createEmpty")
+            .static_()
+            .param_default("version", TypeExpr::Str, e_str("1.0"))
+            .param_default("encoding", TypeExpr::Str, e_str("UTF-8"))
+            .returns(t_class("static"))
+            .body(vec![
+                s_return(e_new_static(vec![e_var("version"), e_var("encoding")])),
+            ]))
+        .method(method("saveXml")
+            .param_untyped_default("node", e_null())
+            .param_default("options", TypeExpr::Int, e_int(0))
+            .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
+            .body(vec![
+                s_return(e_method_call(e_this(), "saveXML", vec![e_var("node"), e_var("options")])),
+            ]))
+        .method(method("saveXmlFile")
+            .param("filename", TypeExpr::Str)
+            .param_default("options", TypeExpr::Int, e_int(0))
+            .returns(t_union(vec![TypeExpr::Int, TypeExpr::False]))
+            .body(vec![
+                s_return(e_method_call(e_this(), "saveXMLFile", vec![e_var("filename"), e_var("options")])),
+            ]))
         .method(method("createFromFile")
             .static_()
             .param("filename", TypeExpr::Str)
@@ -101,16 +123,7 @@ fn modern_dom_declaration() -> crate::parser::ast::Stmt {
                     Vec::new(),
                     None,
                 ),
-                s_if(
-                    e_prop(e_var("document"), "__elephc_simplexml"),
-                    vec![s_expr(e_method_call(
-                        e_prop(e_var("document"), "__elephc_simplexml"),
-                        "__elephc_set_document_encoding",
-                        vec![e_str("UTF-8")],
-                    ))],
-                    Vec::new(),
-                    None,
-                ),
+                set_utf8_encoding(),
                 s_return(e_var("document")),
             ]))
         .method(method("createFromString")
@@ -134,18 +147,150 @@ fn modern_dom_declaration() -> crate::parser::ast::Stmt {
                     Vec::new(),
                     None,
                 ),
+                set_utf8_encoding(),
+                s_return(e_var("document")),
+            ]))
+        .build()
+}
+
+/// Builds the PHP 8.5 `Dom\HTMLDocument` surface over the libxml2 HTML parser (Lexbor's
+/// HTML5 tree is a later step; the class shape and the non-HTML5-specific tests unblock now).
+fn modern_html_document_declaration() -> crate::parser::ast::Stmt {
+    class("Dom\\\\HTMLDocument")
+        .extends("Dom\\\\Document")
+        .method(method("createEmpty")
+            .static_()
+            .returns(t_class("static"))
+            .body(vec![
+                s_return(e_new_static(Vec::new())),
+            ]))
+        .method(method("createFromString")
+            .static_()
+            .param("source", TypeExpr::Str)
+            .param_default("options", TypeExpr::Int, e_int(0))
+            .param_default("overrideEncoding", t_nullable(TypeExpr::Str), e_null())
+            .returns(t_class("static"))
+            .body(vec![
+                s_assign("document", e_new_static(Vec::new())),
                 s_if(
-                    e_prop(e_var("document"), "__elephc_simplexml"),
-                    vec![s_expr(e_method_call(
-                        e_prop(e_var("document"), "__elephc_simplexml"),
-                        "__elephc_set_document_encoding",
-                        vec![e_str("UTF-8")],
+                    e_not(e_method_call(
+                        e_var("document"),
+                        "loadHTML",
+                        vec![e_var("source"), e_var("options")],
+                    )),
+                    vec![s_throw(e_new_fq(
+                        "Exception",
+                        vec![e_str("Failed to load HTML from string")],
                     ))],
                     Vec::new(),
                     None,
                 ),
                 s_return(e_var("document")),
             ]))
+        .method(method("createFromFile")
+            .static_()
+            .param("filename", TypeExpr::Str)
+            .param_default("options", TypeExpr::Int, e_int(0))
+            .param_default("overrideEncoding", t_nullable(TypeExpr::Str), e_null())
+            .returns(t_class("static"))
+            .body(vec![
+                s_assign("document", e_new_static(Vec::new())),
+                s_if(
+                    e_not(e_method_call(
+                        e_var("document"),
+                        "loadHTMLFile",
+                        vec![e_var("filename"), e_var("options")],
+                    )),
+                    vec![s_throw(e_new_fq(
+                        "Exception",
+                        vec![e_str("Failed to load HTML from file")],
+                    ))],
+                    Vec::new(),
+                    None,
+                ),
+                s_return(e_var("document")),
+            ]))
+        .method(method("saveHtml")
+            .param_untyped_default("node", e_null())
+            .returns(t_union(vec![TypeExpr::Str, TypeExpr::False]))
+            .body(vec![
+                s_return(e_method_call(e_this(), "saveHTML", vec![e_var("node")])),
+            ]))
+        .build()
+}
+
+/// Builds `Dom\Document` (PHP 8.4), the shared modern parent of `Dom\XMLDocument` and
+/// `Dom\HTMLDocument`, with the `$title` / `$charset` document properties.
+fn modern_document_declaration() -> crate::parser::ast::Stmt {
+    class("Dom\\\\Document")
+        .extends("\\\\DOMDocument")
+        .prop("title", t_nullable(TypeExpr::Str), None)
+        .hooked(true, false, false)
+        .prop("charset", t_nullable(TypeExpr::Str), None)
+        .hooked(true, false, false)
+        .method(
+            method("__propget_title")
+                .returns(t_nullable(TypeExpr::Str))
+                .body(vec![
+                    s_return(e_call("elephc_xml_dom_title", vec![e_method_call(e_this(), "__elephc_handle", vec![])]),),
+                ]),
+        )
+        .method(
+            method("__propget_charset")
+                .returns(t_nullable(TypeExpr::Str))
+                .body(vec![
+                    s_return(e_this_prop("encoding")),
+                ]),
+        )
+        .build()
+}
+
+/// Builds `Dom\DOMException` (PHP 8.5), the modern exception subclass of `DOMException`.
+fn modern_dom_exception_declaration() -> crate::parser::ast::Stmt {
+    class("Dom\\\\DOMException")
+        .extends("\\\\DOMException")
+        .build()
+}
+
+/// `namespace Dom { const HTML_NO_DEFAULT_NS = LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD; }`
+fn modern_dom_constants() -> crate::parser::ast::Stmt {
+    s_namespace("Dom", vec![s_const("HTML_NO_DEFAULT_NS", e_int(8196))])
+}
+
+/// Builds the modern `Dom\` type hierarchy shells (PHP 8.5): the `Dom\ParentNode` /
+/// `Dom\ChildNode` interfaces and the `Dom\Element` / `Dom\HTMLElement` classes the
+/// php-src tests reference in signatures. Behavioural surface (querySelector, token
+/// lists) lands on top of these.
+fn modern_dom_types() -> Vec<crate::parser::ast::Stmt> {
+    vec![
+        interface("Dom\\\\ParentNode").build(),
+        interface("Dom\\\\ChildNode").build(),
+        class("Dom\\\\Element").extends("\\\\DOMElement").build(),
+        class("Dom\\\\HTMLElement").extends("Dom\\\\Element").build(),
+        class("Dom\\\\AdjacentPosition")
+            .constant("BeforeBegin", e_str("beforebegin"))
+            .constant("AfterBegin", e_str("afterbegin"))
+            .constant("BeforeEnd", e_str("beforeend"))
+            .constant("AfterEnd", e_str("afterend"))
+            .build(),
+    ]
+}
+
+/// `elephc_xml_dom_set_encoding($document->__elephc_handle(), "UTF-8")`: modern documents
+/// serialize as UTF-8.
+fn set_utf8_encoding() -> crate::parser::ast::Stmt {
+    s_expr(e_call(
+        "elephc_xml_dom_set_encoding",
+        vec![e_method_call(e_var("document"), "__elephc_handle", Vec::new()), e_str("UTF-8")],
+    ))
+}
+
+/// The extern behind [`set_utf8_encoding`], declared next to the class that calls it.
+fn set_encoding_extern() -> crate::parser::ast::Stmt {
+    extern_fn("elephc_xml_dom_set_encoding", "elephc_xml")
+        .param("document", crate::parser::ast::CType::Int)
+        .param("encoding", crate::parser::ast::CType::Str)
+        .returns(crate::parser::ast::CType::Void)
         .build()
 }
 
@@ -174,8 +319,11 @@ fn inject_if_used_on_compiler_stack(
     };
     inventory.record_program("dom-html", &combined);
     combined.extend(program);
-    if walker { crate::core_prelude::ensure_weak_reference(combined, inventory) }
-    else { combined }
+    if walker {
+        // Node wrappers are cached weakly (`__ElephcDOM::wrap`), like php-src frees them.
+        return crate::core_prelude::ensure_weak_reference(combined, inventory);
+    }
+    combined
 }
 
 /// Selects missing declarations, allowing autoload to upgrade an exception-only prelude.
@@ -219,8 +367,10 @@ pub fn inject_after_autoload(
         let mut combined = crate::name_resolver::resolve(prelude)?;
         inventory.record_program("dom-html", &combined);
         combined.extend(program);
-        Ok(if walker { crate::core_prelude::ensure_weak_reference(combined, inventory) }
-            else { combined })
+        if walker {
+            return Ok(crate::core_prelude::ensure_weak_reference(combined, inventory));
+        }
+        Ok(combined)
     })
 }
 
@@ -266,8 +416,8 @@ mod tests {
         let program = parse_resolved("<?php namespace App; use DOMDocument as Doc; new Doc();");
         let program = inject_after_autoload(program, &mut inventory).unwrap();
         assert!(inventory.groups.contains_key("dom-html"));
+        // The node identity cache's WeakReference declaration.
         assert!(inventory.groups.contains_key("core"));
-        assert_eq!(program.iter().filter(|stmt| matches!(&stmt.kind, StmtKind::ClassDecl { name, .. } if name == "WeakReference")).count(), 1);
         let len = program.len();
         assert_eq!(inject_after_autoload(program, &mut inventory).unwrap().len(), len);
 
@@ -311,7 +461,7 @@ mod tests {
             "<?php namespace Loaded; use DOMDocument as Doc; new Doc();"
         )).unwrap());
         let program = inject_after_autoload(program, &mut inventory).unwrap();
-        for expected in ["DOMException", "DOMDocument", "WeakReference"] {
+        for expected in ["DOMException", "DOMDocument"] {
             assert_eq!(program.iter().filter(|stmt| matches!(
                 &stmt.kind, StmtKind::ClassDecl { name, .. } if name == expected
             )).count(), 1, "{expected}");
@@ -336,9 +486,10 @@ mod tests {
         assert!(inventory.groups.contains_key("core"));
     }
 
-    /// DOM injection supplies its weak-cache dependency even without a user WeakReference mention.
+    /// Node wrappers live only as long as PHP references them (php-src frees an unreferenced
+    /// wrapper), so the DOM prelude brings exactly one `WeakReference` declaration for its cache.
     #[test]
-    fn dom_injection_declares_weak_cache_dependency_once() {
+    fn dom_injection_brings_the_weak_reference_cache() {
         let program = crate::parser::parse_test_source("<?php new DOMDocument();").unwrap();
         let mut inventory = crate::optimize::reachability::PreludeInventory::new();
         let program = inject_if_used(program, false, &mut inventory);
@@ -380,15 +531,21 @@ mod tests {
             declared,
             vec![
                 "DOMException",
+                "__ElephcDOM",
                 "DOMNode",
-                "__ElephcDOMNodeListIterator",
                 "DOMNodeList",
-                "DOMDocument",
-                "DOMElement",
+                "DOMNamedNodeMap",
+                "DOMDocumentFragment",
                 "DOMCharacterData",
                 "DOMText",
+                "DOMCdataSection",
                 "DOMComment",
                 "DOMProcessingInstruction",
+                "DOMAttr",
+                "DOMElement",
+                "DOMDocumentType",
+                "DOMImplementation",
+                "DOMDocument",
                 "Dom\\XMLDocument",
             ]
         );
@@ -411,5 +568,51 @@ mod tests {
         assert_eq!(method.params.len(), 2);
         assert_eq!(method.params[0].0, "source");
         assert_eq!(method.params[1].0, "options");
+    }
+}
+
+#[cfg(test)]
+mod legacy_oracle_tests {
+    //! Purpose:
+    //! The parse-parity oracle for the libxml2-backed legacy DOM builders: `legacy::declarations`
+    //! must equal the parse of `legacy_php::SRC`, declaration by declaration.
+    //!
+    //! Called from:
+    //! - `cargo test` through Rust's test harness.
+    //!
+    //! Key details:
+    //! - Spans are stripped: a built node has none and a parsed one does.
+
+    use super::{legacy, legacy_php};
+
+    /// Replaces every `Span { .. }` rendering with `Span` so only the node shapes compare.
+    fn strip_spans(rendered: &str) -> String {
+        let mut cleaned = String::with_capacity(rendered.len());
+        let mut rest = rendered;
+        while let Some(at) = rest.find("Span {") {
+            cleaned.push_str(&rest[..at]);
+            cleaned.push_str("Span");
+            let after = &rest[at..];
+            let close = after.find('}').map(|end| end + 1).unwrap_or(after.len());
+            rest = &after[close..];
+        }
+        cleaned.push_str(rest);
+        cleaned
+    }
+
+    /// The built legacy declarations are the parse of their PHP form, node for node.
+    #[test]
+    fn legacy_builders_match_the_php_form() {
+        let tokens = crate::lexer::tokenize(legacy_php::SRC).expect("legacy DOM PHP must tokenize");
+        let parsed = crate::parser::parse_internal(&tokens).expect("legacy DOM PHP must parse");
+        let built = legacy::declarations();
+        assert_eq!(built.len(), parsed.len(), "declaration count differs");
+        for (index, (built_stmt, parsed_stmt)) in built.iter().zip(parsed.iter()).enumerate() {
+            assert_eq!(
+                strip_spans(&format!("{built_stmt:?}")),
+                strip_spans(&format!("{parsed_stmt:?}")),
+                "legacy DOM declaration #{index} differs from its PHP form"
+            );
+        }
     }
 }

@@ -37,12 +37,32 @@ const DOM_HTML_CLASSES: &[&str] = &[
     "DOMDocument",
     "DOMNode",
     "DOMElement",
+    "DOMAttr",
     "DOMText",
+    "DOMCdataSection",
     "DOMComment",
     "DOMProcessingInstruction",
     "DOMCharacterData",
+    "DOMDocumentFragment",
+    "DOMDocumentType",
+    "DOMEntityReference",
+    "DOMImplementation",
+    "DOMNameSpaceNode",
     "DOMNodeList",
+    "DOMNamedNodeMap",
+    "DOMXPath",
+    "Dom\\Document",
+    "Dom\\DOMException",
     "Dom\\XMLDocument",
+    "Dom\\HTMLDocument",
+    "DOM\\HTMLDocument",
+    "Dom\\ParentNode",
+    "Dom\\ChildNode",
+    "Dom\\Element",
+    "Dom\\HTMLElement",
+    "DOM\\ParentNode",
+    "DOM\\Element",
+    "DOM\\Attr",
 ];
 
 /// Returns whether any top-level statement references the Termwind DOM HTML
@@ -272,7 +292,16 @@ fn expr_refs_dom(expr: &Expr) -> bool {
                 || result_target.as_deref().is_some_and(expr_refs_dom)
                 || prelude.iter().any(stmt_refs_dom)
         }
-        ExprKind::FunctionCall { args, .. } => args.iter().any(expr_refs_dom),
+        ExprKind::FunctionCall { name, args, .. } => {
+            // `dom_import_simplexml()` / `Dom\import_simplexml()` return a DOM node, so they
+            // need the walker prelude even when no DOM class is named anywhere else.
+            let imports = matches!(name.parts.as_slice(), [single]
+                if single.eq_ignore_ascii_case("dom_import_simplexml"))
+                || matches!(name.parts.as_slice(), [namespace, function]
+                    if namespace.eq_ignore_ascii_case("Dom")
+                        && function.eq_ignore_ascii_case("import_simplexml"));
+            imports || args.iter().any(expr_refs_dom)
+        }
         ExprKind::ClosureCall { args, .. } => args.iter().any(expr_refs_dom),
         ExprKind::ArrayLiteral(items) => items.iter().any(expr_refs_dom),
         ExprKind::ArrayLiteralAssoc(pairs) => pairs
