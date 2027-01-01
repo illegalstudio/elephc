@@ -102,6 +102,12 @@ reference and returns a managed cell holding a share of it, which the element th
 `DetachGlobalReference` drops the symbol's share when the global is unset, so the
 remaining aliases keep their value.
 
+Every other form that needs the address of a global goes through the same staged alias
+(`stage_global_reference_alias`): a by-reference argument with boxed or class storage, the source of a
+by-reference `foreach`, a `use (&$x)` capture and `$r = &$x` at the top level. A global nothing has
+assigned yet is stored as null first. A raw scalar parameter (`int &$n`) cannot share the boxed cell
+of a global or of one of its elements, so the checker refuses that binding.
+
 Finite string-callable analysis keeps CFG local states sparse. An absent slot
 means unknown; joins retain a finite fact only when both predecessors have it,
 union their names and drop the fact when the finite-name budget is exceeded.

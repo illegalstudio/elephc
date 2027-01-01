@@ -4476,6 +4476,15 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.bind_local_ref_cell_ptr(target, address, PhpType::Mixed, span);
             return;
         }
+        // At the top level the name can be unset or rebound while the alias lives on, so the
+        // alias shares the global's storage instead of borrowing its address.
+        if self.in_main && !self.local_uses_global_storage(target) {
+            if let Some(staged) = self.stage_global_reference_alias(source, span) {
+                self.alias_local_ref_cell(target, &staged, span);
+                self.release_ref_cell_owner(&staged, span);
+                return;
+            }
+        }
         // An existing reference can point into an object property whose payload remains raw.
         // Reboxing that shared cell here would make property reads treat a box as an object.
         let source_repr = self.local_type(source).codegen_repr();

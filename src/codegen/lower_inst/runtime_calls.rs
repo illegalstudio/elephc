@@ -648,12 +648,27 @@ fn lower_unary_string(
 /// that address can never be retained itself. The runtime helper installs a persistent
 /// reference wrapper there when it still holds a plain box, and gives the new cell its own
 /// share of the wrapper.
+///
+/// A global nothing has assigned yet holds a zero word, which no wrapper can carry. PHP creates
+/// the variable as null when a reference binds it, so a boxed null is stored there first.
 fn lower_reference_cell_share_storage(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     let address = expect_operand(inst, 0)?;
-    ctx.load_value_to_reg(address, abi::int_result_reg(ctx.emitter))?;
+    let result = abi::int_result_reg(ctx.emitter);
+    let scratch = abi::symbol_scratch_reg(ctx.emitter);
+    let ready = ctx.next_label("share_storage_ready");
+    ctx.load_value_to_reg(address, result)?;
+    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_load_from_address(ctx.emitter, result, result, 0);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &ready);
+    crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Void);
+    abi::emit_pop_reg(ctx.emitter, scratch);
+    abi::emit_store_to_address(ctx.emitter, result, scratch, 0);
+    abi::emit_push_reg(ctx.emitter, scratch);
+    ctx.emitter.label(&ready);
+    abi::emit_pop_reg(ctx.emitter, result);
     abi::emit_call_label(ctx.emitter, "__rt_reference_cell_retain_mixed");
     store_if_result(ctx, inst)
 }

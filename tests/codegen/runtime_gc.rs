@@ -390,6 +390,8 @@ mod null_array_operands;
 mod static_array_returns;
 #[path = "runtime_gc/global_array_returns.rs"]
 mod global_array_returns;
+#[path = "runtime_gc/global_references.rs"]
+mod global_references;
 #[path = "runtime_gc/loop_object_cursors.rs"]
 mod loop_object_cursors;
 #[path = "runtime_gc/scalar_default_storage.rs"]

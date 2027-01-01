@@ -108,6 +108,10 @@ fn lower_signature_argument(
         let variable = Expr::new(ExprKind::Variable(alias), arg.span);
         return lower_arg_with_signature(ctx, sig, index, &variable);
     }
+    if let Some(alias) = stage_global_reference_argument(ctx, sig, index, arg) {
+        let variable = Expr::new(ExprKind::Variable(alias), arg.span);
+        return lower_arg_with_signature(ctx, sig, index, &variable);
+    }
     if sig.ref_params.get(index).copied().unwrap_or(false)
         && is_native_selection_reference_argument(ctx, arg)
     {
@@ -345,7 +349,10 @@ fn lower_signature_argument(
                 .local_slots
                 .get(name)
                 .is_none_or(|slot| !ctx.slot_is_initialized(*slot));
-            if uninitialized && !ctx.local_uses_global_storage(name) {
+            // A `static` holds what an earlier call stored, which this body has not seen.
+            let stored_elsewhere = ctx.local_uses_global_storage(name)
+                || ctx.local_kinds.get(name) == Some(&LocalKind::StaticLocal);
+            if uninitialized && !stored_elsewhere {
                 let null = crate::ir_lower::expr::scalar_literals::lower_boxed_null(ctx, arg);
                 ctx.store_local(name, null, PhpType::Mixed, Some(arg.span));
                 ctx.promote_local_mixed_ref_cell(name, Some(arg.span));
@@ -386,6 +393,30 @@ fn lower_signature_argument(
     });
     record_pointer_reference_argument(ctx, sig, index, arg);
     coerce_scalar_arg_to_param_storage(ctx, sig, index, lowered, arg).value
+}
+
+/// Binds a program global to a boxed by-reference parameter through an alias of its storage.
+///
+/// A global's value lives in its symbol, so its name has no frame slot to take the address of.
+/// Without the alias the callee received a temporary cell: it could change the array in that cell
+/// in place, but an array it assigned, separated or converted never reached the global. A class
+/// parameter is included, since its callee also reads the object through a boxed cell.
+fn stage_global_reference_argument(
+    ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, arg: &Expr,
+) -> Option<String> {
+    if !sig.ref_params.get(index).copied().unwrap_or(false)
+        || !sig.params.get(index).is_some_and(|(_, ty)| {
+            matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Object(_))
+        })
+    {
+        return None;
+    }
+    let ExprKind::Variable(name) = &ref_argument_place(arg).0.kind else { return None; };
+    let alias = ctx.stage_global_reference_alias(name, Some(arg.span))?;
+    if let Some(owner) = ctx.ref_cell_owner_slot(&alias) {
+        ctx.builder.mark_reference_argument_owner(owner);
+    }
+    Some(alias)
 }
 
 /// Shares the checker's XML selection classification before any argument is evaluated.
@@ -2734,6 +2765,8 @@ fn packed_argument_param_storage(
 ///
 /// Only an unset variable or a concrete non-array value needs the seed; an initialized array
 /// keeps its own storage, and a `mixed`/union local keeps the callee's runtime array check.
+/// The value of a global or `static` lives outside the frame: this body not having stored to it
+/// does not make it unset, and seeding it would discard what another body or call stored.
 pub(super) fn by_ref_array_output_seed_target<'a>(
     ctx: &LoweringContext<'_, '_>,
     sig: &FunctionSig,
@@ -2760,10 +2793,12 @@ pub(super) fn by_ref_array_output_seed_target<'a>(
     let ExprKind::Variable(name) = &place.kind else {
         return None;
     };
-    let slot_initialized = ctx
-        .local_slots
-        .get(name)
-        .is_some_and(|slot| ctx.slot_is_initialized(*slot));
+    let slot_initialized = ctx.local_uses_global_storage(name)
+        || ctx.local_kinds.get(name) == Some(&LocalKind::StaticLocal)
+        || ctx
+            .local_slots
+            .get(name)
+            .is_some_and(|slot| ctx.slot_is_initialized(*slot));
     // `zend_try_array_init()` replaces a `mixed` or union value too. Gate that broader seed
     // on `parse_str()` so a userland `array &$a` parameter keeps its runtime TypeError for a
     // non-array value. `call_description` is the canonical callee during argument lowering.

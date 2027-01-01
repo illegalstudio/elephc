@@ -578,8 +578,13 @@ union when the callee starts, after every argument was evaluated, and anything e
 
 Known gaps against PHP for these nullable by-reference parameters:
 
-- A `global` variable passed by reference to an `array`, `mixed` or nullable parameter does
-  not receive the callee's write: the variable keeps its previous value.
+- A `global` variable passed by reference to an `array`, class, `mixed` or nullable parameter
+  receives the callee's write, as in PHP. When every value the program gives the variable has one
+  type, binding it to a `mixed`, union, `?int`, `?string` or `?array` parameter can still be
+  rejected at compile time. Initializing the variable with `null` avoids this for `mixed` and
+  `?array`.
+- An element of a `global` array passed to an `int`, `float`, `bool` or `string` by-reference
+  parameter is rejected at compile time; declare the parameter as `mixed`.
 - A `static` local passed to `?float &$f` or `?array &$a` is rejected at compile time
   ("requires a variable with mixed/union/nullable storage when passed by reference").
 - A `?Item` property passed to `?Item &$item` is rejected at compile time with the same

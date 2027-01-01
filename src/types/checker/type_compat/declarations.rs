@@ -321,7 +321,11 @@ impl Checker {
         if expected_ty.codegen_repr() != PhpType::Mixed
             && !boxed_object_reference
             && !property_runtime_guard
-            && self.by_ref_argument_uses_mixed_or_hash_storage(&storage_ty, arg, env)?
+            && (self.by_ref_argument_uses_mixed_or_hash_storage(&storage_ty, arg, env)?
+                || (matches!(
+                    expected_ty.codegen_repr(),
+                    PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str | PhpType::TaggedScalar
+                ) && self.is_global_array_element(by_ref_storage_place(arg))))
         {
             let message = if expected_ty.codegen_repr() == PhpType::TaggedScalar {
                 by_ref_storage_recovery(context, expected_ty)
@@ -731,6 +735,22 @@ impl Checker {
             && !self.typed_local_names.contains_key(name)
             && !self.name_is_seeded_program_storage(name)
             && !self.top_level_binding_is_program_global(name)
+    }
+
+    /// Returns whether `place` is an element of a program global.
+    ///
+    /// Globals are stored boxed, so a reference to an element addresses a boxed cell, whatever
+    /// element type the global is known to hold. A raw scalar parameter cannot share that cell.
+    fn is_global_array_element(&self, place: &Expr) -> bool {
+        let ExprKind::ArrayAccess { array, .. } = &place.kind else {
+            return false;
+        };
+        match &array.kind {
+            ExprKind::Variable(name) => {
+                self.active_globals.contains(name) || self.top_level_binding_is_program_global(name)
+            }
+            _ => self.is_global_array_element(array),
+        }
     }
 
     /// Identifies reference arguments whose writable cell stores a canonical boxed Mixed value.

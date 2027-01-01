@@ -197,7 +197,16 @@ pub(super) fn lower_closure_with_context(
     let mut by_value_capture_views = Vec::with_capacity(captures.len());
     for capture in captures {
         let by_ref = capture_refs.iter().any(|name| name == capture);
-        let (captured, php_type) = if capture == "this" && !ctx.local_slots.contains_key("this") {
+        // A program global has no frame slot to promote: the closure captures an alias of the
+        // symbol's storage instead, and the global keeps its own binding.
+        let global_alias = if by_ref {
+            ctx.stage_global_reference_alias(capture, Some(expr.span))
+        } else {
+            None
+        };
+        let (captured, php_type) = if let Some(alias) = &global_alias {
+            (ctx.load_local(alias, Some(expr.span)), PhpType::Mixed)
+        } else if capture == "this" && !ctx.local_slots.contains_key("this") {
             // Top-level closure: no enclosing `$this`. Start with a null receiver
             // that `Closure::bind` overwrites; `Mixed` so members dispatch at
             // runtime against the bound object's class.
@@ -280,17 +289,17 @@ pub(super) fn lower_closure_with_context(
         let immediate = by_ref.then_some(Immediate::I64(1));
         ctx.emit_void(Op::ClosureCapture, vec![captured.value], immediate, Op::ClosureCapture.default_effects(), Some(expr.span));
         if by_ref {
-            ctx.mark_ref_bound_local(capture);
+            if global_alias.is_none() { ctx.mark_ref_bound_local(capture); }
             if ctx.value_is_owning_temporary(captured) { by_value_capture_views.push(captured); }
         } else {
             by_value_capture_views.push(captured);
         }
         captured_values.push(ClosureCapture {
             value: captured.value,
-            by_ref_local: by_ref.then(|| capture.clone()),
+            by_ref_local: by_ref.then(|| global_alias.clone().unwrap_or_else(|| capture.clone())),
         });
         let physical_php_type = if by_ref {
-            ctx.local_reference_payload_type(capture)
+            ctx.local_reference_payload_type(global_alias.as_ref().unwrap_or(capture))
         } else {
             php_type.clone()
         };

@@ -52,6 +52,7 @@ struct GlobalScan {
     names: HashSet<String>,
     writes: HashSet<String>,
     element_writes: HashSet<String>,
+    by_ref_callees: HashSet<String>,
     body: BodyScan,
     dynamic_key: Option<Span>,
 }
@@ -88,11 +89,16 @@ pub(crate) fn collect_global_write_names(statements: &[Stmt]) -> HashSet<String>
 /// Collects the program globals some body writes elements of: through the variable itself, or
 /// possibly through a reference bound to it.
 ///
+/// A variable passed by reference to a user function counts, because the callee can write its
+/// elements. Callees are told apart by name only, since no call has been resolved yet.
+///
 /// A global is stored boxed, so such a write stores a boxed element whatever the array held before.
 /// Every write through `$GLOBALS['name']` counts too: no type check guards the value it stores,
 /// and `$GLOBALS['name'][] = 1` is such a write of a temporary that was appended to.
 pub(crate) fn collect_element_written_globals(statements: &[Stmt]) -> HashSet<String> {
-    let mut scan = GlobalScan::default();
+    let mut declarations = GlobalScan::default();
+    collect_in_body(statements, &mut declarations);
+    let mut scan = GlobalScan { by_ref_callees: declarations.by_ref_callees, ..GlobalScan::default() };
     collect_in_body(statements, &mut scan);
     // The walk's outermost body is the top level, whose variables are the globals themselves.
     let top_level = std::mem::take(&mut scan.body.element_writes);
@@ -157,6 +163,36 @@ fn collect_reference_source(source: &Expr, scan: &mut GlobalScan) {
     }
 }
 
+/// Callee key of a call through a value, which can reach any function, method or closure.
+const ANONYMOUS_CALLEE: &str = "";
+
+/// Returns the key a function or method is recorded under: its last name segment, in lower case.
+fn callee_key(name: &str) -> String {
+    name.rsplit(['\\', ':']).next().unwrap_or(name).to_ascii_lowercase()
+}
+
+/// Records a user function, method or closure that takes a parameter by reference.
+fn collect_by_ref_callee(name: &str, by_ref: bool, scan: &mut GlobalScan) {
+    if by_ref {
+        scan.by_ref_callees.insert(callee_key(name));
+        scan.by_ref_callees.insert(ANONYMOUS_CALLEE.to_string());
+    }
+}
+
+/// Records the arguments of a call whose callee may bind them by reference.
+fn collect_by_ref_arguments(name: &str, args: &[Expr], scan: &mut GlobalScan) {
+    if !scan.by_ref_callees.contains(&callee_key(name)) {
+        return;
+    }
+    for arg in args {
+        let mut place = arg;
+        while let ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) = &place.kind {
+            place = value;
+        }
+        collect_reference_source(place, scan);
+    }
+}
+
 /// Recursively scans statement bodies for `global` declarations.
 fn collect_in_body(statements: &[Stmt], scan: &mut GlobalScan) {
     for stmt in statements {
@@ -211,7 +247,8 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
             collect_in_expr(array, scan);
             collect_in_body(body, scan);
         }
-        StmtKind::FunctionDecl { params, body, .. } => {
+        StmtKind::FunctionDecl { name, params, variadic_by_ref, body, .. } => {
+            collect_by_ref_callee(name, *variadic_by_ref || params.iter().any(|param| param.3), scan);
             for (_, _, default, _) in params {
                 if let Some(default) = default {
                     collect_in_expr(default, scan);
@@ -277,6 +314,8 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         | StmtKind::TraitDecl { methods, .. }
         | StmtKind::EnumDecl { methods, .. } => {
             for method in methods {
+                let by_ref = method.variadic_by_ref || method.params.iter().any(|param| param.3);
+                collect_by_ref_callee(&method.name, by_ref, scan);
                 collect_in_function_body(&method.body, scan);
             }
         }
@@ -431,7 +470,9 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
                 collect_in_expr(arg, scan);
             }
         }
-        ExprKind::Closure { params, body, capture_refs, .. } => {
+        ExprKind::Closure { params, variadic_by_ref, body, capture_refs, .. } => {
+            let by_ref = *variadic_by_ref || params.iter().any(|param| param.3);
+            collect_by_ref_callee(ANONYMOUS_CALLEE, by_ref, scan);
             scan.body.element_writes.extend(capture_refs.iter().cloned());
             for (_, _, default, _) in params {
                 if let Some(default) = default {
@@ -535,15 +576,30 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
                     collect_reference_source(receiver, scan);
                 }
             }
+            collect_by_ref_arguments(name, args, scan);
             for arg in args {
                 collect_in_expr(arg, scan);
             }
         }
-        ExprKind::ClosureCall { args, .. }
-        | ExprKind::NewObject { args, .. }
-        | ExprKind::StaticMethodCall { args, .. }
-        | ExprKind::NewScopedObject { args, .. }
-        | ExprKind::ArrayLiteral(args) => {
+        ExprKind::ClosureCall { args, .. } => {
+            collect_by_ref_arguments(ANONYMOUS_CALLEE, args, scan);
+            for arg in args {
+                collect_in_expr(arg, scan);
+            }
+        }
+        ExprKind::NewObject { args, .. } | ExprKind::NewScopedObject { args, .. } => {
+            collect_by_ref_arguments("__construct", args, scan);
+            for arg in args {
+                collect_in_expr(arg, scan);
+            }
+        }
+        ExprKind::StaticMethodCall { method, args, .. } => {
+            collect_by_ref_arguments(method, args, scan);
+            for arg in args {
+                collect_in_expr(arg, scan);
+            }
+        }
+        ExprKind::ArrayLiteral(args) => {
             for arg in args {
                 collect_in_expr(arg, scan);
             }
@@ -562,7 +618,24 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
             }
         }
         ExprKind::ExprCall { callee, args } => {
+            collect_by_ref_arguments(ANONYMOUS_CALLEE, args, scan);
             collect_in_expr(callee, scan);
+            for arg in args {
+                collect_in_expr(arg, scan);
+            }
+        }
+        ExprKind::MethodCall {
+            object: receiver,
+            method,
+            args,
+        }
+        | ExprKind::NullsafeMethodCall {
+            object: receiver,
+            method,
+            args,
+        } => {
+            collect_by_ref_arguments(method, args, scan);
+            collect_in_expr(receiver, scan);
             for arg in args {
                 collect_in_expr(arg, scan);
             }
@@ -575,17 +648,8 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
             class_name: receiver,
             args,
             ..
-        }
-        | ExprKind::MethodCall {
-            object: receiver,
-            args,
-            ..
-        }
-        | ExprKind::NullsafeMethodCall {
-            object: receiver,
-            args,
-            ..
         } => {
+            collect_by_ref_arguments("__construct", args, scan);
             collect_in_expr(receiver, scan);
             for arg in args {
                 collect_in_expr(arg, scan);
@@ -596,6 +660,7 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
             method,
             args,
         } => {
+            collect_by_ref_arguments(ANONYMOUS_CALLEE, args, scan);
             collect_in_expr(object, scan);
             collect_in_expr(method, scan);
             for arg in args {

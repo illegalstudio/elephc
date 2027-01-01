@@ -583,13 +583,17 @@ fn lower_foreach_selected(
 /// their promoted property cell, native static properties use their process-lifetime symbol
 /// address, and nested elements first promote their parent to hash storage and then retain the
 /// entry's tag-11 cell. Growth through any spelling writes into that same cell, so `IterNext`
-/// always reloads the live table.
+/// always reloads the live table. A program global lives in its symbol rather than in the slot
+/// declared under its name, so the loop goes through an alias that shares the symbol's storage.
 fn prepare_addressable_by_ref_foreach_source(
     ctx: &mut LoweringContext<'_, '_>,
     source: &Expr,
 ) -> Option<Expr> {
     match &source.kind {
-        ExprKind::Variable(_) => Some(source.clone()),
+        ExprKind::Variable(name) => Some(
+            ctx.stage_global_reference_alias(name, Some(source.span))
+                .map_or_else(|| source.clone(), |alias| Expr::new(ExprKind::Variable(alias), source.span)),
+        ),
         ExprKind::PropertyAccess { object, property }
             if crate::ir_lower::expr::by_ref_foreach_property_source_is_addressable(
                 ctx, object, property,

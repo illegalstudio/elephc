@@ -424,7 +424,8 @@ value fits it unchanged (`Checker::type_contains_values`, which does not count P
   (`src/types/checker/boxed_array_returns.rs`).
 - Every global is boxed, so the same applies to a returned `global` array. Any body of the program can
   write its elements: `collect_element_written_globals` in `src/global_decls.rs` collects those names
-  once per program. A global that is only assigned as a whole keeps its element type.
+  once per program, including globals passed to a user function that takes a parameter by reference.
+  A global that is only assigned as a whole keeps its element type.
 - A global that is `null` at the top level reads as `mixed` in the functions that declare it, because
   another body may have stored something else.
 
