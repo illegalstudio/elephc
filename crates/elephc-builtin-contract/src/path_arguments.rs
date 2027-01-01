@@ -107,6 +107,7 @@ const PATH_ARGUMENTS: &[PathArguments] = &[
     entry("chroot", THROW_ARG_0),
     entry("clearstatcache", THROW_ARG_1),
     entry("copy", THROW_ARGS_0_1),
+    entry("dir", THROW_ARG_0),
     entry("disk_free_space", THROW_ARG_0),
     entry("disk_total_space", THROW_ARG_0),
     entry("exec", THROW_ARG_0),

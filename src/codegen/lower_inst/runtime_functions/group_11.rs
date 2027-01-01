@@ -175,6 +175,9 @@ pub(super) fn lower(
         RuntimeFnId::CliGetProcessTitle => Some({
             crate::codegen::lower_inst::builtins::process_title::lower_cli_get_process_title(ctx, inst)
         }),
+        RuntimeFnId::Openlog => Some(crate::codegen::lower_inst::builtins::syslog::lower_openlog(ctx, inst)),
+        RuntimeFnId::Syslog => Some(crate::codegen::lower_inst::builtins::syslog::lower_syslog(ctx, inst)),
+        RuntimeFnId::Closelog => Some(crate::codegen::lower_inst::builtins::syslog::lower_closelog(ctx, inst)),
         RuntimeFnId::Gmdate => Some({
             crate::codegen::lower_inst::builtins::system::lower_gmdate(ctx, inst)
         }),

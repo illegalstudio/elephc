@@ -251,7 +251,7 @@ fn simplexml_counter_rejects_unboxable_storage() {
     for source in [
         "<?php function bump(SimpleXMLElement &$xml): void { $xml++; } $xml = new SimpleXMLElement('<r>2</r>'); bump($xml);",
         "<?php class CounterXml extends SimpleXMLElement {} function bump(CounterXml &$xml): void { --$xml; } $xml = new CounterXml('<r>2</r>'); bump($xml);",
-        "<?php function bump(): void { static $xml; $xml = new SimpleXMLElement('<r>2</r>'); ++$xml; } bump();",
+        "<?php function bump(): void { static $xml = new SimpleXMLElement('<r>2</r>'); ++$xml; } bump();",
     ] {
         expect_xml_error(source, "Copy it into a plain local first");
     }

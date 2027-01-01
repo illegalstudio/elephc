@@ -92,6 +92,15 @@ impl Checker {
                 ),
             ));
         }
+        // php-src throws `Cannot directly construct Directory` before it evaluates the
+        // arguments, and EIR lowering emits that throw alone, so none of them is checked.
+        if self
+            .classes
+            .get(class_name.as_str())
+            .is_some_and(|class| class.is_internal && php_symbol_key(&class_name) == "directory")
+        {
+            return Ok(PhpType::Object(class_name));
+        }
         if class_name == "Fiber" {
             self.validate_fiber_constructor_args(args, expr, env)?;
         }

@@ -776,9 +776,7 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
     drop(codegen_phase);
     let mut runtime_features = ir_module.required_runtime_features;
     if let Ok(output) = &generated_user_asm {
-        runtime_features.handler_state |= output.handler_state;
-        runtime_features.object_clone |= output.object_clone;
-        runtime_features.addcslashes |= output.addcslashes;
+        output.add_runtime_features(&mut runtime_features);
     }
     let user_asm = generated_user_asm.map(|output| output.asm);
     // Generated only when something dereferences it: a runtime object found on disk by its

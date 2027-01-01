@@ -246,6 +246,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_process_info(emitter);
     system::emit_time_sleep(emitter);
     system::emit_process_title(emitter);
+    system::emit_syslog(emitter);
     system::emit_getopt(emitter);
     system::emit_ini_config(emitter);
     system::emit_parse_ini(emitter);

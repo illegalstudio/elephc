@@ -295,8 +295,21 @@ pub(super) fn callback_filter_intrinsic(class_name: &str, method_name: &str) -> 
     }
 }
 
+/// Returns the intrinsic a call on a receiver statically typed `class_name` may use directly.
+///
+/// The intrinsic is the internal class's own implementation. When a user subclass overrides the
+/// method, the receiver may be that subclass, so the caller must dispatch through the vtable.
+pub(super) fn receiver_instance_intrinsic(
+    ctx: &FunctionContext<'_>, class_name: &str, method_name: &str,
+) -> Option<IntrinsicCall> {
+    let intrinsic = runtime_backed_instance_intrinsic(class_name, method_name)?;
+    (!crate::types::builtin_classes::user_subclass_overrides_method(
+        class_name, &php_symbol_key(method_name), &ctx.module.class_infos,
+    )).then_some(intrinsic)
+}
+
 /// Returns a runtime-backed intrinsic for ordinary direct instance-method calls.
-pub(super) fn runtime_backed_instance_intrinsic(class_name: &str, method_name: &str) -> Option<IntrinsicCall> {
+fn runtime_backed_instance_intrinsic(class_name: &str, method_name: &str) -> Option<IntrinsicCall> {
     let intrinsic =
         IntrinsicCall::instance_method(class_name.trim_start_matches('\\'), method_name)?;
     intrinsic.runtime_helper()?;

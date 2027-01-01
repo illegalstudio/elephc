@@ -784,6 +784,7 @@ fn validate_instruction_immediate(
         | ReleaseLocalRefCell | AcquireRefCell
         | ReleaseLocalSlot | ReleaseRawLocalSlot | PushCallOperandOwner | PopCallOperandOwner
         | LoadStaticLocal | StoreStaticLocal | InitStaticLocal | StaticLocalUninitialized
+        | LoadStaticLocalRefCell
         | InvokerRefArg => require_immediate(inst_id, inst, "local slot", |imm| {
             matches!(imm, Imm::LocalSlot(_))
         }),
@@ -1063,6 +1064,7 @@ fn validate_opcode_rules(
         | DetachGlobalReference
         | LoadStaticLocal
         | StaticLocalUninitialized
+        | LoadStaticLocalRefCell
         | LoadStaticProperty
         | LoadStaticPropertyRefCell
         | LoadReflectionStaticProperty

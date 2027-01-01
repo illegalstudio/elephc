@@ -124,6 +124,18 @@ pub(crate) fn lower_body(
 ) {
     ctx.conditional_local_declarations =
         super::integer_local_contracts::conditional_declarations(body);
+    ctx.referenced_static_locals =
+        crate::types::static_local_references::referenced_static_locals(
+            crate::types::static_local_references::KnownCallees {
+                function_ref_params: &|name| {
+                    ctx.functions.get(name).map(|sig| sig.ref_params.as_slice())
+                },
+                classes: ctx.classes,
+            },
+            ctx.by_ref_return,
+            &|name| ctx.has_local_slot(name),
+            body,
+        );
     let checkpoint = ctx.snapshot();
     lower_stmts(ctx, body);
     let scalar_force = loop_carried(ctx);

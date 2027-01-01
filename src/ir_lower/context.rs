@@ -758,6 +758,9 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// Ordinals keep an unset/rebound variable independent from its old storage.
     /// This map fixes storage only; fast arithmetic needs its own numeric-domain proof.
     pub(crate) final_mixed_locals: HashMap<String, HashSet<usize>>,
+    /// `static` locals of this body whose storage is a managed reference cell, found by
+    /// `static_local_references` before the body is lowered and fixed for every replay of it.
+    pub(crate) referenced_static_locals: HashSet<String>,
     /// Explicit integer local declarations whose arithmetic writes are integer sinks.
     pub(crate) integer_local_declarations: HashSet<String>,
     /// Names whose conditional declarations prevent a path-independent integer write contract.
@@ -979,6 +982,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             numeric_closure_sites: HashSet::new(),
             numeric_tracked_locals: HashSet::new(),
             final_mixed_locals: HashMap::new(),
+            referenced_static_locals: HashSet::new(),
             integer_local_declarations: HashSet::new(),
             conditional_local_declarations: HashSet::new(),
             numeric_proof_sealed: false,
@@ -3452,7 +3456,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.store_slot_with_op(slot, value, op, span);
         }
         if !is_ref_bound {
-            self.set_local_type(name, php_type);
+            // A null-initialized static keeps its value boxed in its symbol. Reading it back as
+            // the array just stored would unbox a copy, and an append would edit only that copy.
+            let boxed_static_array = op == Op::StoreStaticLocal
+                && matches!(php_type.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
+                && self.builder.local_php_type(slot).codegen_repr() == PhpType::Mixed;
+            self.set_local_type(name, if boxed_static_array { PhpType::Mixed } else { php_type });
         } else if !self.by_ref_return && self.builder.function().params.iter().any(|parameter|
             parameter.by_ref && parameter.name == name
                 && matches!(parameter.php_type.codegen_repr(), PhpType::Int | PhpType::Bool
@@ -4464,6 +4473,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         {
             self.promote_local_mixed_ref_cell(source, span);
         }
+        self.share_boxed_payload_with_static_alias(target, source, span);
         let source_ty = self.local_type(source);
         // `is_ref_bound_local` is intentionally conservative across lowered
         // branches, so a source marked by a conditional predecessor may still
@@ -4582,6 +4592,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         adopts_cell: bool,
         span: Option<Span>,
     ) {
+        self.refuse_typed_cell_for_static_alias(target, &value_type, span);
         self.clear_static_callable_local(target);
         self.clear_fiber_start_sig(target);
         self.release_replaced_local_before_ref_alias(target, span);
@@ -6608,6 +6619,9 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::TimeSleepUntil
                         | crate::ir::RuntimeFnId::Chroot
                         | crate::ir::RuntimeFnId::CliSetProcessTitle
+                        | crate::ir::RuntimeFnId::Dir
+                        | crate::ir::RuntimeFnId::Openlog
+                        | crate::ir::RuntimeFnId::Syslog
                         | crate::ir::RuntimeFnId::ParseIniString
                         | crate::ir::RuntimeFnId::ParseIniFile
                         | crate::ir::RuntimeFnId::HighlightString

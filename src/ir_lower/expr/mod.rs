@@ -58,6 +58,7 @@ pub(crate) use integer_destinations::{
     narrow_to_typed_local_int,
 };
 pub(crate) use merge_temps::fallback_expr_type;
+pub(in crate::ir_lower) use merge_temps::step_result_type;
 use integer_destinations::lower_expr_for_parameter;
 pub(crate) mod object_operators;
 mod string_concat;

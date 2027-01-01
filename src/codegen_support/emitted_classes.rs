@@ -93,6 +93,10 @@ pub(super) fn collect_emitted_class_names(
     if classes.contains_key("AssertionError") {
         names.insert("AssertionError".to_string());
     }
+    // `__rt_dir` builds the object `dir()` returns from `_directory_class_id`.
+    if classes.contains_key("Directory") {
+        names.insert("Directory".to_string());
+    }
     if spl_surface_is_present(classes) {
         for builtin in [
             "LogicException",
