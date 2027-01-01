@@ -196,6 +196,7 @@ pub(super) fn lower_method_adapter(
         &Default::default(), // checked integer read sites
         &Default::default(), // boxed reference promotions
         &Default::default(), // first-class builtin call types
+        &Default::default(), // synthesized bodies record no associative literal key types
         &Default::default(), // synthesized calls have no written generic arguments
         &Default::default(), // loop storage types
         &Default::default(), // string increment/decrement locals
