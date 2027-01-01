@@ -296,11 +296,13 @@ fn lower_spl_file_info_dynamic_spread(
     let previous_description = ctx
         .call_description
         .replace("SplFileInfo::__construct".to_string());
+    let previous_dispatch = ctx.call_guard_dispatch.replace(super::GuardDispatch::Exact);
     let previous_call_site = ctx.call_site_span.replace(span);
     let sources = [super::scalar_param_guards::GuardSource::Unrecorded];
     let mut ctor_operands =
         coerce_operands_to_params_guarded(ctx, sig, vec![prepared.value], Some(&sources), false);
     ctx.call_description = previous_description;
+    ctx.call_guard_dispatch = previous_dispatch;
     ctx.call_site_span = previous_call_site;
     let bind_intermediates = finish_call_argument_evaluation(ctx, &mut ctor_operands);
     let bind_roots = root_user_call_operands(

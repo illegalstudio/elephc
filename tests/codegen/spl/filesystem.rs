@@ -405,6 +405,35 @@ try {
     );
 }
 
+/// Verifies the spread path type checks `$filename` like the plain call: an array or object
+/// throws `TypeError`, and so does an integer under `strict_types=1`.
+#[test]
+fn test_spl_file_info_unpacked_filename_type_check() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function f(array $args): void {
+    try {
+        echo (new SplFileInfo(...$args))->getPathname(), "\n";
+    } catch (Throwable $e) {
+        echo get_class($e), ": ", $e->getMessage(), "\n";
+    }
+}
+f(["file"]);
+f([[]]);
+f([new stdClass]);
+f([12]);
+"#,
+    );
+    let prefix = "TypeError: SplFileInfo::__construct(): Argument #1 ($filename) must be of type string";
+    assert_eq!(
+        out,
+        format!(
+            "file\n{prefix}, array given\n{prefix}, stdClass given\n{prefix}, int given\n"
+        )
+    );
+}
+
 /// Verifies invalid `SplFileInfo` spread sources throw PHP's `TypeError` before iteration on both
 /// direct and dynamic paths (including when a positional filename is already supplied) while
 /// preserving valid iterable unpacking and temporary lifetimes.
