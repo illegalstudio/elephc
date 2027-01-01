@@ -13,7 +13,7 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::abi;
-use crate::codegen_support::sentinels::{emit_resolve_tagged_scalar_property_tag, JSON_DECLARED_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG};
+use crate::codegen_support::sentinels::{emit_branch_if_null_container, emit_resolve_tagged_scalar_property_tag, JSON_DECLARED_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG};
 
 mod property_presence;
 
@@ -392,16 +392,21 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
 
     emitter.label("__rt_json_obj_val_array");
     emitter.instruction("ldr x0, [sp, #64]");                                   // load the indexed-array pointer payload
+    // An untyped slot whose compile-time type was widened to a container can still hold null
+    // (zero or the in-band sentinel); encode it as JSON null instead of dereferencing it (#3345).
+    emit_branch_if_null_container(emitter, "x0", "x9", "__rt_json_obj_val_null");
     emitter.instruction("bl __rt_json_encode_array_dynamic");                   // encode the array via the dynamic array helper
     emitter.instruction("b __rt_json_obj_val_copy");                            // jump to the shared result copy
 
     emitter.label("__rt_json_obj_val_assoc");
     emitter.instruction("ldr x0, [sp, #64]");                                   // load the associative-array pointer payload
+    emit_branch_if_null_container(emitter, "x0", "x9", "__rt_json_obj_val_null");
     emitter.instruction("bl __rt_json_encode_assoc");                           // encode the hash table as a JSON object
     emitter.instruction("b __rt_json_obj_val_copy");                            // jump to the shared result copy
 
     emitter.label("__rt_json_obj_val_object");
     emitter.instruction("ldr x0, [sp, #64]");                                   // load the nested object pointer payload
+    emit_branch_if_null_container(emitter, "x0", "x9", "__rt_json_obj_val_null");
     emitter.instruction("bl __rt_json_encode_object");                          // recursively encode the nested object
     emitter.instruction("b __rt_json_obj_val_copy");                            // jump to the shared result copy
 
@@ -873,16 +878,21 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_json_obj_val_array_x");
     emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // load the indexed-array pointer payload
+    // An untyped slot whose compile-time type was widened to a container can still hold null
+    // (zero or the in-band sentinel); encode it as JSON null instead of dereferencing it (#3345).
+    emit_branch_if_null_container(emitter, "rax", "r10", "__rt_json_obj_val_null_x");
     emitter.instruction("call __rt_json_encode_array_dynamic");                 // encode the array via the dynamic array helper
     emitter.instruction("jmp __rt_json_obj_val_copy_x");                        // continue in the JSON object encoder control path
 
     emitter.label("__rt_json_obj_val_assoc_x");
     emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // load the associative-array pointer payload
+    emit_branch_if_null_container(emitter, "rax", "r10", "__rt_json_obj_val_null_x");
     emitter.instruction("call __rt_json_encode_assoc");                         // encode the hash table as a JSON object
     emitter.instruction("jmp __rt_json_obj_val_copy_x");                        // continue in the JSON object encoder control path
 
     emitter.label("__rt_json_obj_val_object_x");
     emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // load the nested object pointer payload
+    emit_branch_if_null_container(emitter, "rax", "r10", "__rt_json_obj_val_null_x");
     emitter.instruction("call __rt_json_encode_object");                        // recursively encode the nested object
     emitter.instruction("jmp __rt_json_obj_val_copy_x");                        // continue in the JSON object encoder control path
 
