@@ -267,6 +267,10 @@ pub(super) fn emit_x86_64_numeric(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the boxed round result to Rust
 
     label_c_global(emitter, "__elephc_eval_value_bitwise");
+    emitter.instruction("cmp rdx, 3");                                          // are these the AND, OR or XOR operators?
+    emitter.instruction("jae __elephc_eval_value_shift_x86");                   // shifts always work on integers
+    emitter.instruction("jmp __rt_mixed_bitwise");                              // two strings combine byte by byte, any other pair as integers
+    emitter.label("__elephc_eval_value_shift_x86");
     emitter.instruction("push rbp");                                            // preserve the Rust caller frame pointer across helper calls
     emitter.instruction("mov rbp, rsp");                                        // establish a stable wrapper frame pointer
     emitter.instruction("sub rsp, 32");                                         // reserve slots for right operand, opcode, and left integer
@@ -279,26 +283,11 @@ pub(super) fn emit_x86_64_numeric(emitter: &mut Emitter) {
     emitter.instruction("call __rt_mixed_cast_int");                            // cast the right boxed operand to a PHP integer
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the left integer into the payload register
     emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the eval bitwise opcode for dispatch
-    emitter.instruction("cmp r10, 0");                                          // is this integer bitwise AND?
-    emitter.instruction("je __elephc_eval_value_bitwise_and_x86");              // route opcode 0 to integer AND
-    emitter.instruction("cmp r10, 1");                                          // is this integer bitwise OR?
-    emitter.instruction("je __elephc_eval_value_bitwise_or_x86");               // route opcode 1 to integer OR
-    emitter.instruction("cmp r10, 2");                                          // is this integer bitwise XOR?
-    emitter.instruction("je __elephc_eval_value_bitwise_xor_x86");              // route opcode 2 to integer XOR
     emitter.instruction("cmp r10, 3");                                          // is this integer left shift?
     emitter.instruction("je __elephc_eval_value_bitwise_shl_x86");              // route opcode 3 to integer left shift
     emitter.instruction("cmp r10, 4");                                          // is this integer right shift?
     emitter.instruction("je __elephc_eval_value_bitwise_shr_x86");              // route opcode 4 to integer right shift
     emitter.instruction("jmp __elephc_eval_value_bitwise_null_x86");            // fail closed for unknown bitwise opcodes
-    emitter.label("__elephc_eval_value_bitwise_and_x86");
-    emitter.instruction("and rdi, rax");                                        // compute integer bitwise AND
-    emitter.instruction("jmp __elephc_eval_value_bitwise_box_x86");             // box the integer bitwise result
-    emitter.label("__elephc_eval_value_bitwise_or_x86");
-    emitter.instruction("or rdi, rax");                                         // compute integer bitwise OR
-    emitter.instruction("jmp __elephc_eval_value_bitwise_box_x86");             // box the integer bitwise result
-    emitter.label("__elephc_eval_value_bitwise_xor_x86");
-    emitter.instruction("xor rdi, rax");                                        // compute integer bitwise XOR
-    emitter.instruction("jmp __elephc_eval_value_bitwise_box_x86");             // box the integer bitwise result
     emitter.label("__elephc_eval_value_bitwise_shl_x86");
     emitter.instruction("test rax, rax");                                       // negative shift counts are runtime errors in PHP
     emitter.instruction("js __elephc_eval_value_bitwise_null_x86");             // return null until eval has throwable propagation

@@ -76,9 +76,11 @@ use crate::types::{
     ThrowAccessInfo, TypeEnv,
 };
 
-pub use inference::{infer_expr_type_syntactic, infer_return_type_syntactic};
+pub use inference::{
+    follows_numeric_operand, infer_expr_type_syntactic, infer_return_type_syntactic, raw_int_array_depth,
+};
 pub(crate) use loop_flow::type_may_be_null;
-pub(crate) use loop_storage::{loop_assigned_local_names, loop_null_assigned_local_names};
+pub(crate) use loop_storage::{collect_literal_element_spans, loop_assigned_local_names, loop_null_assigned_local_names};
 pub(crate) use inference::closure_body_uses_this;
 pub(crate) use builtin_types::InterfaceDeclInfo;
 pub(crate) use schema::normalize_signature_default_receivers;

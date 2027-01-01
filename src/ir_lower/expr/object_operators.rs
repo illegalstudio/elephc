@@ -305,13 +305,14 @@ pub(super) fn lower_object_bitnot(
             return None;
         }
     } else {
-        if !can_contain_object(&ty) { return None; }
+        if matches!(value.ir_type, IrType::I64 | IrType::TaggedScalar) { return None; }
+        // Without a class that overloads `~`, the run-time type still picks the integer, string or
+        // `TypeError` form.
         let mut handlers = ctx.classes.keys().filter_map(|name| {
             let class = elephc_builtin_contract::lookup_class(name)?;
             Some((class.name, class.operators?.bit_not?))
         }).collect::<Vec<_>>();
         handlers.sort_unstable(); handlers.dedup();
-        if handlers.is_empty() { return None; }
         return Some(with_bitnot_operand(ctx, value, expr, |ctx, value| {
             lower_dynamic_numeric_cast(ctx, value, PhpType::Mixed, Some(expr.span), &handlers, true)
         }));

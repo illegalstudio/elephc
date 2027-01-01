@@ -250,7 +250,7 @@ runtime include-execution history.
 | Ternaries | Full ternary and short ternary (`?:`). |
 | Match | Strict pattern comparison, comma-separated patterns, lazy result-arm evaluation, and `default`. A miss without `default` is reported as an eval runtime fatal. |
 
-Supported unary operators are `+`, `-`, `!`, and integer bitwise `~`.
+Supported unary operators are `+`, `-`, `!`, and bitwise `~`.
 
 The error-control operator `@` evaluates its operand with only the fatal error
 levels left in `error_reporting()`, as PHP does, so warnings raised by eval code
@@ -293,7 +293,7 @@ Supported binary operators are:
 |---|---|
 | Arithmetic | `+`, `-`, `*`, `**`, `/`, `%` |
 | String | `.` |
-| Integer bitwise and shifts | `&`, `|`, `^`, `<<`, `>>` |
+| Bitwise (byte by byte on two strings) and shifts | `&`, `|`, `^`, `<<`, `>>` |
 | Logical | `&&`, `||`, `and`, `or`, `xor` |
 | Null coalescing | `??` |
 | Equality | `==`, `!=`, `===`, `!==` |

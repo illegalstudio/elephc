@@ -7,7 +7,7 @@
 //! Key details:
 //! - The input is borrowed; no input owner survives a float diagnostic callback.
 //! - Float conversion shares PHP array-key precision and range diagnostics.
-//! - String results are independently boxed and scratch reservations are retired.
+//! - `__rt_str_bit_not` builds the owned string that the result cell takes over.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
@@ -67,30 +67,9 @@ fn emit_aarch64(e: &mut Emitter) {
     abi::emit_call_label(e, "__rt_mixed_from_value");
     e.instruction("b __rt_mixed_bit_not_done");                                 // return the fresh integer box
     e.label("__rt_mixed_bit_not_string");
-    e.instruction("stp x1, x2, [sp]");                                          // preserve the borrowed source slice
-    e.instruction("mov x0, x2");                                                // reserve the original string length
-    abi::emit_call_label(e, "__rt_concat_reserve");
-    e.instruction("str x0, [sp, #16]");                                         // remember the reservation for conditional retirement
-    e.instruction("ldp x9, x10, [sp]");                                         // reload source pointer and length
-    e.instruction("mov x11, x0");                                               // initialize the destination cursor
-    e.label("__rt_mixed_bit_not_bytes");
-    e.instruction("cbz x10, __rt_mixed_bit_not_bytes_done");                    // finish after every byte is complemented
-    e.instruction("ldrb w12, [x9], #1");                                        // read and advance the source cursor
-    e.instruction("mvn w12, w12");                                              // complement the byte without integer string coercion
-    e.instruction("strb w12, [x11], #1");                                       // write and advance the destination cursor
-    e.instruction("sub x10, x10, #1");                                          // count the remaining bytes
-    e.instruction("b __rt_mixed_bit_not_bytes");                                // complement the next source byte
-    e.label("__rt_mixed_bit_not_bytes_done");
-    e.instruction("ldr x1, [sp, #16]");                                         // return the reserved destination pointer
-    e.instruction("ldr x2, [sp, #8]");                                          // return the unchanged byte length
-    abi::emit_call_label(e, "__rt_concat_publish");
-    e.instruction("mov x0, #1");                                                // runtime tag one identifies a byte string
-    abi::emit_call_label(e, "__rt_mixed_from_value");
-    e.instruction("str x0, [sp, #24]");                                         // preserve the independent boxed result
-    e.instruction("ldr x0, [sp, #16]");                                         // retire only the reservation's producer reference
-    abi::emit_call_label(e, "__rt_heap_free");
-    e.instruction("ldr x0, [sp, #24]");                                         // restore the fresh boxed string owner
-    e.instruction("b __rt_mixed_bit_not_done");                                 // leave through the common epilogue
+    abi::emit_call_label(e, "__rt_str_bit_not");
+    abi::emit_call_label(e, "__rt_mixed_from_owned_string");
+    e.instruction("b __rt_mixed_bit_not_done");                                 // return the boxed string
     e.label("__rt_mixed_bit_not_bool");
     e.instruction("cmp x1, #0");                                                // inspect the boolean payload
     e.instruction("cset x10, eq");                                              // true uses row zero and false row one
@@ -176,37 +155,10 @@ fn emit_x86_64(e: &mut Emitter) {
     abi::emit_call_label(e, "__rt_mixed_from_value");
     e.instruction("jmp __rt_mixed_bit_not_done");                               // return the fresh integer box
     e.label("__rt_mixed_bit_not_string");
-    e.instruction("mov QWORD PTR [rbp - 8], rdi");                              // preserve the borrowed source pointer
-    e.instruction("mov QWORD PTR [rbp - 16], rdx");                             // preserve the source byte length
-    e.instruction("mov rax, rdx");                                              // reserve the original string length
-    abi::emit_call_label(e, "__rt_concat_reserve");
-    e.instruction("mov QWORD PTR [rbp - 24], rax");                             // remember the reservation for conditional retirement
-    e.instruction("mov r8, QWORD PTR [rbp - 8]");                               // reload the source cursor
-    e.instruction("mov rcx, QWORD PTR [rbp - 16]");                             // reload the remaining byte count
-    e.instruction("mov r11, rax");                                              // initialize the destination cursor
-    e.label("__rt_mixed_bit_not_bytes");
-    e.instruction("test rcx, rcx");                                             // check whether every byte was complemented
-    e.instruction("jz __rt_mixed_bit_not_bytes_done");                          // finish the bytewise transform
-    e.instruction("mov dl, BYTE PTR [r8]");                                     // read the next source byte
-    e.instruction("not dl");                                                    // complement the byte without integer string coercion
-    e.instruction("mov BYTE PTR [r11], dl");                                    // store the complemented byte
-    e.instruction("add r8, 1");                                                 // advance the source cursor
-    e.instruction("add r11, 1");                                                // advance the destination cursor
-    e.instruction("sub rcx, 1");                                                // count the remaining bytes
-    e.instruction("jmp __rt_mixed_bit_not_bytes");                              // complement the next source byte
-    e.label("__rt_mixed_bit_not_bytes_done");
-    e.instruction("mov rax, QWORD PTR [rbp - 24]");                             // publish the reserved destination pointer
-    e.instruction("mov rdx, QWORD PTR [rbp - 16]");                             // publish the original byte length
-    abi::emit_call_label(e, "__rt_concat_publish");
-    e.instruction("mov rdi, rax");                                              // pass the new string as the low payload word
-    e.instruction("mov rsi, rdx");                                              // pass the new string length as the high payload word
-    e.instruction("mov eax, 1");                                                // runtime tag one identifies a byte string
-    abi::emit_call_label(e, "__rt_mixed_from_value");
-    e.instruction("mov QWORD PTR [rbp - 32], rax");                             // preserve the independent boxed result
-    e.instruction("mov rax, QWORD PTR [rbp - 24]");                             // retire only the reservation's producer reference
-    abi::emit_call_label(e, "__rt_heap_free");
-    e.instruction("mov rax, QWORD PTR [rbp - 32]");                             // restore the fresh boxed string owner
-    e.instruction("jmp __rt_mixed_bit_not_done");                               // leave through the common epilogue
+    e.instruction("mov rax, rdi");                                              // pass the borrowed string pointer beside its length in rdx
+    abi::emit_call_label(e, "__rt_str_bit_not");
+    abi::emit_call_label(e, "__rt_mixed_from_owned_string");
+    e.instruction("jmp __rt_mixed_bit_not_done");                               // return the boxed string
     e.label("__rt_mixed_bit_not_bool");
     e.instruction("xor r10d, r10d");                                            // true uses row zero
     e.instruction("test rdi, rdi");                                             // inspect the boolean payload

@@ -43,6 +43,7 @@ pub(crate) mod diagnostic_names;
 pub(crate) mod pcntl_constants;
 /// PHP type model and type environment for tracking variable types.
 mod model;
+pub(crate) mod bitwise;
 pub(crate) mod object_operators;
 /// Return-to-argument storage alias summaries used by ownership lowering.
 mod return_alias;

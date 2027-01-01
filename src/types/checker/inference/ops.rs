@@ -184,12 +184,17 @@ impl Checker {
             }
             BinOp::Concat => Ok(PhpType::Str),
             BinOp::And | BinOp::Or | BinOp::Xor => Ok(PhpType::Bool),
-            // PHP applies `&`, `|` and `^` to two strings byte by byte; the lowering calls a
-            // synthetic helper for them (`crate::ir_lower::string_bitwise`).
-            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor if lt == PhpType::Str && rt == PhpType::Str => {
-                Ok(PhpType::Str)
-            }
             BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::ShiftLeft | BinOp::ShiftRight => {
+                // PHP applies `&`, `|` and `^` to two strings byte by byte. Operands that only
+                // might be strings are told apart at run time (`crate::ir_lower::string_bitwise`).
+                if crate::types::bitwise::is_byte_wise(op)
+                    && is_bitwise_string_or_integer_type(self, &lt)
+                    && is_bitwise_string_or_integer_type(self, &rt)
+                {
+                    if let Some(ty) = crate::types::bitwise::string_result_type(left, &lt, right, &rt) {
+                        return Ok(ty);
+                    }
+                }
                 let lt_ok = is_integer_operand_type(self, &lt);
                 let rt_ok = is_integer_operand_type(self, &rt);
                 if !lt_ok || !rt_ok {
@@ -1844,6 +1849,16 @@ fn is_integer_operand_type(checker: &Checker, ty: &PhpType) -> bool {
         || crate::types::object_operators::supports_cast_with_classes(ty,
             elephc_builtin_contract::ObjectCast::Int, &checker.classes)
         || matches!(ty, PhpType::Union(members) if members.iter().all(|member| is_integer_operand_type(checker, member)))
+}
+
+/// Returns `true` for a string, an integer operand, or a union of only those.
+fn is_bitwise_string_or_integer_type(checker: &Checker, ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Str => true,
+        PhpType::Union(members) => members.iter().all(|member| is_bitwise_string_or_integer_type(checker, member))
+            || is_integer_operand_type(checker, ty),
+        _ => is_integer_operand_type(checker, ty),
+    }
 }
 
 /// Returns `true` if `ty` uses mixed numeric dispatch — i.e., the result type

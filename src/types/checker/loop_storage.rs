@@ -22,6 +22,7 @@
 use std::collections::HashSet;
 
 use crate::parser::ast::{ArrayEntry, CastType, Expr, ExprKind, Stmt, StmtKind};
+use crate::span::Span;
 use crate::types::{
     array_key_contiguity_is_unproven, merge_array_key_types, normalized_array_key_type, PhpType,
     TypeEnv,
@@ -79,7 +80,7 @@ fn loop_carried_storage_types(
 ) -> Vec<(String, PhpType)> {
     analyze_loop_storage(body, update, None, entry, packed_counter,
         tagged_integer_locals, &Default::default(), &Default::default(), infer_value,
-        ObjectRelations { is_a: &|_, _| false, common: &|_, _| None }).contracts
+        ObjectRelations { is_a: &|_, _| false, common: &|_, _| None, raw_int_elements: &[] }).contracts
 }
 
 /// Assignment values and executable calls collected without entering nested function bodies.
@@ -151,6 +152,9 @@ pub(super) struct ObjectRelations<'a> {
     /// `common(left, right)`: the class an indexed literal holding both keeps as its element
     /// (see [`merge_literal_element_storage`]), or `None` when the two share none.
     pub common: &'a dyn Fn(&str, &str) -> Option<String>,
+    /// Elements stored as raw ints ([`raw_int_static_elements`]). They travel with the relations
+    /// because every step that types a literal element needs both.
+    pub raw_int_elements: &'a [Span],
 }
 
 /// Computes loop storage while exposing the same write evidence to read-flow analysis.
@@ -317,9 +321,17 @@ fn apply_array_write_evidence(
     objects: ObjectRelations<'_>,
 ) {
     for write in writes {
-        let incoming = infer_storage_value_type(write.value, env, infer_value, objects)
-            .or_else(|| precise_scalar_expr_type(write.value))
-            .unwrap_or(PhpType::Mixed);
+        // An int slot of a `static` local takes the integer of a bitwise result, never its string.
+        let raw_int = objects.raw_int_elements.contains(&write.value.span)
+            && matches!(crate::types::checker::infer_expr_type_syntactic(write.value), PhpType::Int)
+            && (is_bitwise(write.value) || branch_arms(write.value).into_iter().any(is_bitwise));
+        let incoming = if raw_int {
+            PhpType::Int
+        } else {
+            infer_storage_value_type(write.value, env, infer_value, objects)
+                .or_else(|| precise_scalar_expr_type(write.value))
+                .unwrap_or(PhpType::Mixed)
+        };
         // The same payloads `Checker::element_storage_type` stores as `mixed` in the body.
         let boxed_volatile = matches!(&write.value.kind,
             ExprKind::Variable(name) if element_storage.boxed_volatile_locals.contains(name))
@@ -538,8 +550,200 @@ fn infer_array_literal_element_storage(
         | ExprKind::ConstRef(_) => infer_value(item, env)
             .unwrap_or_else(|| crate::types::checker::infer_expr_type_syntactic(item))
             .codegen_repr(),
+        _ if is_boxable_bitwise(item, objects) => {
+            bitwise_storage_type(item, env, infer_value, objects)
+        }
+        _ if follows_numeric_operand(item, objects) => {
+            numeric_operand_storage_type(item, env, infer_value)
+        }
+        ExprKind::Ternary { .. }
+        | ExprKind::ShortTernary { .. }
+        | ExprKind::NullCoalesce { .. }
+        | ExprKind::Match { .. }
+            if has_bitwise_arm(item, objects) || has_numeric_operand_arm(item, objects) =>
+        {
+            let mut storage = PhpType::Never;
+            for arm in branch_arms(item) {
+                let next = infer_array_literal_element_storage(arm, env, infer_value, objects);
+                storage = merge_materialized_array_element(storage, next);
+            }
+            storage
+        }
         _ => crate::types::checker::infer_expr_type_syntactic(item).codegen_repr(),
     }
+}
+
+/// Returns the storage of an expression that takes its operand's type
+/// (`types::checker::follows_numeric_operand`), by the rule lowering applies: int operands keep a
+/// raw int slot.
+fn numeric_operand_storage_type(
+    expr: &Expr,
+    env: &TypeEnv,
+    infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
+) -> PhpType {
+    let operands: Vec<&Expr> = match &expr.kind {
+        ExprKind::Negate(inner) => vec![inner.as_ref()],
+        ExprKind::BinaryOp { left, right, .. } => vec![left.as_ref(), right.as_ref()],
+        // A step may box the local it reads from, so its value is not proven to be a raw int.
+        _ => Vec::new(),
+    };
+    if !operands.is_empty() && operands.into_iter().all(|operand| matches!(
+        infer_value(operand, env).map(|ty| ty.codegen_repr()),
+        Some(PhpType::Int | PhpType::Bool | PhpType::TaggedScalar)
+    )) {
+        return PhpType::Int;
+    }
+    match infer_value(expr, env).map(|ty| ty.codegen_repr()) {
+        Some(ty @ (PhpType::Float | PhpType::Str | PhpType::Bool)) => ty,
+        _ => PhpType::Mixed,
+    }
+}
+
+/// Returns the expressions a branching expression may evaluate to, or none for any other kind.
+fn branch_arms(expr: &Expr) -> Vec<&Expr> {
+    match &expr.kind {
+        ExprKind::Ternary { then_expr, else_expr, .. } => vec![then_expr.as_ref(), else_expr.as_ref()],
+        ExprKind::ShortTernary { value, default } | ExprKind::NullCoalesce { value, default } => {
+            vec![value.as_ref(), default.as_ref()]
+        }
+        ExprKind::Match { arms, default, .. } => {
+            arms.iter().map(|(_, arm)| arm).chain(default.as_deref()).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Returns whether an expression is `&`, `|`, `^` or `~`.
+fn is_bitwise(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::BitNot(_) => true,
+        ExprKind::BinaryOp { op, .. } => crate::types::bitwise::is_byte_wise(op),
+        _ => false,
+    }
+}
+
+/// Returns whether a stored value is `&`, `|`, `^` or `~` outside a raw int slot.
+fn is_boxable_bitwise(expr: &Expr, objects: ObjectRelations<'_>) -> bool {
+    !objects.raw_int_elements.contains(&expr.span) && is_bitwise(expr)
+}
+
+/// Returns whether one of the values a branching expression gives is `&`, `|`, `^` or `~`.
+fn has_bitwise_arm(expr: &Expr, objects: ObjectRelations<'_>) -> bool {
+    branch_arms(expr).into_iter()
+        .any(|arm| is_boxable_bitwise(arm, objects) || has_bitwise_arm(arm, objects))
+}
+
+/// Returns the storage of `&`, `|`, `^` or `~`: a string, a boxed value when only the run-time
+/// operands can tell, or an integer. The syntactic fallback would answer `int` for all of them,
+/// while EIR lowering decides from the operand types (`string_bitwise_type_for_ir`).
+fn bitwise_storage_type(
+    expr: &Expr,
+    env: &TypeEnv,
+    infer_value: &mut dyn FnMut(&Expr, &TypeEnv) -> Option<PhpType>,
+    objects: ObjectRelations<'_>,
+) -> PhpType {
+    let mut operand = |expr: &Expr| {
+        let mut expr = expr;
+        while let ExprKind::ErrorSuppress(inner) = &expr.kind {
+            expr = inner;
+        }
+        match &expr.kind {
+            ExprKind::ArrayAccess { .. } | ExprKind::BitNot(_) => {
+                infer_array_literal_element_storage(expr, env, infer_value, objects)
+            }
+            ExprKind::BinaryOp { op, .. } if crate::types::bitwise::is_byte_wise(op) => {
+                infer_array_literal_element_storage(expr, env, infer_value, objects)
+            }
+            // The checker's type, or `mixed` when it has none: a guessed `int` would rule out the
+            // string an assignment or a property read may give. A declared `int|float` is boxed
+            // but never a string, so the type is kept as declared.
+            _ => array_cast_source_type_for_storage(expr, env, infer_value),
+        }
+    };
+    match &expr.kind {
+        ExprKind::BinaryOp { left, right, .. } => {
+            let (left_ty, right_ty) = (operand(left), operand(right));
+            crate::types::bitwise::string_result_type(left, &left_ty, right, &right_ty)
+                .unwrap_or(PhpType::Int)
+        }
+        ExprKind::BitNot(inner) => match operand(inner).codegen_repr() {
+            PhpType::Str => PhpType::Str,
+            PhpType::Mixed => PhpType::Mixed,
+            _ => PhpType::Int,
+        },
+        _ => PhpType::Int,
+    }
+}
+
+/// Collects the spans of the elements `depth` array levels into a literal, and of the branches they
+/// choose from. An array literal elsewhere, such as in a call's argument, keeps its usual storage.
+pub(crate) fn collect_literal_element_spans(value: &Expr, depth: usize, spans: &mut Vec<Span>) {
+    if depth == 0 {
+        spans.push(value.span);
+    }
+    for arm in branch_arms(value) {
+        collect_literal_element_spans(arm, depth, spans);
+    }
+    if depth == 0 {
+        return;
+    }
+    let items: Vec<&Expr> = match &value.kind {
+        ExprKind::ArrayLiteral(items) => items.iter().collect(),
+        ExprKind::ArrayLiteralAssoc(pairs) => pairs.iter().map(|(_, item)| item).collect(),
+        _ => return,
+    };
+    for item in items {
+        collect_literal_element_spans(item, depth - 1, spans);
+    }
+}
+
+/// Returns the literal elements a loop stores as raw ints in `static` locals, by span.
+///
+/// Such a local keeps the `array<int>` storage of its initializer, and lowering stores ints into it
+/// whatever the operands hold (`ir_lower::stmt::lower_local_assignment_value`).
+pub(super) fn raw_int_static_elements(
+    body: &[Stmt],
+    update: Option<&Stmt>,
+    assignments: &[(&str, AssignedValue<'_>)],
+    entry: &TypeEnv,
+    static_locals: &HashSet<String>,
+) -> Vec<Span> {
+    let depth = |name: &str| match entry.get(name) {
+        Some(ty) if static_locals.contains(name) => crate::types::checker::raw_int_array_depth(ty),
+        _ => 0,
+    };
+    let mut spans = Vec::new();
+    if !static_locals.iter().any(|name| depth(name) > 0) {
+        return spans;
+    }
+    for (name, value) in assignments {
+        if let (AssignedValue::Expr(value), depth @ 1..) = (value, depth(name)) {
+            collect_literal_element_spans(value, depth, &mut spans);
+        }
+    }
+    let mut writes = Vec::new();
+    collect_array_writes(body, &mut writes, false);
+    if let Some(update) = update {
+        collect_array_write_stmt(update, &mut writes, false);
+    }
+    for write in writes {
+        if let depth @ 1.. = depth(write.name) {
+            collect_literal_element_spans(write.value, depth - 1, &mut spans);
+        }
+    }
+    spans
+}
+
+/// Returns whether a stored value takes its operand's type here: not in a raw int slot.
+fn follows_numeric_operand(expr: &Expr, objects: ObjectRelations<'_>) -> bool {
+    !objects.raw_int_elements.contains(&expr.span) && crate::types::checker::follows_numeric_operand(expr)
+}
+
+/// Returns whether one of the values a branching expression gives takes its operand's type.
+fn has_numeric_operand_arm(expr: &Expr, objects: ObjectRelations<'_>) -> bool {
+    branch_arms(expr).into_iter().any(|arm| {
+        follows_numeric_operand(arm, objects) || has_numeric_operand_arm(arm, objects)
+    })
 }
 
 /// Returns the PHP type an `(array)` cast inside a literal classifies.
@@ -1685,7 +1889,7 @@ mod tests {
 
     /// Class relations of a program without related classes.
     const NO_OBJECTS: ObjectRelations<'static> =
-        ObjectRelations { is_a: &|_, _| false, common: &|_, _| None };
+        ObjectRelations { is_a: &|_, _| false, common: &|_, _| None, raw_int_elements: &[] };
 
     /// Infers storage with the syntactic type standing in for the checker on literal sources.
     fn storage_type(expr: &Expr, env: &TypeEnv) -> PhpType {
@@ -1801,6 +2005,53 @@ mod tests {
                 value: Box::new(PhpType::Mixed),
             }))
         );
+    }
+
+    /// `-$x`, `+$x` and `$x--` take the operand's storage, alone and as a branch arm, where the
+    /// syntactic answer is `int`. The local `--` steps may be boxed, so its value is as well.
+    #[test]
+    fn numeric_operand_elements_follow_the_environment() {
+        let env = TypeEnv::from([
+            ("mix".to_string(), PhpType::Mixed),
+            ("num".to_string(), PhpType::Int),
+        ]);
+        let negated = |name: &str| {
+            Expr::new(ExprKind::Negate(Box::new(Expr::var(name))), Span::dummy())
+        };
+        let plus = |name: &str| Expr::new(ExprKind::BinaryOp {
+            left: Box::new(Expr::int_lit(0)),
+            op: crate::parser::ast::BinOp::Add,
+            right: Box::new(Expr::var(name)),
+        }, Span::dummy());
+        let branch = Expr::new(ExprKind::Ternary {
+            condition: Box::new(Expr::var("num")),
+            then_expr: Box::new(negated("mix")),
+            else_expr: Box::new(Expr::int_lit(1)),
+        }, Span::dummy());
+        // The checker's answer for each operand.
+        let mut infer = |expr: &Expr, env: &TypeEnv| match &expr.kind {
+            ExprKind::Variable(name) => env.get(name).cloned(),
+            ExprKind::PostDecrement(_) | ExprKind::IntLiteral(_) => Some(PhpType::Int),
+            ExprKind::BinaryOp { right, .. } if matches!(&right.kind, ExprKind::Variable(name) if name == "num") => {
+                Some(PhpType::Int)
+            }
+            _ => Some(PhpType::Mixed),
+        };
+        let post = Expr::new(ExprKind::PostDecrement("num".to_string()), Span::dummy());
+        for (item, expected) in [
+            (negated("mix"), PhpType::Mixed),
+            (negated("num"), PhpType::Int),
+            (plus("mix"), PhpType::Mixed),
+            (branch, PhpType::Mixed),
+            (post, PhpType::Mixed),
+            (plus("num"), PhpType::Int),
+        ] {
+            let literal = Expr::new(ExprKind::ArrayLiteral(vec![item]), Span::dummy());
+            assert_eq!(
+                infer_storage_value_type(&literal, &env, &mut infer, NO_OBJECTS),
+                Some(PhpType::Array(Box::new(expected)))
+            );
+        }
     }
 
     /// Joining concrete storage with a declared array preserves the logical array proof.
@@ -1920,7 +2171,7 @@ mod tests {
         let object_is_a = |class: &str, ancestor: &str| {
             class == ancestor || (class == "Player" && ancestor == "Actor")
         };
-        let objects = ObjectRelations { is_a: &object_is_a, common: &|_, _| None };
+        let objects = ObjectRelations { is_a: &object_is_a, common: &|_, _| None, raw_int_elements: &[] };
         super::analyze_loop_storage(&body, None, None, &entry, None,
             &std::collections::HashSet::new(), &Default::default(), &Default::default(),
             &mut infer, objects)
@@ -1952,7 +2203,7 @@ mod tests {
             let actor = |class: &str| matches!(class, "Player" | "Enemy" | "Actor");
             (actor(left) && actor(right)).then(|| "Actor".to_string())
         };
-        let objects = ObjectRelations { is_a: &|_, _| false, common: &common };
+        let objects = ObjectRelations { is_a: &|_, _| false, common: &common, raw_int_elements: &[] };
         let mut infer = |_expr: &Expr, _env: &TypeEnv| -> Option<PhpType> { None };
         let mut storage = |names: &[&str]| {
             let items = names.iter().map(|name| Expr::var(*name)).collect();

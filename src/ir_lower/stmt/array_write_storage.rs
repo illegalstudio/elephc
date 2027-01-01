@@ -267,7 +267,14 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
     }
     emit_array_append_operation(ctx, op, array_value, value, span);
     finish_hash_local_write(ctx, array, array_value, hash_storeback, span);
-    release_persisted_string_operand(ctx, value, span);
+    // The append takes its own reference to a box, as it copies a string.
+    if matches!(ctx.builder.value_php_type(value.value).codegen_repr(), PhpType::Mixed)
+        && ctx.value_is_owning_temporary(value)
+    {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+    } else {
+        release_persisted_string_operand(ctx, value, span);
+    }
 }
 
 /// Passes a null offset to user ArrayAccess while preserving internal dimension handlers.
@@ -399,6 +406,8 @@ pub(super) fn prepare_indexed_array_local_set(
 }
 
 /// Coerces miss-capable scalar reads before writing them into a concrete indexed-array slot.
+///
+/// A box this write owns, such as an element read from an `array<mixed>`, ends with the conversion.
 pub(super) fn coerce_indexed_array_set_value(
     ctx: &mut LoweringContext<'_, '_>,
     array_ty: &PhpType,
@@ -413,7 +422,7 @@ pub(super) fn coerce_indexed_array_set_value(
                     PhpType::Mixed | PhpType::TaggedScalar | PhpType::Union(_)
                 ) =>
         {
-            coerce_to_int(ctx, value, span)
+            coerce_to_int_at_span(ctx, value, span)
         }
         _ => value,
     }

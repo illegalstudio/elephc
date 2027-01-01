@@ -581,8 +581,13 @@ pub fn infer_expr_type_syntactic(expr: &Expr) -> PhpType {
             | BinOp::Or
             | BinOp::Xor => PhpType::Bool,
             BinOp::Concat => PhpType::Str,
+            BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+                crate::types::bitwise::syntactic_result_type(left, right)
+            }
             _ => PhpType::Int,
         },
+        // `~` on a string flips every byte and stays a string.
+        ExprKind::BitNot(_) if crate::types::bitwise::is_syntactic_string(expr) => PhpType::Str,
         ExprKind::InstanceOf { .. } => PhpType::Bool,
         // `!` always yields a bool, as the checker and `lower_not` type it; the `int` default
         // made a merge of `!$flag` with an int collapse into an int slot.
@@ -657,6 +662,46 @@ fn int_pow_result_fits(base: i64, exponent: i64) -> bool {
         }
     }
     true
+}
+
+/// Returns how many array levels lead to the raw ints a slot of type `ty` stores: 1 for
+/// `static $q = [0]`, 2 for `static $q = [[0]]`, and 0 for storage without raw ints.
+///
+/// An `int|float` element, which `$n++` gives the checker, is stored as an int as well.
+/// The initializer of a static local or a property decides that storage, so an assignment cannot
+/// give it the boxed elements `[-$mixed]` holds elsewhere.
+pub fn raw_int_array_depth(ty: &PhpType) -> usize {
+    let element = match ty {
+        PhpType::Array(element) => element,
+        PhpType::AssocArray { value, .. } => value,
+        _ => return 0,
+    };
+    if **element == PhpType::Int || element.is_int_float_union() {
+        return 1;
+    }
+    match raw_int_array_depth(element) {
+        0 => 0,
+        depth => depth + 1,
+    }
+}
+
+/// Returns whether an expression has the numeric type of its operand, which its syntax hides.
+///
+/// These are `-$x`, `++$x`, `$x--`, and arithmetic that leaves an int unchanged (`+$x`, which
+/// parses as `0 + $x`, `$x * 1`). `infer_expr_type_syntactic` answers `int` for them, so storage
+/// typed from that answer cuts `-2.5` down to `-2`.
+pub fn follows_numeric_operand(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Negate(_)
+        | ExprKind::PreIncrement(_)
+        | ExprKind::PreDecrement(_)
+        | ExprKind::PostIncrement(_)
+        | ExprKind::PostDecrement(_) => true,
+        ExprKind::BinaryOp { left, op, right } => {
+            int_arithmetic_identity_is_always_int(op, left, right)
+        }
+        _ => false,
+    }
 }
 
 /// Returns `true` when an integer arithmetic expression cannot overflow.

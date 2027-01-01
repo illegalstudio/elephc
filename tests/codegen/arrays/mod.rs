@@ -55,6 +55,7 @@ mod float_key_diagnostics;
 mod float_key_compound_receivers;
 mod declared_int_appends;
 mod literal_element_types;
+mod literal_operand_types;
 mod mixed_operators;
 mod stream_constant_elements;
 mod mixed_receiver_builtins;

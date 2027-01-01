@@ -180,7 +180,7 @@ pub(super) fn lower_property_assign(
         let receiver = property_write_receiver::PropertyWriteReceiver::new(ctx, object, span);
         let rhs = match object_property_type(ctx, object.value, property) {
             Some(property_ty) => {
-                crate::ir_lower::expr::lower_expr_for_destination(ctx, value_expr, &property_ty)
+                super::local_assignments::lower_property_assignment_value(ctx, value_expr, &property_ty)
             }
             None => lower_expr(ctx, value_expr),
         };

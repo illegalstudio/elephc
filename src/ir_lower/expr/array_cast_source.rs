@@ -5,6 +5,8 @@
 //! Called from:
 //! - `array_cast_literal_element_type` in indexed-array literal typing, which associative
 //!   literals share.
+//! - Literal element and branch-merge typing, for the expressions
+//!   `types::checker::follows_numeric_operand` names.
 //!
 //! Key details:
 //! - Every cast goes through `cast_php_type`, including nested `(array)` and `(object)`.
@@ -63,6 +65,12 @@ pub(super) fn array_cast_source_type_for_ir(
         ExprKind::Clone(inner) => clone_source_type(ctx, inner),
         ExprKind::Assignment { value, .. } => array_cast_source_type_for_ir(ctx, value),
         ExprKind::Negate(inner) => negate_source_type(ctx, inner),
+        ExprKind::PreIncrement(name) | ExprKind::PreDecrement(name) => {
+            inc_dec_source_type(ctx, name, false, expr)
+        }
+        ExprKind::PostIncrement(name) | ExprKind::PostDecrement(name) => {
+            inc_dec_source_type(ctx, name, true, expr)
+        }
         ExprKind::Not(_) => PhpType::Bool,
         ExprKind::BitNot(inner) => bitnot_source_type(ctx, inner),
         ExprKind::Print(_) => PhpType::Int,
@@ -116,12 +124,6 @@ pub(super) fn array_cast_source_type_for_ir(
         ExprKind::ClosureCall { var, .. } => callable_var_source_type(ctx, var),
         ExprKind::Pipe { callable, .. } => pipe_source_type(ctx, callable),
         ExprKind::ExprCall { callee, .. } => expr_call_source_type(ctx, callee),
-        ExprKind::PreIncrement(name) | ExprKind::PreDecrement(name) => {
-            inc_dec_source_type(ctx, name, false)
-        }
-        ExprKind::PostIncrement(name) | ExprKind::PostDecrement(name) => {
-            inc_dec_source_type(ctx, name, true)
-        }
         ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str(), expr.span)
             .unwrap_or(PhpType::Mixed),
         ExprKind::ScopedConstantAccess { receiver, name } => {
@@ -134,6 +136,32 @@ pub(super) fn array_cast_source_type_for_ir(
         ExprKind::PtrCast { target_type, .. } => PhpType::Pointer(Some(target_type.clone())),
         _ => PhpType::Mixed,
     }
+}
+
+/// Returns the storage a literal element or a branch takes from an expression that
+/// `types::checker::follows_numeric_operand` names.
+///
+/// Int operands keep the raw int slot: only the edge of the int range gives a float there, and a
+/// boxed slot would not fit the int arrays such a literal is merged with or assigned to. A null
+/// counts as the int `0`.
+pub(super) fn numeric_operand_storage_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> PhpType {
+    let is_integer = |ty: PhpType| matches!(
+        ty.codegen_repr(),
+        PhpType::Int | PhpType::Bool | PhpType::TaggedScalar
+    );
+    let keeps_int = match &expr.kind {
+        ExprKind::Negate(inner) => is_integer(array_cast_source_type_for_ir(ctx, inner)),
+        ExprKind::BinaryOp { left, right, .. } => {
+            is_integer(array_cast_source_type_for_ir(ctx, left))
+                && is_integer(array_cast_source_type_for_ir(ctx, right))
+        }
+        ExprKind::PreIncrement(name)
+        | ExprKind::PreDecrement(name)
+        | ExprKind::PostIncrement(name)
+        | ExprKind::PostDecrement(name) => is_integer(ctx.local_type(name)),
+        _ => false,
+    };
+    if keeps_int { PhpType::Int } else { array_cast_source_type_for_ir(ctx, expr) }
 }
 
 /// Returns the type of `clone`, which keeps an object's class and boxes anything else.
@@ -159,9 +187,36 @@ fn negate_source_type(ctx: &LoweringContext<'_, '_>, inner: &Expr) -> PhpType {
 /// Returns the type of `~`, using the same rule as `lower_int_unary`.
 ///
 /// An int or bool is an `i64` complement. A float is not coerced to int here, so the result
-/// is the mixed runtime call rather than `int`.
+/// is the mixed runtime call rather than `int`. A string stays a string, every byte flipped.
 fn bitnot_source_type(ctx: &LoweringContext<'_, '_>, inner: &Expr) -> PhpType {
-    int_unary_result_type(value_ir_type(&array_cast_source_type_for_ir(ctx, inner)))
+    match array_cast_source_type_for_ir(ctx, inner) {
+        PhpType::Str => PhpType::Str,
+        operand => int_unary_result_type(value_ir_type(&operand)),
+    }
+}
+
+/// Returns the type of `&`, `|`, `^` or `~` when its operands may hold strings.
+///
+/// The syntactic fallback cannot see a variable's type and answers `int`, which made an array
+/// literal or a branch merge store the string result as an integer. `None` leaves an integer
+/// result, or any other expression, to the caller.
+pub(super) fn string_bitwise_type_for_ir(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> Option<PhpType> {
+    if ctx.raw_int_elements.contains(&expr.span) {
+        return None;
+    }
+    match &expr.kind {
+        ExprKind::BinaryOp { left, op, right } if crate::types::bitwise::is_byte_wise(op) => {
+            let left_ty = array_cast_source_type_for_ir(ctx, left);
+            let right_ty = array_cast_source_type_for_ir(ctx, right);
+            crate::types::bitwise::string_result_type(left, &left_ty, right, &right_ty)
+        }
+        ExprKind::BitNot(inner) => match array_cast_source_type_for_ir(ctx, inner).codegen_repr() {
+            PhpType::Str => Some(PhpType::Str),
+            PhpType::Mixed | PhpType::Union(_) => Some(PhpType::Mixed),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Returns the type of a binary operator from the operand types lowering will see.
@@ -173,6 +228,11 @@ fn binary_source_type(
     expr: &Expr,
 ) -> PhpType {
     match op {
+        // Every pair without a string form gives an integer. Asking the numeric rule instead would
+        // type both operands a second time, which doubles the work at each level of a chain.
+        BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => {
+            string_bitwise_type_for_ir(ctx, expr).unwrap_or(PhpType::Int)
+        }
         BinOp::Concat => PhpType::Str,
         BinOp::Eq
         | BinOp::NotEq
@@ -192,11 +252,11 @@ fn binary_source_type(
         | BinOp::Div
         | BinOp::Mod
         | BinOp::Pow
-        | BinOp::BitAnd
-        | BinOp::BitOr
-        | BinOp::BitXor
         | BinOp::ShiftLeft
-        | BinOp::ShiftRight => numeric_binary_php_type(ctx, left, op, right, expr),
+        | BinOp::ShiftRight => numeric_binary_php_type(
+            &array_cast_source_type_for_ir(ctx, left), left, op,
+            &array_cast_source_type_for_ir(ctx, right), right, expr,
+        ),
         BinOp::NullCoalesce => PhpType::Mixed,
     }
 }
@@ -208,9 +268,9 @@ fn array_add_source_type(
     right: &Expr,
     expr: &Expr,
 ) -> PhpType {
-    let left_ty = array_cast_source_type_for_ir(ctx, left).codegen_repr();
-    let right_ty = array_cast_source_type_for_ir(ctx, right).codegen_repr();
-    let united = match (&left_ty, &right_ty) {
+    let left_ty = array_cast_source_type_for_ir(ctx, left);
+    let right_ty = array_cast_source_type_for_ir(ctx, right);
+    let united = match (&left_ty.codegen_repr(), &right_ty.codegen_repr()) {
         (PhpType::Array(left_elem), PhpType::Array(right_elem)) => {
             indexed_array_union_element_type(left_elem, right_elem)
                 .map(|elem_ty| PhpType::Array(Box::new(elem_ty)))
@@ -248,7 +308,7 @@ fn array_add_source_type(
         }
         _ => None,
     };
-    united.unwrap_or_else(|| numeric_binary_php_type(ctx, left, &BinOp::Add, right, expr))
+    united.unwrap_or_else(|| numeric_binary_php_type(&left_ty, left, &BinOp::Add, &right_ty, right, expr))
 }
 
 /// Returns the PHP type `lower_numeric_binary` stamps, from the operand types it will see.
@@ -256,14 +316,15 @@ fn array_add_source_type(
 /// `%` and the bitwise operators are decided before the float check, so a float operand still
 /// produces `int`. `/` and `**` follow the same helper, including float division of two ints.
 fn numeric_binary_php_type(
-    ctx: &LoweringContext<'_, '_>,
+    left_ty: &PhpType,
     left: &Expr,
     op: &BinOp,
+    right_ty: &PhpType,
     right: &Expr,
     expr: &Expr,
 ) -> PhpType {
-    let lhs = value_ir_type(&array_cast_source_type_for_ir(ctx, left));
-    let rhs = value_ir_type(&array_cast_source_type_for_ir(ctx, right));
+    let lhs = value_ir_type(left_ty);
+    let rhs = value_ir_type(right_ty);
     numeric_binary_result_type(
         op,
         lhs,
@@ -356,13 +417,20 @@ fn expr_call_source_type(ctx: &LoweringContext<'_, '_>, callee: &Expr) -> PhpTyp
 
 /// Returns the type of `++`/`--` on a local, including the value the post-form gives back.
 ///
-/// A float stays a float. A pre-increment of an int or a string is boxed, because overflow
-/// and numeric-string increment can change the type. The post-form returns the previous value.
-fn inc_dec_source_type(ctx: &LoweringContext<'_, '_>, name: &str, post: bool) -> PhpType {
+/// A float stays a float and a bool is left unchanged. A pre-increment of an int or a string is
+/// boxed, because overflow and numeric-string increment can change the type, unless the local's
+/// declaration binds the result back. The post-form returns the previous value.
+fn inc_dec_source_type(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    post: bool,
+    expr: &Expr,
+) -> PhpType {
+    let declared = ctx.declared_scalar_store(name, expr.span);
     match ctx.local_type(name).codegen_repr() {
         PhpType::Float => PhpType::Float,
         PhpType::Str => {
-            if post {
+            if post || declared == Some(PhpType::Str) {
                 PhpType::Str
             } else {
                 PhpType::Mixed
@@ -370,19 +438,13 @@ fn inc_dec_source_type(ctx: &LoweringContext<'_, '_>, name: &str, post: bool) ->
         }
         PhpType::Mixed => PhpType::Mixed,
         PhpType::Int => {
-            if post {
+            if post || declared == Some(PhpType::Int) {
                 PhpType::Int
             } else {
                 PhpType::Mixed
             }
         }
-        PhpType::Bool => {
-            if post {
-                PhpType::Bool
-            } else {
-                PhpType::Int
-            }
-        }
+        PhpType::Bool => PhpType::Bool,
         _ => PhpType::Mixed,
     }
 }

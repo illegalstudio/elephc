@@ -395,6 +395,9 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
             // Use the actual branch-merge representation before choosing hash storage.
             ir_array_storage_type(materialized_expr_type_for_merge(ctx, value))
         }
+        _ if ctx.follows_numeric_operand(value) => {
+            ir_array_storage_type(super::array_cast_source::numeric_operand_storage_type(ctx, value))
+        }
         ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str(), value.span)
             .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value))),
         // A class constant or enum case must be typed the way `lower_scoped_constant`
@@ -480,6 +483,10 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
         | ExprKind::DynamicPropertyAccess { .. }
         | ExprKind::NewDynamic { .. }
         | ExprKind::Pipe { .. } => PhpType::Mixed,
+        ExprKind::BinaryOp { .. } | ExprKind::BitNot(_) => {
+            super::array_cast_source::string_bitwise_type_for_ir(ctx, value)
+                .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value)))
+        }
         _ => ir_array_storage_type(infer_expr_type_syntactic(value)),
     }
 }

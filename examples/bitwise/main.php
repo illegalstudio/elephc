@@ -35,6 +35,13 @@ echo "unmasked = " . ($masked ^ $key) . "\n";                     // hi!
 echo "strlen(\"ab\" | \"xyz\") = " . strlen("ab" | "xyz") . "\n"; // 3
 echo "~\"\\x0f\\xf0\" = " . bin2hex(~"\x0f\xf0") . "\n";           // f00f
 
+// A mixed operand is checked at run time: two strings byte by byte, anything else as integers
+function combine(mixed $left, mixed $right): mixed {
+    return $left | $right;
+}
+echo "combine(\"AB\", \"  \") = " . combine("AB", "  ") . "\n";     // ab
+echo "combine(5, 2) = " . combine(5, 2) . "\n";                   // 7
+
 // Shift operators
 echo "1 << 8 = " . (1 << 8) . "\n";           // 256
 echo "256 >> 4 = " . (256 >> 4) . "\n";       // 16

@@ -424,6 +424,9 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
         // answers `int`, which stamps a literal `array<int>` and then calls a method on
         // the nullable read of that slot.
         ExprKind::Clone(inner) => materialized_expr_type_for_merge(ctx, inner),
+        _ if ctx.follows_numeric_operand(expr) => {
+            super::array_cast_source::numeric_operand_storage_type(ctx, expr)
+        }
         ExprKind::BinaryOp { left, op, right } if mixed_numeric_op(op).is_some() => {
             let left_ty = materialized_expr_type_for_merge(ctx, left).codegen_repr();
             let right_ty = materialized_expr_type_for_merge(ctx, right).codegen_repr();
@@ -526,6 +529,10 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
         ExprKind::ArrayLiteral(items) => array_literal_type_for_ir(ctx, items, expr),
         ExprKind::ArrayLiteralAssoc(pairs) => {
             super::assoc_array_literals::assoc_array_literal_type_for_ir(ctx, pairs, expr)
+        }
+        ExprKind::BinaryOp { .. } | ExprKind::BitNot(_) => {
+            super::array_cast_source::string_bitwise_type_for_ir(ctx, expr)
+                .unwrap_or_else(|| fallback_expr_type(expr))
         }
         _ => fallback_expr_type(expr),
     }
@@ -927,14 +934,14 @@ pub(in crate::ir_lower) fn coerce_container_to_mixed_payload(
 }
 
 /// Emits a branch to a target block when the current block can still fall through.
-pub(super) fn branch_to(ctx: &mut LoweringContext<'_, '_>, target: BlockId) {
+pub(in crate::ir_lower) fn branch_to(ctx: &mut LoweringContext<'_, '_>, target: BlockId) {
     if !ctx.builder.insertion_block_is_terminated() {
         ctx.builder.terminate(Terminator::Br { target, args: Vec::new() });
     }
 }
 
 /// Computes definitely initialized slots after a two-way expression split.
-pub(super) fn merge_initialized_slots_for_expr(
+pub(in crate::ir_lower) fn merge_initialized_slots_for_expr(
     split_initialized: &HashSet<LocalSlotId>,
     then_initialized: HashSet<LocalSlotId>,
     then_reachable: bool,
