@@ -45,7 +45,7 @@ mod scalar_literals;
 mod element_values;
 pub(crate) use element_values::{container_element_type, project_element_value};
 mod local_values;
-use local_values::lower_local_value;
+use local_values::{load_assigned_flag, lower_assigned_local_value, lower_local_value};
 mod numeric_binary;
 mod prepared_binary;
 mod declared_scalar_locals;

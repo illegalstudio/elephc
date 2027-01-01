@@ -118,7 +118,7 @@ pub(super) fn int_case_value(expr: &Expr) -> Option<i64> {
 }
 
 /// Emits a boolean constant value.
-pub(super) fn emit_const_bool(
+pub(in crate::ir_lower) fn emit_const_bool(
     ctx: &mut LoweringContext<'_, '_>,
     value: bool,
     span: Option<Span>,

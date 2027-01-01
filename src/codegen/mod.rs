@@ -42,7 +42,7 @@ mod literal_method_index;
 mod local_analysis;
 pub(crate) use local_analysis::ReferenceArgumentStorage;
 mod mbstring_configuration;
-mod null_local_proof;
+pub(crate) mod null_local_proof;
 pub(crate) mod lower_inst;
 mod lower_term;
 mod machine_peephole;

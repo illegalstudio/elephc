@@ -247,18 +247,20 @@ function keyed(bool $flag): array {
 }
 
 /// `??`, `match` and a ternary beside a call all read the loop binding as the checked int, so
-/// an unseeded literal assigned to a fresh local is built as `array<int>`.
+/// an unseeded literal assigned to a fresh local is built as `array<int>`. The function counts
+/// the literals instead of returning them: after a loop that may not run they can be `null`, so an
+/// array of the three holds boxed items.
 #[test]
 fn element_views_project_every_merge_arm_kind_on_all_targets() {
     let source = r#"<?php
-function merged(bool $flag): array {
+function merged(bool $flag): void {
     $source = ['a' => 5, 'b' => 6];
     foreach ($source as $value) {
         $coalesced = [$value ?? 0];
         $matched = [match ($flag) { true => $value, default => 0 }];
         $beside = [$value, $flag ? $value : strlen('ab')];
     }
-    return [$coalesced, $matched, $beside];
+    echo count($coalesced), count($matched), count($beside);
 }
 "#;
     for target_name in TARGETS {

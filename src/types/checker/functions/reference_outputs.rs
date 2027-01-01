@@ -247,7 +247,10 @@ impl Checker {
         if keeps_concrete {
             return Ok(());
         }
-        let actual = guarded_storage.as_ref().unwrap_or(actual);
+        // A local only a condition operand bound reads as `mixed`, but its slot has the type the
+        // operand stored until this call boxes it.
+        let operand_storage = self.operand_storage_behind_mixed(arg, env);
+        let actual = guarded_storage.as_ref().or(operand_storage.as_ref()).unwrap_or(actual);
         let output_ty = if undefined_source {
             PhpType::Mixed
         } else if expected.is_php_array()
@@ -470,6 +473,8 @@ impl Checker {
             for (name, output_ty) in outputs {
                 self.record_local_storage_effect(&name, &output_ty);
                 self.definitely_bound_locals.insert(name.clone());
+                // The slot now has the output's storage, not the one an operand gave it.
+                self.operand_bound_locals.remove(&name);
                 env.insert(name, output_ty);
             }
         }

@@ -173,7 +173,8 @@ impl FunctionSig {
     /// Reference parameters keep caller storage, but value returns acquire or clone its payload.
     /// A callable or object returned as Mixed is boxed with its own payload retain, not transferred raw.
     /// A raw callable descriptor can flow through only a Callable, Mixed or Union result; every
-    /// other return representation is independent from that argument owner.
+    /// other return representation is independent from that argument owner. An object parameter is
+    /// never the storage of a string result, even when the caller passed it in a boxed cell.
     pub(crate) fn returned_parameter_has_independent_owner(&self, index: usize) -> bool {
         let callable_cannot_alias_return = self.params.get(index).is_some_and(|(_, php_type)| {
             php_type.codegen_repr() == PhpType::Callable
@@ -182,8 +183,13 @@ impl FunctionSig {
                     PhpType::Callable | PhpType::Mixed | PhpType::Union(_)
                 )
         });
+        let object_cannot_alias_return = self.return_type.codegen_repr() == PhpType::Str
+            && self.params.get(index).is_some_and(|(_, php_type)| {
+                matches!(php_type.codegen_repr(), PhpType::Object(_))
+            });
         self.param_is_callee_owned(index)
             || callable_cannot_alias_return
+            || object_cannot_alias_return
             || (!self.by_ref_return
                 && self.return_type.codegen_repr() == PhpType::Mixed
                 && self.params.get(index).is_some_and(|(_, php_type)| {
@@ -543,6 +549,8 @@ mod tests {
         assert!(!sig.returned_parameter_has_independent_owner(1));
         sig.return_type = PhpType::Object("Owner".to_string());
         assert!(!sig.returned_parameter_has_independent_owner(0));
+        sig.return_type = PhpType::Str;
+        assert!(sig.returned_parameter_has_independent_owner(0));
         sig.return_type = PhpType::Mixed;
         sig.by_ref_return = true;
         assert!(!sig.returned_parameter_has_independent_owner(0));

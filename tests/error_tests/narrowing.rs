@@ -643,3 +643,128 @@ fn test_regex_output_rebound_in_one_arm_keeps_its_capture_in_the_sibling_arm() {
     // The sibling arm can still rebind the capture it kept.
     expect_no_error(r#"<?php function f(bool $c): int { preg_match_all("/(a+)/", "aba", $m); if ($c) { $m = "x"; } else { $m = $m[0]; return count($m); } return 0; } echo f(false);"#);
 }
+
+/// `is_object()` proves nothing about a local that a reference or a captured variable can rewrite
+/// before the read, and a failed guard keeps the array and string forms of a callable.
+#[test]
+fn test_is_object_guard_keeps_what_it_cannot_exclude() {
+    for body in [
+        "function f(array|A $d): int { $r = &$d; if (is_object($d)) { return 0; } $r = new A; return need($d); }",
+        "function f(array|A $d): int { $set = function () use (&$d) { $d = new A; }; if (is_object($d)) { return 0; } $set(); return need($d); }",
+        "function f(array|A &$d): int { if (is_object($d)) { return 0; } return need($d); }",
+        "function f(array|A $d): int { if (is_object($d)) { return need($d); } return 0; }",
+        "function f(callable $d): int { if (is_object($d)) { return 0; } return need($d); }",
+        "function f(array|A $d): int { if (is_object($d) || rand(0, 1)) { return need($d); } return 0; }",
+    ] {
+        let source = format!("<?php class A {{}} function need(array $a): int {{ return count($a); }} {body}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains("parameter $a expects array"), "{body}: {error}");
+    }
+}
+
+/// A truthiness guard proves nothing on its false side or about a local an alias can rewrite.
+#[test]
+fn test_truthy_guard_keeps_what_it_cannot_exclude() {
+    for body in [
+        "function f(?string $t): string { if ($t) { return 'x'; } return need($t); }",
+        "function f(?string $t): string { $r = &$t; if ($t) { $r = null; return need($t); } return 'x'; }",
+        "function f(?string $t): string { $clear = function () use (&$t) { $t = null; }; if ($t) { $clear(); return need($t); } return 'x'; }",
+        "function f(?string &$t): string { if ($t) { return need($t); } return 'x'; }",
+        "function f(?string $t, int $a): string { if ($t || $a) { return need($t); } return 'x'; }",
+    ] {
+        let source = format!("<?php function text(int $a): ?string {{ return $a ? 'a' : null; }} function need(string $s): string {{ return $s; }} {body}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains("parameter $s expects string"), "{body}: {error}");
+    }
+}
+
+/// Joining the alternatives of an `||` guard states no more than their union: `array` alone does
+/// not accept it, a scalar member keeps the value `mixed`, and so does an alias that can rewrite it.
+#[test]
+fn test_guard_alternatives_are_not_narrowed_to_one_member() {
+    for (body, message) in [
+        ("function f(mixed $v): array { if (is_array($v) || $v instanceof A) { return $v; } return []; }", "return type expects array"),
+        ("function f(mixed $v): array|A|null { return is_array($v) || is_string($v) ? $v : null; }", "got mixed"),
+        ("function f(mixed $v): array|A|null { return is_array($v) || $v instanceof A || $v === 1 ? $v : null; }", "got mixed"),
+        ("function f(mixed $v): array|A|null { $r = &$v; if (is_array($v) || $v instanceof A) { $r = 5; return $v; } return null; }", "got mixed"),
+        ("function f(mixed &$v): array|A|null { return is_array($v) || $v instanceof A ? $v : null; }", "got mixed"),
+    ] {
+        let source = format!("<?php class A {{}} {body}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains(message), "{body}: {error}");
+    }
+}
+
+/// A loop that a `break` or a `goto` can leave, whose condition never fails, or whose local an
+/// alias can rewrite, proves nothing about the value after it. Neither does one operand of a `&&`
+/// condition, since the other may be the one that failed.
+#[test]
+fn test_loop_exit_condition_needs_to_be_the_only_way_out() {
+    for body in [
+        "$i = 0; do { $v = lists($i++); if ($i === 1) { break; } } while ($v === false); return need($v);",
+        "$i = 0; do { $v = lists($i++); switch ($i) { case 1: break 2; } } while ($v === false); return need($v);",
+        "$i = 0; do { $v = lists($i++); if ($i === 1) { goto out; } } while ($v === false); out: return need($v);",
+        "$i = 0; do { $v = lists($i++); } while ($v === false && $i < 5); return need($v);",
+        "$i = 0; do { $v = lists($i++); if ($i > 3) { break; } } while (true); return need($v);",
+        "$i = 0; $v = lists(0); $r = &$v; do { $v = lists($i++); } while ($v === false); $r = false; return need($v);",
+        "for ($i = 0, $v = lists(0); $v === false; $v = lists(++$i)) { if ($i === 1) { break; } } return need($v);",
+        "for ($i = 0, $v = lists(0); $v === false && $i < 2; $v = lists(++$i)) { } return need($v);",
+        "for ($i = 0, $v = lists(0); ; $v = lists(++$i)) { if ($i === 1) { break; } } return need($v);",
+        "for ($i = 0, $v = lists(0); $v === false; $v = lists(++$i)) { while (true) { if ($i > 1) { break 2; } break; } } return need($v);",
+        "for ($i = 0, $v = lists(0); $i < 2; $v = lists(++$i)) { if ($v === false) { continue; } } return need($v);",
+    ] {
+        let source = format!("<?php function lists(int $i): array|false {{ return $i > 1 ? [1] : false; }} function need(array $a): int {{ return count($a); }} function f(): int {{ {body} }}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains("parameter $a expects array"), "{body}: {error}");
+    }
+}
+
+/// A local bound by a condition operand keeps its type once a reference or a by-reference
+/// capture addresses it: storing another type there left the alias reading foreign storage.
+#[test]
+fn test_operand_binding_with_an_alias_cannot_change_type() {
+    for body in [
+        "if ($a && $t = s($a)) { $r = &$t; $t = 5; } return 0;",
+        "if ($a && $t = s($a)) { } $r = &$t; $t = [1]; return 0;",
+        "if ($a && $t = s($a)) { } $f = function () use (&$t) { return 1; }; $t = 5; return $f();",
+    ] {
+        let source = format!("<?php function s(int $a): string {{ return 's' . $a; }} function f(int $a): int {{ {body} }}");
+        let error = check_source(&source).expect_err(body);
+        assert!(error.contains("cannot reassign $t"), "{body}: {error}");
+    }
+}
+
+/// Returns the line, column and message of every error the program is refused with, in order.
+fn reported_errors(source: &str) -> Vec<(u32, u32, String)> {
+    let mut errors: Vec<_> = check_source_full(source).expect_err(source).flatten().into_iter()
+        .map(|error| (error.span.line as u32, error.span.col as u32, error.message)).collect();
+    errors.sort();
+    errors
+}
+
+/// A body that type-checks with some guard facts is not blamed for the errors it has with the
+/// facts another, really wrong body was last checked with.
+#[test]
+fn test_refused_program_reports_only_the_real_errors() {
+    // The errors expected in `source`: one at the argument of each `strlen([])`.
+    let expected = |source: &str| -> Vec<(u32, u32, String)> {
+        source.lines().zip(1..).filter_map(|(line, number)| {
+            let column = line.find("strlen([])")? + "strlen(".len() + 1;
+            Some((number, column as u32, "strlen(): Argument #1 ($string) must be of type string, array given".to_string()))
+        }).collect()
+    };
+    let valid = "function ok(string|false $t, int $c): string|false { if ($t) { $y = $t; if ($c) { $y = false; } return $y; } return false; }";
+    let single = format!("<?php\n{valid}\nfunction bad(): int {{ return strlen([]); }}\necho ok('a', 0);");
+    assert_eq!(reported_errors(&single), expected(&single));
+
+    // `raised` and `mixed` need the facts their guards prove, `ok` and `both` must not get them,
+    // and each wrong call is reported alone.
+    let several = format!("<?php\n{valid}\n\
+function need(string $s): string {{ return $s; }}\n\
+function raised(?string $t): string {{ if ($t) {{ return need($t); }} return ''; }}\n\
+function both(string|false $t, int $c): string|false {{ if ($t) {{ $y = $t; if ($c) {{ $y = false; }} echo strlen([]); return $y; }} return false; }}\n\
+class A {{ function mixed(?string $t): int {{ if ($t) {{ need($t); }} return strlen([]); }} }}\n\
+echo ok('a', 0), raised('q'), both('a', 0);");
+    assert_eq!(expected(&several).len(), 2);
+    assert_eq!(reported_errors(&several), expected(&several));
+}

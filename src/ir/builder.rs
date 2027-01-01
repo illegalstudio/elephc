@@ -21,6 +21,7 @@ use crate::types::PhpType;
 pub struct Builder<'f> {
     func: &'f mut Function,
     current: Option<BlockId>,
+    assignments: super::AssignmentTracker,
 }
 
 impl<'f> Builder<'f> {
@@ -29,7 +30,39 @@ impl<'f> Builder<'f> {
         Self {
             func,
             current: None,
+            assignments: super::AssignmentTracker::default(),
         }
+    }
+
+    /// Borrows the assigned-local flags and value loads of this lowering.
+    pub(crate) fn assignments(&self) -> &super::AssignmentTracker {
+        &self.assignments
+    }
+
+    /// Mutably borrows the assigned-local flags and value loads of this lowering.
+    pub(crate) fn assignments_mut(&mut self) -> &mut super::AssignmentTracker {
+        &mut self.assignments
+    }
+
+    /// Writes the hidden flags of the tracked locals `inst` assigned or unset.
+    fn update_assignment_flags(&mut self, inst: InstId) {
+        for (flag, assigned) in self.assignments.flag_updates(self.func, inst) {
+            self.store_assigned_flag(flag, assigned);
+        }
+    }
+
+    /// Marks a tracked local as unassigned when its binding ends without a slot instruction.
+    pub(crate) fn clear_assigned_flag(&mut self, name: &str) {
+        if let Some(flag) = self.assignments.flag(name) {
+            self.store_assigned_flag(flag, false);
+        }
+    }
+
+    /// Stores one hidden flag.
+    fn store_assigned_flag(&mut self, flag: LocalSlotId, assigned: bool) {
+        let state = self.emit_const_bool(assigned);
+        self.emit(Op::StoreLocal, vec![state], Some(Immediate::LocalSlot(flag)),
+            IrType::Void, PhpType::Void, Ownership::NonHeap);
     }
 
     /// Borrows the function being built.
@@ -137,6 +170,24 @@ impl<'f> Builder<'f> {
             None,
         ));
         self.func.blocks[block_index].instructions.push(store_inst);
+    }
+
+    /// Clears a slot before any other instruction of the function.
+    ///
+    /// The clear comes first, so a store the entry block already makes to the slot survives.
+    pub(crate) fn zero_slot_at_entry(&mut self, slot: LocalSlotId) {
+        let clear = InstId::from_raw(self.func.instructions.len() as u32);
+        self.func.instructions.push(Instruction::new(
+            Op::ZeroLocalSlot, Vec::new(), Some(Immediate::LocalSlot(slot)), None,
+            IrType::Void, PhpType::Void, Ownership::NonHeap, Op::ZeroLocalSlot.default_effects(), None,
+        ));
+        let entry = self.func.entry;
+        self.func.blocks[entry.as_raw() as usize].instructions.insert(0, clear);
+        for value in &mut self.func.values {
+            if let ValueDef::Instruction { block, index, .. } = &mut value.def {
+                if *block == entry { *index += 1; }
+            }
+        }
     }
 
     /// Moves the insertion cursor to the end of a block.
@@ -596,6 +647,8 @@ impl<'f> Builder<'f> {
             span,
         ));
         self.func.blocks[block_index].instructions.push(inst_id);
+        self.assignments.forget(inst_id);
+        self.update_assignment_flags(inst_id);
         result
     }
 

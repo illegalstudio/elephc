@@ -24,6 +24,7 @@ use crate::codegen_support::sentinels;
 use crate::ir::{Instruction, ValueId};
 use crate::types::PhpType;
 
+use super::super::super::call_cleanup::emit_loaded_indexed_array_to_mixed;
 use super::super::super::{expect_operand, store_if_result};
 
 /// Lowers `array_values()` for indexed arrays as an alias or associative arrays as a new values array.
@@ -35,9 +36,14 @@ pub(super) fn lower_array_values(ctx: &mut FunctionContext<'_>, inst: &Instructi
         PhpType::Array(elem) if elem.codegen_repr() == PhpType::Mixed => {
             lower_dynamic_mixed_array_values(ctx, inst, array)
         }
-        PhpType::Array(_) => {
+        PhpType::Array(element) => {
             ctx.load_value_to_result(array)?;
             abi::emit_incref_if_refcounted(ctx.emitter, &array_ty);
+            // The checker may see `mixed` where the frame holds a concrete list, and the readers
+            // of the declared result then expect boxed slots.
+            if assoc_array_values_target(inst, &element.codegen_repr()) == PhpType::Mixed {
+                emit_loaded_indexed_array_to_mixed(ctx, &element);
+            }
             store_if_result(ctx, inst)
         }
         PhpType::AssocArray { value, .. } => {

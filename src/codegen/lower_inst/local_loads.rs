@@ -9,6 +9,7 @@
 //! - EIR construction and codegen share the local-storage compatibility predicate.
 
 use super::*;
+use crate::codegen::null_local_proof::pointer_slot_read_as_null;
 
 /// Lowers a signed integer comparison into a boolean result value.
 pub(super) fn lower_int_compare(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -79,21 +80,6 @@ pub(super) fn lower_load_local_ref_cell_ptr(
     let offset = ctx.local_offset(slot)?;
     abi::load_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
     ctx.store_int_result_value(result)
-}
-
-/// Returns whether a load reads pointer storage that can hold a zero pointer through a `null` view.
-fn pointer_slot_read_as_null(source_ty: &PhpType, result_ty: &PhpType) -> bool {
-    result_ty.codegen_repr() == PhpType::Void
-        && matches!(
-            source_ty.codegen_repr(),
-            PhpType::Array(_)
-                | PhpType::AssocArray { .. }
-                | PhpType::Object(_)
-                | PhpType::Callable
-                | PhpType::Iterable
-                | PhpType::Packed(_)
-                | PhpType::Buffer(_)
-        )
 }
 
 /// Lowers an explicit local ref-cell load into the result register and SSA slot.

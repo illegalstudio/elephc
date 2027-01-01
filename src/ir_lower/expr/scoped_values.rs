@@ -148,6 +148,7 @@ pub(super) fn lower_object_class_name(
     expr: &Expr,
 ) -> LoweredValue {
     let object = lower_expr(ctx, object);
+    ctx.require_raw_value(object.value);
     let ty = ctx.builder.value_php_type(object.value).codegen_repr();
     let mut operands = vec![object.value];
     // A callable may be an implicit string or array callable, which `::class` rejects with its

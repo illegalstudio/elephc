@@ -191,6 +191,18 @@ pub(super) fn lower_lazy_empty(
     lower_lazy_empty_without_native(ctx, name, args, expr)
 }
 
+/// Returns the nullable `ArrayAccess` type of a local whose read is boxed only because some path
+/// skipped its assignment: the box holds that object or `null`, not any `mixed` value.
+fn possibly_unassigned_array_access_type(
+    ctx: &LoweringContext<'_, '_>, receiver: &Expr,
+) -> Option<PhpType> {
+    let ExprKind::Variable(name) = &receiver.kind else { return None };
+    ctx.guarded_read_flag(name, receiver.span)?;
+    let local = ctx.local_type(name);
+    (matches!(local, PhpType::Object(_)) && type_satisfies_array_access_for_ir(ctx, &local))
+        .then(|| PhpType::Union(vec![local, PhpType::Void]))
+}
+
 /// Keeps ordinary empty semantics after an enclosing native receiver guard has selected fallback.
 pub(super) fn lower_lazy_empty_without_native(
     ctx: &mut LoweringContext<'_, '_>, name: &str, args: &[Expr], expr: &Expr,
@@ -208,9 +220,11 @@ pub(super) fn lower_lazy_empty_without_native(
             || receiver_is_typed_once_lowered(array)
         {
             let receiver = lower_subscript_receiver_silently(ctx, array);
-            let receiver_type = ctx.builder.value_php_type(receiver.value);
+            let unassigned_object = possibly_unassigned_array_access_type(ctx, array);
+            let nullable = unassigned_object.is_some() || value_is_nullable(ctx, receiver.value);
+            let receiver_type = unassigned_object
+                .unwrap_or_else(|| ctx.builder.value_php_type(receiver.value));
             if type_satisfies_array_access_for_ir(ctx, &receiver_type) {
-                let nullable = value_is_nullable(ctx, receiver.value);
                 let temp_name = ctx.declare_hidden_temp(receiver_type.clone());
                 store_value_into_temp(ctx, &temp_name, receiver_type, receiver, args[0].span);
                 let object = Expr::new(ExprKind::Variable(temp_name.clone()), args[0].span);

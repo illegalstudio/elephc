@@ -1263,3 +1263,337 @@ var_dump(return_typed(false));
     );
     assert_eq!(out, "int(1)\nNULL\nNULL\nint(1)\nint(1)\nNULL\n");
 }
+
+/// Verifies `is_object()` splits a union into its object members and the rest, in an `if`/`else`,
+/// a negated guard, a ternary, a compound guard, a `match (true)` and a `while` exit (#1892).
+/// A closure is an object, `iterable` splits into its `Traversable` and array halves, and
+/// `mixed` keeps its dynamic member access.
+#[test]
+fn test_is_object_narrows_both_sides_of_a_union() {
+    let source = r#"<?php
+class A { public int $n = 1; public function a(): string { return "a"; } }
+final class Items implements IteratorAggregate { public function getIterator(): Iterator { return new ArrayIterator([7, 8]); } }
+function size(array $a): int { return count($a); }
+function cls(object $a): string { return get_class($a); }
+function items(array|object $d): array { if (is_object($d)) { $i = (array) $d; } else { $i = $d; } return $i; }
+function negated(array|A $d): string { if (!is_object($d)) { return "arr" . size($d); } return $d->a() . $d->n; }
+function either(string|A|null $d): string { if (is_object($d)) return $d->a(); return $d ?? "null"; }
+function called(array|callable $d): string { if (is_object($d)) { return "o" . $d(1); } return is_array($d) ? "a" : "s"; }
+function walk(iterable|int $d): string { if (is_object($d)) { $s = "o"; foreach ($d as $x) { $s .= $x; } return $s; } return is_int($d) ? "i" : "a" . size($d); }
+function any(mixed $d): string { if (\is_object($d)) { return cls($d) . ($d instanceof A ? $d->a() : ""); } return gettype($d); }
+function compound(array|A $d): string { if (is_object($d) && $d->n === 1) { return $d->a(); } if (is_object($d) || count($d) > 1) { return "m"; } return "z" . size($d); }
+function matched(array|A $d): array { return match (true) { is_object($d) => [$d->a()], default => $d }; }
+function looped(array|A $d): int { while (is_object($d)) { $d = [1, 2, 3]; } return size($d); }
+$two = new A;
+$two->n = 2;
+for ($i = 0; $i < 2; $i++) {
+    echo json_encode([items(["a" => 1]), items((object) ["b" => 2])]), "\n";
+    echo negated([1, 2]), negated(new A), "|", either(null), either(new A), either("str"), "|";
+    echo called([1]), called(fn($x) => $x), called("strlen"), "|", walk([1]), walk(new Items), walk(3), "|";
+    echo any([1]), any(new Items), any(new A), any(null), "|", compound(new A), compound($two), compound([1]), compound([1, 2]), "|";
+    echo matched(new A)[0], matched([1, 2])[1], looped(new A), looped([1, 2]), "\n";
+}
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    let expected = "[{\"a\":1},{\"b\":2}]\narr2a1|nullastr|ao1s|a1o78i|arrayItemsAaNULL|amz1m|a232\n";
+    assert_eq!(output.stdout, expected.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Verifies a local assigned by a later operand of a `&&` chain is readable in the guarded code at
+/// the type the assignment left, and that a truthy local or assignment drops `null` and `false`
+/// (#2317). The false side keeps every falsy value (`""`, `"0"`, `0`, `[]`).
+#[test]
+fn test_truthy_guard_narrows_a_local_assigned_in_the_condition() {
+    let source = r#"<?php
+class A { public int $n = 1; public function a(): string { return "a"; } }
+function text(string $p): ?string { return $p === "a" ? "7t" : ($p === "z" ? "0" : null); }
+function wrap(string $p): string { return "[$p]"; }
+function lists(int $p): array|false { return $p > 1 ? [1, 2] : ($p ? [] : false); }
+function size(array $a): int { return count($a); }
+function number(int $p): ?int { return $p ? $p - 1 : null; }
+function twice(int $x): int { return $x * 2; }
+function object(int $n): ?A { return $n ? new A : null; }
+function chained(string $f): string { if (strlen($f) > 0 && $t = text($f)) { return wrap($t); } return "none"; }
+function single(string $f): string { if ($t = text($f)) { return wrap($t); } return var_export($t, true); }
+function early(string $f): string { $t = text($f); if (!$t) { return "n" . var_export($t, true); } return wrap($t); }
+function choice(string $f): string { return ($t = text($f)) ? wrap($t) : var_export($t, true); }
+function sized(int $f): string { if ($f < 5 && $t = lists($f)) { return "c" . size($t); } return "x"; }
+function strict(int $f): string { if ($f < 5 && ($t = lists($f)) !== false) { return "c" . size($t); } return "x"; }
+function measured(int $f): string { if ($f < 5 && strlen($t = "v" . $f) > 1) { return "l" . strlen($t); } return "x"; }
+function counted(int $n): string { $s = ""; while ($t = number($n--)) { $s .= twice($t) . ","; } return $s . var_export($t, true); }
+function member(int $n): string { if ($n < 9 && $o = object($n)) { return $o->a() . $o->n; } return "x"; }
+function kept(int $a): string { if (!($a && $t = text("a"))) { return "x"; } return wrap($t); }
+function several(int $a): string { if ($a && ($t = text("a")) && $u = text($t === "7t" ? "a" : "b")) { return wrap($t) . wrap($u); } return "n"; }
+function falsy(string|int|false|null $t): string { if ($t) { return gettype($t); } return var_export($t, true); }
+function retyped(int $a): string { if ($a && $t = text("a")) { $t = (int) $t; } else { $t = 0; } return "" . ($t + 1); }
+for ($i = 0; $i < 2; $i++) {
+    foreach (["a", "b", "", "z"] as $f) { echo chained($f), single($f), early($f), choice($f), " "; }
+    echo "\n";
+    foreach ([0, 1, 2, 9] as $n) { echo sized($n), strict($n), counted($n), member($n), " "; }
+    echo "\n", measured(9), measured(1), kept(0), kept(1), several(0), several(1), "|";
+    foreach (["a", "", "0", 0, 3, false, null] as $v) { echo falsy($v), ","; }
+    echo "|", retyped(0), retyped(1), "\n";
+}
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, TRUTHY_GUARDS.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// One pass of PHP 8.5's output for the truthy-guard program above.
+const TRUTHY_GUARDS: &str = "\
+[7t][7t][7t][7t] noneNULLnNULLNULL noneNULLnNULLNULL none'0'n'0''0' \n\
+xxNULLx xc00a1 c2c22,0a1 xx16,14,12,10,8,6,4,2,0x \n\
+xl2x[7t]n[7t][7t]|string,'','0',0,integer,false,NULL,|18\n\
+";
+
+/// Verifies a local that only a boolean operand bound may still take another type from a later
+/// store or a later chain, as it did before its type was known to the guarded code.
+#[test]
+fn test_operand_bound_local_takes_another_type_from_a_later_store() {
+    let out = compile_and_run(
+        r#"<?php
+function text(int $a): ?string { return $a ? "7t" : null; }
+function after(int $a): string { if ($a && $t = strrev("ab")) { echo strlen($t); } $t = 5; return "" . ($t + 1); }
+function parts(int $a): string { if ($a && $t = text($a)) { $t = explode("t", $t); return $t[0]; } return "n"; }
+function otherwise(int $a): string { if ($a && $t = text($a)) { return $t; } else { $t = 4; } return "" . ($t + 1); }
+function split(int $a): string { if ($a === 1 && $t = strrev("ab")) { return gettype($t); } elseif ($a === 2 && $t = 5) { return gettype($t) . ($t + 1); } return "n"; }
+function thrice(int $a): string {
+    $out = "";
+    if ($a === 1 && $t = text($a)) { $out .= strtoupper($t); } elseif ($a === 2 && $t = strlen("abc")) { $out .= $t + 1; }
+    if ($a === 3 && $t = [1, 2]) { $out .= count($t); }
+    return $out . ";";
+}
+echo after(0), after(1), "|", parts(0), parts(1), "|", otherwise(0), otherwise(1), "|";
+echo split(0), split(1), split(2), "|", thrice(0), thrice(1), thrice(2), thrice(3), "\n";
+"#,
+    );
+    assert_eq!(out, "626|n7|57t|nstringinteger6|;7T;4;2;\n");
+}
+
+/// Verifies a local holding one array layout takes a value declared `array` in a branch or a loop,
+/// where the layout is only known at run time, and keeps PHP's copy-on-write through it (#1892).
+#[test]
+fn test_array_local_takes_a_value_declared_array() {
+    let source = r#"<?php
+function items(array|object $d): array { if (is_object($d)) { $i = (array) $d; } else { $i = $d; } return $i; }
+function cast(object $o, array $a, bool $b): array { $i = (array) $o; if ($b) { $i = $a; $i[] = 5; } $i["z"] = 1; return $i; }
+function ints(array $a, bool $b): string { $i = [1, 2]; if ($b) { $i = $a; } $s = ""; foreach ($i as $k => $v) { $s .= $k . $v; } return $s . count($i); }
+function loops(array $a, int $n): string { $i = ["s" => "t"]; $o = ""; for ($k = 0; $k < $n; $k++) { $o .= json_encode($i); $i = $a; $i[] = $k; } return $o . json_encode($i) . json_encode($a); }
+function shares(array $a, bool $b): string { $i = [[1], [2]]; $c = $i; if ($b) { $i = $a; } $i[0] = "w"; return json_encode($i) . json_encode($c) . json_encode($a); }
+function catches(array $a, bool $b): string { $i = ["x"]; try { if ($b) { $i = $a; throw new Exception("e"); } } catch (Exception $e) { return $e->getMessage() . json_encode($i); } return json_encode($i); }
+for ($i = 0; $i < 2; $i++) {
+    echo json_encode(items(["a" => 1])), json_encode(items([1, 2])), json_encode(items((object) ["b" => 2])), "|";
+    echo json_encode(cast((object) ["b" => 2], ["a" => 1], true)), json_encode(cast((object) ["b" => 2], [1], false)), json_encode(cast((object) ["b" => 2], [1], true)), "|";
+    echo ints(["k" => "v"], true), ints([7], true), ints([], false), "|", loops(["k" => "v"], 2), loops([4], 1), loops([], 0), "|";
+    echo shares(["k" => "v"], true), shares([[3]], true), shares([], false), catches(["k" => "v"], true), catches([], false), "\n";
+}
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, ARRAY_LOCAL_STORES.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// One pass of PHP 8.5's output for the array-store program above.
+const ARRAY_LOCAL_STORES: &str = "\
+{\"a\":1}[1,2]{\"b\":2}|{\"a\":1,\"0\":5,\"z\":1}{\"b\":2,\"z\":1}{\"0\":1,\"1\":5,\"z\":1}|kv107101122|{\"s\":\"t\"}{\"k\":\"v\",\"0\":0}{\"k\":\"v\",\"0\":1}{\"k\":\"v\"}{\"s\":\"t\"}[4,0][4]{\"s\":\"t\"}[]|{\"k\":\"v\",\"0\":\"w\"}[[1],[2]]{\"k\":\"v\"}[\"w\"][[1],[2]][[3]][\"w\",[2]][[1],[2]][]e{\"k\":\"v\"}[\"x\"]\n\
+";
+
+/// Verifies `A || B` over a `mixed` value reads as the union of both alternatives when each is an
+/// array or an object, so a declared return type can accept it (#2315). Every
+/// other use keeps the run-time behaviour of the `mixed` value: a call that binds it to `array`,
+/// a member only one alternative has, and a copy that later takes another type.
+#[test]
+fn test_guard_alternatives_of_arrays_and_objects_keep_their_union() {
+    let source = r#"<?php
+class A { public int $n = 3; public function name(): string { return "A"; } }
+class B { public function name(): string { return "B"; } }
+function node(mixed $v): array|A|null { return $v instanceof A || \is_array($v) ? $v : null; }
+function branch(mixed $v): array|A|null { if (is_array($v) || $v instanceof A) { return $v; } return null; }
+function param(array|A $v): string { return is_array($v) ? "a" . count($v) : "o" . $v->n; }
+function passes(mixed $v): string { if (is_array($v) || $v instanceof A) { $w = $v; return param($v) . param($w); } return "x"; }
+function rest(mixed $v): string { if (!is_array($v) && !$v instanceof A) { return "x"; } return param($v); }
+function label(mixed $v): string { return match (true) { is_array($v), $v instanceof A => param($v), default => "x" }; }
+function object(mixed $v): A|B|null { return $v instanceof A || $v instanceof B ? $v : null; }
+function named(mixed $v): string { if ($v instanceof A || $v instanceof B) { return $v->name(); } return "x"; }
+function walk(mixed $v): ?iterable { return is_array($v) || $v instanceof Traversable ? $v : null; }
+function each(mixed $v): int { $s = 0; foreach (walk($v) ?? [] as $x) { $s += $x; } return $s; }
+function late(mixed $v): array|A { if (!(is_array($v) || $v instanceof A)) { return []; } return $v; }
+function picked(mixed $v): array|A|null { return match (true) { is_array($v) || $v instanceof A => $v, default => null }; }
+function counts(array $v): int { return count($v); }
+function checked(mixed $v): string { if (is_array($v) || $v instanceof A) { try { return "c" . counts($v); } catch (TypeError $e) { return "TE"; } } return "x"; }
+function retypes(mixed $v): string { if ($v instanceof A || $v instanceof B) { $w = $v; $w = 3; return ($v->n ?? "q") . $w; } return "x"; }
+function sized(mixed $v): int { return is_array($v) || $v instanceof Countable ? count($v) : -1; }
+function at(mixed $v): string { if (is_array($v) || $v instanceof ArrayAccess) { $v["z"] = "w"; return ($v["k"] ?? "none") . $v["z"]; } return "x"; }
+function over(mixed $v): string { if (is_array($v) || $v instanceof A) { $v = "str"; return strtoupper($v); } return "x"; }
+for ($i = 0; $i < 2; $i++) {
+    foreach ([[1, 2], new A, new B, new ArrayObject(["k" => 4]), ["k" => 5], "s", 7, null] as $v) {
+        echo json_encode(node($v)), json_encode(branch($v)), passes($v), rest($v), label($v), json_encode(object($v)), named($v);
+        echo each($v), "|", sized($v), over($v), at($v);
+        echo json_encode(late($v)), json_encode(picked($v)), checked($v), retypes($v), "\n";
+    }
+}
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, ARRAY_OBJECT_ALTERNATIVES.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// One pass of PHP 8.5's output for the guard-alternatives program above.
+const ARRAY_OBJECT_ALTERNATIVES: &str = "\
+[1,2][1,2]a2a2a2a2nullx3|2STRnonew[1,2][1,2]c2x\n\
+{\"n\":3}{\"n\":3}o3o3o3o3{\"n\":3}A0|-1STRx{\"n\":3}{\"n\":3}TE33\n\
+nullnullxxx{}B0|-1xx[]nullxq3\n\
+nullnullxxxnullx4|1x4w[]nullxx\n\
+{\"k\":5}{\"k\":5}a1a1a1a1nullx5|1STR5w{\"k\":5}{\"k\":5}c1x\n\
+nullnullxxxnullx0|-1xx[]nullxx\n\
+nullnullxxxnullx0|-1xx[]nullxx\n\
+nullnullxxxnullx0|-1xx[]nullxx\n\
+";
+
+/// Verifies a `do`-`while` and a `for` left only through their condition keep what the false
+/// condition proves, as a `while` does (#2861): over `continue`, a `for` update, a condition that
+/// assigns, a nested loop's `break 2` and a `goto` back to the loop.
+#[test]
+fn test_do_while_and_for_exit_conditions_narrow_the_code_after_them() {
+    let source = r#"<?php
+class A { public int $n = 3; }
+function lists(int $i): array|false { return $i > 1 ? [1, $i] : false; }
+function text(int $i): ?string { return $i > 1 ? "s$i" : null; }
+function size(array $a): int { return count($a); }
+function wrap(string $s): string { return "<$s>"; }
+function plain(): int { $i = 0; do { $v = lists($i++); } while ($v === false); return size($v); }
+function truthy(?string $x): string { $i = 0; do { $x = text($i++); } while (!$x); return wrap($x); }
+function made(?A $a): int { do { if ($a === null) { $a = new A; } } while (!$a); return $a->n; }
+function skips(mixed $v): array { $n = 0; do { if ($n++ < 2) { continue; } $v = [$n]; } while (!is_array($v)); return $v; }
+function either(): string { $i = 0; do { $v = text($i++); } while ($v === null || $i < 4); return wrap($v) . $i; }
+function updates(): int { for ($i = 0, $v = lists(0); $v === false; $v = lists(++$i)) { if ($i === 0) { continue; } } return size($v); }
+function assigns(): int { for ($i = 0; ($v = lists($i)) === false; $i++) { } return size($v); }
+function grows(mixed $v): array { for (; !is_array($v); $v = [$v]) { } $v[] = 1; return $v; }
+function outer(int $k): string {
+    for ($i = 0; $i < 3; $i++) {
+        $j = 0;
+        do { $v = lists($j++); if ($j === $k) { continue 2; } if ($j === $k + 5) { break 2; } } while ($v === false);
+        return "r" . size($v);
+    }
+    return "e";
+}
+function jumps(int $k): string { $i = 0; again: $i++; do { $v = text($i++); if ($k-- > 0) { goto again; } } while ($v === null); return wrap($v); }
+for ($i = 0; $i < 2; $i++) {
+    echo plain(), truthy(null), truthy("x"), made(null), made(new A), json_encode(skips(5)), json_encode(skips([8])), either(), "|";
+    echo updates(), assigns(), json_encode(grows(4)), json_encode(grows([5, 6])), outer(1), outer(9), jumps(0), jumps(2), "\n";
+}
+"#;
+    let output = compile_and_run_with_heap_debug(source);
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, LOOP_EXITS.repeat(2), "{}", output.stderr);
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// One pass of PHP 8.5's output for the loop-exit program above.
+const LOOP_EXITS: &str = "\
+2<s2><s2>33[3][8]<s3>4|22[4,1][5,6,1]er2<s2><s5>\n\
+";
+
+/// Verifies code after a guard keeps every store the unguarded type allows (#2317 follow-up): a
+/// copy of a truthy local takes `false`, `null` or the next search result, also in a program
+/// where another function needs the narrowed type.
+#[test]
+fn test_copy_of_a_truthy_local_takes_what_the_local_could_hold() {
+    let source = r#"<?php
+class A { public int $n = 2; }
+function wrap(string $s): string { return "<$s>"; }
+function guarded(?string $t): string { if ($t) { return wrap($t); } return "none"; }
+function reset_copy(string|false $t, int $c): string|false { if ($t) { $y = $t; if ($c) { $y = false; } return $y; } return false; }
+function walk(string $s): int { $p = strpos($s, "c"); $sum = 0; while ($p) { $q = $p; $sum += $q; $q = strpos($s, "c", $p + 1); $p = $q; } return $sum; }
+function objects(int|A $t, bool $c): string { if (is_object($t)) { $y = $t; if ($c) { $y = 5; } return gettype($y); } return "n"; }
+function branches(string|false $t, bool $c): string|false { if (!$t) { return "e"; } $y = $c ? $t : "d"; if ($c) { $y = false; } return $y; }
+function both(string|false $t, bool $c): string { if ($t) { $y = $t; if ($c) { $y = false; } return wrap($t) . var_export($y, true); } return "x"; }
+function waits(int $k): string { $n = 0; do { $t = $n > $k ? "v" . $n : false; $n++; } while ($t === false); $y = $t; if ($k) { $y = false; } return wrap($t) . var_export($y, true); }
+echo guarded("a"), guarded(null), "|";
+var_dump(reset_copy("a", 0), reset_copy("a", 1), reset_copy(false, 1));
+echo walk("abcabc"), walk("ab"), "|", objects(new A, false), objects(new A, true), objects(3, true), "|";
+var_dump(branches("a", true), branches("a", false), branches(false, true));
+echo both("a", false), both("a", true), both(false, true), "|", waits(0), waits(2), "\n";
+"#;
+    assert_eq!(
+        compile_and_run(source),
+        "<a>none|string(1) \"a\"\nbool(false)\nbool(false)\n70|objectintegern|bool(false)\nstring(1) \"d\"\nstring(1) \"e\"\n\
+         <a>'a'<a>falsex|<v1>'v1'<v3>false\n"
+    );
+}
+
+/// Verifies a guard nested in an `A || B || C` guard leaves the `mixed` value `mixed`, so an
+/// argument still binds it at run time (#2315 follow-up).
+#[test]
+fn test_nested_guard_keeps_the_alternatives_mixed() {
+    let out = compile_and_run(
+        r#"<?php
+class A {} class B {}
+function need(B $b): int { return 1; }
+function pick(mixed $v): array|A|null { if (is_array($v) || $v instanceof A) { return $v; } return null; }
+function f(mixed $v): int { if (is_array($v) || $v instanceof A || $v instanceof B) { if (is_array($v)) { return 0; } return need($v); } return 2; }
+function g(mixed $v): array|A|B|null { if (is_array($v) || $v instanceof A || $v instanceof B) { if (is_array($v)) { return []; } if ($v instanceof A) { return $v; } return need($v) ? $v : null; } return null; }
+echo f([1]), f(new B), f(3), count(pick([4])), count(g([1])), get_class(g(new A)), get_class(g(new B)), "\n";
+"#,
+    );
+    assert_eq!(out, "01210AB\n");
+}
+
+/// Verifies the first store after `if ($a && $t = f())` starts a new binding, which later stores
+/// may retype like any other unconditional one.
+#[test]
+fn test_first_store_after_a_condition_operand_is_a_new_binding() {
+    let out = compile_and_run(
+        r#"<?php
+function f(int $a): int { if ($a && $t = strrev('ab')) { echo $t; } $t = 'x'; $t = [1]; return count($t); }
+function g(int $a): string { if ($a && $t = strrev('ab')) { echo $t; } $t = 'x'; $t = 4; $t = [$t, 'y']; return $t[1]; }
+echo f(0), f(1), g(0), g(1), "\n";
+"#,
+    );
+    assert_eq!(out, "1ba1ybay\n");
+}
+
+/// A function checked under its guards is walked again when a later call changes the return type of
+/// a function it calls; the second walk keeps the same guard facts and the same results.
+#[test]
+fn test_guard_facts_survive_a_second_walk_of_the_body() {
+    let out = compile_and_run(
+        r##"<?php
+function packs(...$xs) { return $xs; }
+function need(string $s): string { return $s; }
+function reader(?string $t): string { $p = packs(1); if ($t) { $c = $t; return need($t) . count($p) . $c; } return 'n' . json_encode($p); }
+echo reader('a'), reader(null), "\n";
+echo json_encode(packs(1, 'x', 2.5)), json_encode(packs('k')), "\n";
+echo reader('b'), reader(null), "\n";
+"##,
+    );
+    assert_eq!(out, r##"a1an[1]
+[1,"x",2.5]["k"]
+b1bn[1]
+"##);
+}
+
+/// The second walk of a function can start inside a method, and must not lose what the first one
+/// was allowed to prove, nor leak one body's guarded types into another with the same local names.
+#[test]
+fn test_guard_facts_do_not_depend_on_where_a_body_is_walked_from() {
+    let out = compile_and_run(
+        r##"<?php
+function pick(...$xs) { foreach ($xs as $x) { if ($x !== null) { return $x; } } return null; }
+function len(string $s): int { return strlen($s); }
+class A { public function go(string|false $v): string { if ($v) { $c = $v; $n = len($v); $c = false; return $n . json_encode($c) . json_encode(pick(1)); } return 'no'; } }
+function outer(string|false $v): string { $r = pick(5); if ($v) { $c = $v; $n = len($v); $c = false; return $n . json_encode($c) . json_encode($r); } return 'no' . json_encode($r); }
+echo (new A)->go('abc'), (new A)->go(false), outer('xy'), outer(false), "\n";
+echo json_encode(pick('z', 1)), json_encode(pick(null, [1, 'b'])), outer('q'), "\n";
+"##,
+    );
+    assert_eq!(out, r##"3false1no2false5no5
+"z"[1,"b"]1false5
+"##);
+}
