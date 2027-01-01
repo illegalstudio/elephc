@@ -70,6 +70,9 @@ pub(crate) fn lower(
         PcntlRuntime::PosixGetPgrp => {
             lower_zero_arg_int_bridge(ctx, inst, "posix_getpgrp", "elephc_posix_getpgrp")
         }
+        PcntlRuntime::PosixGetUid => {
+            lower_zero_arg_int_bridge(ctx, inst, "posix_getuid", "elephc_posix_getuid")
+        }
         PcntlRuntime::PosixIsatty => super::posix::lower_isatty(ctx, inst),
         PcntlRuntime::PosixKill => super::posix::lower_kill(ctx, inst),
         PcntlRuntime::PosixStrError => lower_strerror(ctx, inst, "posix_strerror"),

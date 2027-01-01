@@ -88,6 +88,12 @@ expect_builtin_arity_error!(
 );
 
 expect_builtin_arity_error!(
+    test_error_posix_getuid_wrong_args,
+    "<?php posix_getuid(1);",
+    "posix_getuid() takes no arguments"
+);
+
+expect_builtin_arity_error!(
     test_error_posix_getpid_wrong_args,
     "<?php posix_getpid(1);",
     "posix_getpid() takes no arguments"

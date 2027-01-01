@@ -37,6 +37,7 @@ pub enum PcntlRuntime {
     PosixGetEuid,
     PosixGetLastError,
     PosixGetPgrp,
+    PosixGetUid,
     PosixIsatty,
     PosixKill,
     PosixStrError,
@@ -93,6 +94,7 @@ impl PcntlRuntime {
             | Self::PosixGetEuid
             | Self::PosixGetLastError
             | Self::PosixGetPgrp
+            | Self::PosixGetUid
             | Self::SignalDispatch => (0, Some(0)),
             Self::GetCpuAffinity => (0, Some(1)),
             Self::GetPriority => (0, Some(2)),
@@ -132,6 +134,7 @@ impl PcntlRuntime {
             Self::PosixGetEuid => "posix.geteuid",
             Self::PosixGetLastError => "posix.get_last_error",
             Self::PosixGetPgrp => "posix.getpgrp",
+            Self::PosixGetUid => "posix.getuid",
             Self::PosixIsatty => "posix.isatty",
             Self::PosixKill => "posix.kill",
             Self::PosixStrError => "posix.strerror",
@@ -195,6 +198,7 @@ impl PcntlRuntime {
             | Self::PosixGetEuid
             | Self::PosixGetLastError
             | Self::PosixGetPgrp
+            | Self::PosixGetUid
             => E::from_bits_retain(
                 E::READS_PROCESS.bits() | E::READS_HEAP.bits() | E::ALLOC_HEAP.bits(),
             ),
@@ -342,6 +346,7 @@ mod tests {
             PcntlRuntime::PosixGetEuid,
             PcntlRuntime::PosixGetLastError,
             PcntlRuntime::PosixGetPgrp,
+            PcntlRuntime::PosixGetUid,
             PcntlRuntime::PosixIsatty,
             PcntlRuntime::PosixKill,
             PcntlRuntime::PosixStrError,
