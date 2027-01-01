@@ -54,7 +54,22 @@ pub fn emit_readdir(emitter: &mut Emitter) {
     emitter.instruction("add x2, x2, #1");                                      // advance the length counter
     emitter.instruction("b __rt_readdir_glob_strlen");                          // continue scanning
     emitter.label("__rt_readdir_glob_ready");
-    emitter.instruction("bl __rt_str_persist");                                 // copy the path to the heap, x1 = ptr, x2 = len
+    // -- php's glob stream answers the entry name only: cut the path at its last '/' --
+    emitter.instruction("mov x9, x2");                                          // scan index, from the end
+    emitter.label("__rt_readdir_glob_basename");
+    emitter.instruction("cbz x9, __rt_readdir_glob_persist");                    // no '/' seen: keep the whole path
+    emitter.instruction("sub x9, x9, #1");
+    emitter.instruction("ldrb w10, [x1, x9]");
+    emitter.instruction("cmp w10, #47");                                         // '/'?
+    emitter.instruction("b.eq __rt_readdir_glob_cut");
+    emitter.instruction("b __rt_readdir_glob_basename");
+    emitter.label("__rt_readdir_glob_cut");
+    emitter.instruction("add x1, x1, x9");
+    emitter.instruction("add x1, x1, #1");                                       // entry name starts past the '/'
+    emitter.instruction("sub x2, x2, x9");
+    emitter.instruction("sub x2, x2, #1");                                       // length shrinks by i + 1
+    emitter.label("__rt_readdir_glob_persist");
+    emitter.instruction("bl __rt_str_persist");                                 // copy the name to the heap, x1 = ptr, x2 = len
     emitter.instruction("b __rt_readdir_ret");                                  // skip the libc path
 
     emitter.label("__rt_readdir_libc");
@@ -123,8 +138,23 @@ fn emit_readdir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rdx, 1");                                          // advance the length counter
     emitter.instruction("jmp __rt_readdir_glob_strlen_x86");                    // continue scanning
     emitter.label("__rt_readdir_glob_ready_x86");
+    // -- php's glob stream answers the entry name only: cut the path at its last '/' --
+    emitter.instruction("mov rcx, rdx");                                        // scan index, from the end
+    emitter.label("__rt_readdir_glob_basename_x86");
+    emitter.instruction("test rcx, rcx");
+    emitter.instruction("jz __rt_readdir_glob_persist_x86");                      // no '/' seen: keep the whole path
+    emitter.instruction("dec rcx");
+    emitter.instruction("mov r8b, BYTE PTR [rsi + rcx]");
+    emitter.instruction("cmp r8b, 47");                                         // '/'?
+    emitter.instruction("je __rt_readdir_glob_cut_x86");
+    emitter.instruction("jmp __rt_readdir_glob_basename_x86");
+    emitter.label("__rt_readdir_glob_cut_x86");
+    emitter.instruction("lea rsi, [rsi + rcx + 1]");                             // entry name starts past the '/'
+    emitter.instruction("sub rdx, rcx");
+    emitter.instruction("dec rdx");                                             // length shrinks by i + 1
+    emitter.label("__rt_readdir_glob_persist_x86");
     emitter.instruction("mov rax, rsi");                                        // path pointer into __rt_str_persist's input register
-    emitter.instruction("call __rt_str_persist");                               // copy the path to the heap, rax = ptr, rdx = len
+    emitter.instruction("call __rt_str_persist");                               // copy the name to the heap, rax = ptr, rdx = len
     emitter.instruction("jmp __rt_readdir_ret_x86");                            // skip the libc path
 
     emitter.label("__rt_readdir_libc_x86");
