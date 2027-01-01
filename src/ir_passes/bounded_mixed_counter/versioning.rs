@@ -211,7 +211,8 @@ fn committed_consumer(function: &Function, inst: &Instruction, scalar_values: &H
         op => matches!(op,
             Op::Acquire | Op::Move | Op::Borrow | Op::MixedClone | Op::Release
             | Op::StoreLocal | Op::StrIncDec | Op::PhpRelCmp | Op::MixedNumericBinop
-            | Op::Call | Op::ArrayPush | Op::MixedBox | Op::EchoValue | Op::IsTruthy),
+            | Op::Call | Op::ArrayPush | Op::MixedBox | Op::EchoValue | Op::IsTruthy
+            | Op::MixedOperatorGuard),
     }
 }
 

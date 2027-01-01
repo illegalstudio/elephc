@@ -47,6 +47,24 @@ fn a_computed_number_beside_a_mixed_value_is_pinned() {
     assert_eq!(count(&function, Op::PopCallOperandOwner), 1, "{text}");
 }
 
+/// The array guard of `/`, `%` and `**` publishes a checked product beside a `mixed` value
+/// too, so the product is released when the guard throws.
+#[test]
+fn a_computed_number_beside_a_guarded_mixed_value_is_pinned() {
+    for operator in ["/", "%", "**"] {
+        let function = guarded(
+            &format!(
+                "<?php function f(mixed $a, int $n) {{ return $a {operator} ($n * 3); }} echo f(1, $argc);"
+            ),
+            "f",
+        );
+        let text = crate::ir::print_function(&function);
+        assert_eq!(count(&function, Op::MixedOperatorGuard), 1, "{operator}\n{text}");
+        assert_eq!(count(&function, Op::PushCallOperandOwner), 1, "{operator}\n{text}");
+        assert_eq!(count(&function, Op::PopCallOperandOwner), 1, "{operator}\n{text}");
+    }
+}
+
 /// A `?int` operand reaches the operator with its runtime tag.
 #[test]
 fn a_nullable_integer_beside_a_mixed_value_keeps_its_tag() {

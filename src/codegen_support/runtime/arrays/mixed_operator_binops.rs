@@ -1,10 +1,12 @@
 //! Purpose:
 //! Emits `__rt_mixed_operator_add/sub/mul`, the boxed-Mixed helpers behind PHP's `+`, `-` and `*`
-//! operators, which unlike plain numeric arithmetic must also see the arrays a Mixed value holds.
+//! operators, which unlike plain numeric arithmetic must also see the arrays a Mixed value holds,
+//! and `__rt_mixed_operator_guard_div/mod/pow`, the array guards of `/`, `%` and `**`.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::managed` via `crate::codegen_support::runtime::arrays`.
 //! - `crate::codegen::lower_inst::arithmetic::lower_mixed_numeric_binop()`.
+//! - `crate::codegen::lower_inst::arithmetic::lower_mixed_operator_guard()`.
 //!
 //! Key details:
 //! - With no array operand each entry restores its operands and tail-jumps to
@@ -18,6 +20,9 @@
 //! - Any other array operand, and two arrays under `-` or `*`, throw the catchable
 //!   `TypeError: Unsupported operand types: <left> <op> <right>`, each operand named as
 //!   `get_debug_type()` names it (an object by its class). Control does not return.
+//! - A guard entry shares the body: an array operand throws the same `TypeError` with `/`, `%`
+//!   or `**` between the names, and no array returns to the caller, which runs its own numeric
+//!   lowering afterwards (#2810).
 //! - Input cells are read-only and do not escape: either may be a headerless caller-stack cell that
 //!   `lower_mixed_numeric_binop()` lends for a raw operand, which is only unboxed, cast and named.
 
@@ -29,12 +34,25 @@ use crate::codegen_support::sentinels::{
     emit_throwable_creation_line_unknown, x86_64_heap_kind_word,
 };
 
-/// The three operator entries and the opcode each one hands the shared body.
-const ENTRIES: [(&str, i64); 3] = [
+/// The operator entries and the opcode each one hands the shared body.
+///
+/// Opcodes 0-2 compute `+`, `-` and `*`. Opcodes from `GUARD_OPCODE_BASE` on are the operand
+/// guards of `/`, `%` and `**`: they only refuse an array operand and return to their caller,
+/// which then runs the numeric operation itself.
+const ENTRIES: [(&str, i64); 6] = [
     ("__rt_mixed_operator_add", 0),
     ("__rt_mixed_operator_sub", 1),
     ("__rt_mixed_operator_mul", 2),
+    ("__rt_mixed_operator_guard_div", 3),
+    ("__rt_mixed_operator_guard_mod", 4),
+    ("__rt_mixed_operator_guard_pow", 5),
 ];
+
+/// The first opcode that only guards its operands instead of computing a result.
+const GUARD_OPCODE_BASE: i64 = 3;
+
+/// The opcode of `**`, the one operator whose spelling is two characters long.
+const POW_OPCODE: i64 = 5;
 
 /// Runtime tags and the label answering each one's name.
 const TYPE_NAME_LABELS: [(i64, &str); 10] = [
@@ -113,6 +131,10 @@ pub fn emit_mixed_operator_binops(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the operator opcode
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // release the helper frame before the tail call
+    emitter.instruction(&format!("cmp x9, #{GUARD_OPCODE_BASE}"));              // is this an operand guard of `/`, `%` or `**`?
+    emitter.instruction("b.lo __rt_mixed_operator_numeric_entry");              // no: compute `+`, `-` or `*`
+    emitter.instruction("ret");                                                 // a guard passes: the caller runs the numeric operation
+    emitter.label("__rt_mixed_operator_numeric_entry");
     // The numeric helpers are global symbols, which a Mach-O conditional branch cannot target,
     // so each tail call is an unconditional branch behind a local test.
     emitter.instruction("cmp x9, #1");                                          // is this the subtraction entry?
@@ -205,9 +227,10 @@ pub fn emit_mixed_operator_binops(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_concat");                                      // build `<prefix><left>`
     abi::emit_symbol_address(emitter, "x3", "_unsupported_operands_ops");
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the operator opcode
-    emitter.instruction("add x9, x9, x9, lsl #1");                              // three bytes per operator spelling
-    emitter.instruction("add x3, x3, x9");                                      // select the operator's spelling
-    emitter.instruction("mov x4, #3");                                          // the operator spelling's length
+    emitter.instruction(&format!("cmp x9, #{POW_OPCODE}"));                     // is the operator `**`?
+    emitter.instruction("cset x4, eq");                                         // its spelling has one more byte
+    emitter.instruction("add x4, x4, #3");                                      // the operator spelling's length
+    emitter.instruction("add x3, x3, x9, lsl #2");                              // select the operator's 4-byte spelling slot
     emitter.instruction("bl __rt_concat");                                      // append the operator
     emitter.instruction("ldr x3, [sp, #72]");                                   // the right name pointer
     emitter.instruction("ldr x4, [sp, #0]");                                    // the right name length
@@ -339,6 +362,10 @@ fn emit_mixed_operator_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the operator opcode
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame before the tail call
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction(&format!("cmp r10, {GUARD_OPCODE_BASE}"));              // is this an operand guard of `/`, `%` or `**`?
+    emitter.instruction("jb __rt_mixed_operator_numeric_entry_linux_x86_64");   // no: compute `+`, `-` or `*`
+    emitter.instruction("ret");                                                 // a guard passes: the caller runs the numeric operation
+    emitter.label("__rt_mixed_operator_numeric_entry_linux_x86_64");
     emitter.instruction("cmp r10, 1");                                          // is this the subtraction entry?
     emitter.instruction("je __rt_mixed_numeric_sub");                           // numeric subtraction returns to our caller
     emitter.instruction("cmp r10, 2");                                          // is this the multiplication entry?
@@ -424,11 +451,13 @@ fn emit_mixed_operator_binops_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 64]");                       // the left name pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 72]");                       // the left name length
     emitter.instruction("call __rt_concat");                                    // build `<prefix><left>`
-    emitter.instruction("lea rdi, [rip + _unsupported_operands_ops]");          // the three operator spellings
+    emitter.instruction("lea rdi, [rip + _unsupported_operands_ops]");          // the operator spellings, four bytes apart
     emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the operator opcode
-    emitter.instruction("lea r10, [r10 + r10 * 2]");                            // three bytes per operator spelling
-    emitter.instruction("add rdi, r10");                                        // select the operator's spelling
-    emitter.instruction("mov rsi, 3");                                          // the operator spelling's length
+    emitter.instruction("xor esi, esi");                                        // clear the spelling-length register before the flag write
+    emitter.instruction(&format!("cmp r10, {POW_OPCODE}"));                     // is the operator `**`?
+    emitter.instruction("sete sil");                                            // its spelling has one more byte
+    emitter.instruction("add rsi, 3");                                          // the operator spelling's length
+    emitter.instruction("lea rdi, [rdi + r10 * 4]");                            // select the operator's 4-byte spelling slot
     emitter.instruction("call __rt_concat");                                    // append the operator
     emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // the right name pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // the right name length
@@ -520,4 +549,50 @@ fn emit_type_name_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("lea rax, [rip + _unser_type_object]");                 // fall back to the bare word "object"
     emitter.instruction("mov rdx, 6");                                          // the fallback name's length
     emitter.instruction("ret");                                                 // return the fallback name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::emit_mixed_operator_binops;
+    use crate::codegen_support::emit::Emitter;
+    use crate::codegen_support::platform::{Arch, Platform, Target};
+    use crate::codegen_support::runtime::data::UNSUPPORTED_OPERANDS_OPS;
+
+    /// Every operator opcode selects its own 4-byte spelling slot, and only `**` is 4 bytes long.
+    #[test]
+    fn operator_spellings_sit_in_four_byte_slots() {
+        let slot = |opcode: usize, len: usize| &UNSUPPORTED_OPERANDS_OPS[opcode * 4..opcode * 4 + len];
+        let spelled: Vec<&str> = (0..6).map(|opcode| slot(opcode, if opcode == 5 { 4 } else { 3 })).collect();
+        assert_eq!(spelled, [" + ", " - ", " * ", " / ", " % ", " ** "]);
+    }
+
+    /// Both targets define the `/`, `%` and `**` guard entries, which return when no operand is an
+    /// array instead of tail-calling a numeric helper (#2810).
+    #[test]
+    fn guard_entries_exist_and_return_on_every_target() {
+        for (platform, arch) in [
+            (Platform::MacOS, Arch::AArch64),
+            (Platform::Linux, Arch::AArch64),
+            (Platform::Linux, Arch::X86_64),
+        ] {
+            let mut emitter = Emitter::new(Target::new(platform, arch));
+            emit_mixed_operator_binops(&mut emitter);
+            let asm = emitter.output();
+            for entry in ["div", "mod", "pow"] {
+                assert!(
+                    asm.contains(&format!("__rt_mixed_operator_guard_{entry}:")),
+                    "{platform:?}/{arch:?}: missing the {entry} guard entry"
+                );
+            }
+            let label = asm
+                .lines()
+                .position(|line| line.starts_with("__rt_mixed_operator_numeric_entry"))
+                .expect("the numeric tail calls sit behind the guard test");
+            let before_label = asm.lines().nth(label - 1).expect("an instruction precedes the label");
+            assert!(
+                before_label.trim_start().starts_with("ret"),
+                "{platform:?}/{arch:?}: a passing guard must return to its caller: {before_label}"
+            );
+        }
+    }
 }
