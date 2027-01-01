@@ -312,3 +312,24 @@ echo "done\n";
     assert_eq!(out.stdout, "kept|drop|after|".repeat(20) + "done\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Unsetting a reference-bound untyped property removes it from the object, leaves the alias
+/// its value, and reads back as an undefined property.
+#[test]
+fn test_unset_of_a_reference_bound_untyped_property() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Bound { public $a = 5; public $b = "x"; }
+$o = new Bound();
+$r = &$o->a;
+unset($o->a);
+var_dump($o->a ?? null, isset($o->a));
+echo $r, ";", json_encode($o), ";";
+$o->a = 7;
+echo $o->a, $r;
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "NULL\nbool(false)\n5;{\"b\":\"x\"};75");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

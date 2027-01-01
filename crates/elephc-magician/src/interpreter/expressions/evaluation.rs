@@ -169,17 +169,23 @@ pub(in crate::interpreter) fn eval_cast_value(
         }
         EvalCastType::Int => {
             if let Some(result) = super::super::runtime_ops::object_operators::numeric_cast(values, value, elephc_builtin_contract::ObjectCast::Int)? { return Ok(result); }
-            match eval_object_scalar_adapter(value, "__elephc_to_int", context, values)? {
-                Some(value) => Ok(value),
-                None => values.cast_int(value),
+            if let Some(value) = eval_object_scalar_adapter(value, "__elephc_to_int", context, values)? {
+                return Ok(value);
             }
+            if eval_object_number_warning(value, "int", Some(context), values)? {
+                return values.int(1);
+            }
+            values.cast_int(value)
         }
         EvalCastType::Float => {
             if let Some(result) = super::super::runtime_ops::object_operators::numeric_cast(values, value, elephc_builtin_contract::ObjectCast::Float)? { return Ok(result); }
-            match eval_object_scalar_adapter(value, "__elephc_to_float", context, values)? {
-                Some(value) => Ok(value),
-                None => values.cast_float(value),
+            if let Some(value) = eval_object_scalar_adapter(value, "__elephc_to_float", context, values)? {
+                return Ok(value);
             }
+            if eval_object_number_warning(value, "float", Some(context), values)? {
+                return values.float(1.0);
+            }
+            values.cast_float(value)
         }
         EvalCastType::String => {
             let converted = eval_string_context_value(value, context, values)?;
@@ -198,6 +204,34 @@ pub(in crate::interpreter) fn eval_cast_value(
             None => values.cast_bool(value),
         },
     }
+}
+
+/// Raises PHP's warning for an object converted to a number, which PHP then reads as `1`.
+///
+/// Returns false for a value that is not an object, without a diagnostic. `context` names a class
+/// declared inside eval(); callers without one report the runtime class.
+pub(in crate::interpreter) fn eval_object_number_warning(
+    value: RuntimeCellHandle,
+    target: &str,
+    context: Option<&mut ElephcEvalContext>,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
+    let class_name = match values.type_tag(value)? {
+        EVAL_TAG_CALLABLE => String::from("Closure"),
+        EVAL_TAG_OBJECT => {
+            let identity = values.object_identity(value)?;
+            match context.and_then(|context| context.dynamic_object_class_name(identity)) {
+                Some(class_name) => class_name,
+                None => runtime_object_class_name(value, values)?,
+            }
+        }
+        _ => return Ok(false),
+    };
+    values.warning(&format!(
+        "Object of class {} could not be converted to {target}",
+        class_name.trim_start_matches('\\')
+    ))?;
+    Ok(true)
 }
 
 /// Constructs an object after the target class name and constructor arguments have been evaluated.

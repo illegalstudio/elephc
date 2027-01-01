@@ -127,6 +127,7 @@ fn check_types_to_guard_fixpoint(
         let _installed = crate::optimize::install_scalar_guard_arg_sites(seed.clone());
         let mut checker = Checker::new(target);
         checker.keyed_variadic_closures = keyed_closures.clone();
+        checker.array_referenced_names = crate::ir_lower::reference_taken::array_reference_names(program);
         let result = check_types_pass(&mut checker, program, options, generics);
         if checker.entered_exception_region
             && !checker.summary_scalar_guard_arg_sites.is_subset(&seed)

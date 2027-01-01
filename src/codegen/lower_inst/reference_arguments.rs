@@ -370,6 +370,9 @@ pub(super) fn plan_ref_arg_temp_cells(
         if local_ref_arg_source(ctx, *value).is_ok() {
             continue;
         }
+        if static_ref_arg_symbol(ctx, *value, &param_types[param_index])?.is_some() {
+            continue;
+        }
         if value_is_acquired_array_element_ref_cell(ctx, *value)? {
             continue;
         }
@@ -657,6 +660,10 @@ pub(super) fn materialize_ref_arg_address(
     }
     if local_ref_arg_source(ctx, value).is_ok() {
         return materialize_local_ref_arg_address(ctx, value);
+    }
+    if let Some(symbol) = static_ref_arg_symbol(ctx, value, param_ty)? {
+        abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
+        return Ok(());
     }
     if let Some(cell) = temp_cells
         .iter()
@@ -1551,6 +1558,42 @@ pub(super) fn store_current_scalar_result_to_ref_source(
 pub(super) fn materialize_local_ref_arg_address(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
     let source = local_ref_arg_source(ctx, value)?;
     ctx.materialize_local_storage_address(source.slot, abi::int_result_reg(ctx.emitter))
+}
+
+/// Returns the symbol of a function static passed to a by-reference parameter of its own type.
+///
+/// The symbol is the variable's storage, laid out like any reference cell's payload, so the
+/// callee reads and writes the static itself. A parameter with another representation keeps the
+/// temporary cell.
+fn static_ref_arg_symbol(
+    ctx: &FunctionContext<'_>,
+    value: ValueId,
+    param_ty: &PhpType,
+) -> Result<Option<String>> {
+    let Some(value_ref) = ctx.function.value(value) else {
+        return Err(CodegenIrError::missing_entry("value", value.as_raw()));
+    };
+    let ValueDef::Instruction { inst, .. } = value_ref.def else {
+        return Ok(None);
+    };
+    let inst_ref = ctx
+        .function
+        .instruction(inst)
+        .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
+    if inst_ref.op != Op::LoadStaticLocal {
+        return Ok(None);
+    }
+    let Some(Immediate::LocalSlot(slot)) = inst_ref.immediate else {
+        return Ok(None);
+    };
+    if ctx.local_php_type(slot)?.codegen_repr() != param_ty.codegen_repr() {
+        return Ok(None);
+    }
+    let Some(name) = ctx.function.locals.get(slot.as_raw() as usize).and_then(|l| l.name.clone())
+    else {
+        return Ok(None);
+    };
+    Ok(Some(crate::names::static_local_symbol(&ctx.function.name, &name)))
 }
 
 /// Returns true when a value already holds a direct pointer to array element reference storage.

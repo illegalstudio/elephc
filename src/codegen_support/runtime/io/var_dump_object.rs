@@ -514,6 +514,21 @@ pub fn emit_var_dump_open_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [x11, #8]");                                   // load the type-name string length
     emitter.instruction("b __rt_vd_open_obj_name");                             // write `FFI\\CType:<type>`
     emitter.label("__rt_vd_open_obj_regular");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
+    emitter.instruction("mov x1, #0");                                          // view 0 is the class name
+    emitter.instruction("mov x2, #-1");                                         // the view needs no scope
+    emitter.instruction("bl __rt_eval_object_view");                            // an eval() class keeps its own name
+    emitter.instruction("cbz x0, __rt_vd_open_obj_compiled");                   // compiled classes use the name table
+    emitter.instruction("str x0, [sp, #16]");                                   // keep the boxed name while writing it
+    emitter.instruction("ldr x1, [x0, #8]");                                    // load the name pointer
+    emitter.instruction("ldr x2, [x0, #16]");                                   // load the name length
+    emitter.instruction("bl __rt_vd_write");                                    // write the class name
+    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the boxed name
+    emitter.instruction("bl __rt_decref_mixed");                                // release it
+    emitter.instruction("b __rt_vd_open_obj_named");                            // the name is written
+    emitter.label("__rt_vd_open_obj_compiled");
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the object pointer
+    emitter.instruction("ldr x9, [x9]");                                        // reload the runtime class id
     emitter.instruction("cmn x9, #2");                                          // class id -2 marks an incomplete object
     emitter.instruction("b.eq __rt_vd_open_obj_incomplete");                    // render the synthetic internal class name
     abi::emit_local_symbol_address(emitter, "x10", "_class_name_count");        // resolve the class-name table extent
@@ -534,6 +549,7 @@ pub fn emit_var_dump_open_object(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #22");                                         // byte length of __PHP_Incomplete_Class
     emitter.label("__rt_vd_open_obj_name");
     emitter.instruction("bl __rt_vd_write");                                    // write the class name
+    emitter.label("__rt_vd_open_obj_named");
 
     abi::emit_symbol_address(emitter, "x1", "_vd_object_mid");                  // load the `)#` handle separator
     emitter.instruction("mov x2, #2");                                          // len(")#") = 2
@@ -586,7 +602,7 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
     // rbp-relative frame: [-8] object ptr, [-16] entry count.
     emitter.instruction("push rbp");                                            // save caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the object-header frame pointer
-    emitter.instruction("sub rsp, 16");                                         // allocate the object-header frame
+    emitter.instruction("sub rsp, 32");                                         // allocate the object-header frame
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the object pointer across the writes
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the entry count printed in the header
 
@@ -627,6 +643,22 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [r11 + 8]");                        // load the type-name string length
     emitter.instruction("jmp __rt_vd_open_obj_name_x86");                       // write `FFI\\CType:<type>`
     emitter.label("__rt_vd_open_obj_regular_x86");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    emitter.instruction("xor esi, esi");                                        // view 0 is the class name
+    emitter.instruction("mov rdx, -1");                                         // the view needs no scope
+    emitter.instruction("call __rt_eval_object_view");                          // an eval() class keeps its own name
+    emitter.instruction("test rax, rax");                                       // did an eval class answer?
+    emitter.instruction("jz __rt_vd_open_obj_compiled_x86");                    // compiled classes use the name table
+    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // keep the boxed name while writing it
+    emitter.instruction("mov rsi, QWORD PTR [rax + 8]");                        // load the name pointer
+    emitter.instruction("mov rdx, QWORD PTR [rax + 16]");                       // load the name length
+    emitter.instruction("call __rt_vd_write");                                  // write the class name
+    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the boxed name
+    emitter.instruction("call __rt_decref_mixed");                              // release it
+    emitter.instruction("jmp __rt_vd_open_obj_named_x86");                      // the name is written
+    emitter.label("__rt_vd_open_obj_compiled_x86");
+    emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the object pointer
+    emitter.instruction("mov r9, QWORD PTR [r9]");                              // reload the runtime class id
     emitter.instruction("cmp r9, -2");                                          // class id -2 marks an incomplete object
     emitter.instruction("je __rt_vd_open_obj_incomplete_x86");                  // render the synthetic internal class name
     abi::emit_local_symbol_address(emitter, "r10", "_class_name_count");        // resolve the class-name table extent
@@ -648,6 +680,7 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov edx, 22");                                         // byte length of __PHP_Incomplete_Class
     emitter.label("__rt_vd_open_obj_name_x86");
     emitter.instruction("call __rt_vd_write");                                  // write the class name
+    emitter.label("__rt_vd_open_obj_named_x86");
 
     abi::emit_symbol_address(emitter, "rsi", "_vd_object_mid");                 // load the `)#` handle separator
     emitter.instruction("mov edx, 2");                                          // len(")#") = 2
@@ -671,7 +704,7 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
     emitter.instruction("call __rt_vd_open_brace");                             // `) {\n`, or debug_zval_dump()'s ` refcount(N){`
 
-    emitter.instruction("add rsp, 16");                                         // release the object-header frame
+    emitter.instruction("add rsp, 32");                                         // release the object-header frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
     emitter.instruction("ret");                                                 // return to caller
 }
@@ -918,6 +951,17 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("add x13, x14, x13");                                   // resolve the absolute property slot address
     emitter.instruction("str x13, [sp, #40]");                                  // save the slot pointer across the calls
 
+    // -- an untyped property removed by unset() has no row at all --
+    emitter.instruction("ldr x9, [x11, #40]");                                  // a row without a declared type name is an untyped property
+    emitter.instruction("cbnz x9, __rt_vd_obj_listed");                         // typed properties are always listed
+    emitter.instruction("ldr x0, [x11, #24]");                                  // load the logical tag and native storage flags
+    crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "x13", "x0", "x14", "__rt_vd_obj_absent");
+    emit_uninit_sentinel_aarch64(emitter, "x15");                               // materialize the unset-property marker
+    emitter.instruction("cmp x14, x15");                                        // was the property unset?
+    emitter.instruction("b.eq __rt_vd_obj_next");                               // PHP no longer lists it
+    emitter.instruction("ldr x11, [sp, #32]");                                  // reload the descriptor row pointer
+    emitter.label("__rt_vd_obj_listed");
+
     // -- emit `<indent>[KEY]=>\n` --
     emitter.instruction("ldr x1, [x11]");                                       // load the pre-rendered key pointer
     emitter.instruction("ldr x2, [x11, #8]");                                   // load the pre-rendered key length
@@ -1050,6 +1094,17 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [r11 + 16]");                       // load the property's byte offset within the object
     emitter.instruction("add r10, QWORD PTR [rbp - 8]");                        // resolve the absolute property slot address
     emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // save the slot pointer across the calls
+
+    // -- an untyped property removed by unset() has no row at all --
+    emitter.instruction("cmp QWORD PTR [r11 + 40], 0");                         // a row without a declared type name is an untyped property
+    emitter.instruction("jne __rt_vd_obj_listed_x86");                          // typed properties are always listed
+    emitter.instruction("mov rcx, QWORD PTR [r11 + 24]");                       // load the logical tag and native storage flags
+    crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "r10", "rcx", "rax", "__rt_vd_obj_absent");
+    emitter.instruction("movabs r11, 0x7ffffffffffffffd");                      // materialize the unset-property marker
+    emitter.instruction("cmp rax, r11");                                        // was the property unset?
+    emitter.instruction("je __rt_vd_obj_next_x86");                             // PHP no longer lists it
+    emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the descriptor row pointer
+    emitter.label("__rt_vd_obj_listed_x86");
 
     emitter.instruction("mov rdi, QWORD PTR [r11]");                            // load the pre-rendered key pointer
     emitter.instruction("mov rsi, QWORD PTR [r11 + 8]");                        // load the pre-rendered key length

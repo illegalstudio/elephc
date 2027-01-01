@@ -178,8 +178,11 @@ pub(super) fn emit_x86_64_casts(emitter: &mut Emitter) {
     emitter.instruction("mov rax, rdi");                                        // pass the boxed Mixed argument to mixed_unbox
     emitter.instruction("call __rt_mixed_unbox");                               // unwrap nested Mixed cells to tag and object payload
     emitter.instruction("cmp rax, 6");                                          // runtime tag 6 means PHP object
-    emitter.instruction("jne __elephc_eval_value_object_handle_zero_x86");      // non-object values carry no PHP handle
-    emitter.instruction("mov rax, rdi");                                        // pass the unboxed object payload to the handle pool
+    emitter.instruction("je __elephc_eval_value_object_handle_payload_x86");    // objects resolve through their payload
+    emitter.instruction("cmp rax, 10");                                         // runtime tag 10 means compiled callable descriptor
+    emitter.instruction("jne __elephc_eval_value_object_handle_zero_x86");      // other values carry no PHP handle
+    emitter.label("__elephc_eval_value_object_handle_payload_x86");
+    emitter.instruction("mov rax, rdi");                                        // pass the object or Closure descriptor to the handle pool
     emitter.instruction("call __rt_object_handle_of");                          // rax = this object's PHP handle
     emitter.instruction("jmp __elephc_eval_value_object_handle_done_x86");      // return the resolved handle
     emitter.label("__elephc_eval_value_object_handle_zero_x86");

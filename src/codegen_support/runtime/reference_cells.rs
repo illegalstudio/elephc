@@ -214,6 +214,7 @@ fn emit_clone(emitter: &mut Emitter) {
     emitter.blank();
     emitter.label_global("__rt_reference_cell_clone");
     abi::emit_branch_if_int_result_zero(emitter, "__rt_reference_cell_clone_done");
+    emit_share_symbol_cell_branch(emitter);
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("ldr w9, [x0, #-12]");                          // distinguish a physical singleton cell from a live PHP reference
@@ -321,6 +322,47 @@ fn emit_clone(emitter: &mut Emitter) {
     abi::emit_return(emitter);
     emitter.label("__rt_reference_cell_clone_shared");
     abi::emit_jump(emitter, "__rt_incref");
+}
+
+/// Shares a cell that lives outside the heap. A boxed global or static symbol has no owner
+/// count, so it always stays the reference every copy of the container points at.
+fn emit_share_symbol_cell_branch(emitter: &mut Emitter) {
+    let (cell, scratch) = match emitter.target.arch {
+        Arch::AArch64 => ("x0", ["x9", "x10"]),
+        Arch::X86_64 => ("rax", ["r10", "r11"]),
+    };
+    emit_branch_if_symbol_cell(emitter, cell, scratch, "__rt_reference_cell_clone_shared");
+}
+
+/// Branches to `label` when the reference cell in `cell` lies outside the managed heap, where no
+/// owner count precedes it. `scratch` names two registers the check may clobber.
+pub(crate) fn emit_branch_if_symbol_cell(
+    emitter: &mut Emitter,
+    cell: &str,
+    scratch: [&str; 2],
+    label: &str,
+) {
+    let [start, end] = scratch;
+    abi::emit_symbol_address(emitter, start, "_heap_buf");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cmp {cell}, {start}"));               // is the cell below the managed heap?
+            emitter.instruction(&format!("b.lo {label}"));                      // symbol storage has no owner count
+            abi::emit_symbol_address(emitter, end, "_heap_off");
+            emitter.instruction(&format!("ldr {end}, [{end}]"));                // load the used heap size
+            emitter.instruction(&format!("add {end}, {start}, {end}"));         // compute the end of the managed heap
+            emitter.instruction(&format!("cmp {cell}, {end}"));                 // is the cell past the managed heap?
+            emitter.instruction(&format!("b.hs {label}"));                      // symbol storage has no owner count
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("cmp {cell}, {start}"));               // is the cell below the managed heap?
+            emitter.instruction(&format!("jb {label}"));                        // symbol storage has no owner count
+            abi::emit_symbol_address(emitter, end, "_heap_off");
+            emitter.instruction(&format!("add {start}, QWORD PTR [{end}]"));    // compute the end of the managed heap
+            emitter.instruction(&format!("cmp {cell}, {start}"));               // is the cell past the managed heap?
+            emitter.instruction(&format!("jae {label}"));                       // symbol storage has no owner count
+        }
+    }
 }
 
 /// Separates ordinary Mixed zvals while preserving an independently shared PHP reference wrapper.

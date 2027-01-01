@@ -272,6 +272,10 @@ fn print_immediate(out: &mut String, data: &DataPool, immediate: &Immediate) {
             Some(id) => { let _ = write!(out, " scope=object(class#{})", id); }
             None => out.push_str(" scope=object"),
         },
+        Immediate::ClosureCallScope(class) => match class {
+            Some(id) => { let _ = write!(out, " scope=call(class#{})", id); }
+            None => out.push_str(" scope=call"),
+        },
         Immediate::EnumCaseRef { enum_id, case_id } => {
             let _ = write!(out, " enum#{}::case#{}", enum_id, case_id);
         }

@@ -43,7 +43,21 @@ fn deferred_storage_chain(expr: &Expr) -> bool {
 pub(crate) fn lower_property_write_receiver(
     ctx: &mut LoweringContext<'_, '_>, expr: &Expr,
 ) -> LoweredValue {
-    lower_receiver(ctx, expr, elephc_builtin_contract::ObjectProperty::WriteSelect)
+    let receiver = lower_receiver(ctx, expr, elephc_builtin_contract::ObjectProperty::WriteSelect);
+    // A receiver typed only as `object` or as an interface names no slot layout.
+    box_opaque_property_receiver(ctx, receiver, expr.span)
+}
+
+/// Evaluates a writable receiver with the class view the checker recorded at `span`.
+///
+/// The view comes first: a receiver narrowed to a class keeps its slot layout, and only one that
+/// stays bare `object` or an interface is boxed.
+pub(crate) fn lower_refined_property_write_receiver(
+    ctx: &mut LoweringContext<'_, '_>, expr: &Expr, span: Span,
+) -> LoweredValue {
+    let receiver = lower_receiver(ctx, expr, elephc_builtin_contract::ObjectProperty::WriteSelect);
+    let receiver = crate::ir_lower::expr::refine_member_receiver_at_span(ctx, receiver, span);
+    box_opaque_property_receiver(ctx, receiver, expr.span)
 }
 
 /// Creates reference selections without storing a second owner in the parent's write cache.

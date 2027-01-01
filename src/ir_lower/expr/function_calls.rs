@@ -123,7 +123,21 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     if let Some(value) = lower_unregister_tick_function(ctx, canonical, args, expr) {
         return value;
     }
+    if php_symbol_key(canonical.trim_start_matches('\\')) == "usort" && !ctx.functions.contains_key(canonical) {
+        if let Some(arg) = args.first() {
+            let arg = match &arg.kind {
+                ExprKind::NamedArg { value, .. } => value.as_ref(),
+                _ => arg,
+            };
+            if let ExprKind::Variable(name) = &arg.kind {
+                super::call_arg_coercion::box_unslotted_sort_array_local(ctx, name, arg.span);
+            }
+        }
+    }
     if let Some(value) = boxed_user_sort::lower_boxed_usort(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = variadic_array_merge::lower_variadic_array_merge(ctx, canonical, args, expr) {
         return value;
     }
     if let Some(value) = exact_array_builtins::lower_in_place_call(ctx, canonical, args, expr) {
@@ -289,7 +303,7 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
                 _ => arg,
             };
             if let ExprKind::Variable(name) = &arg.kind {
-                super::call_arg_coercion::box_heap_element_array_local(ctx, name, arg.span);
+                super::call_arg_coercion::box_heap_element_array_local(ctx, name, args.get(1), arg.span);
             }
         }
     }

@@ -289,7 +289,8 @@ pub(crate) fn check_array_callback_builtin_call(
     env: &TypeEnv,
     label: &str,
 ) -> Result<PhpType, CompileError> {
-    checker.with_internal_callback_binding(|checker| {
+    let outer_coercion = std::mem::replace(&mut checker.coerces_array_callback_scalars, true);
+    let result = checker.with_internal_callback_binding(|checker| {
         check_array_callback_builtin_call_in_engine_frame(
             checker,
             callback,
@@ -299,7 +300,9 @@ pub(crate) fn check_array_callback_builtin_call(
             label,
             false,
         )
-    })
+    });
+    checker.coerces_array_callback_scalars = outer_coercion;
+    result
 }
 
 /// Validates a walk callback, exposing boxed declared-array values as writable Mixed storage.
@@ -313,7 +316,8 @@ pub(crate) fn check_array_walk_callback_builtin_call(
 ) -> Result<PhpType, CompileError> {
     let callback_arg_types = array_walk_callback_arg_types(checker, arr_ty, callback, env);
     let writable_mixed_value = arr_ty.is_php_array();
-    checker.with_internal_callback_binding(|checker| {
+    let outer_coercion = std::mem::replace(&mut checker.coerces_array_callback_scalars, true);
+    let result = checker.with_internal_callback_binding(|checker| {
         check_array_callback_builtin_call_in_engine_frame(
             checker,
             callback,
@@ -323,7 +327,9 @@ pub(crate) fn check_array_walk_callback_builtin_call(
             label,
             writable_mixed_value,
         )
-    })
+    });
+    checker.coerces_array_callback_scalars = outer_coercion;
+    result
 }
 
 /// Type-checks an array-callback builtin's callback after the caller's `strict_types` setting

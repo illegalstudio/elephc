@@ -154,6 +154,7 @@ fn check_unset_arg(checker: &mut Checker, arg: &Expr, env: &TypeEnv) -> Result<(
     {
         let object_ty = checker.infer_null_probe_operand(object, env)?;
         checker.record_member_receiver_type(arg.span, &object_ty);
+        let object_ty = erased_object_view(checker, object_ty);
         crate::types::checker::clone_override_storage::record_property_unset_destination(
             checker,
             &object_ty,
@@ -168,6 +169,7 @@ fn check_unset_arg(checker: &mut Checker, arg: &Expr, env: &TypeEnv) -> Result<(
     {
         let object_ty = checker.infer_null_probe_operand(object, env)?;
         checker.record_member_receiver_type(arg.span, &object_ty);
+        let object_ty = erased_object_view(checker, object_ty);
         let property_name = match &property.kind {
             ExprKind::StringLiteral(name) => Some(name.as_str()),
             _ => None,
@@ -179,6 +181,17 @@ fn check_unset_arg(checker: &mut Checker, arg: &Expr, env: &TypeEnv) -> Result<(
         );
     }
     checker.infer_null_probe_operand(arg, env).map(|_| ())
+}
+
+/// Views a receiver typed only as `object` or as an interface as `mixed`: its class is only
+/// known at run time, so every class holding the property must allow the mutation.
+pub(crate) fn erased_object_view(checker: &Checker, ty: PhpType) -> PhpType {
+    match &ty {
+        PhpType::Object(class) if class.is_empty() || checker.interfaces.contains_key(class) => {
+            PhpType::Mixed
+        }
+        _ => ty,
+    }
 }
 
 /// Returns true when an `unset()` operand's variable chain contains a nullsafe link.

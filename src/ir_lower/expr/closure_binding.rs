@@ -58,8 +58,20 @@ pub(super) fn lower_closure_bind_method(
         None => lower_null(ctx, expr),
     };
     let (new_this, receiver_owner) = root_closure_bind_operand(ctx, new_this, expr.span);
+    // `call()` also moves the visibility scope to the receiver's class; `bindTo()` without a
+    // scope argument keeps the closure's own.
+    let (scope_immediate, scope_operand) = match ctx.builder.value_php_type(new_this.value).codegen_repr() {
+        PhpType::Object(name) => {
+            let base = ctx.classes.get(&name).and_then(|class| u32::try_from(class.class_id).ok());
+            (Some(Immediate::ClosureCallScope(base)), Some(new_this.value))
+        }
+        PhpType::Mixed | PhpType::Union(_) => {
+            (Some(Immediate::ClosureCallScope(None)), Some(new_this.value))
+        }
+        _ => (None, None),
+    };
     let bound = emit_closure_bind_with_scope(
-        ctx, closure.value, new_this.value, None, None, expr,
+        ctx, closure.value, new_this.value, scope_immediate, scope_operand, expr,
     );
     let result = if method == "call" {
         let call_args = &args[args.len().min(1)..];
@@ -113,28 +125,34 @@ pub(super) fn plan_scoped_closure_bind(
     let requested_scope = static_callable_class_name(ctx, scope_expr)?;
     let scope = lookup_class_name(ctx, requested_scope.trim_start_matches('\\'))?;
     if ctx.classes.get(&scope)?.is_internal { return None; }
-    let mut function = ctx.closure_function(&name)?.clone();
-    let capture_params = function
-        .params
-        .get(function.params.len().checked_sub(captures.len())?..)?;
-    let [this_param] = capture_params else {
+    if captures.len() != 1 {
         return None;
-    };
-    if this_param.name != "this"
-        || this_param.php_type.codegen_repr() != PhpType::Mixed
-        || this_param.by_ref
-    {
+    }
+    let scoped_name = clone_closure_into_scope(ctx, &name, scope)?;
+    Some(ScopedClosureBindPlan {
+        name: scoped_name,
+        signature,
+        return_alias,
+    })
+}
+
+/// Clones a closure whose first capture is an unbound `$this` (optionally followed by the hidden
+/// called-class id) with `scope` as its lexical class, and returns the clone's name.
+pub(super) fn clone_closure_into_scope(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    scope: String,
+) -> Option<String> {
+    let mut function = ctx.closure_function(name)?.clone();
+    let this_param = function.params.iter().rev().take(2).find(|param| param.name == "this")?;
+    if this_param.php_type.codegen_repr() != PhpType::Mixed || this_param.by_ref {
         return None;
     }
     let scoped_name = ctx.next_closure_name();
     function.name = scoped_name.clone();
     function.lexical_class = Some(scope);
     ctx.extend_closures([function]);
-    Some(ScopedClosureBindPlan {
-        name: scoped_name,
-        signature,
-        return_alias,
-    })
+    Some(scoped_name)
 }
 
 /// Lowers static binding while keeping eval-owned Closure objects on their existing bridge.

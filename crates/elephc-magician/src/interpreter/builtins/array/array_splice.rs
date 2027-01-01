@@ -44,6 +44,9 @@ pub(in crate::interpreter) fn eval_builtin_array_splice_call(
     let (removed, replacement) =
         eval_array_splice_removed_and_replacement(array, offset, length, replacement_arg, values)?;
     eval_write_direct_ref_target(&target, replacement, context, values, None)?;
+    for argument in [Some(offset), length, replacement_arg].into_iter().flatten() {
+        release_expr_result(argument, context, values)?;
+    }
     Ok(removed)
 }
 
@@ -144,8 +147,16 @@ pub(in crate::interpreter) fn eval_array_splice_removed_and_replacement(
     let (start, end) = eval_array_splice_bounds(array, offset, length, values)?;
     let removed = eval_array_splice_removed(array, start, end, values)?;
     let inserted = eval_array_splice_insert_values(replacement, values)?;
-    let replacement = eval_array_splice_replacement(array, start, end, &inserted, values)?;
-    Ok((removed, replacement))
+    let rebuilt = eval_array_splice_replacement(array, start, end, &inserted, values)?;
+    // A scalar replacement is the caller's cell; the elements read from an array are ours.
+    if let Some(replacement) = replacement {
+        if matches!(values.type_tag(replacement)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
+            for value in inserted {
+                values.release(value)?;
+            }
+        }
+    }
+    Ok((removed, rebuilt))
 }
 
 /// Converts splice offset and length cells into bounded source positions.
@@ -183,7 +194,11 @@ pub(in crate::interpreter) fn eval_array_splice_removed(
             let value = values.array_get(array, key)?;
             let target_key = values.int(target)?;
             target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+            // `array_set` borrows its operands, so every temporary is released after it.
             result = values.array_set(result, target_key, value)?;
+            for temporary in [target_key, value, key] {
+                values.release(temporary)?;
+            }
         }
         return Ok(result);
     }
@@ -192,18 +207,39 @@ pub(in crate::interpreter) fn eval_array_splice_removed(
     let mut next_int_key = 0_i64;
     for position in start..end {
         let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+        result = eval_array_splice_copy_entry(
+            result,
+            array,
+            source_key,
+            &mut next_int_key,
+            values,
+        )?;
     }
+    Ok(result)
+}
+
+/// Copies one string-keyed or renumbered entry into `result` and releases its temporaries.
+fn eval_array_splice_copy_entry(
+    result: RuntimeCellHandle,
+    array: RuntimeCellHandle,
+    source_key: RuntimeCellHandle,
+    next_int_key: &mut i64,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let value = values.array_get(array, source_key)?;
+    let result = if values.type_tag(source_key)? == EVAL_TAG_INT {
+        let key = values.int(*next_int_key)?;
+        *next_int_key = next_int_key
+            .checked_add(1)
+            .ok_or(EvalStatus::RuntimeFatal)?;
+        let result = values.array_set(result, key, value)?;
+        values.release(key)?;
+        result
+    } else {
+        values.array_set(result, source_key, value)?
+    };
+    values.release(value)?;
+    values.release(source_key)?;
     Ok(result)
 }
 
@@ -227,6 +263,7 @@ pub(in crate::interpreter) fn eval_array_splice_insert_values(
     for position in 0..len {
         let key = values.array_iter_key(replacement, position)?;
         inserted.push(values.array_get(replacement, key)?);
+        values.release(key)?;
     }
     Ok(inserted)
 }
@@ -253,11 +290,15 @@ pub(in crate::interpreter) fn eval_array_splice_replacement(
             let target_key = values.int(target)?;
             target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
             result = values.array_set(result, target_key, value)?;
+            for temporary in [target_key, value, key] {
+                values.release(temporary)?;
+            }
         }
         for value in inserted {
             let target_key = values.int(target)?;
             target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
             result = values.array_set(result, target_key, *value)?;
+            values.release(target_key)?;
         }
         for position in end..len {
             let key = values.array_iter_key(array, position)?;
@@ -265,6 +306,9 @@ pub(in crate::interpreter) fn eval_array_splice_replacement(
             let target_key = values.int(target)?;
             target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
             result = values.array_set(result, target_key, value)?;
+            for temporary in [target_key, value, key] {
+                values.release(temporary)?;
+            }
         }
         return Ok(result);
     }
@@ -273,17 +317,13 @@ pub(in crate::interpreter) fn eval_array_splice_replacement(
     let mut next_int_key = 0_i64;
     for position in 0..start {
         let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+        result = eval_array_splice_copy_entry(
+            result,
+            array,
+            source_key,
+            &mut next_int_key,
+            values,
+        )?;
     }
     for value in inserted {
         let target_key = values.int(next_int_key)?;
@@ -291,20 +331,17 @@ pub(in crate::interpreter) fn eval_array_splice_replacement(
             .checked_add(1)
             .ok_or(EvalStatus::RuntimeFatal)?;
         result = values.array_set(result, target_key, *value)?;
+        values.release(target_key)?;
     }
     for position in end..len {
         let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+        result = eval_array_splice_copy_entry(
+            result,
+            array,
+            source_key,
+            &mut next_int_key,
+            values,
+        )?;
     }
     Ok(result)
 }
@@ -318,7 +355,9 @@ pub(in crate::interpreter) fn eval_array_range_keys_are_int(
 ) -> Result<bool, EvalStatus> {
     for position in start..end {
         let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
+        let tag = values.type_tag(key);
+        values.release(key)?;
+        if tag? != EVAL_TAG_INT {
             return Ok(false);
         }
     }
@@ -338,7 +377,9 @@ pub(in crate::interpreter) fn eval_array_splice_remaining_keys_are_int(
             continue;
         }
         let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
+        let tag = values.type_tag(key);
+        values.release(key)?;
+        if tag? != EVAL_TAG_INT {
             return Ok(false);
         }
     }

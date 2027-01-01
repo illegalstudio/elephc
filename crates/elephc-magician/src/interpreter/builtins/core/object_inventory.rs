@@ -10,6 +10,7 @@
 //! - Eval storage markers and native storage markers are checked on their respective paths.
 
 use super::super::super::*;
+use super::super::super::reflection::eval_parameter_type_error_label;
 use super::super::collection_builder::EvalArrayBuilder;
 use super::super::{eval_runtime_property_access_metadata, eval_runtime_string_array_to_vec};
 use std::collections::HashSet;
@@ -21,6 +22,7 @@ struct ObjectPropertyEntry {
     owner: String,
     visibility: EvalVisibility,
     native: bool,
+    type_label: Option<String>,
 }
 
 impl ObjectPropertyEntry {
@@ -32,11 +34,35 @@ impl ObjectPropertyEntry {
             EvalVisibility::Private => format!("\0{}\0{}", self.owner.trim_start_matches('\\'), self.name),
         }
     }
+
+    /// Returns the marked key of a `var_dump()` row for a property that holds no value.
+    fn uninitialized_key(&self) -> String {
+        let name = &self.name;
+        match self.visibility {
+            EvalVisibility::Public => format!("\0\x02\"{name}\""),
+            EvalVisibility::Protected => format!("\0\x02\"{name}\":protected"),
+            EvalVisibility::Private => {
+                let owner = self.owner.trim_start_matches('\\');
+                format!("\0\x02\"{name}\":\"{owner}\":private")
+            }
+        }
+    }
 }
 
 /// Returns every initialized stored property, including inaccessible native ancestor slots.
 pub(super) fn eval_get_mangled_object_vars(
     args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_object_inventory(args, false, context, values)
+}
+
+/// Builds the mangled property table. With `uninitialized_rows`, a typed property that holds no
+/// value keeps its place under a `\0\x02` key carrying `var_dump()`'s label, mapped to its type.
+pub(super) fn eval_object_inventory(
+    args: &[RuntimeCellHandle],
+    uninitialized_rows: bool,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
@@ -64,6 +90,7 @@ pub(super) fn eval_get_mangled_object_vars(
                     owner: class.name().to_string(),
                     visibility: property.visibility(),
                     native: false,
+                    type_label: property.property_type().and_then(eval_parameter_type_error_label),
                 });
             }
         }
@@ -86,9 +113,14 @@ pub(super) fn eval_get_mangled_object_vars(
                 values.property_is_initialized(*object, &entry.storage)
             })?
         } else {
-            context.dynamic_property_is_initialized(identity, &entry.storage)
+            eval_property_has_value(*object, identity, &entry.storage, context, result.values())?
         };
-        if !initialized { continue; }
+        if !initialized {
+            if let (true, Some(label)) = (uninitialized_rows, entry.type_label.as_deref()) {
+                result.string(&entry.uninitialized_key(), |values| values.string(label))?;
+            }
+            continue;
+        }
         let reference = (!entry.native).then(|| {
             context.dynamic_property_alias(identity, &entry.storage).cloned()
         }).flatten();
@@ -158,6 +190,7 @@ fn collect_native_entries(
             { continue; }
             insert_entry(entries, ObjectPropertyEntry {
                 storage: property.clone(), name: property, owner, visibility, native: true,
+            type_label: None,
             });
         }
     }

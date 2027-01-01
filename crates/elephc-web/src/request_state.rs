@@ -305,11 +305,54 @@ pub unsafe extern "C" fn elephc_web_handle_uncaught_exception() {
         core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), false);
         return;
     }
+    if *core::ptr::addr_of!(MEMORY_REPORT_OWNS_RESPONSE) {
+        core::ptr::write(core::ptr::addr_of_mut!(MEMORY_REPORT_OWNS_RESPONSE), false);
+        return;
+    }
     if *core::ptr::addr_of!(RESPONSE_COMMITTED) {
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_HANDLER_FAILED), true);
     } else {
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_STATUS), 500);
     }
+}
+
+/// Set when a request ran out of `memory_limit`: its heap is left half built, so the process
+/// that served it is replaced.
+static mut MEMORY_EXHAUSTED: bool = false;
+
+/// Set while the response in progress is the memory report itself, so the request-wide handler
+/// sends it complete instead of cutting it off as an uncaught exception.
+static mut MEMORY_REPORT_OWNS_RESPONSE: bool = false;
+
+/// Records that the current request exhausted `memory_limit`. The runtime calls it before writing
+/// the fatal report, then lands on the request-wide handler. A response not yet committed becomes
+/// a 500 carrying the report; a committed one is left to be cut off.
+///
+/// Returns 1 when this process serves the request, 0 in a process the handler forked, which the
+/// runtime ends instead.
+///
+/// # Safety
+/// Called only by a process executing one web handler at a time.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_memory_exhausted() -> i64 {
+    let owner = *core::ptr::addr_of!(REQUEST_PID);
+    if owner != 0 && owner != libc::getpid() {
+        return 0;
+    }
+    core::ptr::write(core::ptr::addr_of_mut!(MEMORY_EXHAUSTED), true);
+    // A report that follows an `exit()` in the same request is still a failure.
+    core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), false);
+    if !*core::ptr::addr_of!(RESPONSE_COMMITTED) {
+        core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_STATUS), 500);
+        core::ptr::write(core::ptr::addr_of_mut!(MEMORY_REPORT_OWNS_RESPONSE), true);
+    }
+    1
+}
+
+/// Returns whether this process must be replaced because a request exhausted its memory.
+pub(crate) fn memory_exhausted() -> bool {
+    // SAFETY: single-threaded per worker; read through a raw pointer.
+    unsafe { *core::ptr::addr_of!(MEMORY_EXHAUSTED) }
 }
 
 /// Sets the response status. `code <= 0` reads the current status without
@@ -646,6 +689,7 @@ pub fn reset_response() {
         core::ptr::write(core::ptr::addr_of_mut!(SEND_DEFAULT_CONTENT_TYPE), false);
         core::ptr::write(core::ptr::addr_of_mut!(RESPONSE_HANDLER_FAILED), false);
         core::ptr::write(core::ptr::addr_of_mut!(REQUEST_EXITING), false);
+        core::ptr::write(core::ptr::addr_of_mut!(MEMORY_REPORT_OWNS_RESPONSE), false);
         core::ptr::write(core::ptr::addr_of_mut!(REQUEST_PID), libc::getpid());
     }
 }

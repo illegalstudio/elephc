@@ -183,8 +183,6 @@ pub(crate) const CANONICAL_SCALAR_PROPERTY_FLAG: u64 = 1 << 10;
 
 /// JSON property descriptors preserve the payload tag and mark an indirect reference cell.
 pub(crate) const JSON_REFERENCE_PROPERTY_FLAG: u64 = 1 << 8;
-/// JSON omits declared properties whose native initialization marker is still unset.
-pub(crate) const JSON_DECLARED_PROPERTY_FLAG: u64 = 1 << 9;
 
 /// Heap-header flag marking a string whose native identity is registered with mbstring.
 ///

@@ -7,10 +7,10 @@
 //!
 //! Key details:
 //! - Reads the descriptor signature record built by `callable_descriptor::signature_record`:
-//!   regular count (+16), name table (+56), by-ref flag table (+80).
+//!   regular count (+16), variadic index (+24), name table (+56), by-ref flag table (+80).
 //! - Takes the descriptor, the argument's name (length 0 when positional) and its position,
 //!   and returns 0 or 1. Programs with `eval()` use the interpreter's query instead.
-//! - An argument a variadic collects passes by value.
+//! - An argument a variadic collects takes the variadic parameter's passing mode.
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
@@ -48,7 +48,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x10, [sp, #24]");                                  // reload the parameter index
     emitter.instruction("ldr x11, [x9, #16]");                                  // load the regular parameter count
     emitter.instruction("cmp x10, x11");                                        // were all regular parameters compared?
-    emitter.instruction("b.hs __rt_callable_param_by_ref_no");                  // an unknown name passes by value
+    emitter.instruction("b.hs __rt_callable_param_by_ref_variadic");            // an unknown name is collected by the variadic, if any
     emitter.instruction("ldr x11, [x9, #56]");                                  // load the parameter name table
     emitter.instruction("add x11, x11, x10, lsl #4");                           // address this parameter's name entry
     emitter.instruction("ldr x1, [sp, #8]");                                    // pass the argument name as the left string
@@ -65,12 +65,19 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x3, [sp, #24]");                                   // the matching index selects the flag
     emitter.instruction("b __rt_callable_param_by_ref_flag");                   // load that parameter's passing mode
 
-    // -- surplus arguments collected by a variadic pass by value --
+    // -- a position past the regular parameters belongs to the variadic --
     emitter.label("__rt_callable_param_by_ref_position");
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the signature record
     emitter.instruction("ldr x11, [x9, #16]");                                  // load the regular parameter count
     emitter.instruction("cmp x3, x11");                                         // does the position name a regular parameter?
-    emitter.instruction("b.hs __rt_callable_param_by_ref_no");                  // a collected argument passes by value
+    emitter.instruction("b.lo __rt_callable_param_by_ref_flag");                // a regular parameter has its own passing mode
+
+    // -- collected arguments take the variadic parameter's passing mode --
+    emitter.label("__rt_callable_param_by_ref_variadic");
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the signature record
+    emitter.instruction("ldr x3, [x9, #24]");                                   // load the variadic parameter's index
+    emitter.instruction("cmn x3, #1");                                          // does the target declare a variadic?
+    emitter.instruction("b.eq __rt_callable_param_by_ref_no");                  // without one the argument passes by value
 
     emitter.label("__rt_callable_param_by_ref_flag");
     emitter.instruction("ldr x9, [sp, #0]");                                    // reload the signature record
@@ -107,7 +114,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the signature record
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the parameter index
     emitter.instruction("cmp r10, QWORD PTR [rax + 16]");                       // were all regular parameters compared?
-    emitter.instruction("jae __rt_callable_param_by_ref_no");                   // an unknown name passes by value
+    emitter.instruction("jae __rt_callable_param_by_ref_variadic");             // an unknown name is collected by the variadic, if any
     emitter.instruction("shl r10, 4");                                          // scale the index to a name entry
     emitter.instruction("add r10, QWORD PTR [rax + 56]");                       // address this parameter's name entry
     emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // pass the argument name as the left string
@@ -123,11 +130,18 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, QWORD PTR [rbp - 32]");                       // the matching index selects the flag
     emitter.instruction("jmp __rt_callable_param_by_ref_flag");                 // load that parameter's passing mode
 
-    // -- surplus arguments collected by a variadic pass by value --
+    // -- a position past the regular parameters belongs to the variadic --
     emitter.label("__rt_callable_param_by_ref_position");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the signature record
     emitter.instruction("cmp rcx, QWORD PTR [rax + 16]");                       // does the position name a regular parameter?
-    emitter.instruction("jae __rt_callable_param_by_ref_no");                   // a collected argument passes by value
+    emitter.instruction("jb __rt_callable_param_by_ref_flag");                  // a regular parameter has its own passing mode
+
+    // -- collected arguments take the variadic parameter's passing mode --
+    emitter.label("__rt_callable_param_by_ref_variadic");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the signature record
+    emitter.instruction("mov rcx, QWORD PTR [rax + 24]");                       // load the variadic parameter's index
+    emitter.instruction("cmp rcx, -1");                                         // does the target declare a variadic?
+    emitter.instruction("je __rt_callable_param_by_ref_no");                    // without one the argument passes by value
 
     emitter.label("__rt_callable_param_by_ref_flag");
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the signature record

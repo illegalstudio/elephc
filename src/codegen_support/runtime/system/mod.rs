@@ -51,6 +51,7 @@ mod json_ftoa;
 mod json_integer_tree;
 mod json_encode_null;
 mod json_encode_enum;
+mod json_encode_recursion;
 mod json_encode_object;
 mod json_encode_str;
 mod json_encode_mixed;

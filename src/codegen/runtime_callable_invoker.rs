@@ -32,6 +32,7 @@
 //!   remembering positions in a bitset, so no signature length silently escapes the check.
 
 mod argument_owners;
+mod boxed_ref_coercion;
 mod by_reference;
 mod defaults;
 mod mbstring;
@@ -1398,7 +1399,7 @@ fn push_loaded_indexed_array_ref_arg(
     let storage_reg = abi::symbol_scratch_reg(emitter);
     abi::emit_load_from_address(emitter, storage_reg, result_reg, 8);
     abi::emit_load_from_address(emitter, tag_reg, result_reg, 16);
-    push_invoker_ref_storage_address(storage_reg, tag_reg, target_ty, emitter, ctx);
+    push_invoker_ref_storage_address(storage_reg, tag_reg, target_ty, emitter, ctx, data);
     abi::emit_jump(emitter, &done_label);
 
     emitter.label(&php_reference_label);
@@ -1439,6 +1440,7 @@ fn push_invoker_ref_storage_address(
     target_ty: Option<&PhpType>,
     emitter: &mut Emitter,
     ctx: &mut InvokerEmitContext,
+    data: &mut DataSection,
 ) {
     let result_reg = abi::int_result_reg(emitter);
     let matching_layout = ctx.next_label("invoker_ref_tagged_layout_checked");
@@ -1520,6 +1522,7 @@ fn push_invoker_ref_storage_address(
     }
     emit_invoker_ref_heap_layout_guard(storage_reg, source_tag_reg, false, emitter, ctx);
     emit_boxed_mixed_object_ref_layout_guard(storage_reg, target_ty, emitter, ctx);
+    boxed_ref_coercion::coerce_boxed_scalar_cell(storage_reg, target_ty, emitter, ctx, data);
     abi::emit_load_from_address(emitter, result_reg, storage_reg, 0);
     match emitter.target.arch {
         Arch::AArch64 => emitter.instruction(&format!("add {}, {}, #8", result_reg, result_reg)), // address the mutable payload inside the Mixed cell
@@ -2682,16 +2685,16 @@ fn push_loaded_mixed_hash_value_ref_arg(
         Arch::X86_64 => emitter.instruction("mov rdi, QWORD PTR [r8 + 24]"),    // load the managed reference from its hash entry
     }
     abi::emit_load_int_immediate(emitter, raw_hi_reg, 7);                       // hash reference cells own one boxed Mixed payload
-    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx);
+    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx, data);
     abi::emit_jump(emitter, &done_label);
 
     emitter.label(&direct_marker_label);
-    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx);
+    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx, data);
     abi::emit_jump(emitter, &done_label);
 
     emitter.label(&boxed_marker_label);
     load_boxed_invoker_ref_cell_to_raw_regs(raw_lo_reg, raw_hi_reg, emitter);
-    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx);
+    push_invoker_ref_storage_address(raw_lo_reg, raw_hi_reg, target_ty, emitter, ctx, data);
     abi::emit_jump(emitter, &done_label);
 
     emitter.label(&ordinary_label);
@@ -4424,6 +4427,7 @@ mod tests {
                 Some(&PhpType::Int),
                 &mut concrete,
                 &mut concrete_ctx,
+                &mut DataSection::new(),
             );
             let concrete_asm = concrete.output();
             assert!(concrete_asm.contains(mixed_compare), "{name}: {concrete_asm}");
@@ -4441,6 +4445,7 @@ mod tests {
                 Some(&PhpType::Mixed),
                 &mut mixed,
                 &mut mixed_ctx,
+                &mut DataSection::new(),
             );
             let mixed_asm = mixed.output();
             assert!(mixed_asm.contains(mixed_compare), "{name}: {mixed_asm}");
@@ -4474,6 +4479,7 @@ mod tests {
                 Some(&PhpType::Object("PAYLOAD".to_string())),
                 &mut emitter,
                 &mut ctx,
+                &mut DataSection::new(),
             );
 
             let assembly = emitter.output();
@@ -4509,7 +4515,9 @@ mod tests {
                 let mut emitter = Emitter::new(target);
                 let owners = InvokerArgumentOwners::new(INVOKER_BOUNDARY_FRAME_SIZE, 1);
                 let mut ctx = InvokerEmitContext::new("layout_guard", owners, false, false, Vec::new(), target);
-                push_invoker_ref_storage_address(storage, source_tag, Some(&ty), &mut emitter, &mut ctx);
+                push_invoker_ref_storage_address(
+                    storage, source_tag, Some(&ty), &mut emitter, &mut ctx, &mut DataSection::new(),
+                );
                 let assembly = emitter.output();
                 assert!(assembly.find(scalar_compare).unwrap()
                     < assembly.find("__rt_tagged_reference_argument_error").unwrap(), "{name}: {ty:?}");

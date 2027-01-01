@@ -448,6 +448,17 @@ fn call_shared_runtime_builtin(
             }
         }
     }
+    // The shared numeric adapters read an object as `0`; PHP warns and reads `1`.
+    let number = match id {
+        elephc_builtin_contract::RuntimeBuiltinId::Intval => Some("int"),
+        elephc_builtin_contract::RuntimeBuiltinId::Floatval => Some("float"),
+        _ => None,
+    };
+    if let (Some(target), [value]) = (number, args) {
+        if eval_object_number_warning(*value, target, Some(context), values)? {
+            return if target == "int" { values.int(1) } else { values.float(1.0) }.map(Some);
+        }
+    }
     if id.is_mbstring() {
         let contract = elephc_builtin_contract::lookup_id(id.builtin_id()).expect("shared mbstring contract");
         for (parameter, value) in contract.params.iter().zip(args) {

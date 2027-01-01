@@ -61,9 +61,10 @@ const EXCEPTION_ACTIVATION_BYTES: usize = crate::codegen_support::try_handlers::
 
 /// Bytes reserved for one addressable iterator state record.
 ///
-/// Fourteen 8-byte words hold the source, cursor, current key/value, source snapshot, and two
-/// owned successor-key anchors used to recover from associative-table relocation.
-const ITERATOR_STATE_BYTES: usize = 112;
+/// Sixteen 8-byte words hold the source, cursor, current key/value, source snapshot, two owned
+/// successor-key anchors used to recover from associative-table relocation, and the object a
+/// plain-object walk reads before every step.
+const ITERATOR_STATE_BYTES: usize = 128;
 
 /// Symbol name for the C-callable `--web` top-level handler.
 ///
@@ -906,6 +907,11 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     // Collect PHP cycles while eval declarations and hosted extension state are alive.
     emit_shutdown_cycle_collection(ctx.emitter);
     emit_eval_context_epilogue_cleanup(ctx);
+    // Contexts kept for instances that outlived their function still own static values.
+    if ctx.module.required_runtime_features.eval_bridge {
+        let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_program_shutdown");
+        abi::emit_call_label(ctx.emitter, &symbol);
+    }
     // Hosted extensions end the request (RSHUTDOWN) after the program's destructors, then their
     // hosting tables release the engine objects (`free_obj` may still use module state), and the
     // exit sequence's hook runs MSHUTDOWN last: php-src's `php_request_shutdown` frees the object

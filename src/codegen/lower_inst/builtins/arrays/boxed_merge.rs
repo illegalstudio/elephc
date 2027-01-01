@@ -25,6 +25,22 @@ pub(super) fn lower_boxed_array_merge(
             "boxed array_merge result PHP type {result_ty:?}"
         )));
     }
+    // A string callable can bind a value whose static type is no array at all, which PHP
+    // refuses when the call runs.
+    for (position, operand) in [(1, first), (2, second)] {
+        let given = match ctx.value_php_type(operand)?.codegen_repr() {
+            PhpType::Int => "int",
+            PhpType::Float => "float",
+            PhpType::Str => "string",
+            PhpType::Void => "null",
+            _ => continue,
+        };
+        crate::codegen::lower_inst::exceptions::emit_type_error(
+            ctx,
+            &format!("array_merge(): Argument #{position} must be of type array, {given} given"),
+        );
+        return Ok(());
+    }
     load_borrowed_array_pair(ctx, first)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => abi::emit_push_reg_pair(ctx.emitter, "x1", "x0"),

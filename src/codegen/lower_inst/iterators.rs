@@ -45,6 +45,7 @@ use crate::codegen::{CodegenIrError, Result};
 mod hash_objects;
 mod key_reuse;
 mod native_origins;
+mod plain_objects;
 
 const ITER_SOURCE_OFFSET_DELTA: usize = 0;
 const ITER_CURSOR_OFFSET_DELTA: usize = 8;
@@ -70,6 +71,10 @@ const ITER_NEXT_KEY_LO_OFFSET_DELTA: usize = 80;
 const ITER_NEXT_KEY_HI_OFFSET_DELTA: usize = 88;
 const ITER_FALLBACK_KEY_LO_OFFSET_DELTA: usize = 96;
 const ITER_FALLBACK_KEY_HI_OFFSET_DELTA: usize = 104;
+/// Object a plain-object walk reads before every step; zero for every other source.
+const ITER_PLAIN_OBJECT_OFFSET_DELTA: usize = 112;
+/// How a plain-object walk reads its object; meaningful only when the object word is set.
+const ITER_PLAIN_KIND_OFFSET_DELTA: usize = 120;
 /// Key high word meaning "no successor entry to resume from".
 ///
 /// A live key uses -1 for an integer key and a non-negative length for a string key, so this can
@@ -131,6 +136,9 @@ pub(super) fn lower_iter_start(ctx: &mut FunctionContext<'_>, inst: &Instruction
         return initialize_non_iterable_iterator(ctx, offset, value_tag, source);
     }
     let result_reg = abi::int_result_reg(ctx.emitter);
+    // Only a plain-object walk publishes an object here; re-entering the loop must forget it.
+    abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
+    abi::store_at_offset(ctx.emitter, result_reg, offset - ITER_PLAIN_OBJECT_OFFSET_DELTA);
     ctx.load_value_to_reg(source, result_reg)?;
     if matches!(source_kind, IteratorSourceKind::DynamicMixed) {
         initialize_dynamic_mixed_iterator(ctx, offset, by_ref, owner)?;
@@ -266,7 +274,8 @@ pub(super) fn lower_iter_next(ctx: &mut FunctionContext<'_>, inst: &Instruction)
             Arch::X86_64 => lower_hash_iter_next_x86_64(ctx, offset, has_origin),
         },
         IteratorSourceKind::DynamicIterable | IteratorSourceKind::DynamicMixed => {
-            lower_dynamic_iter_next(ctx, offset, by_ref, has_origin)?;
+            let owner = if by_ref { None } else { iterator_owner_slot(ctx, iterator, inst)? };
+            lower_dynamic_iter_next(ctx, offset, by_ref, has_origin, owner)?;
         }
         // A non-iterable source has no elements: report "loop finished" on the first probe
         // so the body never runs and the statement after the loop still executes.
@@ -504,6 +513,9 @@ fn initialize_dynamic_iterable_iterator(
 
     ctx.emitter.label(&object_case);
     store_iterator_cursor(ctx, offset, 0);
+    if !by_ref {
+        plain_objects::emit_plain_object_projection(ctx, offset, owner, &done)?;
+    }
     resolve_dynamic_object_iterator_source(ctx, offset, owner)?;
     emit_interface_iterator_method_call(ctx, offset, "Iterator", "rewind")?;
     ctx.emitter.label(&done);
@@ -558,6 +570,9 @@ fn initialize_dynamic_mixed_iterator(
     ctx.emitter.label(&object_case);
     store_mixed_payload_low_as_iterator_source(ctx, offset);
     store_iterator_cursor(ctx, offset, 0);
+    if !by_ref {
+        plain_objects::emit_plain_object_projection(ctx, offset, owner, &done)?;
+    }
     resolve_dynamic_object_iterator_source(ctx, offset, owner)?;
     emit_interface_iterator_method_call(ctx, offset, "Iterator", "rewind")?;
     ctx.emitter.label(&done);
@@ -739,6 +754,15 @@ fn iter_origin(
             ))
         })?,
     }))
+}
+
+/// Returns the owner slot of the `iter_start` that produced `iterator`.
+fn iterator_owner_slot(
+    ctx: &FunctionContext<'_>,
+    iterator: ValueId,
+    inst: &Instruction,
+) -> Result<Option<LocalSlotId>> {
+    Ok(iter_start_owner_slot(iterator_start_instruction(ctx, iterator, inst)?))
 }
 
 /// Classifies an origin slot from the backend's CFG-aware local representation analysis.
@@ -1335,11 +1359,13 @@ fn lower_dynamic_iter_next(
     offset: usize,
     by_ref: bool,
     capture_successor: bool,
+    plain_object_owner: Option<LocalSlotId>,
 ) -> Result<()> {
     let indexed_case = ctx.next_label("iter_next_dyn_indexed");
     let hash_case = ctx.next_label("iter_next_dyn_hash");
     let object_case = ctx.next_label("iter_next_dyn_object");
     let done = ctx.next_label("iter_next_dyn_done");
+    plain_objects::emit_plain_object_next(ctx, offset, plain_object_owner, &done)?;
     branch_on_dynamic_source_heap_kind(ctx, offset, &indexed_case, &hash_case, &object_case);
     // -- a source that matches no heap kind has no elements left to visit --
     // `IterStart` warned and zeroed the iterator state for a non-iterable, so reporting

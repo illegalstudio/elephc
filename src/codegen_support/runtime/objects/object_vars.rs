@@ -82,6 +82,19 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x1, [sp, #8]");                                    // save the cast-mode slot across nested runtime calls
     emitter.instruction("str x2, [sp, #48]");                                   // save the lexical class id or global -1 sentinel
     emitter.instruction("cbz x0, __rt_object_to_hash_empty");                   // use `__rt_object_to_hash_empty` when the object or metadata is absent
+    emitter.instruction("ldr x1, [sp, #8]");                                    // reload the cast mode
+    emitter.instruction("mov x9, #2");                                          // view 2 is the array cast
+    emitter.instruction("mov x10, #3");                                         // view 3 is get_object_vars()
+    emitter.instruction("cmp x1, #0");                                          // a zero mode asks for visible properties
+    emitter.instruction("csel x1, x10, x9, eq");                                // select the view this projection needs
+    emitter.instruction("ldr x2, [sp, #48]");                                   // pass the lexical class id
+    emitter.instruction("bl __rt_eval_object_view");                            // eval() classes are known only to Magician
+    emitter.instruction("cbz x0, __rt_object_to_hash_compiled");                // compiled metadata describes every other object
+    emitter.instruction("bl __rt_eval_view_hash");                              // take the property array out of the view
+    emitter.instruction("str x0, [sp, #16]");                                   // publish it through the common epilogue
+    emitter.instruction("b __rt_object_to_hash_done");                          // return through the shared ownership boundary
+    emitter.label("__rt_object_to_hash_compiled");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the receiver
     emitter.instruction("ldr x9, [x0]");                                        // load the current object/descriptor operand for `ldr x9, [x0]`
     emitter.instruction("cmn x9, #2");                                          // evaluate `cmn x9, #2` before selecting the projection branch
     emitter.instruction("b.eq __rt_object_to_hash_incomplete");                 // route class id -2 through `__rt_object_to_hash_incomplete`
@@ -385,6 +398,21 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // save the lexical class id or global -1 sentinel
     emitter.instruction("test rax, rax");                                       // evaluate `test rax, rax` before selecting the projection branch
     emitter.instruction("jz __rt_object_to_hash_empty_x");                      // use `__rt_object_to_hash_empty_x` when the object or metadata is absent
+    emitter.instruction("mov rsi, 3");                                          // view 3 is get_object_vars()
+    emitter.instruction("cmp QWORD PTR [rbp - 16], 0");                         // a zero mode asks for visible properties
+    emitter.instruction("je __rt_object_to_hash_view_x");                       // keep the selected view
+    emitter.instruction("mov rsi, 2");                                          // view 2 is the array cast
+    emitter.label("__rt_object_to_hash_view_x");
+    emitter.instruction("mov rdi, rax");                                        // pass the receiver
+    emitter.instruction("mov rdx, rcx");                                        // pass the lexical class id
+    emitter.instruction("call __rt_eval_object_view");                          // eval() classes are known only to Magician
+    emitter.instruction("test rax, rax");                                       // did an eval class answer?
+    emitter.instruction("jz __rt_object_to_hash_compiled_x");                   // compiled metadata describes every other object
+    emitter.instruction("call __rt_eval_view_hash");                            // take the property array out of the view
+    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // publish it through the common epilogue
+    emitter.instruction("jmp __rt_object_to_hash_done_x");                      // return through the shared ownership boundary
+    emitter.label("__rt_object_to_hash_compiled_x");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the receiver
     emitter.instruction("mov r9, QWORD PTR [rax]");                             // load the current object/descriptor operand for `mov r9, QWORD PTR [rax]`
     emitter.instruction("cmp r9, -2");                                          // evaluate `cmp r9, -2` before selecting the projection branch
     emitter.instruction("je __rt_object_to_hash_incomplete_x");                 // route class id -2 through `__rt_object_to_hash_incomplete_x`

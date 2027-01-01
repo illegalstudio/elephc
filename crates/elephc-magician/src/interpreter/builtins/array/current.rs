@@ -57,5 +57,7 @@ pub(in crate::interpreter) fn eval_current_result(
         return values.bool_value(false);
     };
     let key = values.array_iter_key(array, position)?;
-    values.array_get(array, key)
+    let value = values.array_get(array, key);
+    values.release(key)?;
+    value
 }

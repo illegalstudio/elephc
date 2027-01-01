@@ -22,6 +22,7 @@ use super::*;
 
 pub(in crate::interpreter) use argument_owners::eval_owned_call_arg_values;
 use argument_owners::eval_call_argument_receiver;
+pub(in crate::interpreter) use argument_owners::capture_abandoned_reference_owners;
 pub(in crate::interpreter) use argument_modes::*;
 pub(in crate::interpreter) use closure_execution::*;
 pub(in crate::interpreter) use function_binding::*;
@@ -369,7 +370,7 @@ fn eval_nested_array_element_call_arg_value(
     })();
     let mut owners = vec![array];
     owners.extend(index_owner);
-    argument_owners::capture_abandoned_reference_owners(array_target.as_mut(), &mut owners);
+    capture_abandoned_reference_owners(array_target.as_mut(), &mut owners);
     argument_owners::finish_argument_reference_owners(result, owners, context, values)
 }
 

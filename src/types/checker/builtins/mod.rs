@@ -17,6 +17,7 @@ pub(super) use callables::callback_args_have_opaque_placeholder;
 pub(crate) mod catalog;
 pub(crate) mod io;
 mod language_constructs;
+pub(crate) use language_constructs::erased_object_view;
 pub(crate) mod spl;
 
 pub(crate) use arg_type_checks::{
@@ -497,7 +498,12 @@ impl Checker {
                 // once against the unhinted parameter fallback and reject valid PHP.
                 let contextual = contextual_callback_arg_positions(name);
                 for (idx, arg) in args.iter().enumerate() {
-                    if contextual.contains(&idx) {
+                    // `array_merge()` iterates each unpacked source, which may be any
+                    // Traversable, so only its hook reads it.
+                    if contextual.contains(&idx)
+                        || (def.name == "array_merge"
+                            && matches!(arg.kind, ExprKind::Spread(_)))
+                    {
                         continue;
                     }
                     self.infer_type(arg, env)?;

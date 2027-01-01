@@ -388,7 +388,8 @@ impl PhpType {
 
     }
 
-    /// Returns true if this is an indexed array of a scalar (int/float/bool) element type.
+    /// Returns true if this is an indexed array of a scalar (int/float/bool) element type, or the
+    /// empty literal `[]`, whose element type is `Never`.
     ///
     /// The hash-based builtins accept such indexed inputs by converting them to integer-keyed
     /// hashes; scalar elements are copied by value, so the converted temporaries are safe to
@@ -398,7 +399,7 @@ impl PhpType {
         matches!(
             self,
             PhpType::Array(elem)
-                if matches!(**elem, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False)
+                if matches!(**elem, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Never)
         )
     }
 

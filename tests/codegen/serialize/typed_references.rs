@@ -182,3 +182,37 @@ foreach (['wide', 'n'] as $which) {
     );
     assert_eq!(out, "string(4) \"text\"\nint(5)\nCannot assign string to property P::$n of type int\nCannot assign string to property P::$n of type int\nint(5)\nint(12)\n");
 }
+
+/// Verifies a strict file's write through `[&$p->n]` is refused even after a weak file wrote the
+/// property, in a program that never calls `unserialize()`.
+#[test]
+fn test_array_entry_of_typed_property_honors_strict_types_without_unserialize() {
+    let out = compile_and_run_files(
+        &[
+            (
+                "main.php",
+                r#"<?php
+include 'strict.php';
+class P { public int $n = 1; }
+function write(mixed $value, P $p): void { $p->n = $value; }
+$p = new P;
+write("3", $p);
+refuse($p);
+"#,
+            ),
+            (
+                "strict.php",
+                r#"<?php
+declare(strict_types=1);
+function refuse(P $p): void {
+    $a = [&$p->n];
+    try { $a[0] = "2"; echo "converted "; } catch (TypeError $e) { echo "TypeError "; }
+    echo $p->n;
+}
+"#,
+            ),
+        ],
+        "main.php",
+    );
+    assert_eq!(out, "TypeError 3");
+}

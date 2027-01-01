@@ -432,12 +432,29 @@ fn lower_object_cast(
     } else {
         crate::object_cast_prelude::CAST_HELPER
     };
+    let source_holds_references = matches!(
+        source_type.codegen_repr(),
+        PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Union(_)
+    );
     let local_type = normalize_value_php_type(source_type);
     let temp = ctx.declare_synthetic_php_local(local_type.clone());
     ctx.store_local(&temp, value, local_type, Some(inner.span));
-    let argument = Expr::new(ExprKind::Variable(temp), inner.span);
+    let argument = Expr::new(ExprKind::Variable(temp.clone()), inner.span);
     let name = Name::from(helper.to_string());
-    lower_function_call(ctx, &name, std::slice::from_ref(&argument), expr)
+    let object = lower_function_call(ctx, &name, std::slice::from_ref(&argument), expr);
+    // The helper copies elements by value; PHP's cast keeps the references the array holds.
+    if source_holds_references {
+        let source = ctx.load_local(&temp, Some(inner.span));
+        ctx.emit_void(
+            Op::RuntimeCall,
+            vec![object.value, source.value],
+            Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::StdClassAdoptReferences)),
+            crate::ir_lower::effects_lookup::runtime_effects(),
+            Some(expr.span),
+        );
+        release_coerced_source_if_owned(ctx, source, Some(expr.span));
+    }
+    object
 }
 
 /// Releases independent scalar-coercion sources, including boxes materialized by local loads.

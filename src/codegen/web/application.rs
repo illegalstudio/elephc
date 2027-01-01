@@ -68,7 +68,7 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     abi::emit_call_label(emitter, "__rt_highlight_release");
     // -- restore scalar request controls without disturbing application ownership or active catches --
     for symbol in [
-        "_json_active_flags", "_json_active_depth", "_json_indent_depth",
+        "_json_active_flags", "_json_active_depth", "_json_indent_depth", "_json_active_object",
         "_json_validate_idx", "_json_validate_ptr", "_json_validate_len",
         "_json_decode_assoc", "_json_error_source_ptr", "_json_error_source_len",
         "_json_error_candidate_ptr", "_json_error_location_active", "_json_last_error",

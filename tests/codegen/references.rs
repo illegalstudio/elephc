@@ -2248,6 +2248,198 @@ unset($p->s); $p->s = "a"; put($p->s); var_dump($p->s);
     );
 }
 
+/// A local string bound to an untyped property is shared with it and leaks nothing, although
+/// the bind turns the local's slot into boxed storage after its first reads.
+#[test]
+fn test_local_string_bound_to_untyped_property_is_released() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class BoundName { public $name; }
+function bind_name() {
+    $o = new BoundName();
+    $s = str_repeat('y', 3);
+    $o->name = &$s;
+    echo $s, $o->name, ";";
+    $o->name = str_repeat('x', 3);
+    echo $s, ";";
+}
+bind_name();
+bind_name();
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "yyyyyy;xxx;".repeat(2));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `$t[$k] = &$v` inside a by-reference loop shares each source element with `$t`.
+#[test]
+fn test_foreach_by_reference_value_can_be_stored_by_reference() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function share() {
+    $a = [1, 2, 3];
+    $t = [];
+    foreach ($a as $k => &$v) { $t[$k] = &$v; }
+    unset($v);
+    $t[0] = 10;
+    $a[1] = 20;
+    echo count($t), ":", implode(",", $a), ";", implode(",", $t), "|";
+    $keyless = ["x" => 1];
+    $u = [];
+    foreach ($keyless as &$w) { if (true) { $u["y"] = &$w; } }
+    unset($w);
+    $u["y"] = 5;
+    echo $keyless["x"];
+}
+share();
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "3:10,20,3;10,20,3|5");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A function static passed to a by-reference parameter of its own type is written in place, so
+/// the change is still there on the next call.
+#[test]
+fn test_static_variable_passed_by_reference_keeps_the_write() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function bump(int &$x) { $x++; }
+function shout(string &$s) { $s .= "!"; }
+function scale(float &$f) { $f *= 2; }
+function run() {
+    static $i = 1;
+    static $s = "s";
+    static $f = 1.5;
+    bump($i);
+    shout(s: $s);
+    scale($f);
+    echo "$i $s $f;";
+}
+run();
+run();
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "2 s! 3;3 s!! 6;");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Array union keeps a referenced entry of either operand in its reference set.
+#[test]
+fn test_array_union_keeps_references_of_the_right_operand() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function run() {
+    $h = ["a" => 1, "b" => [2], "c" => "three"];
+    $p = &$h["a"];
+    $left = ["z" => 0];
+    $sum = $left + $h;
+    $p = 8;
+    echo $sum["a"], " ", $sum["b"][0], " ", $sum["c"], " ", $sum["z"], "\n";
+}
+run();
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "8 2 three 0\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A union with an empty or indexed left operand keeps the right operand's references, and a
+/// copy of an array never separates a reference to a global or a static from its variable.
+#[test]
+fn test_array_union_keeps_symbol_and_indexed_left_references() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$g = 1;
+$right = [&$g, "k" => "s"];
+$empty = [] + $right;
+$listed = [5] + $right;
+$g = 2;
+echo $empty[0], $empty["k"], " ", $listed[0], $listed["k"], "\n";
+function counted() { static $s = 1; $a = [&$s]; $b = [] + $a; $s++; echo $b[0], "\n"; }
+counted();
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "2s 5s\n2\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `=&` and array elements bound to a global or a static share that variable's storage, in the
+/// top-level scope as in a function, and the heap stays clean.
+#[test]
+fn test_references_to_globals_and_statics_share_storage() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$s = "a";
+$n = 0;
+function f() { global $s, $n; $s = "z"; $n++; }
+$r = &$s;
+$list = [&$s, "k" => &$n, 5];
+$list[2] = &$n;
+f();
+echo $r, $list[0], $list["k"], $list[2], "\n";
+$list["k"] = 40;
+$r = "q";
+echo $s, $n, "\n";
+function k() { static $q = 1; $a = &$q; $q++; echo $a; $a += 10; echo ",", $q, " "; }
+function t() { static $m; $x = [&$m]; $x[1] = &$m; $m++; echo $x[0], $x[1], " "; $x[0] = 7; echo $m, " "; }
+k(); k(); t(); t();
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "zz11\nq40\n2,12 13,23 11 7 88 7 ");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An array literal keeps the types of properties read through a `mixed` receiver.
+#[test]
+fn test_array_literal_keeps_property_types_of_a_mixed_receiver() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class O { public $a; public $s; }
+function any(mixed $o, int $c) {
+    $p = "a";
+    foreach ([[$o->a, $o->s], ['k' => $o->a, 'j' => $o->s], [$o?->s, $o->{$p}], [$c ? $o->s : 2, $o->a ?? 3]] as $row) {
+        echo json_encode($row), "\n";
+    }
+}
+$o = new O; $o->a = 1.5; $o->s = "b"; any($o, $argc);
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "[1.5,\"b\"]\n{\"k\":1.5,\"j\":\"b\"}\n[\"b\",1.5]\n[\"b\",1.5]\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Array elements can bind properties by reference, written `[&$o->p]`, `$a[0] = &$o->p`,
+/// through a local already aliasing the property, or into an array a property holds.
+#[test]
+fn test_array_elements_bind_properties_by_reference() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class A { public $p = "x"; public int $n = 1; public array $l = ["a" => 1]; public $u = [2]; }
+function t() {
+    $o = new A;
+    $r = &$o->p; $a = [1]; $a[0] = &$r; $o->p = "z"; echo $a[0];
+    $b = [&$o->p, "k" => &$o->n]; $o->p = "y"; $o->n = 5; echo $b[0], $b["k"];
+    $b[0] = "w"; $b["k"] = 9; echo $o->p, $o->n;
+    try { $b["k"] = "no"; } catch (TypeError $e) { echo "E"; }
+    $v = 1; $o->l["k"] = &$v; $v = 8; echo $o->l["k"], $o->l["a"];
+    $o->u[0] = &$v; $o->u[0] = 4; echo $v, "\n";
+}
+t(); t();
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "zy5w9E814\n".repeat(2));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Verifies an `unset()` of a reference on one path leaves the other paths of an `if`, a
 /// `switch` and a `try` writing through their own binding, without nulling the property.
 #[test]
@@ -2328,6 +2520,40 @@ echo $p->n;
     assert!(out.success, "{}", out.stderr);
     assert_eq!(out.stdout, "[\"xxx\",2]|\"yyy\"|[\"xxx\",2]|\"yyy\"|4");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// `(object)` over an array keeps the references the array holds, so writes through the variable
+/// and through the property see each other, from a typed array and from a `mixed` source.
+#[test]
+fn test_object_cast_keeps_array_references() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function cast(mixed $source): mixed { return (object) $source; }
+$v = 1; $w = [1];
+$o = (object) ["p" => &$v, "q" => 2, 7 => &$v];
+$m = cast(["l" => &$w]);
+$v = 5;
+echo $o->p, $o->{'7'}, "|";
+$o->p = 7; echo $v, "|";
+$m->l[] = 2; echo count($w), "|";
+echo json_encode($o), "|";
+unset($o->p); echo $v;
+unset($o, $m, $v, $w);
+"#);
+    assert_eq!(out.stdout, "55|7|2|{\"p\":7,\"q\":2,\"7\":7}|7", "{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A stdClass reaching a bare `object` parameter still encodes its properties, and
+/// `property_exists()` finds its dynamic properties, including null ones.
+#[test]
+fn test_stdclass_json_and_property_exists() {
+    let out = compile_and_run(r#"<?php
+function dump(object $o): void { echo json_encode($o), "|"; }
+$o = (object) ["p" => 1, "n" => null];
+dump($o);
+var_dump(property_exists($o, "p"), property_exists($o, "n"), property_exists($o, "x"));
+"#);
+    assert_eq!(out, "{\"p\":1,\"n\":null}|bool(true)\nbool(true)\nbool(false)\n");
 }
 
 /// Verifies properties passed by reference from a receiver whose class is only known at run time:
@@ -2510,4 +2736,162 @@ $o->show();
 "#,
     );
     assert_eq!(out, "int(9)\nint(2)\nint(1)\nint(9)\nint(9)\nint(1)\nint(9)\nint(2)\nint(1)\nint(1)\nint(9)\nint(1)\nint(9)\nint(0)\nboom\nint(11)\nint(9)\nint(1)\n");
+}
+
+/// A `stdClass` property passed by reference is one cell with the property during the call.
+#[test]
+fn test_stdclass_property_argument_is_live_during_the_call() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function edit(mixed &$v, mixed $o) { $v = 2; echo $o->p; $o->p = 3; echo $v, ';'; }
+function set(mixed &$v) { $v = 'set' . strlen('xx'); }
+$o = new stdClass;
+$o->p = 1;
+edit($o->p, $o);
+$d = json_decode('{"p":1}');
+edit($d->p, $d);
+set($o->fresh);
+var_dump($o);
+function inner(mixed &$x) { $x = "inner"; }
+function outer(mixed &$v, mixed $o) { inner($o->p); echo $v, " ", $o->p, "\n"; $v = "after"; echo $o->p, "\n"; }
+$n = new stdClass;
+$n->p = 1;
+outer($n->p, $n);
+function t() { global $g; $obj = (object)["p" => &$g]; $g = "changed"; echo $obj->p, "\n"; $obj->p = "back"; echo $g, "\n"; }
+$g = "start";
+t();
+function s() { static $k = 1; $obj = (object)["p" => &$k]; $k++; echo $obj->p; }
+s();
+s();
+echo "\n";
+function r() { global $h; $copy = array_replace([], ["p" => &$h]); $h = 2; echo $copy["p"], "\n"; }
+$h = 1;
+r();
+"#,
+    );
+    assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert!(out.stdout.starts_with("23;23;object(stdClass)#"), "{}", out.stdout);
+    assert!(out.stdout.contains("[\"p\"]=>\n  int(3)\n  [\"fresh\"]=>\n  string(4) \"set2\""), "{}", out.stdout);
+    assert!(out.stdout.ends_with("inner inner\nafter\nchanged\nback\n23\n2\n"), "{}", out.stdout);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies that `serialize()` shares references to global and static variables, whose cells
+/// have no owner count.
+#[test]
+fn test_serialize_references_to_global_and_static_variables() {
+    let out = compile_and_run(
+        r#"<?php
+function f() {
+    global $g;
+    $g = 1;
+    $s = serialize([&$g, &$g]);
+    echo $s, "\n";
+    $u = unserialize($s);
+    $u[0] = 5;
+    echo $u[1], "\n";
+}
+f();
+function h() { static $k = [1]; echo serialize([&$k, &$k]), "\n"; }
+h();
+"#,
+    );
+    assert_eq!(
+        out,
+        "a:2:{i:0;i:1;i:1;R:2;}\n5\na:2:{i:0;a:1:{i:0;i:1;}i:1;R:2;}\n"
+    );
+}
+
+/// A scalar `static` assigned a value of unknown type keeps that value's own type, on every
+/// later read, whatever type its initializer had.
+#[test]
+fn test_scalar_static_assigned_an_unknown_value_keeps_its_type() {
+    let out = compile_and_run(
+        r#"<?php
+function s(mixed $v) { static $a = "init"; if ($v !== null) $a = $v; var_dump($a); }
+function c(mixed $v) { static $a = "in" . "it"; if ($v !== null) $a = $v; var_dump($a); }
+function i(mixed $v) { static $n = 3; if ($v !== null) $n = $v; var_dump($n); }
+function f(mixed $v) { static $n = 1.5; if ($v !== null) $n = $v; var_dump($n); }
+s(null); s(7); s(null);
+c(null); c(7); c(null);
+i(null); i("z"); i(null);
+f(null); f("z"); f(null);
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(4) \"init\"\nint(7)\nint(7)\nstring(4) \"init\"\nint(7)\nint(7)\n\
+         int(3)\nstring(1) \"z\"\nstring(1) \"z\"\nfloat(1.5)\nstring(1) \"z\"\nstring(1) \"z\"\n"
+    );
+}
+
+/// A by-reference-returning function may hand back a reference to a `static` local or a static
+/// property, whose storage lives as long as the program.
+#[test]
+fn test_reference_return_of_a_static_slot() {
+    let out = compile_and_run(
+        r#"<?php
+function &r(int &$x): int { $x++; return $x; }
+function g() { static $i = 0; $y = r($i); echo $y, $i, ";"; }
+g(); g();
+class P { public static int $n = 5; }
+$z = &r(P::$n);
+$z += 10;
+echo P::$n;
+"#,
+    );
+    assert_eq!(out, "11;22;16");
+}
+
+/// Calling a function by name with a never-assigned variable creates it, as a direct call does,
+/// at top level and inside a function, whether or not the callee's name is known statically.
+#[test]
+fn test_by_name_call_creates_an_undefined_reference_argument() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function fill(&$x) { $x = [5]; }
+function set(mixed &$x) { $x = 7; }
+$g = 'fill'; $g($a); echo $a[0], ";";
+function run($g) { $g($m); var_dump($m); }
+run('fill');
+run('set');
+function add(&$x) { $x .= "a"; }
+function one($g, $c) { if ($c) { $m = "k"; } $g($m); echo $m, ";"; }
+one('add', true);
+one('add', false);
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "5;array(1) {\n  [0]=>\n  int(5)\n}\nint(7)\nka;a;");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A value sent into a generator keeps its type inside an array literal.
+#[test]
+fn test_yield_result_in_an_array_literal_keeps_the_sent_type() {
+    let out = compile_and_run(
+        r#"<?php
+function g() { echo json_encode([yield 1]), json_encode(["k" => yield 2]), json_encode([1, (yield 3)]); }
+$x = g(); $x->current(); $x->send("s"); $x->send(2.5); $x->send([8]);
+"#,
+    );
+    assert_eq!(out, "[\"s\"]{\"k\":2.5}[1,[8]]");
+}
+
+/// A static assigned a value whose type the compiler knows keeps its scalar storage, so it still
+/// binds an `int &` parameter, while one with a constant initializer given a `mixed` value does not
+/// coerce it.
+#[test]
+fn test_static_storage_follows_the_assigned_type() {
+    let out = compile_and_run(
+        r#"<?php
+const LIMIT = 5;
+function bump(int &$x) { $x++; }
+function g(string $s) { static $i = 0; $i = strlen($s); bump($i); echo $i, ";"; }
+function f(mixed $v) { static $a = LIMIT; if ($v !== null) { $a = $v; } var_dump($a); }
+g("ab"); g("abc");
+f(null); f("z"); f(null);
+"#,
+    );
+    assert_eq!(out, "3;4;int(5)\nstring(1) \"z\"\nstring(1) \"z\"\n");
 }

@@ -650,8 +650,8 @@ fn emit_json_encode_loaded_value(ctx: &mut FunctionContext<'_>, value_ty: &PhpTy
         PhpType::Iterable => {
             emit_json_encode_iterable(ctx);
         }
-        PhpType::Object(class_name) => {
-            emit_json_encode_object(ctx, class_name);
+        PhpType::Object(_) => {
+            emit_json_encode_object(ctx);
         }
         PhpType::Mixed | PhpType::Union(_) => {
             abi::emit_call_label(ctx.emitter, "__rt_json_encode_mixed");
@@ -739,21 +739,10 @@ fn emit_json_encode_iterable(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&done);
 }
 
-/// Emits object JSON encoding, including stdClass dynamic-property hashes.
-fn emit_json_encode_object(ctx: &mut FunctionContext<'_>, class_name: &str) {
-    if crate::types::checker::builtin_stdclass::is_stdclass(class_name) {
-        match ctx.emitter.target.arch {
-            Arch::AArch64 => {
-                ctx.emitter.instruction("ldr x0, [x0, #8]");                    // load the stdClass dynamic-property hash pointer
-            }
-            Arch::X86_64 => {
-                ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");        // load the stdClass dynamic-property hash pointer
-            }
-        }
-        abi::emit_call_label(ctx.emitter, "__rt_json_encode_stdclass");
-    } else {
-        abi::emit_call_label(ctx.emitter, "__rt_json_encode_object");
-    }
+/// Emits object JSON encoding. The runtime entry handles stdClass and eval() objects itself,
+/// behind the guard that reports an object containing itself.
+fn emit_json_encode_object(ctx: &mut FunctionContext<'_>) {
+    abi::emit_call_label(ctx.emitter, "__rt_json_encode_object");
 }
 
 /// Boxes the JSON encoder string-or-false result into the Mixed-compatible result slot.

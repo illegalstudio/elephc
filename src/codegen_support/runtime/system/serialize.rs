@@ -34,6 +34,7 @@ use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::CLOSURE_CLASS_NAME;
+use crate::codegen_support::runtime::exceptions::guards;
 use crate::codegen_support::sentinels::{
     emit_branch_if_null_container, emit_resolve_tagged_scalar_property_tag,
     UNINITIALIZED_TYPED_PROPERTY_SENTINEL,
@@ -719,6 +720,12 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x10, #-2");                                        // synthetic __PHP_Incomplete_Class id
     emitter.instruction("cmp x1, x10");                                         // is this a semantic __PHP_Incomplete_Class payload?
     emitter.instruction("b.eq __rt_serialize_object_incomplete");               // serialize its retained class name and property hash
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
+    emitter.instruction("mov x1, #0");                                          // view 0 is the class name
+    emitter.instruction("mov x2, #-1");                                         // the view needs no scope
+    emitter.instruction("bl __rt_eval_object_view");                            // an eval() class is serialized from its own views
+    emitter.instruction("cbnz x0, __rt_serialize_object_eval");                 // a stdClass carrier would lose the class
+    emitter.instruction("ldr x1, [sp, #8]");                                    // reload the class id
     custom::emit_probe(emitter);
     emit_symbol_address(emitter, "x9", "_class_name_entries");
     emitter.instruction("add x10, x9, x1, lsl #4");                             // entry = base + class_id*16
@@ -753,6 +760,68 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #96");                                     // deallocate the object frame
     emitter.instruction("ret");                                                 // return with the object appended
+
+    emitter.label("__rt_serialize_object_eval");
+    emitter.instruction("str x0, [sp, #16]");                                   // keep the boxed class name
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
+    emitter.instruction("mov x1, #9");                                          // view 9 is the whole enum record
+    emitter.instruction("mov x2, #-1");                                         // the view needs no scope
+    emitter.instruction("bl __rt_eval_object_view");                            // an enum case serializes as E:
+    emitter.instruction("cbz x0, __rt_serialize_object_eval_members");          // other objects serialize their entries
+    emitter.instruction("str x0, [sp, #24]");                                   // keep the boxed record
+    emitter.instruction("ldr x1, [x0, #16]");                                   // load the record length
+    emitter.instruction("ldr x0, [x0, #8]");                                    // load the record pointer
+    emitter.instruction("bl __rt_ser_append");                                  // append the record
+    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed record
+    emitter.instruction("bl __rt_decref_mixed");                                // release it
+    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the boxed name
+    emitter.instruction("bl __rt_decref_mixed");                                // release it
+    emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #96");                                     // deallocate the object frame
+    emitter.instruction("ret");                                                 // return with the case appended
+    emitter.label("__rt_serialize_object_eval_members");
+    emitter.instruction("ldr x0, [sp, #16]");                                   // the boxed name must not leak if a hook throws
+    guards::guard(emitter, 32, 64);
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
+    emitter.instruction("mov x1, #4");                                          // view 4 is the serialized entries
+    emitter.instruction("mov x2, #-1");                                         // the view needs no scope
+    emitter.instruction("bl __rt_eval_object_view");                            // run __serialize() or __sleep() when declared
+    emitter.instruction("str x0, [sp, #24]");                                   // keep the boxed entries
+    guards::unguard(emitter, 32, 64);
+    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the boxed entries
+    emitter.instruction("ldr x9, [x9]");                                        // load the view's runtime tag
+    emitter.instruction("cmp x9, #8");                                          // did __sleep() return no array?
+    emitter.instruction("b.eq __rt_serialize_object_eval_null");                // PHP serializes such an object as null
+    emit_append_literal_aarch64(emitter, &[b'O', b':'], "the eval object prefix");
+    emitter.instruction("ldr x9, [sp, #16]");                                   // reload the boxed name
+    emitter.instruction("ldr x0, [x9, #16]");                                   // load the name length
+    emitter.instruction("bl __rt_serialize_uint");                              // append its digits
+    emit_append_literal_aarch64(emitter, &[b':', b'"'], "the eval class-name open quote");
+    emitter.instruction("ldr x9, [sp, #16]");                                   // reload the boxed name
+    emitter.instruction("ldr x0, [x9, #8]");                                    // load the name pointer
+    emitter.instruction("ldr x1, [x9, #16]");                                   // load the name length
+    emitter.instruction("bl __rt_ser_append");                                  // append the class name
+    emit_append_literal_aarch64(emitter, &[b'"', b':'], "the eval class-name close");
+    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the boxed entries
+    emitter.instruction("ldr x0, [x9, #8]");                                    // load the entry array
+    emitter.instruction("bl __rt_serialize_hash_body");                         // emit the count and entries
+    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the boxed entries
+    emitter.instruction("bl __rt_decref_mixed");                                // release them
+    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the boxed name
+    emitter.instruction("bl __rt_decref_mixed");                                // release it
+    emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #96");                                     // deallocate the object frame
+    emitter.instruction("ret");                                                 // return with the object appended
+
+    emitter.label("__rt_serialize_object_eval_null");
+    emit_append_literal_aarch64(emitter, &[b'N', b';'], "the null eval object");
+    emitter.instruction("ldr x0, [sp, #24]");                                   // reload the null view
+    emitter.instruction("bl __rt_decref_mixed");                                // release it
+    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the boxed name
+    emitter.instruction("bl __rt_decref_mixed");                                // release it
+    emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #96");                                     // deallocate the object frame
+    emitter.instruction("ret");                                                 // return with null appended
 
     emitter.label("__rt_serialize_object_incomplete");
     emitter.instruction("ldr x10, [sp, #0]");                                   // reload incomplete-object payload
@@ -1737,6 +1806,13 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the class id
     emitter.instruction("cmp rax, -2");                                         // synthetic __PHP_Incomplete_Class id
     emitter.instruction("je __rt_serialize_object_incomplete_x");               // serialize its retained class name and property hash
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    emitter.instruction("xor esi, esi");                                        // view 0 is the class name
+    emitter.instruction("mov rdx, -1");                                         // the view needs no scope
+    emitter.instruction("call __rt_eval_object_view");                          // an eval() class is serialized from its own views
+    emitter.instruction("test rax, rax");                                       // did an eval class answer?
+    emitter.instruction("jnz __rt_serialize_object_eval_x");                    // a stdClass carrier would lose the class
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the class id
     custom::emit_probe(emitter);
     emit_symbol_address(emitter, "r10", "_class_name_entries");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // class id
@@ -1773,6 +1849,68 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 64");                                         // deallocate the object frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return with the object appended
+
+    emitter.label("__rt_serialize_object_eval_x");
+    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // keep the boxed class name
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    emitter.instruction("mov rsi, 9");                                          // view 9 is the whole enum record
+    emitter.instruction("mov rdx, -1");                                         // the view needs no scope
+    emitter.instruction("call __rt_eval_object_view");                          // an enum case serializes as E:
+    emitter.instruction("test rax, rax");                                       // is it an enum case?
+    emitter.instruction("jz __rt_serialize_object_eval_members_x");             // other objects serialize their entries
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // keep the boxed record
+    emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                        // load the record pointer
+    emitter.instruction("mov rsi, QWORD PTR [rax + 16]");                       // load the record length
+    emitter.instruction("call __rt_ser_append");                                // append the record
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed record
+    emitter.instruction("call __rt_decref_mixed");                              // release it
+    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the boxed name
+    emitter.instruction("call __rt_decref_mixed");                              // release it
+    emitter.instruction("add rsp, 64");                                         // deallocate the object frame
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("ret");                                                 // return with the case appended
+    emitter.label("__rt_serialize_object_eval_members_x");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // the boxed name must not leak if a hook throws
+    guards::guard(emitter, 32, 64);
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    emitter.instruction("mov rsi, 4");                                          // view 4 is the serialized entries
+    emitter.instruction("mov rdx, -1");                                         // the view needs no scope
+    emitter.instruction("call __rt_eval_object_view");                          // run __serialize() or __sleep() when declared
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // keep the boxed entries
+    guards::unguard(emitter, 32, 64);
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed entries
+    emitter.instruction("cmp QWORD PTR [rax], 8");                              // did __sleep() return no array?
+    emitter.instruction("je __rt_serialize_object_eval_null_x");                // PHP serializes such an object as null
+    emit_append_literal_x86_64(emitter, &[b'O', b':'], "the eval object prefix");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the boxed name
+    emitter.instruction("mov rax, QWORD PTR [r10 + 16]");                       // load the name length
+    emitter.instruction("call __rt_serialize_uint");                            // append its digits
+    emit_append_literal_x86_64(emitter, &[b':', b'"'], "the eval class-name open quote");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 24]");                       // reload the boxed name
+    emitter.instruction("mov rdi, QWORD PTR [r10 + 8]");                        // load the name pointer
+    emitter.instruction("mov rsi, QWORD PTR [r10 + 16]");                       // load the name length
+    emitter.instruction("call __rt_ser_append");                                // append the class name
+    emit_append_literal_x86_64(emitter, &[b'"', b':'], "the eval class-name close");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the boxed entries
+    emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                        // load the entry array
+    emitter.instruction("call __rt_serialize_hash_body");                       // emit the count and entries
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the boxed entries
+    emitter.instruction("call __rt_decref_mixed");                              // release them
+    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the boxed name
+    emitter.instruction("call __rt_decref_mixed");                              // release it
+    emitter.instruction("add rsp, 64");                                         // deallocate the object frame
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("ret");                                                 // return with the object appended
+
+    emitter.label("__rt_serialize_object_eval_null_x");
+    emit_append_literal_x86_64(emitter, &[b'N', b';'], "the null eval object");
+    emitter.instruction("mov rax, QWORD PTR [rbp - 32]");                       // reload the null view
+    emitter.instruction("call __rt_decref_mixed");                              // release it
+    emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the boxed name
+    emitter.instruction("call __rt_decref_mixed");                              // release it
+    emitter.instruction("add rsp, 64");                                         // deallocate the object frame
+    emitter.instruction("pop rbp");                                             // restore the caller frame pointer
+    emitter.instruction("ret");                                                 // return with null appended
 
     emitter.label("__rt_serialize_object_incomplete_x");
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload incomplete-object payload

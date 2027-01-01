@@ -491,8 +491,8 @@ fn lower_mixed_load_prop_ref_cell_checked(
 /// Lowers `LoadPropRefCellOrNull`: the cell a by-reference argument binds on a receiver whose
 /// class is only known at run time, or zero when that class stores no boxed reference cell.
 ///
-/// Zero is not an error here: stdClass and dynamic properties have no cell, so the argument
-/// gets a fresh one and the call writes it back into the property.
+/// A `stdClass` entry becomes the shared cell itself. Zero is not an error here: other dynamic
+/// properties have no cell, so the argument gets a fresh one and the call writes it back.
 pub(in crate::codegen::lower_inst) fn lower_load_prop_ref_cell_or_null(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -501,12 +501,9 @@ pub(in crate::codegen::lower_inst) fn lower_load_prop_ref_cell_or_null(
     let property = property_name_immediate(ctx, inst)?.to_string();
     let candidates = declared_mixed_reference_property_candidates(ctx, &property, inst, true)?;
     let int_reg = abi::int_result_reg(ctx.emitter);
-    if candidates.is_empty() {
-        abi::emit_load_int_immediate(ctx.emitter, int_reg, 0);
-        return store_ref_cell_pointer_result(ctx, inst);
-    }
     let done_label = ctx.next_label("mixed_propref_optional_done");
     let null_label = ctx.next_label("mixed_propref_optional_null");
+    let stdclass_label = ctx.next_label("mixed_propref_optional_stdclass");
     let match_labels = candidates
         .iter()
         .map(|candidate| {
@@ -520,7 +517,7 @@ pub(in crate::codegen::lower_inst) fn lower_load_prop_ref_cell_or_null(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     emit_mixed_object_payload_or_null(ctx, &null_label);
     let dispatch = mixed_reference_dispatch_candidates(&candidates);
-    emit_mixed_property_class_dispatch(ctx, &dispatch, &match_labels, &null_label, &null_label);
+    emit_mixed_property_class_dispatch(ctx, &dispatch, &match_labels, &stdclass_label, &null_label);
     for (candidate, label) in candidates.iter().zip(match_labels.iter()) {
         ctx.emitter.label(label);
         if let Some(message) = &candidate.refusal {
@@ -541,10 +538,33 @@ pub(in crate::codegen::lower_inst) fn lower_load_prop_ref_cell_or_null(
         promote_mixed_property_reference(ctx, slot);
         abi::emit_jump(ctx.emitter, &done_label);
     }
+    ctx.emitter.label(&stdclass_label);
+    emit_stdclass_reference_cell(ctx, object, &property)?;
+    abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&null_label);
     abi::emit_load_int_immediate(ctx.emitter, int_reg, 0);
     ctx.emitter.label(&done_label);
     store_ref_cell_pointer_result(ctx, inst)
+}
+
+/// Binds the cell of a `stdClass` property, turning its hash entry into a reference.
+fn emit_stdclass_reference_cell(
+    ctx: &mut FunctionContext<'_>, object: ValueId, property: &str,
+) -> Result<()> {
+    let target = ctx.emitter.target;
+    let int_reg = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_reg(object, int_reg)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let payload = match target.arch {
+        Arch::AArch64 => "x1",
+        Arch::X86_64 => "rdi",
+    };
+    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 0), payload);
+    let (label, length) = ctx.data.add_string(property.as_bytes());
+    abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 1), &label);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), length as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_stdclass_reference_cell");
+    Ok(())
 }
 
 /// Projects the reference arms onto the class-id dispatch shape the shared ladder expects.

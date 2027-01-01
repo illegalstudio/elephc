@@ -67,7 +67,9 @@ fn eval_array_pointer_value(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let key = values.array_iter_key(array, position)?;
-    values.array_get(array, key)
+    let value = values.array_get(array, key);
+    values.release(key)?;
+    value
 }
 
 /// Evaluates direct by-reference internal pointer calls and stores the moved cursor.

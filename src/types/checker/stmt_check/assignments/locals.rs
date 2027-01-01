@@ -469,6 +469,8 @@ pub(super) fn check_ref_assign(
             let object_ty = checker.infer_type_with_assignment_effects(object, env)?;
             let target_ty = checker.infer_type(source, env)?;
             checker.record_operation_exception_flow(source, env);
+            let object_ty =
+                crate::types::checker::builtins::erased_object_view(checker, object_ty);
             if let Some(class) =
                 crate::types::checker::single_object_class_name(&object_ty)
             {
@@ -498,6 +500,20 @@ pub(super) fn check_ref_assign(
             } else if matches!(object_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
                 promote_unknown_receiver_reference_property(checker, property);
             }
+            // An element reference written into a property may change its array's layout, so
+            // the parser's container alias needs the boxed form as well.
+            // A typed property an element shares is already boxed by `box_shared_typed_properties`,
+            // and its alias keeps the declared type.
+            let target_ty = if target.starts_with("__elephc_ref_container_")
+                || (checker.array_referenced_names.contains(target)
+                    && !checker.is_typed_property_source(source, env)?)
+            {
+                checker.promote_array_referenced_property(source, env)?;
+                target_has_boxed_ref_provenance = true;
+                PhpType::Mixed
+            } else {
+                target_ty
+            };
             env.insert(target.to_string(), target_ty);
             checker.active_ref_params.insert(target.to_string());
             checker
@@ -2095,7 +2111,7 @@ pub(super) fn check_static_var(
     checker.active_statics.insert(name.to_string());
     let ty = if checker.referenced_static_locals.contains(name) {
         referenced_static_type(ty)
-    } else if ty == PhpType::Void {
+    } else if ty == PhpType::Void || checker.retyped_static_locals.contains(name) {
         PhpType::Mixed
     } else {
         ty

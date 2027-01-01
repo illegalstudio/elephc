@@ -772,6 +772,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// `static` locals of this body whose storage is a managed reference cell, found by
     /// `static_local_references` before the body is lowered and fixed for every replay of it.
     pub(crate) referenced_static_locals: HashSet<String>,
+    /// The body's statics that start as a scalar and are assigned a value of unknown type.
+    pub(crate) retyped_static_locals: HashSet<String>,
     /// Explicit integer local declarations whose arithmetic writes are integer sinks.
     pub(crate) integer_local_declarations: HashSet<String>,
     /// Names whose conditional declarations prevent a path-independent integer write contract.
@@ -995,6 +997,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             numeric_tracked_locals: HashSet::new(),
             final_mixed_locals: HashMap::new(),
             referenced_static_locals: HashSet::new(),
+            retyped_static_locals: HashSet::new(),
             integer_local_declarations: HashSet::new(),
             conditional_local_declarations: HashSet::new(),
             numeric_proof_sealed: false,
@@ -2890,6 +2893,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         } else {
             Ownership::for_php_type(&php_type)
         };
+        if uses_global {
+            self.sync_eval_global(name, false, span);
+        }
         let immediate = if uses_global {
             Some(Immediate::GlobalName(self.intern_global_name(name)))
         } else {
@@ -3114,6 +3120,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             (false, false, LocalKind::StaticLocal) => Op::LoadStaticLocal,
             _ => Op::LoadLocal,
         };
+        if uses_global {
+            self.sync_eval_global(name, false, span);
+        }
         let immediate = if uses_global {
             Some(Immediate::GlobalName(self.intern_global_name(name)))
         } else {
@@ -4552,19 +4561,52 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
     }
 
+    /// Returns whether `name` lives in a boxed symbol, a program global or a static, which can
+    /// serve as its own reference cell.
+    pub(crate) fn has_symbol_reference_cell(&self, name: &str) -> bool {
+        if self.local_kinds.get(name) == Some(&LocalKind::StaticLocal) {
+            return self.local_type(name).codegen_repr() == PhpType::Mixed;
+        }
+        self.local_uses_global_storage(name)
+            && self.global_alias_type(name) == PhpType::Mixed
+            && !self.should_load_from_eval_scope(name)
+    }
+
+    /// Returns the address of the boxed symbol of `name`, or `None` when it has none here.
+    pub(crate) fn symbol_reference_cell(&mut self, name: &str, span: Option<Span>) -> Option<LoweredValue> {
+        if !self.has_symbol_reference_cell(name) {
+            return None;
+        }
+        let symbol = match self.local_slots.get(name) {
+            Some(slot) if self.local_kinds.get(name) == Some(&LocalKind::StaticLocal) => {
+                Immediate::LocalSlot(*slot)
+            }
+            _ => Immediate::GlobalName(self.intern_global_name(name)),
+        };
+        Some(self.emit_value(
+            Op::LoadGlobalRefCell, Vec::new(), Some(symbol),
+            PhpType::Pointer(None), Op::LoadGlobalRefCell.default_effects(), span,
+        ))
+    }
+
     /// Emits the binding itself for `alias_local_ref_cell`.
     fn bind_local_ref_cell_alias(&mut self, target: &str, source: &str, span: Option<Span>) {
         // A global declaration has no initialized local payload to promote. Its symbol owns
         // the boxed value, so a function-local alias borrows that stable writable address. A
         // request superglobal is a symbol in every scope, `main` included, and holds its raw hash.
         let request_superglobal = self.web && crate::superglobals::is_superglobal(source);
-        if self.local_uses_global_storage(source)
-            && !self.local_uses_global_storage(target)
-            && (request_superglobal
-                || (!self.in_main && self.global_alias_type(source) == PhpType::Mixed))
-            && !self.should_load_from_eval_scope(source)
+        if !self.local_uses_global_storage(target)
+            && (self.has_symbol_reference_cell(source)
+                || (request_superglobal && !self.should_load_from_eval_scope(source)))
         {
-            let payload = self.global_alias_type(source);
+            let payload = match self.local_kinds.get(source) {
+                Some(LocalKind::StaticLocal) => PhpType::Mixed,
+                _ => self.global_alias_type(source),
+            };
+            if let Some(address) = self.symbol_reference_cell(source, span) {
+                self.bind_local_ref_cell_ptr(target, address, payload, span);
+                return;
+            }
             let global = self.intern_global_name(source);
             let address = self.emit_value(
                 Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
@@ -5962,6 +6004,40 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             || (self.in_main && self.all_global_var_names.contains(name))
     }
 
+    /// Keeps a compiled access of the global `name` in step with an `eval()` that called into
+    /// this function: a refresh before a read, a publish after a write.
+    fn sync_eval_global(&mut self, name: &str, publish: bool, span: Option<Span>) {
+        if self.in_main
+            || !crate::ir_lower::program_eval::contains_eval()
+            || crate::superglobals::is_superglobal(name)
+            || self.global_alias_type(name) != PhpType::Mixed
+        {
+            return;
+        }
+        let text = self.intern_string(name);
+        let text = self.emit_value(
+            Op::ConstStr, Vec::new(), Some(Immediate::Data(text)), PhpType::Str,
+            Op::ConstStr.default_effects(), span,
+        );
+        let global = self.intern_global_name(name);
+        let cell = self.emit_value(
+            Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
+            PhpType::Pointer(None), Op::LoadGlobalRefCell.default_effects(), span,
+        );
+        let target = if publish {
+            crate::ir::RuntimeCallTarget::EvalGlobalPublish
+        } else {
+            crate::ir::RuntimeCallTarget::EvalGlobalRefresh
+        };
+        self.emit_void(
+            Op::RuntimeCall,
+            vec![text.value, cell.value],
+            Some(Immediate::RuntimeCall(target)),
+            crate::ir_lower::effects_lookup::runtime_effects(),
+            span,
+        );
+    }
+
     /// Emits a store to the program-global symbol for a global alias variable.
     fn store_global_name(
         &mut self,
@@ -5987,6 +6063,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             Op::StoreGlobal.default_effects(),
             span,
         );
+        self.sync_eval_global(name, true, span);
         self.initialized_slots.insert(slot);
     }
 

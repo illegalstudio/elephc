@@ -344,7 +344,9 @@ fn lower_array_reference_assignment(
         && ctx.local_can_own_reference_cell(source_name)
         && (!ctx.is_ref_bound_local(source_name)
             || ctx.local_type(source_name).codegen_repr() == PhpType::Mixed);
-    if matches!(storage, Op::HashSet | Op::ArraySet) && bindable_source {
+    if matches!(storage, Op::HashSet | Op::ArraySet)
+        && (bindable_source || ctx.has_symbol_reference_cell(source_name))
+    {
         lower_concrete_array_reference_bind(
             ctx,
             array,
@@ -395,18 +397,23 @@ fn lower_concrete_array_reference_bind(
     span: Span,
     auto_viv: Option<PhpType>,
 ) {
-    ctx.promote_local_mixed_ref_cell(source_name, Some(span));
-    let Some(owner_slot) = ctx.ref_cell_owner_slot(source_name) else {
-        return;
+    let cell = match ctx.symbol_reference_cell(source_name, Some(span)) {
+        Some(cell) => cell,
+        None => {
+            ctx.promote_local_mixed_ref_cell(source_name, Some(span));
+            let Some(owner_slot) = ctx.ref_cell_owner_slot(source_name) else {
+                return;
+            };
+            ctx.emit_value(
+                Op::LoadLocalRefCellPtr,
+                Vec::new(),
+                Some(Immediate::LocalSlot(owner_slot)),
+                PhpType::Pointer(None),
+                Op::LoadLocalRefCellPtr.default_effects(),
+                Some(span),
+            )
+        }
     };
-    let cell = ctx.emit_value(
-        Op::LoadLocalRefCellPtr,
-        Vec::new(),
-        Some(Immediate::LocalSlot(owner_slot)),
-        PhpType::Pointer(None),
-        Op::LoadLocalRefCellPtr.default_effects(),
-        Some(span),
-    );
     let (index_value, (), index_pins) = lower_write_key_then(ctx, index, |_| ());
     // The key expression may have bound the destination. Publish the fresh container only
     // after the key ran, and re-read the slot when the key could have replaced it.

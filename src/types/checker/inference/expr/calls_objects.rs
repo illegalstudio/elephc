@@ -585,6 +585,44 @@ impl Checker {
         self.spread_source_element_type(ty, span, allow_traversable)
     }
 
+    /// Returns the element type of a `...$source` entry of a mixed array literal, which may
+    /// unpack a `Traversable`.
+    pub(super) fn infer_literal_spread_element_type(
+        &mut self,
+        spread: &Expr,
+        env: &TypeEnv,
+    ) -> Result<PhpType, CompileError> {
+        let ExprKind::Spread(inner) = &spread.kind else {
+            return self.infer_type(spread, env);
+        };
+        let ty = self.infer_type(inner, env)?;
+        if self.spread_source_is_traversable(&ty) {
+            return Ok(PhpType::Mixed);
+        }
+        self.spread_source_element_type(ty, spread.span, false)
+    }
+
+    /// Returns whether an array literal can unpack `ty` by iterating it: `iterable`, a class or
+    /// interface that is `Traversable`, or a union of those with arrays.
+    pub(super) fn spread_source_is_traversable(&self, ty: &PhpType) -> bool {
+        match ty {
+            PhpType::Iterable => true,
+            PhpType::Object(name) => {
+                let name = name.trim_start_matches('\\');
+                name == "Traversable"
+                    || name == "Generator"
+                    || self.object_type_implements_iterable(name)
+            }
+            PhpType::Union(members) => {
+                members.iter().any(|member| self.spread_source_is_traversable(member))
+                    && members.iter().all(|member| {
+                        member.is_php_array() || self.spread_source_is_traversable(member)
+                    })
+            }
+            _ => false,
+        }
+    }
+
     /// Returns the element type a spread source of the already inferred type `ty` supplies, or
     /// the "requires an array" diagnostic at `span`, the span of the `...` node itself.
     ///

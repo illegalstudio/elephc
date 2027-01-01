@@ -10,6 +10,7 @@
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use crate::codegen_support::runtime::reference_cells::emit_branch_if_symbol_cell;
 
 /// array_replace: replace/append entries of hash1 with entries of hash2 (later wins).
 /// Input:  x0 = first hash pointer, x1 = second hash pointer
@@ -43,6 +44,7 @@ pub fn emit_array_replace(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_array_replace_done");                        // stop once every hash2 entry has been inserted
     emitter.instruction("cmp x5, #11");                                         // is this entry bound by reference?
     emitter.instruction("b.ne __rt_array_replace_entry");                       // ordinary entries hold their value
+    emit_branch_if_symbol_cell(emitter, "x3", ["x9", "x10"], "__rt_array_replace_entry");
     emitter.instruction("ldr w9, [x3, #-12]");                                  // owners of the reference cell
     emitter.instruction("cmp w9, #2");                                          // does anything else share it?
     emitter.instruction("b.hs __rt_array_replace_entry");                       // a shared reference stays shared with the result, as in PHP
@@ -129,6 +131,7 @@ fn emit_array_replace_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_array_replace_done");                          // stop once every hash2 entry has been inserted
     emitter.instruction("cmp r9, 11");                                          // is this entry bound by reference?
     emitter.instruction("jne __rt_array_replace_entry");                        // ordinary entries hold their value
+    emit_branch_if_symbol_cell(emitter, "rcx", ["r10", "r11"], "__rt_array_replace_entry");
     emitter.instruction("cmp DWORD PTR [rcx - 12], 2");                         // does anything else share the cell?
     emitter.instruction("jae __rt_array_replace_entry");                        // a shared reference stays shared with the result, as in PHP
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // rdi = hash2 pointer

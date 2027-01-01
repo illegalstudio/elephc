@@ -200,6 +200,26 @@ pub(crate) fn property_ref_type_code(ty: &PhpType) -> Option<u8> {
     })
 }
 
+/// Returns the scalar a descriptor invoker checks parameter `index` against: what
+/// [`runtime_scalar_guard_param`] accepts, plus a by-reference `int`, `float`, `string` or `bool`,
+/// whose boxed argument PHP also converts, or refuses, before binding it.
+pub(crate) fn invoker_scalar_guard_param(
+    sig: &crate::types::FunctionSig,
+    index: usize,
+) -> Option<&PhpType> {
+    if let Some(declared) = runtime_scalar_guard_param(sig, index) {
+        return Some(declared);
+    }
+    if !sig.ref_params.get(index).copied().unwrap_or(false)
+        || !sig.declared_params.get(index).copied().unwrap_or(false)
+    {
+        return None;
+    }
+    let (_, declared) = sig.params.get(index)?;
+    matches!(declared, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+        .then_some(declared)
+}
+
 /// Returns the declared scalar that a runtime-typed argument bound to parameter `index` is
 /// checked against before the call, or `None` when PHP accepts any value there.
 ///

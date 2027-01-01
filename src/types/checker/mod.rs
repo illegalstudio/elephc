@@ -204,6 +204,9 @@ pub(crate) struct Checker {
     /// These expressions describe engine-provided values, not caller-owned lvalues, so they
     /// must not publish reference aliases or boxed write-back metadata.
     pub internal_callback_binding: bool,
+    /// Set while an array builtin's callback is checked against its element type: PHP converts
+    /// scalars there in coercive mode, whatever the calling file declares.
+    pub coerces_array_callback_scalars: bool,
     /// Tracks which undeclared function parameters have already had their type
     /// adopted from a real call site, keyed by (function_name, param_index). The
     /// first such call adopts the actual argument type; later disagreeing calls
@@ -844,6 +847,8 @@ pub(crate) struct Checker {
     /// (`types::static_local_references`). A write through another name can store any value in
     /// them for a later call, so `check_static_var` widens their types.
     pub referenced_static_locals: HashSet<String>,
+    /// The body's statics that start as a scalar and are assigned a value of unknown type.
+    pub retyped_static_locals: HashSet<String>,
     /// Every parameter name of the current body (empty at top level). The storage-only numeric
     /// re-bind skips these: backtrace frames read a parameter's argument value from the FIRST
     /// slot of that name, so splitting a parameter's binding would report a stale argument.
@@ -963,6 +968,9 @@ pub(crate) struct Checker {
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT
     /// objects even when no equivalent property mutation is visible in the source AST.
     pub program_contains_eval: bool,
+    /// Variables some array element binds by reference (`&$name`). A property aliased by one is
+    /// stored boxed, so the element can share its cell.
+    pub(crate) array_referenced_names: HashSet<String>,
     /// Whether the program can build objects of its own classes from data it does not write
     /// itself (`unserialize()`, session decoding, `eval()`): see
     /// `schema::property_default_selectors::program_can_hydrate_objects`. Every untyped instance
@@ -1113,6 +1121,7 @@ pub(crate) struct SavedLocalBindingScope {
     typed: HashMap<String, PhpType>,
     mixed_storage: HashSet<String>,
     referenced_statics: HashSet<String>,
+    retyped_statics: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
@@ -1352,6 +1361,7 @@ impl Checker {
             // box a callee local the pre-scan never marked.
             mixed_storage: std::mem::take(&mut self.mixed_storage_locals),
             referenced_statics: std::mem::take(&mut self.referenced_static_locals),
+            retyped_statics: std::mem::take(&mut self.retyped_static_locals),
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
@@ -1403,6 +1413,7 @@ impl Checker {
         self.typed_local_names = saved.typed;
         self.mixed_storage_locals = saved.mixed_storage;
         self.referenced_static_locals = saved.referenced_statics;
+        self.retyped_static_locals = saved.retyped_statics;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;

@@ -50,11 +50,22 @@ fn emit_superglobal_slot(ctx: &mut FunctionContext<'_>, symbol: &str) {
 
 /// Borrows a boxed global symbol slot without promoting an uninitialized function local.
 pub(super) fn lower_load_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    // A `static` names its frame slot; its symbol is a boxed cell like a global's.
+    if matches!(inst.immediate, Some(Immediate::LocalSlot(_))) {
+        let symbol = super::static_locals::static_local_value_symbol(ctx, inst)?;
+        ctx.data.add_reference_cell_global(symbol.clone());
+        abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
+        return store_if_result(ctx, inst);
+    }
     let data = expect_global_name(inst)?;
     let name = ctx.global_name_data(data)?.to_string();
     let symbol = ir_global_symbol(&name);
     // The second word is reserved for the same persistent reference wrapper protocol as statics.
-    ctx.data.add_comm(symbol.clone(), 16);
+    if ctx.module.web && crate::superglobals::is_superglobal(&name) {
+        ctx.data.add_comm(symbol.clone(), 16);
+    } else {
+        ctx.data.add_reference_cell_global(symbol.clone());
+    }
     if ctx.module.web && crate::superglobals::is_boxed_superglobal(&name) {
         // The whole cell binds a boxed parameter; anything else wants the hash word inside it.
         let cell = inst.result

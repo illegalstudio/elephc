@@ -37,6 +37,7 @@ pub mod reachability;
 
 use binding_decisions::{with_local_binding_decision_spans, with_mixed_storage_locals};
 use control::*;
+pub(crate) use control::expr_has_side_effects;
 use effect_analysis::{
     collect_instance_dispatch_metadata, compute_program_callable_effects, method_effect_key,
     FunctionEffectLookup,

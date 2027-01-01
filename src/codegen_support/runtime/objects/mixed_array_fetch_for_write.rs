@@ -263,6 +263,7 @@ fn emit_mixed_array_get_for_write_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload the requested integer index
     emitter.instruction("str x9, [sp, #32]");                                   // preserve the target index across helper calls
     emitter.instruction("cmp x9, x11");                                         // is the requested index beyond the logical length?
+    emitter.instruction("b.hi __rt_mixed_array_gfw_promote");                   // a key past the end leaves no gap: PHP keys it in a hash
     emitter.instruction("b.hs __rt_mixed_array_gfw_extend");                    // missing elements extend the array and autovivify
     emitter.instruction("add x13, x0, #24");                                    // compute the indexed-array data base
     emitter.instruction("ldr x0, [x13, x9, lsl #3]");                           // load the stored boxed cell from the slot
@@ -629,6 +630,7 @@ fn emit_mixed_array_get_for_write_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the requested integer index
     emitter.instruction("mov QWORD PTR [rbp - 40], r9");                        // preserve the target index across helper calls
     emitter.instruction("cmp r9, r11");                                         // is the requested index beyond the logical length?
+    emitter.instruction("ja __rt_mixed_array_gfw_promote");                     // a key past the end leaves no gap: PHP keys it in a hash
     emitter.instruction("jae __rt_mixed_array_gfw_extend");                     // missing elements extend the array and autovivify
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the unique array pointer
     emitter.instruction("mov rax, QWORD PTR [r10 + 24 + r9 * 8]");              // load the stored boxed cell from the slot

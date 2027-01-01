@@ -28,6 +28,8 @@ use super::super::{
 };
 use super::{expect_operand, store_if_result};
 
+mod unwind_guard;
+
 const EXTS_PTR_SYMBOL: &str = "_spl_autoload_exts_ptr";
 const EXTS_LEN_SYMBOL: &str = "_spl_autoload_exts_len";
 const NULL_SENTINEL: i64 = 0x7fff_ffff_ffff_fffe;
@@ -315,7 +317,7 @@ fn emit_apply_callback_state(
         IteratorApplyCallback::DescriptorCallable { callable, .. } => {
             ctx.load_value_to_result(*callable)?;
             abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Callable);
-            abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+            emit_save_guarded_apply_descriptor(ctx);
             Ok(())
         }
         IteratorApplyCallback::DescriptorString { callable, .. } => {
@@ -343,7 +345,11 @@ fn emit_apply_callback_state(
             } else {
                 callables::emit_runtime_callable_array_descriptor_value(ctx, *callable, "iterator_apply")?;
             }
-            abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+            if *release_runtime_descriptor {
+                emit_save_guarded_apply_descriptor(ctx);
+            } else {
+                abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+            }
             Ok(())
         }
         IteratorApplyCallback::StaticUserFunction { .. } => Ok(()),
@@ -376,14 +382,23 @@ fn release_apply_callback_state(ctx: &mut FunctionContext<'_>, callback: &Iterat
     }
 }
 
+/// Saves an owned callback descriptor for the walk, with a record below it so that a throwing
+/// iterator or callback releases it.
+fn emit_save_guarded_apply_descriptor(ctx: &mut FunctionContext<'_>) {
+    abi::emit_reserve_temporary_stack(ctx.emitter, unwind_guard::RECORD_SIZE);
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    unwind_guard::emit_guard_saved_callable(ctx, 16, 0);
+}
+
 /// Releases the saved runtime descriptor while preserving the final callback count.
 fn emit_release_saved_apply_descriptor(ctx: &mut FunctionContext<'_>) {
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, result_reg);
+    unwind_guard::emit_unguard(ctx, 32);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, 16);
     callable_descriptor::emit_release_current_descriptor(ctx.emitter);
     abi::emit_pop_reg(ctx.emitter, result_reg);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    abi::emit_release_temporary_stack(ctx.emitter, 16 + unwind_guard::RECORD_SIZE);
 }
 
 /// Resolves the supported callback forms for `iterator_apply()`.
@@ -1250,6 +1265,9 @@ fn emit_apply_loaded_iterator_object(
         abi::int_result_reg(ctx.emitter)
     );
     ctx.emitter.instruction(&save_receiver);                                    // preserve iterator_apply()'s receiver while initializing the count slot
+    if owns_iterator {
+        abi::emit_reserve_temporary_stack(ctx.emitter, unwind_guard::RECORD_SIZE);
+    }
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     let restore_receiver = format!(
@@ -1260,6 +1278,10 @@ fn emit_apply_loaded_iterator_object(
     ctx.emitter.instruction(&restore_receiver);                                 // restore iterator_apply()'s receiver for the Iterator loop
 
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    // Below the iterator: the count, then the record of an aggregate's iterator.
+    if owns_iterator {
+        unwind_guard::emit_guard_saved_value(ctx, 32, 0);
+    }
     reload_saved_iterator_receiver(ctx);
     iterators::emit_interface_dispatch_call(ctx, "Iterator", "rewind", None)?;
 
@@ -1271,7 +1293,9 @@ fn emit_apply_loaded_iterator_object(
     iterators::emit_interface_dispatch_call(ctx, "Iterator", "valid", None)?;
     emit_branch_if_invalid_iterator(ctx, &loop_end);
 
-    emit_apply_callback_invocation(ctx, callback, &loop_end)?;
+    // The callback saved by the caller sits below this walk, and below the record if any.
+    let callback_shift = if owns_iterator { unwind_guard::RECORD_SIZE } else { 0 };
+    emit_apply_callback_invocation(ctx, callback, callback_shift, &loop_end)?;
 
     reload_saved_iterator_receiver(ctx);
     iterators::emit_interface_dispatch_call(ctx, "Iterator", "next", None)?;
@@ -1279,10 +1303,14 @@ fn emit_apply_loaded_iterator_object(
 
     ctx.emitter.label(&loop_end);
     if owns_iterator {
+        unwind_guard::emit_unguard(ctx, 32);
         emit_release_saved_iterator(ctx);
     }
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    if owns_iterator {
+        abi::emit_release_temporary_stack(ctx.emitter, unwind_guard::RECORD_SIZE);
+    }
     Ok(())
 }
 
@@ -1362,7 +1390,11 @@ fn emit_to_array_loaded_traversable_object(
     } else {
         emit_new_mixed_indexed_array(ctx);
     }
+    // Three records sit below the container: the container's own, one for an aggregate's
+    // iterator, and one for the value waiting for its key.
+    abi::emit_reserve_temporary_stack(ctx.emitter, 3 * unwind_guard::RECORD_SIZE);
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    unwind_guard::emit_guard_saved_value(ctx, 16, 0);
     let restore_receiver = format!(
         "mov {}, {}",
         abi::int_result_reg(ctx.emitter),
@@ -1391,7 +1423,9 @@ fn emit_to_array_loaded_traversable_object(
     emit_to_array_loaded_iterator_object(ctx, preserve_keys, true)?;
 
     ctx.emitter.label(&done);
+    unwind_guard::emit_unguard(ctx, 16);
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    abi::emit_release_temporary_stack(ctx.emitter, 3 * unwind_guard::RECORD_SIZE);
     Ok(())
 }
 
@@ -1458,6 +1492,13 @@ fn emit_to_array_loaded_iterator_object(
     owns_iterator: bool,
 ) -> Result<()> {
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    // Below the iterator: the result container, then the three records.
+    let container_record = 32;
+    let iterator_record = container_record + unwind_guard::RECORD_SIZE;
+    let value_record = iterator_record + unwind_guard::RECORD_SIZE;
+    if owns_iterator {
+        unwind_guard::emit_guard_saved_value(ctx, iterator_record, 0);
+    }
     reload_saved_iterator_receiver(ctx);
     iterators::emit_interface_dispatch_call(ctx, "Iterator", "rewind", None)?;
 
@@ -1470,16 +1511,18 @@ fn emit_to_array_loaded_iterator_object(
     emit_branch_if_invalid_iterator(ctx, &loop_end);
 
     if preserve_keys {
-        emit_insert_current_with_iterator_key(ctx)?;
+        emit_insert_current_with_iterator_key(ctx, value_record)?;
     } else {
         emit_append_current_to_saved_array(ctx)?;
     }
+    unwind_guard::emit_update_guard(ctx, container_record, 16);
     reload_saved_iterator_receiver(ctx);
     iterators::emit_interface_dispatch_call(ctx, "Iterator", "next", None)?;
     abi::emit_jump(ctx.emitter, &loop_start);
 
     ctx.emitter.label(&loop_end);
     if owns_iterator {
+        unwind_guard::emit_unguard(ctx, iterator_record);
         emit_release_saved_iterator(ctx);
     }
     abi::emit_release_temporary_stack(ctx.emitter, 16);
@@ -1527,37 +1570,62 @@ fn emit_append_current_to_saved_array(ctx: &mut FunctionContext<'_>) -> Result<(
 }
 
 /// Inserts the current Iterator value into the saved hash using the normalized Iterator key.
-fn emit_insert_current_with_iterator_key(ctx: &mut FunctionContext<'_>) -> Result<()> {
+///
+/// `current()` runs before `key()`, as in PHP. The boxed value is guarded at `value_record`
+/// while `key()` runs, and a boxed key is released once the hash holds its own copy.
+fn emit_insert_current_with_iterator_key(
+    ctx: &mut FunctionContext<'_>,
+    value_record: usize,
+) -> Result<()> {
     reload_saved_iterator_receiver(ctx);
+    let current_ty = iterators::emit_interface_dispatch_call(ctx, "Iterator", "current", None)?;
+    emit_box_current_value_as_mixed(ctx.emitter, &current_ty.codegen_repr());
+    abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    unwind_guard::emit_guard_saved_value(ctx, value_record + 16, 0);
+
+    reload_saved_iterator_receiver_at_offset(ctx, 16);
     let key_ty = iterators::emit_interface_dispatch_call(ctx, "Iterator", "key", None)?;
+    let boxed_key = matches!(key_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_));
+    let result = abi::int_result_reg(ctx.emitter);
+    if boxed_key {
+        abi::emit_push_reg(ctx.emitter, result);
+    } else {
+        // Keep the slot layout; releasing a null box does nothing.
+        abi::emit_reserve_temporary_stack(ctx.emitter, 16);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => ctx.emitter.instruction("str xzr, [sp]"),          // no boxed key to release after the insert
+            Arch::X86_64 => ctx.emitter.instruction("mov QWORD PTR [rsp], 0"),  // no boxed key to release after the insert
+        }
+    }
     emit_normalized_key_from_result(ctx, &key_ty.codegen_repr())?;
     let (key_lo, key_hi) = normalized_key_regs(ctx);
     abi::emit_push_reg_pair(ctx.emitter, key_lo, key_hi);
-
-    reload_saved_iterator_receiver_at_offset(ctx, 16);
-    let current_ty = iterators::emit_interface_dispatch_call(ctx, "Iterator", "current", None)?;
-    emit_box_current_value_as_mixed(ctx.emitter, &current_ty.codegen_repr());
+    unwind_guard::emit_unguard(ctx, value_record + 48);
 
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            ctx.emitter.instruction("mov x3, x0");                              // pass boxed current() as hash value_lo
+            abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
+            ctx.emitter.instruction("ldr x3, [sp, #16]");                       // pass boxed current() as hash value_lo
             ctx.emitter.instruction("mov x4, xzr");                             // boxed Mixed hash values do not use value_hi
             ctx.emitter.instruction("mov x5, #7");                              // value tag 7 marks an owned boxed Mixed cell
-            abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
-            ctx.emitter.instruction("ldr x0, [sp, #16]");                       // load iterator_to_array()'s hash result beneath the receiver
+            ctx.emitter.instruction("ldr x0, [sp, #48]");                       // load iterator_to_array()'s hash result beneath the receiver
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
-            ctx.emitter.instruction("str x0, [sp, #16]");                       // save the possibly-grown hash result beneath the receiver
+            ctx.emitter.instruction("str x0, [sp, #48]");                       // save the possibly-grown hash result beneath the receiver
+            ctx.emitter.instruction("ldr x0, [sp]");                            // reload the boxed key now that the hash owns its copy
         }
         Arch::X86_64 => {
-            ctx.emitter.instruction("mov rcx, rax");                            // pass boxed current() as hash value_lo
+            abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
+            ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 16]");           // pass boxed current() as hash value_lo
             ctx.emitter.instruction("xor r8, r8");                              // boxed Mixed hash values do not use value_hi
             ctx.emitter.instruction("mov r9, 7");                               // value tag 7 marks an owned boxed Mixed cell
-            abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
-            ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 16]");           // load iterator_to_array()'s hash result beneath the receiver
+            ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 48]");           // load iterator_to_array()'s hash result beneath the receiver
             abi::emit_call_label(ctx.emitter, "__rt_hash_set");
-            ctx.emitter.instruction("mov QWORD PTR [rsp + 16], rax");           // save the possibly-grown hash result beneath the receiver
+            ctx.emitter.instruction("mov QWORD PTR [rsp + 48], rax");           // save the possibly-grown hash result beneath the receiver
+            ctx.emitter.instruction("mov rax, QWORD PTR [rsp]");                // reload the boxed key now that the hash owns its copy
         }
     }
+    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    abi::emit_release_temporary_stack(ctx.emitter, 32);
     Ok(())
 }
 
@@ -1570,6 +1638,9 @@ fn emit_count_loaded_iterator_object(ctx: &mut FunctionContext<'_>, owns_iterato
         abi::int_result_reg(ctx.emitter)
     );
     ctx.emitter.instruction(&save_receiver);                                    // preserve iterator_count()'s receiver while initializing the count slot
+    if owns_iterator {
+        abi::emit_reserve_temporary_stack(ctx.emitter, unwind_guard::RECORD_SIZE);
+    }
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     let restore_receiver = format!(
@@ -1580,6 +1651,10 @@ fn emit_count_loaded_iterator_object(ctx: &mut FunctionContext<'_>, owns_iterato
     ctx.emitter.instruction(&restore_receiver);                                 // restore iterator_count()'s receiver for the Iterator loop
 
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    // Below the iterator: the count, then the record of an aggregate's iterator.
+    if owns_iterator {
+        unwind_guard::emit_guard_saved_value(ctx, 32, 0);
+    }
     reload_saved_iterator_receiver(ctx);
     iterators::emit_interface_dispatch_call(ctx, "Iterator", "rewind", None)?;
 
@@ -1598,10 +1673,14 @@ fn emit_count_loaded_iterator_object(ctx: &mut FunctionContext<'_>, owns_iterato
 
     ctx.emitter.label(&loop_end);
     if owns_iterator {
+        unwind_guard::emit_unguard(ctx, 32);
         emit_release_saved_iterator(ctx);
     }
     abi::emit_release_temporary_stack(ctx.emitter, 16);
     abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    if owns_iterator {
+        abi::emit_release_temporary_stack(ctx.emitter, unwind_guard::RECORD_SIZE);
+    }
     Ok(())
 }
 
@@ -1862,6 +1941,7 @@ fn emit_increment_saved_count(ctx: &mut FunctionContext<'_>) {
 fn emit_apply_callback_invocation(
     ctx: &mut FunctionContext<'_>,
     callback: &IteratorApplyCallback,
+    callback_shift: usize,
     loop_end: &str,
 ) -> Result<()> {
     match callback {
@@ -1872,16 +1952,16 @@ fn emit_apply_callback_invocation(
             param_types,
         } => emit_static_apply_callback_invocation(ctx, label, return_ty, args, param_types, loop_end),
         IteratorApplyCallback::DynamicString { targets, .. } => {
-            emit_dynamic_string_apply_callback_invocation(ctx, targets, loop_end)
+            emit_dynamic_string_apply_callback_invocation(ctx, targets, callback_shift, loop_end)
         }
         IteratorApplyCallback::DescriptorCallable { arg_container, .. } => {
-            emit_descriptor_apply_callback_invocation(ctx, *arg_container, loop_end)
+            emit_descriptor_apply_callback_invocation(ctx, *arg_container, callback_shift, loop_end)
         }
         IteratorApplyCallback::DescriptorString { arg_container, .. } => {
-            emit_descriptor_apply_callback_invocation(ctx, *arg_container, loop_end)
+            emit_descriptor_apply_callback_invocation(ctx, *arg_container, callback_shift, loop_end)
         }
         IteratorApplyCallback::DescriptorCallableArray { arg_container, .. } => {
-            emit_descriptor_apply_callback_invocation(ctx, *arg_container, loop_end)
+            emit_descriptor_apply_callback_invocation(ctx, *arg_container, callback_shift, loop_end)
         }
     }
 }
@@ -1909,10 +1989,11 @@ fn emit_static_apply_callback_invocation(
 fn emit_descriptor_apply_callback_invocation(
     ctx: &mut FunctionContext<'_>,
     arg_container: Option<ValueId>,
+    callback_shift: usize,
     loop_end: &str,
 ) -> Result<()> {
     let descriptor_reg = abi::nested_call_reg(ctx.emitter);
-    abi::emit_load_temporary_stack_slot(ctx.emitter, descriptor_reg, APPLY_DESCRIPTOR_OFFSET);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, descriptor_reg, APPLY_DESCRIPTOR_OFFSET + callback_shift);
     if let Some(arg_container) = arg_container {
         callables::emit_descriptor_reg_invoker_mixed_result_with_arg_container(
             ctx,
@@ -1939,6 +2020,7 @@ fn emit_descriptor_apply_callback_invocation(
 fn emit_dynamic_string_apply_callback_invocation(
     ctx: &mut FunctionContext<'_>,
     targets: &[IteratorApplyCallbackTarget],
+    callback_shift: usize,
     loop_end: &str,
 ) -> Result<()> {
     let done_label = ctx.next_label("iterator_apply_dynamic_callback_done");
@@ -1949,7 +2031,7 @@ fn emit_dynamic_string_apply_callback_invocation(
             "iterator_apply_dynamic_callback_{}",
             label_fragment(&target.name)
         ));
-        emit_branch_if_saved_apply_callback_name_matches(ctx, &target.name, &label);
+        emit_branch_if_saved_apply_callback_name_matches(ctx, &target.name, callback_shift, &label);
         case_labels.push(label);
     }
     abi::emit_jump(ctx.emitter, &miss_label);
@@ -1973,13 +2055,14 @@ fn emit_dynamic_string_apply_callback_invocation(
 fn emit_branch_if_saved_apply_callback_name_matches(
     ctx: &mut FunctionContext<'_>,
     name: &str,
+    callback_shift: usize,
     matched_label: &str,
 ) {
-    emit_apply_callback_name_compare(ctx, name.as_bytes(), matched_label);
+    emit_apply_callback_name_compare(ctx, name.as_bytes(), callback_shift, matched_label);
     let trimmed = name.trim_start_matches('\\');
     if trimmed == name {
         let qualified = format!("\\{}", name);
-        emit_apply_callback_name_compare(ctx, qualified.as_bytes(), matched_label);
+        emit_apply_callback_name_compare(ctx, qualified.as_bytes(), callback_shift, matched_label);
     }
 }
 
@@ -1988,6 +2071,7 @@ fn emit_branch_if_saved_apply_callback_name_matches(
 fn emit_apply_callback_name_compare(
     ctx: &mut FunctionContext<'_>,
     candidate: &[u8],
+    callback_shift: usize,
     matched_label: &str,
 ) {
     let (candidate_label, candidate_len) = ctx.data.add_string(candidate);
@@ -1996,12 +2080,12 @@ fn emit_apply_callback_name_compare(
             abi::emit_load_temporary_stack_slot(
                 ctx.emitter,
                 "x1",
-                APPLY_DYNAMIC_CALLBACK_PTR_OFFSET,
+                APPLY_DYNAMIC_CALLBACK_PTR_OFFSET + callback_shift,
             );
             abi::emit_load_temporary_stack_slot(
                 ctx.emitter,
                 "x2",
-                APPLY_DYNAMIC_CALLBACK_LEN_OFFSET,
+                APPLY_DYNAMIC_CALLBACK_LEN_OFFSET + callback_shift,
             );
             abi::emit_symbol_address(ctx.emitter, "x3", &candidate_label);
             abi::emit_load_int_immediate(ctx.emitter, "x4", candidate_len as i64);
@@ -2013,12 +2097,12 @@ fn emit_apply_callback_name_compare(
             abi::emit_load_temporary_stack_slot(
                 ctx.emitter,
                 "rdi",
-                APPLY_DYNAMIC_CALLBACK_PTR_OFFSET,
+                APPLY_DYNAMIC_CALLBACK_PTR_OFFSET + callback_shift,
             );
             abi::emit_load_temporary_stack_slot(
                 ctx.emitter,
                 "rsi",
-                APPLY_DYNAMIC_CALLBACK_LEN_OFFSET,
+                APPLY_DYNAMIC_CALLBACK_LEN_OFFSET + callback_shift,
             );
             abi::emit_symbol_address(ctx.emitter, "rdx", &candidate_label);
             abi::emit_load_int_immediate(ctx.emitter, "rcx", candidate_len as i64);
@@ -2081,7 +2165,15 @@ fn emit_branch_if_callback_result_false(
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
         }
         PhpType::Mixed | PhpType::Union(_) => {
+            // The callback hands back an owned box: released once its truth value is known.
+            let result = abi::int_result_reg(ctx.emitter);
+            abi::emit_push_reg(ctx.emitter, result);
             abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_bool");
+            abi::emit_push_reg(ctx.emitter, result);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
+            abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+            abi::emit_pop_reg(ctx.emitter, result);
+            abi::emit_release_temporary_stack(ctx.emitter, 16);
         }
         other => {
             return Err(CodegenIrError::unsupported(format!(

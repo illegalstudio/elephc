@@ -84,13 +84,20 @@ pub(in crate::interpreter) fn eval_array_sort_replacement(
         )?;
     }
 
-    if matches!(
+    let result = if matches!(
         name,
         "arsort" | "asort" | "krsort" | "ksort" | "natcasesort" | "natsort"
     ) {
-        return eval_array_preserve_key_sort_result(entries, values);
+        eval_array_preserve_key_sort_result(&entries, values)
+    } else {
+        eval_array_reindex_sort_result(&entries, values)
+    };
+    // The result retained what it stores, so the collected keys and values are released.
+    for entry in entries {
+        values.release(entry.value)?;
+        values.release(entry.source_key)?;
     }
-    eval_array_reindex_sort_result(entries, values)
+    result
 }
 
 /// Stably orders eval array keys through the runtime's native key comparator.
@@ -160,6 +167,7 @@ pub(in crate::interpreter) fn eval_array_shuffle_replacement(
     for position in 0..len {
         let source_key = values.array_iter_key(array, position)?;
         entries.push(values.array_get(array, source_key)?);
+        values.release(source_key)?;
     }
 
     for index in (1..entries.len()).rev() {
@@ -171,26 +179,29 @@ pub(in crate::interpreter) fn eval_array_shuffle_replacement(
     for (index, value) in entries.into_iter().enumerate() {
         let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
         result = values.array_set(result, key, value)?;
+        values.release(key)?;
+        values.release(value)?;
     }
     Ok(result)
 }
 
 /// Builds an indexed result for `sort()` / `rsort()` after value ordering.
 pub(in crate::interpreter) fn eval_array_reindex_sort_result(
-    entries: Vec<EvalArraySortEntry>,
+    entries: &[EvalArraySortEntry],
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let mut result = values.array_new(entries.len())?;
-    for (index, entry) in entries.into_iter().enumerate() {
+    for (index, entry) in entries.iter().enumerate() {
         let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
         result = values.array_set(result, key, entry.value)?;
+        values.release(key)?;
     }
     Ok(result)
 }
 
 /// Builds a key-preserving associative result after value or key ordering.
 pub(in crate::interpreter) fn eval_array_preserve_key_sort_result(
-    entries: Vec<EvalArraySortEntry>,
+    entries: &[EvalArraySortEntry],
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let mut result = values.assoc_new(entries.len())?;
@@ -563,6 +574,7 @@ fn eval_array_sort_direct_args(
                 }
                 let value = eval_located_arg(arg, context, scope, values)?;
                 flags = Some(eval_int_value(value, values)?);
+                release_expr_result(value, context, values)?;
             }
             _ => return Err(EvalStatus::RuntimeFatal),
         }

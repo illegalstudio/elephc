@@ -124,18 +124,46 @@ pub(crate) fn lower_body(
 ) {
     ctx.conditional_local_declarations =
         super::integer_local_contracts::conditional_declarations(body);
-    ctx.referenced_static_locals =
+    let static_locals =
         crate::types::static_local_references::referenced_static_locals(
             crate::types::static_local_references::KnownCallees {
                 function_ref_params: &|name| {
                     ctx.functions.get(name).map(|sig| sig.ref_params.as_slice())
                 },
                 classes: ctx.classes,
+                mixed_param: &|name| {
+                    ctx.has_local_slot(name) && matches!(ctx.local_type(name), PhpType::Mixed)
+                },
+                returns_mixed: &|name| {
+                    ctx.functions.get(name).is_some_and(|sig| {
+                        sig.declared_return
+                            && matches!(sig.return_type, PhpType::Mixed | PhpType::Union(_))
+                    })
+                },
+                scalar_param: &|name, key| {
+                    use crate::types::static_local_references::ParamKey;
+                    ctx.functions.get(name).is_some_and(|sig| {
+                        let index = match key {
+                            ParamKey::Position(index) => index,
+                            ParamKey::Name(name) => match sig.params.iter().position(|(p, _)| p == name) {
+                                Some(index) => index,
+                                None => return false,
+                            },
+                        };
+                        sig.declared_params.get(index).copied().unwrap_or(false)
+                            && matches!(
+                                sig.params.get(index).map(|(_, ty)| ty),
+                                Some(PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+                            )
+                    })
+                },
             },
             ctx.by_ref_return,
             &|name| ctx.has_local_slot(name),
             body,
         );
+    ctx.referenced_static_locals = static_locals.referenced;
+    ctx.retyped_static_locals = static_locals.retyped;
     let checkpoint = ctx.snapshot();
     lower_stmts(ctx, body);
     let scalar_force = loop_carried(ctx);

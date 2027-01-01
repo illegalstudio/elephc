@@ -2649,3 +2649,33 @@ echo count($named), $named[1]->n, "\n";
     assert_eq!(output.stdout, "u=1.5,v=2.5,p=1,q=2,1two3,1,25\n");
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }
+
+/// `uasort()` over mixed values hands the comparator each value, not its raw payload word, keeps
+/// the keys, and releases the values it boxed, including when the comparator throws.
+#[test]
+fn test_uasort_mixed_values_hash() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$a = ["a" => 5, "b" => "3", "c" => 9.5, "d" => [1], "e" => null];
+uasort($a, fn(mixed $x, mixed $y) => $x <=> $y);
+echo json_encode($a), "\n";
+$direction = $argc > 0 ? -1 : 1;
+$b = ["a" => 5, "b" => "3", "c" => 9.5];
+uasort($b, fn($x, $y) => $direction * ($x <=> $y));
+echo json_encode($b), "\n";
+try {
+    uasort($b, function ($x, $y) { throw new Exception("stop"); });
+} catch (Exception $e) {
+    echo $e->getMessage(), " ", count($b), "\n";
+}
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "{\"e\":null,\"b\":\"3\",\"a\":5,\"c\":9.5,\"d\":[1]}\n{\"c\":9.5,\"a\":5,\"b\":\"3\"}\nstop 3\n",
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

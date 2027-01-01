@@ -65,6 +65,8 @@ pub(in crate::interpreter) fn eval_array_value_set_result(
         let key = values.array_iter_key(right, position)?;
         let value = values.array_get(right, key)?;
         right_values.push(values.string_bytes(value)?);
+        values.release(value)?;
+        values.release(key)?;
     }
 
     let mut result = values.assoc_new(left_len)?;
@@ -83,6 +85,8 @@ pub(in crate::interpreter) fn eval_array_value_set_result(
         if keep {
             result = values.array_set(result, key, value)?;
         }
+        values.release(value)?;
+        values.release(key)?;
     }
     Ok(result)
 }

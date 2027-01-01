@@ -10,7 +10,7 @@
 //! - Argument owners, reference pins, and inserted defaults are cleaned up on every exit.
 
 use super::*;
-use super::binding::bind_builtin_arguments;
+use super::binding::{bind_builtin_arguments, refuse_unknown_variadic_names};
 use crate::interpreter::dynamic_functions::builtin_arguments;
 use elephc_builtin_contract::BuiltinContract;
 use crate::runtime_hooks::owner_frames::with_runtime_owners;
@@ -169,6 +169,7 @@ fn with_owned_builtin_arguments<V: RuntimeValueOps>(
                 ).and_then(|result| promote_borrowed_result(result, values))
             });
         }
+        refuse_unknown_variadic_names(name, &evaluated, context, values)?;
         ordered = bind_builtin_arguments(name, evaluated.clone(), values, Some(&mut owners))?;
         if callback {
             adapt_callback_references(

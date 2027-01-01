@@ -122,8 +122,16 @@ pub(crate) fn forget_released_object(identity: u64) {
     let Some(context) = dynamic_object_owner_context(identity) else { return; };
     // Context teardown unregisters its identities before freeing the context.
     let Some(context) = (unsafe { context.as_mut() }) else { return; };
-    if context.abi_version() == ABI_VERSION {
-        context.forget_dynamic_object(identity);
+    if context.abi_version() != ABI_VERSION {
+        return;
+    }
+    context.forget_dynamic_object(identity);
+    if context.has_outlived_instances() && !context.teardown_active() {
+        context.kept_for_instances = false;
+        let context = context as *mut ElephcEvalContext;
+        // SAFETY: the context kept itself alive for this last instance; no borrow outlives this.
+        let thrown = unsafe { crate::ffi::__elephc_eval_context_free(context) };
+        debug_assert!(thrown.is_null(), "an orphaned context holds no pending Throwable");
     }
 }
 

@@ -224,7 +224,7 @@ fn check_key(
 }
 
 /// Applies PHP array-key canonicalization to a runtime string without changing the key itself.
-fn runtime_string_key_is_positional(
+pub(super) fn runtime_string_key_is_positional(
     ctx: &mut LoweringContext<'_, '_>, key: LoweredValue, span: Span,
 ) -> LoweredValue {
     let integer = ctx.emit_value(Op::Cast, vec![key.value],

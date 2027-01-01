@@ -26,10 +26,26 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.label(done);
     abi::emit_frame_restore(emitter, 16);
     abi::emit_return(emitter);
+    emit_closure_bind(emitter);
     emit_invocation_boundary(emitter);
     super::super::exceptions::emit_protected_status(
         emitter, "__rt_eval_invoke_native_callable_v2", invoke_body,
     );
+}
+
+/// Emits the C ABI that rebinds `(descriptor, object)` through `__rt_closure_bind` and moves the
+/// fresh descriptor into an owned Mixed callable. Rust checks the capture shape beforehand, so the
+/// binder's fatal path is not reachable from here.
+fn emit_closure_bind(emitter: &mut Emitter) {
+    label_c_global(emitter, "__elephc_eval_value_closure_bind");
+    abi::emit_frame_prologue(emitter, 16);
+    // -- the C argument registers already match the binder's descriptor and receiver inputs --
+    abi::emit_call_label(emitter, "__rt_closure_bind");
+    crate::codegen_support::value_boxing::emit_box_current_owned_value_as_mixed(
+        emitter, &crate::types::PhpType::Callable,
+    );
+    abi::emit_frame_restore(emitter, 16);
+    abi::emit_return(emitter);
 }
 
 /// Preserves an inherited native exception independently from this call's status and result.
@@ -186,6 +202,7 @@ mod tests {
             emit(&mut emitter);
             let assembly = emitter.output();
             assert!(assembly.contains(&target.extern_symbol("__elephc_eval_invoke_native_callable_v2")), "{name}");
+            assert!(assembly.contains(&target.extern_symbol("__elephc_eval_value_closure_bind")), "{name}");
             let (scope, call, publish) = if target.arch == Arch::AArch64 {
                 ("ldr x2, [sp, #240]", "blr x9", "str x0, [x10]")
             } else {
@@ -209,7 +226,11 @@ mod tests {
             assert!(assembly.contains(&target.extern_symbol("__elephc_eval_value_callable_from_raw")), "{name}");
             assert!(assembly.contains("__rt_mixed_from_value"), "{name}");
             assert!(!assembly.contains("_elephc_eval_wrap_callback_fn"), "{name}");
-            assert!(!assembly.contains("__rt_callable_descriptor_release"), "{name}: boxing borrows the persistent descriptor");
+            let factory = assembly
+                .split_once(&target.extern_symbol("__elephc_eval_value_callable_from_raw"))
+                .and_then(|(_, body)| body.split_once(&target.extern_symbol("__elephc_eval_value_closure_bind")))
+                .map_or(assembly.as_str(), |(factory, _)| factory);
+            assert!(!factory.contains("__rt_callable_descriptor_release"), "{name}: boxing borrows the persistent descriptor");
         }
     }
 }

@@ -36,6 +36,11 @@ pub(in crate::interpreter) fn eval_write_direct_ref_target(
             }
             Ok(())
         }
-        _ => write_back_method_ref_target(target, value, context, values),
+        _ => {
+            // This writer borrows the value, whereas the variable slot above keeps its owner.
+            let written = write_back_method_ref_target(target, value, context, values);
+            let released = values.release(value);
+            written.and(released)
+        }
     }
 }

@@ -231,6 +231,54 @@ impl Checker {
         Ok(compatible)
     }
 
+    /// Returns whether `source` names a property declared with a type other than `mixed`.
+    pub(crate) fn is_typed_property_source(
+        &mut self, source: &Expr, env: &TypeEnv,
+    ) -> Result<bool, CompileError> {
+        let ExprKind::PropertyAccess { object, property } = &source.kind else { return Ok(false); };
+        let Some((class_name, _)) = self.ref_property_slot_addressability(object, property, env)?
+        else {
+            return Ok(false);
+        };
+        Ok(self.classes.get(&class_name).is_some_and(|info| {
+            info.visible_property_is_declared(property)
+                && info.visible_property(property)
+                    .is_some_and(|(_, (_, ty))| ty != &PhpType::Mixed)
+        }))
+    }
+
+    /// Stores a property an array element binds by reference as a boxed cell, which the element
+    /// can share: an untyped slot widens to `mixed`, a typed one keeps its checks.
+    pub(crate) fn promote_array_referenced_property(
+        &mut self, source: &Expr, env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        let ExprKind::PropertyAccess { object, property } = &source.kind else { return Ok(()); };
+        let Some((class_name, true)) = self.ref_property_slot_addressability(object, property, env)?
+        else {
+            return Ok(());
+        };
+        let Some(info) = self.classes.get(&class_name) else { return Ok(()); };
+        if info.is_internal || info.readonly_properties.contains(property) {
+            return Ok(());
+        }
+        let declared = info.visible_property_is_declared(property);
+        let property_ty = info.visible_property(property).map(|(_, (_, ty))| ty.clone());
+        match property_ty {
+            Some(ty) if declared && ty != PhpType::Mixed => {
+                self.promote_live_property_argument(source, &ty, env, true)?;
+            }
+            Some(_) => {
+                if !declared {
+                    self.reference_property_storage_widenings
+                        .insert((class_name.clone(), property.clone()));
+                }
+                self.reference_property_promotions.insert((class_name, property.clone()));
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
     /// Boxes and shares the property of every user class that declares it, when a `mixed`
     /// by-reference parameter receives it from a receiver of no single known class.
     fn promote_unknown_receiver_argument(
@@ -1129,7 +1177,7 @@ impl Checker {
         callee_desc: &str,
     ) -> Result<PhpType, CompileError> {
         self.check_known_callable_call_with_options(
-            sig, args, span, caller_env, callee_desc, false, CalleeParamBinding::Strict,
+            sig, args, span, caller_env, callee_desc, false, CalleeParamBinding::Coercive,
             false, true, false,
         )
     }
@@ -1152,7 +1200,7 @@ impl Checker {
             caller_env,
             callee_desc,
             false,
-            CalleeParamBinding::Strict,
+            CalleeParamBinding::Coercive,
             false,
             false,
             false,
@@ -1365,7 +1413,7 @@ impl Checker {
             caller_env,
             callee_desc,
             true,
-            CalleeParamBinding::Strict,
+            CalleeParamBinding::Coercive,
             true,
             false,
             false,
@@ -1392,7 +1440,7 @@ impl Checker {
             caller_env,
             callee_desc,
             true,
-            CalleeParamBinding::Strict,
+            CalleeParamBinding::Coercive,
             true,
             false,
             true,
@@ -1736,7 +1784,9 @@ impl Checker {
                         if (matches!(
                             param_binding,
                             CalleeParamBinding::Coercive | CalleeParamBinding::CoerciveLateBound
-                        ) && sig.declared_params.get(param_idx).copied().unwrap_or(false))
+                        ) && sig.declared_params.get(param_idx).copied().unwrap_or(false)
+                            // An array builtin's callback arguments stand for elements.
+                            && !self.coerces_array_callback_scalars)
                             || (supplied_reference && matches!(expected_ty, PhpType::Object(_)))
                             || (supplied_reference
                                 && expected_ty.codegen_repr() == PhpType::Mixed
@@ -1783,6 +1833,13 @@ impl Checker {
                             // An injected class has no declaration the optimizer could read an
                             // entry check from, so the argument is recorded: the call can throw
                             // `TypeError` even though the constructor body cannot.
+                            self.record_scalar_guard_arg_site(arg.span);
+                        } else if self.coerces_array_callback_scalars && !supplied_reference
+                            && sig.declared_params.get(param_idx).copied().unwrap_or(false)
+                            && is_coercible_scalar(&actual_ty) && is_coercible_scalar(expected_ty)
+                        {
+                            // PHP converts the element when the builtin invokes the callback,
+                            // raising `TypeError` there when it cannot.
                             self.record_scalar_guard_arg_site(arg.span);
                         } else {
                             if !supplied_reference && expected_ty.declares_callable() {
@@ -2055,4 +2112,9 @@ impl Checker {
             ),
         ))
     }
+}
+
+/// Returns whether PHP's coercive mode converts between this type and the other scalar types.
+fn is_coercible_scalar(ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Int | PhpType::Str | PhpType::Float | PhpType::Bool)
 }

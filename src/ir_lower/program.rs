@@ -297,5 +297,11 @@ fn lower_on_compiler_stack(
     module.erase_declared_callable_types();
     super::reference_property_validators::add_union_reference_coercers(&mut module);
     validate_module(&module).map_err(|error| super::validation_context::describe(&module, error))?;
+    // `[&$p->n]` and `unserialize()` both share a typed property's cell with an array entry, so
+    // any strict file needs the writing instruction's mode published.
+    let has_strict_code = module
+        .function_bodies()
+        .any(|function| function.instructions.iter().any(|inst| inst.strict_types));
+    module.publishes_strict_array_stores = has_strict_code;
     Ok(module)
 }

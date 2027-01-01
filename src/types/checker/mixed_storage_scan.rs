@@ -171,7 +171,7 @@ impl Checker {
         // retype both consult and which `--strict-locals` does not switch off (the kill is
         // mode-independent). Installed before the early return below for exactly that reason.
         self.body_contains_eval = facts.contains_eval;
-        self.referenced_static_locals =
+        let static_locals =
             crate::types::static_local_references::referenced_static_locals(
                 crate::types::static_local_references::KnownCallees {
                     function_ref_params: &|name| {
@@ -179,6 +179,34 @@ impl Checker {
                             .or_else(|| self.functions.get(name).map(|sig| sig.ref_params.as_slice()))
                     },
                     classes: &self.classes,
+                    mixed_param: &|name| {
+                        matches!(pre_bound_own_storage.get(name), Some(PhpType::Mixed))
+                    },
+                    returns_mixed: &|name| {
+                        use crate::parser::ast::TypeExpr;
+                        self.fn_decls.get(name).is_some_and(|decl| match &decl.return_type {
+                            Some(TypeExpr::Union(_)) => true,
+                            Some(TypeExpr::Named(name)) => name.as_str().eq_ignore_ascii_case("mixed"),
+                            _ => false,
+                        })
+                    },
+                    scalar_param: &|name, key| {
+                        use crate::parser::ast::TypeExpr;
+                        use crate::types::static_local_references::ParamKey;
+                        self.fn_decls.get(name).is_some_and(|decl| {
+                            let index = match key {
+                                ParamKey::Position(index) => index,
+                                ParamKey::Name(name) => match decl.params.iter().position(|p| p == name) {
+                                    Some(index) => index,
+                                    None => return false,
+                                },
+                            };
+                            matches!(
+                                decl.param_types.get(index),
+                                Some(Some(TypeExpr::Int | TypeExpr::Float | TypeExpr::Str | TypeExpr::Bool))
+                            )
+                        })
+                    },
                 },
                 self.current_by_ref_return,
                 &|name| {
@@ -188,6 +216,8 @@ impl Checker {
                 },
                 body,
             );
+        self.referenced_static_locals = static_locals.referenced;
+        self.retyped_static_locals = static_locals.retyped;
         self.program_contains_eval |= facts.contains_eval;
         self.reference_entry_locals = std::mem::take(&mut facts.reference_entry_receivers);
 

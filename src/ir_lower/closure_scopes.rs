@@ -24,7 +24,10 @@ pub(super) fn specialize_module(module: &mut Module) {
                 if let Some(Immediate::ClosureBindScope(scope)) = instruction.immediate {
                     scopes.insert(scope);
                 }
-                if let Some(Immediate::ClosureBindObjectScope(base)) = instruction.immediate {
+                if let Some(
+                    Immediate::ClosureBindObjectScope(base) | Immediate::ClosureCallScope(base),
+                ) = instruction.immediate
+                {
                     scopes.insert(None);
                     for (name, class) in &module.class_infos {
                         if !class.is_internal && in_class_family(module, name, base) {
@@ -48,12 +51,9 @@ pub(super) fn specialize_module(module: &mut Module) {
         let Some(&capture_count) = capture_counts.get(&original.name) else { continue; };
         let Some(start) = original.params.len().checked_sub(capture_count) else { continue; };
         let captures = &original.params[start..];
-        let Some(this) = captures.first() else { continue; };
-        if this.name != "this" || this.by_ref || !(1..=2).contains(&capture_count)
-            || (capture_count == 2 && captures[1].name != crate::names::CALLED_CLASS_ID_LOCAL)
-        {
-            continue;
-        }
+        // A closure without `$this` has scoped entries too: its body can reach private members
+        // through a `use` variable.
+        let this = captures.first().filter(|capture| capture.name == "this" && !capture.by_ref);
         let mut family = vec![original.name.clone()];
         let mut variants = Vec::new();
         for (scope_index, &scope) in scopes.iter().enumerate() {
@@ -62,7 +62,7 @@ pub(super) fn specialize_module(module: &mut Module) {
                 .map(|(name, _)| name.clone()));
             if scope.is_some() && lexical_class.is_none() { continue; }
             // A raw object capture already compiled against another layout cannot be retargeted.
-            if this.php_type.codegen_repr() != PhpType::Mixed
+            if this.is_some_and(|this| this.php_type.codegen_repr() != PhpType::Mixed)
                 && original.lexical_class != lexical_class
             {
                 continue;

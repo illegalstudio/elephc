@@ -343,7 +343,8 @@ fn widen_untyped_destination_slots_for(
 ///
 /// A slot removed by PHP subsequently reads as `null`, may be assigned any PHP value, and is not
 /// reported by `isset()`. The boxed shape plus the slot's otherwise-unused high word can represent
-/// all three states without changing unrelated refined properties.
+/// all three states without changing unrelated refined properties. A slot bound by reference keeps
+/// the removed marker in its fresh cell instead, so it is widened the same way.
 pub(super) fn widen_property_unset_storage(checker: &mut Checker) {
     let destinations = std::mem::take(&mut checker.property_unset_destinations);
     if destinations.sites.is_empty() {
@@ -381,7 +382,6 @@ pub(super) fn widen_property_unset_storage(checker: &mut Checker) {
             for (slot, (slot_name, _)) in info.properties.iter().enumerate() {
                 if property.as_ref().is_some_and(|name| name != slot_name)
                     || info.visible_property_index(slot_name) != Some(slot)
-                    || info.property_slot_is_reference(slot, slot_name)
                     || !view.widenable.get(slot).copied().unwrap_or(false)
                 {
                     continue;
@@ -396,14 +396,6 @@ pub(super) fn widen_property_unset_storage(checker: &mut Checker) {
     }
     for (owner, slot) in selected_slots {
         for target in slot_inheritors(&views, &owner, slot) {
-            let may_mark_removed = checker.classes.get(&target).is_some_and(|info| {
-                info.properties.get(slot).is_some_and(|(name, _)| {
-                    !info.property_slot_is_reference(slot, name)
-                })
-            });
-            if !may_mark_removed {
-                continue;
-            }
             if let Some(info) = checker.classes.get_mut(&target) {
                 info.properties[slot].1 = PhpType::Mixed;
             }

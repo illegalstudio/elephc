@@ -235,7 +235,10 @@ fn publish_strict_array_store(ctx: &mut FunctionContext<'_>, inst: &Instruction)
     let writes_element = matches!(inst.op,
         Op::ArraySet | Op::ArraySetMixedKey | Op::ArrayPush | Op::MixedArrayAppend
             | Op::HashSet | Op::HashSetValue | Op::HashAppend | Op::RuntimeCall | Op::StoreRefCell);
-    if !writes_element || !has_constrained_reference_cells(ctx) {
+    // Strict code anywhere needs the flag too, for the entries its arrays share.
+    if !writes_element
+        || !(has_constrained_reference_cells(ctx) || ctx.module.publishes_strict_array_stores)
+    {
         return;
     }
     // The refusal's TypeError names the line of the write.

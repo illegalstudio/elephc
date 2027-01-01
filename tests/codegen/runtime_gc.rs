@@ -195,6 +195,8 @@ mod fiber_transfer_owners;
 mod foreach_iterator_aggregate_owner;
 #[path = "runtime_gc/nested_property_defaults.rs"]
 mod nested_property_defaults;
+#[path = "runtime_gc/iterator_unwind.rs"]
+mod iterator_unwind;
 #[path = "runtime_gc/spread_promotion.rs"]
 mod spread_promotion;
 #[path = "runtime_gc/stack_args.rs"]

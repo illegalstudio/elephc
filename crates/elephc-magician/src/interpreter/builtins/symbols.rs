@@ -31,6 +31,7 @@ mod get_declared_classes;
 mod get_declared_interfaces;
 mod get_declared_traits;
 mod get_object_vars;
+pub(in crate::interpreter) use get_object_vars::eval_get_object_vars_result;
 mod get_parent_class;
 mod get_resource_id;
 mod get_resource_type;

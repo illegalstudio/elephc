@@ -39,5 +39,9 @@ pub(in crate::interpreter) fn eval_gettype_result(
     if tag == EVAL_TAG_RESOURCE && (values.raw_value_word(value)? as i64) < 0 {
         return values.string("resource (closed)");
     }
+    // A compiled closure arrives as a callable descriptor; only a real Closure has a handle.
+    if tag == EVAL_TAG_CALLABLE && values.php_object_handle(value).is_ok() {
+        return values.string("object");
+    }
     values.string(eval_gettype_name(tag))
 }

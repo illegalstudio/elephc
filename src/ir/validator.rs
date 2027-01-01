@@ -983,7 +983,9 @@ fn validate_opcode_rules(
         ClosureBind => {
             match inst.immediate {
                 None | Some(Immediate::ClosureBindScope(_)) => check_count(inst_id, inst, 2, "2"),
-                Some(Immediate::ClosureBindObjectScope(_)) => check_count(inst_id, inst, 3, "3"),
+                Some(Immediate::ClosureBindObjectScope(_) | Immediate::ClosureCallScope(_)) => {
+                    check_count(inst_id, inst, 3, "3")
+                }
                 _ => Err(ValidationError::UnexpectedImmediate(inst_id)),
             }
         }

@@ -50,6 +50,12 @@ fn emit_entry_points(emitter: &mut Emitter) {
     );
     super::emit_user_sort_entry(
         emitter,
+        "__rt_hash_uasort_boxed",
+        super::MODE_USER_VALUE_BOXED,
+        "sort a hash of mixed values by a user comparator over boxed values",
+    );
+    super::emit_user_sort_entry(
+        emitter,
         "__rt_hash_uksort",
         super::MODE_USER_KEY,
         "sort a hash by a user key comparator",
@@ -406,8 +412,8 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #1");                                          // the right decimal spelling sorts first
     emitter.instruction("b __rt_hsort_cmp_done");                               // return that result
     emitter.label("__rt_hsort_cmp_user");
+    emitter.instruction("tbnz x2, #4, __rt_hsort_cmp_user_boxed");              // bit 4 hands the comparator boxed operands
     emitter.instruction("tbnz x2, #1, __rt_hsort_cmp_user_value");              // bit 1 selects entry values; otherwise the comparator sees keys
-    emitter.instruction("tbnz x2, #4, __rt_hsort_cmp_user_boxed");              // bit 4 hands a mixed-key comparator boxed keys
     emitter.instruction("ldr x9, [x0, #8]");                                    // load the left integer key
     emitter.instruction("ldr x1, [x1, #8]");                                    // load the right integer key
     emitter.instruction("b __rt_hsort_cmp_user_call");                          // call the comparator with the two keys
@@ -422,11 +428,11 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("blr x19");                                             // call the user comparator; its signed result is the order
     emitter.instruction("b __rt_hsort_cmp_done");                               // restore the comparison frame and return that result
     emitter.label("__rt_hsort_cmp_user_boxed");
-    emit_box_entry_key_aarch64(emitter);
+    emit_box_entry_operand_aarch64(emitter, "left");
     emitter.instruction("str x0, [sp, #24]");                                   // save the boxed left key
     emitter.instruction("str x0, [x21]");                                       // record the left box in the sort entry's frame
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the right entry address
-    emit_box_entry_key_aarch64(emitter);
+    emit_box_entry_operand_aarch64(emitter, "right");
     emitter.instruction("str x0, [sp, #32]");                                   // save the boxed right key
     emitter.instruction("str x0, [x21, #8]");                                   // record the right box in the sort entry's frame
     emitter.instruction("mov x1, x0");                                          // pass the boxed right key as the second argument
@@ -449,17 +455,29 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the signed comparison result in x0
 }
 
-/// Boxes the key of the hash entry at `x0` into a new Mixed cell returned in `x0`.
+/// Boxes the operand of the hash entry at `x0` into a new Mixed cell returned in `x0`.
 ///
-/// An integer key (high word `-1`) boxes with tag 0; any other key is a string whose low word
-/// is its pointer and high word its length, boxed with tag 1 (copied into the cell).
-fn emit_box_entry_key_aarch64(emitter: &mut Emitter) {
+/// Mode bit 1 (saved at `[sp, #8]`) selects the entry's value, otherwise its key. An integer key
+/// (high word `-1`) boxes with tag 0; any other key is a string whose low word is its pointer and
+/// high word its length, boxed with tag 1 (copied into the cell). A value boxes its own tag and
+/// payload, looking through a reference cell or an already boxed entry. `side` keeps the labels
+/// of the two inline copies apart.
+fn emit_box_entry_operand_aarch64(emitter: &mut Emitter, side: &str) {
+    let value = format!("__rt_hsort_box_{side}_value");
+    let boxing = format!("__rt_hsort_box_{side}");
+    emitter.instruction("ldr x9, [sp, #8]");                                    // reload the comparison mode
+    emitter.instruction(&format!("tbnz x9, #1, {value}"));                      // a user value sort boxes the entry value
     emitter.instruction("ldr x1, [x0, #8]");                                    // load the key's low word (integer or string pointer)
     emitter.instruction("ldr x2, [x0, #16]");                                   // load the key length or the integer-key sentinel
     emitter.instruction("mov x0, #1");                                          // runtime tag 1 = string key
     emitter.instruction("cmn x2, #1");                                          // is this the integer-key sentinel?
     emitter.instruction("csel x0, xzr, x0, eq");                                // runtime tag 0 = integer key
-    emitter.instruction("bl __rt_mixed_from_value");                            // box the key into an owned Mixed cell
+    emitter.instruction(&format!("b {boxing}"));                                // box the key
+    emitter.label(&value);
+    emitter.instruction("mov x1, x9");                                          // pass the mode to the operand reader
+    emitter.instruction("bl __rt_hash_sort_triple");                            // x0/x1/x2 = the value's tag and payload words
+    emitter.label(&boxing);
+    emitter.instruction("bl __rt_mixed_from_value");                            // box the operand into an owned Mixed cell
 }
 
 /// Emits the operand reader that maps an entry key or value to a PHP comparison triple.

@@ -362,6 +362,12 @@ fn assert_bound_descriptor_shape(module: &crate::ir::Module, target: &str, bind_
                     .any(|producer| {
                         producer.result == inst.operands.first().copied()
                             && producer.op == Op::MixedBox
+                            // The unbound literal captures a boxed null; only the bound
+                            // descriptor boxes a real receiver.
+                            && !main.instructions.iter().any(|null| {
+                                null.op == Op::ConstNull
+                                    && null.result == producer.operands.first().copied()
+                            })
                     })
         })
         .collect::<Vec<_>>();

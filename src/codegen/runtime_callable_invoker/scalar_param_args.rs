@@ -54,7 +54,7 @@ pub(super) struct ScalarParameter {
 
 /// Returns the scalar parameter `index` a guarded invoker checks, if any.
 pub(super) fn select(sig: &FunctionSig, index: usize) -> Option<ScalarParameter> {
-    let declared = crate::types::param_binding::runtime_scalar_guard_param(sig, index)?;
+    let declared = crate::types::param_binding::invoker_scalar_guard_param(sig, index)?;
     Some(ScalarParameter { index, name: sig.params[index].0.clone(), declared: declared.clone() })
 }
 
@@ -117,6 +117,21 @@ pub(super) fn emit_guard(
         abi::emit_pop_reg(emitter, result);
     }
     converted
+}
+
+/// Refuses the boxed argument in the integer result register for a selected scalar parameter,
+/// with PHP's `TypeError`. Returns without emitting anything when the invoker checks none.
+pub(super) fn emit_unconditional_refusal(
+    emitter: &mut Emitter,
+    ctx: &mut InvokerEmitContext,
+    data: &mut DataSection,
+) {
+    let (Some(parameter), Some(guards)) = (ctx.scalar_parameter.clone(), ctx.scalar_guards.clone()) else {
+        return;
+    };
+    let refuse = ctx.next_label("scalar_param_refuse_reference");
+    abi::emit_push_reg(emitter, abi::int_result_reg(emitter));
+    emit_refusal(emitter, data, &guards, &parameter, &refuse);
 }
 
 /// Emits the `int`/`float` checks: the coercive module helper, or the exact strict tags.

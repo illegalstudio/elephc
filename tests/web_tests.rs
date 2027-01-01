@@ -38,6 +38,9 @@ mod exit;
 #[path = "web/isolated_json.rs"]
 mod isolated_json;
 
+#[path = "web/memory_limit.rs"]
+mod memory_limit;
+
 #[path = "web/request_isolation.rs"]
 mod request_isolation;
 

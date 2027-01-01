@@ -347,6 +347,9 @@ fn lower_foreach_selected(
     // reference on an object source. Borrowed fetch-for-write sources are containers, never
     // objects, so `retain_object_foreach_source` returns them untouched and the flag still
     // describes `source`.
+    // A plain object iterates its visible properties. The backend decides that from the
+    // runtime class of a boxed source, so a statically plain object takes the same path.
+    let source = if value_by_ref { source } else { box_plain_object_source(ctx, source, array.span) };
     let source = retain_object_foreach_source(ctx, source, array.span);
     // Iterator initialization can invoke user code before the loop frame exists.
     // Publish temporary sources first so a same-frame catch can unwind them.
@@ -509,6 +512,10 @@ fn lower_foreach_selected(
         ctx, body, None, None,
     );
     ctx.push_loop_carried_missing_strings(missing_strings);
+    // The state owns successor-key anchors after a by-reference walk that named an origin, and
+    // after the walk of a plain object, which only a boxed by-value source can turn out to be.
+    let state_owns_anchors = by_ref_origin.is_some()
+        || (!value_by_ref && matches!(source_ty, PhpType::Mixed | PhpType::Union(_)));
     ctx.loop_stack.push(LoopFrame {
         break_block: exit,
         continue_block: LoopJumpJoins::continue_target(&joins, header),
@@ -516,7 +523,7 @@ fn lower_foreach_selected(
         source_owner: source_owner.map(|slot| (slot, array.span)),
         source_pin,
         iterator_owner: iterator_owner.map(|slot| (slot, array.span)),
-        iterator_cleanup: by_ref_origin.map(|_| (iterator_state, array.span)),
+        iterator_cleanup: state_owns_anchors.then_some((iterator_state, array.span)),
         receiver_pin,
     });
     // Only a source that is statically a PHP array reads its key without user code.
@@ -539,7 +546,7 @@ fn lower_foreach_selected(
         }
     }
     ctx.clear_static_callable_locals();
-    if by_ref_origin.is_some() {
+    if state_owns_anchors {
         ctx.emit_void(
             Op::IterEnd,
             Vec::new(),
@@ -821,6 +828,24 @@ fn lower_foreach_source(
         is_borrowed_fetch: false,
         receiver: None,
     }
+}
+
+/// Boxes a by-value source whose static class is not `Traversable` as `mixed`.
+fn box_plain_object_source(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    let PhpType::Object(name) = ctx.builder.value_php_type(source.value).codegen_repr() else {
+        return source;
+    };
+    let traversable = ["Iterator", "IteratorAggregate", "Traversable"]
+        .iter()
+        .any(|interface| ctx.type_is_or_implements_interface(name.trim_start_matches('\\'), interface));
+    if traversable {
+        return source;
+    }
+    ctx.box_value_as_mixed(source, PhpType::Mixed, Some(span))
 }
 
 /// What `lower_foreach_source` hands back: the container, whether it came back borrowed from a

@@ -86,15 +86,18 @@ pub(in crate::interpreter) fn eval_array_reverse_result(
     let mut next_numeric_key = 0_i64;
 
     for key in keys.into_iter().rev() {
+        // `array_set` borrows the key and the value, so each temporary is released after it.
         let value = values.array_get(array, key)?;
-        let target_key = if preserve_keys || values.type_tag(key)? == EVAL_TAG_STRING {
-            key
+        if preserve_keys || values.type_tag(key)? == EVAL_TAG_STRING {
+            result = values.array_set(result, key, value)?;
         } else {
-            let key = values.int(next_numeric_key)?;
+            let renumbered = values.int(next_numeric_key)?;
             next_numeric_key += 1;
-            key
-        };
-        result = values.array_set(result, target_key, value)?;
+            result = values.array_set(result, renumbered, value)?;
+            values.release(renumbered)?;
+        }
+        values.release(value)?;
+        values.release(key)?;
     }
     Ok(result)
 }

@@ -13,7 +13,7 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::abi;
-use crate::codegen_support::sentinels::{emit_resolve_tagged_scalar_property_tag, JSON_DECLARED_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG};
+use crate::codegen_support::sentinels::{emit_resolve_tagged_scalar_property_tag, JSON_REFERENCE_PROPERTY_FLAG};
 
 mod property_presence;
 
@@ -37,6 +37,7 @@ mod cleanup_tests;
 ///   ARM64: x1 = ptr in concat_buf, x2 = length
 ///   x86_64: rax = ptr, rdx = length
 pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
+    super::json_encode_recursion::emit_json_encode_recursion(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_json_encode_object_linux_x86_64(emitter);
         return;
@@ -44,7 +45,44 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
 
     emitter.blank();
     emitter.comment("--- runtime: json_encode_object ---");
-    emitter.label_global("__rt_json_encode_object");
+    emitter.label_global("__rt_json_encode_object_body");
+    emitter.instruction("sub sp, sp, #32");                                     // keep the object and linkage across the eval probe
+    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
+    emitter.instruction("str x0, [sp]");                                        // save the object
+    emitter.instruction("mov x1, #5");                                          // view 5 is the JSON value
+    emitter.instruction("mov x2, #-1");                                         // the view needs no scope
+    emitter.instruction("bl __rt_eval_object_view");                            // eval() classes are known only to Magician
+    emitter.instruction("mov x9, x0");                                          // keep the view
+    emitter.instruction("ldr x0, [sp]");                                        // reload the object
+    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore the linkage
+    emitter.instruction("add sp, sp, #32");                                     // release the probe frame
+    emitter.instruction("cbz x9, __rt_json_encode_object_compiled");            // compiled objects continue below
+    emitter.instruction("ldr x10, [x9]");                                       // load the view's runtime tag
+    emitter.instruction("cmp x10, #6");                                         // only an unsupported unit enum comes back as an object
+    emitter.instruction("b.ne __rt_json_encode_object_view");                   // other views are encoded as they are
+    emitter.instruction("ldr x10, [x9, #8]");                                   // load the viewed object
+    emitter.instruction("cmp x10, x0");                                         // is it the enum case itself?
+    emitter.instruction("b.ne __rt_json_encode_object_view");                   // another object is an ordinary view
+    emitter.instruction("sub sp, sp, #16");                                     // reserve a helper call frame
+    emitter.instruction("stp x29, x30, [sp]");                                  // preserve the linkage across the release
+    emitter.instruction("mov x0, x9");                                          // pass the view
+    emitter.instruction("bl __rt_decref_mixed");                                // release the returned enum reference
+    emitter.instruction("ldp x29, x30, [sp]");                                  // restore the linkage
+    emitter.instruction("add sp, sp, #16");                                     // release the helper call frame
+    emitter.instruction("b __rt_json_enum_unit");                               // report the unsupported unit enum
+    emitter.label("__rt_json_encode_object_view");
+    emitter.instruction("mov x0, x9");                                          // pass the view
+    emitter.instruction("b __rt_eval_json_value");                              // encode it in place of the object
+    emitter.label("__rt_json_encode_object_compiled");
+    // -- typed containers reach stdClass here: its properties live in a hash, not a descriptor --
+    emitter.instruction("ldr x9, [x0]");                                        // load the class id
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_stdclass_class_id");
+    emitter.instruction("ldr x10, [x10]");                                      // load the stdClass class id
+    emitter.instruction("cmp x9, x10");                                         // is this a stdClass instance?
+    emitter.instruction("b.ne __rt_json_encode_object_declared");               // declared classes walk their descriptor
+    emitter.instruction("ldr x0, [x0, #8]");                                    // load the property hash
+    emitter.instruction("b __rt_json_encode_stdclass");                         // encode it as an object
+    emitter.label("__rt_json_encode_object_declared");
     super::json_encode_enum::emit_dispatch(emitter);
 
     // -- set up stack frame --
@@ -141,7 +179,7 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
     abi::emit_link_call_operand_owner_at_stack(emitter, "x11", false, 160);
     emitter.instruction("ldr x0, [sp, #0]");                                    // restore the receiver object pointer for the method call
     emitter.instruction("ldr x14, [sp, #32]");                                  // reload the saved jsonSerialize method target
-    emitter.instruction("blr x14");                                             // invoke jsonSerialize on the receiver and capture the boxed mixed result
+    emitter.instruction("blr x14");                                             // invoke jsonSerialize on the receiver and capture the boxed result
     emitter.instruction("str x0, [sp, #48]");                                   // park the boxed mixed return value across the receiver release
     emitter.instruction("ldr x0, [sp, #16]");                                   // load the call-frame receiver after the returned box acquired its own reference
     emitter.instruction("ldr x11, [sp, #48]");                                  // load the returned box before transferring its guard
@@ -559,7 +597,37 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
 fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: json_encode_object ---");
-    emitter.label_global("__rt_json_encode_object");
+    emitter.label_global("__rt_json_encode_object_body");
+    emitter.instruction("push rax");                                            // keep the object across the eval probe
+    emitter.instruction("mov rdi, rax");                                        // pass the object
+    emitter.instruction("mov rsi, 5");                                          // view 5 is the JSON value
+    emitter.instruction("mov rdx, -1");                                         // the view needs no scope
+    emitter.instruction("call __rt_eval_object_view");                          // eval() classes are known only to Magician
+    emitter.instruction("mov r10, rax");                                        // keep the view
+    emitter.instruction("pop rax");                                             // reload the object
+    emitter.instruction("test r10, r10");                                       // did an eval class answer?
+    emitter.instruction("jz __rt_json_encode_object_compiled_x");               // compiled objects continue below
+    emitter.instruction("cmp QWORD PTR [r10], 6");                              // only an unsupported unit enum comes back as an object
+    emitter.instruction("jne __rt_json_encode_object_view_x");                  // other views are encoded as they are
+    emitter.instruction("cmp QWORD PTR [r10 + 8], rax");                        // is it the enum case itself?
+    emitter.instruction("jne __rt_json_encode_object_view_x");                  // another object is an ordinary view
+    emitter.instruction("push rax");                                            // keep the object across the release and align the call
+    emitter.instruction("mov rax, r10");                                        // pass the view
+    emitter.instruction("call __rt_decref_mixed");                              // release the returned enum reference
+    emitter.instruction("pop rax");                                             // restore the object
+    emitter.instruction("jmp __rt_json_enum_unit_x");                           // report the unsupported unit enum
+    emitter.label("__rt_json_encode_object_view_x");
+    emitter.instruction("mov rax, r10");                                        // pass the view
+    emitter.instruction("jmp __rt_eval_json_value");                            // encode it in place of the object
+    emitter.label("__rt_json_encode_object_compiled_x");
+    // -- typed containers reach stdClass here: its properties live in a hash, not a descriptor --
+    emitter.instruction("mov r10, QWORD PTR [rax]");                            // load the class id
+    abi::emit_load_symbol_to_reg(emitter, "r11", "_stdclass_class_id", 0);
+    emitter.instruction("cmp r10, r11");                                        // is this a stdClass instance?
+    emitter.instruction("jne __rt_json_encode_object_declared_x");              // declared classes walk their descriptor
+    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the property hash
+    emitter.instruction("jmp __rt_json_encode_stdclass");                       // encode it as an object
+    emitter.label("__rt_json_encode_object_declared_x");
     super::json_encode_enum::emit_dispatch(emitter);
 
     // Stack layout (rbp-relative, 240 bytes reserved):
@@ -644,7 +712,7 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_link_call_operand_owner_at_stack(emitter, "r11", false, 0);
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the receiver object pointer as the SysV $this argument
     emitter.instruction("mov rdx, QWORD PTR [rbp - 56]");                       // reload the saved jsonSerialize method target
-    emitter.instruction("call rdx");                                            // invoke jsonSerialize on the receiver and capture the boxed mixed result
+    emitter.instruction("call rdx");                                            // invoke jsonSerialize on the receiver and capture the boxed result
     emitter.instruction("mov QWORD PTR [rbp - 72], rax");                       // park the boxed mixed return value across the receiver release
     emitter.instruction("mov rax, QWORD PTR [rbp - 136]");                      // load the call-frame receiver after the returned box acquired its own reference
     emitter.instruction("mov r11, QWORD PTR [rbp - 72]");                       // load the returned box before transferring its guard

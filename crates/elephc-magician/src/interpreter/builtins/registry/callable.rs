@@ -511,6 +511,16 @@ fn eval_array_callable_with_receiver_owner(
                     bridge_scope,
                 })
             }
+            // `[$closure, "__invoke"]` over a compiled closure calls its descriptor.
+            EVAL_TAG_CALLABLE if method.eq_ignore_ascii_case("__invoke") => {
+                let signature = values
+                    .native_callable_signature(receiver)?
+                    .ok_or(EvalStatus::UnsupportedConstruct)?;
+                Ok(EvaluatedCallable::NativeDescriptor {
+                    callback: receiver,
+                    display_name: signature.display_name,
+                })
+            }
             _ => Err(EvalStatus::UnsupportedConstruct),
         }
     })();
@@ -521,6 +531,11 @@ fn eval_array_callable_with_receiver_owner(
             if !object.is_borrowed() && temporaries.contains(object) =>
         {
             Some(*object)
+        }
+        Ok(EvaluatedCallable::NativeDescriptor { callback, .. })
+            if !callback.is_borrowed() && temporaries.contains(callback) =>
+        {
+            Some(*callback)
         }
         _ => None,
     };

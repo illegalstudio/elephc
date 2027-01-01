@@ -27,8 +27,12 @@ pub(super) fn is_unknown_receiver_property(ctx: &LoweringContext<'_, '_>, place:
     let ExprKind::PropertyAccess { object, .. } = &place.kind else {
         return false;
     };
-    super::static_place_type(ctx, place).is_none()
-        && super::place_object_class_name(ctx, object).is_none()
+    let class = super::place_object_class_name(ctx, object);
+    // A `stdClass` property is a hash entry that can turn into the shared cell itself.
+    if class.as_deref().is_some_and(|class| class.eq_ignore_ascii_case("stdClass")) {
+        return true;
+    }
+    super::static_place_type(ctx, place).is_none() && class.is_none_or(|class| class.is_empty())
 }
 
 /// Binds `temp` to the cell of an earlier argument in `earlier` when both name the property of
@@ -176,6 +180,9 @@ fn bind_own_cell(
     span: Span,
 ) {
     let receiver = lower_expr(ctx, object);
+    let receiver = if matches!(ctx.builder.value_php_type(receiver.value).codegen_repr(), PhpType::Object(_)) {
+        ctx.box_value_as_mixed(receiver, PhpType::Mixed, Some(span))
+    } else { receiver };
     let data = ctx.intern_string(property);
     let cell = ctx.emit_value(
         Op::LoadPropRefCellOrNull,
@@ -186,6 +193,7 @@ fn bind_own_cell(
         Some(span),
     );
     ctx.bind_owned_local_ref_cell_ptr(temp, cell, PhpType::Mixed, Some(span));
+    crate::ir_lower::ownership::release_if_owned(ctx, receiver, Some(span));
 }
 
 /// Binds `temp` to the reference `$object->__get("property")` returns.

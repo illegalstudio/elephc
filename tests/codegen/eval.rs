@@ -9777,6 +9777,24 @@ echo $box->accepts($box);');
     );
 }
 
+/// An `eval()` class that adds `__toString()` to a compiled class converts in comparisons and
+/// `echo` outside `eval()`, although its object keeps the parent's class id.
+#[test]
+fn test_eval_subclass_tostring_compares_and_echoes_natively() {
+    let out = compile_and_run(
+        r#"<?php
+class PlainBase {}
+$o = eval('class AddsText extends PlainBase { public function __toString(): string { return "adds"; } } return new AddsText;');
+var_dump($o == "adds", $o != "adds", $o < "b", $o == "x", "adds" == $o, "b" > $o);
+echo $o, "|", (string) $o;
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(true)\nbool(false)\nbool(true)\nbool(false)\nbool(true)\nbool(true)\nadds|adds"
+    );
+}
+
 /// Verifies eval-declared objects without `__toString()` throw catchable PHP errors in string contexts.
 #[test]
 fn test_eval_declared_object_string_context_without_tostring_throws_error() {

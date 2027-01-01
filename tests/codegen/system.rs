@@ -4321,3 +4321,81 @@ echo count($l);
     assert_eq!(out.stdout, "0");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// An object that contains itself is reported as `JSON_ERROR_RECURSION`, as PHP does, instead
+/// of overflowing the stack. A shared object that is not a cycle still encodes twice.
+#[test]
+fn test_json_encode_reports_recursive_objects() {
+    let out = compile_and_run(r#"<?php
+$o = new stdClass; $o->list = [1, $o];
+var_dump(json_encode($o), json_last_error(), json_last_error_msg());
+echo json_encode($o, JSON_PARTIAL_OUTPUT_ON_ERROR), "\n";
+try { json_encode([$o], JSON_THROW_ON_ERROR); } catch (JsonException $e) { echo $e->getMessage(), " ", $e->getCode(), "\n"; }
+class N { public $next; }
+$n = new N; $n->next = $n;
+var_dump(json_encode($n), json_last_error());
+class J implements JsonSerializable { public $o; public function jsonSerialize(): mixed { echo json_encode([1]); return [$this->o]; } }
+$j = new J; $j->o = $j;
+var_dump(json_encode($j), json_last_error());
+$a = new stdClass; $b = new stdClass; $b->x = 1; $a->p = $b; $a->q = $b;
+echo json_encode($a), json_last_error(), "\n";
+eval('class E { public $me; }');
+$v = new E; $v->me = $v;
+var_dump(json_encode($v), json_last_error());
+"#);
+    assert_eq!(out, "bool(false)\nint(6)\nstring(18) \"Recursion detected\"\n{\"list\":[1,null]}\nRecursion detected 6\nbool(false)\nint(6)\n[1]bool(false)\nint(6)\n{\"p\":{\"x\":1},\"q\":{\"x\":1}}0\nbool(false)\nint(6)\n");
+}
+
+/// A `stdClass` held by a typed array or property keeps its properties when encoded.
+#[test]
+fn test_json_encode_stdclass_inside_typed_containers() {
+    let out = compile_and_run(r#"<?php
+$o = new stdClass;
+$o->a = 1;
+$e = new stdClass;
+echo json_encode([$o, $e]), json_encode(["k" => $o]), json_encode([[$o]]);
+class Holder { public $list; public $one; }
+$h = new Holder;
+$h->list = [$o];
+$h->one = $e;
+echo json_encode($h), json_encode([$h]);
+"#);
+    assert_eq!(
+        out,
+        r#"[{"a":1},{}]{"k":{"a":1}}[[{"a":1}]]{"list":[{"a":1}],"one":{}}[{"list":[{"a":1}],"one":{}}]"#
+    );
+}
+
+/// Verifies that `jsonSerialize()` encoding its own object fails as recursion, and that a
+/// Throwable leaving an encoding does not leave the object marked as being encoded.
+#[test]
+fn test_json_encode_recursion_through_json_serialize() {
+    let out = compile_and_run(
+        r#"<?php
+class A implements JsonSerializable {
+    public function jsonSerialize(): mixed { return ["inner" => json_encode($this), "error" => json_last_error()]; }
+}
+echo json_encode(new A), json_last_error(), "\n";
+class C implements JsonSerializable {
+    public int $n = 0;
+    public function jsonSerialize(): mixed { if ($this->n++ == 0) throw new Exception("x"); return $this->n; }
+}
+$c = new C;
+try { json_encode([$c]); } catch (Exception $e) { echo "caught "; }
+echo json_encode([$c]), json_last_error(), "\n";
+class D implements JsonSerializable {
+    public function jsonSerialize(): mixed {
+        $o = new stdClass;
+        $o->o = $o;
+        try { json_encode($o, JSON_THROW_ON_ERROR); } catch (JsonException $e) {}
+        return json_encode($o, JSON_PARTIAL_OUTPUT_ON_ERROR);
+    }
+}
+echo json_encode(new D), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "{\"inner\":false,\"error\":6}0\ncaught [2]0\n\"{\\\"o\\\":null}\"\n"
+    );
+}

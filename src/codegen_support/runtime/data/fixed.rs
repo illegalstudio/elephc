@@ -1009,6 +1009,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_json_active_flags", 8, target));
     out.push_str(&comm_directive("_json_active_depth", 8, target));
     out.push_str(&comm_directive("_json_indent_depth", 8, target));
+    out.push_str(&comm_directive("_json_active_object", 8, target));
     out.push_str(&comm_directive("_json_depth_limit", 8, target));
     out.push_str(&comm_directive("_json_validate_idx", 8, target));
     out.push_str(&comm_directive("_json_validate_ptr", 8, target));
@@ -1117,7 +1118,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _buffer_bounds_msg\n_buffer_bounds_msg:\n    .ascii \"Fatal error: buffer index out of bounds\\n\"\n");
     out.push_str(".globl _buffer_uaf_msg\n_buffer_uaf_msg:\n    .ascii \"Fatal error: use of buffer after buffer_free()\\n\"\n");
     out.push_str(".globl _buffer_registry_exhausted_msg\n_buffer_registry_exhausted_msg:\n    .ascii \"Fatal error: buffer registry exhausted\\n\"\n");
-    out.push_str(".globl _closure_bind_unsupported_msg\n_closure_bind_unsupported_msg:\n    .ascii \"Fatal error: Closure::bind requires a closure that captures only $this\\n\"\n");
+    out.push_str(".globl _closure_bind_unsupported_msg\n_closure_bind_unsupported_msg:\n    .ascii \"Fatal error: Closure::bind cannot rebind this closure\\n\"\n");
     out.push_str(".globl _iterable_unsupported_kind_msg\n_iterable_unsupported_kind_msg:\n    .ascii \"Fatal error: foreach over iterable with unsupported kind\\n\"\n");
     out.push_str(".globl _unmanaged_reference_escape_msg\n_unmanaged_reference_escape_msg:\n    .ascii \"Escaping a borrowed boxed array_walk() element reference is not supported\"\n");
     out.push_str(".globl _borrowed_reference_return_msg\n_borrowed_reference_return_msg:\n    .ascii \"Cannot return a reference to storage that has no independent reference cell\"\n");
@@ -2082,6 +2083,7 @@ pub(crate) fn emit_runtime_data_fixed(
     // right after the indentation and clears the flag, so nested lines never inherit it.
     out.push_str(".globl _vd_amp\n_vd_amp:\n    .ascii \"&\"\n");
     out.push_str(&comm_directive("_vd_ref_prefix", 8, target));
+    out.push_str(&comm_directive("_vd_view_rows", 8, target));
     // debug_zval_dump() annotations, written by `runtime::io::debug_zval`: ` refcount(` opens a
     // count, ` interned {\n` ends an uncounted header (its first 9 bytes annotate a string),
     // ` packed` marks an indexed array, `){\n` closes a count and opens a body (its first byte

@@ -434,6 +434,7 @@ pub(super) fn check_nested_array_assign(
     };
 
     super::static_properties::promote_static_nested_write_root(checker, target, span)?;
+    super::properties::promote_property_nested_write_root(checker, target, span, env)?;
     let arr_ty = checker.infer_nested_write_parent_with_effects(array, env)?;
     checker.infer_type_with_assignment_effects(index, env)?;
     if !nested_write_parent_can_promote(&arr_ty, array)

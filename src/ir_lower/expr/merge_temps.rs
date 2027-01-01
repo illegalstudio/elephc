@@ -480,8 +480,11 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
         ExprKind::PropertyAccess { object, property } => {
             nullable_pointer_property_type(ctx, object, property)
                 .or_else(|| property_access_expr_type_for_ir(ctx, object, property))
+                // A receiver with no known class reads a boxed value.
                 .unwrap_or(PhpType::Mixed)
         }
+        ExprKind::DynamicPropertyAccess { .. }
+        | ExprKind::NullsafeDynamicPropertyAccess { .. } => PhpType::Mixed,
         // A static property holding one raw word is resolved here: a `?ptr<T>` keeps its null
         // member through the merge, and a `buffer<T>` or `ptr<T>` keeps its handle or address
         // instead of the syntactic `int`. Any other static read is typed from its declaration,
@@ -515,7 +518,6 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
         // dynamic `new` object into an integer slot which crashed the read back, and typed
         // an array-returning pipe as an integer the consuming builtin refused (#1501).
         ExprKind::ExprCall { .. }
-        | ExprKind::DynamicPropertyAccess { .. }
         | ExprKind::NewDynamic { .. }
         | ExprKind::Pipe { .. } => PhpType::Mixed,
         // A literal is typed by the context-aware literal typer, the element storage its own

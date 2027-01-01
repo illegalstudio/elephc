@@ -250,6 +250,10 @@ $add = $a->reader();              // reusing Box from above (returns $this->valu
 echo $add->call($b);              // 99 — bound to $b for this one call
 ```
 
+`call()`, `bind()` and `bindTo()` accept closures with `use (...)` variables and closures that
+never mention `$this`; the rebound copy owns its own captures. A `static` closure bound to an
+object is copied, where PHP warns and returns `null`.
+
 A closure defined outside any class may also reference `$this` and be bound
 later — the canonical "scope-stealing" accessor:
 
@@ -463,10 +467,12 @@ function visits() {
 echo visits(), visits(), visits(); // 123
 ```
 
-A static that its function uses as a reference is stored as a boxed `mixed` value. These uses
-are rejected at compile time:
+A static that its function uses as a reference is stored as a boxed `mixed` value. Passing a
+static to a function's `int &$x`, `float &$x`, `string &$x` or `bool &$x` parameter does not by
+itself make it one: the callee writes the static in place. These uses are rejected at compile time:
 
-- passing it to a by-reference parameter with a raw scalar type such as `int &$x` or `?int &$x`
+- passing a static that is stored boxed to a by-reference parameter with a raw scalar type, and
+  any static to a `?int &$x` parameter
   (see [Pass by reference](#pass-by-reference));
 - rebinding its name to raw typed storage (`$n = &$object->typedProperty`, or to a typed
   by-reference parameter); use another name for that reference;

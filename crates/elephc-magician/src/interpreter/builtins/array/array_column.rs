@@ -62,19 +62,24 @@ pub(in crate::interpreter) fn eval_array_column_result(
     for position in 0..len {
         let row_key = values.array_iter_key(array, position)?;
         let row = values.array_get(array, row_key)?;
-        if !matches!(values.type_tag(row)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
-            continue;
+        values.release(row_key)?;
+        let mut present = false;
+        if matches!(values.type_tag(row)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
+            let exists = values.array_key_exists(column_key, row)?;
+            present = values.truthy(exists)?;
+            values.release(exists)?;
         }
-        let exists = values.array_key_exists(column_key, row)?;
-        if !values.truthy(exists)? {
-            continue;
+        if present {
+            let column = values.array_get(row, column_key)?;
+            let target_key = values.int(output_index)?;
+            output_index = output_index
+                .checked_add(1)
+                .ok_or(EvalStatus::RuntimeFatal)?;
+            result = values.array_set(result, target_key, column)?;
+            values.release(target_key)?;
+            values.release(column)?;
         }
-        let column = values.array_get(row, column_key)?;
-        let target_key = values.int(output_index)?;
-        output_index = output_index
-            .checked_add(1)
-            .ok_or(EvalStatus::RuntimeFatal)?;
-        result = values.array_set(result, target_key, column)?;
+        values.release(row)?;
     }
     Ok(result)
 }

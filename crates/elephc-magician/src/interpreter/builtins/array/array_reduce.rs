@@ -93,11 +93,30 @@ fn eval_array_reduce_result_from_scope(
     callback.with_values(context, values, |callback, context, values| {
         let len = values.array_len(array)?;
         let mut carry = initial;
+        // The initial carry belongs to the caller; every later one is a callback result.
+        let mut owns_carry = false;
         for position in 0..len {
             let key = values.array_iter_key(array, position)?;
-            let value = values.array_get(array, key)?;
-            carry =
-                eval_evaluated_callable_with_values(&callback, vec![carry, value], context, values)?;
+            let value = values.array_get(array, key);
+            values.release(key)?;
+            let value = value?;
+            let next =
+                eval_evaluated_callable_with_values(&callback, vec![carry, value], context, values);
+            eval_release_value(context, values, value)?;
+            let next = match next {
+                Ok(next) => next,
+                Err(status) => {
+                    if owns_carry {
+                        eval_release_value(context, values, carry)?;
+                    }
+                    return Err(status);
+                }
+            };
+            if owns_carry {
+                eval_release_value(context, values, carry)?;
+            }
+            carry = next;
+            owns_carry = true;
         }
         Ok(carry)
     })

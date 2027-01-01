@@ -968,3 +968,31 @@ var_dump($object->x, $object->log);
     );
     assert_eq!(out, "int(42)\narray(0) {\n}\n");
 }
+
+/// A `__toString()` object compares against a string as that string, in equality and ordering,
+/// whether its type is known or only held in `mixed`.
+#[test]
+fn test_stringable_object_compares_with_strings() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Label {
+    public function __construct(private string $text = "b") {}
+    public function __toString(): string { return $this->text; }
+}
+class Plain {}
+function boxed(mixed $value): mixed { return $value; }
+function run() {
+    $o = new Label();
+    $s = "c";
+    echo (int)($o == "b"), (int)("b" == $o), (int)($o != "c"), (int)(boxed($o) == boxed("b"));
+    echo (int)($o < $s), (int)($o > "a"), $o <=> "b", (int)("a" <= $o), (int)(new Label < "a");
+    echo (int)(boxed($o) < "c"), boxed($o) <=> "a", (int)("a" < boxed($o)), (int)in_array("b", [$o]);
+    echo (int)(boxed(new Plain()) == boxed("b")), "\n";
+}
+run();
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "11111101011110\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

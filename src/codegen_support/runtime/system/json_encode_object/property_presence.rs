@@ -1,5 +1,5 @@
 //! Purpose:
-//! Omits uninitialized and removed properties before the JSON encoder writes their keys.
+//! Omits uninitialized and unset() properties before the JSON encoder writes their keys.
 //!
 //! Called from:
 //! - The native JSON object property walker on AArch64 and x86_64.
@@ -19,9 +19,6 @@ pub(super) fn emit_skip_uninitialized(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("ldr x17, [sp, #56]");                          // inspect the descriptor before writing a key
-            emitter.instruction(&format!("tbnz x17, #{}, __rt_json_obj_read_marker", JSON_DECLARED_PROPERTY_FLAG.trailing_zeros())); // a typed property may never have been initialized
-            emitter.instruction(&format!("tbz x17, #{}, __rt_json_obj_property_present", JSON_REFERENCE_PROPERTY_FLAG.trailing_zeros())); // an untyped inline slot retains its ordinary value representation
-            emitter.label("__rt_json_obj_read_marker");
             emitter.instruction("ldr x9, [sp]");                                // recover the object whose property is being encoded
             emitter.instruction("ldr x10, [sp, #48]");                          // recover the physical property slot index
             emitter.instruction("add x9, x9, x10, lsl #4");                     // advance over the preceding two-word property slots
@@ -40,8 +37,6 @@ pub(super) fn emit_skip_uninitialized(emitter: &mut Emitter) {
         }
         Arch::X86_64 => {
             emitter.instruction("mov r9, QWORD PTR [rbp - 64]");                // inspect the descriptor before writing a key
-            emitter.instruction(&format!("test r9, {}", JSON_DECLARED_PROPERTY_FLAG | JSON_REFERENCE_PROPERTY_FLAG)); // a typed property or a cell may carry the marker
-            emitter.instruction("jz __rt_json_obj_property_present_x");         // an untyped inline slot retains its value representation
             emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // recover the object whose property is being encoded
             emitter.instruction("mov r11, QWORD PTR [rbp - 56]");               // recover the physical property slot index
             emitter.instruction("shl r11, 4");                                  // advance over the preceding two-word property slots

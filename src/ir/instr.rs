@@ -321,6 +321,9 @@ pub enum Immediate {
     ClosureBindScope(Option<u32>),
     /// The third operand supplies an object scope, with an optional declared base class.
     ClosureBindObjectScope(Option<u32>),
+    /// `Closure::call()`: like `ClosureBindObjectScope`, keeping the closure's own entry when no
+    /// scoped one applies.
+    ClosureCallScope(Option<u32>),
     EnumCaseRef {
         enum_id: u32,
         case_id: u32,

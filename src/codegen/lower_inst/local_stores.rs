@@ -413,6 +413,42 @@ pub(super) fn lower_bind_ref_cell_ptr(ctx: &mut FunctionContext<'_>, inst: &Inst
     Ok(())
 }
 
+/// Branches to `found` when the address in the integer result register is the storage of a static
+/// property or `static` local, which lives as long as the program and so needs no cell owner.
+fn branch_if_static_storage(ctx: &mut FunctionContext<'_>, found: &str) {
+    let locals = ctx.data.request_static_storage_table();
+    for table in [locals, "_static_property_storage_table"] {
+        let scan = ctx.next_label("reference_return_static_scan");
+        let done = ctx.next_label("reference_return_static_done");
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                abi::emit_symbol_address(ctx.emitter, "x9", table);
+                ctx.emitter.instruction("ldr x10, [x9], #8");                   // read the number of static slots in this unit
+                ctx.emitter.label(&scan);
+                ctx.emitter.instruction(&format!("cbz x10, {}", done));         // stop when every static slot was compared
+                ctx.emitter.instruction("ldr x11, [x9], #8");                   // load the next static slot address
+                ctx.emitter.instruction("sub x10, x10, #1");                    // count the slot as compared
+                ctx.emitter.instruction("cmp x0, x11");                         // is the returned reference this static slot?
+                ctx.emitter.instruction(&format!("b.eq {}", found));            // permanent storage may be returned without a lease
+                ctx.emitter.instruction(&format!("b {}", scan));                // continue with the remaining slots
+            }
+            Arch::X86_64 => {
+                abi::emit_symbol_address(ctx.emitter, "r10", table);
+                ctx.emitter.instruction("mov r11, QWORD PTR [r10]");            // read the number of static slots in this unit
+                ctx.emitter.label(&scan);
+                ctx.emitter.instruction("test r11, r11");                       // stop when every static slot was compared
+                ctx.emitter.instruction(&format!("jz {}", done));               // the address is not static storage
+                ctx.emitter.instruction("add r10, 8");                          // advance to the next static slot address
+                ctx.emitter.instruction("dec r11");                             // count the slot as compared
+                ctx.emitter.instruction("cmp rax, QWORD PTR [r10]");            // is the returned reference this static slot?
+                ctx.emitter.instruction(&format!("je {}", found));              // permanent storage may be returned without a lease
+                ctx.emitter.instruction(&format!("jmp {}", scan));              // continue with the remaining slots
+            }
+        }
+        ctx.emitter.label(&done);
+    }
+}
+
 /// Snapshots the returned cell address and replaces only this return site's previous managed lease.
 ///
 /// The instruction produces TWO distinct things, and keeping them apart is the whole point:
@@ -454,6 +490,8 @@ pub(super) fn lower_acquire_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instr
     ctx.load_value_to_reg(captured, abi::int_result_reg(ctx.emitter))?;
     abi::emit_call_label(ctx.emitter, "__rt_reference_cell_is_unmanaged_borrow");
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &borrowed);
+    ctx.load_value_to_reg(captured, abi::int_result_reg(ctx.emitter))?;
+    branch_if_static_storage(ctx, &borrowed);
     abi::emit_call_label(ctx.emitter, "__rt_borrowed_reference_return_error");
     ctx.emitter.label(&borrowed);
     // An active element borrow owns no cell, so this frame leases nothing for it.
@@ -1035,7 +1073,13 @@ pub(in crate::codegen) fn publish_current_ref_cell_value(
         if target_ty == PhpType::Str {
             abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
         } else {
-            abi::emit_decref_preserving_exception(ctx.emitter, &target_ty);
+            // The occupant may still have the other container layout: a by-reference foreach
+            // rebuilds a list as a hash before publishing it, so release by heap kind.
+            let release_ty = match target_ty {
+                PhpType::Array(_) | PhpType::AssocArray { .. } => PhpType::Iterable,
+                _ => target_ty.clone(),
+            };
+            abi::emit_decref_preserving_exception(ctx.emitter, &release_ty);
             abi::emit_branch_if_int_result_nonzero(ctx.emitter, "__rt_throw_current");
         }
         if let Some(published) = published { ctx.emitter.label(&published); }

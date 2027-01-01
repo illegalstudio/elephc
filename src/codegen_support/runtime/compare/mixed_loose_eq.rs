@@ -244,6 +244,20 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     // -- PHP converts an object to the integer 1 when compared with a number --
     emitter.label("__rt_mle_object_vs_number_right");
     emitter.instruction("ldr x10, [sp, #48]");                                  // reload the right runtime tag
+    emitter.instruction("cmp x10, #1");                                         // is the right operand a string?
+    emitter.instruction("b.ne __rt_mle_object_number_right");                   // only strings ask for __toString
+    emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left tag
+    emitter.instruction("cmp x9, #6");                                          // is the left operand a real object?
+    emitter.instruction("b.ne __rt_mle_false");                                 // callables never equal a string
+    emitter.instruction("ldr x0, [sp, #32]");                                   // x0 = object pointer
+    emitter.instruction("bl __rt_object_stringable");                           // does it have __toString?
+    emitter.instruction("cbz x0, __rt_mle_false");                              // an ordinary object never equals a string
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the boxed object
+    emitter.instruction("bl __rt_mixed_cast_string");                           // x1/x2 = owned __toString result
+    emitter.instruction("str x1, [sp, #72]");                                   // keep the owned string for its release
+    emitter.instruction("ldp x3, x4, [sp, #56]");                               // load the right string
+    emitter.instruction("b __rt_mle_object_string");                            // compare the two strings
+    emitter.label("__rt_mle_object_number_right");
     emitter.instruction("cmp x10, #0");                                         // is the right operand an int?
     emitter.instruction("b.eq __rt_mle_object_one_right");                      // compare the number against 1
     emitter.instruction("cmp x10, #2");                                         // is the right operand a float?
@@ -255,6 +269,26 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
 
     emitter.label("__rt_mle_object_vs_number_left");
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left runtime tag
+    emitter.instruction("cmp x9, #1");                                          // is the left operand a string?
+    emitter.instruction("b.ne __rt_mle_object_number_left");                    // only strings ask for __toString
+    emitter.instruction("ldr x10, [sp, #48]");                                  // reload the right tag
+    emitter.instruction("cmp x10, #6");                                         // is the right operand a real object?
+    emitter.instruction("b.ne __rt_mle_false");                                 // callables never equal a string
+    emitter.instruction("ldr x0, [sp, #56]");                                   // x0 = object pointer
+    emitter.instruction("bl __rt_object_stringable");                           // does it have __toString?
+    emitter.instruction("cbz x0, __rt_mle_false");                              // an ordinary object never equals a string
+    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the boxed object
+    emitter.instruction("bl __rt_mixed_cast_string");                           // x1/x2 = owned __toString result
+    emitter.instruction("str x1, [sp, #72]");                                   // keep the owned string for its release
+    emitter.instruction("ldp x3, x4, [sp, #32]");                               // load the left string
+    emitter.label("__rt_mle_object_string");
+    emitter.instruction("bl __rt_str_loose_eq");                                // apply PHP's string equality
+    emitter.instruction("str x0, [sp, #80]");                                   // keep the result across the release
+    emitter.instruction("ldr x0, [sp, #72]");                                   // x0 = owned string
+    emitter.instruction("bl __rt_heap_free_safe");                              // release the converted string
+    emitter.instruction("ldr x0, [sp, #80]");                                   // return the equality
+    emitter.instruction("b __rt_mle_done");                                     // leave the comparison
+    emitter.label("__rt_mle_object_number_left");
     emitter.instruction("cmp x9, #0");                                          // is the left operand an int?
     emitter.instruction("b.eq __rt_mle_object_one_left");                       // compare the number against 1
     emitter.instruction("cmp x9, #2");                                          // is the left operand a float?
@@ -589,6 +623,23 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     // -- PHP converts an object to the integer 1 when compared with a number --
     emitter.label("__rt_mle_object_vs_number_right");
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the right runtime tag
+    emitter.instruction("cmp r11, 1");                                          // is the right operand a string?
+    emitter.instruction("jne __rt_mle_object_number_right");                    // only strings ask for __toString
+    emitter.instruction("cmp QWORD PTR [rbp - 32], 6");                         // is the left operand a real object?
+    emitter.instruction("jne __rt_mle_false");                                  // callables never equal a string
+    emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // rax = object pointer
+    emitter.instruction("call __rt_object_stringable");                         // does it have __toString?
+    emitter.instruction("test rax, rax");                                       // is the object Stringable?
+    emitter.instruction("jz __rt_mle_false");                                   // an ordinary object never equals a string
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the boxed object
+    emitter.instruction("call __rt_mixed_cast_string");                         // rax/rdx = owned __toString result
+    emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // keep the owned string for its release
+    emitter.instruction("mov rsi, rdx");                                        // converted string length
+    emitter.instruction("mov rdi, rax");                                        // converted string pointer
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // right string pointer
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 72]");                       // right string length
+    emitter.instruction("jmp __rt_mle_object_string");                          // compare the two strings
+    emitter.label("__rt_mle_object_number_right");
     emitter.instruction("cmp r11, 0");                                          // is the right operand an int?
     emitter.instruction("je __rt_mle_object_one_right");                        // compare the number against 1
     emitter.instruction("cmp r11, 2");                                          // is the right operand a float?
@@ -600,6 +651,29 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
 
     emitter.label("__rt_mle_object_vs_number_left");
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the left runtime tag
+    emitter.instruction("cmp r10, 1");                                          // is the left operand a string?
+    emitter.instruction("jne __rt_mle_object_number_left");                     // only strings ask for __toString
+    emitter.instruction("cmp QWORD PTR [rbp - 56], 6");                         // is the right operand a real object?
+    emitter.instruction("jne __rt_mle_false");                                  // callables never equal a string
+    emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // rax = object pointer
+    emitter.instruction("call __rt_object_stringable");                         // does it have __toString?
+    emitter.instruction("test rax, rax");                                       // is the object Stringable?
+    emitter.instruction("jz __rt_mle_false");                                   // an ordinary object never equals a string
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed object
+    emitter.instruction("call __rt_mixed_cast_string");                         // rax/rdx = owned __toString result
+    emitter.instruction("mov QWORD PTR [rbp - 80], rax");                       // keep the owned string for its release
+    emitter.instruction("mov rsi, rdx");                                        // converted string length
+    emitter.instruction("mov rdi, rax");                                        // converted string pointer
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // left string pointer
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 48]");                       // left string length
+    emitter.label("__rt_mle_object_string");
+    emitter.instruction("call __rt_str_loose_eq");                              // apply PHP's string equality
+    emitter.instruction("mov QWORD PTR [rbp - 88], rax");                       // keep the result across the release
+    emitter.instruction("mov rax, QWORD PTR [rbp - 80]");                       // rax = owned string
+    emitter.instruction("call __rt_heap_free_safe");                            // release the converted string
+    emitter.instruction("mov rax, QWORD PTR [rbp - 88]");                       // return the equality
+    emitter.instruction("jmp __rt_mle_done");                                   // leave the comparison
+    emitter.label("__rt_mle_object_number_left");
     emitter.instruction("cmp r10, 0");                                          // is the left operand an int?
     emitter.instruction("je __rt_mle_object_one_left");                         // compare the number against 1
     emitter.instruction("cmp r10, 2");                                          // is the left operand a float?

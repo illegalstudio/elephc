@@ -154,6 +154,11 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // The handler epilogue does so inside the request; this is the backstop for the paths that
     // skip it.
     abi::emit_call_label(emitter, "__rt_tick_release");
+    if module.required_runtime_features.eval_bridge {
+        // Static values of contexts kept for escaped instances die with the request.
+        let entry = emitter.target.extern_symbol("__elephc_eval_program_shutdown");
+        abi::emit_call_label(emitter, &entry);
+    }
     emitter.comment("collect the previous request's cycles so their destructors run");
     abi::emit_call_label(emitter, "__rt_gc_collect_cycles_explicit");
 
@@ -533,6 +538,7 @@ fn emit_transient_pointer_reset(emitter: &mut Emitter) {
         "_json_active_flags",
         "_json_active_depth",
         "_json_indent_depth",
+        "_json_active_object",
         "_json_validate_idx",
         "_json_validate_ptr",
         "_json_validate_len",

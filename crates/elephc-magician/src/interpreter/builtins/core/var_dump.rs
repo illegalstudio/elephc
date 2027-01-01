@@ -143,7 +143,10 @@ fn eval_var_dump_append_resource(
     let id = values.cast_int(value)?;
     eval_var_dump_append_prefix(depth, is_reference, output);
     output.extend_from_slice(b"resource(");
-    output.extend_from_slice(&values.string_bytes(id)?);
+    let digits = values.string_bytes(id);
+    let released = values.release(id);
+    output.extend_from_slice(&digits?);
+    released?;
     output.extend_from_slice(b") of type (");
     output.extend_from_slice(type_name.as_bytes());
     output.extend_from_slice(b")\n");

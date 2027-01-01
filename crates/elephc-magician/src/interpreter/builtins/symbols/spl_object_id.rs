@@ -65,7 +65,8 @@ pub(in crate::interpreter) fn eval_spl_object_identity_result(
     object: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    if values.type_tag(object)? != EVAL_TAG_OBJECT {
+    // A compiled closure arrives as a callable descriptor, which carries its own handle.
+    if !matches!(values.type_tag(object)?, EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE) {
         return Err(EvalStatus::RuntimeFatal);
     }
     let handle = values.php_object_handle(object)?;

@@ -26,12 +26,17 @@ pub(in crate::interpreter) fn eval_builtin_str_split(
     match args {
         [value] => {
             let value = eval_expr(value, context, scope, values)?;
-            eval_str_split_result(value, None, values)
+            let result = eval_str_split_result(value, None, values);
+            release_expr_result(value, context, values)?;
+            result
         }
         [value, length] => {
             let value = eval_expr(value, context, scope, values)?;
             let length = eval_expr(length, context, scope, values)?;
-            eval_str_split_result(value, Some(length), values)
+            let result = eval_str_split_result(value, Some(length), values);
+            release_expr_result(value, context, values)?;
+            release_expr_result(length, context, values)?;
+            result
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }
@@ -58,6 +63,8 @@ pub(in crate::interpreter) fn eval_str_split_result(
         let key = values.int(index)?;
         let value = values.string_bytes_value(chunk)?;
         result = values.array_set(result, key, value)?;
+        values.release(key)?;
+        values.release(value)?;
     }
     Ok(result)
 }

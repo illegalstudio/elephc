@@ -37,6 +37,8 @@ mod codegen {
     mod strings;
     mod ctype_php_src;
     mod arrays;
+    mod spread_traversable;
+    mod array_callback_coercion;
     mod math;
     mod types;
     mod list_hash_param_binding;

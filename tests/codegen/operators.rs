@@ -2175,3 +2175,39 @@ echo "\n";
         "1 false,false\n-1 true,true\n0 false,true\n-1 true,true\n-1 true,true\n0 false,true\n0 false,true\n-112\n-1|1|1|-1|0|0|2|\n"
     );
 }
+
+/// Verifies that a compound assignment reads its target after the right-hand side ran, so what a
+/// call appended to the same global, property, static property or element is kept.
+#[test]
+fn test_compound_assignment_keeps_writes_made_by_its_right_side() {
+    let out = compile_and_run(
+        r#"<?php
+$log = "a";
+$n = 1;
+$map = ["k" => "a"];
+function add() { global $log, $map; $log .= "F"; $map["k"] .= "F"; return "r"; }
+function bump() { global $n; $n += 10; return 1; }
+$log .= add(); echo $log, " ";
+$n += bump(); echo $n, " ";
+$log = "a"; $map["k"] = "a"; $map["k"] .= add(); echo $map["k"], " ";
+function inside() { global $log; $log = "a"; $log .= add(); echo $log, " "; echo $log . add(), "\n"; }
+inside();
+class Box {
+    public string $p = "a";
+    public static string $s = "a";
+    public array $m = ["k" => "a"];
+    function touch(): string { $this->p .= "F"; self::$s .= "F"; $this->m["k"] .= "F"; return "r"; }
+    function run(): void {
+        $this->p .= $this->touch(); echo $this->p, " ";
+        self::$s = "a"; self::$s .= $this->touch(); echo self::$s, " ";
+        $this->m["k"] = "a"; $this->m["k"] .= $this->touch(); echo $this->m["k"], " ";
+        $this->p = "a"; echo $this->p .= $this->touch(), "\n";
+    }
+}
+(new Box)->run();
+function locals() { $y = "a"; $y .= ($y = "b"); $i = 1; echo $y, " ", $i + $i++, "\n"; }
+locals();
+"#,
+    );
+    assert_eq!(out, "aFr 12 aFr aFr aFrFr\naFr aFr aFr aFr\nbb 3\n");
+}

@@ -500,7 +500,9 @@ pub unsafe extern "C" fn __elephc_eval_context_free(ctx: *mut ElephcEvalContext)
     // live across every destructor callback.
     let mut context = unsafe { Box::from_raw(ctx) };
     let mut thrown = context.take_pending_throw();
-    loop {
+    // An escaped instance still reads this context's statics and constants, so they stay until
+    // the last instance dies or the program ends.
+    while !context.has_dynamic_instances() {
         let cells = context.take_persistent_cell_owners();
         if cells.is_empty() {
             break;
@@ -525,6 +527,7 @@ pub unsafe extern "C" fn __elephc_eval_context_free(ctx: *mut ElephcEvalContext)
             thrown = Some(pending);
         }
     }
+    context.keep_for_instances();
     if context.has_abi_owners() || crate::context::pcntl_runtime::defer_context_free(ctx) {
         context.end_teardown();
         let _ = Box::into_raw(context);
@@ -532,6 +535,41 @@ pub unsafe extern "C" fn __elephc_eval_context_free(ctx: *mut ElephcEvalContext)
         drop_eval_context_box(context);
     }
     thrown.map_or(ptr::null_mut(), crate::value::RuntimeCellHandle::as_ptr)
+}
+
+/// Releases the persistent values of every context still kept for escaped instances.
+///
+/// PHP destroys static variables and properties when the script ends, so their destructors run
+/// there rather than when the declaring function returned.
+///
+/// # Safety
+/// Only the program or request epilogue may call this, on the thread that ran the script.
+#[export_name = "__elephc_eval_program_shutdown_v2"]
+pub unsafe extern "C" fn __elephc_eval_program_shutdown() -> *mut crate::value::RuntimeCell {
+    let mut thrown: Option<crate::value::RuntimeCellHandle> = None;
+    for ctx in crate::context::live_native_contexts() {
+        // A release below can retire another kept context, so liveness is read again each time.
+        if !crate::context::live_native_contexts().contains(&ctx) {
+            continue;
+        }
+        let Some(context) = (unsafe { ctx.as_mut() }) else {
+            continue;
+        };
+        if !context.is_kept_for_instances() || context.teardown_active() {
+            continue;
+        }
+        // No borrow of the context may live across the releases, which can free it.
+        let cells = context.take_persistent_cell_owners();
+        #[cfg(not(test))]
+        {
+            thrown = crate::runtime_hooks::release::release_native_cells(cells, thrown);
+        }
+        #[cfg(test)]
+        {
+            let _ = cells;
+        }
+    }
+    thrown.take().map_or(ptr::null_mut(), crate::value::RuntimeCellHandle::as_ptr)
 }
 
 /// Unregisters every process-global callback into one context, then drops it immediately.

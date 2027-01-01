@@ -61,11 +61,12 @@ pub(in crate::interpreter) fn eval_array_unique_result(
         let key = values.array_iter_key(array, position)?;
         let value = values.array_get(array, key)?;
         let unique_key = values.string_bytes(value)?;
-        if seen.iter().any(|seen_key| seen_key == &unique_key) {
-            continue;
+        if !seen.iter().any(|seen_key| seen_key == &unique_key) {
+            seen.push(unique_key);
+            result = values.array_set(result, key, value)?;
         }
-        seen.push(unique_key);
-        result = values.array_set(result, key, value)?;
+        values.release(value)?;
+        values.release(key)?;
     }
     Ok(result)
 }

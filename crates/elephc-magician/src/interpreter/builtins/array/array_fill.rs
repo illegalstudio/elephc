@@ -74,6 +74,7 @@ pub(in crate::interpreter) fn eval_array_fill_result(
         let key = start.checked_add(offset).ok_or(EvalStatus::RuntimeFatal)?;
         let key = values.int(key)?;
         result = values.array_set(result, key, value)?;
+        values.release(key)?;
     }
     Ok(result)
 }

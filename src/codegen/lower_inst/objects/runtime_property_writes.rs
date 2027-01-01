@@ -2370,7 +2370,14 @@ fn lower_runtime_mixed_prop_unset(
     inst: &Instruction,
 ) -> Result<()> {
     ensure_runtime_dynamic_property_name(ctx, property_value, inst)?;
-    let candidates = declared_mixed_property_unset_candidates(ctx, inst)?;
+    let mut candidates = declared_mixed_property_unset_candidates(ctx, inst)?;
+    // A literal name can only match its own declarations, so another property's slot never
+    // adds an arm, or a refusal, to this removal.
+    if let Some(literal) = const_string_operand(ctx, property_value)? {
+        candidates.retain(|candidate| {
+            candidate.property.as_deref().is_none_or(|property| property == literal)
+        });
+    }
     let done_label = ctx.next_label("mixed_dyn_prop_unset_done");
     let miss_label = ctx.next_label("mixed_dyn_prop_unset_miss");
     let stdclass_label = ctx.next_label("mixed_dyn_prop_unset_stdclass");

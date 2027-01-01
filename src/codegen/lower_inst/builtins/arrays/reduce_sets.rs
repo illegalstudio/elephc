@@ -179,13 +179,17 @@ pub(crate) fn lower_array_merge(ctx: &mut FunctionContext<'_>, inst: &Instructio
     let second = expect_operand(inst, 1)?;
     let first_ty = ctx.value_php_type(first)?.codegen_repr();
     let second_ty = ctx.value_php_type(second)?.codegen_repr();
-    if matches!(
-        first_ty,
-        PhpType::Mixed | PhpType::Union(_) | PhpType::AssocArray { .. }
-    ) || matches!(
-        second_ty,
-        PhpType::Mixed | PhpType::Union(_) | PhpType::AssocArray { .. }
-    ) {
+    // A boxed result also covers two lists whose element slots differ.
+    if inst.result_php_type.codegen_repr() == PhpType::Mixed
+        || matches!(
+            first_ty,
+            PhpType::Mixed | PhpType::Union(_) | PhpType::AssocArray { .. }
+        )
+        || matches!(
+            second_ty,
+            PhpType::Mixed | PhpType::Union(_) | PhpType::AssocArray { .. }
+        )
+    {
         return super::boxed_merge::lower_boxed_array_merge(ctx, inst, first, second);
     }
     let elem_ty = compatible_eight_byte_indexed_array_element_type(

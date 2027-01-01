@@ -906,3 +906,44 @@ echo "ok\n";
         "object(A)#1 (3) {\n  [\"d\"]=>\n  NULL\n  [\"e\"]=>\n  NULL\n  [\"f\"]=>\n  int(1)\n}\nok\n"
     );
 }
+
+/// Verifies that `var_export()` reports an object that contains itself and writes NULL there.
+#[test]
+fn test_var_export_self_containing_object() {
+    let out = compile_and_run(
+        r#"<?php
+$o = new stdClass;
+$o->a = 1;
+$o->self = $o;
+ob_start();
+var_export($o);
+$text = ob_get_clean();
+echo str_contains($text, "var_export does not handle circular references") ? "warned\n" : "silent\n";
+echo substr($text, strpos($text, "(object)"));
+"#,
+    );
+    assert_eq!(out, "warned\n(object) array(\n   'a' => 1,\n   'self' => NULL,\n)");
+}
+
+/// The circular-reference report is an `E_WARNING`, and a handler that throws from it leaves no
+/// object marked as still being exported.
+#[test]
+fn test_var_export_circular_warning_category_and_throwing_handler() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function (int $level, string $message) { echo "[$level] $message\n"; return true; }, E_WARNING);
+$o = new stdClass; $o->self = $o;
+var_export($o); echo "\n";
+restore_error_handler();
+set_error_handler(function (int $level, string $message) { throw new Exception($message); });
+$p = new stdClass; $p->a = 1; $p->self = $p;
+try { var_export($p, true); } catch (Exception $e) { echo "caught\n"; }
+unset($p->self);
+var_export($p);
+"#,
+    );
+    assert_eq!(
+        out,
+        "[2] var_export does not handle circular references\n(object) array(\n   'self' => NULL,\n)\ncaught\n(object) array(\n   'a' => 1,\n)"
+    );
+}

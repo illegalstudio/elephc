@@ -8,7 +8,7 @@
 //! - Fixtures compile PHP to native code, enter the eval bridge, and execute
 //!   closure callable paths through elephc-magician.
 
-use crate::support::{compile_and_run, compile_and_run_capture};
+use crate::support::{compile_and_run, compile_and_run_capture, compile_and_run_with_heap_debug};
 
 /// Verifies eval closure literals dispatch through direct calls and call_user_func_array.
 #[test]
@@ -340,4 +340,51 @@ echo $fn->__invoke($fourth, 9) . ":" . gettype($fourth) . ":" . $fourth;');
         out.stdout,
         "C:5:integer:5|9:integer:9|13:integer:13|17:integer:17"
     );
+}
+
+/// A closure compiled outside `eval()` is a `Closure` object inside it: it has a handle, can be
+/// invoked, and can be rebound through `call()`, `bind()` and `bindTo()`.
+#[test]
+fn test_eval_compiled_closure_behaves_as_closure_object() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class A { public $q = "public"; }
+$f = function ($s = "") { return (isset($this->q) ? $this->q : "none") . $s; };
+$n = 2;
+$u = function () use ($n) { return $n; };
+eval('echo gettype($f), " ", $f instanceof Closure ? 1 : 0, is_object($f) ? 1 : 0, is_callable($f) ? 1 : 0, "\n";');
+eval('echo spl_object_id($f) > 0 ? "handle" : "none", " ", strlen(spl_object_hash($f)), "\n";');
+eval('$g = Closure::bind($f, new A(), A::class); echo $g(), " ", $f(), "\n";');
+eval('$g = $f->bindTo(new A()); echo $g(), "\n";');
+eval('echo $f->__invoke("!"), $f->call(new A(), "?"), call_user_func([$f, "__invoke"], "."), "\n";');
+eval('echo $u->call(new A()), " "; $h = $u->bindTo(new A()); echo $h(), "\n";');
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "object 111\nhandle 32\npublic none\npublic\nnone!public?none.\n2 2\n",
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A closure that reads `$this` without ever being bound can be invoked through any callable
+/// route: its receiver slot holds PHP null.
+#[test]
+fn test_unbound_this_closure_dynamic_invocation() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class A { public $q = "public"; }
+$f = function () { return isset($this->q) ? $this->q : "none"; };
+$list = [$f];
+$g = $list[$argc - 1];
+echo $g(), " ", call_user_func($g), " ", call_user_func_array($g, []), "\n";
+echo $g->call(new A()), "\n";
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "none none none\npublic\n", "stderr: {}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

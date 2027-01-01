@@ -77,6 +77,8 @@ use builtins::*;
 use constant_eval::*;
 use constants::*;
 pub(crate) use bytecode::with_executable_cache_key;
+#[cfg(not(test))]
+pub(crate) use builtins::{eval_object_view, EvalObjectView};
 pub use control::EvalOutcome;
 use control::{
     BoundMethodArg, BoundNativeFunctionArgs, BoundNativeFunctionRefSlot, EvalArraySpliceDirectArgs,

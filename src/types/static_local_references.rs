@@ -12,13 +12,16 @@
 //!   and so does one that declares a name `static` after the name already had a value.
 //! - The scan over-approximates. A name it reports without need only costs an indirection; one
 //!   it missed would lose writes, so every statement kind is listed and an unknown callee counts.
+//! - A static that starts as a scalar and is assigned a `mixed` value or `null` needs boxed
+//!   storage too, but no cell (`StaticLocalFacts::retyped`). Only values evidently `mixed`
+//!   count: boxing on a guess would refuse programs that use the static as its scalar type.
 //! - The checker and lowering share it so that a static with a reference cell is also typed for
 //!   values that a write through another name stored in it.
 
 use std::collections::{HashMap, HashSet};
 
 use crate::names::php_symbol_key;
-use crate::parser::ast::{ArrayEntry, Expr, ExprKind, Stmt, StmtKind};
+use crate::parser::ast::{ArrayEntry, BinOp, Expr, ExprKind, Stmt, StmtKind};
 use crate::types::checker::loop_storage::visit_child_expressions;
 use crate::types::{ClassInfo, FunctionSig};
 
@@ -28,6 +31,15 @@ const READING_CONSTRUCTS: &[&str] = &["isset", "empty", "exit", "die"];
 /// Builtins that can take references to, or rebind, arbitrary locals of the calling scope.
 const SCOPE_BUILTINS: &[&str] = &["eval", "extract", "parse_str"];
 
+/// How a call argument reaches its parameter.
+#[derive(Clone, Copy)]
+pub(crate) enum ParamKey<'a> {
+    /// A positional argument, by its index.
+    Position(usize),
+    /// A named argument, by its parameter name.
+    Name(&'a str),
+}
+
 /// The callables a scanned body can name, as far as its caller has resolved them.
 #[derive(Clone, Copy)]
 pub(crate) struct KnownCallees<'a> {
@@ -35,6 +47,14 @@ pub(crate) struct KnownCallees<'a> {
     /// A by-reference variadic parameter is the last flag.
     pub function_ref_params: &'a dyn Fn(&str) -> Option<&'a [bool]>,
     pub classes: &'a HashMap<String, ClassInfo>,
+    /// Whether a user function's parameter is declared `int`, `float`, `string` or `bool`.
+    /// Such a by-reference parameter writes the static's own symbol in place, and could not
+    /// bind the boxed value a reference cell holds.
+    pub scalar_param: &'a dyn Fn(&str, ParamKey<'_>) -> bool,
+    /// Whether a parameter of the scanned body holds `mixed`.
+    pub mixed_param: &'a dyn Fn(&str) -> bool,
+    /// Whether a user function is declared to return `mixed` or a union.
+    pub returns_mixed: &'a dyn Fn(&str) -> bool,
 }
 
 /// Returns the static locals of `body` that need a reference cell as persistent storage.
@@ -46,7 +66,7 @@ pub(crate) fn referenced_static_locals<'a>(
     by_ref_return: bool,
     bound: &dyn Fn(&str) -> bool,
     body: &'a [Stmt],
-) -> HashSet<String> {
+) -> StaticLocalFacts {
     let mut scan = Scan {
         callees,
         bound,
@@ -55,10 +75,13 @@ pub(crate) fn referenced_static_locals<'a>(
         referenced: HashSet::new(),
         method_arguments: Vec::new(),
         scope_escape: by_ref_return,
+        scalar_statics: HashSet::new(),
+        writes: Vec::new(),
+        mixed_locals: HashSet::new(),
     };
     scan.block(body);
     if scan.scope_escape || scan.statics.is_empty() {
-        return scan.statics;
+        return StaticLocalFacts { referenced: scan.statics, retyped: HashSet::new() };
     }
     // Resolved last: a method name is looked up in every class, which few bodies need.
     for (method, args) in std::mem::take(&mut scan.method_arguments) {
@@ -70,7 +93,44 @@ pub(crate) fn referenced_static_locals<'a>(
         }
     }
     scan.referenced.retain(|name| scan.statics.contains(name));
-    scan.referenced
+    // Writes are in source order, so a local copied from a `mixed` value passes that on.
+    let mut retyped = HashSet::new();
+    for (name, source) in std::mem::take(&mut scan.writes) {
+        if !scan.is_mixed(source) {
+            continue;
+        }
+        if !scan.statics.contains(name) {
+            scan.mixed_locals.insert(name);
+        } else if scan.scalar_statics.contains(name) && !scan.referenced.contains(name) {
+            retyped.insert(name.to_string());
+        }
+    }
+    StaticLocalFacts { referenced: scan.referenced, retyped }
+}
+
+/// What a body does with its `static` locals.
+#[derive(Default)]
+pub(crate) struct StaticLocalFacts {
+    /// Statics used as references, which need a managed cell.
+    pub referenced: HashSet<String>,
+    /// Statics that start as a scalar and are assigned a `mixed` value or `null`.
+    pub retyped: HashSet<String>,
+}
+
+/// Returns whether a static starting as `init` has inline scalar storage a write could coerce
+/// into. A constant counts: its value is not known here.
+fn is_scalar_init(init: &Expr) -> bool {
+    match &init.kind {
+        ExprKind::IntLiteral(_)
+        | ExprKind::FloatLiteral(_)
+        | ExprKind::BoolLiteral(_)
+        | ExprKind::StringLiteral(_)
+        | ExprKind::ConstRef(_)
+        | ExprKind::ScopedConstantAccess { .. } => true,
+        ExprKind::Negate(inner) => is_scalar_init(inner),
+        ExprKind::BinaryOp { op: BinOp::Concat, .. } => true,
+        _ => false,
+    }
 }
 
 /// Walk state: the names declared `static` and the names used as references so far.
@@ -86,6 +146,12 @@ struct Scan<'a, 'b> {
     method_arguments: Vec<(&'a str, &'a [Expr])>,
     /// Set when code this scan does not see can reach any local by name or by reference.
     scope_escape: bool,
+    /// The statics whose initializer is a scalar.
+    scalar_statics: HashSet<&'a str>,
+    /// Writes of a name, with the expression the written value comes from.
+    writes: Vec<(&'a str, &'a Expr)>,
+    /// Locals already written a `mixed` value.
+    mixed_locals: HashSet<&'a str>,
 }
 
 impl<'a> Scan<'a, '_> {
@@ -110,9 +176,11 @@ impl<'a> Scan<'a, '_> {
                     self.referenced.insert(name.clone());
                 }
                 self.assigned.insert(name);
+                self.writes.push((name, value));
                 self.expr(value);
             }
             StmtKind::ListUnpack { vars, value } => {
+                self.writes.extend(vars.iter().map(|var| (var.as_str(), value)));
                 self.assigned.extend(vars.iter().map(String::as_str));
                 self.expr(value);
             }
@@ -160,6 +228,9 @@ impl<'a> Scan<'a, '_> {
                 if !matches!(init.kind, ExprKind::BufferNew { .. }) {
                     self.statics.insert(name.clone());
                 }
+                if is_scalar_init(init) {
+                    self.scalar_statics.insert(name);
+                }
                 self.expr(init);
             }
             // `global $x` rebinds the name to the program's variable.
@@ -200,6 +271,8 @@ impl<'a> Scan<'a, '_> {
             StmtKind::Foreach { array, key_var, value_var, value_by_ref, body } => {
                 self.assigned.extend(key_var.as_deref());
                 self.assigned.insert(value_var);
+                self.writes.extend(key_var.as_deref().map(|var| (var, array)));
+                self.writes.push((value_var, array));
                 if *value_by_ref {
                     self.referenced.insert(value_var.clone());
                     self.reference(array);
@@ -279,7 +352,7 @@ impl<'a> Scan<'a, '_> {
                     match crate::builtins::registry::lookup(&key) {
                         Some(def) => self.arguments(args, &def.ref_params),
                         None => match (self.callees.function_ref_params)(name.as_str()) {
-                            Some(ref_params) => self.arguments(args, ref_params),
+                            Some(ref_params) => self.user_arguments(name.as_str(), args, ref_params),
                             None => self.unknown_arguments(args),
                         },
                     }
@@ -317,6 +390,7 @@ impl<'a> Scan<'a, '_> {
                 self.block(prelude);
                 if let ExprKind::Variable(name) = &target.kind {
                     self.assigned.insert(name);
+                    self.writes.push((name, value));
                 }
                 if matches!(value.kind, ExprKind::Reference(_)) {
                     self.reference(target);
@@ -335,11 +409,67 @@ impl<'a> Scan<'a, '_> {
         }
     }
 
+    /// Returns whether `value` evidently holds `mixed` or `null`. A type only the checker can
+    /// work out answers no, which leaves the static's storage as the initializer typed it.
+    fn is_mixed(&self, value: &Expr) -> bool {
+        match &value.kind {
+            ExprKind::Null => true,
+            ExprKind::Variable(name) => {
+                self.mixed_locals.contains(name.as_str()) || (self.callees.mixed_param)(name)
+            }
+            ExprKind::ArrayAccess { array: inner, .. }
+            | ExprKind::Negate(inner)
+            | ExprKind::ErrorSuppress(inner)
+            | ExprKind::Assignment { value: inner, .. } => self.is_mixed(inner),
+            ExprKind::FunctionCall { name, .. } => {
+                let key = php_symbol_key(name.trim_start_matches('\\'));
+                matches!(key.as_str(), "json_decode" | "unserialize")
+                    || (self.callees.returns_mixed)(name.as_str())
+            }
+            ExprKind::BinaryOp { left, op: BinOp::Add | BinOp::Sub | BinOp::Mul, right } => {
+                self.is_mixed(left) || self.is_mixed(right)
+            }
+            ExprKind::Ternary { then_expr, else_expr, .. } => {
+                self.is_mixed(then_expr) || self.is_mixed(else_expr)
+            }
+            ExprKind::ShortTernary { value, default }
+            | ExprKind::NullCoalesce { value, default } => {
+                self.is_mixed(value) || self.is_mixed(default)
+            }
+            _ => false,
+        }
+    }
+
     /// Records the local a referenced place is rooted at: binding `$a[0]` or `$o->p` by
     /// reference writes through `$a` or `$o`.
     fn reference(&mut self, place: &Expr) {
         if let Some(name) = root_local(place) {
             self.referenced.insert(name.to_string());
+        }
+    }
+
+    /// Records the arguments a user function takes by reference, except those its `int`,
+    /// `float`, `string` or `bool` parameters write in place. A spread argument hides which
+    /// parameter the others reach, so the call is then treated like any other.
+    fn user_arguments(&mut self, function: &str, args: &'a [Expr], ref_params: &[bool]) {
+        if !ref_params.contains(&true) {
+            return;
+        }
+        if args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
+            return self.arguments(args, ref_params);
+        }
+        let tail = ref_params.last().copied().unwrap_or(false);
+        for (index, arg) in args.iter().enumerate() {
+            let slot = match &arg.kind {
+                ExprKind::NamedArg { name, .. } => (self.callees.scalar_param)(function, ParamKey::Name(name)),
+                _ => (self.callees.scalar_param)(function, ParamKey::Position(index)),
+            };
+            // A named argument can reach any parameter, so it counts unless it is scalar.
+            let by_ref = matches!(arg.kind, ExprKind::NamedArg { .. })
+                || ref_params.get(index).copied().unwrap_or(tail);
+            if by_ref && !slot {
+                self.reference(arg);
+            }
         }
     }
 

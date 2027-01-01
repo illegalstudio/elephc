@@ -133,7 +133,7 @@ pub(super) fn eval_property_read_result(
             );
         }
         if property.property_type().is_some()
-            && !context.dynamic_property_is_initialized(identity, &storage_property_name)
+            && !eval_property_has_value(object, identity, &storage_property_name, context, values)?
         {
             if quiet { return values.null(); }
             return eval_throw_uninitialized_property_error(
@@ -388,7 +388,7 @@ pub(crate) fn eval_property_set_result(
         // An initialized readonly value rejects an overwrite before implicit protected(set)
         // access is checked. An authorized clone can still consume its one rewrite later.
         if property.is_readonly()
-            && context.dynamic_property_is_initialized(identity, &storage_property_name)
+            && eval_property_has_value(object, identity, &storage_property_name, context, values)?
             && !context.clone_property_can_be_reinitialized(identity, &storage_property_name)
         {
             return eval_throw_readonly_property_modification_error(
@@ -900,7 +900,7 @@ pub(in crate::interpreter) fn eval_property_isset_result(
             let storage_property_name =
                 eval_instance_property_storage_name(&declaring_class, &property);
             if property.property_type().is_some()
-                && !context.dynamic_property_is_initialized(identity, &storage_property_name)
+                && !eval_property_has_value(object, identity, &storage_property_name, context, values)?
             {
                 return Ok(false);
             }
@@ -1005,7 +1005,7 @@ pub(in crate::interpreter) fn eval_property_unset_result(
             let storage_property_name =
                 eval_instance_property_storage_name(&declaring_class, &property);
             if property.is_readonly()
-                && context.dynamic_property_is_initialized(identity, &storage_property_name)
+                && eval_property_has_value(object, identity, &storage_property_name, context, values)?
             {
                 return eval_throw_readonly_property_unset_error(
                     &declaring_class, property.name(), context, values,
@@ -1226,6 +1226,33 @@ pub(super) fn eval_object_public_property_exists(
     values: &mut impl RuntimeValueOps,
 ) -> Result<bool, EvalStatus> {
     values.object_dynamic_property_exists(object, property_name)
+}
+
+/// Returns whether one declared property of an eval object still holds a value.
+///
+/// Compiled code can `unset()` a property of an eval object without Magician seeing it: the
+/// storage key disappears from the `stdClass` carrier while the initialization mark stays. A
+/// reference binding keeps the property alive without a storage key.
+pub(in crate::interpreter) fn eval_property_has_value(
+    object: RuntimeCellHandle,
+    identity: u64,
+    storage_property_name: &str,
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
+    if !context.dynamic_property_is_initialized(identity, storage_property_name) {
+        return Ok(false);
+    }
+    if context.dynamic_property_alias(identity, storage_property_name).is_some() {
+        return Ok(true);
+    }
+    let class_name = values.object_class_name(object)?;
+    let carrier = values.string_bytes(class_name);
+    values.release(class_name)?;
+    if !carrier?.eq_ignore_ascii_case(b"stdClass") {
+        return Ok(true);
+    }
+    values.object_dynamic_property_exists(object, storage_property_name)
 }
 
 /// Validates that an object property may be used as a by-reference method argument.

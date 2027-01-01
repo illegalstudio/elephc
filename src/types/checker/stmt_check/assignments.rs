@@ -150,6 +150,19 @@ impl Checker {
         compound_property_update: bool,
     ) -> Result<(), CompileError> {
         let result = match &stmt.kind {
+            // A nested append below a second dimension first reads its bucket in write context,
+            // where a missing or not yet widened parent is created rather than refused.
+            StmtKind::Assign { name, value }
+                if name.starts_with(NESTED_APPEND_TEMP_PREFIX)
+                    && matches!(&value.kind, ExprKind::ArrayAccess { array, .. }
+                        if matches!(array.kind, ExprKind::ArrayAccess { .. })) =>
+            {
+                static_properties::promote_static_nested_write_root(self, value, stmt.span)?;
+                properties::promote_property_nested_write_root(self, value, stmt.span, env)?;
+                self.infer_nested_write_parent_with_effects(value, env)?;
+                env.insert(name.clone(), PhpType::Mixed);
+                Ok(())
+            }
             StmtKind::Assign { name, value } => {
                 // The one statement-form local assignment: `stmt_form: true` makes an
                 // incompatible reassignment eligible for the permissive retype (warn and

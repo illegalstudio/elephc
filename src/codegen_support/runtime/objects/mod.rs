@@ -28,6 +28,9 @@ mod debug_info;
 mod object_vars;
 mod print_r_object;
 mod stdclass;
+mod stdclass_adopt_references;
+mod eval_object_view;
+mod stdclass_reference_cell;
 mod weak_reference;
 mod weak_map;
 pub(crate) use weak_map::emit_weak_map;
@@ -62,7 +65,11 @@ pub(crate) use mixed_array_set::emit_mixed_array_set;
 pub(crate) use mixed_cell_autovivify::emit_mixed_cell_autovivify_array;
 pub(crate) use new_by_name::emit_new_by_name;
 pub(crate) use object_vars::emit_object_to_hash;
+pub(crate) use stdclass_adopt_references::emit_stdclass_adopt_references;
+pub(crate) use eval_object_view::emit_eval_object_view;
+pub(crate) use stdclass_reference_cell::emit_stdclass_reference_cell;
 pub(crate) use stdclass::{
     emit_json_encode_stdclass, emit_mixed_property_get, emit_mixed_property_set,
     emit_stdclass_from_hash, emit_stdclass_get, emit_stdclass_new, emit_stdclass_set,
+
 };

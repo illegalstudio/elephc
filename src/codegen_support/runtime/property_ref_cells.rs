@@ -185,6 +185,9 @@ fn emit_property_store_guard(emitter: &mut Emitter) {
 /// Input: the cell or static symbol address. Returns the address of the word holding the
 /// callback, which is a validator descriptor, or zero when the target is not a reference to a
 /// scalar or union-typed property.
+///
+/// `__rt_property_reference_constrained` enters the same lookup and returns 1 when any typed
+/// property constrains the target, whatever its declaration, else 0.
 fn emit_union_coercer_lookup(emitter: &mut Emitter) {
     emitter.blank();
     emitter.label_global("__rt_property_reference_union_coercer");
@@ -195,6 +198,8 @@ fn emit_union_coercer_lookup(emitter: &mut Emitter) {
             emitter.instruction("stp x29, x30, [sp, #16]");                     // preserve the caller frame and return address
             emitter.instruction("add x29, sp, #16");                            // establish the lookup frame
             emitter.instruction("str x0, [sp, #0]");                            // keep the store target
+            emitter.instruction("str xzr, [sp, #8]");                           // answer with the union callback
+            emitter.label_shared("__rt_property_union_coercer_lookup");
             abi::emit_call_label(emitter, "__rt_gc_candidate_live");
             emitter.instruction("cbz x0, __rt_property_union_coercer_static");  // a symbol may be a typed static property
             emitter.instruction("ldr x0, [sp, #0]");                            // reload the live cell
@@ -211,6 +216,11 @@ fn emit_union_coercer_lookup(emitter: &mut Emitter) {
             emitter.instruction("tst x10, x11");                                // does any property still constrain it?
             emitter.instruction("b.eq __rt_property_union_coercer_none");       // the last source is gone
             emitter.label("__rt_property_union_coercer_found");
+            emitter.instruction("ldr x10, [sp, #8]");                           // reload the question
+            emitter.instruction("cbz x10, __rt_property_union_coercer_union");  // the callback lookup reads the declaration
+            emitter.instruction("mov x0, #1");                                  // a typed property constrains the target
+            emitter.instruction("b __rt_property_union_coercer_done");          // leave with the answer
+            emitter.label("__rt_property_union_coercer_union");
             emitter.instruction(&format!("ldr x10, [x0, #{PROPERTY_REFERENCE_TYPE_CODE}]")); // load the acceptance code
             emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_UNION}")); // is the declaration a union of several types?
             emitter.instruction("b.ne __rt_property_union_coercer_none");       // single types are checked by the store guard
@@ -236,6 +246,15 @@ fn emit_union_coercer_lookup(emitter: &mut Emitter) {
             emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore the caller frame and return address
             emitter.instruction("add sp, sp, #32");                             // release the lookup frame
             abi::emit_return(emitter);
+            // -- the second entry asks only whether any property constrains the target --
+            emitter.label_global("__rt_property_reference_constrained");
+            emitter.instruction("sub sp, sp, #32");                             // reserve the same lookup frame
+            emitter.instruction("stp x29, x30, [sp, #16]");                     // preserve the caller frame and return address
+            emitter.instruction("add x29, sp, #16");                            // establish the lookup frame
+            emitter.instruction("str x0, [sp, #0]");                            // keep the store target
+            emitter.instruction("mov x10, #1");                                 // answer only whether a property constrains it
+            emitter.instruction("str x10, [sp, #8]");                           // record the question
+            emitter.instruction("b __rt_property_union_coercer_lookup");        // share the cell and static lookup
         }
         Arch::X86_64 => {
             // -- find the typed cell or static row behind the address and read its callback --
@@ -243,6 +262,8 @@ fn emit_union_coercer_lookup(emitter: &mut Emitter) {
             emitter.instruction("mov rbp, rsp");                                // establish the lookup frame
             emitter.instruction("sub rsp, 16");                                 // reserve the target slot
             emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // keep the store target
+            emitter.instruction("mov QWORD PTR [rbp - 16], 0");                 // answer with the union callback
+            emitter.label_shared("__rt_property_union_coercer_lookup_x");
             emitter.instruction("mov rax, rdi");                                // validate the candidate cell address
             abi::emit_call_label(emitter, "__rt_gc_candidate_live");
             emitter.instruction("test rax, rax");                               // did the address name a live allocation?
@@ -259,6 +280,11 @@ fn emit_union_coercer_lookup(emitter: &mut Emitter) {
             emitter.instruction("test QWORD PTR [rax - 8], r10");               // does any property still constrain it?
             emitter.instruction("jz __rt_property_union_coercer_none_x");       // the last source is gone
             emitter.label("__rt_property_union_coercer_found_x");
+            emitter.instruction("cmp QWORD PTR [rbp - 16], 0");                 // which question was asked?
+            emitter.instruction("je __rt_property_union_coercer_union_x");      // the callback lookup reads the declaration
+            emitter.instruction("mov eax, 1");                                  // a typed property constrains the target
+            emitter.instruction("jmp __rt_property_union_coercer_done_x");      // leave with the answer
+            emitter.label("__rt_property_union_coercer_union_x");
             emitter.instruction(&format!("cmp QWORD PTR [rax + {PROPERTY_REFERENCE_TYPE_CODE}], {PROPERTY_REF_TYPE_UNION}")); // is the declaration a union of several types?
             emitter.instruction("jne __rt_property_union_coercer_none_x");      // single types are checked by the store guard
             emitter.instruction(&format!("add rax, {}", PROPERTY_REFERENCE_TYPE_CODE + 8)); // return the callback word as a descriptor
@@ -283,6 +309,14 @@ fn emit_union_coercer_lookup(emitter: &mut Emitter) {
             emitter.instruction("mov rsp, rbp");                                // release the lookup frame
             emitter.instruction("pop rbp");                                     // restore the caller frame pointer
             abi::emit_return(emitter);
+            // -- the second entry asks only whether any property constrains the target --
+            emitter.label_global("__rt_property_reference_constrained");
+            emitter.instruction("push rbp");                                    // preserve the caller frame pointer
+            emitter.instruction("mov rbp, rsp");                                // establish the same lookup frame
+            emitter.instruction("sub rsp, 16");                                 // reserve the target and question slots
+            emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // keep the store target
+            emitter.instruction("mov QWORD PTR [rbp - 16], 1");                 // answer only whether a property constrains it
+            emitter.instruction("jmp __rt_property_union_coercer_lookup_x");    // share the cell and static lookup
         }
     }
 }

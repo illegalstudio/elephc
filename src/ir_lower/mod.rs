@@ -47,6 +47,7 @@ mod boxed_operators;
 mod string_bitwise;
 mod reference_property_validators;
 mod reference_storage;
+pub(crate) mod reference_taken;
 pub use reference_property_validators::enable_native_reference_validation;
 pub(crate) use reference_property_validators::callback_name as union_reference_coercer_name;
 mod property_initializers;

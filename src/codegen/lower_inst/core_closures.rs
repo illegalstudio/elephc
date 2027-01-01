@@ -367,6 +367,9 @@ fn promote_local_slot_for_ref_cell(
     reject_multiword_ref_param_local(capture_ty, "capture")?;
     let local_ty = ctx.local_php_type(slot)?;
     let offset = ctx.local_offset(slot)?;
+    if local_ty.codegen_repr() == PhpType::Mixed {
+        box_null_into_unassigned_mixed_local(ctx, offset);
+    }
     abi::emit_load(ctx.emitter, &local_ty, offset);
     retain_promoted_ref_cell_value(ctx, &local_ty);
     abi::emit_push_result_value(ctx.emitter, &local_ty);
@@ -425,6 +428,22 @@ fn promote_local_slot_for_ref_cell(
     }
     ctx.mark_promoted_ref_cell(slot);
     Ok(())
+}
+
+/// Gives a never-assigned `mixed` local a boxed null before a cell takes its value: PHP creates
+/// the variable when a reference binds it, and a callee selected at runtime reads the box.
+fn box_null_into_unassigned_mixed_local(ctx: &mut FunctionContext<'_>, offset: usize) {
+    let assigned = ctx.next_label("promoted_local_assigned");
+    abi::load_at_offset(ctx.emitter, abi::int_result_reg(ctx.emitter), offset);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &assigned);
+    crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Void);
+    abi::store_at_offset_scratch(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        offset,
+        abi::tertiary_scratch_reg(ctx.emitter),
+    );
+    ctx.emitter.label(&assigned);
 }
 
 /// Releases the old local owner after its retained value has been copied into a ref-cell.

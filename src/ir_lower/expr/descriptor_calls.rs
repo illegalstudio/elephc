@@ -221,8 +221,9 @@ pub(super) fn lower_untyped_descriptor_invoker_arg_value(
             // invoker adapts this boxed storage when the selected target has a concrete ref type.
             if ctx.boxed_reference_promotion_is_authorized(name, arg.span)
                 && !ctx.is_ref_bound_local(name)
-                && ctx.local_is_promotable_to_ref_cell(name)
+                && ctx.local_can_own_reference_cell(name)
             {
+                // A never-assigned local is created by the binding itself, as in PHP.
                 ctx.promote_local_mixed_ref_cell(name, Some(arg.span));
             }
             lower_invoker_ref_arg_marker(ctx, name, arg.span)

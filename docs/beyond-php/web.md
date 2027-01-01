@@ -365,6 +365,16 @@ What is different from php:
 - An `exit` raised where no request handler is active (the `opcache.preload` script, which runs
   once in the master before serving) ends the process, as in a CLI program.
 
+### Running out of memory
+
+A request that exceeds `memory_limit` is answered with status `500`, and the response carries
+PHP's `Fatal error: Allowed memory size of N bytes exhausted` report (subject to
+`display_errors`). Open output buffers are discarded, and neither destructors nor shutdown
+functions run. If part of the response already reached the client (pool and request
+isolation, after a `flush()` or an early write), the status cannot change and the response is
+cut off instead. The process that served the request is then replaced, so the next request
+starts on a clean heap.
+
 ## A fuller example
 
 `examples/web-framework/` builds a tiny Laravel-style framework on top of `--web`

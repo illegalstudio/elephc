@@ -34,6 +34,7 @@ pub(super) fn lower_args(ctx: &mut LoweringContext<'_, '_>, args: &[Expr]) -> Ve
 pub(super) fn box_heap_element_array_local(
     ctx: &mut LoweringContext<'_, '_>,
     name: &str,
+    callback: Option<&Expr>,
     span: crate::span::Span,
 ) {
     if ctx.is_ref_bound_local(name) {
@@ -45,16 +46,49 @@ pub(super) fn box_heap_element_array_local(
         PhpType::AssocArray { value: element, .. } => element.codegen_repr(),
         _ => return,
     };
-    if !matches!(
+    // A by-reference parameter of another scalar type converts the element where it is stored.
+    let converts_elements = callback
+        .and_then(|callback| by_ref_scalar_param(ctx, callback))
+        .is_some_and(|param| {
+            matches!(element_ty, PhpType::Int | PhpType::Bool) && param != element_ty
+        });
+    if !converts_elements && !matches!(
         element_ty,
         PhpType::Object(_)
             | PhpType::Array(_)
             | PhpType::AssocArray { .. }
             | PhpType::Union(_)
             | PhpType::Callable
+            | PhpType::Str
+            | PhpType::Float
+            | PhpType::Mixed
     ) {
         return;
     }
+    box_array_local(ctx, name, span);
+}
+
+/// Boxes a `usort()` receiver whose elements the packed user sort cannot hand to a comparator:
+/// a float travels in a floating-point register, and `bool` has no packed comparator path.
+pub(super) fn box_unslotted_sort_array_local(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    span: crate::span::Span,
+) {
+    if ctx.is_ref_bound_local(name) {
+        return;
+    }
+    let element_ty = match ctx.local_type(name).codegen_repr() {
+        PhpType::Array(element) => element.codegen_repr(),
+        _ => return,
+    };
+    if matches!(element_ty, PhpType::Float | PhpType::Bool) {
+        box_array_local(ctx, name, span);
+    }
+}
+
+/// Widens an array local to boxed `Mixed` storage, which keeps the same PHP value.
+fn box_array_local(ctx: &mut LoweringContext<'_, '_>, name: &str, span: crate::span::Span) {
     let loaded = ctx.load_local(name, Some(span));
     let boxed = ctx.emit_owned_value(
         Op::MixedBox,
@@ -64,11 +98,30 @@ pub(super) fn box_heap_element_array_local(
         Op::MixedBox.default_effects(),
         Some(span),
     );
-    let slot = ctx.declare_local(name, PhpType::Mixed);
-    ctx.builder.widen_local_storage_type(slot, PhpType::Mixed);
-    ctx.set_local_type(name, PhpType::Mixed);
+    // The slot is boxed storage for the whole body, so the load above is an owner of its own.
+    crate::ir_lower::ownership::release_if_owned(ctx, loaded, Some(span));
+    ctx.store_call_argument_local(name, boxed, PhpType::Mixed, Some(span));
     ctx.set_local_logical_type(name, PhpType::Mixed);
-    ctx.store_local(name, boxed, PhpType::Mixed, Some(span));
+}
+
+/// Returns the declared scalar type of a walk callback's by-reference value parameter, for a
+/// closure literal or a callback naming a user function.
+fn by_ref_scalar_param(ctx: &LoweringContext<'_, '_>, callback: &Expr) -> Option<PhpType> {
+    match &callback.kind {
+        ExprKind::NamedArg { value, .. } => by_ref_scalar_param(ctx, value),
+        ExprKind::Closure { params, .. } => match params.first()? {
+            (_, Some(TypeExpr::Int), _, true) => Some(PhpType::Int),
+            (_, Some(TypeExpr::Float), _, true) => Some(PhpType::Float),
+            (_, Some(TypeExpr::Bool), _, true) => Some(PhpType::Bool),
+            (_, Some(TypeExpr::Str), _, true) => Some(PhpType::Str),
+            _ => None,
+        },
+        _ => {
+            let param = super::array_builtin_args::named_callback_scalar_param(ctx, callback)?;
+            super::array_builtin_args::named_callback_takes_reference(ctx, callback)
+                .then_some(param)
+        }
+    }
 }
 
 /// Lowers one argument while applying by-reference storage normalization from a signature.

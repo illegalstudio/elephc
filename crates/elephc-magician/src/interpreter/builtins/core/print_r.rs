@@ -451,7 +451,7 @@ fn eval_debug_dynamic_object_properties(
             let storage_name = eval_instance_property_storage_name(class.name(), property);
             storage_keys.insert(storage_name.clone());
             if !property.is_virtual()
-                && !context.dynamic_property_is_initialized(identity, &storage_name)
+                && !eval_property_has_value(object, identity, &storage_name, context, values)?
             {
                 continue;
             }

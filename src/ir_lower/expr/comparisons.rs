@@ -30,6 +30,14 @@ pub(super) fn lower_compare(
     let lhs = pending[0];
     unpin_in_flight_owners(ctx, pending_pins, left.span);
     unpin_in_flight_owners(ctx, left_pins, left.span);
+    lower_compare_from_values(ctx, lhs, op, rhs, left, right, expr)
+}
+
+/// Compares two already evaluated operands through class handlers or PHP's ordinary rules.
+pub(super) fn lower_compare_from_values(
+    ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, op: &BinOp, rhs: LoweredValue,
+    left: &Expr, right: &Expr, expr: &Expr,
+) -> LoweredValue {
     // A literal null never reaches a class comparison handler in PHP: object-versus-null
     // uses the engine's standard ordering. The checker already excludes it, but lowering
     // sees the boxed operand type, so gate on the source shapes as well.
@@ -133,7 +141,7 @@ fn lower_compare_values(
     } else if matches!(opcode, Op::ICmp) {
         lhs = coerce_to_int(ctx, lhs, left);
         rhs = coerce_to_int(ctx, rhs, right);
-    } else if matches!(opcode, Op::PhpRelCmp) && object_ordering {
+    } else if matches!(opcode, Op::PhpRelCmp | Op::Spaceship) && object_ordering {
         // The shared ordering helper dispatches on runtime tags. A plain object slot and a
         // null slot are not tagged; box them so `__rt_php_compare` sees their runtime kinds
         // instead of rejecting the operands.
@@ -155,8 +163,11 @@ fn lower_compare_values(
     let local_guards = if matches!(opcode, Op::LooseEq | Op::LooseNotEq) {
         ctx.guard_owned_local_views(&[lhs, rhs], expr.span)
     } else { Vec::new() };
-    // Numeric conversion can call a throwing warning handler before operand cleanup.
-    let comparison_pins = if pin_operands && matches!(opcode, Op::LooseEq | Op::LooseNotEq) {
+    // Numeric conversion can call a throwing warning handler, and ordering an object against a
+    // string can call a throwing `__toString()`, both before operand cleanup.
+    let comparison_pins = if (pin_operands && matches!(opcode, Op::LooseEq | Op::LooseNotEq))
+        || (object_ordering && matches!(opcode, Op::PhpRelCmp | Op::Spaceship))
+    {
         pin_in_flight_owners(ctx, &[lhs.value, rhs.value], expr.span)
     } else { Vec::new() };
     let result = ctx.emit_value(

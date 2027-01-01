@@ -396,14 +396,17 @@ array(1) {
 After `unset($first)` the cell has a single owner and the marker disappears,
 matching PHP.
 
-Current limits: a reference element must name a variable. Referencing another
-container place (`[&$items[0]]`, `[&$object->prop]`), `$GLOBALS`, and a bare reference after a
-spread (`[...$items, &$value]`) are rejected with a compile-time diagnostic.
+A reference element can name a variable, or a property of a variable or of `$this`
+(`[&$object->prop]`, `$items[0] = &$object->prop`). A property array element accepts a reference
+too (`$object->items["key"] = &$value`).
+
+Current limits: referencing an array element (`[&$items[0]]`), `$GLOBALS`, and a bare reference
+after a spread (`[...$items, &$value]`) are rejected with a compile-time diagnostic.
 Writing a reference into a declared object property (`$object->value = &$value`) is
 supported: it replaces the property's old reference binding with the source local's cell.
 A static property target (`Class::$property = &$value`) is supported only while the property
 has no prior reference alias; rebinding an already-aliased static slot is rejected. The
-`$GLOBALS` element target, property array elements, nested elements and temporary array bases
+`$GLOBALS` element target, nested elements and temporary array bases
 are rejected; alias the source direction with `$value =& $object->property` or
 `$value =& Class::$property` instead.
 Appending a reference (`$array[] = &$value`, including nested appends) is also
@@ -445,7 +448,7 @@ echo $matrix[0][1];    // 2
 
 ## Spread in array literals
 
-The `...` spread operator flattens an array's elements into a new array literal, matching PHP semantics.
+The `...` spread operator flattens an array's elements into a new array literal, matching PHP semantics. Generators and other `Traversable` objects can be spread the same way.
 
 ```php
 <?php
@@ -533,7 +536,7 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `array_slice()` | `array_slice($arr, $offset [, $length [, $preserve_keys]]): array` | Extract a slice from an indexed OR associative array. `$offset` and `$length` count positions in insertion order, not keys, and must be literal only for `$preserve_keys`, which must be a literal `true`/`false`. `$preserve_keys` keeps the source INTEGER keys; string keys survive either way, so `array_slice(["x"=>1,"y"=>2], 1, 1)` is `["y"=>2]` with or without it, while `array_slice([5=>1,9=>2], 1, 1)` is `[0=>2]` without and `[9=>2]` with. Indexed **string** arrays are supported: the slice copies each element's `{pointer, length}` pair and owns its own bytes, so writing into the result never disturbs the source. A `mixed` or declared `array` source is sliced by its runtime storage (a hash keeps its string keys and renumbers integer keys) and returns the boxed `array` type; a direct call then needs `$preserve_keys` to be `false`, while a callable (`array_slice(...)`, also through `call_user_func_array()` with a runtime argument array) applies the flag at run time. |
 | `array_splice()` | `array_splice($arr, $offset [, $length [, $replacement]]): array` | Remove a slice in place and return the removed elements. `$replacement` is inserted where the removed slice was: an array contributes its values, a bare scalar is treated as a one-element array, and `null` or `[]` inserts nothing. A replacement whose element type differs from the receiver's promotes the receiver to a heterogeneous array exactly as PHP does (`$a = [1,2,3]; array_splice($a, 1, 1, ["x"]);` leaves `[1, "x", 3]`). That promotion needs a receiver whose storage this call can retype, so it does not apply when the receiver is a by-reference parameter, a `&$x` binding, or an object/static property — those keep a named compile error instead of a mistyped insertion. `$replacement` may be the receiver itself: `array_splice($a, 1, 1, $a)` inserts what `$a` held on the way in, because PHP evaluates the replacement before the removal runs (`[1,2,3]` becomes `[1,1,2,3,3]`). That holds for every receiver form — a local, a property, a static property, a container element, a by-reference parameter, or a `&$x` binding naming the same array — and for every argument spelling. |
 | `array_chunk()` | `array_chunk($arr, $size [, $preserve_keys]): array` | Split arrays, including associative arrays, into chunks. A `$size` of `0` or less throws a `\ValueError`. `$preserve_keys` must be a literal `true`/`false`; when `true` each chunk keeps its source keys, and when `false` every key is dropped — **string keys included**, unlike `array_slice()` — and each chunk renumbers from `0`. |
-| `array_merge()` | `array_merge($arr1, $arr2): array` | Merge two arrays |
+| `array_merge()` | `array_merge(...$arrays): array` | Merge any number of arrays: integer keys are renumbered, string keys are kept and the last one wins |
 | `array_merge_recursive()` | `array_merge_recursive($arr1, $arr2): array` | Recursively merge two arrays: integer keys append (renumbered), string keys that collide recurse when both values are arrays and otherwise combine into a list. Accepts associative arrays or **indexed arrays of scalars** (int/float/bool); nested indexed-array values are treated as opaque. |
 | `array_replace()` | `array_replace($arr, $replacements): array` | Overwrite matching keys in `$arr` (in place, keeping position) and append new keys from `$replacements`; later values win. Accepts associative arrays or **indexed arrays of scalars** (int/float/bool). |
 | `array_replace_recursive()` | `array_replace_recursive($arr, $replacements): array` | Like `array_replace()`, but when both values at a key are associative arrays they are merged recursively instead of overwritten. Accepts associative arrays or **indexed arrays of scalars** (int/float/bool); nested indexed arrays are overwritten, not merged. |

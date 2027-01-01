@@ -58,7 +58,18 @@ pub(super) fn lower_object_echo_value(
                 super::conversions::MixedStringContextMode::Stdout,
             );
         }
+        // An eval() class extending this one may add __toString() while keeping its class id.
+        let done = ctx.next_label("echo_object_without_tostring_done");
+        let receiver = abi::nested_call_reg(ctx.emitter);
+        ctx.load_value_to_reg(value, receiver)?;
+        super::conversions::emit_eval_declared_object_string(
+            ctx,
+            receiver,
+            &super::conversions::MixedStringContextMode::Stdout,
+            &done,
+        )?;
         emit_missing_tostring_fatal(ctx, normalized);
+        ctx.emitter.label(&done);
         return Ok(());
     }
     let eval_label = super::conversions::emit_eval_declared_value_string(

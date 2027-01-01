@@ -415,7 +415,7 @@ pub(in crate::codegen) fn emit_mixed_string_dispatch_from_result(
 /// An eval class that extends a compiled one keeps the parent's class id, so this must run
 /// before any dispatch on that id. `receiver` must survive a C call. Emits nothing when the
 /// program does not link the bridge.
-fn emit_eval_declared_object_string(
+pub(super) fn emit_eval_declared_object_string(
     ctx: &mut FunctionContext<'_>,
     receiver: &str,
     mode: &MixedStringContextMode,

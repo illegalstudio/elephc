@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::codegen_support::data_section::comm_directive;
 use crate::codegen_support::platform::Target;
-use crate::codegen_support::sentinels::{CANONICAL_SCALAR_PROPERTY_FLAG, JSON_DECLARED_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, NULL_ONLY_PROPERTY_TAG, TAGGED_SCALAR_PROPERTY_TAG};
+use crate::codegen_support::sentinels::{CANONICAL_SCALAR_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, NULL_ONLY_PROPERTY_TAG, TAGGED_SCALAR_PROPERTY_TAG};
 use crate::codegen_support::source_method_adapters::{self, MethodAbiPlan, MethodKind};
 use crate::names::{
     enum_case_symbol, function_variant_active_symbol, interface_method_wrapper_symbol, mangle_fqn,
@@ -297,9 +297,17 @@ pub(crate) fn emit_runtime_data_user(
     emit_static_reference_guards(&mut out, classes, interfaces, allowed_class_names);
     let mut static_property_symbols: Vec<String> = static_property_symbols.into_iter().collect();
     static_property_symbols.sort();
-    for symbol in static_property_symbols {
-        out.push_str(&comm_directive(&symbol,
+    for symbol in &static_property_symbols {
+        out.push_str(&comm_directive(symbol,
             crate::codegen_support::runtime::reference_cells::STATIC_BINDING_BYTES, target));
+    }
+    // A returned reference to one of these slots needs no cell owner: the storage is permanent.
+    out.push_str(&format!(
+        ".p2align 3\n_static_property_storage_table:\n    .quad {}\n",
+        static_property_symbols.len()
+    ));
+    for symbol in &static_property_symbols {
+        out.push_str(&format!("    .quad {}\n", symbol));
     }
 
     let mut sorted_enum_names: Vec<&String> = enums.keys().collect();
@@ -1746,9 +1754,6 @@ pub(crate) fn emit_runtime_data_user(
             };
             let tag = tag | if class_info.property_slot_is_reference(*prop_index, prop_name) {
                 JSON_REFERENCE_PROPERTY_FLAG
-            } else { 0 };
-            let tag = tag | if class_info.property_slot_is_declared(*prop_index, prop_name) {
-                JSON_DECLARED_PROPERTY_FLAG
             } else { 0 };
             let tag = tag | canonical_scalar_property_flag(class_info, *prop_index, prop_ty);
             out.push_str(&format!(
@@ -4585,7 +4590,7 @@ fn var_dump_descriptor_rows(
                         .copied()
                         .unwrap_or(8 + layout_index * 16),
                     tag: prop_value_tag(metadata, &prop_name, prop_ty, layout_index),
-                    type_name: var_dump_property_type_name(prop_ty),
+                    type_name: serprop_type_name(prop_ty),
                 })
             })
             .collect();
@@ -4613,6 +4618,9 @@ fn var_dump_descriptor_rows(
             if is_reflection_backing_slot(metadata, owner_name, prop_name) {
                 return None;
             }
+            // An empty type name marks an untyped property: once unset() removes it,
+            // var_dump() drops its row instead of printing `uninitialized(...)`.
+            let declared = metadata.property_slot_is_declared(layout_index, prop_name);
             Some(VarDumpRow {
                 key: var_dump_property_key(metadata, owner_name, prop_name),
                 print_r_key: print_r_property_key(metadata, owner_name, prop_name),
@@ -4623,7 +4631,7 @@ fn var_dump_descriptor_rows(
                     .copied()
                     .unwrap_or(8 + layout_index * 16),
                 tag: prop_value_tag(metadata, prop_name, prop_ty, layout_index),
-                type_name: var_dump_property_type_name(prop_ty),
+                type_name: if declared { serprop_type_name(prop_ty) } else { String::new() },
             })
         })
         .collect()
@@ -4879,37 +4887,11 @@ fn print_r_property_key(class_info: &ClassInfo, class_name: &str, prop_name: &st
     }
 }
 
-/// Renders the declared type name PHP prints inside `uninitialized(...)` for a
-/// typed property read before its first write.
-///
-/// PHP echoes the SOURCE type text; `ClassInfo` only retains the resolved
-/// `PhpType`, so this reconstructs the canonical spelling for the shapes a
-/// property declaration can actually take. A union is spelled as in hydration errors, and
-/// other shapes are `mixed`. A property can only be uninitialized when it is typed and
-/// default-less, and the walker's `uninitialized(...)` line is the only consumer.
-fn var_dump_property_type_name(prop_ty: &PhpType) -> String {
-    match prop_ty {
-        PhpType::Int => "int".to_string(),
-        PhpType::Float => "float".to_string(),
-        PhpType::Str => "string".to_string(),
-        PhpType::Bool => "bool".to_string(),
-        PhpType::False => "false".to_string(),
-        PhpType::Array(_) | PhpType::AssocArray { .. } => "array".to_string(),
-        PhpType::Iterable => "iterable".to_string(),
-        PhpType::Callable | PhpType::DeclaredCallable => "callable".to_string(),
-        PhpType::Object(class_name) if !class_name.is_empty() => class_name.clone(),
-        PhpType::Object(_) => "object".to_string(),
-        PhpType::Union(_) => serprop_type_name(prop_ty),
-        _ => "mixed".to_string(),
-    }
-}
-
 /// Renders the declared property type text PHP prints in a hydration `TypeError`
-/// (`Cannot assign <value> to property C::$p of type <T>`).
+/// (`Cannot assign <value> to property C::$p of type <T>`) and inside `uninitialized(<T>)`.
 ///
-/// Unlike `var_dump_property_type_name`, which collapses unions to `mixed`, this keeps
-/// the nullable scalar spelling PHP uses (`?int`) and joins wider unions with `|`, so the
-/// message matches reference PHP for the shapes a typed property can declare.
+/// The nullable scalar spelling is PHP's (`?int`) and wider unions are joined with `|`, so
+/// the text matches reference PHP for the shapes a typed property can declare.
 fn serprop_type_name(prop_ty: &PhpType) -> String {
     match prop_ty {
         PhpType::Union(members) => {

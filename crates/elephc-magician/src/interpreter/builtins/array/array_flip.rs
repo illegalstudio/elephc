@@ -59,10 +59,11 @@ pub(in crate::interpreter) fn eval_array_flip_result(
     for position in 0..len {
         let key = values.array_iter_key(array, position)?;
         let value = values.array_get(array, key)?;
-        if !matches!(values.type_tag(value)?, EVAL_TAG_INT | EVAL_TAG_STRING) {
-            continue;
+        if matches!(values.type_tag(value)?, EVAL_TAG_INT | EVAL_TAG_STRING) {
+            result = values.array_set(result, value, key)?;
         }
-        result = values.array_set(result, value, key)?;
+        values.release(value)?;
+        values.release(key)?;
     }
     Ok(result)
 }

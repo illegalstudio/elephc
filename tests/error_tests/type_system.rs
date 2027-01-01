@@ -256,12 +256,13 @@ fn test_foreach_accepts_builtin_iterator_interface_parameter_types() {
     }
 }
 
-/// Nominal objects and namespaced lookalikes do not inherit builtin Traversable behavior.
+/// Nominal objects and namespaced lookalikes do not inherit builtin Traversable behavior, so
+/// they cannot be walked by reference.
 #[test]
 fn test_foreach_rejects_non_iterable_objects_and_namespaced_traversable_lookalikes() {
     for source in [
-        "<?php class Plain {} function walk(Plain $items): void { foreach ($items as $value) {} }",
-        r"<?php namespace Domain; interface Traversable {} function walk(Traversable $items): void { foreach ($items as $value) {} }",
+        "<?php class Plain {} function walk(Plain $items): void { foreach ($items as &$value) {} }",
+        r"<?php namespace Domain; interface Traversable {} function walk(Traversable $items): void { foreach ($items as &$value) {} }",
     ] {
         expect_error(
             source,

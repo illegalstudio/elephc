@@ -324,9 +324,73 @@ fn declared_callable_callbacks_as_descriptors(
     changed.then_some(rewritten)
 }
 
+/// Returns the signature of the user function a callback names, either as a string or as a
+/// first-class callable.
+fn named_callback_sig<'a>(
+    ctx: &'a LoweringContext<'_, '_>,
+    callback: &Expr,
+) -> Option<&'a FunctionSig> {
+    let name = match &callback.kind {
+        ExprKind::StringLiteral(name) => name.as_str(),
+        ExprKind::FirstClassCallable(CallableTarget::Function(name)) => name.as_str(),
+        _ => return None,
+    };
+    let key = php_symbol_key(name.trim_start_matches('\\'));
+    let (_, sig) = ctx
+        .functions
+        .iter()
+        .find(|(function, _)| php_symbol_key(function.trim_start_matches('\\')) == key)?;
+    Some(sig)
+}
+
+/// Returns whether the named callback's first parameter is by-reference.
+pub(super) fn named_callback_takes_reference(
+    ctx: &LoweringContext<'_, '_>,
+    callback: &Expr,
+) -> bool {
+    named_callback_sig(ctx, callback)
+        .is_some_and(|sig| sig.ref_params.first().copied().unwrap_or(false))
+}
+
+/// Returns the scalar type of the first parameter of a callback that names a user function,
+/// either as a string or as a first-class callable.
+pub(super) fn named_callback_scalar_param(
+    ctx: &LoweringContext<'_, '_>,
+    callback: &Expr,
+) -> Option<PhpType> {
+    let sig = named_callback_sig(ctx, callback)?;
+    if !sig.declared_params.first().copied().unwrap_or(false) {
+        return None;
+    }
+    let param = sig.params.first()?.1.codegen_repr();
+    matches!(param, PhpType::Int | PhpType::Str | PhpType::Float | PhpType::Bool).then_some(param)
+}
+
+/// Returns whether a named callback takes a scalar PHP can only convert the element to after
+/// looking at its value: a string given to `int`/`float`, or a float given to `int`.
+///
+/// The typed map path passes the element's bits straight to such a callee, so the source is
+/// mapped as boxed values instead, which converts or raises `TypeError` like any weak call.
+fn named_callback_needs_checked_conversion(
+    ctx: &LoweringContext<'_, '_>,
+    args: &[Expr],
+    source: crate::ir::ValueId,
+) -> bool {
+    let param = args.first().and_then(|callback| named_callback_scalar_param(ctx, callback));
+    let element = match ctx.builder.value_php_type(source).codegen_repr() {
+        PhpType::Array(element) => element.codegen_repr(),
+        PhpType::AssocArray { value, .. } => value.codegen_repr(),
+        _ => return false,
+    };
+    matches!(
+        (element, param),
+        (PhpType::Str, Some(PhpType::Int | PhpType::Float)) | (PhpType::Float, Some(PhpType::Int))
+    )
+}
+
 /// Boxes the source of `array_map($callback, $hash)` when the hash's values are not `int`,
 /// `bool` or `string` (objects of different classes, a union, `mixed`), and of
-/// `array_map($callback, $list)` when the list holds objects.
+/// `array_map($callback, $list)` when the list holds objects or floats.
 ///
 /// `__rt_hash_map` takes its callback argument ABI from those three value types only, so such a
 /// hash maps through the boxed-array path a declared `array` source already takes, where every
@@ -349,10 +413,10 @@ fn box_array_map_mixed_hash_source(
         PhpType::AssocArray { value, .. } => {
             !matches!(value.codegen_repr(), PhpType::Int | PhpType::Bool | PhpType::Str)
         }
-        PhpType::Array(element) => matches!(element.as_ref(), PhpType::Object(_)),
+        PhpType::Array(element) => matches!(element.as_ref(), PhpType::Object(_) | PhpType::Float),
         _ => false,
     };
-    if !boxes {
+    if !boxes && !named_callback_needs_checked_conversion(ctx, args, operands[1]) {
         return operands;
     }
     let span = args.get(1).map_or_else(crate::span::Span::dummy, |arg| arg.span);

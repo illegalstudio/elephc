@@ -200,8 +200,9 @@ pub(super) fn lower_closure_with_context(
         let (captured, php_type) = if capture == "this" && !ctx.local_slots.contains_key("this") {
             // Top-level closure: no enclosing `$this`. Start with a null receiver
             // that `Closure::bind` overwrites; `Mixed` so members dispatch at
-            // runtime against the bound object's class.
-            (lower_null(ctx, expr), PhpType::Mixed)
+            // runtime against the bound object's class. The slot holds a boxed null:
+            // a dynamic invocation reads it as a Mixed cell even when nothing was bound.
+            (lower_boxed_null(ctx, expr), PhpType::Mixed)
         } else if capture == "this" && ctx.local_type("this").codegen_repr() != PhpType::Mixed {
             // Every method-defined closure can later reach `Closure::bind`, including after its
             // descriptor escapes through a handler or another runtime owner. Box `$this` to the

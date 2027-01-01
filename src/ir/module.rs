@@ -197,6 +197,9 @@ pub struct Module {
     /// mysqli object fetches; `eval()` is tracked by the eval-demand analysis instead); see
     /// `Module::can_hydrate_objects`.
     pub checker_hydrates_objects: bool,
+    /// Whether array element writes must tell the runtime their file's `strict_types`: the
+    /// program has strict code, and an array entry can share a typed property's cell.
+    pub publishes_strict_array_stores: bool,
     /// The checker's fact that user code names a builtin that reports where output started; see
     /// `Module::observes_output_start`.
     pub checker_names_output_observer: bool,
@@ -311,6 +314,7 @@ impl Module {
             web: false,
             web_application: false,
             checker_hydrates_objects: false,
+            publishes_strict_array_stores: false,
             checker_names_output_observer: false,
             clone_override_applicators: Vec::new(),
         }
