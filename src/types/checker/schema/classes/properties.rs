@@ -1136,7 +1136,7 @@ fn untyped_property_schema_default(prop: &ClassProperty) -> Option<Expr> {
 }
 
 /// Recursively widens literal `false` members to `bool` for mutable property storage shapes.
-fn widen_false_literal_storage_type(ty: PhpType) -> PhpType {
+pub(in crate::types::checker::schema) fn widen_false_literal_storage_type(ty: PhpType) -> PhpType {
     match ty {
         PhpType::False => PhpType::Bool,
         PhpType::Array(element) => PhpType::Array(Box::new(widen_false_literal_storage_type(*element))),

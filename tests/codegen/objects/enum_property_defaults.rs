@@ -366,3 +366,142 @@ var_dump(spl_object_id(Pure::A) < spl_object_id(Pure::B));
 "#);
     assert_eq!(out, "A\nbool(true)\nBA\nbool(false)\n");
 }
+
+/// An enum case's `->name` or backed `->value` initializes untyped slots with the fetched value
+/// (#2260): schema construction typed them before enum cases existed, guessing `int` for the
+/// property read and `string` for a bare case, and lowering refused to store the real value.
+#[test]
+fn test_enum_property_defaults_case_property_untyped_slots() {
+    let out = compile_and_run(r#"<?php
+enum E { case A; case B; }
+enum S: string { case A = 'x'; }
+enum I: int { case A = 7; }
+trait T { public $traitName = E::B->name; }
+class P {
+    const C = E::B;
+    public string $typed = E::A->name;
+    public $name = E::B->name;
+    public $stringValue = S::A->value;
+    public $intValue = I::A->value;
+    public $case = E::A;
+    public $alias = self::C->name;
+    public $nullsafe = E::A?->name;
+}
+class C extends P { use T; }
+$c = new C();
+var_dump($c->typed, $c->name, $c->stringValue, $c->intValue, $c->case === E::A, $c->alias, $c->nullsafe, $c->traitName);
+$c->name .= '!';
+echo $c->name, "\n";
+"#);
+    assert_eq!(
+        out,
+        "string(1) \"A\"\nstring(1) \"B\"\nstring(1) \"x\"\nint(7)\nbool(true)\nstring(1) \"B\"\nstring(1) \"A\"\nstring(1) \"B\"\nB!\n"
+    );
+}
+
+/// Typed and untyped static slots fold an enum case's `->name` or backed `->value` (#2260),
+/// including nullable, nullsafe, interface-constant and inherited reads; each slot stays writable.
+#[test]
+fn test_enum_property_defaults_case_property_static_slots() {
+    let out = compile_and_run(r#"<?php
+enum E { case A; case B; }
+enum S: string { case A = 'x'; }
+enum I: int { case A = 7; }
+interface Defaults { const PICK = E::B; }
+class P implements Defaults {
+    public static string $name = E::A->name;
+    public static string $stringValue = S::A->value;
+    public static int $intValue = I::A->value;
+    public static ?string $nullable = E::B->name;
+    public static string $nullsafe = E::B?->name;
+    public static string $fromInterface = Defaults::PICK->name;
+    public static $untyped = E::B->name;
+    public static $untypedCase = E::A;
+}
+class C extends P {}
+var_dump(P::$name, P::$stringValue, P::$intValue, P::$nullable, P::$nullsafe, P::$fromInterface, C::$untyped, C::$untypedCase === E::A);
+P::$name .= '!';
+P::$intValue += 1;
+echo P::$name, "|", P::$intValue, "\n";
+"#);
+    assert_eq!(
+        out,
+        "string(1) \"A\"\nstring(1) \"x\"\nint(7)\nstring(1) \"B\"\nstring(1) \"B\"\nstring(1) \"B\"\nstring(1) \"B\"\nbool(true)\nA!|8\n"
+    );
+}
+
+/// Reflection reports the folded `->name` / `->value` default of instance, untyped and static
+/// slots, and of class constants that read one.
+#[test]
+fn test_enum_property_defaults_case_property_reflection() {
+    let out = compile_and_run(r#"<?php
+enum E { case A; case B; }
+enum S: string { case A = 'x'; }
+class K {
+    const N = E::B->name;
+    public string $name = E::A->name;
+    public $value = S::A->value;
+    public static string $shared = E::B->name;
+}
+var_dump((new ReflectionProperty('K', 'name'))->getDefaultValue());
+var_dump((new ReflectionProperty('K', 'value'))->getDefaultValue());
+var_dump((new ReflectionProperty('K', 'shared'))->getDefaultValue());
+$defaults = (new ReflectionClass('K'))->getDefaultProperties();
+var_dump($defaults['name'], $defaults['value'], $defaults['shared']);
+var_dump((new ReflectionClassConstant('K', 'N'))->getValue());
+"#);
+    assert_eq!(out, "string(1) \"A\"\nstring(1) \"x\"\nstring(1) \"B\"\nstring(1) \"A\"\nstring(1) \"x\"\nstring(1) \"B\"\nstring(1) \"B\"\n");
+}
+
+/// Typing untyped slots from their defaults (#2260) leaves a self-referencing constant alias
+/// alone, including one that re-enters itself through a computed property name, and still
+/// follows a long acyclic chain to an enum case's `->name`. PHP only reports the cycle when a
+/// default is evaluated, and none of the cyclic classes is instantiated.
+#[test]
+fn test_enum_property_defaults_case_property_cyclic_and_chained_aliases() {
+    let out = compile_and_run(r#"<?php
+enum E { case A; }
+class Direct { const LOOP = self::LOOP; public $p = self::LOOP; public $q = self::LOOP->name; }
+class Mutual { const A = self::B; const B = self::A; public $p = self::A; public static $s = self::B; }
+interface CycleSource { const X = ThroughInterface::Y; }
+class ThroughInterface implements CycleSource { const Y = self::X; public $p = self::X; }
+class ComputedName { const LOOP = E::A->{self::LOOP}; public $p = self::LOOP; }
+class NullsafeComputedName { const LOOP = E::A?->{self::LOOP}; public static $p = self::LOOP; }
+class Chain {
+    const C0 = E::A;
+    const C1 = self::C0;
+    const C2 = self::C1;
+    const C3 = self::C2;
+    public $p = self::C3->name;
+}
+var_dump((new Chain())->p);
+echo "reached\n";
+"#);
+    assert_eq!(out, "string(1) \"A\"\nreached\n");
+}
+
+/// Slots typed from `->name` / `->value` (#2260) still take a later write of another type.
+#[test]
+fn test_enum_property_defaults_case_property_type_changing_writes() {
+    let out = compile_and_run(r#"<?php
+enum E { case A; case B; }
+enum S: string { case A = 'x'; }
+class K {
+    public $name = E::B->name;
+    public $value = S::A->value;
+    public static $shared = S::A->value;
+    public static $label = E::A->name;
+}
+$k = new K();
+var_dump($k->name, $k->value, K::$shared, K::$label);
+$k->name = 5;
+$k->value = null;
+K::$shared = 2.5;
+K::$label = 9;
+var_dump($k->name, $k->value, K::$shared, K::$label);
+"#);
+    assert_eq!(
+        out,
+        "string(1) \"B\"\nstring(1) \"x\"\nstring(1) \"x\"\nstring(1) \"A\"\nint(5)\nNULL\nfloat(2.5)\nint(9)\n"
+    );
+}
