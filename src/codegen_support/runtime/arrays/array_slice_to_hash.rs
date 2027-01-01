@@ -78,10 +78,13 @@ pub fn emit_array_slice_to_hash(emitter: &mut Emitter) {
     emitter.instruction("mov x9, #0");                                          // non-string elements have no high word
     emitter.instruction("str x9, [sp, #56]");                                   // save a zero high word
     emitter.instruction("ldr x9, [sp, #32]");                                   // reload the value_type
+    emitter.instruction("cmp x9, #10");                                         // callable descriptors own captured values independently of the source array
+    emitter.instruction("b.eq __rt_array_slice_to_hash_retain");                // retain heap descriptors while the ordinary incref skips static ones
     emitter.instruction("cmp x9, #4");                                          // is the element below the heap-backed tag range?
     emitter.instruction("b.lt __rt_array_slice_to_hash_set");                   // scalar elements need no retain
     emitter.instruction("cmp x9, #7");                                          // is the element above the heap-backed tag range?
     emitter.instruction("b.gt __rt_array_slice_to_hash_set");                   // non-heap tags need no retain
+    emitter.label("__rt_array_slice_to_hash_retain");
     emitter.instruction("ldr x0, [sp, #48]");                                   // load the heap-backed element pointer
     emitter.instruction("bl __rt_incref");                                      // retain the heap-backed element for the result hash
     emitter.instruction("b __rt_array_slice_to_hash_set");                      // continue to insertion
@@ -157,10 +160,13 @@ fn emit_array_slice_to_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r9, 1");                                           // is the element a string?
     emitter.instruction("je __rt_array_slice_to_hash_string");                  // strings need persistence
     emitter.instruction("mov QWORD PTR [rbp - 64], 0");                         // non-string elements have no high word
+    emitter.instruction("cmp r9, 10");                                          // callable descriptors own captured values independently of the source array
+    emitter.instruction("je __rt_array_slice_to_hash_retain");                  // retain heap descriptors while the ordinary incref skips static ones
     emitter.instruction("cmp r9, 4");                                           // is the element below the heap-backed tag range?
     emitter.instruction("jl __rt_array_slice_to_hash_set");                     // scalar elements need no retain
     emitter.instruction("cmp r9, 7");                                           // is the element above the heap-backed tag range?
     emitter.instruction("jg __rt_array_slice_to_hash_set");                     // non-heap tags need no retain
+    emitter.label("__rt_array_slice_to_hash_retain");
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // load the heap-backed element pointer into the x86_64 incref argument register
     emitter.instruction("call __rt_incref");                                    // retain the heap-backed element for the result hash
     emitter.instruction("jmp __rt_array_slice_to_hash_set");                    // continue to insertion

@@ -418,6 +418,13 @@ pub(crate) fn lower_array_reverse(ctx: &mut FunctionContext<'_>, inst: &Instruct
         ctx.emitter.instruction("mov rdi, rax");                                // pass the source indexed-array pointer as the reverse helper argument
     }
     abi::emit_call_label(ctx.emitter, array_reverse_runtime_helper(&elem_ty));
+    // `__rt_array_reverse` copies raw words without knowing the element type, so the result is
+    // tagged here for the readers that only have the header to go by.
+    crate::codegen::emit_array_value_type_stamp(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        &elem_ty,
+    );
     store_if_result(ctx, inst)
 }
 

@@ -13,6 +13,9 @@ use crate::codegen_support::{abi, platform::Arch};
 use crate::types::PhpType;
 
 /// Writes the runtime value_type tag into the array header's packed kind word.
+///
+/// Element types without a dedicated tag, `Int` included, leave the header untouched. Storage
+/// that can still carry another element's tag needs `emit_array_value_type_tag` instead.
 pub(crate) fn emit_array_value_type_stamp(
     emitter: &mut Emitter,
     array_reg: &str,
@@ -33,6 +36,19 @@ pub(crate) fn emit_array_value_type_stamp(
         PhpType::Pointer(_) => crate::codegen_support::sentinels::POINTER_ARRAY_VALUE_TYPE,
         _ => return,
     };
+    emit_array_value_type_tag(emitter, array_reg, value_type_tag);
+}
+
+/// Writes one explicit runtime value_type tag into the array header's packed kind word.
+///
+/// Every tag is written, integer 0 included, so this also retires the null tag an empty `[]`
+/// placeholder carries. The heap marker, the indexed-array kind and the persistent COW flag are
+/// preserved. Clobbers `x10`-`x12` on AArch64 and `r10` on x86_64.
+pub(crate) fn emit_array_value_type_tag(
+    emitter: &mut Emitter,
+    array_reg: &str,
+    value_type_tag: i64,
+) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction(&format!("ldr x10, [{}, #-8]", array_reg));     // load the packed array kind word from the heap header
@@ -72,6 +88,28 @@ mod tests {
             let assembly = emitter.output();
             let expected = if name == "linux-x86_64" { "mov r12, 10" } else { "mov x11, #10" };
             assert!(assembly.contains(expected), "{name}: {assembly}");
+        }
+    }
+
+    /// The type-driven stamp skips `Int`, so clearing a stale tag must go through the explicit form.
+    #[test]
+    fn explicit_integer_tag_rewrites_the_kind_word_on_all_targets() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            let result = abi::int_result_reg(&emitter);
+            emit_array_value_type_stamp(&mut emitter, result, &PhpType::Int);
+            emit_array_value_type_tag(&mut emitter, result, 0);
+            let assembly = emitter.output();
+            let (tag, store) = if name == "linux-x86_64" {
+                ("mov r12, 0", "mov QWORD PTR [rax - 8], r10")
+            } else {
+                ("mov x11, #0", "str x10, [x0, #-8]")
+            };
+            assert!(
+                assembly.lines().any(|line| line.split("//").next().unwrap().trim() == tag),
+                "{name}: {assembly}"
+            );
+            assert_eq!(assembly.matches(store).count(), 1, "{name}: {assembly}");
         }
     }
 }

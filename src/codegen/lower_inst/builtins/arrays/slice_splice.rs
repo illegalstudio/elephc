@@ -379,11 +379,20 @@ pub(super) fn lower_mixed_array_splice_x86_64(
 }
 
 /// Adapts the removed-elements array returned by `array_splice` to the EIR result type.
+///
+/// `__rt_array_splice` moves raw words into untagged storage, so the element type is stamped here,
+/// before the array can be boxed or reach a reader that only has the header to go by. The splice
+/// helpers transfer element ownership, which makes the stamp safe for heap-backed elements too.
 pub(super) fn normalize_array_splice_result(
     ctx: &mut FunctionContext<'_>,
     elem_ty: &PhpType,
     result_ty: &PhpType,
 ) -> Result<()> {
+    crate::codegen::emit_array_value_type_stamp(
+        ctx.emitter,
+        abi::int_result_reg(ctx.emitter),
+        &elem_ty.codegen_repr(),
+    );
     let removed_ty = PhpType::Array(Box::new(elem_ty.codegen_repr()));
     match result_ty {
         PhpType::Mixed => {
@@ -570,7 +579,7 @@ pub(super) fn emit_array_pad_length_guard(ctx: &mut FunctionContext<'_>) {
 
 /// Returns the helper that matches the chunk source element ownership representation.
 pub(super) fn array_chunk_runtime_helper(source_elem_ty: &PhpType) -> &'static str {
-    if source_elem_ty.is_refcounted() {
+    if element_slot_owns_reference(source_elem_ty) {
         "__rt_array_chunk_refcounted"
     } else {
         "__rt_array_chunk"
@@ -581,7 +590,7 @@ pub(super) fn array_chunk_runtime_helper(source_elem_ty: &PhpType) -> &'static s
 pub(super) fn array_pad_runtime_helper(source_elem_ty: &PhpType) -> &'static str {
     if source_elem_ty == &PhpType::Str {
         "__rt_array_pad_str"
-    } else if source_elem_ty.is_refcounted() {
+    } else if element_slot_owns_reference(source_elem_ty) {
         "__rt_array_pad_refcounted"
     } else {
         "__rt_array_pad"

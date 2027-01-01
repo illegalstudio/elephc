@@ -19,6 +19,8 @@
 //! - Returns the new indexed-array length as PHP `int`.
 //! - Supports integer, boolean, and boxed Mixed indexed payloads through the 8-byte slot helper;
 //!   a Mixed prepend moves one independent box owner into the new slot.
+//! - The receiver is tagged with its slot type before the first prepend, because an empty `[]`
+//!   placeholder still carries the null tag.
 //! - The receiver is reloaded from its place before copy-on-write, because argument evaluation
 //!   (a nested `array_shift`, a clone) may have republished the stored array after the EIR load.
 
@@ -65,10 +67,16 @@ pub(super) fn lower_array_unshift(ctx: &mut FunctionContext<'_>, inst: &Instruct
         return super::boxed_unshift::lower_assoc_array_unshift(ctx, inst, array);
     }
     let elem_ty = array_unshift_element_type(ctx.value_php_type(array)?)?;
+    // The empty `[]` placeholder has no element type of its own, so the first value decides it
+    // and every other value has to fit the same raw slots.
+    let mut slot_ty = elem_ty.clone();
     for index in 1..inst.operands.len() {
         let value = expect_operand(inst, index)?;
         let value_ty = ctx.value_php_type(value)?.codegen_repr();
-        require_array_unshift_value_type(&elem_ty, &value_ty)?;
+        require_array_unshift_value_type(&slot_ty, &value_ty)?;
+        if matches!(slot_ty, PhpType::Void | PhpType::Never) {
+            slot_ty = value_ty;
+        }
     }
     require_array_unshift_result_type(&inst.result_php_type.codegen_repr())?;
     if inst.operands.len() > 1 {
@@ -86,6 +94,7 @@ pub(super) fn lower_array_unshift(ctx: &mut FunctionContext<'_>, inst: &Instruct
             receiver.prepare_consuming_storeback(ctx, array)?;
         }
         ensure_unique_array_unshift_source(ctx, array)?;
+        stamp_array_unshift_value_type(ctx, array, &slot_ty)?;
         // Reverse source order: prepending v_last first and v_first last leaves the values in
         // PHP's `[v_first, …, v_last, old…]` layout. Growth is re-checked per element because
         // `__rt_array_grow` only guarantees room for one more slot at a time.
@@ -220,6 +229,27 @@ fn ensure_unique_array_unshift_source(ctx: &mut FunctionContext<'_>, array: Valu
     }
     abi::emit_call_label(ctx.emitter, "__rt_array_ensure_unique");
     ctx.store_result_value(array)
+}
+
+/// Tags the unique indexed array with the element type its slots hold after the prepend.
+///
+/// `__rt_array_unshift` never touches the packed kind word, and a receiver that is still the empty
+/// `[]` placeholder carries the null tag, so every prepended value read back as `NULL`. The tag is
+/// written explicitly because integer slots have to clear it as well.
+fn stamp_array_unshift_value_type(
+    ctx: &mut FunctionContext<'_>,
+    array: ValueId,
+    slot_ty: &PhpType,
+) -> Result<()> {
+    let tag = super::runtime_value_tag("array_unshift", slot_ty)?;
+    let array_reg = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_reg(array, array_reg)?;
+    crate::codegen_support::arrays::emit_array_value_type_tag(
+        ctx.emitter,
+        array_reg,
+        i64::from(tag),
+    );
+    Ok(())
 }
 
 /// Guarantees the unique indexed array has room for the extra `array_unshift()` slot.
