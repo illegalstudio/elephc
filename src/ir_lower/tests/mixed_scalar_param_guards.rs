@@ -214,9 +214,10 @@ fn ops_in(module: &crate::ir::Module, name: &str, op: Op) -> usize {
     function.instructions.iter().filter(|inst| inst.op == op).count()
 }
 
-/// Verifies `new $class($v)` checks a `mixed` argument against the selected class's scalar
-/// constructor parameter through fixed-class construction (one checked branch per class),
-/// while typed arguments keep the single dynamic-new instruction and emit no check.
+/// Verifies `new $class($v)` binds an argument against the selected class's constructor through
+/// fixed-class construction (one branch per class): a `mixed` or `int` argument is checked for
+/// each `string` constructor and bound for the `?string` one, while an argument that already
+/// matches every constructor emits no check or binding.
 #[test]
 fn dynamic_construction_guards_only_runtime_typed_scalar_arguments() {
     let module = super::lower_source(
@@ -225,16 +226,19 @@ class A { function __construct(string $s) {} }
 class B extends A { function __construct(string $t) {} }
 class C extends A { function __construct(?string $t) {} }
 function newMixed(string $c, mixed $v) { return new $c($v); }
-function newTyped(string $c, string $v, int $i) { return [new $c($v), new $c($i)]; }
-newMixed("A", "a"); newTyped("A", "a", 1);
+function newTyped(string $c, string $v) { return new $c($v); }
+function newInt(string $c, int $i) { return new $c($i); }
+newMixed("A", "a"); newTyped("A", "a"); newInt("A", 1);
 "#,
     );
     assert_eq!(ops_in(&module, "newTyped", Op::ScalarParamGuard), 0);
-    assert_eq!(ops_in(&module, "newTyped", Op::ObjectNew), 0);
-    assert_eq!(ops_in(&module, "newTyped", Op::DynamicObjectNewMixed), 2);
-    assert_eq!(ops_in(&module, "newMixed", Op::ScalarParamGuard), 2, "one per checking class");
-    assert_eq!(ops_in(&module, "newMixed", Op::ObjectNew), 2, "C keeps the generic dispatch");
-    assert_eq!(ops_in(&module, "newMixed", Op::DynamicObjectNewMixed), 1);
+    assert_eq!(ops_in(&module, "newTyped", Op::ScalarParamBind), 0);
+    for function in ["newMixed", "newInt"] {
+        assert_eq!(ops_in(&module, function, Op::ScalarParamGuard), 2, "{function}: A and B check it");
+        assert_eq!(ops_in(&module, function, Op::ScalarParamBind), 1, "{function}: C binds ?string");
+        assert_eq!(ops_in(&module, function, Op::ObjectNew), 3, "{function}: one branch per class");
+        assert_eq!(ops_in(&module, function, Op::DynamicObjectNewMixed), 1, "{function}: generic fallback");
+    }
 }
 
 /// Verifies `new $class($v)` keeps a `Reflection*` subclass on the generic dynamic-new path.
@@ -260,4 +264,83 @@ echo (new Named(Target::class))->getName(), get_class(newMixed("Plain", "a"));
     assert_eq!(ops_in(&module, "newMixed", Op::ScalarParamGuard), 1, "Plain is still checked");
     assert_eq!(ops_in(&module, "newMixed", Op::ObjectNew), 1, "Named keeps the generic dispatch");
     assert_eq!(ops_in(&module, "newMixed", Op::DynamicObjectNewMixed), 1);
+}
+
+/// Counts the scalar-union bindings emitted in one lowered function.
+fn scalar_bindings(module: &crate::ir::Module, name: &str) -> usize {
+    module.functions.iter().find(|function| function.name == name)
+        .unwrap_or_else(|| panic!("missing function {name}"))
+        .instructions.iter().filter(|inst| inst.op == Op::ScalarParamBind).count()
+}
+
+/// A runtime-typed argument bound to a nullable scalar or scalar union is converted by one
+/// `ScalarParamBind`, replacing the acceptance-only guard; a statically typed argument, a plain
+/// scalar parameter and a builtin emit none. Every supported target lowers the instruction.
+#[test]
+fn mixed_argument_to_scalar_union_parameter_is_bound_only_where_needed() {
+    let source = r#"<?php
+function takeNullable(?string $s): string { return (string) $s; }
+function takeUnion(int|float $n): string { return (string) $n; }
+function takeNullableInt(?int $i): int { return (int) $i; }
+function take(string $s): string { return $s; }
+function fromMixed(mixed $v): string { return takeNullable($v) . takeUnion($v) . takeNullableInt($v); }
+function fromTyped(string $v, int $i): string { return takeNullable($v) . takeUnion($i) . take($v); }
+function intoBuiltin(mixed $v): int { return strlen($v); }
+echo fromMixed("1"), fromTyped("b", 1), intoBuiltin("c");
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = super::lower_source_at_for_target(
+            source,
+            std::path::Path::new("main.php"),
+            std::path::Path::new("."),
+            crate::codegen::platform::Target::parse(target).unwrap(),
+        );
+        assert_eq!(scalar_bindings(&module, "fromMixed"), 3, "{target}");
+        assert_eq!(scalar_bindings(&module, "fromTyped"), 0, "{target}");
+        assert_eq!(scalar_bindings(&module, "intoBuiltin"), 0, "{target}");
+        let asm = crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{target}: {error:?}"));
+        assert!(asm.contains("takeNullable(): Argument #1 ($s) must be of type ?string, "),
+            "{target}: the refusal names the parameter");
+    }
+}
+
+/// A compiler-injected internal class implements PHP's internal argument coercion itself (the
+/// coercive `null` deprecation of `GMP::__construct(string|int $num)` included), so a runtime
+/// value bound to its scalar union is left to it in coercive mode and bound only under
+/// `strict_types=1`.
+#[test]
+fn internal_class_scalar_union_is_bound_only_in_strict_mode() {
+    let body = "function box(mixed $v): mixed { return $v; }\n$g = new GMP(box(null));\necho gmp_strval($g);\n";
+    for (strict, expected) in [(false, 0), (true, 1)] {
+        let source = if strict {
+            format!("<?php\ndeclare(strict_types=1);\n{body}")
+        } else {
+            format!("<?php\n{body}")
+        };
+        let module = super::lower_source(&source);
+        let main = module.functions.iter().find(|function| function.flags.is_main).unwrap();
+        let bindings = main.instructions.iter().filter(|inst| inst.op == Op::ScalarParamBind).count();
+        assert_eq!(bindings, expected, "strict_types={strict}");
+    }
+}
+
+/// A virtual call whose receiver can select an override that redeclares the method keeps
+/// main's member-by-member union check instead of one `ScalarParamBind`: the per-class guard
+/// table only carries single-scalar records, so the binding would convert for the declaring
+/// method whatever class the receiver selects. A method no class overrides is still bound.
+#[test]
+fn scalar_union_parameter_of_an_overridden_method_is_not_bound() {
+    let module = super::lower_source(
+        r#"<?php
+class A { function m(?string $s) { var_dump($s); } }
+class B extends A { function m(mixed $s) { var_dump($s); } }
+class C { function m(int|float $n) { var_dump($n); } }
+function viaOverridden(A $a, mixed $v) { $a->m($v); }
+function viaSingle(C $c, mixed $v) { $c->m($v); }
+viaOverridden(new B(), "7"); viaSingle(new C(), "7");
+"#,
+    );
+    assert_eq!(scalar_bindings(&module, "viaOverridden"), 0, "B can be selected at run time");
+    assert_eq!(scalar_bindings(&module, "viaSingle"), 1, "no class overrides C::m");
 }

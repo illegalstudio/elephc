@@ -165,6 +165,25 @@ pub(super) fn pin_evaluated_call_argument(
     root_call_argument(ctx, value, span, pinnable)
 }
 
+/// Returns whether `value` is a view of a hidden temporary that keeps its own reference.
+///
+/// Ownership finalization prunes the provisional release of a borrowed load from a PHP
+/// variable, but not from a hidden temporary, so a release emitted here would free the
+/// payload the temporary still owns.
+fn hidden_temp_lends_value(ctx: &LoweringContext<'_, '_>, value: LoweredValue) -> bool {
+    let Some(inst) = ctx.builder.value_defining_instruction(value.value) else {
+        return false;
+    };
+    let (Op::LoadLocal, Some(Immediate::LocalSlot(slot))) = (inst.op, inst.immediate.as_ref()) else {
+        return false;
+    };
+    ctx.builder.local_kind(*slot) == LocalKind::HiddenTemp
+        && !crate::ir::local_load_coercion_owns_result(
+            &ctx.builder.local_php_type(*slot),
+            &ctx.builder.value_php_type(value.value),
+        )
+}
+
 /// Shared body of the call-argument rooting helpers; `pin_borrowed` roots a borrowed load too.
 fn root_call_argument(
     ctx: &mut LoweringContext<'_, '_>,
@@ -196,7 +215,7 @@ fn root_call_argument(
     ctx.store_local(&temp_name, rooted, ty, Some(span));
     let slot = ctx.local_slots[&temp_name];
     register_owned_call_operand(ctx, slot, span);
-    if !borrowed_ref_cell_value {
+    if !borrowed_ref_cell_value && (source_owned || !hidden_temp_lends_value(ctx, value)) {
         crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
     }
     let borrowed_ty = ctx.builder.value_php_type(rooted.value);
