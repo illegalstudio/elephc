@@ -28,7 +28,7 @@ try {
     $status = 500;
     echo match ($status) {
         200 => "OK",
-        default => throw new UnhandledMatchError("unsupported status " . $status),
+        404 => "Not Found",
     };
 } catch (\UnhandledMatchError $e) {
     echo "caught UnhandledMatchError: " . $e->getMessage() . PHP_EOL;

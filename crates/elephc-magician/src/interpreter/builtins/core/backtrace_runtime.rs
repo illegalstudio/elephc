@@ -246,7 +246,7 @@ fn append_rendered_arguments(
 }
 
 /// Formats one argument using the compact scalar and container spellings used by backtraces.
-fn render_backtrace_argument(
+pub(in crate::interpreter) fn render_backtrace_argument(
     value: RuntimeCellHandle,
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
@@ -266,16 +266,7 @@ fn render_backtrace_argument(
         }),
         EVAL_TAG_ARRAY | EVAL_TAG_ASSOC => Ok("Array".to_string()),
         EVAL_TAG_OBJECT => {
-            let identity = values.object_identity(value)?;
-            let class_name = match context.dynamic_object_class_name(identity) {
-                Some(class_name) => class_name,
-                None => {
-                    let class_name = values.object_class_name(value)?;
-                    let bytes = values.string_bytes(class_name)?;
-                    values.release(class_name)?;
-                    String::from_utf8_lossy(&bytes).into_owned()
-                }
-            };
+            let class_name = backtrace_object_class_name(value, context, values)?;
             Ok(format!("Object({class_name})"))
         }
         EVAL_TAG_RESOURCE => {
@@ -288,8 +279,24 @@ fn render_backtrace_argument(
     }
 }
 
+/// Returns the class name of an eval-declared or native object.
+pub(in crate::interpreter) fn backtrace_object_class_name(
+    value: RuntimeCellHandle,
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<String, EvalStatus> {
+    let identity = values.object_identity(value)?;
+    if let Some(class_name) = context.dynamic_object_class_name(identity) {
+        return Ok(class_name);
+    }
+    let class_name = values.object_class_name(value)?;
+    let bytes = values.string_bytes(class_name)?;
+    values.release(class_name)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// Escapes string bytes with php-src's compact printable-ASCII backtrace notation.
-fn escape_backtrace_string(bytes: &[u8]) -> String {
+pub(in crate::interpreter) fn escape_backtrace_string(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut escaped = String::with_capacity(bytes.len());
     for byte in bytes.iter().copied() {

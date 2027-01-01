@@ -81,6 +81,9 @@ pub(crate) struct Usage {
     /// The program contains a `yield` or `yield from`, which makes its enclosing function a
     /// generator and materializes a `Generator` object no source line names.
     pub(crate) uses_yield: bool,
+    /// The program contains a `match` without a default arm, which throws `UnhandledMatchError`
+    /// without naming the class.
+    pub(crate) uses_match_without_default: bool,
     /// A `password_hash()`/`password_needs_rehash()` call selects Argon2 with PHP's integer
     /// algorithm selector (2 = argon2i, 3 = argon2id), which needs the sodium prelude.
     pub(crate) password_integer_argon2: bool,
@@ -1395,8 +1398,9 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
                 }
                 scan_expr(value, usage);
             }
-            if let Some(default) = default {
-                scan_expr(default, usage);
+            match default {
+                Some(default) => scan_expr(default, usage),
+                None => usage.uses_match_without_default = true,
             }
         }
         ExprKind::ArrayAccess { array, index } => {

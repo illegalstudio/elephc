@@ -696,7 +696,7 @@ pub struct Effects {
 | `alloc_concat` | Concat scratch buffer may be used. |
 | `refcount_op` | Refcount or callable descriptor lifetime may change. |
 | `may_throw` | A catchable exception may be raised. |
-| `may_fatal` | A PHP fatal/value error/unhandled match/bounds/null pointer path may terminate. |
+| `may_fatal` | A PHP fatal/value error/bounds/null pointer path may terminate. |
 | `may_warn` | A PHP warning or diagnostic may be emitted. |
 | `may_deopt` | Dynamic behavior depends on runtime type, dynamic dispatch, dynamic callback, dynamic class, or object magic behavior. |
 
@@ -2945,7 +2945,7 @@ instructions, but they must be represented in metadata or consumed by lowering.
 | `FunctionCall` | If extern: `ExternCall`; if registry builtin: descriptor-emitted EIR primitives/graphs or typed `RuntimeCall`; otherwise `Call`/variant dispatch after shared argument planning. Compiler-resident constructs use `LanguageConstructCall`; literal `eval()` becomes `EvalLiteralCall` so later lowering can choose native, scope-only, or interpreter execution. |
 | `ArrayLiteral` | Allocate indexed array and insert elements in source order, including spread handling. |
 | `ArrayLiteralAssoc` | Allocate hash table and insert key/value pairs in source order; empty hash keeps mixed key/value metadata. |
-| `Match` | Lower subject once; build strict-comparison arm CFG; default absence may `Fatal` via match-unhandled runtime. |
+| `Match` | Lower subject once; build strict-comparison arm CFG; without a default, throw a new `UnhandledMatchError`. |
 | `ArrayAccess` | Lower base/index; dispatch to array/hash/mixed/object ArrayAccess/buffer access as type requires. |
 | `Ternary` | Lower condition, then branch CFG; result block joins branch values through a hidden merge temp typed from the arms. Arms of one `buffer<T>` type keep the handle word instead of a boxed `mixed` temp, and a `throw` arm of such a merge ends its branch with `Unreachable` (`ShortTernary`, `Match` and `NullCoalesce` merge the same way). |
 | `ShortTernary` | Lower value once; truthy path reuses value; false path lowers default. |
@@ -3058,7 +3058,7 @@ Runtime effect categories:
 | diagnostics | warnings, fatal messages, heap-debug fatals |
 | strings | conversions, concat, comparisons, hashing/string builtins |
 | callables | descriptor release, callable introspection, runtime invocation |
-| system | argv, time/date, JSON, regex, process execution, match-unhandled |
+| system | argv, time/date, JSON, regex, process execution, match error message |
 | exceptions | throw/rethrow, cleanup frames, class/interface matching |
 | generators | generator frame/state/send/throw/return helpers |
 | arrays/hash/mixed/gc | heap allocation, COW, hash operations, Mixed boxing, refcount, GC |

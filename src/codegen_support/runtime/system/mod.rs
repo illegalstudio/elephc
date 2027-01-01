@@ -56,7 +56,7 @@ mod json_encode_str;
 mod json_encode_mixed;
 mod json_pretty;
 mod json_throw_error;
-mod match_unhandled;
+mod match_error_message;
 mod mktime;
 mod pcre_to_posix;
 mod pcntl;
@@ -151,7 +151,9 @@ pub(crate) use json_encode_str::emit_json_encode_str;
 pub(crate) use json_encode_mixed::emit_json_encode_mixed;
 pub(crate) use json_pretty::emit_json_pretty_helpers;
 pub(crate) use json_throw_error::emit_json_throw_error;
-pub(crate) use match_unhandled::emit_match_unhandled;
+pub(crate) use match_error_message::{
+    emit_match_error_message, TYPE_PREFIX as MATCH_TYPE_PREFIX, VALUE_PREFIX as MATCH_VALUE_PREFIX,
+};
 pub(crate) use sigpipe::emit_ignore_sigpipe;
 pub(crate) use stack_guard::{
     emit_stack_limit_init, emit_stack_overflow, STACK_GUARD_RESERVE_BYTES,

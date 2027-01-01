@@ -47,11 +47,10 @@ pub(crate) const ALWAYS_REGISTERED_THROWABLES: &[&str] = &[
 
 /// Throwables `inject_builtin_throwables` registers only when the program names them.
 ///
-/// `AssertionError` is the exception: `assert()` raises it through `_assertion_error_class_id`,
+/// `AssertionError` is an exception: `assert()` raises it through `_assertion_error_class_id`,
 /// so `throwables_to_register` also registers it for a program that calls `assert` or spells the
-/// name as a callable string. An unmatched `match` ends in `Terminator::Fatal` rather than
-/// throwing `UnhandledMatchError` — a real gap against reference PHP, and closing it will give
-/// the class the EIR reference that makes it survive this gate on its own.
+/// name as a callable string. `UnhandledMatchError` is another: a `match` without a default arm
+/// throws it, so such a `match` registers it too.
 const UNRAISED_THROWABLES: &[&str] = &[
     "AssertionError",
     "UnhandledMatchError",
@@ -163,6 +162,9 @@ pub(crate) fn throwables_to_register(
     // the runtime falls back to `Error`.
     if usage.references("assert") || usage.literals.contains(&php_symbol_key("assert")) {
         wanted.insert("AssertionError".to_string());
+    }
+    if usage.uses_match_without_default {
+        wanted.insert("UnhandledMatchError".to_string());
     }
     if spl_pulls_in_every_exception(spl_surface_registered) {
         for (name, _) in SPL_EXCEPTION_PARENTS {
@@ -299,6 +301,13 @@ mod tests {
     fn calling_assert_registers_assertion_error() {
         assert!(registered("<?php assert($x > 1);").contains("AssertionError"));
         assert!(registered("<?php call_user_func('assert', false);").contains("AssertionError"));
+    }
+
+    /// A `match` without a default arm throws UnhandledMatchError with no class name in the source.
+    #[test]
+    fn match_without_default_registers_unhandled_match_error() {
+        assert!(registered("<?php echo match($x) { 1 => 2 };").contains("UnhandledMatchError"));
+        assert!(!registered("<?php echo match($x) { 1 => 2, default => 3 };").contains("UnhandledMatchError"));
     }
 
     /// Naming `RuntimeException` alone must register it without dragging in the SPL surface.

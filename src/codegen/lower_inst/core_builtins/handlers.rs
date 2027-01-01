@@ -45,6 +45,22 @@ pub(super) fn lower_str_zero(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
     Ok(())
 }
 
+/// Builds the owned `UnhandledMatchError` message for a boxed `match` subject.
+pub(super) fn lower_match_error_message(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let value = expect_operand(inst, 0)?;
+    let actual = ctx.load_value_to_result(value)?.codegen_repr();
+    if actual != PhpType::Mixed {
+        return Err(crate::codegen::CodegenIrError::invalid_module(format!(
+            "typed runtime __rt_match_error_message expected Mixed, got {actual:?}",
+        )));
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_match_error_message");
+    Ok(())
+}
+
 /// Gets or replaces the process-local PHP error reporting mask.
 pub(super) fn lower_error_reporting(
     ctx: &mut FunctionContext<'_>,

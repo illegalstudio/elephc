@@ -982,6 +982,8 @@ pub enum CoreBuiltinOp {
     /// Operands: the flag word, the mask and the string. `phpcredits()` selects its sections
     /// with it when the flags are known only at run time.
     EchoIfFlagSet = 36,
+    /// Builds the message of the `UnhandledMatchError` for a boxed `match` subject.
+    MatchErrorMessage = 37,
 }
 
 impl CoreBuiltinOp {
@@ -1001,6 +1003,7 @@ impl CoreBuiltinOp {
             | Self::GetResources
             | Self::GetErrorHandler
             | Self::GetExceptionHandler
+            | Self::MatchErrorMessage
             | Self::AssertCallbackTake => BuiltinResultOwnership::Fresh,
             Self::DebugPrintBacktrace
             | Self::ErrorReporting
@@ -1071,6 +1074,7 @@ impl CoreBuiltinOp {
             34 => Some(Self::AssertCallbackRefuse),
             35 => Some(Self::AssertCallbackSettle),
             36 => Some(Self::EchoIfFlagSet),
+            37 => Some(Self::MatchErrorMessage),
             _ => None,
         }
     }
@@ -1084,6 +1088,7 @@ impl CoreBuiltinOp {
             | Self::GetExtensionFuncs
             | Self::GetMangledObjectVars
             | Self::GetResources
+            | Self::MatchErrorMessage
             | Self::StrZero => 1,
             Self::SetErrorHandler => 3,
             Self::SetExceptionHandler
@@ -1122,6 +1127,9 @@ impl CoreBuiltinOp {
         match self {
             Self::StrZero => Effects::from_bits_retain(
                 E::READS_HEAP.bits() | E::WRITES_HEAP.bits(),
+            ),
+            Self::MatchErrorMessage => Effects::from_bits_retain(
+                E::READS_GLOBAL.bits() | E::READS_HEAP.bits() | E::ALLOC_HEAP.bits(),
             ),
             Self::DiagnosticCallerLine => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits() | E::READS_HEAP.bits(),

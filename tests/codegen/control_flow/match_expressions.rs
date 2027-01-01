@@ -16,8 +16,8 @@
 //! - `gettype` probes assert PHP's per-arm type preservation across arms.
 //! - A merge boxed into a `mixed` temp and returned through a declared container type must
 //!   release that temp once the return boundary has unboxed it.
-//! - Explicit `UnhandledMatchError` construction is distinct from the current
-//!   fatal terminator used when no match arm and no default arm succeeds.
+//! - A subject no arm matches throws `UnhandledMatchError` with php-src's message and line; the
+//!   expected texts come from `php -n` (its default string length of 15 bytes).
 
 use super::*;
 
@@ -812,4 +812,237 @@ echo shape('task'), '|', shape('round'), '|', shape('c'), '|', shape('z');
 "#,
     );
     assert_eq!(out, "rect|rect|circle|none");
+}
+
+/// Runs `body` and compares its output with PHP's, requiring a clean heap.
+fn assert_match_output(body: &str, expected: &str) {
+    let out = compile_and_run_with_heap_debug(&format!("<?php\n{body}"));
+    assert_eq!(out.stdout, expected, "{body}\n{}", out.stderr);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{body}\n{}", out.stderr);
+}
+
+/// Verifies: The message writes scalars out like a stack trace and names other values by type.
+#[test]
+fn test_unhandled_match_message_spells_every_type() {
+    assert_match_output(
+        r#"function c($f) { try { echo json_encode($f()), "\n"; } catch (\UnhandledMatchError $e) { echo $e->getMessage(), ":", $e->getLine(), "\n"; } }
+class D { public $n; function __construct($n) { $this->n = $n; } function __destruct() { echo "~", $this->n, "\n"; } }
+class Foo {}
+function m($v) { return match($v) { 99999 => 1, "zz" => 2 }; }
+foreach ([1, -5, 1.5, 1.0, 1e100, -0.0, NAN, INF, "", "it's", "a\nb\t\\\x01\x80\r\v\f\e\x7f", "123456789012345", "1234567890123456", true, false, null, [1], ["a" => 1], new Foo, new class {}, fn() => 1, fopen("php://memory", "r")] as $v) c(fn() => m($v));
+"#,
+        "\
+         Unhandled match case 1:5\n\
+         Unhandled match case -5:5\n\
+         Unhandled match case 1.5:5\n\
+         Unhandled match case 1.0:5\n\
+         Unhandled match case 1.0E+100:5\n\
+         Unhandled match case -0.0:5\n\
+         Unhandled match case NAN:5\n\
+         Unhandled match case INF:5\n\
+         Unhandled match case '':5\n\
+         Unhandled match case 'it's':5\n\
+         Unhandled match case 'a\\nb\\t\\\\\\x01\\x80\\r\\v\\f\\e\\x7F':5\n\
+         Unhandled match case '123456789012345':5\n\
+         Unhandled match case '123456789012345...':5\n\
+         Unhandled match case true:5\n\
+         Unhandled match case false:5\n\
+         Unhandled match case NULL:5\n\
+         Unhandled match case of type array:5\n\
+         Unhandled match case of type array:5\n\
+         Unhandled match case of type Foo:5\n\
+         Unhandled match case of type class@anonymous:5\n\
+         Unhandled match case of type Closure:5\n\
+         Unhandled match case of type resource:5\n\
+         ",
+    );
+}
+
+/// Verifies: A subject with a declared type is boxed for the message without losing its value.
+#[test]
+fn test_unhandled_match_on_typed_subjects() {
+    assert_match_output(
+        r#"function c($f) { try { echo json_encode($f()), "\n"; } catch (\UnhandledMatchError $e) { echo $e->getMessage(), ":", $e->getLine(), "\n"; } }
+class D { public $n; function __construct($n) { $this->n = $n; } function __destruct() { echo "~", $this->n, "\n"; } }
+function i(int $v) { return match($v) { 1 => "a", 2 => "b" }; }
+function f(float $v) { return match($v) { 1.5 => "a", 2.5 => "b" }; }
+function s(string $v) { return match($v) { "a" => 1, "b" => 2 }; }
+function b(bool $v) { return match($v) { true => 1 }; }
+function a(array $v) { return match($v) { [] => 1 }; }
+function n(?int $v) { return match($v) { 1 => 1 }; }
+function u(int|string $v) { return match($v) { 1 => 1 }; }
+c(fn() => i(1)); c(fn() => i(3)); c(fn() => f(3)); c(fn() => s("longer than fifteen")); c(fn() => b(false));
+c(fn() => a([])); c(fn() => a([1])); c(fn() => n(null)); c(fn() => n(7)); c(fn() => u("x")); c(fn() => u(4));
+"#,
+        "\
+         \"a\"\n\
+         Unhandled match case 3:4\n\
+         Unhandled match case 3.0:5\n\
+         Unhandled match case 'longer than fif...':6\n\
+         Unhandled match case false:7\n\
+         1\n\
+         Unhandled match case of type array:8\n\
+         Unhandled match case NULL:9\n\
+         Unhandled match case 7:9\n\
+         Unhandled match case 'x':10\n\
+         Unhandled match case 4:10\n\
+         ",
+    );
+}
+
+/// Verifies: The optimizer neither drops an unused `match` that throws nor the `catch` around it.
+#[test]
+fn test_unhandled_match_on_literals_survives_folding() {
+    assert_match_output(
+        r#"try { echo match(5) { 1 => 2 }; } catch (\UnhandledMatchError $e) { echo $e->getMessage(), "\n"; }
+try { match(5) { 1 => 2 }; echo "no"; } catch (\Error $e) { echo $e->getMessage(), "\n"; }
+try { $x = match(5) {}; echo "no"; } catch (\Throwable $e) { echo get_class($e), $e->getLine(), "\n"; }
+try { $x = match(true) { $argc > 5 => 1, $argc > 6 => 2 }; echo "no"; } catch (\Error $e) { echo $e->getMessage(), "\n"; }
+try { try { match(1) { 2 => 3 }; } catch (TypeError $e) { echo "no"; } } catch (Error $e) { echo "yes\n"; }
+$a = [1, 2]; echo match(5) { 5 => $a[1] }, json_encode(match(5) { 5 => @$a[9] });
+"#,
+        "\
+         Unhandled match case 5\n\
+         Unhandled match case 5\n\
+         UnhandledMatchError4\n\
+         Unhandled match case true\n\
+         yes\n\
+         2null\
+         ",
+    );
+}
+
+/// Verifies: The subject, the locals of unwound frames and the temporaries of a loop are released.
+#[test]
+fn test_unhandled_match_releases_subject_and_locals() {
+    assert_match_output(
+        r#"function c($f) { try { echo json_encode($f()), "\n"; } catch (\UnhandledMatchError $e) { echo $e->getMessage(), ":", $e->getLine(), "\n"; } }
+class D { public $n; function __construct($n) { $this->n = $n; } function __destruct() { echo "~", $this->n, "\n"; } }
+function h() { try { return match(new D("subject")) { 1 => 2 }; } finally { echo "finally\n"; } }
+try { h(); } catch (Error $e) { echo $e->getMessage(), "\n"; }
+function g($k) { $l = new D("local$k"); $r = match($k . "x") { "1x" => [1], "2x" => new D("arm") }; return $r; }
+for ($i = 1; $i < 4; $i++) { try { var_dump(g($i) instanceof D); } catch (Error $e) { echo $e->getMessage(), "\n"; } }
+for ($i = 0; $i < 2000; $i++) { try { match(str_repeat("ab", $i % 20) . $i) { "a" => 1 }; } catch (Error $e) { if ($i % 500 == 0) echo $e->getMessage(), "\n"; } }
+foreach ([1, 2] as $q) { try { foreach ([new D("it")] as $o) { echo match($q) { 1 => "one\n" }; } } catch (Error $e) { echo "caught\n"; } unset($o); }
+"#,
+        "\
+         ~subject\n\
+         finally\n\
+         Unhandled match case of type D\n\
+         ~local1\n\
+         bool(false)\n\
+         ~local2\n\
+         ~arm\n\
+         bool(true)\n\
+         ~local3\n\
+         Unhandled match case '3x'\n\
+         Unhandled match case '0'\n\
+         Unhandled match case '500'\n\
+         Unhandled match case '1000'\n\
+         Unhandled match case '1500'\n\
+         one\n\
+         ~it\n\
+         caught\n\
+         ~it\n\
+         ",
+    );
+}
+
+/// Verifies: An object, string or array built by an arm condition is released after its comparison.
+#[test]
+fn test_match_releases_condition_temporaries() {
+    assert_match_output(
+        r#"function c($f) { try { echo json_encode($f()), "\n"; } catch (\UnhandledMatchError $e) { echo $e->getMessage(), ":", $e->getLine(), "\n"; } }
+class D { public $n; function __construct($n) { $this->n = $n; } function __destruct() { echo "~", $this->n, "\n"; } }
+function o($v) { return match($v) { new D("one") => 1, new D("two") => 2, default => 3 }; }
+function s($v) { return match($v) { strrev("ba") => 1, strrev("dc") => 2, default => 3 }; }
+function a($v) { return match($v) { [1, $v] => 1, [2] => 2, default => 3 }; }
+echo o("x"), s("cd"), s("x"), a([2]), a(5);
+"#,
+        "\
+         ~one\n\
+         ~two\n\
+         32323\
+         ",
+    );
+}
+
+/// Verifies: The line is the last condition's, or the subject's when php-src uses a jump table.
+#[test]
+fn test_unhandled_match_line_follows_the_conditions() {
+    assert_match_output(
+        r#"$w = (int) $argc + 6; $v = 9.5;
+function l($f) { try { $f(); } catch (Error $e) { echo $e->getLine(), " "; } }
+l(function() use ($v) { return match(
+  $v
+) { 1
+  => 2, 3
+  => 4 }; });
+l(function() use ($v, $w) { return match($v) {
+  1 => 2,
+  $w
+   + 1 => 4,
+}; });
+l(function() use ($v) { return match(
+  $v) {
+  1
+  => 2 }; });
+l(function() use ($w) { return match(true) {
+  $w > 10 => 2,
+  strlen("abc") > $w => 4,
+}; });
+l(function() use ($v) { return match($v) {
+  1 => 2,
+  null => 3,
+}; });
+"#,
+        "\
+         5 12 16 20 22 \
+         ",
+    );
+}
+
+/// Verifies: `eval()` code throws the same error, and lets the surrounding program catch it.
+#[test]
+fn test_unhandled_match_in_eval() {
+    assert_match_output(
+        r#"$c = $argc > 0 ? 'class EF {} function em($v) { try { return match($v) { 99999 => 1 }; } catch (\UnhandledMatchError $e) { return $e->getMessage() . "\n"; } }
+foreach ([7, 1.0, 1.5, NAN, "a\nb", "1234567890123456", true, null, [1], new EF, function() {}] as $v) echo em($v); unset($v); echo em(99999), "\n";' : '';
+eval($c);
+$d = $argc > 0 ? 'echo match("out") { 1 => 2 };' : '';
+try { eval($d); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(); }
+"#,
+        "\
+         Unhandled match case 7\n\
+         Unhandled match case 1.0\n\
+         Unhandled match case 1.5\n\
+         Unhandled match case NAN\n\
+         Unhandled match case 'a\\nb'\n\
+         Unhandled match case '123456789012345...'\n\
+         Unhandled match case true\n\
+         Unhandled match case NULL\n\
+         Unhandled match case of type array\n\
+         Unhandled match case of type EF\n\
+         Unhandled match case of type Closure\n\
+         1\n\
+         UnhandledMatchError: Unhandled match case 'out'\
+         ",
+    );
+}
+
+/// Verifies: An enum case is named by its enum. Enum cases live until the program ends, so this
+/// checks the output only.
+#[test]
+fn test_unhandled_match_on_enum_case() {
+    let out = compile_and_run(
+        r#"<?php
+enum Su { case A; case B; }
+enum Level: int { case Low = 1; }
+function e(Su|Level $v) { return match($v) { Su::A => 1 }; }
+foreach ([Su::A, Su::B, Level::Low] as $v) {
+    try { echo e($v), "\n"; } catch (UnhandledMatchError $e) { echo $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert_eq!(out, "1\nUnhandled match case of type Su\nUnhandled match case of type Level\n");
 }

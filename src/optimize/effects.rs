@@ -577,7 +577,8 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
                 default
                     .as_ref()
                     .map(|expr| expr_effect(expr))
-                    .unwrap_or(Effect::PURE),
+                    // Without a default arm an unmatched subject throws `UnhandledMatchError`.
+                    .unwrap_or(Effect::PURE.with_may_throw()),
             ),
         ExprKind::ArrayAccess { array, index } => {
             let evaluated = expr_effect(array).combine(expr_effect(index));

@@ -2148,31 +2148,33 @@ function roundtrip(string $input): string {
     );
 }
 
-/// Rejects a reachable EIR `Fatal` terminator produced by an unhandled match case.
+/// Rejects a reachable EIR `Fatal` terminator produced by an unsupported reflection call.
 ///
-/// An implicitly returning `never` body is a catchable `TypeError` now, matching PHP, so it
-/// must not be used to exercise the cdylib fatal boundary.
+/// An unmatched `match` and an implicitly returning `never` body throw catchable errors, as in
+/// PHP, so they must not be used to exercise the cdylib fatal boundary.
 #[test]
 fn test_cdylib_export_rejects_reachable_fatal_terminator() {
     let stderr = compile_cdylib_failure(
         "elephc_cdylib_fatal_terminator",
         r#"<?php
-function never_returns(int $input): never {
-    $value = match ($input) {
-        1 => 1,
-    };
-    echo $value;
+class Point {
+    public function __construct(int $x, int $y) {}
+}
+function spread_call(array $input): int {
+    $class = new ReflectionClass("Point");
+    $class->newInstance(...$input);
+    return 1;
 }
 
 #[Export]
 function roundtrip(string $input): string {
-    never_returns(0);
+    return $input . spread_call([1, 2]);
 }
 "#,
     );
     assert!(
         stderr.contains("fatal terminator")
-            && stderr.contains("roundtrip -> never_returns"),
+            && stderr.contains("roundtrip -> spread_call"),
         "expected the fatal terminator and complete call path, got:\n{stderr}"
     );
 }

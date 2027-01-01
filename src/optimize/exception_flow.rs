@@ -1253,10 +1253,10 @@ impl ExceptionFlowAnalysis {
                         .combined(operands(patterns))
                         .combined(operand(value));
                 }
-                if let Some(default) = default {
-                    thrown = thrown.combined(operand(default));
-                }
-                thrown
+                thrown.combined(match default {
+                    Some(default) => operand(default),
+                    None => ThrownTypes::exact("UnhandledMatchError"),
+                })
             }
             ExprKind::Assignment {
                 target,

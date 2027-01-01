@@ -13,8 +13,8 @@ use super::support::*;
 
 /// A by-value foreach receiver is retired after every normal or abrupt body exit.
 ///
-/// `throw 42;` raises PHP's `Error` for a non-object operand; an unmatched `match` is the
-/// runtime-fatal exit.
+/// `throw 42;` raises PHP's `Error` for a non-object operand, and an unmatched `match` its
+/// `UnhandledMatchError`.
 #[test]
 fn foreach_receiver_lease_covers_every_exit() {
     for body in ["", "break;", "return $value;", "missingForeachBody();", "throw 42;", "echo match (1) { 2 => 3 };"] {
@@ -26,11 +26,9 @@ fn foreach_receiver_lease_covers_every_exit() {
         let result = execute_program_outcome_with_context(
             &mut context, &program, &mut scope, &mut values,
         );
-        if body.contains("missingForeachBody") || body.starts_with("throw") {
-            assert!(matches!(result, Ok(EvalOutcome::Throwable(_))), "{source}");
-        } else {
-            assert_eq!(result.is_err(), body.starts_with("echo match"), "{source}");
-        }
+        let throws = ["missingForeachBody", "throw", "echo match"].iter().any(|text| body.contains(text));
+        assert_eq!(matches!(result, Ok(EvalOutcome::Throwable(_))), throws, "{source}");
+        assert!(result.is_ok(), "{source}");
         let arrays = values.values.iter().filter_map(|(id, value)| {
             matches!(value, FakeValue::Array(_)).then_some(*id)
         }).collect::<Vec<_>>();

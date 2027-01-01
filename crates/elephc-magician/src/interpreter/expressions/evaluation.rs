@@ -8,6 +8,9 @@
 //! - Helpers operate after the parent evaluator has selected the expression shape
 //!   and preserve PHP runtime conversion, class-alias, and closure-capture rules.
 
+use crate::interpreter::backtrace_runtime::{
+    backtrace_object_class_name, escape_backtrace_string, render_backtrace_argument,
+};
 use super::*;
 
 /// Applies one already-evaluated binary operation with eval runtime semantics.
@@ -445,8 +448,55 @@ pub(in crate::interpreter) fn eval_match_expr(
                 }
             }
         }
-        default
-            .map(|expr| eval_expr(expr, context, scope, values))
-            .unwrap_or(Err(EvalStatus::RuntimeFatal))
+        match default {
+            Some(expr) => eval_expr(expr, context, scope, values),
+            None => {
+                let message = unhandled_match_message(args[0], context, values)?;
+                eval_throw_builtin_exception("UnhandledMatchError", &message, context, values)
+            }
+        }
     })
+}
+
+/// Returns PHP's `UnhandledMatchError` message for a `match` subject: scalars are spelled like
+/// stack-trace arguments, with strings cut after 15 bytes, and other values are named by type.
+fn unhandled_match_message(
+    value: RuntimeCellHandle,
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<String, EvalStatus> {
+    const MAX_STRING_BYTES: usize = 15;
+    let kind = match values.type_tag(value)? {
+        EVAL_TAG_STRING => {
+            let bytes = values.string_bytes(value)?;
+            let shown = escape_backtrace_string(&bytes[..bytes.len().min(MAX_STRING_BYTES)]);
+            let cut = if bytes.len() > MAX_STRING_BYTES { "..." } else { "" };
+            return Ok(format!("Unhandled match case '{shown}{cut}'"));
+        }
+        // Converting a NAN is an ordinary string conversion, which newer PHP versions warn about.
+        EVAL_TAG_FLOAT if f64::from_bits(values.raw_value_word(value)?).is_nan() => {
+            return Ok("Unhandled match case NAN".to_string());
+        }
+        EVAL_TAG_FLOAT => {
+            let text = values.cast_string(value)?;
+            let bytes = values.string_bytes(text);
+            values.release(text)?;
+            let text = String::from_utf8_lossy(&bytes?).into_owned();
+            let fraction = if text.contains(['.', 'E', 'N', 'I']) { "" } else { ".0" };
+            return Ok(format!("Unhandled match case {text}{fraction}"));
+        }
+        EVAL_TAG_INT | EVAL_TAG_BOOL | EVAL_TAG_NULL => {
+            let text = render_backtrace_argument(value, context, values)?;
+            return Ok(format!("Unhandled match case {text}"));
+        }
+        EVAL_TAG_ARRAY | EVAL_TAG_ASSOC => "array".to_string(),
+        EVAL_TAG_RESOURCE => "resource".to_string(),
+        // The generated name of an anonymous class ends in `#` and a number PHP does not show.
+        EVAL_TAG_OBJECT => {
+            let name = backtrace_object_class_name(value, context, values)?;
+            name.split('#').next().unwrap_or_default().to_string()
+        }
+        _ => "Closure".to_string(),
+    };
+    Ok(format!("Unhandled match case of type {kind}"))
 }

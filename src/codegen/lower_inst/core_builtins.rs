@@ -84,6 +84,7 @@ pub(super) fn lower_core_builtin(
         CoreBuiltinOp::BuiltinWarningAt => handlers::lower_trigger_error(ctx, inst, Some(b"Warning: "))?,
         CoreBuiltinOp::BuiltinDeprecatedAt => handlers::lower_trigger_error(ctx, inst, Some(b"Deprecated: "))?,
         CoreBuiltinOp::StrZero => handlers::lower_str_zero(ctx, inst)?,
+        CoreBuiltinOp::MatchErrorMessage => handlers::lower_match_error_message(ctx, inst)?,
         CoreBuiltinOp::RegisterShutdownFunction => shutdown::lower_register_shutdown_function(ctx, inst)?,
         CoreBuiltinOp::Tick => ticks::lower_tick(ctx, inst)?,
         CoreBuiltinOp::RegisterTickFunction => ticks::lower_register_tick_function(ctx, inst)?,

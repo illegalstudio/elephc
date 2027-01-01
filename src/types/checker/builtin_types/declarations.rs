@@ -467,8 +467,8 @@ pub(crate) fn inject_builtin_throwables(
     // values and dropping them costs nothing measurable next to flattening them.
     //
     // `builtin_throwable_gate` retains ArgumentCountError for dynamic calls, and AssertionError
-    // for a program that calls `assert`. UnhandledMatchError has no implicit producer, and
-    // ReflectionException is raised inside the Reflection surface that its own gate decides.
+    // for a program that calls `assert`, UnhandledMatchError for one with a `match` that has no
+    // default arm, and ReflectionException is raised inside the Reflection surface that its own gate decides.
     // `RuntimeException` is in this list because nothing raises it outside the SPL surface:
     // `_spl_runtime_exception_class_id` is read only by `runtime/spl/doubly_linked_list.rs`. It
     // was unconditional only while `JsonException` was wrongly declared to extend it. When a

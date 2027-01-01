@@ -423,8 +423,10 @@ fn collect_required_class_names_in_expr(expr: &Expr, names: &mut HashSet<String>
                 }
                 collect_required_class_names_in_expr(result, names);
             }
-            if let Some(default) = default {
-                collect_required_class_names_in_expr(default, names);
+            match default {
+                Some(default) => collect_required_class_names_in_expr(default, names),
+                // An unmatched subject throws the error without naming its class.
+                None => { names.insert("UnhandledMatchError".to_string()); }
             }
         }
         ExprKind::ArrayAccess { array, index } => {

@@ -236,17 +236,29 @@ fn execute_program_match_skips_unselected_results() {
 
     assert_eq!(values.get(result), FakeValue::String("two".to_string()));
 }
-/// Verifies match expressions without a matching arm or default fail at runtime.
+/// Verifies a match without a matching arm or default throws PHP's `UnhandledMatchError`.
 #[test]
-fn execute_program_match_without_default_fails_on_miss() {
-    let program = parse_fragment(br#"return match (3) { 1 => "one", 2 => "two" };"#)
-        .expect("parse eval fragment");
+fn execute_program_match_without_default_throws_on_miss() {
+    let program = parse_fragment(
+        br#"class Box {}
+foreach ([3, -1.5, true, null, "it's", "a\nb", "1234567890123456", [1], new Box()] as $value) {
+    try { echo match ($value) { 1 => "one", 2 => "two" }; }
+    catch (UnhandledMatchError $e) { echo $e->getMessage() . "|"; }
+}"#,
+    )
+    .expect("parse eval fragment");
     let mut scope = ElephcEvalScope::new();
     let mut values = FakeOps::default();
 
-    let result = execute_program(&program, &mut scope, &mut values);
+    execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
 
-    assert_eq!(result, Err(EvalStatus::RuntimeFatal));
+    assert_eq!(
+        values.output,
+        "Unhandled match case 3|Unhandled match case -1.5|Unhandled match case true|\
+         Unhandled match case NULL|Unhandled match case 'it's'|Unhandled match case 'a\\nb'|\
+         Unhandled match case '123456789012345...'|Unhandled match case of type array|\
+         Unhandled match case of type Box|"
+    );
 }
 /// Verifies PHP keyword logical operators use PHP precedence and short-circuiting.
 #[test]

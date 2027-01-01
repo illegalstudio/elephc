@@ -216,8 +216,9 @@ fn single_case_rewrite_would_clone_a_decision(
 ///
 /// Returns the result expression for the first matching arm, the default expression if
 /// the subject matches no arms, or the original `ExprKind::Match` if any arm classification
-/// is unknown or the subject is non-scalar. A selected array read retains a single-arm
-/// merge so its possible null survives until EIR result storage is chosen.
+/// is unknown or the subject is non-scalar. A selected array read retains a default-only
+/// merge so its possible null survives until EIR result storage is chosen. A subject that
+/// matches nothing keeps every arm: their lines decide the line of the `UnhandledMatchError`.
 pub(crate) fn try_prune_match_expr(
     subject: Expr,
     arms: Vec<(Vec<Expr>, Expr)>,
@@ -238,8 +239,8 @@ pub(crate) fn try_prune_match_expr(
                 if array_read_needs_merge_context(result) {
                     return ExprKind::Match {
                         subject: Box::new(subject),
-                        arms: vec![(patterns.clone(), result.clone())],
-                        default: None,
+                        arms: Vec::new(),
+                        default: Some(Box::new(result.clone())),
                     };
                 }
                 return result.kind.clone();
@@ -267,7 +268,7 @@ pub(crate) fn try_prune_match_expr(
     } else {
         ExprKind::Match {
             subject: Box::new(subject),
-            arms: Vec::new(),
+            arms,
             default: None,
         }
     }

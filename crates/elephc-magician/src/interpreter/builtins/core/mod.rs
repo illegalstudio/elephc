@@ -12,7 +12,7 @@
 
 use super::super::*;
 
-mod backtrace_runtime;
+pub(in crate::interpreter) mod backtrace_runtime;
 mod call_user_func;
 mod call_user_func_array;
 mod forward_static_call;
