@@ -1133,7 +1133,17 @@ fn rewrite_candidates(function: &mut Function, candidates: &[InstId]) -> bool {
     if candidates.is_empty() {
         return false;
     }
-    let blocked = super::boxed_narrowing::blocked_results(function, IrType::I64);
+    // Only direct, complete pins disappear with their scalar producer. A pin
+    // spanning a branch must keep the original box through the join.
+    let mut stores = HashSet::new();
+    let mut pin_ops = HashMap::<ValueId, Vec<InstId>>::new();
+    for pin in super::transient_owner_scopes::pins(function) {
+        let Some(store) = function.instruction(pin.store) else { continue };
+        let [source] = store.operands.as_slice() else { continue };
+        stores.insert(pin.store);
+        pin_ops.entry(*source).or_default().extend(pin.operations());
+    }
+    let blocked = super::boxed_narrowing::blocked_except_removed_stores(function, IrType::I64, &stores);
     let mut boxed = Vec::new();
     let mut changed = false;
     for &candidate in candidates {
@@ -1154,6 +1164,13 @@ fn rewrite_candidates(function: &mut Function, candidates: &[InstId]) -> bool {
     // If any representation contract rejects the batch, retain all its checked forms.
     let mut trial = function.clone();
     for candidate in boxed {
+        if let Some(result) = trial.instruction(candidate).and_then(|inst| inst.result) {
+            for id in pin_ops.remove(&result).unwrap_or_default() {
+                if let Some(inst) = trial.instruction_mut(id) {
+                    neutralize_to_nop(inst);
+                }
+            }
+        }
         rewrite_candidate(&mut trial, candidate);
     }
     if validate_function(&trial).is_ok() {

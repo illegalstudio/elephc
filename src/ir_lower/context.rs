@@ -347,6 +347,8 @@ pub(crate) struct LoweringSnapshot {
     refusals: usize,
     scoped_write_scopes: Vec<super::scoped_writes::ScopedWriteScope>,
     taken_owned_temp_values: HashSet<ValueId>,
+    /// Fresh containers transferred from construction slots, with no caller reference place.
+    completed_containers: HashSet<ValueId>,
     call_argument_evaluation_scopes: Vec<CallArgumentEvaluationScope>,
     deferred_object_param_checks: Vec<DeferredObjectParamChecks>,
     borrowed_string_call_operands: HashSet<ValueId>,
@@ -488,6 +490,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub(super) scoped_write_scopes: Vec<super::scoped_writes::ScopedWriteScope>,
     /// Values that own a reference transferred out of an already-cleared merge temporary.
     taken_owned_temp_values: HashSet<ValueId>,
+    /// Fresh containers transferred from construction slots, with no caller reference place.
+    pub(crate) completed_containers: HashSet<ValueId>,
     /// Nested owner ledgers for source-order call argument evaluation.
     pub(crate) call_argument_evaluation_scopes: Vec<CallArgumentEvaluationScope>,
     /// By-reference property writes awaiting their post-call declared-type check.
@@ -953,6 +957,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reference_call_context: None,
             scoped_write_scopes: Vec::new(),
             taken_owned_temp_values: HashSet::new(),
+            completed_containers: HashSet::new(),
             call_argument_evaluation_scopes: Vec::new(),
             reference_property_guards: Vec::new(),
             deferred_object_param_checks: Vec::new(),
@@ -1048,6 +1053,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             refusals: crate::ir_lower::diagnostics::mark(),
             scoped_write_scopes: self.scoped_write_scopes.clone(),
             taken_owned_temp_values: self.taken_owned_temp_values.clone(),
+            completed_containers: self.completed_containers.clone(),
             call_argument_evaluation_scopes: self.call_argument_evaluation_scopes.clone(),
             deferred_object_param_checks: self.deferred_object_param_checks.clone(),
             borrowed_string_call_operands: self.borrowed_string_call_operands.clone(),
@@ -1173,6 +1179,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.typed_reference_bindings.truncate(snapshot.typed_reference_bindings);
         self.scoped_write_scopes = snapshot.scoped_write_scopes;
         self.taken_owned_temp_values = snapshot.taken_owned_temp_values;
+        self.completed_containers = snapshot.completed_containers;
         self.call_argument_evaluation_scopes = snapshot.call_argument_evaluation_scopes;
         self.deferred_object_param_checks = snapshot.deferred_object_param_checks;
         self.borrowed_string_call_operands = snapshot.borrowed_string_call_operands;

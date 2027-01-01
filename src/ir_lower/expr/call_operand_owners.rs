@@ -598,6 +598,7 @@ pub(super) fn root_user_call_operands(
     let original_operands = operands.to_vec();
     for (index, operand) in operands.iter_mut().enumerate().rev() {
         if signature.is_some_and(|sig| sig.ref_params.get(index).copied().unwrap_or(false))
+            && !ctx.completed_containers.contains(operand)
             && !matches!(ctx.builder.value_defining_op(*operand), Some(Op::ArrayNew | Op::HashNew))
         {
             // Actual reference places must preserve their caller storage. A fresh default
@@ -922,6 +923,9 @@ pub(super) fn take_published_container(
     let borrowed = load_published_container(ctx, slot, php_type, span);
     let owned = crate::ir_lower::ownership::acquire_if_refcounted(ctx, borrowed, Some(span));
     retire_owned_call_operand(ctx, slot, span);
+    // The acquire hides the original allocation from by-reference argument lowering.
+    // Record only this transfer, never an arbitrary acquire of caller storage.
+    ctx.completed_containers.insert(owned.value);
     owned
 }
 

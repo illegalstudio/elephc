@@ -258,10 +258,11 @@ pub(super) fn lower_array_literal_without_spread(
         Some(expr.span),
     );
     // A throwing element must also retire the prefix already stored in the array.
-    // Keep literal-only construction on the direct path.
+    // Reading the current receiver is a local load too. Keep [$this, 'method']
+    // on the direct path so static callback recovery sees both pushes on ArrayNew.
     let needs_owner = crate::ir_lower::function::contains_deferred_error(expr)
         || items.iter().any(|item| !super::call_arg_coercion::default_is_inert(item)
-            && !matches!(item.kind, ExprKind::Variable(_)));
+            && !matches!(item.kind, ExprKind::Variable(_) | ExprKind::This));
     let owner = needs_owner.then(|| publish_constructed_container(ctx, array, expr.span));
     for item in items {
         let value = lower_expr(ctx, item);

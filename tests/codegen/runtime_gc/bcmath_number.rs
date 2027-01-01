@@ -95,6 +95,19 @@ unset($text);
     }
 }
 
+/// A checked left operand stays owned across both branches of a throwing right operand.
+#[test]
+fn test_scalar_checked_owner_across_branching_rhs() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+for ($i = 0; $i < 5; $i++) {
+    echo ($argc * 23) % ($i ? str_repeat('2', 2) : str_repeat('1', 2));
+}
+"#);
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "11111");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
 /// Keeping Number available must not strand checked scalar boxes consumed by bitwise operators.
 #[test]
 fn test_bcmath_number_scalar_checked_owners() {

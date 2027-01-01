@@ -5,7 +5,7 @@
 //! - Numeric and loop representation passes that may erase a proven scalar temporary.
 //!
 //! Key details:
-//! - A scope is accepted only when one private slot has exactly one store, push, pop and release.
+//! - A scope is accepted only when one private slot has exactly one store, push, pop and retirement.
 //! - The same slot may host independent complete scopes in mutually exclusive blocks.
 //! - Cross-block lifetimes, incomplete scopes and otherwise-addressed slots fail closed.
 
@@ -25,7 +25,7 @@ pub(super) struct TransientOwnerScope {
 }
 
 impl TransientOwnerScope {
-    /// Iterates over the store, publication, detachment and release instructions.
+    /// Iterates over the store, publication, detachment and retirement instructions.
     pub(super) fn operations(&self) -> impl Iterator<Item = InstId> + '_ {
         self.operations.iter().copied()
     }
@@ -91,6 +91,16 @@ impl TransientOwnerScope {
 
 /// Collects every complete private owner scope in the function.
 pub(super) fn collect(function: &Function) -> Vec<TransientOwnerScope> {
+    collect_with_retirement(function, Op::ReleaseLocalSlot)
+}
+
+/// Finds move-only pins that give the stored owner back to SSA on success.
+pub(super) fn pins(function: &Function) -> Vec<TransientOwnerScope> {
+    collect_with_retirement(function, Op::UnsetLocal)
+}
+
+/// Collects scopes with exactly the requested retirement protocol.
+fn collect_with_retirement(function: &Function, retirement: Op) -> Vec<TransientOwnerScope> {
     if !function.locals.iter().any(|local| owner_slot(local.kind)) {
         return Vec::new();
     }
@@ -112,7 +122,7 @@ pub(super) fn collect(function: &Function) -> Vec<TransientOwnerScope> {
         }
         for slot in touched.drain(..) {
             let scope = std::mem::take(&mut mentions[slot.as_raw() as usize]);
-            scopes.extend(scope.complete(function, block.id, slot));
+            scopes.extend(scope.complete(function, block.id, slot, retirement));
         }
     }
     // Keep the previous slot-then-block order for consumers that examine overlapping scopes.
@@ -152,7 +162,7 @@ fn scope_for_block_slot(
             mentions.push(id);
         }
     }
-    mentions.complete(function, block, slot)
+    mentions.complete(function, block, slot, Op::ReleaseLocalSlot)
 }
 
 /// Only temporary frame slots are private to the ownership protocol.
@@ -183,13 +193,16 @@ impl ScopeMentions {
         function: &Function,
         block: BlockId,
         slot: LocalSlotId,
+        retirement: Op,
     ) -> Option<TransientOwnerScope> {
         let [Some(first), Some(second), Some(pop), Some(release)] = self.ids else {
             return None;
         };
         if self.overflow
             || function.instruction(pop)?.op != Op::PopCallOperandOwner
-            || function.instruction(release)?.op != Op::ReleaseLocalSlot
+            || function.instruction(release)?.op != retirement
+            || (retirement == Op::UnsetLocal
+                && function.locals.get(slot.as_raw() as usize)?.kind != LocalKind::OwnedTemp)
         {
             return None;
         }

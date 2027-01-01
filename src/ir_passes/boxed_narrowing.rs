@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use crate::ir::{Function, Immediate, Instruction, IrType, Op, Terminator, ValueId};
+use crate::ir::{Function, Immediate, InstId, Instruction, IrType, LocalKind, Op, Terminator, ValueId};
 use crate::types::PhpType;
 
 /// Checks that every boxed integer payload keeps its meaning in the active scalar representation.
@@ -23,6 +23,23 @@ pub(super) fn integer_range_can_narrow(lo: i64, hi: i64) -> bool {
 
 /// Collects values with any use that cannot consume the requested scalar representation.
 pub(super) fn blocked_results(function: &Function, scalar: IrType) -> HashSet<ValueId> {
+    blocked_except_removed_stores(function, scalar, &HashSet::new())
+}
+
+/// A scalar stored into a Mixed pin allocates a new box. UnsetLocal only clears
+/// the slot, so narrowing is safe only when the pass also removes that store.
+pub(super) fn blocked_except_removed_stores(
+    function: &Function,
+    scalar: IrType,
+    removed: &HashSet<InstId>,
+) -> HashSet<ValueId> {
+    let cleared: HashSet<_> = function.instructions.iter().filter_map(|inst| {
+        let (Op::UnsetLocal, Some(Immediate::LocalSlot(slot))) = (inst.op, &inst.immediate) else {
+            return None;
+        };
+        let local = function.locals.get(slot.as_raw() as usize)?;
+        (local.kind == LocalKind::OwnedTemp && local.php_type == PhpType::Mixed).then_some(*slot)
+    }).collect();
     let mut blocked = HashSet::new();
     for block in &function.blocks {
         if let Some(term) = &block.terminator {
@@ -36,8 +53,11 @@ pub(super) fn blocked_results(function: &Function, scalar: IrType) -> HashSet<Va
             blocked.extend(super::liveness::terminator_uses(term));
         }
     }
-    for user in &function.instructions {
-        if !accepts_scalar(function, user, scalar) {
+    for (index, user) in function.instructions.iter().enumerate() {
+        let reboxes_pin = user.op == Op::StoreLocal
+            && matches!(user.immediate, Some(Immediate::LocalSlot(slot)) if cleared.contains(&slot))
+            && !removed.contains(&InstId::from_raw(index as u32));
+        if reboxes_pin || !accepts_scalar(function, user, scalar) {
             blocked.extend(user.operands.iter().copied());
         }
     }
