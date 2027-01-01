@@ -24,7 +24,8 @@
 //!   as one entry. The entries are sent as `syslog(priority, "%s", entry)`, so `%` stays
 //!   literal and an entry ends at its first NUL byte.
 //! - The directives' startup values are words of the program's data, because `--ini` sets them;
-//!   `ini_set('syslog.filter')` moves the live word, which the release puts back.
+//!   `ini_set('syslog.filter')` moves the live word, which `__rt_mbstring_request_reset` puts
+//!   back at the start of each request, together with the string `ini_get()` reads.
 //! - `syslog()` is variadic: Apple's AArch64 ABI reads the entry from the stack, at `[sp]`, the
 //!   other targets from the third argument register; the call passes it in both places, and
 //!   x86_64 clears `al`, the count of vector registers a variadic call uses.
@@ -367,7 +368,7 @@ fn emit_closelog(emitter: &mut Emitter) {
 /// Emits `__rt_syslog_release()`, php-src's request shutdown of the logger: it closes the log
 /// only when PHP code opened it, then frees the kept prefix. php 8.1 to 8.3 close it in any
 /// case, and php 8.0 leaves both alone, so the C library's log and prefix outlive the request.
-/// Every version puts `syslog.filter` back to its startup value, as `zend_ini_deactivate()` does.
+/// `syslog.filter` stays as the request left it: see [`emit_filter_reset`].
 fn emit_release(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: syslog_release ---");
@@ -375,8 +376,6 @@ fn emit_release(emitter: &mut Emitter) {
     abi::emit_frame_prologue(emitter, 16);
     let mut a = Asm::new(emitter, "__rt_syslog_release");
     let t1 = a.t[1];
-    abi::emit_load_symbol_to_reg(a.e, t1, STARTUP_FILTER, 0);
-    abi::emit_store_reg_to_symbol(a.e, t1, FILTER, 0);
     if compile_php_version() < PhpVersion::Php81 {
         abi::emit_frame_restore(a.e, 16);
         abi::emit_return(a.e);
@@ -391,6 +390,16 @@ fn emit_release(emitter: &mut Emitter) {
     forget_prefix(&mut a);
     abi::emit_frame_restore(a.e, 16);
     abi::emit_return(a.e);
+}
+
+/// Puts the live `syslog.filter` back to its startup value, as `zend_ini_deactivate()` does.
+/// Emitted right after the reset of the store `ini_get()` reads, so the two always agree, also in
+/// the destructors and the worker `shutdown()` that run after a request closed its log.
+/// Clobbers the integer result register.
+pub(crate) fn emit_filter_reset(emitter: &mut Emitter) {
+    let value = abi::int_result_reg(emitter);
+    abi::emit_load_symbol_to_reg(emitter, value, STARTUP_FILTER, 0);
+    abi::emit_store_reg_to_symbol(emitter, value, FILTER, 0);
 }
 
 #[cfg(test)]
@@ -451,6 +460,26 @@ mod tests {
                 before_open.trim_end().ends_with(expected.trim_end()),
                 "{name}: the implicit open must load the ident, 0 and the facility right before openlog():\n{before_open}"
             );
+        }
+    }
+
+    /// Verifies the live filter goes back to its startup value with the store `ini_get()` reads,
+    /// after the destructors the same helper runs, and not when the log is released.
+    #[test]
+    fn filter_reset_follows_the_ini_store_reset() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).expect("supported target");
+            let mut emitter = Emitter::new(target);
+            emit_syslog(&mut emitter);
+            assert!(!emitter.output().contains(STARTUP_FILTER), "{name}: the logger itself restores the filter");
+            let mut emitter = Emitter::new(target);
+            crate::codegen_support::runtime::strings::emit_mbstring(&mut emitter, false, false);
+            let assembly = emitter.output();
+            let reset = &assembly[assembly.find("__rt_mbstring_request_reset:").expect("request reset")..];
+            let drain = reset.find("__rt_mbstring_release_catalog").expect("deferred destructors");
+            let store = reset.find("elephc_mbstring_reset_v1").expect("store reset");
+            let filter = reset.find(STARTUP_FILTER).expect("filter reset");
+            assert!(drain < store && store < filter, "{name}: {reset}");
         }
     }
 

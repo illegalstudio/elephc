@@ -82,7 +82,7 @@ pub(crate) use system::{
 /// The layouts and statuses `mail()`'s helpers share with its lowering.
 pub(crate) use system::mail;
 /// The live `syslog.filter` word `ini_set()` moves.
-pub(crate) use system::SYSLOG_FILTER;
+pub(crate) use system::{emit_syslog_filter_reset, SYSLOG_FILTER};
 /// The selectors `__rt_script_identity` takes for `getmyuid()`, `getmygid()`, `getmyinode()`
 /// and `getlastmod()`.
 pub(crate) use system::{SCRIPT_GID, SCRIPT_INODE, SCRIPT_MTIME, SCRIPT_UID};
