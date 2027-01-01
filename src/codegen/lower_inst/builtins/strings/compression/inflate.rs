@@ -1,8 +1,8 @@
 //! Purpose:
-//! Emits growing raw-DEFLATE decoding for both supported architectures.
+//! Emits growing raw-DEFLATE or gzip decoding for both supported architectures.
 //!
 //! Called from:
-//! - The gzinflate EIR builtin lowering in the parent compression module.
+//! - The gzinflate and gzdecode EIR builtin lowerings in the parent compression module.
 //!
 //! Key details:
 //! - Output storage doubles without restarting zlib or dropping decoded bytes.
@@ -10,9 +10,11 @@
 
 use super::*;
 
-/// Emits AArch64 `gzinflate()` inline raw-inflate calls.
+/// Emits AArch64 inline inflate calls for raw-DEFLATE or gzip input.
 pub(super) fn lower_gzinflate_aarch64(
     ctx: &mut FunctionContext<'_>,
+    window_bits: i32,
+    bounded: bool,
     zero: &str,
     zeroed: &str,
     fail: &str,
@@ -21,6 +23,9 @@ pub(super) fn lower_gzinflate_aarch64(
     let again = format!("{}_inflate_again", zero);
     let grow = format!("{}_inflate_grow", zero);
     let finish = format!("{}_inflate_finish", zero);
+    let initial_sized = format!("{}_initial_sized", zero);
+    let within_limit = format!("{}_within_limit", zero);
+    let grown_sized = format!("{}_grown_sized", zero);
     // -- save the source and allocate initial output storage --
     ctx.emitter.instruction("sub sp, sp, #176");                                // reserve z_stream storage plus scratch slots
     ctx.emitter.instruction("str x1, [sp, #112]");                              // save the source pointer
@@ -29,6 +34,14 @@ pub(super) fn lower_gzinflate_aarch64(
     ctx.emitter.instruction("mov x10, #65536");                                 // materialize the minimum inflate buffer size
     ctx.emitter.instruction("cmp x9, x10");                                     // compare the scaled budget against the minimum
     ctx.emitter.instruction("csel x9, x9, x10, gt");                            // choose the larger output buffer size
+    if bounded {
+        ctx.emitter.instruction("ldr x10, [sp, #176]");                         // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("cbz x10, {}", initial_sized));        // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("cmp x10, x9");                                 // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("b.hs {}", initial_sized));            // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("add x9, x10, #1");                             // enforce the optional gzip output limit during inflation
+        ctx.emitter.label(&initial_sized);
+    }
     ctx.emitter.instruction("str x9, [sp, #144]");                              // save the output capacity
     ctx.emitter.instruction("mov x0, x9");                                      // pass the output capacity to the heap allocator
     ctx.emitter.instruction("bl __rt_heap_alloc");                              // allocate the decompressed-data buffer
@@ -46,12 +59,12 @@ pub(super) fn lower_gzinflate_aarch64(
     ctx.emitter.instruction(&format!("b {}", zero));                            // keep clearing the z_stream
     ctx.emitter.label(zeroed);
 
-    // -- initialize the raw DEFLATE decoder --
+    // -- initialize the selected decoder --
     ctx.emitter.instruction("mov x0, sp");                                      // pass the z_stream pointer
-    ctx.emitter.instruction("mov x1, #-15");                                    // request raw inflate with negative window bits
+    ctx.emitter.instruction(&format!("mov x1, #{}", window_bits));              // select raw DEFLATE or gzip input
     abi::emit_symbol_address(ctx.emitter, "x2", "_zlib_version");
     ctx.emitter.instruction("mov x3, #112");                                    // pass sizeof(z_stream)
-    ctx.emitter.bl_c("inflateInit2_");                                          // initialize the raw-inflate zlib stream
+    ctx.emitter.bl_c("inflateInit2_");                                          // initialize the zlib stream
     ctx.emitter.instruction("cmp w0, #0");                                      // check initialization before using zlib state
     ctx.emitter.instruction(&format!("b.ne {}", fail));                         // free the output buffer if initialization failed
     // -- bind the borrowed input and owned output to z_stream --
@@ -71,6 +84,15 @@ pub(super) fn lower_gzinflate_aarch64(
     ctx.emitter.instruction("str x0, [sp, #136]");                              // save the inflate status code
     ctx.emitter.instruction("ldr x2, [sp, #40]");                               // read z_stream.total_out
     ctx.emitter.instruction("str x2, [sp, #152]");                              // save the inflated length across inflateEnd
+    if bounded {
+        ctx.emitter.instruction("ldr x9, [sp, #176]");                          // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("cbz x9, {}", within_limit));          // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("cmp x2, x9");                                  // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("b.ls {}", within_limit));             // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("str xzr, [sp, #136]");                         // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("b {}", finish));                      // enforce the optional gzip output limit during inflation
+        ctx.emitter.label(&within_limit);
+    }
     ctx.emitter.instruction("cmp w0, #1");                                      // accept a completed DEFLATE stream
     ctx.emitter.instruction(&format!("b.eq {}", finish));                       // release zlib state on success
     ctx.emitter.instruction("cmp w0, #0");                                      // Z_OK can require another output buffer
@@ -85,6 +107,14 @@ pub(super) fn lower_gzinflate_aarch64(
     ctx.emitter.instruction("lsr x10, x9, #31");                                // keep the doubled capacity within the zlib u32 range
     ctx.emitter.instruction(&format!("cbnz x10, {}", finish));                  // stop if another doubling cannot be represented
     ctx.emitter.instruction("lsl x0, x9, #1");                                  // double the output capacity
+    if bounded {
+        ctx.emitter.instruction("ldr x10, [sp, #176]");                         // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("cbz x10, {}", grown_sized));          // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("cmp x10, x0");                                 // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("b.hs {}", grown_sized));              // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("add x0, x10, #1");                             // enforce the optional gzip output limit during inflation
+        ctx.emitter.label(&grown_sized);
+    }
     ctx.emitter.instruction("str x0, [sp, #144]");                              // save the expanded output capacity
     ctx.emitter.instruction("bl __rt_heap_alloc");                              // allocate replacement storage before releasing the old buffer
     ctx.emitter.instruction("mov x9, #1");                                      // heap kind 1 is an owned string
@@ -125,9 +155,11 @@ pub(super) fn lower_gzinflate_aarch64(
     ctx.emitter.instruction("add sp, sp, #176");                                // release z_stream scratch storage
 }
 
-/// Emits x86_64 `gzinflate()` inline raw-inflate calls.
+/// Emits x86_64 inline inflate calls for raw-DEFLATE or gzip input.
 pub(super) fn lower_gzinflate_x86_64(
     ctx: &mut FunctionContext<'_>,
+    window_bits: i32,
+    bounded: bool,
     zero: &str,
     zeroed: &str,
     fail: &str,
@@ -137,6 +169,9 @@ pub(super) fn lower_gzinflate_x86_64(
     let grow = format!("{}_inflate_grow", zero);
     let finish = format!("{}_inflate_finish", zero);
     let sized = format!("{}_sized", zero);
+    let initial_sized = format!("{}_initial_sized", zero);
+    let within_limit = format!("{}_within_limit", zero);
+    let grown_sized = format!("{}_grown_sized", zero);
     // -- save the source and allocate initial output storage --
     ctx.emitter.instruction("sub rsp, 176");                                    // reserve z_stream storage plus scratch slots
     ctx.emitter.instruction("mov QWORD PTR [rsp + 112], rax");                  // save the source pointer
@@ -147,6 +182,15 @@ pub(super) fn lower_gzinflate_x86_64(
     ctx.emitter.instruction(&format!("jge {}", sized));                         // keep the scaled size when it is large enough
     ctx.emitter.instruction("mov r9, 65536");                                   // otherwise use the minimum inflate buffer size
     ctx.emitter.label(&sized);
+    if bounded {
+        ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 176]");              // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("test r10, r10");                               // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("jz {}", initial_sized));              // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("cmp r10, r9");                                 // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("jae {}", initial_sized));             // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("lea r9, [r10 + 1]");                           // enforce the optional gzip output limit during inflation
+        ctx.emitter.label(&initial_sized);
+    }
     ctx.emitter.instruction("mov QWORD PTR [rsp + 144], r9");                   // save the output capacity
     ctx.emitter.instruction("mov rax, r9");                                     // pass the output capacity to the heap allocator
     ctx.emitter.instruction("call __rt_heap_alloc");                            // allocate the decompressed-data buffer
@@ -166,12 +210,12 @@ pub(super) fn lower_gzinflate_x86_64(
     ctx.emitter.instruction(&format!("jmp {}", zero));                          // keep clearing the z_stream
     ctx.emitter.label(zeroed);
 
-    // -- initialize the raw DEFLATE decoder --
+    // -- initialize the selected decoder --
     ctx.emitter.instruction("mov rdi, rsp");                                    // pass the z_stream pointer
-    ctx.emitter.instruction("mov esi, -15");                                    // request raw inflate with negative window bits
+    ctx.emitter.instruction(&format!("mov esi, {}", window_bits));              // select raw DEFLATE or gzip input
     abi::emit_symbol_address(ctx.emitter, "rdx", "_zlib_version");
     ctx.emitter.instruction("mov ecx, 112");                                    // pass sizeof(z_stream)
-    ctx.emitter.instruction("call inflateInit2_");                              // initialize the raw-inflate zlib stream
+    ctx.emitter.instruction("call inflateInit2_");                              // initialize the zlib stream
     ctx.emitter.instruction("test eax, eax");                                   // check initialization before using zlib state
     ctx.emitter.instruction(&format!("jnz {}", fail));                          // free the output buffer if initialization failed
     // -- bind the borrowed input and owned output to z_stream --
@@ -191,6 +235,16 @@ pub(super) fn lower_gzinflate_x86_64(
     ctx.emitter.instruction("mov QWORD PTR [rsp + 136], rax");                  // save the inflate status code
     ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 40]");                   // read z_stream.total_out
     ctx.emitter.instruction("mov QWORD PTR [rsp + 152], rax");                  // save the inflated length across inflateEnd
+    if bounded {
+        ctx.emitter.instruction("mov r9, QWORD PTR [rsp + 176]");               // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("test r9, r9");                                 // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("jz {}", within_limit));               // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("cmp rax, r9");                                 // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("jbe {}", within_limit));              // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("mov QWORD PTR [rsp + 136], 0");                // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("jmp {}", finish));                    // enforce the optional gzip output limit during inflation
+        ctx.emitter.label(&within_limit);
+    }
     ctx.emitter.instruction("cmp DWORD PTR [rsp + 136], 1");                    // accept a completed DEFLATE stream
     ctx.emitter.instruction(&format!("je {}", finish));                         // release zlib state on success
     ctx.emitter.instruction("cmp DWORD PTR [rsp + 136], 0");                    // Z_OK can require another output buffer
@@ -206,6 +260,15 @@ pub(super) fn lower_gzinflate_x86_64(
     ctx.emitter.instruction("shr r9, 31");                                      // keep the doubled capacity within the zlib u32 range
     ctx.emitter.instruction(&format!("jnz {}", finish));                        // stop if another doubling cannot be represented
     ctx.emitter.instruction("shl rax, 1");                                      // double the output capacity
+    if bounded {
+        ctx.emitter.instruction("mov r10, QWORD PTR [rsp + 176]");              // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("test r10, r10");                               // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("jz {}", grown_sized));                // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("cmp r10, rax");                                // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction(&format!("jae {}", grown_sized));               // enforce the optional gzip output limit during inflation
+        ctx.emitter.instruction("lea rax, [r10 + 1]");                          // enforce the optional gzip output limit during inflation
+        ctx.emitter.label(&grown_sized);
+    }
     ctx.emitter.instruction("mov QWORD PTR [rsp + 144], rax");                  // save the expanded output capacity
     ctx.emitter.instruction("call __rt_heap_alloc");                            // allocate replacement storage before releasing the old buffer
     ctx.emitter.instruction(

@@ -120,6 +120,33 @@ return is_callable("gzuncompress");"#,
     );
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
+
+/// Verifies eval gzip decoding, output limits, invalid input, and callable dispatch.
+#[test]
+fn execute_program_dispatches_gzdecode() {
+    let program = parse_fragment(
+        br#"$gzip = hex2bin("1f8b0800000000000003cb48cdc9c96728cf2fca490100b314e60a0b000000");
+echo gzdecode($gzip) === "hello\0world" ? "decoded" : "bad";
+echo ":";
+echo gzdecode($gzip, 10) === false ? "limit" : "bad";
+echo ":";
+echo gzdecode(hex2bin("1f8b0800000000000003edc1010d000000c2a0da8f6f0e37a0000000000000000000e0df00a3a4550d10270000"), 16) === false ? "large-limit" : "bad";
+echo ":";
+echo gzdecode("invalid") === false ? "invalid" : "bad";
+echo ":";
+echo call_user_func("gzdecode", $gzip) === "hello\0world" ? "callable" : "bad";
+echo ":";
+try { gzdecode($gzip, -1); echo "bad"; }
+catch (ValueError $e) { echo "negative"; }
+return function_exists("gzdecode");"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+    assert_eq!(values.output, "decoded:limit:large-limit:invalid:callable:negative");
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
 /// Verifies eval `str_repeat()` dispatches through direct, named, and callable paths.
 #[test]
 fn execute_program_dispatches_str_repeat_builtin() {

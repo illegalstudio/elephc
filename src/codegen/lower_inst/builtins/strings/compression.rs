@@ -47,22 +47,76 @@ pub(crate) fn lower_gzdeflate(ctx: &mut FunctionContext<'_>, inst: &Instruction)
 
 /// Lowers `gzinflate(data, max_length?)` and boxes zlib failures as PHP false.
 pub(crate) fn lower_gzinflate(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_inflate(ctx, inst, "gzinflate", -15)
+}
+
+/// Lowers `gzdecode(data, max_length?)` using zlib's gzip wrapper.
+pub(crate) fn lower_gzdecode(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    lower_inflate(ctx, inst, "gzdecode", 31)
+}
+
+/// Lowers raw-DEFLATE or gzip decoding with an optional gzip output bound.
+fn lower_inflate(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    window_bits: i32,
+) -> Result<()> {
     if inst.operands.is_empty() || inst.operands.len() > 2 {
         return Err(CodegenIrError::invalid_module(format!(
-            "gzinflate expected 1 or 2 args, got {}",
+            "{} expected 1 or 2 args, got {}",
+            name,
             inst.operands.len()
         )));
     }
-    load_single_gz_string_arg(ctx, inst, "gzinflate")?;
-    let zero = ctx.next_label("gzinflate_zero");
-    let zeroed = ctx.next_label("gzinflate_zeroed");
-    let fail = ctx.next_label("gzinflate_fail");
-    let done = ctx.next_label("gzinflate_done");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => inflate::lower_gzinflate_aarch64(ctx, &zero, &zeroed, &fail, &done),
-        Arch::X86_64 => inflate::lower_gzinflate_x86_64(ctx, &zero, &zeroed, &fail, &done),
+    if name == "gzdecode" && inst.operands.len() == 2 {
+        load_as_int(ctx, expect_operand(inst, 1)?, name)?;
+        super::super::exceptions::emit_value_error_unless(
+            ctx,
+            super::super::exceptions::ValueGuard::SignedAtLeast(
+                abi::int_result_reg(ctx.emitter),
+                0,
+            ),
+            "gzdecode(): Argument #2 ($max_length) must be greater than or equal to 0",
+        );
     }
-    box_owned_string_or_false_result(ctx, "gzinflate");
+    load_single_gz_string_arg(ctx, inst, name)?;
+    let bounded = name == "gzdecode" && inst.operands.len() == 2;
+    if bounded {
+        let limit = expect_operand(inst, 1)?;
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("stp x1, x2, [sp, #-16]!");             // preserve the gzip output limit across the decoder call
+                load_as_int(ctx, limit, name)?;
+                ctx.emitter.instruction("ldp x1, x2, [sp], #16");               // preserve the gzip output limit across the decoder call
+                ctx.emitter.instruction("sub sp, sp, #16");                     // preserve the gzip output limit across the decoder call
+                ctx.emitter.instruction("str x0, [sp]");                        // preserve the gzip output limit across the decoder call
+            }
+            Arch::X86_64 => {
+                abi::emit_push_reg_pair(ctx.emitter, "rax", "rdx");
+                load_as_int(ctx, limit, name)?;
+                ctx.emitter.instruction("mov r10, rax");                        // preserve the gzip output limit across the decoder call
+                abi::emit_pop_reg_pair(ctx.emitter, "rax", "rdx");
+                ctx.emitter.instruction("sub rsp, 16");                         // preserve the gzip output limit across the decoder call
+                ctx.emitter.instruction("mov QWORD PTR [rsp], r10");            // preserve the gzip output limit across the decoder call
+            }
+        }
+    }
+    let zero = ctx.next_label(&format!("{}_zero", name));
+    let zeroed = ctx.next_label(&format!("{}_zeroed", name));
+    let fail = ctx.next_label(&format!("{}_fail", name));
+    let done = ctx.next_label(&format!("{}_done", name));
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => inflate::lower_gzinflate_aarch64(ctx, window_bits, bounded, &zero, &zeroed, &fail, &done),
+        Arch::X86_64 => inflate::lower_gzinflate_x86_64(ctx, window_bits, bounded, &zero, &zeroed, &fail, &done),
+    }
+    if bounded {
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => ctx.emitter.instruction("add sp, sp, #16"),        // release the saved gzip output limit
+            Arch::X86_64 => ctx.emitter.instruction("add rsp, 16"),             // release the saved gzip output limit
+        }
+    }
+    box_owned_string_or_false_result(ctx, name);
     store_if_result(ctx, inst)
 }
 
