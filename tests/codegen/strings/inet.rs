@@ -244,25 +244,21 @@ var_dump(inet_pton(true));
     assert_eq!(out, "bool(false)\nbool(false)\nbool(false)\n");
 }
 
-/// Verifies an argument with no string form is REFUSED, by name, rather than compiled.
+/// Verifies an argument with no string form is refused by name.
 ///
-/// PHP raises `TypeError: inet_pton(): Argument #1 ($ip) must be of type string, array given`.
-/// elephc declines the program instead, which is the shared behaviour of every builtin taking a
-/// single string argument -- the refusal is named after the builtin and the offending type, so
-/// the divergence is legible rather than silent. Pinned here because the family gained IPv6 and
-/// this is the boundary a caller hits when it passes the wrong thing.
+/// An array throws PHP's `TypeError` when the call runs. An object whose class is statically
+/// known to have no `__toString()` still declines the program, naming the builtin and the type,
+/// so that divergence is legible rather than silent.
 #[test]
 fn test_inet_helpers_refuse_an_argument_with_no_string_form() {
-    let pton = compile_source_expect_backend_error(r#"<?php var_dump(inet_pton([1]));"#);
-    assert!(
-        pton.contains("inet_pton string coercion for PHP type Array(Int)"),
-        "expected a named refusal, got: {pton}"
+    let out = compile_and_run(
+        r#"<?php
+try { var_dump(inet_pton([1])); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { var_dump(inet_ntop([1])); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
     );
-    let ntop = compile_source_expect_backend_error(r#"<?php var_dump(inet_ntop([1]));"#);
-    assert!(
-        ntop.contains("inet_ntop string coercion for PHP type Array(Int)"),
-        "expected a named refusal, got: {ntop}"
-    );
+    assert_eq!(out, "inet_pton(): Argument #1 ($ip) must be of type string, array given\n\
+inet_ntop(): Argument #1 ($ip) must be of type string, array given\n");
     let object = compile_source_expect_backend_error(
         r#"<?php var_dump(inet_pton(new stdClass()));"#,
     );

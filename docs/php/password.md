@@ -73,11 +73,3 @@ the bcrypt bridge for opaque dynamic calls. The Argon2 constants and
 `--with-sodium` force the Sodium surface. The sodium prelude's hidden Argon2
 helpers are not separate registry bindings, so eval resolves the same compiled
 declarations.
-
-## Known limitation
-
-The compiler's fast-path builtins (`strlen()` and similar) still perform weak scalar
-coercion for a runtime-unknown value under `strict_types=1`; that is a compiler-wide
-runtime-coercion gap, not specific to the password API. The password and Sodium prelude
-helpers validate their own arguments, so their runtime `TypeError`s reach the caller,
-including through a user function.

@@ -177,9 +177,13 @@ pub(super) fn lower_builtin_call_args(
     let normalized =
         declared_callable_callbacks_as_descriptors(ctx, sig, args, &callback_positions);
     let args = normalized.as_deref().unwrap_or(args);
+    let canonical = php_symbol_key(name.trim_start_matches('\\'));
+    let enclosing_binding = builtin_arg_binding::begin(ctx, &canonical, sig, args);
     let operands = borrowed_string_args::try_lower(ctx, name, sig, args)
         .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args));
-    let canonical = php_symbol_key(name.trim_start_matches('\\'));
+    let span = ctx.call_site_span.unwrap_or_else(|| args.first().map_or_else(Span::dummy, |arg| arg.span));
+    let operands =
+        builtin_arg_binding::finish(ctx, &canonical, sig, operands, span, enclosing_binding);
     let operands = preg_match_args::normalize_operands(ctx, &canonical, args, operands);
     let operands = box_array_map_mixed_hash_source(ctx, &canonical, args, operands);
     let def = crate::builtins::registry::lookup(&canonical);
@@ -215,7 +219,6 @@ pub(super) fn lower_builtin_call_args(
         validate_array_chunk_element_layout(ctx, def, &operands,
             args.first().map_or_else(Span::dummy, |arg| arg.span));
     }
-    let span = ctx.call_site_span.unwrap_or_else(|| args.first().map_or_else(Span::dummy, |arg| arg.span));
     super::int_keyed_hash_adapters::adapt_operands(ctx, &canonical, &mut operands, span);
     super::exact_array_builtins::view_operands_as_hashes(
         ctx, &canonical, keeps_keys, &mut operands, span,

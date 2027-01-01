@@ -76,6 +76,7 @@ pub(crate) fn bind_declared_scalar_local(
                 diagnostic_span: span,
                 complete: true,
                 dispatch_receiver: None,
+                integral_float_binds: false,
             },
         );
         // `int` and `float` yield the converted scalar; `string` and `bool` convert the

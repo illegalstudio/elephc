@@ -415,6 +415,8 @@ fn validate_instruction_effects(
 /// A Mixed `+`, `-` or `*` additionally admits exactly `MAY_THROW`, attached when an operand may
 /// hold an array, which the operator runtime entry unites or refuses with a `TypeError`.
 /// A string `cast` of an object additionally admits exactly the effects of its `__toString()`.
+/// A `ScalarParamGuard` additionally admits exactly `MAY_WARN`, attached when it binds a builtin's
+/// argument and `null` raises a deprecation.
 fn validate_instruction_effects_with_operand(
     inst_id: InstId,
     inst: &Instruction,
@@ -471,11 +473,14 @@ fn validate_instruction_effects_with_operand(
     let object_string_refinement = inst.op == Op::Cast
         && inst.immediate == Some(Immediate::CastTarget(IrType::Str))
         && operand_type.is_some_and(|ty| inst.effects == Op::string_cast_effects(ty));
+    let null_deprecation_refinement = inst.op == Op::ScalarParamGuard
+        && inst.effects == expected | Effects::MAY_WARN;
     if !inst.op.allows_effect_refinement()
         && !immutable_local_refinement
         && !packed_field_store_refinement
         && !array_operator_refinement
         && !object_string_refinement
+        && !null_deprecation_refinement
         && inst.effects != expected
     {
         return Err(ValidationError::EffectMismatch {

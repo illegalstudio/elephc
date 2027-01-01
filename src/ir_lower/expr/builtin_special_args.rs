@@ -555,7 +555,9 @@ fn own_json_source_conversion(
     span: Option<crate::span::Span>,
 ) {
     let (Some(source), Some(span)) = (operands.first_mut(), span) else { return; };
-    if !matches!(ctx.builder.value_php_type(*source).codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+    if !matches!(ctx.builder.value_php_type(*source).codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        || super::builtin_arg_binding::keeps_raw(ctx, 0, *source)
+    {
         return;
     }
     // Conversion can invoke __toString. All source-order arguments are already evaluated,

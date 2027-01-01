@@ -65,15 +65,7 @@ pub(super) fn lower_forward_static_call(
     if !crate::source::current_strict_types() {
         return lower_forwarding_call(ctx, array_form, equivalent, args, expr);
     }
-    // php-src calls the callback from the internal function's frame, which is never strict, so
-    // a strict file's call is lowered coercively; `lower_expr` evaluates the callback and the
-    // arguments themselves in the file's own mode.
-    let outer = ctx.caller_argument_strict_types.replace(true);
-    let profile = crate::source::SourceProfile {
-        mode: crate::source::current_parse_mode(),
-        strict_types: false,
-    };
-    let value = crate::source::with_parse_mode(profile, || {
+    let value = lower_from_internal_frame(ctx, |ctx| {
         match lower_forwarding_call(ctx, array_form, equivalent, args, expr) {
             ForwardStaticCall::Lowered(value) => value,
             ForwardStaticCall::AsCallUserFunc(equivalent, positional) => {
@@ -89,8 +81,28 @@ pub(super) fn lower_forward_static_call(
             }
         }
     });
-    ctx.caller_argument_strict_types = outer;
     ForwardStaticCall::Lowered(value)
+}
+
+/// Lowers a call php-src makes from an internal function's frame.
+///
+/// That frame is never strict, so a strict file's call is lowered coercively; `lower_expr`
+/// evaluates the callback and the arguments themselves in the file's own mode.
+pub(super) fn lower_from_internal_frame<T>(
+    ctx: &mut LoweringContext<'_, '_>,
+    lower: impl FnOnce(&mut LoweringContext<'_, '_>) -> T,
+) -> T {
+    if !crate::source::current_strict_types() {
+        return lower(ctx);
+    }
+    let outer = ctx.caller_argument_strict_types.replace(true);
+    let profile = crate::source::SourceProfile {
+        mode: crate::source::current_parse_mode(),
+        strict_types: false,
+    };
+    let value = crate::source::with_parse_mode(profile, || lower(ctx));
+    ctx.caller_argument_strict_types = outer;
+    value
 }
 
 /// Lowers a `forward_static_call*()` call in the current `strict_types` mode, or hands it back as

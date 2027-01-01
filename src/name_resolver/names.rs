@@ -468,6 +468,15 @@ pub(super) fn resolve_function_reference(
             return resolved.with_function_fallback();
         }
     }
+    // Lowering needs to know that `call_user_func*()` was written this way: PHP then calls it as
+    // an ordinary internal function, so its target binds coercively in a `strict_types=1` file.
+    if name.is_unqualified()
+        && current_namespace.is_some_and(|namespace| !namespace.is_empty())
+        && !imports.functions.contains_key(&php_symbol_key(name.as_str()))
+        && matches!(resolved.as_str(), "call_user_func" | "call_user_func_array")
+    {
+        return resolved.with_function_fallback();
+    }
     resolved
 }
 

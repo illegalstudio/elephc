@@ -617,6 +617,7 @@ pub(super) fn guard_scalar_param(
             diagnostic_span,
             complete: false,
             dispatch_receiver,
+            integral_float_binds: false,
         },
     )
 }
@@ -635,6 +636,9 @@ pub(crate) struct ScalarGuardEmit {
     pub(crate) complete: bool,
     /// The receiver a per-class override table in `suffix` reads, passed as the last operand.
     pub(crate) dispatch_receiver: Option<crate::ir::ValueId>,
+    /// Under `strict_types=1` a float with an integral value binds to `int`: it may be the `int`
+    /// PHP computes for `/`, `**` or `pow()`, whose results elephc stores as floats.
+    pub(crate) integral_float_binds: bool,
 }
 
 /// Emits one `Op::ScalarParamGuard` checking `value` against the declared scalar `declared`
@@ -671,18 +675,25 @@ pub(crate) fn emit_scalar_guard(
     let complete = if options.complete { "c" } else { "" };
     // Operand 0 is the checked value; with the `r` flag the rest are released on refusal,
     // except a receiver the per-class table reads, which comes last.
+    let integral = if options.integral_float_binds && mode == 'I' { "n" } else { "" };
     let mut guard_operands = vec![value.value];
     guard_operands.extend(releases);
     guard_operands.extend(options.dispatch_receiver);
-    let encoded = format!("{mode}{release}{complete}\u{1f}{prefix}\u{1f}{suffix}");
+    let encoded = format!("{mode}{release}{complete}{integral}\u{1f}{prefix}\u{1f}{suffix}");
     let data = ctx.intern_string(&encoded);
+    // A builtin's null deprecation prints, or runs the user's error handler.
+    let effects = if suffix.contains('\u{1f}') {
+        Op::ScalarParamGuard.default_effects() | crate::ir::Effects::MAY_WARN
+    } else {
+        Op::ScalarParamGuard.default_effects()
+    };
     if matches!(declared, PhpType::Int | PhpType::Float) {
         let converted = ctx.emit_value(
             Op::ScalarParamGuard,
             guard_operands.clone(),
             Some(Immediate::Data(data)),
             declared,
-            Op::ScalarParamGuard.default_effects(),
+            effects,
             Some(options.diagnostic_span),
         );
         // The scalar replaces the box, so an owned temporary box has no reader left; a box
@@ -696,7 +707,7 @@ pub(crate) fn emit_scalar_guard(
         Op::ScalarParamGuard,
         guard_operands,
         Some(Immediate::Data(data)),
-        Op::ScalarParamGuard.default_effects(),
+        effects,
         Some(span),
     );
     None

@@ -6,7 +6,8 @@
 //!
 //! Key details:
 //! - The guard is one `ScalarParamGuard` instruction on the boxed argument, adding no basic
-//!   block; statically typed arguments, nullable parameters and builtins must not pay for it.
+//!   block; statically typed arguments and nullable parameters must not pay for it.
+//! - A builtin's plain scalar parameter is checked the same way, by PHP's internal-function rules.
 
 use crate::ir::Op;
 
@@ -25,7 +26,8 @@ fn scalar_predicates(module: &crate::ir::Module, name: &str) -> usize {
 }
 
 /// Verifies only the `mixed` argument bound to a non-nullable scalar parameter is checked:
-/// typed arguments, a `?string` parameter, a `= null` default and a builtin emit no predicate.
+/// typed arguments, a `?string` parameter and a `= null` default emit no predicate, while a
+/// builtin's `string` parameter is checked like a user function's.
 #[test]
 fn mixed_argument_to_scalar_parameter_is_guarded_only_where_needed() {
     let module = super::lower_source(
@@ -45,7 +47,7 @@ echo fromMixed("a"), fromString("b", 1), intoNullable(null), intoBuiltin("c");
     assert_eq!(from_mixed.blocks.len(), 1, "the guard must not split the caller's block");
     assert_eq!(scalar_predicates(&module, "fromString"), 0);
     assert_eq!(scalar_predicates(&module, "intoNullable"), 0);
-    assert_eq!(scalar_predicates(&module, "intoBuiltin"), 0);
+    assert_eq!(scalar_predicates(&module, "intoBuiltin"), 1);
 }
 
 /// Verifies every supported target lowers the guard with its rejection in the cold section:
@@ -260,4 +262,69 @@ echo (new Named(Target::class))->getName(), get_class(newMixed("Plain", "a"));
     assert_eq!(ops_in(&module, "newMixed", Op::ScalarParamGuard), 1, "Plain is still checked");
     assert_eq!(ops_in(&module, "newMixed", Op::ObjectNew), 1, "Named keeps the generic dispatch");
     assert_eq!(ops_in(&module, "newMixed", Op::DynamicObjectNewMixed), 1);
+}
+
+/// A builtin argument is checked only where its static type can hold a value PHP does not bind
+/// silently: well-typed arguments, integer arithmetic, coercively convertible arguments, and nullable, wider-than-contract
+/// and variadic parameters, emit no check.
+#[test]
+fn builtin_arguments_are_guarded_only_where_needed() {
+    let source = |directive: &str| format!(r#"<?php
+{directive}
+function typed(string $s, int $i, float $f, bool $b): string {{
+    return chr($i) . strtoupper($s) . str_repeat($s, $i) . sqrt($f) . sqrt($i) . trim(str_pad(string: $s, length: $i));
+}}
+function converted(int $i, bool $b): string {{ return strtoupper($i) . chr($b); }}
+function wider(mixed $v): string {{ return round($v) . substr("abc", 0, $v) . max(1, $v); }}
+function boxed(mixed $v): string {{ return str_repeat($v, $v) . chr(codepoint: $v); }}
+function unpacked(mixed $v): string {{ $list = [$v, $v]; return str_pad(...$list); }}
+function counted(int $n): float {{
+    $sum = 0.0;
+    for ($i = 0; $i < $n; $i++) {{ $sum += sqrt($i + 1) + intdiv($i + $n, 2); }}
+    return $sum;
+}}
+echo counted(3), typed("a", 1, 1.5, true), converted(1, true), wider(1), boxed(1), unpacked(2);
+"#);
+    let weak = super::lower_source(&source(""));
+    let strict = super::lower_source(&source("declare(strict_types=1);"));
+    for module in [&weak, &strict] {
+        assert_eq!(scalar_predicates(module, "typed"), 0);
+        assert_eq!(scalar_predicates(module, "counted"), 0, "integer arithmetic binds as an int");
+        assert_eq!(scalar_predicates(module, "wider"), 0);
+        assert_eq!(scalar_predicates(module, "boxed"), 3);
+        assert!(scalar_predicates(module, "unpacked") > 0, "unpacked elements are checked");
+    }
+    assert_eq!(scalar_predicates(&weak, "converted"), 0, "PHP converts these silently");
+    assert_eq!(scalar_predicates(&strict, "converted"), 2, "strict binding refuses them");
+}
+
+/// Every supported target emits the coercive null deprecation out of line, and a strict file
+/// refuses `null` instead of deprecating it.
+#[test]
+fn builtin_null_deprecation_is_emitted_on_every_target() {
+    let body = r#"
+function f(mixed $v): string { return chr($v) . strtoupper($v); }
+echo f(1);
+"#;
+    for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let asm = |directive: &str| {
+            let module = super::lower_source_at_for_target(
+                &format!("<?php {directive}{body}"),
+                std::path::Path::new("main.php"),
+                std::path::Path::new("."),
+                crate::codegen::platform::Target::parse(target).unwrap(),
+            );
+            crate::codegen::generate_user_asm_from_ir(&module, false, false)
+                .unwrap_or_else(|error| panic!("{target}: {error:?}"))
+        };
+        let weak = asm("");
+        for parameter in ["chr(): Passing null to parameter #1 ($codepoint) of type int",
+            "strtoupper(): Passing null to parameter #1 ($string) of type string"] {
+            assert!(weak.contains(parameter), "{target}: {parameter}");
+        }
+        assert!(weak.contains("scalar_param_guard_null_bound"), "{target}: null binds after the notice");
+        let strict = asm("declare(strict_types=1);");
+        assert!(!strict.contains("scalar_param_guard_null_bound"), "{target}: strict mode refuses null");
+        assert!(strict.contains("strtoupper(): Argument #1 ($string) must be of type string, "), "{target}");
+    }
 }

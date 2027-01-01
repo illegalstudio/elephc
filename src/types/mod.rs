@@ -35,6 +35,8 @@ pub(crate) mod fibers;
 mod ffi;
 /// PHP parameter-binding rules: coercive scalar binding and callable-name strings.
 pub(crate) mod param_binding;
+/// Which builtin arguments are bound at run time by PHP's internal-function parameter rules.
+pub(crate) mod builtin_param_binding;
 /// Runtime instance checks admitted at class-like boundaries for `mixed` sources.
 pub(crate) mod object_boundary;
 /// PHP type spelling shared by parameter and property diagnostics.

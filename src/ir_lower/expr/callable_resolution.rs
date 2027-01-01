@@ -564,6 +564,8 @@ pub(super) fn lower_static_callable_call(
             // consume are retired here.
             begin_call_argument_evaluation(ctx);
             let previous_call_site = ctx.call_site_span.replace(expr.span);
+            // `$f = 'chr'; $f($v)`: no recorded argument sites, as for a function alias.
+            ctx.scalar_guards_unrecorded = true;
             let mut operands =
                 lower_builtin_call_args(ctx, &function_name, sig.as_ref(), callback_args);
             ctx.call_site_span = previous_call_site;
