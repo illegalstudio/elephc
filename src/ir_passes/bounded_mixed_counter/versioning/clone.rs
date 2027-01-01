@@ -62,6 +62,10 @@ pub(super) fn copy_loop(function: &mut Function, plan: &Plan, slot: LocalSlotId,
             }
             if inst.immediate == Some(Immediate::LocalSlot(plan.slot)) { inst.immediate = Some(Immediate::LocalSlot(slot)); }
             if let Some(scope) = source.inlined_scopes.get(&id) { function.inlined_scopes.insert(new_id, scope.clone()); }
+            if let Some(&anchor) = source.call_operand_release_anchors.get(&id) {
+                let anchor = if anchor == plan.slot { slot } else { anchor };
+                function.call_operand_release_anchors.insert(new_id, anchor);
+            }
             function.instructions.push(inst);
             function.blocks[block.as_raw() as usize].instructions.push(new_id);
             instructions.push(new_id);

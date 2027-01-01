@@ -21,8 +21,11 @@
 //!   comparator that throws therefore leaves the array holding every element exactly once, in
 //!   its original order, as in PHP, and a comparator that answers inconsistently can only
 //!   produce some permutation of the slots, never a duplicated, lost or out-of-bounds one.
-//!   The scratch allocation is `malloc`ed outside the PHP heap and is lost when a comparator
-//!   throws through this frame.
+//! - The scratch allocation is `malloc`ed outside the PHP heap, so a sort is not bounded by the
+//!   fixed heap size. It is deliberately not charged against `memory_limit`: php-src sorts in
+//!   place and needs no scratch, so charging it would fail sorts PHP completes. While
+//!   comparators run, the allocation is published in a custom-cleanup owner record, so a
+//!   comparator that throws frees it.
 //! - Slots are copied as plain words, so string payload ownership stays with the array and no
 //!   refcount traffic happens. Every piece of loop state lives in the frame because the thunk
 //!   is free to clobber all caller-saved registers.
@@ -48,6 +51,14 @@ const HI: usize = 120;
 const LEFT: usize = 128;
 const RIGHT: usize = 136;
 const OUT: usize = 144;
+/// Temporary-stack bytes holding the scratch owner record and the scratch pointer (16-aligned).
+const SCRATCH_OWNER_BYTES: usize = 64;
+/// Temporary-stack offset of the scratch pointer the owner record publishes.
+const SCRATCH_OWNER: usize = 48;
+/// Cleanup callback of the scratch owner record.
+const SCRATCH_RELEASE: &str = "__rt_merge_sort_scratch_release";
+/// GC visitor of the scratch owner record: the scratch holds raw slot copies, never owners.
+const SCRATCH_VISITOR: &str = "__rt_gc_merge_sort_frame_owners";
 
 /// Emits `__rt_merge_sort` for the active target.
 pub fn emit_merge_sort(emitter: &mut Emitter) {
@@ -69,6 +80,7 @@ pub fn emit_merge_sort(emitter: &mut Emitter) {
     a.cmp_result(Cond::Ne, "__rt_merge_sort_allocated");
     a.jump("__rt_heap_allocation_failed");
     a.label("__rt_merge_sort_allocated");
+    emit_publish_scratch(&mut a);
     a.load(0, ALLOC);
     a.save(TMP1, 0);
     a.load(1, NBYTES);
@@ -82,10 +94,51 @@ pub fn emit_merge_sort(emitter: &mut Emitter) {
     a.save(WIDTH, 0);
     emit_passes(&mut a);
     emit_copy_back(&mut a);
+    abi::emit_unlink_call_operand_owner_at_stack(a.emitter, 0);
+    abi::emit_release_temporary_stack(a.emitter, SCRATCH_OWNER_BYTES);
     a.load(0, ALLOC);
     a.emitter.bl_c("free");                                                     // release the scratch buffers once the result is back in the array
     a.label("__rt_merge_sort_done");
     a.ret();
+    emit_scratch_release(a.emitter);
+    super::emit_native_frame_owners(a.emitter, SCRATCH_VISITOR, &[]);
+}
+
+/// Publishes the scratch allocation in a custom-cleanup owner record on the temporary stack.
+///
+/// The record's owner is the scratch pointer, so a comparator that throws through this frame
+/// frees the scratch. Every other piece of state stays in the frame, so moving the stack
+/// pointer is safe.
+fn emit_publish_scratch(a: &mut Asm<'_>) {
+    abi::emit_reserve_temporary_stack(a.emitter, SCRATCH_OWNER_BYTES);
+    a.load(0, ALLOC);
+    let pointer = a.reg(0);
+    abi::emit_store_to_sp(a.emitter, pointer, SCRATCH_OWNER);
+    let owner = abi::tertiary_scratch_reg(a.emitter);
+    abi::emit_temporary_stack_address(a.emitter, owner, SCRATCH_OWNER);
+    abi::emit_link_call_operand_custom_cleanup_at_stack(a.emitter, owner, SCRATCH_RELEASE, SCRATCH_VISITOR, 0);
+}
+
+/// Emits the cleanup callback of the scratch owner record.
+///
+/// The argument is the owner address, which holds the scratch pointer. The pointer is cleared
+/// first, so a second walk finds nothing to free; then the scratch is freed. `free` cannot enter
+/// PHP code, so the callback never throws.
+fn emit_scratch_release(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.label_global(SCRATCH_RELEASE);
+    abi::emit_frame_prologue(emitter, 32);
+    let owner = abi::secondary_scratch_reg(emitter);
+    let pointer = abi::int_arg_reg_name(emitter.target, 0);
+    abi::emit_reg_move(emitter, owner, pointer);
+    abi::emit_load_from_address(emitter, pointer, owner, 0);
+    abi::emit_store_zero_to_address(emitter, owner, 0);
+    abi::emit_reg_move(emitter, abi::int_result_reg(emitter), pointer);
+    abi::emit_branch_if_int_result_zero(emitter, "__rt_merge_sort_scratch_release_done");
+    emitter.bl_c("free");                                                       // free both scratch buffers the unwound sort still owned
+    emitter.label("__rt_merge_sort_scratch_release_done");
+    abi::emit_frame_restore(emitter, 32);
+    abi::emit_return(emitter);
 }
 
 /// Emits the pass loop: every pass merges adjacent runs of `width` bytes from `src` into `dst`.
@@ -268,6 +321,21 @@ mod tests {
             assert!(sorter.contains("__rt_merge_sort:"), "{name}");
             assert!(sorter.contains(&target.extern_symbol("malloc")), "{name}");
             assert!(sorter.contains(&target.extern_symbol("free")), "{name}");
+            // The scratch is never charged to memory_limit: php-src sorts with no scratch.
+            assert!(!sorter.contains("elephc_memory_charge"), "{name}");
+            // One free on the normal path, one in the cleanup a throwing comparator reaches,
+            // which the sort publishes with a custom-cleanup owner record before comparing.
+            let call = if name == "linux-x86_64" { "call " } else { "bl " };
+            let free = format!("{call}{}", target.extern_symbol("free"));
+            assert_eq!(sorter.matches(&free).count(), 2, "{name}: {sorter}");
+            let release = sorter.split(&format!("{SCRATCH_RELEASE}:")).nth(1)
+                .unwrap_or_else(|| panic!("{name}: missing scratch cleanup"));
+            assert!(release.split(&format!("{SCRATCH_VISITOR}:")).next().unwrap().contains(&free), "{name}");
+            assert!(sorter.contains(&format!("{SCRATCH_VISITOR}:")), "{name}");
+            for symbol in [SCRATCH_RELEASE, SCRATCH_VISITOR] {
+                let address = sorter.lines().filter(|line| line.contains(symbol) && !line.ends_with(':')).count();
+                assert!(address >= 1, "{name}: the owner record must name {symbol}");
+            }
             assert!(sorter.contains("__rt_heap_allocation_failed"), "{name}");
             let recursive: Vec<&str> = sorter
                 .lines()

@@ -8,7 +8,11 @@
 //! Key details:
 //! - Descriptor callback wrappers return owned boxed Mixed cells, so array slots take ownership.
 //! - Source arrays may contain scalar or string-width elements; the helper preserves that callback ABI.
+//! - The destination is published in an owner record of the cleanup chain while callbacks run,
+//!   and its length grows with every stored result, so a callback that throws releases the
+//!   partial result with the values it already holds.
 
+use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::arrays::emit_array_value_type_stamp;
 use crate::codegen_support::platform::Arch;
@@ -26,9 +30,9 @@ pub fn emit_array_map_mixed(emitter: &mut Emitter) {
     emitter.label_global("__rt_array_map_mixed");
 
     // -- set up stack frame, save callee-saved registers --
-    emitter.instruction("sub sp, sp, #80");                                     // allocate mixed-result map loop metadata
-    emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #64");                                    // establish the helper frame pointer
+    emitter.instruction("sub sp, sp, #128");                                    // allocate loop metadata and the partial-result owner record
+    emitter.instruction("stp x29, x30, [sp, #112]");                            // save frame pointer and return address
+    emitter.instruction("add x29, sp, #112");                                   // establish the helper frame pointer
     emitter.instruction("stp x19, x20, [sp, #48]");                             // save callback and destination callee-saved registers
     emitter.instruction("str x21, [sp, #40]");                                  // save descriptor callback environment register
     emitter.instruction("str x1, [sp, #8]");                                    // save source array pointer for each loop iteration
@@ -45,6 +49,11 @@ pub fn emit_array_map_mixed(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_array_new");                                   // allocate destination array storage
     emit_array_value_type_stamp(emitter, "x0", &PhpType::Mixed);
     emitter.instruction("mov x20, x0");                                         // keep destination array pointer across callback calls
+
+    // -- publish the destination so a throwing callback releases the partial result --
+    emitter.instruction("str x20, [sp, #32]");                                  // park the destination pointer in its owner slot
+    emitter.instruction("add x11, sp, #32");                                    // address the owner slot for the cleanup record
+    abi::emit_link_call_operand_owner_at_stack(emitter, "x11", false, 64);
 
     // -- set up loop counter --
     emitter.instruction("mov x0, #0");                                          // initialize logical loop index to zero
@@ -83,17 +92,19 @@ pub fn emit_array_map_mixed(emitter: &mut Emitter) {
     emitter.instruction("str x0, [x10, x9, lsl #3]");                           // transfer owned boxed Mixed pointer into destination slot
     emitter.instruction("add x9, x9, #1");                                      // advance to the next source element
     emitter.instruction("str x9, [sp, #0]");                                    // save updated loop index
+    emitter.instruction("str x9, [x20]");                                       // count the stored result so an unwind releases it
     emitter.instruction("b __rt_array_map_mixed_loop");                         // continue mapping boxed Mixed results
 
     // -- publish destination length and return --
     emitter.label("__rt_array_map_mixed_done");
+    abi::emit_unlink_call_operand_owner_at_stack(emitter, 64);
     emitter.instruction("mov x0, x20");                                         // return destination array pointer
     emitter.instruction("ldr x9, [sp, #16]");                                   // load source length for destination length publication
     emitter.instruction("str x9, [x0]");                                        // publish mapped destination length
     emitter.instruction("ldr x21, [sp, #40]");                                  // restore descriptor callback environment register
     emitter.instruction("ldp x19, x20, [sp, #48]");                             // restore callback and destination callee-saved registers
-    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #80");                                     // release mixed-result map frame storage
+    emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #128");                                    // release mixed-result map frame storage
     emitter.instruction("ret");                                                 // return mapped Mixed array pointer in x0
 }
 
@@ -107,7 +118,7 @@ fn emit_array_map_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for loop metadata
     emitter.instruction("push r12");                                            // preserve callback address across descriptor callback calls
     emitter.instruction("push r13");                                            // preserve loop index across descriptor callback calls
-    emitter.instruction("sub rsp, 48");                                         // reserve source, destination, width, and environment slots
+    emitter.instruction("sub rsp, 96");                                         // reserve metadata slots and the partial-result owner record
     emitter.instruction("mov r12, rdi");                                        // keep callback address in a callee-saved register
     emitter.instruction("mov QWORD PTR [rbp - 24], rsi");                       // save source array pointer for every loop iteration
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // save descriptor callback environment pointer
@@ -120,6 +131,8 @@ fn emit_array_map_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_array_new");                                 // allocate destination array storage
     emit_array_value_type_stamp(emitter, "rax", &PhpType::Mixed);
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save destination array pointer for direct slot stores
+    emitter.instruction("lea rcx, [rbp - 40]");                                 // address the destination slot as the cleanup owner
+    abi::emit_link_call_operand_owner_at_stack(emitter, "rcx", false, 0);
     emitter.instruction("xor r13d, r13d");                                      // initialize loop index to zero
 
     emitter.label("__rt_array_map_mixed_loop");
@@ -146,13 +159,15 @@ fn emit_array_map_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload destination array pointer after callback clobbers caller-saved regs
     emitter.instruction("mov QWORD PTR [r10 + r13 * 8 + 24], rax");             // transfer owned boxed Mixed pointer into destination slot
     emitter.instruction("add r13, 1");                                          // advance loop index after storing the mapped Mixed value
+    emitter.instruction("mov QWORD PTR [r10], r13");                            // count the stored result so an unwind releases it
     emitter.instruction("jmp __rt_array_map_mixed_loop");                       // continue mapping boxed Mixed results
 
     emitter.label("__rt_array_map_mixed_done");
+    abi::emit_unlink_call_operand_owner_at_stack(emitter, 0);
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload destination array pointer for return
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload source length for destination length publication
     emitter.instruction("mov QWORD PTR [rax], r10");                            // publish destination array length
-    emitter.instruction("add rsp, 48");                                         // release mixed-result map local slots
+    emitter.instruction("add rsp, 96");                                         // release mixed-result map local slots
     emitter.instruction("pop r13");                                             // restore loop-index callee-saved register
     emitter.instruction("pop r12");                                             // restore callback-address callee-saved register
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
