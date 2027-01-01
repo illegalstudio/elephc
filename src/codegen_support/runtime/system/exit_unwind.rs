@@ -16,6 +16,8 @@
 //!   what they own, and the locals of the abandoned frames run their destructors.
 //! - With no handler left, `__rt_throw_current` resumes `_exit_landing`, which the prologue of
 //!   `{main}` armed (its first word is non-zero). A program without that landing ends here.
+//!   An exception nothing catches takes the same way, so its frames release what they own
+//!   before `super::uncaught_settle` reports it or calls the user's handler.
 //! - `_exit_status` starts at zero and keeps the last status given to `exit()`.
 //! - `_exit_phase` is [`EXIT_PHASE_DESTRUCTORS`] while `{main}` releases its variables. php-src
 //!   abandons the remaining destructors when one of them calls `exit()`, so from then on
@@ -28,13 +30,16 @@ use crate::codegen_support::{abi, emit::Emitter};
 
 /// Class word of the exit marker; `-3` is the forced unwind of a coroutine, and both are outside
 /// every emitted class table.
-const EXIT_MARKER_CLASS: i64 = -4;
+pub(super) const EXIT_MARKER_CLASS: i64 = -4;
 
-/// The handler record `{main}` arms for an `exit()`.
+/// The handler record `{main}` arms for an `exit()` or an exception nothing catches.
 pub(crate) const EXIT_LANDING: &str = "_exit_landing";
 
 /// `_exit_phase` value while `{main}` releases the script's variables.
 pub(crate) const EXIT_PHASE_DESTRUCTORS: i64 = 1;
+
+/// `_exit_phase` value while one of those releases runs a destructor.
+pub(super) const EXIT_PHASE_IN_DESTRUCTOR: i64 = 2;
 
 /// Status word meaning "leave the exit status as it is", as a string status does in PHP.
 const EXIT_STATUS_UNCHANGED: i64 = i64::MIN;
@@ -173,8 +178,8 @@ fn emit_note_caught(emitter: &mut Emitter) {
     abi::emit_return(a.e);
 }
 
-/// Emits `__rt_exit_land`, the first call of the landing in `{main}`: it consumes the marker and
-/// resets the state the abandoned frames left behind.
+/// Emits `__rt_exit_land`, the first call of the landing in `{main}`: it resets the state the
+/// abandoned frames left behind and settles the marker or the exception that was thrown.
 ///
 /// `_ob_flushing` stays as it is: a drain in progress was ended by an output callback that called
 /// `exit()`, and draining again would call it again.
@@ -191,16 +196,17 @@ fn emit_land(emitter: &mut Emitter) {
     for symbol in ["_exc_handler_top", "_debuginfo_guard", "_ob_in_handler", "_print_r_mode"] {
         abi::emit_store_zero_to_symbol(a.e, symbol, 0);
     }
-    abi::emit_load_symbol_to_reg(a.e, t0, "_exit_phase", 0);
-    a.bri(Cond::Eq, t0, 0, "release");
-    abi::emit_store_reg_to_symbol(a.e, t0, "_exit_no_destructors", 0);
-    a.label("release");
-    abi::emit_load_symbol_to_reg(a.e, ret, "_exc_value", 0);
-    abi::emit_store_zero_to_symbol(a.e, "_exc_value", 0);
-    a.call("__rt_decref_any");
-    a.note("-- an exit() in a shutdown function drops the ones still queued, as PHP does --");
+    a.call("__rt_uncaught_settle");
     abi::emit_load_symbol_to_reg(a.e, t0, "_rt_shutdown_running", 0);
     a.bri(Cond::Eq, t0, 0, "landed");
+    a.bri(Cond::Eq, ret, 0, "drop");
+    abi::emit_load_symbol_to_reg(a.e, t0, "_exit_phase", 0);
+    a.bri(Cond::Ne, t0, 0, "drop");
+    a.note("-- the user's handler took what a shutdown function threw: the others still run --");
+    abi::emit_shutdown_functions_call(a.e, true);
+    a.jmp("landed");
+    a.note("-- an exit() or a fatal report in a shutdown function drops the ones still queued --");
+    a.label("drop");
     a.call("__rt_shutdown_release");
     a.label("landed");
     abi::emit_frame_restore(a.e, FRAME);

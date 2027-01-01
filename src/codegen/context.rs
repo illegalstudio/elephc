@@ -108,7 +108,7 @@ pub(crate) struct FunctionContext<'a> {
     /// publication of the same line is skipped; `None` means no such site is known to be live.
     pub(super) alloc_site_line: Option<u32>,
     pub(super) epilogue_emitted: bool,
-    /// Set for `{main}` of an executable that can call `exit()`, which then resumes there.
+    /// Set for `{main}` of an executable where `exit()` or an uncaught exception resumes.
     pub(super) exit_landing: bool,
     /// Set once a `--web` handler epilogue defined the shutdown resume label; the epilogue is
     /// emitted at every return point, and the cleanup after the shutdown call is identical in

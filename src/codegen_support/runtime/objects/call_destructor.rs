@@ -62,7 +62,12 @@ fn emit_destructor_lifetime_boundary(emitter: &mut Emitter) {
         emitter.instruction("tbnz x9, #14, __rt_object_destructor_boundary_ret");// skip a completed destructor or failed construction permanently
         emitter.instruction("orr x9, x9, #0x4000");                             // record invocation before any user callback or throwable
         emitter.instruction("str x9, [x0, #-8]");                               // preserve called state in the low sixteen kind-word bits across GC
-        emitter.instruction("b __rt_call_object_destructor_body");              // let the protected caller finish temporary release state
+        abi::emit_load_symbol_to_reg(emitter, "x10", "_exit_phase", 0);
+        emitter.instruction("cmp x10, #1");                                     // is {main} releasing the script's variables?
+        emitter.instruction("b.eq __rt_object_destructor_boundary_shutdown");   // yes: settle what the destructor throws before the next release
+        emitter.instruction("b __rt_call_object_destructor_body");              // no: let the protected caller finish temporary release state
+        emitter.label("__rt_object_destructor_boundary_shutdown");
+        emitter.instruction("b __rt_shutdown_destructor");                      // leave through a linkable branch
     } else {
         emitter.instruction("test rdi, rdi");                                   // reject a missing receiver before reading object metadata
         emitter.instruction("jz __rt_object_destructor_boundary_ret");          // return immediately for a null receiver
@@ -74,6 +79,9 @@ fn emit_destructor_lifetime_boundary(emitter: &mut Emitter) {
         emitter.instruction("test QWORD PTR [rdi - 8], 0x4000");                // inspect persistent destructor-called or suppression state
         emitter.instruction("jnz __rt_object_destructor_boundary_ret");         // completed and failed construction must not invoke PHP destruction
         emitter.instruction("or QWORD PTR [rdi - 8], 0x4000");                  // record invocation before a callback can escape
+        abi::emit_load_symbol_to_reg(emitter, "r10", "_exit_phase", 0);
+        emitter.instruction("cmp r10, 1");                                      // is {main} releasing the script's variables?
+        emitter.instruction("je __rt_shutdown_destructor");                     // yes: settle what the destructor throws before the next release
         emitter.instruction("jmp __rt_call_object_destructor_body");            // reuse the existing protected caller and native/eval dispatch
     }
     emitter.label("__rt_object_destructor_boundary_ret");

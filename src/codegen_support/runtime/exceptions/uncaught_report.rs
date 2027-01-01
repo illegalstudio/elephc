@@ -80,6 +80,7 @@
 
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::data::{DEBUGINFO_FATAL_MSG, DEBUGINFO_WARNING_PREFIX};
+use crate::codegen_support::runtime::EXIT_LANDING;
 use crate::codegen_support::runtime::fibers::{FIBER_CALLER_OFFSET, FIBER_OWN_CALL_FRAME_OFFSET};
 use crate::codegen_support::{abi, emit::Emitter};
 
@@ -222,11 +223,22 @@ pub fn emit_report_uncaught_exception(emitter: &mut Emitter, eval_bridge: bool) 
     emitter.instruction("b.ne __rt_uncaught_debuginfo_fatal");                  // no: the exception escaped __debugInfo()
     abi::emit_store_zero_to_symbol(emitter, "_uncaught_report_mode", 0);
     emitter.instruction("mov x0, #0");                                          // php-src exits 0 once assert.bail reported a warning
-    emitter.instruction("b __rt_uncaught_exit_with_status");                    // the same shutdown sequence as an uncaught exception
+    emitter.instruction("b __rt_uncaught_end");                                 // the same shutdown sequence as an uncaught exception
     emitter.label("__rt_uncaught_debuginfo_fatal");
     emitter.instruction("bl __rt_debuginfo_fatal_text");                        // PHP follows the warning with the `__debuginfo() must return an array` fatal
+    emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for a fatal error, which runs no destructor
+    emitter.instruction("b __rt_uncaught_exit_with_status");                    // end the process without unwinding
     emitter.label("__rt_uncaught_exit");
     emitter.instruction(&format!("mov x0, #{}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
+    // An executable with a landing in `{main}` goes on like `exit(status)`: the landing runs the
+    // shutdown functions and the destructors of the script's variables.
+    emitter.label("__rt_uncaught_end");
+    abi::emit_load_symbol_to_reg(emitter, "x10", EXIT_LANDING, 0);
+    emitter.instruction("cbz x10, __rt_uncaught_unarmed");                      // no landing (library, --web): end the process here
+    abi::emit_store_reg_to_symbol(emitter, "x0", "_exit_status", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_rt_fatal_route", 0);
+    emitter.instruction("b __rt_exit_unwind");                                  // throw the marker of exit() to the landing
+    emitter.label("__rt_uncaught_unarmed");
     // `__rt_ob_handler_fatal` branches here from its own helper, so the label stays a real
     // symbol under `-dead_strip` (an `.alt_entry`) instead of an atom-local one.
     emitter.label_shared("__rt_uncaught_exit_with_status");
@@ -685,11 +697,21 @@ fn emit_report_uncaught_exception_x86_64(emitter: &mut Emitter, eval_bridge: boo
     emitter.instruction("jne __rt_uncaught_debuginfo_fatal");                   // no: the exception escaped __debugInfo()
     abi::emit_store_zero_to_symbol(emitter, "_uncaught_report_mode", 0);
     emitter.instruction("xor edi, edi");                                        // php-src exits 0 once assert.bail reported a warning
-    emitter.instruction("jmp __rt_uncaught_exit_with_status");                  // the same shutdown sequence as an uncaught exception
+    emitter.instruction("jmp __rt_uncaught_end");                               // the same shutdown sequence as an uncaught exception
     emitter.label("__rt_uncaught_debuginfo_fatal");
     emitter.instruction("call __rt_debuginfo_fatal_text");                      // PHP follows the warning with the `__debuginfo() must return an array` fatal
+    emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for a fatal error, which runs no destructor
+    emitter.instruction("jmp __rt_uncaught_exit_with_status");                  // end the process without unwinding
     emitter.label("__rt_uncaught_exit");
     emitter.instruction(&format!("mov edi, {}", UNCAUGHT_EXIT_STATUS));         // PHP exits 255 for an uncaught exception
+    // An executable with a landing in `{main}` goes on like `exit(status)`; see the ARM64 path.
+    emitter.label("__rt_uncaught_end");
+    abi::emit_load_symbol_to_reg(emitter, "r10", EXIT_LANDING, 0);
+    emitter.instruction("test r10, r10");                                       // did {main} arm a landing?
+    emitter.instruction("jz __rt_uncaught_exit_with_status");                   // no landing (library, --web): end the process here
+    abi::emit_store_reg_to_symbol(emitter, "rdi", "_exit_status", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_rt_fatal_route", 0);
+    emitter.instruction("jmp __rt_exit_unwind");                                // throw the marker of exit() to the landing
     // `__rt_ob_handler_fatal` branches here from its own helper, so the label stays a real
     // symbol under `-dead_strip` (an `.alt_entry`) instead of an atom-local one.
     emitter.label_shared("__rt_uncaught_exit_with_status");
@@ -1148,11 +1170,16 @@ mod tests {
         assert!(asm.contains("add x11, x11, x10, lsl #4"));
         assert!(asm.contains("ldr x1, [x19, #16]"));
         assert!(asm.contains("ldr x0, [x19, #8]"));
-        // The shared exit loads 255 once and saves it; the `__debugInfo()` fatal loads it for the
-        // exit hook (transaction monitoring counts the run failed), then for the exit itself.
-        assert_eq!(asm.matches("mov x0, #255").count(), 3);
-        assert!(asm.contains("__rt_uncaught_exit:\n    mov x0, #255\n__rt_uncaught_exit_with_status:\n"));
-        assert!(asm.contains("mov x0, #0\n    b __rt_uncaught_exit_with_status\n"), "assert.bail exits 0 through the shared path");
+        // The report loads 255 to go on to the landing, and once for the fatal that follows a
+        // `__debugInfo()` warning; the `__debugInfo()` fatal loads it for the exit hook
+        // (transaction monitoring counts the run failed), then for the exit itself.
+        assert_eq!(asm.matches("mov x0, #255").count(), 4);
+        assert!(asm.contains("__rt_uncaught_exit:\n    mov x0, #255\n__rt_uncaught_end:\n"));
+        assert!(asm.contains("bl __rt_debuginfo_fatal_text\n    mov x0, #255\n    b __rt_uncaught_exit_with_status\n"), "a fatal error is not unwound");
+        let (landing, plain) = asm.split_once("__rt_uncaught_end:\n").unwrap().1.split_once("__rt_uncaught_exit_with_status:\n").unwrap();
+        assert!(landing.contains("_exit_landing") && landing.contains("b __rt_exit_unwind\n"), "an armed landing ends the program");
+        assert!(plain.contains("__rt_shutdown_hook"), "no landing: the process ends here");
+        assert!(asm.contains("mov x0, #0\n    b __rt_uncaught_end\n"), "assert.bail exits 0 through the shared path");
         assert!(asm.contains("str x0, [sp]\n"), "the shared exit saves its status before the shutdown functions");
         assert!(asm.contains("b __rt_uncaught_exit\n"), "the fallback must exit through the shared path");
         assert_eq!(asm.matches("bl __rt_shutdown_hook").count(), 2, "both exits run the shutdown functions");
@@ -1222,11 +1249,16 @@ mod tests {
         assert!(asm.contains("shl r9, 4"));
         assert!(asm.contains("mov rdx, QWORD PTR [r12 + 16]"));
         assert!(asm.contains("mov rdi, QWORD PTR [r12 + 8]"));
-        // The shared exit loads 255 once and saves it; the `__debugInfo()` fatal loads it for the
-        // exit hook (transaction monitoring counts the run failed), then for the exit itself.
-        assert_eq!(asm.matches("mov edi, 255").count(), 3);
-        assert!(asm.contains("__rt_uncaught_exit:\n    mov edi, 255\n__rt_uncaught_exit_with_status:\n"));
-        assert!(asm.contains("xor edi, edi\n    jmp __rt_uncaught_exit_with_status\n"), "assert.bail exits 0 through the shared path");
+        // The report loads 255 to go on to the landing, and once for the fatal that follows a
+        // `__debugInfo()` warning; the `__debugInfo()` fatal loads it for the exit hook
+        // (transaction monitoring counts the run failed), then for the exit itself.
+        assert_eq!(asm.matches("mov edi, 255").count(), 4);
+        assert!(asm.contains("__rt_uncaught_exit:\n    mov edi, 255\n__rt_uncaught_end:\n"));
+        assert!(asm.contains("call __rt_debuginfo_fatal_text\n    mov edi, 255\n    jmp __rt_uncaught_exit_with_status\n"), "a fatal error is not unwound");
+        let (landing, plain) = asm.split_once("__rt_uncaught_end:\n").unwrap().1.split_once("__rt_uncaught_exit_with_status:\n").unwrap();
+        assert!(landing.contains("_exit_landing") && landing.contains("jmp __rt_exit_unwind\n"), "an armed landing ends the program");
+        assert!(plain.contains("__rt_shutdown_hook"), "no landing: the process ends here");
+        assert!(asm.contains("xor edi, edi\n    jmp __rt_uncaught_end\n"), "assert.bail exits 0 through the shared path");
         assert!(asm.contains("mov QWORD PTR [rsp], rdi\n"), "the shared exit saves its status before the shutdown functions");
         assert!(asm.contains("jmp __rt_uncaught_exit\n"), "the fallback must exit through the shared path");
         assert_eq!(asm.matches("call __rt_shutdown_hook").count(), 2, "both exits run the shutdown functions");

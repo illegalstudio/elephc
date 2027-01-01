@@ -32,7 +32,7 @@ use crate::codegen::{
 use crate::codegen_support::data_section::DataWord;
 use crate::codegen_support::try_handlers::{EXCEPTION_GUARD_SLOT_SIZE, TRY_HANDLER_SLOT_SIZE};
 use crate::ir::{
-    Function, GcControlOp, Immediate, LocalKind, LocalSlotId, Module, Op, RuntimeCallTarget,
+    CoreBuiltinOp, Function, GcControlOp, Immediate, LocalKind, LocalSlotId, Module, Op, RuntimeCallTarget,
     Terminator, ValueDef, ValueId,
 };
 use crate::ir_passes::{allocate_registers, Allocation};
@@ -281,15 +281,50 @@ pub(super) fn is_compiler_helper(module: &Module, function: &Function) -> bool {
     }
 }
 
+/// Returns whether the program can register an error or exception handler.
+fn module_registers_handlers(module: &Module) -> bool {
+    module.required_runtime_features.eval_bridge
+        || module.function_bodies().flat_map(|function| &function.instructions).any(|inst| {
+            inst.op == Op::CoreBuiltin && matches!(inst.immediate, Some(Immediate::I64(id)) if matches!(
+                CoreBuiltinOp::from_i64(id),
+                Some(CoreBuiltinOp::SetErrorHandler | CoreBuiltinOp::SetExceptionHandler)
+            ))
+        })
+}
+
+/// Returns whether an exception nothing catches must unwind to `{main}` before it is reported.
+///
+/// It must when PHP code can run because a value is released, which is a destructor or the
+/// `finally` of an unfinished generator or fiber, and when a handler is registered, since PHP
+/// calls it with every other frame gone. A plain report ends the process at once otherwise.
+/// Only an executable has the landing; a `--web` handler and a library end as they did.
+pub(super) fn module_lands_uncaught(module: &Module) -> bool {
+    if module.web || module.web_application {
+        return false;
+    }
+    module_registers_handlers(module)
+        || module.class_infos.values().any(|class| class.methods.contains_key("__destruct"))
+        || module.function_bodies().any(|function| {
+            function.flags.is_generator || function.instructions.iter().any(|inst| {
+                inst.op == Op::ObjectNew && matches!(inst.immediate, Some(Immediate::Data(name))
+                    if module.data.class_names.get(name.as_raw() as usize).is_some_and(|name| {
+                        name.trim_start_matches('\\').eq_ignore_ascii_case("Fiber")
+                    }))
+            })
+        })
+}
+
 /// Returns whether any emitted EIR body can request a PHP Core backtrace.
 ///
 /// The predicate lives on `Module` beside `Module::calls_php_backtrace`, the narrower question
 /// the inliner asks before splicing a method frame away. A module that can `throw` also keeps the
 /// frame readers: every Throwable records PHP's stack trace by walking the activation chain with
 /// them. So does a module that can print such a trace without a `throw` of its own (a Throwable it
-/// only creates, or an error the runtime raises and the program catches).
+/// only creates, or an error the runtime raises and the program catches), and one whose uncaught
+/// errors unwind to `{main}`: the short report of a module without readers would end the process.
 pub(super) fn module_uses_backtrace(module: &Module) -> bool {
     module.uses_php_backtrace() || module_throws(module) || module.reads_throwable_traces()
+        || module_lands_uncaught(module)
 }
 
 /// Returns whether the module can raise an exception itself through a `throw` statement.
@@ -889,7 +924,7 @@ pub(super) fn emit_main_exit_landing(ctx: &mut FunctionContext<'_>) {
         return;
     }
     ctx.emitter.blank();
-    ctx.emitter.comment("exit() landing: finish like a normal end");
+    ctx.emitter.comment("landing of exit() and uncaught exceptions: finish like a normal end");
     ctx.emitter.label(MAIN_EXIT_LANDING_LABEL);
     abi::emit_call_label(ctx.emitter, "__rt_exit_land");
     emit_main_shutdown(ctx);
@@ -898,15 +933,15 @@ pub(super) fn emit_main_exit_landing(ctx: &mut FunctionContext<'_>) {
 /// Label `{main}` resumes at once an `exit()` has unwound every other frame.
 const MAIN_EXIT_LANDING_LABEL: &str = "__main_exit_landing";
 
-/// Arms the handler record an `exit()` resumes at when no native boundary holds it.
+/// Arms the handler record an `exit()`, or an exception nothing catches, resumes at.
 ///
-/// The record stays out of the handler chain: an ordinary exception nothing catches must still
-/// reach the uncaught-exception report. Its first word tells the runtime that it is armed.
+/// The record stays out of the handler chain, so a throw reaches it only when no handler is left.
+/// Its first word tells the runtime that it is armed.
 fn emit_main_exit_landing_arm(ctx: &mut FunctionContext<'_>) {
     if !ctx.exit_landing {
         return;
     }
-    ctx.emitter.comment("arm the landing of exit()");
+    ctx.emitter.comment("arm the landing of exit() and uncaught exceptions");
     let landing = crate::codegen_support::runtime::EXIT_LANDING;
     let scratch = abi::temp_int_reg(ctx.emitter.target);
     for (offset, symbol) in [(8, "_exc_call_frame_top"), (16, "_rt_diag_suppression")] {
@@ -958,6 +993,10 @@ fn emit_main_shutdown(ctx: &mut FunctionContext<'_>) {
     // The objects only a tick function's arguments or receiver keep alive are destructed after
     // the script's variables, as php-src's `zend_call_destructors()` reaches them last.
     abi::emit_call_label(ctx.emitter, "__rt_tick_release");
+    // A handler is still called for what the destructors above throw.
+    if module_registers_handlers(ctx.module) {
+        abi::emit_call_label(ctx.emitter, "__rt_core_handlers_release");
+    }
     // Collect PHP cycles while eval declarations and hosted extension state are alive.
     emit_shutdown_cycle_collection(ctx.emitter);
     emit_eval_context_epilogue_cleanup(ctx);

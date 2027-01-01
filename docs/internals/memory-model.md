@@ -1555,9 +1555,10 @@ limit for the next safe point that can collect.
 
 Garbage stranded by a deferred safe point, and its destructors, wait for a later safe
 point, an explicit `gc_collect_cycles()`, or the shutdown collection that the main
-epilogue runs after releasing locals, globals and statics. An `exit()` in an executable unwinds
-to a second copy of that epilogue, so it collects too. Fatal errors terminate without the
-shutdown collection, so destructors of a cycle still pending at that moment do not run. Web application candidate mode already scales with
+epilogue runs after releasing locals, globals and statics. An `exit()` or an uncaught
+exception in an executable unwinds to a second copy of that epilogue, so it collects too.
+Other fatal errors terminate without the shutdown collection, so destructors of a cycle
+still pending at that moment do not run. Web application candidate mode already scales with
 lost owners and always collects.
 
 Collector-triggered destructors run under individual native exception handlers.
@@ -2101,8 +2102,8 @@ borrowed pointers rather than a second copy of the runtime heap.
 | `_rt_getopt_optind` | 8 bytes | The argument index `getopt()` stopped at, read by the lowering for `$rest_index` |
 | `_rt_stdout_aborted` | 8 bytes | Set once a stdout write fails for good; the checked write then drops every later byte |
 | `_vd_zval`, `_vd_zref` | 8 bytes each | 1 while `debug_zval_dump()` renders a value, and the owner count of the reference cell holding the next value |
-| `_exit_status`, `_exit_phase`, `_exit_no_destructors` | 8 bytes each | The last status given to `exit()`, 1 once `{main}` releases the script's variables, and 1 once a destructor called `exit()` in that phase, which skips the later destructors |
-| `_exit_landing` | one exception-handler record | The place in `{main}` an `exit()` resumes at; its first word is zero until the prologue arms it, and it is never linked into the handler chain |
+| `_exit_status`, `_exit_phase`, `_exit_no_destructors` | 8 bytes each | The last status given to `exit()`, 1 once `{main}` releases the script's variables (2 inside a destructor that runs then), and non-zero once such a destructor called `exit()` or threw an exception that was reported, which skips the later destructors |
+| `_exit_landing` | one exception-handler record | The place in `{main}` an `exit()` or an uncaught exception resumes at, in programs that need it (`frame::module_lands_uncaught`, `block_emit::module_may_exit`); its first word is zero until the prologue arms it, and it is never linked into the handler chain |
 | `_web_exit_handler`, `_web_shutdown_phase` | one exception-handler record, 8 bytes | `--web` builds only: the handler record the request prologue pushes so a late `exit()` has a handler to land in, and the flag set while the epilogue runs the shutdown functions |
 
 ### Global variables

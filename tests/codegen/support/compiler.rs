@@ -942,15 +942,35 @@ fn main_exit_needle(target: Target) -> &'static str {
     }
 }
 
+/// Returns the process-exit epilogue of a program that exits with a recorded status: one that can
+/// call `exit()`, or whose destructors run after an uncaught exception.
+fn main_status_exit_needle(target: Target) -> &'static str {
+    match (target.platform, target.arch) {
+        (Platform::MacOS, _) => "    mov x0, x19\n    mov x16, #1\n    svc #0x80",
+        (_, Arch::AArch64) => "    mov x0, x19\n    mov x8, #94\n    svc #0",
+        (_, Arch::X86_64) => "    mov edi, ebx\n    mov eax, 231\n    syscall",
+    }
+}
+
 /// Injects an exit harness before the target's final process-exit epilogue.
 ///
+/// The harness always ends with status 0, whichever epilogue it replaces.
 /// Transforms macOS-dialect harness assembly for Linux and panics when codegen no
 /// longer emits the expected target-specific epilogue.
 pub(crate) fn inject_main_exit_harness(asm: &str, harness: &str) -> String {
-    let needle = main_exit_needle(target());
+    let plain = main_exit_needle(target());
+    let (needle, leave_shutdown) = if asm.contains(plain) {
+        (plain, "")
+    } else {
+        // The program is over here, so a destructor that throws would be reported at once.
+        (main_status_exit_needle(target()), match target().arch {
+            Arch::AArch64 => "    adrp x9, _exit_phase@PAGE\n    add x9, x9, _exit_phase@PAGEOFF\n    str xzr, [x9]\n",
+            Arch::X86_64 => "    mov QWORD PTR [rip + _exit_phase], 0\n",
+        })
+    };
     // Harness strings are written in macOS assembly dialect; transform for Linux if needed
-    let harness = target().transform_assembly(harness);
-    let replacement = format!("{harness}\n{needle}");
+    let harness = target().transform_assembly(&format!("{leave_shutdown}{harness}"));
+    let replacement = format!("{harness}\n{plain}");
     let patched = asm.replacen(needle, &replacement, 1);
     assert_ne!(patched, asm, "failed to inject main exit harness");
     patched

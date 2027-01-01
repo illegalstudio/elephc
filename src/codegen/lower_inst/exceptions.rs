@@ -479,7 +479,7 @@ fn emit_static_throwable_owner(
 /// standard throw.
 ///
 /// The frame-reader build sends an uncaught generated error to `__rt_report_uncaught_exception`,
-/// which exits without returning here; the short report this replaces published the profile in
+/// which exits without returning here unless `{main}` armed a landing; the short report this replaces published the profile in
 /// `emit_uncaught_exit`, so the publication moves ahead of the throw. Emits nothing unless the
 /// module is instrumented.
 fn emit_uncaught_profile_publish_if_no_handler(ctx: &mut FunctionContext<'_>) {
@@ -487,15 +487,18 @@ fn emit_uncaught_profile_publish_if_no_handler(ctx: &mut FunctionContext<'_>) {
         return;
     }
     let throw_label = ctx.next_label("uncaught_profile_throw");
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "x9", "_exc_handler_top", 0);
-            ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));      // a catch handler may still receive the error: keep profiling
-        }
-        Arch::X86_64 => {
-            abi::emit_load_symbol_to_reg(ctx.emitter, "r10", "_exc_handler_top", 0);
-            ctx.emitter.instruction("test r10, r10");                           // check whether a catch handler is active
-            ctx.emitter.instruction(&format!("jnz {}", throw_label));           // a catch handler may still receive the error: keep profiling
+    // With a landing in `{main}` the program goes on after the report, and publishes at its end.
+    for symbol in ["_exc_handler_top", crate::codegen_support::runtime::EXIT_LANDING] {
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                abi::emit_load_symbol_to_reg(ctx.emitter, "x9", symbol, 0);
+                ctx.emitter.instruction(&format!("cbnz x9, {}", throw_label));  // the throw has somewhere to go: keep profiling
+            }
+            Arch::X86_64 => {
+                abi::emit_load_symbol_to_reg(ctx.emitter, "r10", symbol, 0);
+                ctx.emitter.instruction("test r10, r10");                       // does the throw have somewhere to go?
+                ctx.emitter.instruction(&format!("jnz {}", throw_label));       // yes: keep profiling
+            }
         }
     }
     crate::codegen::frame::emit_instr_terminate(ctx);

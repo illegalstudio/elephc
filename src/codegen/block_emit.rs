@@ -1228,7 +1228,7 @@ fn emit_main_function(
         ctx.web = true;
         frame::emit_web_handler_prologue(&mut ctx);
     } else {
-        ctx.exit_landing = module_may_exit(module);
+        ctx.exit_landing = module_may_exit(module) || frame::module_lands_uncaught(module);
         frame::emit_main_prologue(&mut ctx);
     }
     if requires_elephc_tls {

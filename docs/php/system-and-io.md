@@ -97,10 +97,19 @@ This includes an `exit()` in a callback, a fiber, a generator, a destructor or a
 fragment. An `exit()` in a destructor of step 3 skips the destructors still to run, and an
 exception that a destructor throws in step 1 replaces the exit, both as in PHP.
 
+An exception nothing catches ends the script the same way, as in PHP: the locals of the active
+functions are destroyed, then the exception is reported (status 255) or passed to the
+`set_exception_handler()` callback (status 0), and steps 2 and 3 follow. The handler stays
+registered, so it also gets what a shutdown function or a destructor of step 3 throws, and the
+ones after it still run. Without a handler, or when the handler itself throws, that second report
+skips the shutdown functions or the destructors still to run.
+
 elephc releases the variables of step 3 in the order it uses at the end of any script, which can
-differ from PHP's when several objects are left. Two cases end differently: a fatal error and an uncaught exception, also one that
-`set_exception_handler()` handled, end the process without running the remaining destructors, and
-a library (`--emit cdylib`, `staticlib` or `phpext`) is never unwound this way.
+differ from PHP's when several objects are left. Other fatal errors, such as an exhausted
+`memory_limit` or `trigger_error()` with `E_USER_ERROR`, run no destructor, as in PHP. Objects in an
+array literal that was still being built when the exception was thrown are not destroyed. A
+`--web` request and a library (`--emit cdylib`, `staticlib` or `phpext`) are never unwound this
+way.
 
 `escapeshellarg()` and `escapeshellcmd()` classify each byte with libc `mblen()` under the
 active `LC_CTYPE`, as PHP does: a valid multibyte character is copied as it is, and a byte

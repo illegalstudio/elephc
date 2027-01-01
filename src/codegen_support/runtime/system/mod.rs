@@ -26,6 +26,7 @@ mod ini_config;
 mod ini_parse;
 mod time_limit;
 mod exit_unwind;
+mod uncaught_settle;
 mod shutdown_functions;
 mod tick_functions;
 mod hrtime;
@@ -121,6 +122,7 @@ pub(crate) use time_limit::{
 pub(crate) use exit_unwind::{
     emit_branch_if_exit_marker, emit_exit_unwind, EXIT_LANDING, EXIT_PHASE_DESTRUCTORS, EXIT_WORDS,
 };
+pub(crate) use uncaught_settle::emit_uncaught_settle;
 pub(crate) use shutdown_functions::{emit_shutdown_functions, SHUTDOWN_WORDS};
 pub(crate) use tick_functions::{emit_tick_functions, TICK_WORDS};
 pub(crate) use hrtime::emit_hrtime;

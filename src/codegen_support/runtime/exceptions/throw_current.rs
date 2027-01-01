@@ -124,9 +124,10 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
 
     // -- uncaught exceptions terminate the process with a fatal message --
     emitter.label("__rt_throw_current_uncaught");
-    emit_branch_if_exit_marker(emitter, "x9", "__rt_throw_current_exit_landing");
+    abi::emit_load_symbol_to_reg(emitter, "x10", EXIT_LANDING, 0);
+    emitter.instruction("cbnz x10, __rt_throw_current_exit_landing");           // an executable armed a landing in {main}: unwind to it first
     emitter.instruction("b __rt_dispatch_uncaught_exception");                  // invoke a registered PHP handler or report the uncaught Throwable
-    // -- an exit() that no native boundary holds any more resumes in {main}, which ends the program --
+    // -- {main} then reports the exception, or calls the PHP handler, and ends the program --
     emitter.label("__rt_throw_current_exit_landing");
     abi::emit_symbol_address(emitter, "x19", EXIT_LANDING);
     emitter.instruction("b __rt_throw_current_resume");                         // release the abandoned frames and resume at the landing
@@ -177,9 +178,11 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.resume_exception_handler();                                         // transfer control directly back to the saved catch resume point
 
     emitter.label("__rt_throw_current_uncaught");
-    emit_branch_if_exit_marker(emitter, "r10", "__rt_throw_current_exit_landing");
+    abi::emit_load_symbol_to_reg(emitter, "r10", EXIT_LANDING, 0);
+    emitter.instruction("test r10, r10");                                       // did an executable arm a landing in {main}?
+    emitter.instruction("jnz __rt_throw_current_exit_landing");                 // yes: unwind every frame to it first
     emitter.instruction("jmp __rt_dispatch_uncaught_exception");                // invoke a registered PHP handler or report the uncaught Throwable
-    // -- an exit() that no native boundary holds any more resumes in {main}, which ends the program --
+    // -- {main} then reports the exception, or calls the PHP handler, and ends the program --
     emitter.label("__rt_throw_current_exit_landing");
     abi::emit_symbol_address(emitter, "r12", EXIT_LANDING);
     emitter.instruction("jmp __rt_throw_current_resume");                       // release the abandoned frames and resume at the landing

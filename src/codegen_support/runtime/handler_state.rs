@@ -19,6 +19,30 @@ pub(super) fn emit_handler_state(emitter: &mut Emitter) {
         emit_release(emitter, kind);
         emit_pop(emitter, kind);
     }
+    emit_release_all(emitter);
+}
+
+/// Emits `__rt_core_handlers_release`, which drops every error and exception handler still
+/// registered when the program ends, so what the callbacks capture is destructed too.
+fn emit_release_all(emitter: &mut Emitter) {
+    let result = abi::int_result_reg(emitter);
+    emitter.blank();
+    emitter.label_global("__rt_core_handlers_release");
+    abi::emit_frame_prologue(emitter, 16);
+    for kind in ["error", "exception"] {
+        let pop = format!("__rt_core_handlers_release_{kind}");
+        let next = format!("__rt_core_handlers_release_{kind}_next");
+        abi::emit_jump(emitter, &next);
+        emitter.label(&pop);
+        abi::emit_call_label(emitter, &format!("__rt_core_{kind}_handler_pop"));
+        emitter.label(&next);
+        for suffix in ["stack", "value"] {
+            abi::emit_load_symbol_to_reg(emitter, result, &format!("_php_{kind}_handler_{suffix}"), 0);
+            abi::emit_branch_if_int_result_nonzero(emitter, &pop);
+        }
+    }
+    abi::emit_frame_restore(emitter, 16);
+    abi::emit_return(emitter);
 }
 
 /// Returns handler fields in their ABI-defined linked-node order.

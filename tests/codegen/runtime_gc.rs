@@ -370,6 +370,8 @@ mod safe_point_budget;
 
 #[path = "runtime_gc/exit_destructors.rs"]
 mod exit_destructors;
+#[path = "runtime_gc/uncaught_destructors.rs"]
+mod uncaught_destructors;
 #[path = "runtime_gc/dynamic_first_class.rs"]
 mod dynamic_first_class;
 #[path = "runtime_gc/closure_factory_storage.rs"]
