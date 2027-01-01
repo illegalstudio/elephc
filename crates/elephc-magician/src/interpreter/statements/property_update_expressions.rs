@@ -118,7 +118,7 @@ fn normalize_update_storage(
                 let integer = eval_int_value(value, values)?;
                 return values.int(integer);
             }
-            if let Some(coerced) = eval_method_parameter_scalar_coercion(variant, value, context, values)? {
+            if let Some(coerced) = eval_method_parameter_scalar_coercion(&ty, variant, value, context, values)? {
                 return Ok(coerced);
             }
         }

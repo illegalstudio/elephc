@@ -236,6 +236,13 @@ pub(super) fn eval_static_method_call_result_resolved(
     )? {
         return Ok(result);
     }
+    if !eval_runtime_class_like_exists(&class_name, context, values)? {
+        return eval_throw_error(
+            &format!("Class \"{}\" not found", class_name.trim_start_matches('\\')),
+            context,
+            values,
+        );
+    }
     eval_native_static_method_with_evaluated_args(
         &class_name,
         method_name,

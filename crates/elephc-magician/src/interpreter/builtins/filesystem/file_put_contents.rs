@@ -83,7 +83,7 @@ pub(in crate::interpreter) fn eval_file_put_contents_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let path = eval_path_string(filename, values)?;
-    let data = values.string_bytes(data)?;
+    let data = eval_file_put_contents_data(data, context, values)?;
     if stream_wrappers::is_phar_stream(&path) {
         // A phar entry is rewritten whole, so FILE_APPEND has nothing to append to and
         // LOCK_EX has no descriptor to lock. Report failure rather than truncating what the
@@ -113,6 +113,29 @@ pub(in crate::interpreter) fn eval_file_put_contents_result(
         Ok(()) => values.int(i64::try_from(data.len()).map_err(|_| EvalStatus::RuntimeFatal)?),
         Err(_) => values.bool_value(false),
     }
+}
+
+/// Returns the bytes PHP writes for `$data`: the rest of a stream, the joined elements of an
+/// array, or the string form of any other value.
+fn eval_file_put_contents_data(
+    data: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<u8>, EvalStatus> {
+    let tag = values.type_tag(data)?;
+    let rendered = if matches!(tag, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
+        eval_implode_result("file_put_contents", None, data, context, values)?
+    } else if tag == EVAL_TAG_RESOURCE {
+        stream_get_contents::eval_stream_get_contents_result(data, None, None, context, values)?
+    } else {
+        eval_string_context_value(data.borrowed(), context, values)?
+    };
+    let mut bytes = Vec::new();
+    with_eval_value_lease(rendered, context, values, |rendered, _, values| {
+        bytes = values.string_bytes(rendered)?;
+        Ok(())
+    })?;
+    Ok(bytes)
 }
 
 /// PHP's `FILE_APPEND`: extend the file instead of truncating it.

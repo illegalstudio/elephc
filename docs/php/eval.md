@@ -189,7 +189,7 @@ makes it one shared value everywhere.
 | Assignment forms | Simple variable assignment, by-reference variable, eval object-property, eval static-property, and bridge-supported generated/AOT static-property binding, compound assignment for variables, object properties, and static properties (`+=`, `-=`, `*=`, `**=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `.=`), simple variable increment/decrement (`++$x`, `$x++`, `--$x`, `$x--`), object property increment/decrement, and static property increment/decrement are supported. |
 | Control flow | Braced and single-statement `if`/`elseif`/`else`, `else if`, `while`, `do/while`, `for`, `foreach`, `switch`, `break`, `continue`, and `goto` with its labels are supported. A fragment is a label scope of its own, as is each function, method, and closure it declares. An invalid jump refuses the whole fragment as a parse error before any of it runs. A declaration bound before the fragment runs (see Declaration binding) stays declared when a jump skips it, and is not declared twice when a jump goes back over it. Any other declaration runs with its statement: a jump that skips it leaves it undeclared, and a jump back over it declares it a second time, which is an error, as in PHP. |
 | Declaration binding | As PHP does when it compiles a file, a fragment or an included file binds some of its top-level declarations before its first statement runs, so code may use them above the line that declares them. These are: every function; a class with no interfaces, no traits and no `__toString` method whose parent, if any, already exists or is bound earlier in the same fragment; an interface with no parents and no `__toString` method; a trait that uses no traits. A function whose name is taken, or a class bound this way that cannot extend its parent, stops the fragment before any statement runs. So does a top-level class or interface whose `__toString` method PHP refuses to compile: a static one, one that takes a parameter other than a variadic one, one whose declared return type is not exactly `string`, or an abstract one in a class that is not abstract. A class, interface or trait whose name is taken is left to its statement, which reports the redeclaration. So is a child class whose overrides can only be checked against its parent with a class that does not exist yet (a return type narrowed to a class declared further down, for example): it is linked when its statement runs. Enums, every other shape, and every declaration inside a block or a function are declared when their statement runs. Binding evaluates no member: a class constant or a property default is evaluated at its first use, so it may read a constant that a later statement defines. |
-| Exceptions | `throw` as a statement and as an expression (`$ok || throw new E()`, `$value ?? throw new E()`, a ternary arm), `try`, `catch`, union catches, class-specific catches, optional catch variables, and `finally` are supported. `finally` runs before a fragment returns or propagates a `Throwable`; a control action from `finally` replaces the pending action from the protected body or catch. |
+| Exceptions | `throw` as a statement and as an expression (`$ok || throw new E()`, `$value ?? throw new E()`, a ternary arm), `try`, `catch`, union catches, class-specific catches, optional catch variables, and `finally` are supported. `finally` runs before a fragment returns or propagates a `Throwable`; a control action from `finally` replaces the pending action from the protected body or catch. Errors the engine raises are `Throwable` too: see [Engine errors](#engine-errors). |
 | Functions | Eval fragments can declare functions, including by-reference declarations (`function &f()`, `function &() {}`), and parameter and closure `use` lists may end with a trailing comma. Static locals inside eval-declared functions are initialized once per eval context and persist across later calls through that context. Top-level `static` declarations in separate eval fragments are initialized for each eval execution. |
 | Classes | Eval fragments can declare classes and traits with properties including comma-separated simple property declarations, PHP's legacy `var` public-property marker, asymmetric property write visibility (`private(set)` / `protected(set)`, on declared and promoted properties), constructor property promotion including by-reference promotion for variable, array-element, object-property, static-property, property-array-element, static-property-array-element, and default-value targets, concrete property get/set hooks including by-reference get-hook syntax and PHP-compatible explicit set-hook parameter typing, methods, `__construct()`, inheritance, visibility, readonly properties/classes, abstract/final modifiers, trait uses with `insteadof` / `as` adaptations and PHP-compatible property/constant conflict checks, interface implementations, static members, class/interface/trait comma-separated constants including `final` constants, and class-level attributes. Duplicate eval class-like names and PHP-reserved bare class-like declaration/reference names are rejected. |
 | Enums | Eval fragments can declare pure and `int` / `string` backed enums with cases, comma-separated constants including `final` constants, methods, interface implementations, `::cases()`, `::from()`, `::tryFrom()`, `->name`, and backed `->value`. |
@@ -231,6 +231,30 @@ nested include does not promote that included file ahead of main.
 separate require history. Standalone contexts without a file path start empty.
 The AOT inventory remains a closed-world resolved-file manifest rather than a
 runtime include-execution history.
+
+### Engine errors
+
+A fragment, or the code that called `eval()`, can catch these errors, and the program goes on:
+
+| Error | Raised by |
+|---|---|
+| `TypeError` | An argument or return value that an eval-declared function or method refuses. A builtin argument of a type PHP does not convert, such as `str_repeat([], 3)` or `intdiv("a", 1)`. An operator applied to an array or object that does not support it. |
+| `DivisionByZeroError` | `/`, `%` or `intdiv()` with a zero divisor. |
+| `ArithmeticError` | `intdiv(PHP_INT_MIN, -1)` and a shift by a negative number of bits. |
+| `Error` | A static method call on a class that does not exist. |
+
+An invalid regular expression raises PHP's warning, with PCRE2's own message, and the `preg_*`
+function returns its failure value (`false`, or `null` for the replacing functions).
+
+Known differences:
+
+- Arguments passed by reference to a builtin, such as the array of `sort()`, and extra variadic
+  arguments are not checked this way. A value of the wrong type there still ends the program with
+  `Fatal error: eval() runtime failed`.
+- Arithmetic on a non-numeric string does not throw.
+- A warning for an invalid pattern is printed without the blank line PHP puts before it.
+- The regular expression modifiers `A`, `D`, `J`, `n` and `r`, and lists of patterns, are not
+  implemented and end the program.
 
 ## Supported expressions
 

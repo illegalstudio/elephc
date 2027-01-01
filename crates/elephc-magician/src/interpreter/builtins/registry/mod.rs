@@ -11,6 +11,7 @@
 //! - `eval_refuse_path_nul` applies the shared contract's NUL-byte policy for path, command
 //!   and host arguments once, ahead of every builtin implementation (evaluated-argument and
 //!   positional direct calls alike); no implementation repeats the check.
+//! - `argument_types` raises PHP's `TypeError` for a refused argument at the same place.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -23,6 +24,7 @@ use elephc_builtin_contract::{
 use super::super::*;
 use super::spec::{EvalArea, EvalBuiltinBinding, EvalBuiltinSpec};
 
+mod argument_types;
 mod arity;
 mod binding;
 mod callable;
@@ -33,6 +35,7 @@ mod names;
 mod owned_arguments;
 mod signature;
 
+pub(in crate::interpreter) use argument_types::*;
 pub(in crate::interpreter) use arity::*;
 pub(in crate::interpreter) use binding::*;
 pub(in crate::interpreter) use callable::*;
@@ -307,10 +310,10 @@ pub(in crate::interpreter) fn eval_declared_builtin_direct_call(
     let Some(spec) = eval_declared_builtin_spec(name) else {
         return Ok(None);
     };
-    // A builtin that hands a string to libc as a C string refuses a NUL byte before any
+    // A refused argument type, or a NUL byte in a string handed to libc, raises before any
     // implementation runs. Direct hooks evaluate their own operands, so the call is routed
-    // through the evaluated-argument path, where the one central check lives.
-    if !spec.path_arguments.is_empty() && spec.values.is_some() && spec.by_ref_params.is_empty() {
+    // through the evaluated-argument path, where the central checks live.
+    if spec.checks_evaluated_arguments() {
         let operands = args.iter().collect::<Vec<_>>();
         return with_eval_operands(&operands, context, scope, values, |args, context, scope, values| {
             let borrowed = args.iter().map(|value| value.borrowed()).collect::<Vec<_>>();
@@ -353,6 +356,7 @@ pub(in crate::interpreter) fn eval_declared_builtin_values_call_from_scope(
     let Some(spec) = eval_declared_builtin_spec(name) else {
         return Ok(None);
     };
+    eval_check_builtin_argument_types(spec, evaluated_args, context, values)?;
     if let Some(refusal) = eval_refuse_path_nul(spec, evaluated_args, context, values)? {
         return Ok(Some(refusal));
     }

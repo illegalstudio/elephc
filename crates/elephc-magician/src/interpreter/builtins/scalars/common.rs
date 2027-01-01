@@ -208,7 +208,7 @@ pub(in crate::interpreter) fn eval_int_param(
 }
 
 /// Mirrors Zend's inclusive lower bound and exclusive rounded upper bound for doubles.
-fn eval_float_fits_php_int(value: f64) -> bool {
+pub(in crate::interpreter) fn eval_float_fits_php_int(value: f64) -> bool {
     value.is_finite() && value >= i64::MIN as f64 && value < -(i64::MIN as f64)
 }
 

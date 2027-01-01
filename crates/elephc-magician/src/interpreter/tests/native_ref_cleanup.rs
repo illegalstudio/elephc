@@ -394,7 +394,9 @@ fn native_function_binding_releases_partial_type_conversions() {
         ],
         &mut context, &mut values,
     );
-    assert!(matches!(outcome, Err(EvalStatus::RuntimeFatal)));
+    assert!(matches!(outcome, Err(EvalStatus::UncaughtThrowable)));
+    let error = context.take_pending_throw().expect("the refused argument throws a TypeError");
+    values.release(error).unwrap();
     assert_eq!(values.cell_owners[&(caller.as_ptr() as usize)], 1);
     assert_eq!(values.cell_owners[&(invalid.as_ptr() as usize)], 1);
     assert_eq!(values.cell_owners.values().sum::<usize>(), 2);

@@ -31,7 +31,7 @@ pub(in crate::interpreter) fn eval_builtin_preg_replace(
     let pattern = eval_expr(pattern, context, scope, values)?;
     let replacement = eval_expr(replacement, context, scope, values)?;
     let subject = eval_expr(subject, context, scope, values)?;
-    eval_preg_replace_result(pattern, replacement, subject, values)
+    eval_preg_replace_result(pattern, replacement, subject, context, values)
 }
 
 /// Replaces every regex match with a PHP-style backreference-expanded replacement.
@@ -39,9 +39,12 @@ pub(in crate::interpreter) fn eval_preg_replace_result(
     pattern: RuntimeCellHandle,
     replacement: RuntimeCellHandle,
     subject: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let regex = eval_preg_regex(pattern, values)?;
+    let Some(regex) = eval_preg_compile("preg_replace", pattern, context, values)? else {
+        return values.null();
+    };
     let replacement = values.string_bytes(replacement)?;
     let subject = values.string_bytes(subject)?;
     let mut result = Vec::with_capacity(subject.len());
@@ -65,10 +68,11 @@ pub(in crate::interpreter) fn eval_preg_replace_result(
 /// Dispatches by-value `preg_replace()` calls after argument binding.
 pub(in crate::interpreter) fn eval_preg_replace_values_result(
     evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let [pattern, replacement, subject] = evaluated_args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    eval_preg_replace_result(*pattern, *replacement, *subject, values)
+    eval_preg_replace_result(*pattern, *replacement, *subject, context, values)
 }

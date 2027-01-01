@@ -251,7 +251,7 @@ const GREP_PATTERN_CHECK: &str = r#"echo json_encode(preg_grep('/a|(?R)/', ['a']
 echo json_encode(preg_grep('/a|(?R)/', ['x' => 'a', 'k' => 'ba', 'y' => 'a'])), preg_last_error() === PREG_NO_ERROR ? 'ok' : 'error', "\n";
 echo json_encode(preg_grep('/a|(?R)/', [])), preg_last_error(), "\n";
 echo json_encode(preg_grep('/a/', [])), preg_last_error(), "\n";
-var_dump(preg_grep('/(/', []));
+var_dump(@preg_grep('/(/', []));
 echo preg_last_error(), "\n";
 "#;
 

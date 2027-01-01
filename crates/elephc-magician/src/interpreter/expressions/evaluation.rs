@@ -9,6 +9,7 @@
 //!   and preserve PHP runtime conversion, class-alias, and closure-capture rules.
 
 use super::*;
+use super::array_union::eval_array_union_result;
 
 /// Applies one already-evaluated binary operation with eval runtime semantics.
 pub(in crate::interpreter) fn eval_binary_result(
@@ -18,18 +19,38 @@ pub(in crate::interpreter) fn eval_binary_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_reject_operand_types(op, left, right, context, values)?;
     match op {
-        EvalBinOp::Add => values.add(left, right),
+        EvalBinOp::Add => {
+            if eval_is_array_tag(values.type_tag(left)?) && eval_is_array_tag(values.type_tag(right)?) {
+                return eval_array_union_result(left, right, context, values);
+            }
+            values.add(left, right)
+        }
         EvalBinOp::Sub => values.sub(left, right),
         EvalBinOp::Mul => values.mul(left, right),
-        EvalBinOp::Div => values.div(left, right),
-        EvalBinOp::Mod => values.modulo(left, right),
+        EvalBinOp::Div => {
+            let result = values.div(left, right)?;
+            eval_numeric_result_or_throw(
+                result, "DivisionByZeroError", "Division by zero", context, values,
+            )
+        }
+        EvalBinOp::Mod => {
+            let result = values.modulo(left, right)?;
+            eval_numeric_result_or_throw(
+                result, "DivisionByZeroError", "Modulo by zero", context, values,
+            )
+        }
         EvalBinOp::Pow => values.pow(left, right),
         EvalBinOp::BitAnd
         | EvalBinOp::BitOr
-        | EvalBinOp::BitXor
-        | EvalBinOp::ShiftLeft
-        | EvalBinOp::ShiftRight => values.bitwise_dispatch(op, left, right),
+        | EvalBinOp::BitXor => values.bitwise_dispatch(op, left, right),
+        EvalBinOp::ShiftLeft | EvalBinOp::ShiftRight => {
+            let result = values.bitwise_dispatch(op, left, right)?;
+            eval_numeric_result_or_throw(
+                result, "ArithmeticError", "Bit shift by negative number", context, values,
+            )
+        }
         EvalBinOp::Concat => eval_concat_result(left, right, context, values),
         EvalBinOp::LogicalXor => {
             let left_truthy = values.truthy(left)?;
@@ -47,6 +68,126 @@ pub(in crate::interpreter) fn eval_binary_result(
         EvalBinOp::Spaceship => values.spaceship(left, right),
         EvalBinOp::LogicalAnd | EvalBinOp::LogicalOr => Err(EvalStatus::UnsupportedConstruct),
     }
+}
+
+/// Throws `class` when a runtime numeric operation answered null instead of a number.
+///
+/// The runtime wrappers cannot raise: they report a zero divisor or a negative shift count as
+/// null, after emitting the conversion diagnostics PHP emits before it throws. No division,
+/// modulo or shift has a null result otherwise.
+fn eval_numeric_result_or_throw(
+    result: RuntimeCellHandle,
+    class: &str,
+    message: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if values.type_tag(result)? != EVAL_TAG_NULL {
+        return Ok(result);
+    }
+    release_expr_result(result, context, values)?;
+    eval_throw_builtin_exception(class, message, context, values)
+}
+
+/// Returns PHP's spelling of an arithmetic or bitwise operator, or `None` for the other ones.
+fn eval_numeric_operator_symbol(op: EvalBinOp) -> Option<&'static str> {
+    Some(match op {
+        EvalBinOp::Add => "+",
+        EvalBinOp::Sub => "-",
+        EvalBinOp::Mul => "*",
+        EvalBinOp::Div => "/",
+        EvalBinOp::Mod => "%",
+        EvalBinOp::Pow => "**",
+        EvalBinOp::BitAnd => "&",
+        EvalBinOp::BitOr => "|",
+        EvalBinOp::BitXor => "^",
+        EvalBinOp::ShiftLeft => "<<",
+        EvalBinOp::ShiftRight => ">>",
+        _ => return None,
+    })
+}
+
+/// Throws PHP's `TypeError` for an array, object or resource operand of a numeric operator.
+///
+/// `array + array` is the union operator, and an internal class with its own operators (`GMP`,
+/// `BcMath\Number`) keeps them.
+fn eval_reject_operand_types(
+    op: EvalBinOp,
+    left: RuntimeCellHandle,
+    right: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let Some(symbol) = eval_numeric_operator_symbol(op) else {
+        return Ok(());
+    };
+    let tags = [values.type_tag(left)?, values.type_tag(right)?];
+    if !tags.into_iter().any(eval_tag_has_no_number) {
+        return Ok(());
+    }
+    if op == EvalBinOp::Add
+        && tags.into_iter().all(eval_is_array_tag)
+    {
+        return Ok(());
+    }
+    if runtime_ops::object_operators::has_operators(values, left)?
+        || runtime_ops::object_operators::has_operators(values, right)?
+    {
+        return Ok(());
+    }
+    let left = eval_operand_type_name(left, context, values)?;
+    let right = eval_operand_type_name(right, context, values)?;
+    eval_throw_type_error(
+        &format!("Unsupported operand types: {left} {symbol} {right}"),
+        context,
+        values,
+    )
+}
+
+/// Throws PHP's `TypeError` for a unary `+` or `-` operand, which PHP multiplies by an int.
+pub(in crate::interpreter) fn eval_reject_unary_operand_type(
+    op: EvalUnaryOp,
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if !matches!(op, EvalUnaryOp::Plus | EvalUnaryOp::Negate)
+        || !eval_tag_has_no_number(values.type_tag(value)?)
+        || runtime_ops::object_operators::has_operators(values, value)?
+    {
+        return Ok(());
+    }
+    let operand = eval_operand_type_name(value, context, values)?;
+    eval_throw_type_error(
+        &format!("Unsupported operand types: {operand} * int"),
+        context,
+        values,
+    )
+}
+
+/// Returns whether a runtime tag names an array in either storage layout.
+fn eval_is_array_tag(tag: u64) -> bool {
+    matches!(tag, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC)
+}
+
+/// Returns whether PHP refuses to convert a value of this runtime tag to a number.
+fn eval_tag_has_no_number(tag: u64) -> bool {
+    matches!(
+        tag,
+        EVAL_TAG_ARRAY | EVAL_TAG_ASSOC | EVAL_TAG_OBJECT | EVAL_TAG_RESOURCE | EVAL_TAG_CALLABLE
+    )
+}
+
+/// Names an operand type the way PHP's operator `TypeError` does, with one name for booleans.
+fn eval_operand_type_name(
+    value: RuntimeCellHandle,
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<String, EvalStatus> {
+    if values.type_tag(value)? == EVAL_TAG_BOOL {
+        return Ok("bool".to_string());
+    }
+    eval_given_type_name(value, context, values)
 }
 
 /// Concatenates borrowed operands and releases any separate cells returned by object string hooks.

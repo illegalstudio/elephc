@@ -230,7 +230,7 @@ fn step(
         }
         Op::Unary(op) => {
             let value = pop(&mut vm.stack)?;
-            let result = with_runtime_owners(&value, || eval_unary_value(op, value, values));
+            let result = with_runtime_owners(&value, || eval_unary_value(op, value, context, values));
             vm.stack.push(finish_eval_argument_values(result, [value], context, values)?);
         }
         Op::CastInt | Op::CastFloat | Op::CastString | Op::CastBool => {

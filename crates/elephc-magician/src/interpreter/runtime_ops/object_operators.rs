@@ -29,6 +29,13 @@ fn operator_class(
     Ok(None)
 }
 
+/// Returns whether a value is an instance of an internal class that defines its own operators.
+pub(in crate::interpreter) fn has_operators(
+    values: &mut (impl RuntimeValueOps + ?Sized), value: RuntimeCellHandle,
+) -> Result<bool, EvalStatus> {
+    Ok(operator_class(values, value)?.is_some())
+}
+
 /// Preserves numeric-result float zero signs without changing other native classes' unary adapter.
 pub(in crate::interpreter) fn negate(
     values: &mut (impl RuntimeValueOps + ?Sized), value: RuntimeCellHandle,

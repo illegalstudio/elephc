@@ -34,6 +34,14 @@ const REG_UNGREEDY: c_int = 0x0200;
 const ELEPHC_PCRE2_EXTENDED: c_int = 0x2000;
 const REG_UCP: c_int = 0x0400;
 const REG_UTF: c_int = 0x0040;
+/// Native PCRE2 compile options, used only to ask PCRE2 why a pattern does not compile.
+const PCRE2_CASELESS: u32 = 0x0000_0008;
+const PCRE2_DOTALL: u32 = 0x0000_0020;
+const PCRE2_EXTENDED: u32 = 0x0000_0080;
+const PCRE2_MULTILINE: u32 = 0x0000_0400;
+const PCRE2_UCP: u32 = 0x0002_0000;
+const PCRE2_UNGREEDY: u32 = 0x0004_0000;
+const PCRE2_UTF: u32 = 0x0008_0000;
 const REG_NOMATCH: c_int = elephc_builtin_contract::pcre_errors::PCRE2_SHIM_NOMATCH;
 /// `PREG_INTERNAL_ERROR`, recorded for an invalid pattern or an unexpected match status.
 pub(in crate::interpreter) const EVAL_PREG_INTERNAL_ERROR: i64 =
@@ -244,6 +252,47 @@ impl EvalPregModifiers {
         }
         flags
     }
+
+    /// Converts parsed PHP modifiers into native PCRE2 compile options.
+    pub(in crate::interpreter) fn pcre2_options(&self) -> u32 {
+        [
+            (self.case_insensitive, PCRE2_CASELESS),
+            (self.multi_line, PCRE2_MULTILINE),
+            (self.dot_matches_new_line, PCRE2_DOTALL),
+            (self.swap_greed, PCRE2_UNGREEDY),
+            (self.unicode, PCRE2_UTF | PCRE2_UCP),
+            (self.extended, PCRE2_EXTENDED),
+        ]
+        .into_iter()
+        .filter(|(requested, _)| *requested)
+        .fold(0, |options, (_, option)| options | option)
+    }
+}
+
+/// Returns PCRE2's message and byte offset for a pattern body it refuses to compile.
+///
+/// Answers `None` when PCRE2 accepts the body, so the failure has another cause.
+pub(in crate::interpreter) fn eval_preg_compile_diagnostic(
+    body: &[u8],
+    options: u32,
+) -> Option<(String, u64)> {
+    let provider = regex_provider()?;
+    let mut message = [0_u8; 256];
+    let mut offset = 0_u64;
+    // SAFETY: the provider reads `body.len()` bytes and writes at most `message.len()` bytes.
+    let length = unsafe {
+        (provider.compile_check)(
+            body.as_ptr(),
+            body.len() as u64,
+            options,
+            message.as_mut_ptr(),
+            message.len() as u64,
+            &mut offset,
+        )
+    };
+    let length = usize::try_from(length).ok().filter(|length| *length > 0)?;
+    let text = message.get(..length)?;
+    Some((String::from_utf8_lossy(text).into_owned(), offset))
 }
 
 /// Lazy iterator over the non-overlapping matches of one regex in one subject.

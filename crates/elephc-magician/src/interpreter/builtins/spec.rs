@@ -19,7 +19,7 @@ use elephc_builtin_contract::{
 
 pub(in crate::interpreter) use super::hooks::{EvalDirectHook, EvalValuesHook};
 pub(in crate::interpreter) use super::registry::EvalBuiltinDefaultValue;
-use super::registry::EvalBuiltinArity;
+use super::registry::{EvalBuiltinArity, EvalBuiltinParamType};
 
 /// Broad domain used to group eval builtin home files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +169,10 @@ pub(in crate::interpreter) struct EvalBuiltinSpec {
     language_construct: bool,
     /// Argument counts PHP accepts, which may be wider than this signature's parameter list.
     php_arity: EvalBuiltinArity,
+    /// Checkable PHP types of the fixed parameters; `None` leaves the check to the handler.
+    ///
+    /// Empty for surfaces that convert their own arguments (`mbstring`, elephc extensions).
+    pub(in crate::interpreter) param_types: Box<[Option<EvalBuiltinParamType>]>,
     /// The shared contract this binding implements (names the `ValueError` for a NUL byte).
     pub(in crate::interpreter) contract: &'static BuiltinContract,
     /// String arguments php hands to libc as C strings, resolved once from the contract.
@@ -194,6 +198,22 @@ impl EvalBuiltinSpec {
             .iter()
             .copied()
             .map(eval_param_spec)
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let converts_own_arguments = contract.extension
+            || contract.internal
+            || contract.kind == BuiltinKind::LanguageConstruct
+            || eval_execution(contract)
+                .and_then(|execution| execution.runtime_builtin())
+                .is_some_and(RuntimeBuiltinId::is_mbstring);
+        let param_types = signature
+            .params
+            .iter()
+            .enumerate()
+            .filter(|_| !converts_own_arguments)
+            .map(|(position, param)| {
+                EvalBuiltinParamType::for_param(contract.name, position, param)
+            })
             .collect::<Vec<_>>()
             .into_boxed_slice();
         let mut param_names = signature
@@ -244,6 +264,7 @@ impl EvalBuiltinSpec {
             extension: contract.extension,
             language_construct: contract.kind == BuiltinKind::LanguageConstruct,
             php_arity,
+            param_types,
             contract,
             path_arguments: contract.path_arguments(),
         }
@@ -252,6 +273,16 @@ impl EvalBuiltinSpec {
     /// Returns whether this contract is a language construct rather than a PHP function.
     pub(in crate::interpreter) fn is_language_construct(&self) -> bool {
         self.language_construct
+    }
+
+    /// Returns whether a direct call must run on evaluated arguments, where the shared
+    /// argument checks live. Direct hooks evaluate their own operands, so they cannot repeat
+    /// the check. By-reference and source-argument builtins keep their direct hooks.
+    pub(in crate::interpreter) fn checks_evaluated_arguments(&self) -> bool {
+        self.values.is_some()
+            && self.by_ref_params.is_empty()
+            && !self.source_arguments
+            && (!self.path_arguments.is_empty() || self.param_types.iter().any(Option::is_some))
     }
 
     /// Returns the argument counts PHP accepts for this builtin.

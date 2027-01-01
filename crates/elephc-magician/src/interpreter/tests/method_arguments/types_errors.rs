@@ -99,6 +99,7 @@ fn execute_program_rejects_eval_method_scalar_type_mismatch() {
     }
 }
 $box = new EvalTypedScalarFailBox();
+try { $box->read("not numeric"); } catch (TypeError $e) { echo substr($e->getMessage(), 0, 83); }
 return $box->read("not numeric");"#,
     )
     .expect("parse eval fragment");
@@ -108,7 +109,11 @@ return $box->read("not numeric");"#,
     let err = execute_program(&program, &mut scope, &mut values)
         .expect_err("non-numeric string should fail int parameter type");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
+    assert_eq!(
+        values.output,
+        "EvalTypedScalarFailBox::read(): Argument #1 ($id) must be of type int, string given"
+    );
 }
 
 /// Verifies eval-declared method class/interface type hints accept matching eval objects.

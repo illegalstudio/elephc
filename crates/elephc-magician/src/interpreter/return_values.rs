@@ -29,7 +29,14 @@ pub(in crate::interpreter) fn eval_declared_return_control_value(
             if result == Err(EvalStatus::RuntimeFatal) && context.current_function().is_some_and(|name| name.contains('<')) {
                 return eval_throw_type_error("Missing return value for specialized return type", context, values);
             }
-            result
+            match (return_type, result) {
+                (Some(return_type), Err(EvalStatus::RuntimeFatal)) if matches!(control, EvalControl::None) => {
+                    eval_throw_missing_return_error(
+                        callee, return_type, return_owner, called_class_name, context, values,
+                    )
+                }
+                (_, result) => result,
+            }
         }
         EvalControl::Return(value) => {
             let result = eval_declared_explicit_return_value(
@@ -52,6 +59,27 @@ pub(in crate::interpreter) fn eval_declared_return_control_value(
             Err(EvalStatus::UnsupportedConstruct)
         }
     }
+}
+
+/// Raises PHP's `TypeError` for a body that ends without the value its return type requires.
+fn eval_throw_missing_return_error<T>(
+    callee: &str,
+    return_type: &EvalParameterType,
+    return_owner: Option<&str>,
+    called_class_name: Option<&str>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<T, EvalStatus> {
+    let callee = eval_boundary_callable_label(callee, context);
+    let message = if eval_declared_return_type_is_never(return_type) {
+        let kind = if callee.contains("::") { "method" } else { "function" };
+        format!("{callee}(): never-returning {kind} must not implicitly return")
+    } else {
+        let expected =
+            eval_boundary_type_label(return_type, return_owner, called_class_name, context)?;
+        format!("{callee}(): Return value must be of type {expected}, none returned")
+    };
+    eval_throw_type_error(&message, context, values)
 }
 
 /// Applies a registered native/AOT return type to an already materialized result.
@@ -190,11 +218,10 @@ fn eval_declared_return_value(
     )? {
         return Ok(value);
     }
-    if return_type.is_intersection() {
-        if context.current_function().is_some_and(|name| name.contains('<')) {
-            return eval_throw_type_error("Return value does not satisfy the specialized intersection type", context, values);
-        }
-        return Err(EvalStatus::RuntimeFatal);
+    if return_type.is_intersection()
+        && context.current_function().is_some_and(|name| name.contains('<'))
+    {
+        return eval_throw_type_error("Return value does not satisfy the specialized intersection type", context, values);
     }
     if strict {
         // A strict fragment allows only exact return types plus int-to-float widening.
@@ -206,21 +233,10 @@ fn eval_declared_return_value(
         {
             return values.cast_float(value);
         }
-        if let Some(callee) = callee {
-            return eval_throw_return_type_error(
-                callee,
-                return_owner,
-                called_class_name,
-                return_type,
-                value,
-                context,
-                values,
-            );
-        }
-    } else {
+    } else if !return_type.is_intersection() {
         for variant in return_type.variants() {
             if let Some(coerced) =
-                eval_method_parameter_scalar_coercion(variant, value, context, values)?
+                eval_method_parameter_scalar_coercion(return_type, variant, value, context, values)?
             {
                 return Ok(coerced);
             }
@@ -230,7 +246,12 @@ fn eval_declared_return_value(
         || context.current_function().is_some_and(|name| name.contains('<')) {
         return eval_throw_type_error(&format!("Return value does not satisfy {}", crate::eval_ir::generic_type(return_type)), context, values);
     }
-    Err(EvalStatus::RuntimeFatal)
+    let Some(callee) = callee else {
+        return Err(EvalStatus::RuntimeFatal);
+    };
+    eval_throw_return_type_error(
+        callee, return_owner, called_class_name, return_type, value, context, values,
+    )
 }
 
 /// Returns whether a value already satisfies one declared return type.
