@@ -431,6 +431,8 @@ unsafe extern "C" {
         scope_len: u64,
         context: *const c_void,
     ) -> u64;
+    /// Returns the boxed marker that unwinds the program for `exit()`, or null without a landing.
+    pub(super) fn __elephc_eval_exit_marker(status: i64) -> *mut RuntimeCell;
     #[link_name = "__elephc_eval_value_take_pending_throwable_v2"]
     /// Transfers the pending native Throwable box to the caller, clearing its pending slot.
     pub(super) fn __elephc_eval_value_take_pending_throwable() -> *mut RuntimeCell;

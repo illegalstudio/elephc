@@ -841,11 +841,11 @@ fn lower_weak_float_exit(ctx: &mut FunctionContext<'_>) -> Result<()> {
     abi::emit_symbol_address(ctx.emitter, ptr_reg, &nan_label);
     abi::emit_load_int_immediate(ctx.emitter, len_reg, nan_len as i64);
     abi::emit_write_stdout(ctx.emitter, &PhpType::Str);                         // write NAN without a newline
-    emit_exit_zero(ctx);                                                        // PHP's string exit always succeeds
+    emit_exit_keeping_status(ctx);                                              // a string status leaves the exit status alone
     ctx.emitter.label(&print);
     abi::emit_call_label(ctx.emitter, "__rt_ftoa_repr");                    // format finite out-of-range values and infinities
     abi::emit_write_stdout(ctx.emitter, &PhpType::Str);                         // write the formatted status without a newline
-    emit_exit_zero(ctx);                                                        // PHP's string exit always succeeds
+    emit_exit_keeping_status(ctx);                                              // a string status leaves the exit status alone
     ctx.emitter.label(&dynamic);
     emit_dynamic_exit(ctx);
     Ok(())
@@ -947,7 +947,7 @@ fn lower_mixed_exit(ctx: &mut FunctionContext<'_>, status: ValueId, strict_php: 
     ctx.emitter.label(&string_case);
     move_unboxed_string_to_result(ctx);
     abi::emit_write_stdout(ctx.emitter, &PhpType::Str);
-    emit_exit_zero(ctx);
+    emit_exit_keeping_status(ctx);
     ctx.emitter.label(&float_case);
     if strict_php {
         emit_exit_strict_status_error(ctx, "float");
@@ -1002,7 +1002,7 @@ fn lower_mixed_exit(ctx: &mut FunctionContext<'_>, status: ValueId, strict_php: 
                 )?;
             }
         }
-        emit_exit_zero(ctx);
+        emit_exit_keeping_status(ctx);
     }
     ctx.emitter.label(&other_case);
     super::super::exceptions::emit_type_error(
@@ -1055,7 +1055,7 @@ fn emit_exit_strict_status_error(ctx: &mut FunctionContext<'_>, actual: &str) {
 pub(super) fn lower_exit(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count_between(inst, "exit", 0, 1)?;
     let Some(status) = inst.operands.first().copied() else {
-        if ctx.shared.instrument.is_on() && !ctx.module.web {
+        if ctx.shared.instrument.is_on() && !ctx.module.web && !exit_unwinds_program(ctx) {
             // Shutdown functions and output handlers are PHP calls and must finish
             // inside the still-open exact stack before the termination hook closes it.
             abi::emit_shutdown_functions_call(ctx.emitter, false);
@@ -1071,7 +1071,7 @@ pub(super) fn lower_exit(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
         PhpType::Str => {
             ctx.load_value_to_result(status)?;
             abi::emit_write_stdout(ctx.emitter, &PhpType::Str);
-            emit_exit_zero(ctx);
+            emit_exit_keeping_status(ctx);
         }
         PhpType::Int | PhpType::Bool | PhpType::False => {
             ctx.load_value_to_result(status)?;
@@ -1133,7 +1133,7 @@ pub(super) fn lower_exit(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> R
                         )?;
                     }
                 }
-                emit_exit_zero(ctx);
+                emit_exit_keeping_status(ctx);
             }
         }
         other => {
@@ -1337,15 +1337,30 @@ fn emit_empty_string_result(ctx: &mut FunctionContext<'_>) {
     abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
 }
 
-/// Ends the program with status zero: the exit a string, null or object status takes after it
-/// has printed what it prints.
+/// Ends the program with status zero, as an omitted or null status does.
 pub(in crate::codegen) fn emit_exit_zero(ctx: &mut FunctionContext<'_>) {
-    if ctx.module.web {
+    if exit_unwinds_program(ctx) || ctx.module.web {
         abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
         emit_dynamic_exit(ctx);
     } else {
         abi::emit_exit(ctx.emitter, 0);
     }
+}
+
+/// Ends the program after a string status was printed. PHP leaves the exit status as it was:
+/// zero, or the one of the `exit()` that started the shutdown this runs in.
+fn emit_exit_keeping_status(ctx: &mut FunctionContext<'_>) {
+    if exit_unwinds_program(ctx) {
+        abi::emit_call_label(ctx.emitter, "__rt_exit_unwind");
+    } else {
+        emit_exit_zero(ctx);
+    }
+}
+
+/// Returns whether `exit()` unwinds to the landing in `{main}`: true for executables. A `--web`
+/// handler ends its request instead, and a library returns to its host.
+fn exit_unwinds_program(ctx: &FunctionContext<'_>) -> bool {
+    !ctx.module.web && !ctx.emitter.cdylib_boundary
 }
 
 /// Raises the request-ending unwind of a `--web` handler's `exit()`/`die()`.
@@ -1392,8 +1407,17 @@ fn emit_web_exit_unwind(ctx: &mut FunctionContext<'_>) {
     }
 }
 
-/// Emits a process-exit sequence using the already-loaded integer result register.
+/// Ends the program with the status in the integer result register.
+///
+/// An executable unwinds to the landing in `{main}`, which releases the script's variables, so
+/// destructors run as at a normal end.
 fn emit_dynamic_exit(ctx: &mut FunctionContext<'_>) {
+    if exit_unwinds_program(ctx) {
+        let status = abi::int_result_reg(ctx.emitter);
+        abi::emit_store_reg_to_symbol(ctx.emitter, status, "_exit_status", 0);
+        abi::emit_call_label(ctx.emitter, "__rt_exit_unwind");
+        return;
+    }
     if ctx.module.web {
         emit_web_exit_unwind(ctx);
     }

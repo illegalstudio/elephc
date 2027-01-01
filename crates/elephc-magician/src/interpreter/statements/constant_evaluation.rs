@@ -213,6 +213,10 @@ pub(in crate::interpreter) fn eval_preview_outcome<T>(
         Err(EvalStatus::UnsupportedConstruct) => Ok(None),
         Err(EvalStatus::UncaughtThrowable) => {
             if let Some(throwable) = context.take_pending_throw() {
+                if values.is_exit_marker(throwable)? {
+                    context.set_pending_throw(throwable);
+                    return Err(EvalStatus::UncaughtThrowable);
+                }
                 eval_release_value(context, values, throwable)?;
             }
             Ok(None)

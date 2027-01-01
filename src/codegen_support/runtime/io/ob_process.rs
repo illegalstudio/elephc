@@ -13,6 +13,7 @@
 //!   level, so `__rt_ob_apply_handler` calls no user handler while it is held. That is php's
 //!   pending exception, which `zend_highlight()` discards with `zend_clear_exception()`.
 
+use crate::codegen_support::runtime::emit_branch_if_exit_marker;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 use crate::codegen_support::runtime::exceptions::deep_cleanup::Scope;
 
@@ -66,11 +67,13 @@ fn aarch64(emitter: &mut Emitter) {
     // -- a highlight body holds the callback's exception instead of rethrowing it --
     emitter.instruction("ldr x9, [sp, #48]");                                   // did the callback throw?
     emitter.instruction("cbz x9, __rt_ob_process_forward");                     // nothing to hold
+    emit_branch_if_exit_marker(emitter, "x9", "__rt_ob_process_forward");
     abi::emit_load_symbol_to_reg(emitter, "x9", "_ob_hold", 0);
     emitter.instruction("cbz x9, __rt_ob_process_forward");                     // outside a highlight body it escapes once the operation completes
     emitter.instruction("str xzr, [sp, #48]");                                  // the body discards it: nothing to rethrow
     emitter.instruction("bl __rt_ob_hold_exception");                           // park it before the parent level sees the bytes
     emitter.label("__rt_ob_process_forward");
+    emit_skip_write_after_exit(emitter, "x9");
     emitter.instruction("ldr x10, [sp]");                                       // recover the processed slot
     emitter.instruction("ldr x9, [sp, #16]");                                   // inspect whether this operation forwards surviving bytes
     emitter.instruction("cbz x9, __rt_ob_process_release");                     // clean operations discard the contents
@@ -144,12 +147,14 @@ fn x86_64(emitter: &mut Emitter) {
     // -- a highlight body holds the callback's exception instead of rethrowing it --
     emitter.instruction("cmp QWORD PTR [rsp + 48], 0");                         // did the callback throw?
     emitter.instruction("je __rt_ob_process_forward");                          // nothing to hold
+    emit_branch_if_exit_marker(emitter, "r9", "__rt_ob_process_forward");
     abi::emit_load_symbol_to_reg(emitter, "r9", "_ob_hold", 0);
     emitter.instruction("test r9, r9");                                         // is a highlight body running?
     emitter.instruction("jz __rt_ob_process_forward");                          // outside one it escapes once the operation completes
     emitter.instruction("mov QWORD PTR [rsp + 48], 0");                         // the body discards it: nothing to rethrow
     emitter.instruction("call __rt_ob_hold_exception");                         // park it before the parent level sees the bytes
     emitter.label("__rt_ob_process_forward");
+    emit_skip_write_after_exit(emitter, "r9");
     emitter.instruction("mov r10, QWORD PTR [rsp]");                            // recover the processed slot
     emitter.instruction("cmp QWORD PTR [rsp + 16], 0");                         // inspect the requested output action
     emitter.instruction("je __rt_ob_process_release");                          // cleaning discards every surviving byte
@@ -209,6 +214,21 @@ fn apply_request(emitter: &mut Emitter) {
         emitter.instruction("leave");                                           // remove borrowed request staging
     }
     emitter.instruction("ret");                                                 // return with outputs independent of cleanup-helper registers
+}
+
+/// Skips the parent write when the callback called `exit()` during the drain at the end of the
+/// program: PHP drops the bytes then. Outside that drain they are written as after any throw.
+fn emit_skip_write_after_exit(emitter: &mut Emitter, scratch: &str) {
+    let write = "__rt_ob_process_keep_bytes";
+    abi::emit_load_symbol_to_reg(emitter, scratch, "_ob_flushing", 0);
+    if emitter.target.arch == Arch::AArch64 {
+        emitter.instruction(&format!("cbz {scratch}, {write}"));                // not the final drain: keep the bytes
+    } else {
+        emitter.instruction(&format!("test {scratch}, {scratch}"));             // is this the final drain?
+        emitter.instruction(&format!("jz {write}"));                            // it is not: keep the bytes
+    }
+    emit_branch_if_exit_marker(emitter, scratch, "__rt_ob_process_release");
+    emitter.label(write);
 }
 
 /// Chooses replacement or original bytes and tail-calls the already-routed parent sink.

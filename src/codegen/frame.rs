@@ -548,6 +548,7 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     emit_registered_instr_enter(ctx);
     let entry_label = ctx.emitter.entry_symbol();
     emit_exception_activation_push(ctx, entry_label);
+    emit_main_exit_landing_arm(ctx);
 }
 
 /// Emits a callable function prologue using an already-resolved entry label.
@@ -873,6 +874,66 @@ fn capture_concat_base(ctx: &mut FunctionContext<'_>) {
 pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.blank();
     ctx.emitter.comment("epilogue + exit(0)");
+    emit_main_shutdown(ctx);
+}
+
+/// Emits the landing of `exit()`, once, after the body of `{main}` and its epilogues.
+///
+/// Every younger frame is unwound when `__rt_throw_current` resumes here, so the landing ends the
+/// program as the epilogue does, with the recorded status. An `exit()` raised by a shutdown
+/// function, an output callback or a destructor lands here again: the shutdown functions and the
+/// output drain run once, and each variable was detached before its destructor ran, so the second
+/// pass only releases what is left.
+pub(super) fn emit_main_exit_landing(ctx: &mut FunctionContext<'_>) {
+    if !ctx.exit_landing {
+        return;
+    }
+    ctx.emitter.blank();
+    ctx.emitter.comment("exit() landing: finish like a normal end");
+    ctx.emitter.label(MAIN_EXIT_LANDING_LABEL);
+    abi::emit_call_label(ctx.emitter, "__rt_exit_land");
+    emit_main_shutdown(ctx);
+}
+
+/// Label `{main}` resumes at once an `exit()` has unwound every other frame.
+const MAIN_EXIT_LANDING_LABEL: &str = "__main_exit_landing";
+
+/// Arms the handler record an `exit()` resumes at when no native boundary holds it.
+///
+/// The record stays out of the handler chain: an ordinary exception nothing catches must still
+/// reach the uncaught-exception report. Its first word tells the runtime that it is armed.
+fn emit_main_exit_landing_arm(ctx: &mut FunctionContext<'_>) {
+    if !ctx.exit_landing {
+        return;
+    }
+    ctx.emitter.comment("arm the landing of exit()");
+    let landing = crate::codegen_support::runtime::EXIT_LANDING;
+    let scratch = abi::temp_int_reg(ctx.emitter.target);
+    for (offset, symbol) in [(8, "_exc_call_frame_top"), (16, "_rt_diag_suppression")] {
+        abi::emit_load_symbol_to_reg(ctx.emitter, scratch, symbol, 0);
+        abi::emit_store_reg_to_symbol(ctx.emitter, scratch, landing, offset);
+    }
+    abi::emit_store_imm_to_symbol(ctx.emitter, landing, 0, 1);
+    let buffer = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    abi::emit_symbol_address(ctx.emitter, buffer, landing);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("add x0, x0, #24");                         // x0 = the jmp_buf inside the record
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("add rdi, 24");                             // rdi = the jmp_buf inside the record
+        }
+    }
+    ctx.emitter.save_exception_handler();
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, MAIN_EXIT_LANDING_LABEL);
+}
+
+/// Emits the shutdown of `{main}` and the process exit.
+///
+/// The status is the one `exit()` recorded, zero without one. It also holds at the end of the
+/// script: an exception thrown by a destructor can replace an `exit()` and be caught, and PHP
+/// keeps the status then.
+fn emit_main_shutdown(ctx: &mut FunctionContext<'_>) {
     // Drain still-active output buffers before any teardown so user output
     // handlers (including eval-registered ones) run while locals, statics, and
     // the eval context are still alive. The exit-path flush in abi::emit_exit
@@ -882,6 +943,11 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     abi::emit_call_label(ctx.emitter, "__rt_ob_flush_all");
     if ctx.uses_pcntl_signal_handlers() {
         abi::emit_call_label(ctx.emitter, "__rt_pcntl_release_handlers");
+    }
+    if ctx.exit_landing {
+        // From here on an exit() in a destructor skips the destructors still to run.
+        abi::emit_store_imm_to_symbol(ctx.emitter, "_exit_phase", 0,
+            crate::codegen_support::runtime::EXIT_PHASE_DESTRUCTORS);
     }
     emit_main_local_epilogue_cleanup(ctx);
     emit_main_static_local_cleanup(ctx);
@@ -959,7 +1025,12 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
             .comment("heap-debug: print allocator summary and leak report to stderr");
         abi::emit_call_label(ctx.emitter, "__rt_heap_debug_report");
     }
-    abi::emit_exit(ctx.emitter, 0);
+    if ctx.exit_landing {
+        abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), "_exit_status", 0);
+        abi::emit_exit_with_result_reg(ctx.emitter);
+    } else {
+        abi::emit_exit(ctx.emitter, 0);
+    }
     ctx.epilogue_emitted = true;
 }
 
@@ -1075,10 +1146,10 @@ fn emit_main_static_local_cleanup(ctx: &mut FunctionContext<'_>) {
             0,
         );
         abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
-        emit_static_symbol_value_cleanup(ctx, &record.symbol, &ty);
-        abi::emit_store_zero_to_symbol(ctx.emitter, &record.symbol, 0);
-        abi::emit_store_zero_to_symbol(ctx.emitter, &record.symbol, 8);
+        // The landing of an exit() in this value's destructor walks the statics again.
         abi::emit_store_zero_to_symbol(ctx.emitter, &record.init_symbol, 0);
+        emit_static_symbol_value_cleanup(ctx, &record.symbol, &ty);
+        abi::emit_store_zero_to_symbol(ctx.emitter, &record.symbol, 8);
         ctx.emitter.label(&done);
     }
 }
@@ -1110,26 +1181,28 @@ fn emit_main_global_epilogue_cleanup(ctx: &mut FunctionContext<'_>) {
         }
         ctx.emitter.comment(&format!("epilogue cleanup global ${}", name));
         emit_static_symbol_value_cleanup(ctx, &symbol, &ty);
-        abi::emit_store_zero_to_symbol(ctx.emitter, &symbol, 0);
         if ty == PhpType::Str {
             abi::emit_store_zero_to_symbol(ctx.emitter, &symbol, 8);
         }
     }
 }
 
-/// Releases the refcounted value stored in a static-local symbol.
+/// Detaches and releases the refcounted value stored in a static-local or global symbol.
 fn emit_static_symbol_value_cleanup(ctx: &mut FunctionContext<'_>, symbol: &str, ty: &PhpType) {
     match ty {
         PhpType::Str => {
             abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), symbol, 0);
+            abi::emit_store_zero_to_symbol(ctx.emitter, symbol, 0);
             abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
         }
         PhpType::Callable => {
             abi::emit_load_symbol_to_result(ctx.emitter, symbol, ty);
+            abi::emit_store_zero_to_symbol(ctx.emitter, symbol, 0);
             abi::emit_decref_if_refcounted(ctx.emitter, ty);
         }
         other if other.is_refcounted() => {
             abi::emit_load_symbol_to_result(ctx.emitter, symbol, other);
+            abi::emit_store_zero_to_symbol(ctx.emitter, symbol, 0);
             abi::emit_decref_if_refcounted(ctx.emitter, other);
         }
         _ => {}

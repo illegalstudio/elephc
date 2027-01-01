@@ -943,6 +943,18 @@ pub trait RuntimeValueOps {
     /// Releases one owned runtime cell that is no longer held by the eval scope.
     fn release(&mut self, value: RuntimeCellHandle) -> Result<(), EvalStatus>;
 
+    /// Schedules the private marker of `exit()` and reports it as an uncaught Throwable, or returns
+    /// `Ok` where the host cannot unwind and the caller must end the process.
+    fn throw_exit_marker(&mut self, _status: Option<i64>) -> Result<(), EvalStatus> {
+        Ok(())
+    }
+
+    /// Reports whether a thrown value is the marker of `exit()`, which no `catch` or `finally`
+    /// of a script may observe.
+    fn is_exit_marker(&mut self, _thrown: RuntimeCellHandle) -> Result<bool, EvalStatus> {
+        Ok(false)
+    }
+
     /// Collects native cycles after an explicit root removal.
     fn collect_cycles(&mut self) -> Result<(), EvalStatus> {
         self.gc_collect_cycles().map(|_| ())

@@ -63,6 +63,12 @@ pub(in crate::interpreter) fn execute_try_stmt(
     if finally_body.is_empty() {
         return Ok(control);
     }
+    // PHP runs no `finally` block for `exit()`.
+    if let EvalControl::Throw(thrown) = &control {
+        if values.is_exit_marker(*thrown)? {
+            return Ok(control);
+        }
+    }
     // A storage read must survive a finally block that replaces or unsets its source binding.
     let control = match control {
         EvalControl::Return(value) if value.is_borrowed() => {
@@ -109,6 +115,9 @@ pub(in crate::interpreter) fn execute_matching_catch(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalControl, EvalStatus> {
+    if values.is_exit_marker(thrown)? {
+        return Ok(EvalControl::Throw(thrown));
+    }
     let mut matched = None;
     for catch in catches {
         if catch_types_match_thrown(thrown, &catch.class_names, context, values)? {

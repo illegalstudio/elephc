@@ -8,6 +8,14 @@
 //! Key details:
 //! - Every runtime pointer is validated before it becomes a handle.
 
+/// Class word of the compiled program's exit marker (`EXIT_MARKER_CLASS` in the compiler).
+#[cfg(not(test))]
+pub(super) const EXIT_MARKER_CLASS: i64 = -4;
+
+/// Status that leaves the exit status as it is (`EXIT_STATUS_UNCHANGED` in the compiler).
+#[cfg(not(test))]
+pub(super) const EXIT_STATUS_UNCHANGED: i64 = i64::MIN;
+
 macro_rules! impl_lifecycle_scalar_ops {
     () => {
 
@@ -49,6 +57,23 @@ macro_rules! impl_lifecycle_scalar_ops {
     fn collect_cycles(&mut self) -> Result<(), EvalStatus> {
         let status = unsafe { __elephc_eval_collect_cycles() };
         self.handle_native_cleanup_status(status)
+    }
+
+    /// Throws the compiled program's exit marker; see `__rt_exit_marker` in the runtime.
+    fn throw_exit_marker(&mut self, status: Option<i64>) -> Result<(), EvalStatus> {
+        let marker = unsafe { __elephc_eval_exit_marker(status.unwrap_or(lifecycle_scalars::EXIT_STATUS_UNCHANGED)) };
+        if marker.is_null() {
+            return Ok(());
+        }
+        self.schedule_pending_throw(RuntimeCellHandle::from_raw(marker))?;
+        Err(EvalStatus::UncaughtThrowable)
+    }
+
+    /// Compares the class word of the thrown object with the marker's.
+    fn is_exit_marker(&mut self, thrown: RuntimeCellHandle) -> Result<bool, EvalStatus> {
+        let identity = self.object_identity(thrown)?;
+        // SAFETY: a live native object starts with its class word.
+        Ok(unsafe { *(identity as *const i64) } == lifecycle_scalars::EXIT_MARKER_CLASS)
     }
 
     /// Forces collection and schedules a bounded native Throwable for eval's catch machinery.

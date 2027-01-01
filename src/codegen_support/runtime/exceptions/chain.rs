@@ -35,6 +35,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #48");                                    // establish the helper frame
     emitter.instruction("str x0, [sp]");                                        // start at the new exception whose caller roots the chain
     emitter.instruction("str x1, [sp, #8]");                                    // own the old exception until a link adopts it or it is released
+    emitter.instruction("bl __rt_exit_note_caught");                            // an exit() in a shutdown destructor stops the later ones
     if emitter.phpext_output {
         emitter.instruction("cbnz x1, __rt_exception_chain_has_pending");       // ordinary native pending owners use the normal chain path
         emitter.instruction("cbz x0, __rt_exception_chain_return");             // only a native replacement can own a displaced host escape
@@ -70,8 +71,8 @@ fn emit_aarch64(emitter: &mut Emitter) {
         emitter.instruction("cbz x1, __rt_exception_chain_return");             // there is no previous owner to attach
     }
     emitter.instruction("ldr x9, [x1]");                                        // internal force-close markers are never PHP-visible previous exceptions
-    emitter.instruction("cmn x9, #3");                                          // recognize the reserved forced-unwind class identity
-    emitter.instruction("b.eq __rt_exception_chain_release");                   // consume the marker instead of attaching it to a real Throwable
+    emitter.instruction("cmn x9, #4");                                          // classes -4 (exit) and -3 (forced unwind) are the highest unsigned words
+    emitter.instruction("b.hs __rt_exception_chain_release");                   // consume the marker instead of attaching it to a real Throwable
     if emitter.phpext_output {
         emitter.instruction("cbnz x0, __rt_exception_chain_scan");              // native exceptions can adopt the older native owner directly
         emitter.instruction("ldr x0, [sp, #8]");                                // expose the native owner before the host escape consumes it
@@ -140,6 +141,8 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 48");                                         // reserve the current node, old owner, and replacement state
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // begin at the new exception rooted by the caller
     emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                       // keep the old owner until adoption or release
+    emitter.instruction("call __rt_exit_note_caught");                          // an exit() in a shutdown destructor stops the later ones
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // recover the old owner the check may have clobbered
     if emitter.phpext_output {
         emitter.instruction("test rdi, rdi");                                   // distinguish a native pending owner from the null host marker
         emitter.instruction("jnz __rt_exception_chain_has_pending");            // route real pending owners through native chaining
@@ -178,8 +181,8 @@ fn emit_x86_64(emitter: &mut Emitter) {
         emitter.instruction("test rdi, rdi");                                   // inspect the incoming previous owner
         emitter.instruction("jz __rt_exception_chain_return");                  // skip traversal when no previous exception exists
     }
-    emitter.instruction("cmp QWORD PTR [rdi], -3");                             // internal forced-unwind markers cannot escape through getPrevious
-    emitter.instruction("je __rt_exception_chain_release");                     // release the marker while preserving the real pending Throwable
+    emitter.instruction("cmp QWORD PTR [rdi], -4");                             // classes -4 (exit) and -3 (forced unwind) are the highest unsigned words
+    emitter.instruction("jae __rt_exception_chain_release");                    // release the marker while preserving the real pending Throwable
     if emitter.phpext_output {
         emitter.instruction("test rax, rax");                                   // distinguish a native replacement from a host callback escape
         emitter.instruction("jnz __rt_exception_chain_scan");                   // native replacements use the ordinary in-runtime chain

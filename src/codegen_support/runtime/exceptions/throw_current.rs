@@ -12,6 +12,7 @@ use crate::codegen_support::platform::Arch;
 use crate::codegen_support::try_handlers::TRY_HANDLER_JMP_BUF_OFFSET;
 use crate::codegen_support::{abi, emit::Emitter};
 use crate::codegen_support::callable_descriptor::CALLABLE_DESC_INVOKER_OFFSET;
+use crate::codegen_support::runtime::{emit_branch_if_exit_marker, EXIT_LANDING};
 
 /// Emits `__rt_throw_current`, the runtime helper that propagates an exception upward through
 /// the handler stack. Saves callee-saved registers, retrieves the top handler record from
@@ -100,6 +101,7 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
     abi::emit_load_symbol_to_reg(emitter, "x0", "_exc_value", 0);
     emitter.instruction("bl __rt_throwable_capture_trace");                     // record the frames of a runtime-synthesized error
     abi::emit_load_symbol_to_reg(emitter, "x19", "_exc_handler_top", 0);
+    emit_branch_if_exit_marker(emitter, "x9", "__rt_throw_current_no_debuginfo");
     abi::emit_load_symbol_to_reg(emitter, "x10", "_debuginfo_guard", 0);
     emitter.instruction("cbz x10, __rt_throw_current_no_debuginfo");            // no run-time __debugInfo() call in flight: ordinary dispatch
     emitter.instruction("orr x11, x19, #1");                                    // tag the handler top so an empty stack still compares non-zero
@@ -111,6 +113,7 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
         emit_web_exit_target(emitter);
     }
     emitter.instruction("cbz x19, __rt_throw_current_uncaught");                // fall back to a fatal uncaught-exception path when no handler exists
+    emitter.label("__rt_throw_current_resume");
     emitter.instruction("bl __rt_pcntl_abort_dispatch");                        // restore PCNTL mask/guard state before a handler exception longjmps
     emitter.instruction("ldr x0, [x19, #8]");                                   // x0 = activation record that should survive this catch
     emitter.instruction("bl __rt_exception_cleanup_frames");                    // run cleanup callbacks for every unwound activation frame
@@ -121,7 +124,12 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
 
     // -- uncaught exceptions terminate the process with a fatal message --
     emitter.label("__rt_throw_current_uncaught");
+    emit_branch_if_exit_marker(emitter, "x9", "__rt_throw_current_exit_landing");
     emitter.instruction("b __rt_dispatch_uncaught_exception");                  // invoke a registered PHP handler or report the uncaught Throwable
+    // -- an exit() that no native boundary holds any more resumes in {main}, which ends the program --
+    emitter.label("__rt_throw_current_exit_landing");
+    abi::emit_symbol_address(emitter, "x19", EXIT_LANDING);
+    emitter.instruction("b __rt_throw_current_resume");                         // release the abandoned frames and resume at the landing
     emit_uncaught_exception_handler_aarch64(emitter);
 }
 
@@ -145,6 +153,7 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     abi::emit_load_symbol_to_reg(emitter, "rax", "_exc_value", 0);
     emitter.instruction("call __rt_throwable_capture_trace");                   // record the frames of a runtime-synthesized error
     abi::emit_load_symbol_to_reg(emitter, "r12", "_exc_handler_top", 0);
+    emit_branch_if_exit_marker(emitter, "r10", "__rt_throw_current_no_debuginfo");
     abi::emit_load_symbol_to_reg(emitter, "r10", "_debuginfo_guard", 0);
     emitter.instruction("test r10, r10");                                       // is a run-time __debugInfo() call in flight?
     emitter.instruction("jz __rt_throw_current_no_debuginfo");                  // no: ordinary dispatch
@@ -158,6 +167,7 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     }
     emitter.instruction("test r12, r12");                                       // is there an active exception handler to receive this throw?
     emitter.instruction("jz __rt_throw_current_uncaught");                      // fall back to a fatal uncaught-exception path when no handler exists
+    emitter.label("__rt_throw_current_resume");
     emitter.instruction("call __rt_pcntl_abort_dispatch");                      // restore PCNTL mask/guard state before a handler exception longjmps
     emitter.instruction("mov rdi, QWORD PTR [r12 + 8]");                        // rdi = activation record that should survive this catch
     emitter.instruction("call __rt_exception_cleanup_frames");                  // run cleanup callbacks for every unwound activation frame
@@ -167,7 +177,12 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.resume_exception_handler();                                         // transfer control directly back to the saved catch resume point
 
     emitter.label("__rt_throw_current_uncaught");
+    emit_branch_if_exit_marker(emitter, "r10", "__rt_throw_current_exit_landing");
     emitter.instruction("jmp __rt_dispatch_uncaught_exception");                // invoke a registered PHP handler or report the uncaught Throwable
+    // -- an exit() that no native boundary holds any more resumes in {main}, which ends the program --
+    emitter.label("__rt_throw_current_exit_landing");
+    abi::emit_symbol_address(emitter, "r12", EXIT_LANDING);
+    emitter.instruction("jmp __rt_throw_current_resume");                       // release the abandoned frames and resume at the landing
     emit_uncaught_exception_handler_x86_64(emitter);
 }
 

@@ -1393,6 +1393,11 @@ At program start, the OS passes `argc` (argument count) in `x0` and `argv` (poin
 | `__rt_last_error_record` | Record the last diagnostic for `error_get_last()` at php-src's `php_error_cb` points (before `error_reporting` and `@` apply), keeping private copies of the message and file | type, message, file, line | — |
 | `__rt_error_get_last` / `__rt_error_clear_last` | Return the recorded error as a fresh `["type", "message", "file", "line"]` array or `null`, or free the record | — | `x0` = boxed `Mixed` (get) |
 | `__rt_shutdown_register` | Append a `register_shutdown_function()` entry (retained callable descriptor, boxed argument container, registration scope) to the FIFO queue | descriptor, arguments, scope | — |
+| `__rt_exit_unwind` | End an executable for `exit()`: throw a private marker object (class word -4) that no `catch` matches, or end the process at once where `{main}` armed no landing. Native boundaries and frame cleanups treat the marker as any exception; `__rt_throw_current` resumes `_exit_landing` when no handler is left | `_exit_status` | does not return |
+| `__rt_exit_marker` | Create that marker, recording a status unless it is `INT64_MIN` | `x0` = status | `x0` = marker or 0 |
+| `__rt_exit_skip_finally` | Rethrow the marker from a `finally` handler; return for any other exception | — | — |
+| `__rt_exit_note_caught` | Skip the later destructors when a destructor boundary caught the marker during shutdown | `x0` = exception | — |
+| `__rt_exit_land` | First call of the landing: release the marker, reset the handler state, drop the shutdown functions still queued | — | — |
 | `__rt_shutdown_hook` / `__rt_shutdown_run` | Run the queue once from every exit path (end of script, `exit()`, fatal exits, uncaught exceptions), before destructors and the output flush; the hook does nothing until something is registered | `x0` = force flag | — |
 | `__rt_shutdown_release` | Drop the queue between `--web` requests | — | — |
 | `__rt_parse_ini_core` | php-src's ini scanner and grammar behind `parse_ini_string()` and `parse_ini_file()`: sections, arrays, constants, `${NAME}` references, expressions and the three scanner modes, with php's syntax-error warnings | text, length, scanner mode, flags, lookup tables, function name | `x0` = boxed `Mixed` array, or `false` |

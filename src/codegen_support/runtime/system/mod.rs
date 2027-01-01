@@ -25,6 +25,7 @@ mod highlight;
 mod ini_config;
 mod ini_parse;
 mod time_limit;
+mod exit_unwind;
 mod shutdown_functions;
 mod tick_functions;
 mod hrtime;
@@ -116,6 +117,9 @@ pub(crate) mod ini_parse_env {
 }
 pub(crate) use time_limit::{
     emit_time_limit, emit_time_limit_data, MAX_TIMEOUT_SECONDS, MODE_PROF, MODE_VIRTUAL, TIME_LIMIT_DEFER_HOOK, TIME_LIMIT_WORDS,
+};
+pub(crate) use exit_unwind::{
+    emit_branch_if_exit_marker, emit_exit_unwind, EXIT_LANDING, EXIT_PHASE_DESTRUCTORS, EXIT_WORDS,
 };
 pub(crate) use shutdown_functions::{emit_shutdown_functions, SHUTDOWN_WORDS};
 pub(crate) use tick_functions::{emit_tick_functions, TICK_WORDS};

@@ -101,6 +101,8 @@ pub enum RuntimeCallTarget {
     /// Chains exceptions emitted by a `finally` escape and notifies hosted runtimes that the
     /// current escape crossed one older parked host-exception level.
     ExceptionFinallyChain,
+    /// Throws the marker of an `exit()` past a `finally` block; returns for any other exception.
+    ExceptionExitSkipsFinally,
     /// Notifies a hosted runtime that a `finally` jump discarded its pending exception.
     /// Standalone outputs have no host exception to retire, so their backend emits no code.
     ExceptionDiscard,
@@ -276,6 +278,10 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Heap(IrHeapKind::Object), IrType::Heap(IrHeapKind::Object)],
                 result: IrType::Void,
             }),
+            RuntimeCallTarget::ExceptionExitSkipsFinally => Some(RuntimeCallSignature::Fixed {
+                parameters: &[],
+                result: IrType::Void,
+            }),
             RuntimeCallTarget::ExceptionDiscard => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object)],
                 result: IrType::Void,
@@ -419,6 +425,7 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::ThrowableToString => "object.throwable_to_string",
             RuntimeCallTarget::ExceptionChain => "object.exception_chain",
             RuntimeCallTarget::ExceptionFinallyChain => "object.exception_finally_chain",
+            RuntimeCallTarget::ExceptionExitSkipsFinally => "object.exception_exit_skips_finally",
             RuntimeCallTarget::ExceptionDiscard => "object.exception_discard",
             RuntimeCallTarget::ExceptionCatchHostReplacement => {
                 "object.exception_catch_host_replacement"

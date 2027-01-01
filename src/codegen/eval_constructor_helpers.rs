@@ -351,6 +351,7 @@ fn emit_constructor_helper(
         }
     }
     emit_take_pending_throwable_helper(module, emitter);
+    emit_exit_marker_helper(module, emitter);
 }
 
 /// Emits the ARM64 constructor helper body.
@@ -552,6 +553,21 @@ fn emit_x86_64_constructor_exception_boundary_pop(emitter: &mut Emitter) {
         handler_base - TRY_HANDLER_DIAG_DEPTH_OFFSET
     ));
     abi::emit_store_reg_to_symbol(emitter, "r10", "_rt_diag_suppression", 0);
+}
+
+/// Emits `__elephc_eval_exit_marker(status)`: the boxed marker with which an `exit()` in an eval
+/// fragment unwinds to the landing in `{main}`, or null where the interpreter ends the process.
+fn emit_exit_marker_helper(module: &Module, emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- eval bridge: exit marker ---");
+    label_c_global(module, emitter, "__elephc_eval_exit_marker");
+    abi::emit_frame_prologue(emitter, 16);
+    abi::emit_call_label(emitter, "__rt_exit_marker");
+    abi::emit_branch_if_int_result_zero(emitter, "__rt_eval_exit_marker_done");
+    abi::emit_call_label(emitter, "__rt_throwable_box_owned");
+    emitter.label("__rt_eval_exit_marker_done");
+    abi::emit_frame_restore(emitter, 16);
+    abi::emit_return(emitter);
 }
 
 /// Transfers the pending native exception as one owned box through the versioned eval ABI.

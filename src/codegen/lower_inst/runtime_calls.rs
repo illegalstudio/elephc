@@ -76,6 +76,13 @@ pub(super) fn lower(
         }
         RuntimeCallTarget::ExceptionChain => lower_exception_chain(ctx, inst),
         RuntimeCallTarget::ExceptionFinallyChain => lower_exception_finally_chain(ctx, inst),
+        RuntimeCallTarget::ExceptionExitSkipsFinally => {
+            // Only executables unwind for exit(): a `--web` exit is aimed past every handler.
+            if !ctx.module.web && !ctx.emitter.cdylib_boundary {
+                abi::emit_call_label(ctx.emitter, "__rt_exit_skip_finally");
+            }
+            Ok(())
+        }
         RuntimeCallTarget::ExceptionDiscard => lower_exception_discard(ctx, inst),
         RuntimeCallTarget::ExceptionCatchHostReplacement => {
             lower_exception_catch_host_replacement(ctx, inst)

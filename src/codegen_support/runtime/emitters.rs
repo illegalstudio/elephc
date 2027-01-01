@@ -254,6 +254,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_assertions(emitter, features.eval_bridge);
     system::emit_highlight(emitter);
     system::emit_shutdown_functions(emitter);
+    system::emit_exit_unwind(emitter);
     system::emit_tick_functions(emitter);
     system::emit_localtime(emitter);
     system::emit_hrtime(emitter);

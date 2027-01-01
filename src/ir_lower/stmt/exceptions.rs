@@ -329,6 +329,16 @@ fn lower_finally_with_pending_exception(
     finally_body: &[Stmt],
     span: Span,
 ) {
+    // `exit()` unwinds like an exception, but PHP runs no `finally` block for it.
+    ctx.emit_void(
+        Op::RuntimeCall,
+        Vec::new(),
+        Some(Immediate::RuntimeCall(
+            crate::ir::RuntimeCallTarget::ExceptionExitSkipsFinally,
+        )),
+        crate::ir::Effects::all(),
+        Some(span),
+    );
     let taken = bind_in_flight_exception(ctx, span);
     // Recorded BEFORE the chaining handler's frame is pushed, so a jump out of the body pops
     // that handler first and only then discards the exception.

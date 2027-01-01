@@ -143,6 +143,7 @@ pub(crate) use arrays::heap_live_bases::emit_reset as emit_heap_live_bases_reset
 pub(crate) use system::STACK_LIMIT_SYMBOL;
 /// The tick list's head, tail and counter words, which the `--web` exit landing forgets.
 pub(crate) use system::TICK_WORDS;
+pub(crate) use system::{emit_branch_if_exit_marker, EXIT_LANDING, EXIT_PHASE_DESTRUCTORS};
 pub(crate) use system::{
     MAX_TIMEOUT_SECONDS as TIME_LIMIT_MAX_SECONDS, MODE_PROF as TIME_LIMIT_MODE_PROF,
     MODE_VIRTUAL as TIME_LIMIT_MODE_VIRTUAL, TIME_LIMIT_DEFER_HOOK, TIME_LIMIT_WORDS,

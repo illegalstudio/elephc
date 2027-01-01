@@ -9,7 +9,7 @@ sidebar:
 
 | Function | Signature | Description |
 |---|---|---|
-| `exit()` | `exit(string\|int $status = 0): void` | Terminate the program. A string status prints before exiting successfully; an integer status becomes the exit code. Weak mode coerces bool (`true` → 1, `false` → 0), `null` (deprecation, then 0) and floats (an in-range value truncates with PHP's precision deprecation; out-of-range values, `INF`, `-INF` and `NAN` print their PHP string spelling). A strict call site raises PHP's catchable `TypeError` for those three instead. A `mixed` status dispatches on its runtime tag, and an array, resource, or object raises the same `TypeError` in both modes. |
+| `exit()` | `exit(string\|int $status = 0): void` | Terminate the program. A string status prints before exiting successfully; an integer status becomes the exit code. Weak mode coerces bool (`true` → 1, `false` → 0), `null` (deprecation, then 0) and floats (an in-range value truncates with PHP's precision deprecation; out-of-range values, `INF`, `-INF` and `NAN` print their PHP string spelling). A strict call site raises PHP's catchable `TypeError` for those three instead. A `mixed` status dispatches on its runtime tag, and an array, resource, or object raises the same `TypeError` in both modes. See [Objects at `exit()`](#objects-at-exit) for what runs before the process ends. |
 | `die()` | `die(string\|int $status = 0): void` | Alias for `exit()`; diagnostics name `exit()` like PHP. |
 | `time()` | `time(): int` | Unix timestamp |
 | `microtime()` | `microtime($as_float = false): string\|float` | Current time with microsecond precision. Returns the `"0.NNNNNNNN SSSSSSSSSS"` string (fractional microseconds as 8 digits, a space, then Unix seconds) by default or when `$as_float` is `false`; returns seconds as a `float` when `$as_float` is `true`. A non-literal flag yields `string\|float` (boxed `Mixed`), resolved at runtime. |
@@ -73,6 +73,34 @@ sidebar:
 | `passthru()` | `passthru($command): void` | Execute, pass raw output |
 | `escapeshellarg()` | `escapeshellarg(string $arg): string` | Wrap a string in single quotes so the shell reads it as one argument, writing each `'` as `'\''` |
 | `escapeshellcmd()` | `escapeshellcmd(string $command): string` | Backslash the shell metacharacters of a command line; a quote keeps its backslash unless a matching quote follows it |
+
+### Objects at `exit()`
+
+`exit()` and `die()` end an executable the way PHP does:
+
+1. the active functions are left, the innermost first, and the objects only they hold run their
+   `__destruct()`. No `catch`, not even `catch (Throwable)`, and no `finally` block runs;
+2. the shutdown functions run;
+3. the variables of the script, `static` variables and static properties are released, and their
+   objects run their `__destruct()`.
+
+```php
+<?php
+class Log {
+    public function __destruct() { echo "saved\n"; }
+}
+$log = new Log();
+exit(3);   // prints "saved", status 3
+```
+
+This includes an `exit()` in a callback, a fiber, a generator, a destructor or an `eval()`
+fragment. An `exit()` in a destructor of step 3 skips the destructors still to run, and an
+exception that a destructor throws in step 1 replaces the exit, both as in PHP.
+
+elephc releases the variables of step 3 in the order it uses at the end of any script, which can
+differ from PHP's when several objects are left. Two cases end differently: a fatal error and an uncaught exception, also one that
+`set_exception_handler()` handled, end the process without running the remaining destructors, and
+a library (`--emit cdylib`, `staticlib` or `phpext`) is never unwound this way.
 
 `escapeshellarg()` and `escapeshellcmd()` classify each byte with libc `mblen()` under the
 active `LC_CTYPE`, as PHP does: a valid multibyte character is copied as it is, and a byte
@@ -1132,5 +1160,4 @@ of killing the program:
 built with `--emit cdylib`, `--emit staticlib`, or `--emit phpext` leave the
 host's disposition unchanged, and `--web` servers ignore `SIGPIPE` in the
 server bridge. Known divergence: on the aborted-output exit, PHP still runs
-`__destruct()` methods of live objects; elephc exits without running them, like
-its `exit()` path.
+`__destruct()` methods of live objects; elephc exits without running them.

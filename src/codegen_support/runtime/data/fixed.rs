@@ -575,6 +575,15 @@ pub(crate) fn emit_runtime_data_fixed(
     for symbol in crate::codegen_support::runtime::system::SHUTDOWN_WORDS {
         out.push_str(&comm_directive(symbol, 8, target));
     }
+    // -- the exit() in progress: its status, its phase and the handler record {main} arms for it --
+    for symbol in crate::codegen_support::runtime::system::EXIT_WORDS {
+        out.push_str(&comm_directive(symbol, 8, target));
+    }
+    out.push_str(&comm_directive(
+        crate::codegen_support::runtime::EXIT_LANDING,
+        crate::codegen_support::try_handlers::TRY_HANDLER_SLOT_SIZE,
+        target,
+    ));
     // -- the register_tick_function() list and the declare(ticks=N) counter --
     for symbol in crate::codegen_support::runtime::system::TICK_WORDS {
         out.push_str(&comm_directive(symbol, 8, target));

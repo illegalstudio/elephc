@@ -24,14 +24,14 @@ pub(in crate::interpreter) fn eval_builtin_die(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let status = match args {
-        [] => 0,
+        [] => Some(0),
         [status] => {
             let status = eval_expr(status, context, scope, values)?;
-            eval_int_value(status, values)?
+            eval_exit_status_value(&[status], values)?
         }
         _ => return Err(EvalStatus::RuntimeFatal),
     };
-    eval_process_exit(status)
+    eval_process_exit(status, values)
 }
 
 /// Evaluates by-value `die` calls from already materialized arguments.
@@ -40,5 +40,5 @@ pub(in crate::interpreter) fn eval_die_values_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let status = eval_exit_status_value(evaluated_args, values)?;
-    eval_process_exit(status)
+    eval_process_exit(status, values)
 }

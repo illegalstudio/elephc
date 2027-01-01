@@ -576,6 +576,10 @@ fn eval_reflection_store_class_defaults(
         Err(status) => {
             if matches!(status, EvalStatus::UncaughtThrowable) {
                 if let Some(throwable) = context.take_pending_throw() {
+                    if values.is_exit_marker(throwable)? {
+                        context.set_pending_throw(throwable);
+                        return Err(status);
+                    }
                     eval_release_value(context, values, throwable)?;
                 }
             }

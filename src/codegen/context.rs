@@ -108,6 +108,8 @@ pub(crate) struct FunctionContext<'a> {
     /// publication of the same line is skipped; `None` means no such site is known to be live.
     pub(super) alloc_site_line: Option<u32>,
     pub(super) epilogue_emitted: bool,
+    /// Set for `{main}` of an executable that can call `exit()`, which then resumes there.
+    pub(super) exit_landing: bool,
     /// Set once a `--web` handler epilogue defined the shutdown resume label; the epilogue is
     /// emitted at every return point, and the cleanup after the shutdown call is identical in
     /// each copy, so the first copy is the resume target for the exit landing.
@@ -283,6 +285,7 @@ impl<'a> FunctionContext<'a> {
             backtrace_enabled: module_runtime.backtrace,
             alloc_site_line: None,
             epilogue_emitted: false,
+            exit_landing: false,
             web_shutdown_resume_defined: false,
             web_cleanup_resume_defined: false,
             instr_id: None,

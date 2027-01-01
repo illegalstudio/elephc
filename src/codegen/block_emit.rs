@@ -24,7 +24,7 @@ use crate::codegen::Emit;
 use crate::codegen::WebIsolation;
 use crate::codegen::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 use crate::codegen_support::DeferredFiberWrapper;
-use crate::ir::{BasicBlock, Function, InstId, Module};
+use crate::ir::{BasicBlock, Function, Immediate, InstId, Module, Op};
 use crate::names::{
     function_epilogue_symbol, function_symbol, method_symbol, php_symbol_key,
     static_method_symbol, static_property_symbol,
@@ -439,6 +439,22 @@ fn all_module_functions(module: &Module) -> impl Iterator<Item = &Function> {
         .chain(module.callback_wrappers.iter())
         .chain(module.extern_callback_trampolines.iter())
         .chain(module.runtime_callable_invokers.iter())
+}
+
+/// Returns whether the program can run `exit()`/`die()`, in its own code or in an eval fragment.
+///
+/// Only then does `{main}` carry the landing, a second copy of its shutdown sequence.
+fn module_may_exit(module: &Module) -> bool {
+    module.required_runtime_features.eval_bridge
+        || all_module_functions(module).flat_map(|function| &function.instructions).any(|inst| {
+            inst.op == Op::LanguageConstructCall
+                && matches!(inst.immediate,
+                    Some(Immediate::Data(name) | Immediate::ProfiledData { data: name, .. })
+                    if module.data.function_names.get(name.as_raw() as usize).is_some_and(|name| {
+                        let key = php_symbol_key(name.trim_start_matches('\\'));
+                        key == "exit" || key == "die"
+                    }))
+        })
 }
 
 /// Emits a non-main EIR function as a direct-call target.
@@ -1212,6 +1228,7 @@ fn emit_main_function(
         ctx.web = true;
         frame::emit_web_handler_prologue(&mut ctx);
     } else {
+        ctx.exit_landing = module_may_exit(module);
         frame::emit_main_prologue(&mut ctx);
     }
     if requires_elephc_tls {
@@ -1240,6 +1257,8 @@ fn emit_main_function(
     }
     if web {
         frame::emit_web_exit_landing(&mut ctx);
+    } else {
+        frame::emit_main_exit_landing(&mut ctx);
     }
     emit_endfn_marker(ctx.emitter, function.display_name());
     if web {

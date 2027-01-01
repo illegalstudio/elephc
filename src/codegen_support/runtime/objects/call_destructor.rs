@@ -54,6 +54,8 @@ fn emit_destructor_lifetime_boundary(emitter: &mut Emitter) {
     emitter.label_global("__rt_call_object_destructor");
     if arm {
         emitter.instruction("cbz x0, __rt_object_destructor_boundary_ret");     // reject a missing receiver before probing its header
+        abi::emit_load_symbol_to_reg(emitter, "x10", "_exit_no_destructors", 0);
+        emitter.instruction("cbnz x10, __rt_object_destructor_boundary_ret");   // a shutdown destructor called exit(): PHP runs no later one
         emitter.instruction("ldr w10, [x0, #-12]");                             // inspect a destructor already running on this receiver
         emitter.instruction("tbnz w10, #31, __rt_object_destructor_boundary_ret");// leave a reentrant call unmarked for its active owner
         emitter.instruction("ldr x9, [x0, #-8]");                               // inspect persistent object destructor state
@@ -64,6 +66,9 @@ fn emit_destructor_lifetime_boundary(emitter: &mut Emitter) {
     } else {
         emitter.instruction("test rdi, rdi");                                   // reject a missing receiver before reading object metadata
         emitter.instruction("jz __rt_object_destructor_boundary_ret");          // return immediately for a null receiver
+        abi::emit_load_symbol_to_reg(emitter, "r10", "_exit_no_destructors", 0);
+        emitter.instruction("test r10, r10");                                   // did a shutdown destructor call exit()?
+        emitter.instruction("jnz __rt_object_destructor_boundary_ret");         // PHP runs no later destructor
         emitter.instruction("test DWORD PTR [rdi - 12], 0x80000000");           // inspect a destructor already running on this receiver
         emitter.instruction("jnz __rt_object_destructor_boundary_ret");         // leave a reentrant call unmarked for its active owner
         emitter.instruction("test QWORD PTR [rdi - 8], 0x4000");                // inspect persistent destructor-called or suppression state
