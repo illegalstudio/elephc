@@ -533,3 +533,28 @@ echo "\nend\n";
     assert_eq!(out.stdout, format!("{}\nend\n", round.repeat(2)), "stderr={}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Process exit runs callbacks, live owners and cycles inside the active output buffer (#2198).
+#[test]
+fn test_exit_shutdown_order_and_status() {
+    for (exit, status, message) in [("exit", 0, ""), ("exit(3)", 3, ""), ("die('bye')", 0, "bye")] {
+        let source = r#"<?php
+class Node {
+    public $peer;
+    public function __construct(private string $name) {}
+    public function __destruct() { echo $this->name; }
+}
+ob_start(fn($s) => strtoupper($s));
+register_shutdown_function(function () { echo "callback"; });
+$live = new Node("live");
+$cycle = new Node("cycle");
+$cycle->peer = $cycle;
+unset($cycle);
+echo "before";
+EXIT_HERE;
+"#.replace("EXIT_HERE", exit);
+        let out = compile_and_run_capture_raw(&source);
+        assert_eq!(out.status.code(), Some(status), "{exit}: {}", out.stderr);
+        assert_eq!(out.stdout, format!("before{message}callbacklivecycle").to_uppercase(), "{exit}");
+    }
+}

@@ -1602,9 +1602,9 @@ fn emit_block(ctx: &mut FunctionContext<'_>, block: &BasicBlock) -> Result<()> {
     ctx.emitter.label(&block_label);
     // A block is entered from several predecessors: no published allocation site survives into it.
     ctx.alloc_site_line = None;
-    for inst_id in &block.instructions {
+    for (index, inst_id) in block.instructions.iter().enumerate() {
         emit_instruction_source_marker(ctx, *inst_id)?;
-        lower_inst::lower_instruction(ctx, *inst_id).map_err(|error| {
+        lower_inst::lower_instruction(ctx, *inst_id, &block.instructions[index + 1..]).map_err(|error| {
             CodegenIrError::invalid_module(format!(
                 "{error} (function {}, instruction {inst_id:?})", ctx.function.name,
             ))

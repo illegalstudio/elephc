@@ -44,9 +44,39 @@ pub(super) fn lower_closure_capture(_ctx: &mut FunctionContext<'_>, _inst: &Inst
 }
 
 /// Lowers an automatic cycle-collection safe point through the heap-proportional scan budget.
-pub(super) fn lower_gc_collect(ctx: &mut FunctionContext<'_>) -> Result<()> {
+pub(super) fn lower_gc_collect(ctx: &mut FunctionContext<'_>, tail: &[InstId]) -> Result<()> {
+    if shutdown_collects_cycles(ctx, tail)? {
+        return Ok(());
+    }
     abi::emit_call_label(ctx.emitter, "__rt_gc_collect_cycles_budgeted");
     Ok(())
+}
+
+/// Coalesces an automatic safe point with imminent CLI shutdown. Only straight-line
+/// scalar output may intervene. Explicit GC controls always retain their own call.
+fn shutdown_collects_cycles(ctx: &FunctionContext<'_>, tail: &[InstId]) -> Result<bool> {
+    if ctx.module.web || ctx.emitter.cdylib_boundary || ctx.emitter.phpext_output
+        || ctx.uses_pcntl_async_signals() {
+        return Ok(false);
+    }
+    for &id in tail {
+        let Some(inst) = ctx.function.instruction(id) else { return Ok(false); };
+        match inst.op {
+            Op::ConcatReset | Op::Nop | Op::ConstI64 | Op::ConstStr | Op::ConstBool | Op::ConstNull => {}
+            Op::EchoValue => {
+                let Some(&value) = inst.operands.first() else { return Ok(false); };
+                if !matches!(ctx.value_php_type(value)?, PhpType::Str | PhpType::Int | PhpType::Bool) {
+                    return Ok(false);
+                }
+            }
+            Op::LanguageConstructCall => {
+                let name = ctx.function_name_data(instruction_helpers::expect_data(inst)?)?;
+                return Ok(matches!(php_symbol_key(name.trim_start_matches('\\')).as_str(), "exit" | "die"));
+            }
+            _ => return Ok(false),
+        }
+    }
+    Ok(false)
 }
 
 /// Lowers a PHP-visible collector control or status operation through typed runtime helpers.

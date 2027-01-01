@@ -915,11 +915,6 @@ fn emit_main_terminal_cleanup_body(ctx: &mut FunctionContext<'_>) {
 fn emit_main_terminal_cleanup_body_inline(ctx: &mut FunctionContext<'_>) {
     let inherited_unwinding = ctx.unwinding_cleanup;
     ctx.unwinding_cleanup = true;
-    // Drain still-active output buffers before any teardown so user output
-    // handlers (including eval-registered ones) run while locals, statics, and
-    // the eval context are still alive. The exit-path flush in abi::emit_exit
-    // stays as the guard for exit()/die() and fatal terminations.
-    emit_terminal_cleanup_call(ctx.emitter, "__rt_ob_flush_all");
     if ctx.uses_pcntl_signal_handlers() {
         emit_terminal_cleanup_call(ctx.emitter, "__rt_pcntl_release_handlers");
     }
@@ -931,6 +926,8 @@ fn emit_main_terminal_cleanup_body_inline(ctx: &mut FunctionContext<'_>) {
     let (static_properties, hosting_tables) =
         super::runtime_metadata::static_properties_hosting_last(ctx.module);
     emit_main_persistent_root_stabilization(ctx, &static_properties);
+    // Include destructor output in the final buffer, while eval handlers can still run.
+    emit_terminal_cleanup_call(ctx.emitter, "__rt_ob_flush_all");
     emit_terminal_cleanup_call(ctx.emitter, "__rt_tick_release");
     // Hosted extensions end the request (RSHUTDOWN) after the program's destructors, then their
     // hosting tables release the engine objects (`free_obj` may still use module state), and the

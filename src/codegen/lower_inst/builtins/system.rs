@@ -1329,12 +1329,8 @@ fn emit_empty_string_result(ctx: &mut FunctionContext<'_>) {
 /// Ends the program with status zero: the exit a string, null or object status takes after it
 /// has printed what it prints.
 pub(in crate::codegen) fn emit_exit_zero(ctx: &mut FunctionContext<'_>) {
-    if ctx.module.web {
-        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
-        emit_dynamic_exit(ctx);
-    } else {
-        abi::emit_exit(ctx.emitter, 0);
-    }
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    emit_dynamic_exit(ctx);
 }
 
 /// Raises the request-ending unwind of a `--web` handler's `exit()`/`die()`.
@@ -1391,9 +1387,9 @@ fn emit_dynamic_exit(ctx: &mut FunctionContext<'_>) {
         (Platform::MacOS, Arch::AArch64) | (Platform::Linux, Arch::AArch64) => {
             ctx.emitter.instruction("mov x19, x0");                             // stash the exit code in a callee-saved register (this path never returns)
             abi::emit_shutdown_functions_call(ctx.emitter, false);
-            ctx.emitter.instruction("bl __rt_ob_flush_all");                    // drain still-active output buffers to stdout before terminating
             ctx.emitter.instruction("mov x0, #0");                              // request cleanup of every active PHP activation
             ctx.emitter.instruction("bl __rt_exception_cleanup_frames");        // detach frames and retire their owners before process termination
+            ctx.emitter.instruction("bl __rt_ob_flush_all");                    // drain still-active output buffers to stdout before terminating
             if ctx.emitter.exit_hook.is_some() {
                 ctx.emitter.instruction("mov x0, x19");                         // the exit hook is told the exit status
             }
@@ -1406,9 +1402,9 @@ fn emit_dynamic_exit(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov rbx, rax");                            // stash the exit code in a callee-saved register (this path never returns)
             ctx.emitter.instruction("and rsp, -16");                            // realign the stack for the flush call (this path never returns)
             abi::emit_shutdown_functions_call(ctx.emitter, false);
-            ctx.emitter.instruction("call __rt_ob_flush_all");                  // drain still-active output buffers to stdout before terminating
             ctx.emitter.instruction("xor edi, edi");                            // request cleanup of every active PHP activation
             ctx.emitter.instruction("call __rt_exception_cleanup_frames");      // detach frames and retire their owners before process termination
+            ctx.emitter.instruction("call __rt_ob_flush_all");                  // drain still-active output buffers to stdout before terminating
             if ctx.emitter.exit_hook.is_some() {
                 ctx.emitter.instruction("mov rdi, rbx");                        // the exit hook is told the exit status
             }

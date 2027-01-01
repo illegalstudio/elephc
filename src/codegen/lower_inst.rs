@@ -211,7 +211,7 @@ pub(super) fn int_condition_suffix(arch: Arch, predicate: CmpPredicate) -> Resul
 }
 
 /// Lowers one EIR instruction by opcode.
-pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) -> Result<()> {
+pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId, tail: &[InstId]) -> Result<()> {
     ctx.begin_instruction(inst_id);
     let inst = ctx
         .function
@@ -513,7 +513,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::Acquire => ownership::lower_acquire(ctx, &inst),
         Op::Release => ownership::lower_release(ctx, &inst),
         Op::ReleaseUnlessAliases => ownership::lower_release_unless_aliases(ctx, &inst),
-        Op::GcCollect => lower_gc_collect(ctx),
+        Op::GcCollect => lower_gc_collect(ctx, tail),
         Op::GcControl => lower_gc_control(ctx, &inst),
         Op::CoreBuiltin => lower_core_builtin(ctx, &inst),
         Op::Move | Op::Borrow => ownership::lower_forward(ctx, &inst),
