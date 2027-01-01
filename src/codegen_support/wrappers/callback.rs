@@ -7,13 +7,19 @@
 //!
 //! Key details:
 //! - Wrapper signatures must satisfy both the external ABI and the internal PHP function lowering contract.
+//! - A boxed `Mixed` argument is converted in its spill slot, before any argument is pushed.
+//! - A string converted from a box belongs to the wrapper: callees only borrow their string
+//!   parameters. The wrapper publishes it for exception cleanup and frees it after the call.
 
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::types::PhpType;
 
+mod converted_args;
 mod descriptor;
+
+use converted_args::ConvertedStringOwners;
 
 use super::{DeferredCallbackWrapper, DeferredExternCallbackTrampoline};
 
@@ -35,7 +41,8 @@ pub(crate) fn emit_callback_wrapper(emitter: &mut Emitter, wrapper: &DeferredCal
     let target_visible_arg_types = wrapper_target_visible_arg_types(wrapper);
     let arg_types = wrapper_arg_types(wrapper);
     let slot_count = arg_types.len().max(1);
-    let frame_size = align16(slot_count * 16 + 32);
+    let owners = ConvertedStringOwners::plan(wrapper, slot_count * 16);
+    let frame_size = align16(slot_count * 16 + owners.frame_bytes() + 32);
     let saved_callee_offset = frame_size - 32;
 
     emitter.blank();
@@ -56,6 +63,13 @@ pub(crate) fn emit_callback_wrapper(emitter: &mut Emitter, wrapper: &DeferredCal
         &wrapper.capture_types,
         "x20",
     );
+    converted_args::convert_boxed_args(
+        emitter,
+        &wrapper.visible_arg_types,
+        &target_visible_arg_types,
+        frame_size,
+        &owners,
+    );
 
     let overflow_bytes = materialize_spilled_args_for_callback(
         emitter,
@@ -66,6 +80,7 @@ pub(crate) fn emit_callback_wrapper(emitter: &mut Emitter, wrapper: &DeferredCal
     );
     abi::emit_call_reg(emitter, "x19");
     abi::emit_release_temporary_stack(emitter, overflow_bytes); // drop stack-passed closure arguments after the adapted callback returns
+    owners.release(emitter, frame_size);
 
     emitter.instruction(&format!("ldp x19, x20, [sp, #{}]", saved_callee_offset)); // restore wrapper callee-saved registers
     abi::emit_frame_restore(emitter, frame_size);
@@ -91,7 +106,9 @@ fn emit_x86_64_callback_wrapper(emitter: &mut Emitter, wrapper: &DeferredCallbac
     let target_visible_arg_types = wrapper_target_visible_arg_types(wrapper);
     let arg_types = wrapper_arg_types(wrapper);
     let slot_count = arg_types.len().max(1);
-    let frame_size = align16(slot_count * 16 + 48);
+    // Argument slots hang off rbp, so the owner records take the free bottom of the frame.
+    let owners = ConvertedStringOwners::plan(wrapper, 0);
+    let frame_size = align16(slot_count * 16 + owners.frame_bytes() + 48);
     let saved_callback_offset = slot_count * 16 + 16;
     let saved_env_offset = slot_count * 16 + 24;
 
@@ -114,6 +131,13 @@ fn emit_x86_64_callback_wrapper(emitter: &mut Emitter, wrapper: &DeferredCallbac
         &wrapper.capture_types,
         "r13",
     );
+    converted_args::convert_boxed_args(
+        emitter,
+        &wrapper.visible_arg_types,
+        &target_visible_arg_types,
+        frame_size,
+        &owners,
+    );
 
     let overflow_bytes = materialize_spilled_args_for_callback_x86_64(
         emitter,
@@ -123,6 +147,7 @@ fn emit_x86_64_callback_wrapper(emitter: &mut Emitter, wrapper: &DeferredCallbac
     );
     abi::emit_call_reg(emitter, "r12");
     abi::emit_release_temporary_stack(emitter, overflow_bytes); // drop stack-passed closure arguments after the adapted callback returns
+    owners.release(emitter, frame_size);
 
     abi::load_at_offset(emitter, "r13", saved_env_offset);
     abi::load_at_offset(emitter, "r12", saved_callback_offset);
@@ -378,46 +403,26 @@ fn callback_target_arg_types(
         .collect()
 }
 
-/// Pushes AArch64 visible arg as target onto the temporary call stack or synthetic metadata list.
+/// Returns the type a visible argument's spill slot holds once boxed arguments are converted.
+///
+/// `converted_args` rewrites the slot of a `Mixed` argument whose target type differs. Every
+/// other argument is passed through with the representation the runtime supplied.
+fn pushed_arg_type<'a>(incoming_ty: &'a PhpType, target_ty: &'a PhpType) -> &'a PhpType {
+    if incoming_ty.codegen_repr() == PhpType::Mixed {
+        target_ty
+    } else {
+        incoming_ty
+    }
+}
+
+/// Pushes a spilled AArch64 visible argument onto the temporary call stack for the callee.
 fn push_aarch64_visible_arg_as_target(
     emitter: &mut Emitter,
     frame_slot_offset: usize,
     incoming_ty: &PhpType,
     target_ty: &PhpType,
 ) {
-    if incoming_ty.codegen_repr() == target_ty.codegen_repr() {
-        push_aarch64_prepared_arg(emitter, frame_slot_offset, target_ty);
-        return;
-    }
-    if incoming_ty.codegen_repr() != PhpType::Mixed {
-        push_aarch64_prepared_arg(emitter, frame_slot_offset, incoming_ty);
-        return;
-    }
-
-    abi::load_at_offset(emitter, "x0", frame_slot_offset);
-    match target_ty.codegen_repr() {
-        PhpType::Bool => {
-            abi::emit_call_label(emitter, "__rt_mixed_cast_bool"); // cast boxed callback argument to bool for the target closure
-            abi::emit_push_reg(emitter, "x0"); // push the converted bool callback argument
-        }
-        PhpType::Int | PhpType::Resource(_) => {
-            abi::emit_call_label(emitter, "__rt_mixed_cast_int"); // cast boxed callback argument to int for the target closure
-            abi::emit_push_reg(emitter, "x0"); // push the converted int callback argument
-        }
-        PhpType::Float => {
-            abi::emit_call_label(emitter, "__rt_mixed_cast_float"); // cast boxed callback argument to float for the target closure
-            abi::emit_push_float_reg(emitter, "d0"); // push the converted float callback argument
-        }
-        PhpType::Str => {
-            abi::emit_call_label(emitter, "__rt_mixed_cast_string"); // cast boxed callback argument to string for the target closure
-            abi::emit_push_reg_pair(emitter, "x1", "x2"); // push the converted string callback argument
-        }
-        PhpType::Void | PhpType::Never => {}
-        _ => {
-            abi::emit_call_label(emitter, "__rt_mixed_unbox"); // unwrap boxed callback argument for pointer-like target parameters
-            abi::emit_push_reg(emitter, "x1"); // push the unboxed callback payload pointer
-        }
-    }
+    push_aarch64_prepared_arg(emitter, frame_slot_offset, pushed_arg_type(incoming_ty, target_ty));
 }
 
 /// Pushes AArch64 prepared arg onto the temporary call stack or synthetic metadata list.
@@ -429,7 +434,7 @@ fn push_aarch64_prepared_arg(emitter: &mut Emitter, frame_slot_offset: usize, ty
         }
         PhpType::Str => {
             abi::load_at_offset(emitter, "x9", frame_slot_offset);
-            abi::load_at_offset(emitter, "x10", frame_slot_offset - 8);
+            abi::load_at_offset_scratch(emitter, "x10", frame_slot_offset - 8, "x10");
             abi::emit_push_reg_pair(emitter, "x9", "x10"); // push the prepared string argument pair onto the standard temporary call stack
         }
         PhpType::Void | PhpType::Never => {}
@@ -440,46 +445,14 @@ fn push_aarch64_prepared_arg(emitter: &mut Emitter, frame_slot_offset: usize, ty
     }
 }
 
-/// Pushes x86 64 visible arg as target onto the temporary call stack or synthetic metadata list.
+/// Pushes a spilled x86_64 visible argument onto the temporary call stack for the callee.
 fn push_x86_64_visible_arg_as_target(
     emitter: &mut Emitter,
     slot_offset: usize,
     incoming_ty: &PhpType,
     target_ty: &PhpType,
 ) {
-    if incoming_ty.codegen_repr() == target_ty.codegen_repr() {
-        push_x86_64_prepared_arg(emitter, slot_offset, target_ty);
-        return;
-    }
-    if incoming_ty.codegen_repr() != PhpType::Mixed {
-        push_x86_64_prepared_arg(emitter, slot_offset, incoming_ty);
-        return;
-    }
-
-    abi::load_at_offset(emitter, "rax", slot_offset);
-    match target_ty.codegen_repr() {
-        PhpType::Bool => {
-            abi::emit_call_label(emitter, "__rt_mixed_cast_bool"); // cast boxed callback argument to bool for the target closure
-            abi::emit_push_reg(emitter, "rax"); // push the converted bool callback argument
-        }
-        PhpType::Int | PhpType::Resource(_) => {
-            abi::emit_call_label(emitter, "__rt_mixed_cast_int"); // cast boxed callback argument to int for the target closure
-            abi::emit_push_reg(emitter, "rax"); // push the converted int callback argument
-        }
-        PhpType::Float => {
-            abi::emit_call_label(emitter, "__rt_mixed_cast_float"); // cast boxed callback argument to float for the target closure
-            abi::emit_push_float_reg(emitter, "xmm0"); // push the converted float callback argument
-        }
-        PhpType::Str => {
-            abi::emit_call_label(emitter, "__rt_mixed_cast_string"); // cast boxed callback argument to string for the target closure
-            abi::emit_push_reg_pair(emitter, "rax", "rdx"); // push the converted string callback argument
-        }
-        PhpType::Void | PhpType::Never => {}
-        _ => {
-            abi::emit_call_label(emitter, "__rt_mixed_unbox"); // unwrap boxed callback argument for pointer-like target parameters
-            abi::emit_push_reg(emitter, "rdi"); // push the unboxed callback payload pointer
-        }
-    }
+    push_x86_64_prepared_arg(emitter, slot_offset, pushed_arg_type(incoming_ty, target_ty));
 }
 
 /// Pushes x86 64 prepared arg onto the temporary call stack or synthetic metadata list.
@@ -506,6 +479,14 @@ fn push_x86_64_prepared_arg(emitter: &mut Emitter, slot_offset: usize, ty: &PhpT
 /// Each slot occupies 16 bytes, and slot 0 is reserved for the return address.
 fn frame_arg_slot_offset(idx: usize) -> usize {
     (idx + 1) * 16
+}
+
+/// Returns the frame-pointer-relative offset of a visible argument's spill slot on either target.
+fn visible_arg_slot_offset(emitter: &Emitter, frame_size: usize, idx: usize) -> usize {
+    match emitter.target.arch {
+        Arch::AArch64 => frame_size - 16 - idx * 16,
+        Arch::X86_64 => frame_arg_slot_offset(idx),
+    }
 }
 
 /// Rounds `n` up to the nearest 16-byte boundary for stack alignment purposes.

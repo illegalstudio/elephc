@@ -24,6 +24,11 @@ pub(crate) struct DeferredCallbackWrapper {
     pub(crate) capture_types: Vec<PhpType>,
     pub(crate) descriptor_prefix_types: Vec<PhpType>,
     pub(crate) descriptor_return_type: Option<PhpType>,
+    /// Return type of a direct (non-descriptor) callee, or `None` when it is not known.
+    ///
+    /// The wrapper frees the strings it converted from boxed arguments once the callee returns.
+    /// It needs this type to tell whether the result could still point into one of them.
+    pub(crate) direct_return_type: Option<PhpType>,
     /// Dense lexical class id of the PHP callsite, or `-1` for global scope.
     ///
     /// Descriptor-backed runtime callbacks execute later, but PHP visibility still answers to
