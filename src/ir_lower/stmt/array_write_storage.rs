@@ -267,7 +267,13 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
     }
     emit_array_append_operation(ctx, op, array_value, value, span);
     finish_hash_local_write(ctx, array, array_value, hash_storeback, span);
-    release_persisted_string_operand(ctx, value, span);
+    // The append retains or copies what it stores, so a temporary keeps its own reference, as in
+    // the property and static-property appends.
+    if op == Op::MixedArrayAppend && ctx.value_is_owning_temporary(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+    } else {
+        release_persisted_string_operand(ctx, value, span);
+    }
 }
 
 /// Passes a null offset to user ArrayAccess while preserving internal dimension handlers.

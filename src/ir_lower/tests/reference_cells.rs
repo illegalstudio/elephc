@@ -417,12 +417,14 @@ echo $callback();
 }
 
 /// A binding first encountered inside a loop retires the owner retained by earlier iterations.
+///
+/// The cast keeps the shared cell an integer: a loop counter next to a reference may overflow.
 #[test]
 fn repeated_reference_aliases_retire_the_previous_owner_on_every_target() {
     let source = r#"<?php
 function repeatReferenceAlias(): void {
     $value = 0;
-    for ($i = 0; $i < 5; $i++) { $alias = &$value; $alias = $i; }
+    for ($i = 0; $i < 5; $i++) { $alias = &$value; $alias = (int)$i; }
     echo $value, '|', $alias;
 }
 repeatReferenceAlias();

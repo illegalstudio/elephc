@@ -714,7 +714,10 @@ pub(super) fn acquire_borrowed_return_value(
     if !Ownership::php_type_needs_lifetime_tracking(&php_type) {
         return value;
     }
-    if !ctx.by_ref_return && matches!(ctx.builder.value_defining_op(value.value), Some(Op::LoadRefCell | Op::LoadGlobal)) {
+    if !ctx.by_ref_return
+        && (matches!(ctx.builder.value_defining_op(value.value), Some(Op::LoadRefCell | Op::LoadGlobal))
+            || ctx.reads_loop_aliased_local(value))
+    {
         // A by-value return cannot transfer the caller's mutable reference owner.
         // Detach Mixed cells so native reference writeback cannot invalidate the result.
         if matches!(php_type.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {

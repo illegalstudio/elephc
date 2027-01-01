@@ -446,6 +446,23 @@ counter(); // 2
 The initializer is optional: `static $x;` declares the variable with an
 implicit `null` initial value, exactly like `static $x = null;`.
 
+A static can hold `null`, or another kind of number than its initializer, and the next call reads
+what was stored. A counter that passes `PHP_INT_MAX` therefore continues as a float:
+
+```php
+<?php
+function next_id() {
+    static $n = PHP_INT_MAX;
+    echo $n, "\n";
+    $n++;
+}
+next_id(); // 9223372036854775807
+next_id(); // 9.2233720368548E+18
+```
+
+Such a static is stored as a boxed `mixed` value. Changing it between types that an ordinary
+variable cannot mix either, such as `int` and `string`, is still a compile-time error.
+
 As in PHP, the name is a reference to storage that outlives the call. A write through any
 other reference to it (`$r = &$n`, a by-reference argument, `use (&$n)`, `[&$n]`, a function
 that returns it by reference) is what the next call reads. `unset($n)` and `$n = &$other`
@@ -488,6 +505,19 @@ $b =& $a;
 $b = 2;
 echo $a; // 2
 ```
+
+After `$b = &$a`, a store through either name may change a number to `null` or to another kind of
+number (`$b = null`, `$b = 1.5`, an addition that overflows), and both names read the new value. The
+variable is then stored as a boxed `mixed` value in the whole function. Two things are rejected at
+compile time:
+
+- a store of another type through a reference to a local declared with a type (`int $a = 1;
+  $b = &$a; $b = null;`);
+- binding one name both to such a variable and to raw typed storage, such as a typed property; use
+  another name for one of the references.
+
+`++` and `--` are allowed in both cases, but the value has to stay an integer: an overflow throws a
+`TypeError`.
 
 A parameter with a scalar, `?int`, `iterable` or written `array<...>` type addresses the variable's raw
 storage, so the variable must keep that storage in the whole function. Passing a variable that

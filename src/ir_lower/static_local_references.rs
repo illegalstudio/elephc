@@ -14,12 +14,46 @@
 //! - The cell always holds a boxed `Mixed`: a write through any alias, in any call, can change
 //!   the type that a read above it sees on the next call.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use crate::ir::{Immediate, LocalKind, Op};
 use crate::parser::ast::Expr;
 use crate::span::Span;
 use crate::types::PhpType;
 
 use super::context::{value_ir_type, LoweringContext};
+
+thread_local! {
+    /// `CheckResult::reference_methods` of the program being lowered.
+    static REFERENCE_METHODS: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
+}
+
+/// Restores the previous program's method facts when a lowering run ends.
+pub(crate) struct ReferenceMethodsScope {
+    previous: HashMap<String, bool>,
+}
+
+impl Drop for ReferenceMethodsScope {
+    /// Puts back the facts that were active before this lowering run.
+    fn drop(&mut self) {
+        REFERENCE_METHODS.with(|slot| slot.replace(std::mem::take(&mut self.previous)));
+    }
+}
+
+/// Publishes which methods take references for the duration of the returned scope.
+///
+/// The checker saw every class, while lowering sees only the reachable ones. Both must agree on
+/// which statics own a reference cell, because the checker types those as `mixed`.
+pub(crate) fn install_reference_methods(methods: &HashMap<String, bool>) -> ReferenceMethodsScope {
+    ReferenceMethodsScope { previous: REFERENCE_METHODS.with(|slot| slot.replace(methods.clone())) }
+}
+
+/// Returns whether a class the checker saw declares `method` with a by-reference parameter, or
+/// `None` when none declares the method.
+pub(super) fn checked_method_takes_references(method: &str) -> Option<bool> {
+    REFERENCE_METHODS.with(|slot| slot.borrow().get(method).copied())
+}
 
 impl LoweringContext<'_, '_> {
     /// Returns whether the `static` local `name` keeps its value in a managed reference cell.
@@ -61,10 +95,12 @@ impl LoweringContext<'_, '_> {
         self.clear_static_callable_locals();
     }
 
-    /// Returns whether `name` has frame storage for boxed cells because of a referenced static:
-    /// it is one, or it is currently bound to a boxed cell in a body that has one.
+    /// Returns whether `name` has frame storage for boxed cells: a store gives its cell another
+    /// type (`boxed_storage`), it is a referenced static, or it is currently bound to a boxed
+    /// cell in a body that has one.
     fn is_boxed_static_alias(&self, name: &str) -> bool {
-        self.static_local_needs_ref_cell(name)
+        self.needs_boxed_storage(name)
+            || self.static_local_needs_ref_cell(name)
             || (!self.referenced_static_locals.is_empty()
                 && self.is_ref_bound_local(name)
                 && self.local_type(name).codegen_repr() == PhpType::Mixed)
@@ -102,7 +138,7 @@ impl LoweringContext<'_, '_> {
 
     /// Refuses to bind a name laid out for boxed cells to a cell with a typed payload, which
     /// it would read and overwrite in the wrong shape.
-    pub(super) fn refuse_typed_cell_for_static_alias(
+    pub(in crate::ir_lower) fn refuse_typed_cell_for_static_alias(
         &self,
         target: &str,
         payload: &PhpType,
@@ -113,8 +149,9 @@ impl LoweringContext<'_, '_> {
                 span.unwrap_or_else(Span::dummy),
                 &format!(
                     "${target} cannot be bound by reference to this `{payload}` storage: \
-                     ${target} holds or shares a static variable, which is stored as a boxed \
-                     `mixed` value. Use another variable name for the reference"
+                     ${target} is stored as a boxed `mixed` value, because it holds or shares a \
+                     static variable or a variable whose type changes. Use another variable name \
+                     for the reference"
                 ),
             );
         }

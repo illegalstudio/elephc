@@ -171,14 +171,18 @@ impl Checker {
         // retype both consult and which `--strict-locals` does not switch off (the kill is
         // mode-independent). Installed before the early return below for exactly that reason.
         self.body_contains_eval = facts.contains_eval;
-        self.referenced_static_locals =
-            crate::types::static_local_references::referenced_static_locals(
+        let uses =
+            crate::types::static_local_references::scan_local_storage(
                 crate::types::static_local_references::KnownCallees {
                     function_ref_params: &|name| {
                         self.fn_decls.get(name).map(|decl| decl.ref_params.as_slice())
                             .or_else(|| self.functions.get(name).map(|sig| sig.ref_params.as_slice()))
                     },
-                    classes: &self.classes,
+                    method_takes_references: &|method| {
+                        crate::types::static_local_references::method_takes_references(
+                            &self.classes, method,
+                        )
+                    },
                 },
                 self.current_by_ref_return,
                 &|name| {
@@ -188,6 +192,8 @@ impl Checker {
                 },
                 body,
             );
+        self.shared_scalar_storage = super::shared_scalar_storage::SharedScalarStorage::new(&uses);
+        self.referenced_static_locals = uses.referenced_statics;
         self.program_contains_eval |= facts.contains_eval;
         self.reference_entry_locals = std::mem::take(&mut facts.reference_entry_receivers);
 
@@ -762,7 +768,7 @@ fn disqualify_root(facts: &mut Facts, expr: &Expr) {
 /// this scan judges incompatible is a pair the checker would reject. Everything else —
 /// variables, calls, array literals, arithmetic — is either an approximation or depends on facts
 /// only the typed walk has, and is treated as unknown.
-fn has_exact_syntactic_type(expr: &Expr) -> bool {
+pub(super) fn has_exact_syntactic_type(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)

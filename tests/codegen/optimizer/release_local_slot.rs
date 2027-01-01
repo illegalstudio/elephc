@@ -127,13 +127,14 @@ for ($i = 0; $i < $argc; $i = (int)($i + 1)) {
 /// Verifies a slot promoted before the loop uses ref-cell stores without raw-slot releases.
 #[test]
 fn test_release_local_slot_is_excluded_for_already_ref_bound_slot() {
-    // Isolate the promoted value from the unoptimized counter's boxed arithmetic.
+    // Keep the counter and the shared value integers: boxed arithmetic uses owned temporaries,
+    // whose slots do have raw releases.
     let source = r#"<?php
 $value = 0;
 $alias =& $value;
 for ($i = 0; $i < $argc; $i = (int)($i + 1)) {
     $value = 0;
-    $value++;
+    $value = (int)($value + 1);
 }
 echo $alias;
 "#;

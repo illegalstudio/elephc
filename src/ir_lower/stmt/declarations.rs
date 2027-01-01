@@ -162,8 +162,10 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
             &initialized_type,
             PhpType::Array(element) if matches!(**element, PhpType::Never)
         );
-        let value = if empty_array { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
-        let storage_type = if initialized_type == PhpType::Void || empty_array {
+        // A later store of another type must survive until the next call (`$n++` at PHP_INT_MAX).
+        let boxed = empty_array || ctx.needs_boxed_storage(name);
+        let value = if boxed { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
+        let storage_type = if initialized_type == PhpType::Void || boxed {
             PhpType::Mixed
         } else {
             initialized_type

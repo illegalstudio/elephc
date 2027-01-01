@@ -124,6 +124,9 @@ fn lower_on_compiler_stack(
         check_result.program_contains_eval || crate::ir_lower::body_contains_eval_call(program),
         &check_result.native_defined_constants,
     );
+    let _reference_methods = crate::ir_lower::static_local_references::install_reference_methods(
+        &check_result.reference_methods,
+    );
     let mut module = Module::new(target);
     module.program_global_write_names = crate::global_decls::collect_global_write_names(program);
     module.checker_hydrates_objects = check_result.program_names_unserialize;

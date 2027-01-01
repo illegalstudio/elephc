@@ -737,6 +737,13 @@ fn check_ref_assign_variable(
     if target == source {
         return Ok(());
     }
+    // A store through either name changes what the other one reads.
+    let source_ty = if checker.aliased_scalar_changes(source, &source_ty, env) {
+        env.insert(source.to_string(), PhpType::Mixed);
+        PhpType::Mixed
+    } else {
+        source_ty
+    };
     env.insert(target.to_string(), source_ty.clone());
     checker.active_ref_params.insert(target.to_string());
     if source_ty.is_callable_like() || is_callable_array_type(&source_ty) {
@@ -1598,6 +1605,10 @@ fn merge_local_assignment_type(
                 ),
             ));
         }
+        let existing = &existing.clone();
+        if merged_ty.is_some() && checker.widen_aliased_scalar(name, existing, ty, env, span)? {
+            return Ok(());
+        }
         if let Some(merged_ty) = merged_ty {
             // A storage-only re-bind (see `splits_numeric_binding`), at the eligibility the
             // retype above uses. Nothing typing-visible changes: the environment still takes the
@@ -2058,12 +2069,14 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
-    let ty = if checker.referenced_static_locals.contains(name) {
+    let ty = if checker.referenced_static_locals.contains(name)
+        || checker.static_array_has_mixed_elements(name)
+    {
         referenced_static_type(ty)
     } else if ty == PhpType::Void {
         PhpType::Mixed
     } else {
-        ty
+        checker.persistent_static_type(name, ty)
     };
     env.insert(name.to_string(), ty);
     Ok(())

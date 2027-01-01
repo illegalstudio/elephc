@@ -32,6 +32,7 @@ pub(super) fn stabilize_loop_storage(
     packed_counter: Option<&str>,
 ) {
     let key = (checker.current_loop_storage_scope.clone(), loop_span);
+    checker.widen_loop_aliases(env);
     let snapshot = env.clone();
     let mut evidence = super::super::loop_storage::LoopWrites::default();
     for stmt in body { super::super::loop_storage::collect_value_assignment_stmt(stmt, &mut evidence); }

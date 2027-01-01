@@ -76,6 +76,8 @@ mod guarded_interface_mutations;
 mod large_unary_string_results;
 #[path = "runtime_gc/static_local_initializers.rs"]
 mod static_local_initializers;
+#[path = "runtime_gc/shared_scalar_storage.rs"]
+mod shared_scalar_storage;
 #[path = "runtime_gc/static_local_references.rs"]
 mod static_local_references;
 #[path = "runtime_gc/ini_lookup_arguments.rs"]
