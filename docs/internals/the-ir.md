@@ -236,6 +236,19 @@ answers — a concrete value is boxed into it on the way in, a `Mixed` value is 
 as-is — and it is what a literal mixing a builtin call with a plain element already
 merged to.
 
+### Property reads with an unknown receiver class
+
+Merge temporaries and literal element stamps are chosen before the read is lowered. When
+`$o->name` has no statically resolved class or slot (an untyped parameter, a magic getter), or
+the property name is a runtime value (`$o->$name`), the predicted type is `Mixed`, matching the
+boxed result of the read. The property's default value plays no part: an untyped `public $n = 0`
+can hold a string, float, array or object by the time it is read. Static reads are
+typed by `static_property_result_type()`, the same query their own lowering uses.
+
+The checker keeps the slot itself consistent with that: a write of a `mixed` value to an untyped
+property widens a scalar slot to `Mixed`
+(`refined_untyped_property_assignment_type()`), because only a declared scalar property coerces.
+
 ### Missing array elements at lazy merges
 
 A typed array describes its populated elements; a read can still produce `null`.

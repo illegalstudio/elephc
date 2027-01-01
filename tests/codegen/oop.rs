@@ -15,6 +15,8 @@ mod instanceof;
 mod traits;
 #[path = "oop/inheritance.rs"]
 mod inheritance;
+#[path = "oop/untyped_property_merges.rs"]
+mod untyped_property_merges;
 #[path = "oop/final_class_dispatch.rs"]
 mod final_class_dispatch;
 #[path = "oop/interfaces.rs"]

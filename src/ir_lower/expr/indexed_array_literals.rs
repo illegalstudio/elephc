@@ -1128,13 +1128,13 @@ fn array_literal_element_type_for_ir_unboxed(
         ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array)
             .unwrap_or(PhpType::Mixed),
         // A property that only ever holds null is `Void`: stamp it `mixed` like a literal `null`.
-        ExprKind::PropertyAccess { object, property } => property_access_expr_type_for_ir(
-            ctx,
-            object,
-            property,
-        )
-        .map(materializable_array_element_type)
-        .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(item))),
+        // An unresolved receiver reads as a boxed result, so it is `mixed` too:
+        // an `int` element stamp would cast a string, float, array or object payload away.
+        ExprKind::PropertyAccess { object, property } => {
+            property_access_expr_type_for_ir(ctx, object, property)
+                .map(materializable_array_element_type)
+                .unwrap_or(PhpType::Mixed)
+        }
         // A static buffer or pointer slot holds a raw word the syntactic `int` would cast;
         // any other static read is typed from its declaration like the load that lowers it,
         // or the syntactic `int` stamps an array element with the property's element count

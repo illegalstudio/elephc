@@ -728,6 +728,18 @@ fn untyped_property_value_needs_nullable_storage(val_ty: &PhpType) -> bool {
     )
 }
 
+/// Returns true for a slot typed as one scalar, or as the nullable union of one scalar.
+fn is_scalar_property_storage(slot: &PhpType) -> bool {
+    match slot {
+        PhpType::Union(members) => {
+            members.len() == 2
+                && members[0] == PhpType::Void
+                && untyped_property_value_needs_nullable_storage(&members[1])
+        }
+        scalar => untyped_property_value_needs_nullable_storage(scalar),
+    }
+}
+
 /// Computes the refined stored type for an untyped property after a write, shared by the
 /// instance and static property refinement paths. Returns `None` when the type is unchanged.
 /// Other incompatible writes widen the slot to `Mixed`, preserving both earlier and later
@@ -738,9 +750,10 @@ fn untyped_property_value_needs_nullable_storage(val_ty: &PhpType) -> bool {
 /// nullable `Union([Void, T])`, the same layout as a typed `?T` property, keeping the null
 /// default observable. Object/Mixed and other pointer-shaped values keep the plain rebind:
 /// their slots already encode null. A later write outside an existing nullable union widens
-/// to `Mixed` (PHP untyped properties accept anything). Untyped non-null defaults keep the
-/// historical rebind, and array-typed slots keep `[]`-placeholder adoption and generic-array
-/// element specialization, except that an empty `[]` never narrows an `array<mixed>` slot.
+/// to `Mixed` (PHP untyped properties accept anything), and so does a `mixed` value written to
+/// any scalar slot. Untyped non-null defaults keep the historical rebind, and array-typed slots
+/// keep `[]`-placeholder adoption and generic-array element specialization, except that an empty
+/// `[]` never narrows an `array<mixed>` slot.
 pub(super) fn refined_untyped_property_assignment_type(
     checker: &Checker,
     current: &PhpType,
@@ -748,6 +761,12 @@ pub(super) fn refined_untyped_property_assignment_type(
     definitely_initialized: bool,
     already_refined_in_pass: bool,
 ) -> Option<PhpType> {
+    // `type_accepts` lets a declared scalar take a `mixed` value because PHP coerces it there. An
+    // untyped property coerces nothing: keeping its default's scalar slot would cast the string,
+    // float, array or object a boxed writer (`$o->n = $untypedParam`) can hand it.
+    if *val_ty == PhpType::Mixed && is_scalar_property_storage(current) {
+        return Some(PhpType::Mixed);
+    }
     match current {
         PhpType::Void => {
             if *val_ty == PhpType::Void {
