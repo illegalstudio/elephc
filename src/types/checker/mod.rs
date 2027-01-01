@@ -158,6 +158,15 @@ pub(crate) struct Checker {
     pub(crate) variadic_closures: HashSet<Span>,
     /// Whether some call through a callable value may pass string keys.
     pub(crate) callable_value_may_receive_names: bool,
+    /// Method names whose bodies read their by-value variadic collector as an exact `array`.
+    /// Installed before the walk by `callables::keyed_closure_tail`.
+    pub(crate) keyed_variadic_methods: HashSet<String>,
+    /// The `(class, method)` bodies this walk typed with that view.
+    pub(crate) exact_collector_methods: HashSet<(String, String)>,
+    /// Method names some call of this walk may hand string keys in the variadic tail.
+    pub(crate) observed_keyed_methods: HashSet<String>,
+    /// Variadic method names reachable through a callable value.
+    pub(crate) descriptor_variadic_methods: HashSet<String>,
     /// Tracks known callable signatures for variables holding first-class callables,
     /// keyed by variable name.
     pub callable_sigs: HashMap<String, FunctionSig>,
@@ -1995,6 +2004,7 @@ fn check_types_on_compiler_stack(
         closure_generator_spans: checker.closure_generator_spans,
         closure_param_hints: checker.closure_param_hints,
         keyed_variadic_closures: checker.keyed_variadic_closures,
+        exact_collector_methods: checker.exact_collector_methods,
         array_push_property_plans: checker.array_push_property_plans,
         member_receiver_types: checker.member_receiver_types,
         array_append_element_types: checker.array_append_element_types,

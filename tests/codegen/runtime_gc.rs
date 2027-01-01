@@ -256,6 +256,7 @@ mod descriptor_callable_owners;
 mod descriptor_unpack_keys;
 mod descriptor_variadic_container;
 mod keyed_closure_collector;
+mod keyed_method_collector;
 mod class_name_owners;
 mod handler_registration_owners;
 mod closure_reference_owners;

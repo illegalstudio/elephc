@@ -524,6 +524,7 @@ impl Checker {
         method: &str,
         is_static: bool,
     ) {
+        self.observe_descriptor_variadic_method(method);
         let Some(class_info) = self.classes.get_mut(class_name) else {
             return;
         };

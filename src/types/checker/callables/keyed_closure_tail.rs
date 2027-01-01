@@ -1,10 +1,10 @@
 //! Purpose:
-//! Decides which closures read their by-value variadic collector as PHP's exact `array`.
+//! Decides which closures and methods read their by-value variadic collector as PHP's exact `array`.
 //! `array<mixed>` is the collector's ABI storage, but a call that passes string keys fills it
 //! with a hash, while the builtin lowerings read `array<mixed>` as an indexed list.
 //!
 //! Called from:
-//! - `crate::types::checker::driver::check_types_impl()` picks the closures.
+//! - `crate::types::checker::driver::check_types_impl()` picks the callables.
 //! - `Checker::infer_type()` reports the calls that may pass names to a callable value.
 //! - `Checker::prepare_closure_signature_context_with_param_hints()` types the body.
 //!
@@ -12,7 +12,8 @@
 //! - Only the BODY view changes; callers and descriptors keep `descriptor_variadic_container()`.
 //! - A closure value escapes, so its callers cannot be listed. Every variadic closure is a
 //!   candidate once any call in the program may pass string keys to a callable value.
-//! - Some builtins refuse an exact `array` at compile time. A closure whose exact view makes the
+//! - Methods are selected by name from the calls that reach them; see `super::keyed_method_tail`.
+//! - Some builtins refuse an exact `array` at compile time. A callable whose exact view makes the
 //!   program fail to check keeps `array<mixed>`, so no accepted program is refused.
 
 use std::collections::HashSet;
@@ -28,36 +29,89 @@ use super::super::Checker;
 /// The outcome of one whole-program check.
 type Checked = Result<(Checker, TypeEnv), CompileError>;
 
+/// The callables whose bodies read their by-value variadic collector as an exact `array`.
+#[derive(Clone, Default)]
+pub(crate) struct KeyedCollectors {
+    /// Closure literals, by span.
+    pub(crate) closures: HashSet<Span>,
+    /// Methods, by folded name; see `super::keyed_method_tail`.
+    pub(crate) methods: HashSet<String>,
+}
+
+impl KeyedCollectors {
+    /// Returns the callables that one finished walk found may be entered with string keys.
+    fn candidates(checker: &Checker) -> Self {
+        Self {
+            closures: if checker.callable_value_may_receive_names {
+                checker.variadic_closures.clone()
+            } else {
+                HashSet::new()
+            },
+            methods: checker.keyed_method_candidates(),
+        }
+    }
+
+    /// Adds the callables of `other`, reporting whether any was new.
+    fn extend(&mut self, other: Self) -> bool {
+        let before = self.len();
+        self.closures.extend(other.closures);
+        self.methods.extend(other.methods);
+        self.len() != before
+    }
+
+    /// Returns how many callables are selected.
+    fn len(&self) -> usize {
+        self.closures.len() + self.methods.len()
+    }
+
+    /// Splits the selection into single callables, in a stable order.
+    fn singles(self) -> Vec<Self> {
+        let mut closures: Vec<Span> = self.closures.into_iter().collect();
+        closures.sort_by_key(|span| (span.source_id(), span.line, span.col));
+        let mut methods: Vec<String> = self.methods.into_iter().collect();
+        methods.sort();
+        closures
+            .into_iter()
+            .map(|span| Self { closures: HashSet::from([span]), ..Self::default() })
+            .chain(methods.into_iter().map(|method| Self {
+                methods: HashSet::from([method]),
+                ..Self::default()
+            }))
+            .collect()
+    }
+}
+
 /// Checks a program, then checks it again with the exact-`array` body view installed for the
-/// closures that may receive string keys.
+/// closures and methods that may receive string keys.
 ///
-/// `check` runs one whole-program check with the given closures on the exact view. The first
+/// `check` runs one whole-program check with the given callables on the exact view. The first
 /// run is authoritative: its errors are reported, and it answers whenever no call may pass a
-/// string key to a closure. When all candidates together are refused, each is added on its own
-/// so that one body using a list-only builtin does not cost the others their correct view.
-pub(crate) fn check_with_keyed_closures(check: impl Fn(&HashSet<Span>) -> Checked) -> Checked {
-    let base = check(&HashSet::new())?;
-    if !base.0.callable_value_may_receive_names || base.0.variadic_closures.is_empty() {
+/// string key to one of them. A body with the exact view can forward its keys to further
+/// callables, so the selection grows until a walk finds no new one. When the selection is
+/// refused, each callable is added on its own so that one body using a list-only builtin does
+/// not cost the others their correct view.
+pub(crate) fn check_with_keyed_collectors(check: impl Fn(&KeyedCollectors) -> Checked) -> Checked {
+    let base = check(&KeyedCollectors::default())?;
+    let mut selected = KeyedCollectors::candidates(&base.0);
+    if selected.len() == 0 {
         return Ok(base);
     }
-    let candidates = base.0.variadic_closures.clone();
-    if let Ok(exact) = check(&candidates) {
-        return Ok(exact);
+    while let Ok(exact) = check(&selected) {
+        if !selected.extend(KeyedCollectors::candidates(&exact.0)) {
+            return Ok(exact);
+        }
     }
-    if candidates.len() == 1 {
+    if selected.len() == 1 {
         return Ok(base);
     }
-    let mut ordered: Vec<Span> = candidates.into_iter().collect();
-    ordered.sort_by_key(|span| (span.source_id(), span.line, span.col));
     let mut best = base;
-    let mut kept = HashSet::new();
-    for span in ordered {
-        kept.insert(span);
-        match check(&kept) {
-            Ok(exact) => best = exact,
-            Err(_) => {
-                kept.remove(&span);
-            }
+    let mut kept = KeyedCollectors::default();
+    for single in selected.singles() {
+        let mut attempt = kept.clone();
+        attempt.extend(single);
+        if let Ok(exact) = check(&attempt) {
+            best = exact;
+            kept = attempt;
         }
     }
     Ok(best)

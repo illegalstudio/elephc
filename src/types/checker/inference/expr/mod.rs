@@ -110,6 +110,7 @@ impl Checker {
             | ExprKind::Yield { .. }
             | ExprKind::YieldFrom(_)
             | ExprKind::MagicConstant(_) => {
+                self.observe_keyed_method_call(expr, env);
                 let result = self.infer_call_or_object_expr_type(expr, env);
                 self.observe_callable_value_call(expr, env);
                 result

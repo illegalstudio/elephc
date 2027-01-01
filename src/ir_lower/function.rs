@@ -387,8 +387,21 @@ pub(crate) fn lower_class_method(
         is_synthetic: ftp_implementation,
         by_ref_return: signature.by_ref_return,
         is_null_return: is_null_only_return_type(return_type),
+        boxes_variadic_collector: check_result.exact_collector_methods
+            .contains(&(class_name.to_string(), crate::names::php_symbol_key(method_name))),
         ..FunctionFlags::default()
     };
+    let boxed_elements = crate::types::signatures::variadic_param_index(&signature)
+        .is_some_and(|index| !signature.ref_params.get(index).copied().unwrap_or(false)
+            && signature.params[index].1 == crate::types::signatures::descriptor_variadic_container());
+    let source_class = module.class_infos.get(class_name).is_some_and(|class| !class.is_internal);
+    if boxed_elements && source_class {
+        // Callers fill an `array<mixed>` unconverted, so the declared scalar applies on entry.
+        function.closure_variadic_element =
+            crate::types::signatures::variadic_source_element_type_expr(&signature)
+                .map(crate::ir_lower::context::type_expr_to_php_type)
+                .filter(crate::ir_lower::expr::enum_argument_guards::is_declared_scalar_element);
+    }
     function.source_signature = Some(source_signature(&name, &signature));
     function.signature = Some(eir_runtime_metadata_signature(&signature));
     let mut env = env_from_signature(&signature, web);
