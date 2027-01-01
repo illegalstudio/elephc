@@ -299,6 +299,18 @@ fn guard_variadic(ctx: &mut LoweringContext<'_, '_>, name: &str, first: usize, t
     }, span));
 }
 
+/// Returns the declared type of by-reference parameter `index` when its cell is boxed `mixed`
+/// storage that entry has to check or convert. Object hints keep their own nominal guard.
+pub(super) fn boxed_reference_hint(
+    signature: &crate::types::FunctionSig, index: usize,
+) -> Option<PhpType> {
+    let by_ref = signature.ref_params.get(index).copied().unwrap_or(false);
+    let hint = signature.param_type_exprs.get(index)?.as_ref()?;
+    (by_ref && signature.params.get(index)?.1 == PhpType::Mixed)
+        .then(|| crate::ir_lower::context::type_expr_to_php_type(hint))
+        .filter(crate::ir_lower::expr::boxed_reference_hint_needs_entry_guard)
+}
+
 /// Selects generators that need an eager validator before constructing their lazy coroutine.
 pub(super) fn needs_parameter_guards(
     signature: &crate::types::FunctionSig,
@@ -320,6 +332,7 @@ pub(super) fn needs_parameter_guards(
             || matches!(&declared, PhpType::Array(element) if element.declares_callable());
         object_reference_guard
             || callable_guard
+            || boxed_reference_hint(signature, index).is_some()
             || crate::types::builtin_classes::native_object_sink_needs_null_guard(&declared, classes, interfaces)
             || (has_relative_class(&declared)
                 && classes.keys().any(|class| crate::types::builtin_classes::has_native_dimensions(class, classes)))

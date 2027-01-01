@@ -220,6 +220,7 @@ impl Checker {
         let return_facts = crate::optimize::ReturnBoundaryFacts::new(decl.return_type.as_ref(),
             decl.params.iter().zip(&decl.param_types).map(|(name, hint)| (name.as_str(), hint.as_ref())), &decl.body);
         let body_check_result = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(
+            decl.span,
             ref_param_names,
             param_names,
             pre_bound_own_storage,
@@ -347,7 +348,7 @@ impl Checker {
             {
                 inferred_specific_array_type_from_infos(&all_return_infos).unwrap()
             } else {
-                declared_ret
+                boxed_hash_return_storage(declared_ret, &all_return_infos)
             };
         } else if let Some(inferred) = Self::fold_inferred_returns(&all_return_infos) {
             return_type = inferred;
@@ -543,6 +544,30 @@ fn inferred_specific_array_type_from_infos(
         }
     }
     specific.or(empty_array)
+}
+
+/// Returns the storage of a declared `array<K, V>` return when a returned hash took a reference
+/// entry.
+///
+/// Such a hash still holds `V` values, so the declaration accepts it, but it holds them boxed.
+/// Callers read the result by this type, and lowering boxes the hashes of the other returns.
+fn boxed_hash_return_storage(
+    declared: PhpType,
+    return_types: &[super::super::returns::ReturnInfo],
+) -> PhpType {
+    let PhpType::AssocArray { key, value } = &declared else {
+        return declared;
+    };
+    let boxed = return_types.iter().find_map(|return_info| match &return_info.ty {
+        PhpType::AssocArray { value: returned, .. } if returned != value => {
+            PhpType::join_boxed_scalars(value, returned)
+        }
+        _ => None,
+    });
+    match boxed {
+        Some(boxed) => PhpType::AssocArray { key: key.clone(), value: Box::new(boxed) },
+        None => declared,
+    }
 }
 
 /// Returns true when a function return type is a homogeneous array of callables.

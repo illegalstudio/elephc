@@ -17,7 +17,9 @@
 use crate::codegen::abi;
 use crate::codegen::context::FunctionContext;
 use crate::codegen::{CodegenIrError, Result};
-use crate::ir::{LocalSlotId, Op, Ownership, ValueDef, ValueId};
+use crate::ir::{
+    local_load_coercion_owns_result, Immediate, LocalSlotId, Op, Ownership, ValueDef, ValueId,
+};
 use crate::types::PhpType;
 
 pub(super) use crate::codegen_support::abi::{
@@ -123,6 +125,16 @@ pub(super) fn classify_return_value(
                 .instruction(inst)
                 .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst.as_raw()))?;
             match instruction.op {
+                // Reading a container out of a boxed slot retains it, so the load owns its result.
+                Op::LoadLocal if !is_string => {
+                    let Some(Immediate::LocalSlot(slot)) = instruction.immediate else {
+                        return Err(CodegenIrError::invalid_module("load_local missing local slot"));
+                    };
+                    Ok(ReturnOwnershipStatus::Static(local_load_coercion_owns_result(
+                        &ctx.local_php_type(slot)?,
+                        &metadata.php_type,
+                    )))
+                }
                 Op::LoadLocal
                 | Op::LoadRefCell
                 | Op::LoadGlobal

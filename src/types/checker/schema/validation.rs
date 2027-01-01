@@ -43,6 +43,7 @@ pub(crate) fn build_method_sig(
                     type_ann,
                     method.span,
                     &format!("Method parameter ${}", n),
+                    n,
                     *is_ref,
                 )?,
                 None if *is_ref => PhpType::Mixed,

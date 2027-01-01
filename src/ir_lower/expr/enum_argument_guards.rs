@@ -4,7 +4,8 @@
 //! Called from:
 //! - Enum interface call rejection and runtime unpack materialization.
 //! - Function, method and closure entry, for by-reference parameters of a union of `null`,
-//!   arrays and objects ([`guard_reference_parameter_entry`]).
+//!   arrays and objects, and for typed ones the checker gave a boxed cell
+//!   ([`guard_reference_parameter_entry`]).
 //!
 //! Key details:
 //! - Callers stage every source expression before checking parameter-order constraints.
@@ -296,6 +297,17 @@ pub(crate) fn reference_parameter_needs_entry_guard(ty: &PhpType) -> bool {
     }))
 }
 
+/// Whether a by-reference parameter declared `declared`, whose storage is a boxed `mixed` cell,
+/// is checked at callee entry. A scalar is also converted in place, so the caller's variable
+/// holds the converted value, as in PHP.
+pub(crate) fn boxed_reference_hint_needs_entry_guard(declared: &PhpType) -> bool {
+    scalar_element_member(declared).is_some()
+        || matches!(
+            declared,
+            PhpType::False | PhpType::Iterable | PhpType::Array(_) | PhpType::AssocArray { .. }
+        )
+}
+
 /// Checks every element a `callable ...$name` variadic (or `?callable ...$name`, `callable|false
 /// ...$name`) collected, on entry to the callee, raising php's `f(): Argument #N must be of type
 /// T, U given` `TypeError` for the first element the declared element type does not accept.
@@ -370,57 +382,101 @@ pub(crate) fn bind_declared_scalar_variadic_entry(
             Op::ReleaseLocalSlot.default_effects(), Some(span));
         return;
     }
-    // PHP reports a conversion's deprecation at the parameter's declaration.
-    let declared_at = super::scalar_param_guards::param_decl_site(function, first_position - 1)
-        .unwrap_or(span);
     check_variadic_elements(ctx, function, first_position, name, element_type, |element, key| {
-        let accepted = if crate::source::current_strict_types() {
-            crate::types::param_binding::runtime_strict_param_acceptance(element_type, element)
-        } else {
-            accepts_type(element_type, element, span)
-        };
-        let cast = |target| ExprKind::Cast { target, expr: Box::new(element.clone()) };
-        let (exact, converted) = match scalar {
-            // The walk marks its element local, so that cast raises the precision deprecation.
-            // It takes only the floats and float strings; `|` converts everything else.
-            PhpType::Int => {
-                let plain = ExprKind::BinaryOp {
-                    left: Box::new(element.clone()),
-                    op: BinOp::BitOr,
-                    right: Box::new(Expr::new(ExprKind::IntLiteral(0), span)),
-                };
-                let converted = crate::types::param_binding::runtime_int_binding_needs_diagnostics(
-                    element_type, element,
-                ).map_or(plain.clone(), |lossy| ExprKind::Ternary {
-                    condition: Box::new(lossy),
-                    then_expr: Box::new(Expr::new(cast(CastType::Int), declared_at)),
-                    else_expr: Box::new(Expr::new(plain, span)),
-                });
-                ("is_int", converted)
-            }
-            PhpType::Float => ("is_float", cast(CastType::Float)),
-            PhpType::Str => ("is_string", cast(CastType::String)),
-            _ => ("is_bool", cast(CastType::Bool)),
-        };
-        let either = |left, right| Expr::new(ExprKind::BinaryOp {
-            left: Box::new(left), op: BinOp::Or, right: Box::new(right),
-        }, span);
-        let mut keep = predicate(exact, element, span);
-        if matches!(element_type, PhpType::Union(_)) {
-            keep = either(keep, predicate("is_null", element, span));
-        }
+        let binding = scalar_binding(function, first_position, element_type, scalar, element);
         let store = Stmt::new(StmtKind::If {
-            condition: Expr::new(ExprKind::Not(Box::new(keep.clone())), span),
+            condition: Expr::new(ExprKind::Not(Box::new(binding.exact)), span),
             then_body: vec![Stmt::new(StmtKind::ArrayAssign {
                 array: name.to_string(),
                 index: key.clone(),
-                value: Expr::new(converted, declared_at),
+                value: binding.converted,
             }, span)],
             elseif_clauses: Vec::new(),
             else_body: None,
         }, span);
-        (accepted.map_or(keep.clone(), |accepted| either(keep, accepted)), Some(store))
+        (binding.accepted, Some(store))
     });
+}
+
+/// How PHP binds a runtime value to a parameter declared as one scalar, alone or beside `null`.
+struct ScalarBinding {
+    /// Whether the value already has the declared type and stays as it is.
+    exact: Expr,
+    /// Whether PHP accepts the value at all; the declaring file decides if `strict_types` applies.
+    accepted: Expr,
+    /// The value converted to the scalar, for an accepted value that is not exact.
+    converted: Expr,
+}
+
+/// Builds the binding of `value`, a local, to parameter `position` of `function`.
+///
+/// `converted` raises the precision deprecation only while `implicit_int_local` names the local.
+fn scalar_binding(
+    function: &str, position: usize, declared: &PhpType, scalar: &PhpType, value: &Expr,
+) -> ScalarBinding {
+    let span = Span::synthetic();
+    // PHP reports a conversion's deprecation at the parameter's declaration.
+    let declared_at = super::scalar_param_guards::param_decl_site(function, position - 1)
+        .unwrap_or(span);
+    let accepted = if crate::source::current_strict_types() {
+        crate::types::param_binding::runtime_strict_param_acceptance(declared, value)
+    } else {
+        accepts_type(declared, value, span)
+    };
+    let cast = |target| ExprKind::Cast { target, expr: Box::new(value.clone()) };
+    let (exact, converted) = match scalar {
+        // The cast takes only the floats and float strings; `|` converts everything else.
+        PhpType::Int => {
+            let plain = ExprKind::BinaryOp {
+                left: Box::new(value.clone()),
+                op: BinOp::BitOr,
+                right: Box::new(Expr::new(ExprKind::IntLiteral(0), span)),
+            };
+            let converted = crate::types::param_binding::runtime_int_binding_needs_diagnostics(
+                declared, value,
+            ).map_or(plain.clone(), |lossy| ExprKind::Ternary {
+                condition: Box::new(lossy),
+                then_expr: Box::new(Expr::new(cast(CastType::Int), declared_at)),
+                else_expr: Box::new(Expr::new(plain, span)),
+            });
+            ("is_int", converted)
+        }
+        PhpType::Float => ("is_float", cast(CastType::Float)),
+        PhpType::Str => ("is_string", cast(CastType::String)),
+        _ => ("is_bool", cast(CastType::Bool)),
+    };
+    let either = |left, right| Expr::new(ExprKind::BinaryOp {
+        left: Box::new(left), op: BinOp::Or, right: Box::new(right),
+    }, span);
+    let mut exact = predicate(exact, value, span);
+    if matches!(declared, PhpType::Union(_)) {
+        exact = either(exact, predicate("is_null", value, span));
+    }
+    ScalarBinding {
+        accepted: accepted.map_or(exact.clone(), |accepted| either(exact.clone(), accepted)),
+        exact,
+        converted: Expr::new(converted, declared_at),
+    }
+}
+
+/// Converts by-reference parameter `name`, a boxed cell declared as the scalar `ty`, in place.
+fn bind_declared_scalar_reference(
+    ctx: &mut LoweringContext<'_, '_>, function: &str, position: usize, name: &str,
+    ty: &PhpType, scalar: &PhpType,
+) {
+    let span = Span::synthetic();
+    let variable = Expr::new(ExprKind::Variable(name.to_string()), span);
+    let binding = scalar_binding(function, position, ty, scalar, &variable);
+    let accepted = lower_expr(ctx, &binding.accepted);
+    throw_unless_reference_accepted(ctx, accepted, function, position, name, &variable, ty, "");
+    let outer_implicit_int = ctx.implicit_int_local.replace(name.to_string());
+    crate::ir_lower::stmt::lower_stmt(ctx, &Stmt::new(StmtKind::If {
+        condition: Expr::new(ExprKind::Not(Box::new(binding.exact)), span),
+        then_body: vec![Stmt::assign(name, binding.converted)],
+        elseif_clauses: Vec::new(),
+        else_body: None,
+    }, span));
+    ctx.implicit_int_local = outer_implicit_int;
 }
 
 /// Walks a variadic collector on entry, raising PHP's `f(): Argument #N must be of type T, U
@@ -569,9 +625,10 @@ fn release_checked_copy(ctx: &mut LoweringContext<'_, '_>, temp: &str, span: Spa
         Op::UnsetLocal.default_effects(), Some(span));
 }
 
-/// Checks a by-reference parameter's value against its declared union on entry to the callee,
+/// Checks a by-reference parameter's value against its declared type on entry to the callee,
 /// after every argument was evaluated (php's `RECV` order), raising php's
 /// `f(): Argument #N ($name) must be of type T, U given` `TypeError` for anything else.
+/// A declared scalar converts the values PHP coerces, in the caller's variable.
 pub(crate) fn guard_reference_parameter_entry(
     ctx: &mut LoweringContext<'_, '_>,
     function: &str,
@@ -579,6 +636,10 @@ pub(crate) fn guard_reference_parameter_entry(
     name: &str,
     ty: &PhpType,
 ) {
+    if let Some(scalar) = scalar_element_member(ty) {
+        bind_declared_scalar_reference(ctx, function, position, name, ty, scalar);
+        return;
+    }
     guard_reference_argument_value(ctx, function, position, name, name, ty, "");
 }
 
@@ -600,6 +661,17 @@ pub(crate) fn guard_reference_argument_value(
     let variable = Expr::new(ExprKind::Variable(local.to_string()), span);
     let Some(accepted) = accepts_type(ty, &variable, span) else { return; };
     let accepted = lower_expr(ctx, &accepted);
+    throw_unless_reference_accepted(ctx, accepted, function, position, name, &variable, ty, suffix);
+}
+
+/// Continues when `accepted` holds and throws the `TypeError` of
+/// [`guard_reference_argument_value`] for the value of `variable` otherwise.
+#[allow(clippy::too_many_arguments)]
+fn throw_unless_reference_accepted(
+    ctx: &mut LoweringContext<'_, '_>, accepted: LoweredValue, function: &str, position: usize,
+    name: &str, variable: &Expr, ty: &PhpType, suffix: &str,
+) {
+    let span = Span::synthetic();
     let ok = ctx.builder.create_named_block("ref.param.type.ok", Vec::new());
     let bad = ctx.builder.create_named_block("ref.param.type.bad", Vec::new());
     ctx.builder.terminate(Terminator::CondBr {
@@ -612,7 +684,7 @@ pub(crate) fn guard_reference_argument_value(
         "{function}(): Argument #{position} (${name}) must be of type {}, ",
         diagnostic_type(ty)
     ));
-    let message = concat(prefix, concat(runtime_debug_type(&variable, span),
+    let message = concat(prefix, concat(runtime_debug_type(variable, span),
         literal(format!(" given{suffix}")), span), span);
     throw_message(ctx, "TypeError", message, span);
     ctx.builder.position_at_end(ok);

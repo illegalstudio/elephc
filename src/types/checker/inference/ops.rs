@@ -620,6 +620,7 @@ impl Checker {
         let return_facts = crate::optimize::ReturnBoundaryFacts::new(return_type.as_ref(),
             params.iter().map(|(name, hint, ..)| (name.as_str(), hint.as_ref())), body);
         let body_result = crate::optimize::with_return_boundary_facts(Some(&return_facts), || self.with_local_storage_context(
+            expr.span,
             closure_ref_params,
             closure_param_names,
             pre_bound_own_storage,
@@ -629,6 +630,12 @@ impl Checker {
                     .filter(|(_, annotation, _, _)| annotation.is_none())
                     .map(|(name, _, _, _)| name.clone()));
                 checker.ref_assign_aliased_locals.extend(ref_assign_captures);
+                // `pre_bound_own_storage` has no entry for a parameter the enclosing scope does
+                // not also name.
+                checker.raw_ref_params.extend(params.iter()
+                    .filter(|(_, _, _, by_ref)| *by_ref)
+                    .filter_map(|(name, ..)| Some((name.clone(), closure_sig.env.get(name)?.clone())))
+                    .filter(|(_, ty)| ty.codegen_repr() != PhpType::Mixed));
                 checker.seed_parameter_value_proofs(&closure_sig.env);
                 for stmt in body {
                     checker.check_stmt(stmt, &mut closure_sig.env)?;

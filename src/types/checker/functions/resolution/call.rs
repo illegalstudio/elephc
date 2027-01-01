@@ -422,6 +422,7 @@ impl Checker {
                             type_ann,
                             decl.span,
                             &format!("Function '{}' parameter ${}", name, decl.params[i]),
+                            &decl.params[i],
                             decl.ref_params.get(i).copied().unwrap_or(false),
                         )?;
                         // The fileinfo prelude widens its ABI slot so its body can raise PHP's
@@ -543,6 +544,7 @@ impl Checker {
                             annotation,
                             decl.span,
                             &format!("Function '{}' parameter ${}", name, param_name),
+                            param_name,
                             decl.ref_params.get(arg_idx).copied().unwrap_or(false),
                         )
                     })
@@ -796,6 +798,7 @@ impl Checker {
                         type_ann,
                         decl.span,
                         &format!("Function '{}' parameter ${}", name, decl.params[i]),
+                        &decl.params[i],
                         by_ref,
                     )?;
                     let default_ty = if deferred_scope_error {

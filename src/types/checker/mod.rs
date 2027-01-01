@@ -15,6 +15,7 @@ pub(crate) mod core_attributes;
 mod builtin_iterators;
 mod builtin_json;
 mod builtin_spl_classes;
+mod boxed_ref_params;
 pub(crate) mod builtin_class_gate;
 pub(crate) mod builtin_directory;
 mod builtin_spl_exceptions;
@@ -430,6 +431,21 @@ pub(crate) struct Checker {
     /// so it cannot distinguish external storage from a frame-owned alias. This subset follows
     /// the incoming binding until `unset()` detaches the local name from the external cell.
     pub active_external_ref_bindings: HashSet<String>,
+    /// By-reference parameters of the body being checked whose cell holds an unboxed payload
+    /// (`int &$x`), as opposed to a boxed `mixed` one, with that payload's type.
+    ///
+    /// Such a cell cannot become an array's reference entry. A packed array of the same payload
+    /// keeps its storage; any other bind makes the parameter boxed (`boxed_ref_params`).
+    pub raw_ref_params: HashMap<String, PhpType>,
+    /// Locals bound by `$local = &$param` to one of `raw_ref_params`, with the parameter's name.
+    pub raw_ref_param_aliases: HashMap<String, String>,
+    /// Span of the function, method or closure whose body is being checked.
+    pub current_callable_span: Span,
+    /// Typed by-reference parameters that take a boxed cell. Installed before the walk by
+    /// `driver::check_types_to_guard_fixpoint`.
+    pub(crate) boxed_ref_params: HashSet<boxed_ref_params::RefParamSite>,
+    /// Unboxed by-reference parameters this walk found to need a boxed cell.
+    pub(crate) required_boxed_ref_params: HashSet<boxed_ref_params::RefParamSite>,
     /// Names introduced via `global` declarations in the current local scope.
     pub active_globals: HashSet<String>,
     /// Names ANY function-like body in the program declares `global`, collected once before the
@@ -938,9 +954,9 @@ pub(crate) struct Checker {
     /// Locals of the body being checked that receive `$local[$key] = &$source` ANYWHERE in it.
     ///
     /// Recorded by `mixed_storage_scan::run_mixed_storage_scan` before the body's first statement
-    /// is checked. Binding an entry by reference makes lowering box every value of a hash, while
-    /// the checked type keeps the source's value type, so a spread of such a hash keeps PHP's
-    /// boxed `iterable` variadic tail instead of specializing it from that type. Per-body, like
+    /// is checked. Binding an entry by reference makes lowering box every value of a hash, so a
+    /// spread of such a hash keeps PHP's boxed `iterable` variadic tail instead of specializing it
+    /// from the scalar the checker still proves (`PhpType::reference_bound_value`). Per-body, like
     /// every other field in [`SavedLocalBindingScope`].
     pub reference_entry_locals: HashSet<String>,
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT
@@ -1995,6 +2011,7 @@ fn check_types_on_compiler_stack(
         closure_generator_spans: checker.closure_generator_spans,
         closure_param_hints: checker.closure_param_hints,
         keyed_variadic_closures: checker.keyed_variadic_closures,
+        boxed_ref_params: checker.boxed_ref_params,
         array_push_property_plans: checker.array_push_property_plans,
         member_receiver_types: checker.member_receiver_types,
         array_append_element_types: checker.array_append_element_types,

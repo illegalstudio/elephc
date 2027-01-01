@@ -77,6 +77,7 @@ impl Checker {
                         type_ann,
                         span,
                         &format!("Closure parameter ${}", name),
+                        name,
                         *is_ref,
                     )?;
                     // A synthesized lexical-scope Error has no value to compare with
