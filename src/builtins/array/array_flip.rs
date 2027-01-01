@@ -46,6 +46,10 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     if boxed_value_may_hold_array(&ty) {
         return Ok(PhpType::php_array());
     }
+    // A list of boxed values flips through the same boxed lowering.
+    if matches!(&ty, PhpType::Array(element) if element.codegen_repr() == PhpType::Mixed) {
+        return Ok(PhpType::php_array());
+    }
     match ty {
         PhpType::Array(elem_ty) => Ok(PhpType::AssocArray {
             key: Box::new(array_key_type_from_value_type(*elem_ty)),

@@ -38,6 +38,11 @@ $words = ["banana", "apple", "fig", "cherry"];
 usort($words, fn($a, $b) => strlen($a) <=> strlen($b));
 echo "Sorted words: " . implode(", ", $words) . "\n";
 
+// uksort: the comparator receives each key as it is, a string or an integer
+$stock = ["pears" => 4, "apples" => 7, 12 => 1];
+uksort($stock, fn($a, $b) => strcmp((string) $a, (string) $b));
+echo "Stock keys: " . implode(", ", array_keys($stock)) . "\n";
+
 // array_reduce over a string array: the callback folds strings into an int accumulator
 echo "Total word length: " . array_reduce($words, fn($carry, $word) => $carry + strlen($word), 0) . "\n";
 

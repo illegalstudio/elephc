@@ -767,11 +767,16 @@ because each resolves the cycle through its own sort algorithm.
 hash. `natsort()` and `natcasesort()` do the same when the values are integers. Natural order
 compares the decimal spelling, so non-negative integers come out in numeric order and negative
 integers sort before them by magnitude: `[-2, -10, -1, 3]` orders as `-1, -2, -10, 3`. A
-string-valued associative array still reports a clear unsupported-feature error for those four
-sorts. `uksort()` over string keys does too: the comparator receives each key as a string, which
-the hash user-sort ABI does not pass yet. A hash whose keys mix integers and strings (such as
-`['b' => 1, 5 => 2]`) has `mixed` keys, so `uksort()` hands its comparator each key as a `mixed`
-value: an integer key arrives as an `int` and a string key as a `string`, as in PHP.
+string-valued associative array still reports a clear unsupported-feature error for `uasort()`,
+`natsort()` and `natcasesort()`. `uksort()` hands its comparator each key as PHP does, an integer
+key as an `int` and a string key as a `string`, also in a hash whose keys mix both or are only
+known at run time. `uasort()` does the same for the values of a hash that holds values of
+different types.
+
+The comparator of `usort()`, `uasort()` and `uksort()` can be a method (`[$object, 'method']`,
+`['Class', 'method']`, `$object->method(...)`) whatever the operands are. One that returns a `bool`
+raises PHP's deprecation once per sort call. Because `false` cannot tell "less" from "equal", the
+sort then calls the comparator again with the operands swapped, so the result matches PHP's.
 
 The type checker decides where a packed list becomes an int-keyed hash, and the compiled code
 converts it at exactly that call, so every later use of the variable reads the hash. The list

@@ -44,6 +44,15 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
                             .unwrap_or_else(conservative_call_effect)
                     })
                     .fold(Effect::PURE, |effect, callback| effect.combine(callback));
+                let callback_effect = if is_user_sort(def.name)
+                    && !args.get(1).is_some_and(comparator_never_returns_bool)
+                {
+                    // A `bool` answer raises a deprecation, which a user handler may turn into
+                    // an exception.
+                    callback_effect.with_side_effects().with_may_throw()
+                } else {
+                    callback_effect
+                };
                 let mut intrinsic = Effect::from_eir(intrinsic_effects);
                 // `array_map()` throws only when a source array arrives boxed (`mixed`/union)
                 // and the lowering's array guard rejects it. Literal sources cannot reach that
@@ -72,6 +81,32 @@ pub(in crate::optimize) fn function_call_effect(name: &str, args: &[Expr]) -> Ef
     } else {
         effect
     }
+}
+
+/// Returns whether a builtin deprecates comparators that answer with a `bool`.
+fn is_user_sort(name: &str) -> bool {
+    ["usort", "uasort", "uksort"].iter().any(|sort| name.eq_ignore_ascii_case(sort))
+}
+
+/// Returns whether a comparator's own text rules out a `bool` answer.
+///
+/// Only a closure literal is readable here, through its declared return type or a body that is
+/// one `return` of an operator that always gives a number. Anything else may return a `bool`.
+fn comparator_never_returns_bool(callback: &Expr) -> bool {
+    let ExprKind::Closure { return_type, body, .. } = &callback.kind else {
+        return false;
+    };
+    if let Some(declared) = return_type {
+        return matches!(declared, TypeExpr::Int | TypeExpr::Float | TypeExpr::Str);
+    }
+    let [Stmt { kind: StmtKind::Return(Some(answer)), .. }] = body.as_slice() else {
+        return false;
+    };
+    matches!(
+        &answer.kind,
+        ExprKind::IntLiteral(_)
+            | ExprKind::BinaryOp { op: BinOp::Spaceship | BinOp::Sub | BinOp::Mul, .. }
+    )
 }
 
 /// Returns whether binding a builtin's runtime values to the callback's parameters can throw.
