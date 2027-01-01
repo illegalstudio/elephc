@@ -97,6 +97,11 @@ The ext/posix helpers below are served by the same bridge, on the same targets:
   descriptor or a stream resource is a terminal. A descriptor outside
   `0..2147483647` emits PHP's warning and returns `false`; a closed stream throws
   PHP's `TypeError`.
+- `posix_pathconf(string $path, int $name): int|false` and
+  `posix_fpathconf(int|resource $file_descriptor, int $name): int|false` query
+  filesystem limits such as `POSIX_PC_NAME_MAX`. The `POSIX_PC_*` selector values
+  come from the target OS. An indeterminate limit returns `-1`. An OS error
+  returns `false` and records the POSIX errno.
 - `posix_geteuid(): int` and `posix_getpgrp(): int` return the effective user
   id and the process group id of the calling process.
 - `posix_getpid(): int` returns the process id of the calling process. The id

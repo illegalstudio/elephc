@@ -136,6 +136,8 @@ pub struct RuntimeFeatures {
     /// the mbstring bridge. Selects `__rt_mb_case_utf8`, `__rt_mb_stripos_utf8` and the
     /// Unicode case tables they read, about 58 KiB of data.
     pub mb_case: bool,
+    /// True when lowered PHP calls either POSIX filesystem configuration function.
+    pub posix_pathconf: bool,
 }
 
 impl RuntimeFeatures {
@@ -179,6 +181,7 @@ impl RuntimeFeatures {
             | ((self.pgsql_legacy_resources as u64) << 21)
             | ((self.ffi as u64) << 22)
             | ((self.mb_case as u64) << 23)
+            | ((self.posix_pathconf as u64) << 24)
     }
 
     /// Returns an empty feature set for programs that need only the base runtime.
@@ -208,6 +211,7 @@ impl RuntimeFeatures {
             user_stream_wrapper: false,
             ffi: false,
             mb_case: false,
+            posix_pathconf: false,
         }
     }
 
@@ -239,6 +243,7 @@ impl RuntimeFeatures {
             user_stream_wrapper: true,
             ffi: true,
             mb_case: true,
+            posix_pathconf: true,
         }
     }
 }
@@ -310,6 +315,10 @@ pub fn link_requirements_for_runtime_features(features: RuntimeFeatures) -> Vec<
         for library in crate::builtins::registry::eval_runtime_bridge_libraries() {
             requirements.push(LinkRequirement::Bridge(library));
         }
+    }
+    if features.posix_pathconf && !features.eval_bridge {
+        // Magician already carries PCNTL for its own POSIX adapters.
+        requirements.push(LinkRequirement::Bridge("elephc_pcntl"));
     }
     if features.native_reference_validation {
         requirements.push(LinkRequirement::Bridge("elephc_reference"));

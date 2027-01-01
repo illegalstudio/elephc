@@ -1070,6 +1070,10 @@ pub enum RuntimeFnId {
     /// `getrusage()`: the resource usage of the process or of its terminated children, boxed
     /// as php-src's seventeen-entry array, or `false`.
     Getrusage,
+    /// Queries a POSIX filesystem limit by path.
+    PosixPathconf,
+    /// Queries a POSIX filesystem limit by descriptor.
+    PosixFpathconf,
     /// `sys_getloadavg()`: the three load averages as a boxed list of floats, or `false`.
     SysGetloadavg,
     /// `nl_langinfo()`: a boxed copy of libc's answer for one item, or `false` (after PHP's
@@ -1718,6 +1722,16 @@ impl RuntimeFnId {
                     *type_expr = None;
                 }
             }
+            // The filesystem queries bind both operands using the caller's strictness.
+            RuntimeFnId::PosixPathconf | RuntimeFnId::PosixFpathconf => {
+                sig.return_type = PhpType::Mixed;
+                for index in 0..2 {
+                    set_callable_param_type(sig, index, PhpType::Mixed);
+                    if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
+                        *type_expr = None;
+                    }
+                }
+            }
             // `getrusage()` binds `$mode` the same way, and it and `sys_getloadavg()` box their
             // `array|false`.
             RuntimeFnId::Getrusage => {
@@ -1785,6 +1799,8 @@ impl RuntimeFnId {
             self,
             RuntimeFnId::SetTimeLimit
                 | RuntimeFnId::Getrusage
+                | RuntimeFnId::PosixPathconf
+                | RuntimeFnId::PosixFpathconf
                 | RuntimeFnId::NlLanginfo
                 | RuntimeFnId::TimeNanosleep
                 | RuntimeFnId::TimeSleepUntil
@@ -1826,6 +1842,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::TimeSleepUntil
                 | RuntimeFnId::Chroot
                 | RuntimeFnId::CliSetProcessTitle
+                | RuntimeFnId::PosixPathconf
+                | RuntimeFnId::PosixFpathconf
                 | RuntimeFnId::Dir
                 | RuntimeFnId::Openlog
                 | RuntimeFnId::Syslog
@@ -2514,6 +2532,14 @@ impl RuntimeFnId {
                     | crate::ir::Effects::MAY_WARN.bits()
                     | crate::ir::Effects::MAY_THROW.bits(),
             ),
+            RuntimeFnId::PosixPathconf | RuntimeFnId::PosixFpathconf => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_FS.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::MAY_WARN.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
+            ),
             RuntimeFnId::SysGetloadavg => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_PROCESS.bits()
                     | crate::ir::Effects::READS_FS.bits()
@@ -2949,7 +2975,9 @@ impl RuntimeFnId {
             | RuntimeFnId::ShowSource
             | RuntimeFnId::PhpStripWhitespace => MonitoringPolicy::GenericTiming,
             // The browscap table is in memory: the file was read at startup.
-            RuntimeFnId::GetBrowser => MonitoringPolicy::GenericTiming,
+            RuntimeFnId::GetBrowser
+            | RuntimeFnId::PosixPathconf
+            | RuntimeFnId::PosixFpathconf => MonitoringPolicy::GenericTiming,
             RuntimeFnId::MbSendMail => MonitoringPolicy::Io {
                 kind: IoKind::Network,
                 wait: WaitPolicy::Measured,
@@ -3135,6 +3163,11 @@ impl RuntimeFnId {
         }
     }
 
+    /// Returns whether the operation accesses the POSIX filesystem configuration bridge.
+    pub const fn uses_posix_pathconf(self) -> bool {
+        matches!(self, Self::PosixPathconf | Self::PosixFpathconf)
+    }
+
     /// Returns runtime and linker requirements declared by this typed operation.
     pub const fn requirements(
         self,
@@ -3147,6 +3180,9 @@ impl RuntimeFnId {
             ];
         }
         match self {
+            RuntimeFnId::PosixPathconf | RuntimeFnId::PosixFpathconf => {
+                &[BuiltinRequirement::Bridge("elephc_pcntl")]
+            }
             RuntimeFnId::BcAdd | RuntimeFnId::BcNumberAdd
             | RuntimeFnId::BcCeil | RuntimeFnId::BcNumberCeil | RuntimeFnId::BcNumberCreate
             | RuntimeFnId::BcComp | RuntimeFnId::BcNumberComp
@@ -3459,6 +3495,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::Getlastmod
                 | RuntimeFnId::GetCurrentUser
                 | RuntimeFnId::Getrusage
+                | RuntimeFnId::PosixPathconf
+                | RuntimeFnId::PosixFpathconf
                 | RuntimeFnId::SysGetloadavg
                 | RuntimeFnId::NlLanginfo
                 | RuntimeFnId::Localeconv
@@ -3558,6 +3596,8 @@ impl RuntimeFnId {
             // `int`), so a dynamically selected source of any type fits.
             RuntimeFnId::SetTimeLimit
             | RuntimeFnId::Getrusage
+            | RuntimeFnId::PosixPathconf
+            | RuntimeFnId::PosixFpathconf
             | RuntimeFnId::NlLanginfo
             | RuntimeFnId::TimeNanosleep
             | RuntimeFnId::TimeSleepUntil
@@ -4203,6 +4243,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::Getlastmod
                 | RuntimeFnId::GetCurrentUser
                 | RuntimeFnId::Getrusage
+                | RuntimeFnId::PosixPathconf
+                | RuntimeFnId::PosixFpathconf
                 | RuntimeFnId::SysGetloadavg
                 // `time_nanosleep()` boxes `true`, `false` or a newly built array.
                 | RuntimeFnId::TimeNanosleep
@@ -5239,6 +5281,8 @@ impl RuntimeFnId {
             RuntimeFnId::Getlastmod => "getlastmod",
             RuntimeFnId::GetCurrentUser => "get_current_user",
             RuntimeFnId::Getrusage => "getrusage",
+            RuntimeFnId::PosixPathconf => "posix_pathconf",
+            RuntimeFnId::PosixFpathconf => "posix_fpathconf",
             RuntimeFnId::SysGetloadavg => "sys_getloadavg",
             RuntimeFnId::NlLanginfo => "nl_langinfo",
             RuntimeFnId::Localeconv => "localeconv",

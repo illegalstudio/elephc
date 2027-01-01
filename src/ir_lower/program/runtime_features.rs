@@ -30,6 +30,7 @@ pub(in crate::ir_lower) fn include_lowered_runtime_features(module: &mut Module)
     module.required_runtime_features.object_clone |= features.object_clone;
     module.required_runtime_features.addcslashes |= features.addcslashes;
     module.required_runtime_features.user_stream_wrapper |= features.user_stream_wrapper;
+    module.required_runtime_features.posix_pathconf |= features.posix_pathconf;
     // The native case helpers serve only a program without the bridge: with it, the same
     // calls keep the bridge path, which honors settings the helpers do not read.
     module.required_runtime_features.mb_case = (module.required_runtime_features.mb_case
@@ -131,6 +132,9 @@ fn lowered_runtime_features_with(module: &Module, count_opcache_links: bool) -> 
             function,
             is_addcslashes_callable_name,
         );
+        features.posix_pathconf |= function_references_callable_runtime(
+            module, function, is_posix_pathconf_callable_name,
+        );
         if function_contains_eval_scope_state(function) {
             features.eval_scope = true;
         }
@@ -179,6 +183,7 @@ fn lowered_runtime_features_with(module: &Module, count_opcache_links: bool) -> 
                     }
                     if let Some(target) = typed_builtin_target(inst) {
                         features.regex |= target.uses_regex_runtime();
+                        features.posix_pathconf |= target.uses_posix_pathconf();
                         // A UTF-8 validation over a typed string never reaches the bridge, so it
                         // must not pull in the bridge's request lifecycle and codec catalog.
                         // Nor does UTF-8 case mapping, as long as the program starts with
@@ -608,6 +613,15 @@ fn function_references_callable_runtime(module: &Module, function: &Function, ac
 /// Returns whether a callable name resolves to the `addcslashes()` runtime helper.
 fn is_addcslashes_callable_name(name: &str) -> bool {
     crate::names::php_symbol_key(name.trim_start_matches('\\')) == "addcslashes"
+}
+
+/// Recognizes filesystem configuration callables by their typed target.
+fn is_posix_pathconf_callable_name(name: &str) -> bool {
+    crate::builtins::registry::lookup(name).is_some_and(|def| {
+        matches!(def.spec.semantics.runtime_functions,
+            crate::builtins::semantics::BuiltinRuntimeFunctions::One(target)
+                if target.uses_posix_pathconf())
+    })
 }
 
 /// Resolves a callable name through the semantic registry to its optional runtime family.

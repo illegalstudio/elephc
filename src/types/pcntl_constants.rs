@@ -14,11 +14,16 @@ pub(crate) fn pcntl_int_constants(target: Target) -> &'static [(&'static str, i6
     if target.is_ios() {
         return &[];
     }
-    match target.platform {
+    let constants = match target.platform {
         Platform::MacOS => elephc_pcntl::MACOS_PCNTL_INT_CONSTANTS,
         Platform::Linux => elephc_pcntl::LINUX_PCNTL_INT_CONSTANTS,
         Platform::Windows => panic!("Windows target is not yet supported (see issue #379)"),
+    };
+    if crate::codegen_support::compile_php_version().version_id() >= 80300 {
+        return constants;
     }
+    // The PHP 8.3 filesystem selectors are grouped at the start of both target tables.
+    &constants[constants.partition_point(|(name, _)| name.starts_with("POSIX_PC_"))..]
 }
 
 /// Reports whether `name` is a PCNTL constant on any supported target.

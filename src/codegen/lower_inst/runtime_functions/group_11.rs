@@ -167,6 +167,9 @@ pub(super) fn lower(
         RuntimeFnId::GetCurrentUser => Some({
             crate::codegen::lower_inst::builtins::process_info::lower_get_current_user(ctx, inst)
         }),
+        RuntimeFnId::PosixPathconf | RuntimeFnId::PosixFpathconf => Some({
+            crate::codegen::lower_inst::builtins::posix_pathconf::lower(ctx, inst, target)
+        }),
         RuntimeFnId::Getrusage => Some({
             crate::codegen::lower_inst::builtins::process_info::lower_getrusage(ctx, inst)
         }),

@@ -6615,6 +6615,8 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::StripTags
                         | crate::ir::RuntimeFnId::SetTimeLimit
                         | crate::ir::RuntimeFnId::Getrusage
+                        | crate::ir::RuntimeFnId::PosixPathconf
+                        | crate::ir::RuntimeFnId::PosixFpathconf
                         | crate::ir::RuntimeFnId::NlLanginfo
                         | crate::ir::RuntimeFnId::TimeNanosleep
                         | crate::ir::RuntimeFnId::TimeSleepUntil
