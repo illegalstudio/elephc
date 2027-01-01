@@ -326,10 +326,12 @@ src/codegen/runtime_callable_invoker.rs
 src/codegen/runtime_callable_invoker/defaults.rs
     emit_object_default values::mixed_transfer::emit_discard_owned_box values::mixed_transfer::emit_detach_owned_refcounted_payload values::mixed_transfer::emit_discard_owned_box values::mixed_transfer::emit_detach_owned_refcounted_payload values::mixed_transfer::emit_discard_owned_box values::mixed_transfer::emit_discard_owned_box
 src/codegen/web.rs
-    emit_static_local_reset abi::emit_drain_static_owner_with_release
-    emit_static_property_release abi::emit_drain_static_owner
-    emit_superglobal_reset abi::emit_drain_static_owner
-    emit_ordinary_global_reset abi::emit_drain_static_owner
+    emit_web_reset symbol_owners::emit_request_pass_limit symbol_owners::emit_forget_request_property
+    emit_web_roots_routine symbol_owners::emit_request_pass_limit
+    emit_static_local_reset abi::emit_request_owner
+    emit_static_property_release abi::emit_request_owner
+    emit_superglobal_reset abi::emit_request_owner
+    emit_ordinary_global_reset abi::emit_request_owner
 src/codegen/web/application/shutdown.rs
     emit_root_stabilization abi::emit_drain_static_owner_with_release abi::emit_drain_static_owner abi::emit_drain_static_owner
 src/codegen_support/runtime/arrays/array_column_ref.rs
@@ -1020,7 +1022,9 @@ src/codegen_support/runtime/exceptions/uncaught_report/eval_class_name.rs
 src/codegen_support/abi/symbols.rs
     emit_drain_static_owner emit_drain_static_owner_with_cleanup_proof
     emit_drain_static_owner_with_cleanup_proof emit_drain_static_owner_with_release
-    emit_drain_static_owner_with_release emit_drain_symbol_owner
+    emit_drain_static_owner_with_release emit_owner_release
+    emit_request_owner emit_owner_release
+    emit_owner_release emit_drain_symbol_owner
 
 src/codegen_support/runtime/system/syslog.rs
     emit_syslog_entry syslog_owners::emit_allocate_message syslog_owners::emit_release_frame_buffer

@@ -70,12 +70,29 @@ pub fn emit_promote(emitter: &mut impl Emitter) {
 
 /// Detaches one static owner before releasing either its raw box or its promoted cell.
 pub fn emit_release<E: Emitter>(emitter: &mut E, unbind_source: fn(&mut E)) {
+    use crate::symbol_owners::PublishedDestructor;
+    emit_binding_release(emitter, unbind_source, "__rt_reference_static_mixed_release", PublishedDestructor::Graph);
+}
+
+/// Emits the web-only entry with deferred retries for republished static bindings.
+pub fn emit_request_release<E: Emitter>(emitter: &mut E, unbind_source: fn(&mut E)) {
+    emit_binding_release(emitter, unbind_source, REQUEST_RELEASE, crate::symbol_owners::PublishedDestructor::RequestGraph);
+}
+
+/// Web sweeps must recheck the layout of any replacement on the next pass.
+pub const REQUEST_RELEASE: &str = "__rt_reference_static_mixed_release_request";
+
+/// Emits a layout-aware release for one shutdown policy.
+fn emit_binding_release<E: Emitter>(
+    emitter: &mut E, unbind_source: fn(&mut E), entry: &str,
+    destructor: crate::symbol_owners::PublishedDestructor,
+) {
     let result = abi::int_result_reg(emitter);
     let scratch = abi::secondary_scratch_reg(emitter);
-    let raw = "__rt_reference_static_mixed_release_raw";
-    let managed = "__rt_reference_static_mixed_release_managed";
-    let done = "__rt_reference_static_mixed_release_done";
-    emitter.label_global("__rt_reference_static_mixed_release");
+    let raw = &format!("{entry}_raw");
+    let managed = &format!("{entry}_managed");
+    let done = &format!("{entry}_done");
+    emitter.label_global(entry);
     abi::emit_frame_prologue(emitter, 48);
     abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter, 0), 8);
     abi::load_at_offset(emitter, scratch, 8);
@@ -87,8 +104,8 @@ pub fn emit_release<E: Emitter>(emitter: &mut E, unbind_source: fn(&mut E)) {
     branch_uninitialized(emitter, result, scratch, done);
     emit_drain_binding_owner(
         emitter,
-        "__rt_reference_static_mixed_release_raw_drain",
-        crate::symbol_owners::PublishedDestructor::Graph,
+        &format!("{raw}_drain"),
+        destructor,
         None,
         "__rt_decref_mixed",
     );
@@ -96,8 +113,8 @@ pub fn emit_release<E: Emitter>(emitter: &mut E, unbind_source: fn(&mut E)) {
     emitter.label(managed);
     emit_drain_binding_owner(
         emitter,
-        "__rt_reference_static_mixed_release_managed_drain",
-        crate::symbol_owners::PublishedDestructor::Graph,
+        &format!("{managed}_drain"),
+        destructor,
         Some(unbind_source),
         "__rt_reference_cell_release",
     );
@@ -132,11 +149,11 @@ fn emit_drain_binding_owner<E: Emitter>(
             match emitter.arch() {
                 Arch::AArch64 => {
                     emitter.instruction(&format!("cmp {previous}, {current}")); // preserve a replacement published by the destructor
-                    emitter.instruction(&format!("b.ne {changed}"));
+                    emitter.instruction(&format!("b.ne {changed}"));            // leave the replacement installed and retire the pin
                 }
                 Arch::X86_64 => {
                     emitter.instruction(&format!("cmp {previous}, {current}")); // preserve a replacement published by the destructor
-                    emitter.instruction(&format!("jne {changed}"));
+                    emitter.instruction(&format!("jne {changed}"));             // leave the replacement installed and retire the pin
                 }
             }
         },

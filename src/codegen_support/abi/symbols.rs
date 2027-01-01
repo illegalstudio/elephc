@@ -42,6 +42,22 @@ pub(crate) fn emit_drain_static_owner_with_release(
     emitter: &mut Emitter, symbol: &str, ty: &PhpType, label: &str, high_word: Option<i64>,
     cannot_call_php: bool, physical: Option<elephc_memoir::cleanup::NativeOwnerRelease>,
 ) {
+    emit_owner_release(emitter, symbol, ty, label, high_word, cannot_call_php, physical, false);
+}
+
+/// Retires one publication. The request-wide loop owns retries after PHP callbacks.
+pub(crate) fn emit_request_owner(
+    emitter: &mut Emitter, symbol: &str, ty: &PhpType, label: &str, high_word: Option<i64>,
+    physical: Option<elephc_memoir::cleanup::NativeOwnerRelease>,
+) {
+    emit_owner_release(emitter, symbol, ty, label, high_word, false, physical, true);
+}
+
+/// Selects the physical release and the scope that owns replacement retries.
+fn emit_owner_release(
+    emitter: &mut Emitter, symbol: &str, ty: &PhpType, label: &str, high_word: Option<i64>,
+    cannot_call_php: bool, physical: Option<elephc_memoir::cleanup::NativeOwnerRelease>, request: bool,
+) {
     use elephc_memoir::symbol_owners::{PublishedDestructor, emit_drain_symbol_owner};
     let cannot_call_php = cannot_call_php && !emitter.cdylib_boundary && !emitter.phpext_output;
     let release = if let Some(physical) = physical {
@@ -55,6 +71,8 @@ pub(crate) fn emit_drain_static_owner_with_release(
     };
     let destructor = if (physical.is_none() && *ty == PhpType::Str) || cannot_call_php {
         PublishedDestructor::None
+    } else if request {
+        PublishedDestructor::RequestGraph
     } else {
         PublishedDestructor::Graph
     };

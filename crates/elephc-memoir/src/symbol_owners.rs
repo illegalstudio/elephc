@@ -229,6 +229,8 @@ pub enum PublishedDestructor {
     None,
     /// The root owns a managed graph whose objects must run while the root stays visible.
     Graph,
+    /// The bounded request sweep revisits replacements, including changed physical layouts.
+    RequestGraph,
 }
 
 /// Drains one persistent root and all replacements published by its cleanup callbacks.
@@ -298,16 +300,24 @@ pub fn emit_drain_owner<E: Emitter>(
         abi::emit_pop_reg(emitter, result);
     }
     release(emitter);
-    abi::emit_jump(emitter, label);
-    emitter.label(&done);
-    clear(emitter);
+    if matches!(destructor, PublishedDestructor::RequestGraph) {
+        let next = format!("{label}_next");
+        abi::emit_jump(emitter, &next);
+        emitter.label(&done);
+        clear(emitter);
+        emitter.label(&next);
+    } else {
+        abi::emit_jump(emitter, label);
+        emitter.label(&done);
+        clear(emitter);
+    }
 }
 
 /// Repeats graph-wide protected destruction until callbacks add no unfinished reachable object.
 fn emit_published_destructor(
     emitter: &mut impl Emitter, destructor: PublishedDestructor, label: &str,
 ) {
-    debug_assert!(matches!(destructor, PublishedDestructor::Graph));
+    debug_assert!(!matches!(destructor, PublishedDestructor::None));
     let repeat = format!("{label}_destruct_graph");
     let result = abi::int_result_reg(emitter);
     let receiver = abi::int_arg_reg_name(emitter, 0);
@@ -316,4 +326,31 @@ fn emit_published_destructor(
     abi::emit_reg_move(emitter, receiver, result);
     abi::emit_call_label(emitter, "__rt_shutdown_destruct_graph");
     emitter.emit_branch_if_int_result_nonzero(&repeat);
+}
+
+/// Reserves the first frame word for a finite number of request root sweeps.
+/// On exhaustion the final marker reset discards any remaining arena-owned graph.
+pub fn emit_request_pass_limit(emitter: &mut impl Emitter, restart: &str, done: &str) {
+    let count = abi::int_result_reg(emitter);
+    abi::emit_load_int_immediate(emitter, count, 64);
+    abi::store_at_offset(emitter, count, 8);
+    emitter.label(restart);
+    abi::load_at_offset(emitter, count, 8);
+    abi::emit_branch_if_int_result_zero(emitter, done);
+    match emitter.arch() {
+        Arch::AArch64 => emitter.instruction("sub x0, x0, #1"),                 // consume one request cleanup pass
+        Arch::X86_64 => emitter.instruction("dec rax"),                         // consume one request cleanup pass
+    }
+    abi::store_at_offset(emitter, count, 8);
+}
+
+/// Invalidates a static binding without calling PHP after the last resource sweep.
+pub fn emit_forget_request_property(emitter: &mut impl Emitter, symbol: &str, managed: bool) {
+    abi::emit_store_zero_to_symbol(emitter, symbol, 0);
+    let marker = abi::secondary_scratch_reg(emitter);
+    abi::emit_load_int_immediate(emitter, marker, emitter.uninitialized_property_sentinel());
+    abi::emit_store_reg_to_symbol(emitter, marker, symbol, 8);
+    if managed {
+        abi::emit_store_zero_to_symbol(emitter, symbol, crate::reference_cells::static_cells::BINDING_BYTES - 8);
+    }
 }

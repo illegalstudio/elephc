@@ -1352,8 +1352,8 @@
     "production_forbidden": ["\"__rt_reference_cell_owner\"", "\"__rt_reference_cell_release\""]
   }],
   ["src/codegen/web.rs", {
-    "function_sequences": [["emit_web_reset", "abi::emit_call_label(emitter, \"__rt_assert_reset\"); abi::emit_call_label(emitter, \"__rt_highlight_release\");", "emit_heap_arena_reset("]],
-    "required": ["abi::emit_drain_static_owner(", "validation_pins::emit_clear_top(", "hash_write_guard::emit_clear_top(", "wire_reference_state::emit_clear_operation_state(", "magic_set_guard::emit_clear_head(", "stream_tables::emit_request_state_clear(", "fd_tables::emit_clear_all_fd_tables(", "abi::emit_drain_static_owner_with_release(", "record.is_ref_cell.then_some(elephc_memoir::cleanup::NativeOwnerRelease::ReferenceCell)"],
+    "function_sequences": [["emit_web_reset", "abi::emit_call_label(emitter, \"__rt_assert_reset\"); abi::emit_call_label(emitter, \"__rt_highlight_release\");", "abi::emit_call_label(emitter, \"__rt_resource_inventory_reset\"); abi::emit_call_label(emitter, \"__rt_web_forget_roots\");", "emit_heap_arena_reset("]],
+    "required": ["abi::emit_request_owner(", "validation_pins::emit_clear_top(", "hash_write_guard::emit_clear_top(", "wire_reference_state::emit_clear_operation_state(", "magic_set_guard::emit_clear_head(", "stream_tables::emit_request_state_clear(", "fd_tables::emit_clear_all_fd_tables(", "symbol_owners::emit_request_pass_limit(", "symbol_owners::emit_forget_request_property(", "record.is_ref_cell.then_some(elephc_memoir::cleanup::NativeOwnerRelease::ReferenceCell)"],
     "production_forbidden": ["emit_release_symbol_value(", "emit_zero_symbol_bytes(", "FdTable::ALL", "\"__rt_fd_table_clear\"", "\"_rt_reference_validation_pins_top\"", "\"_hash_write_guard_top\"", "\"_ser_value_counter\"", "\"_ser_legacy_active\"", "\"_unser_legacy_active\"", "\"_ser_obj_count\"", "\"_unser_count\"", "\"_unser_active\""]
   }],
   ["src/codegen/web/application.rs", {

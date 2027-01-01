@@ -42,7 +42,7 @@ fn emit_release(emitter: &mut Emitter) {
 }
 
 /// Preserves native source-index mutation and failure policy in the compiler.
-fn unbind_source(emitter: &mut Emitter) {
+pub(super) fn unbind_source(emitter: &mut Emitter) {
     let unbind = emitter.target.extern_symbol("__elephc_reference_sources_unbind_v1");
     abi::emit_call_label(emitter, &unbind);
     super::source_lifecycle::require_success(emitter);

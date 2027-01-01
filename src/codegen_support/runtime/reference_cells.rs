@@ -33,6 +33,7 @@ mod validation_publish;
 pub(super) use validation_publish::emit as emit_validation_publish;
 mod source_lifecycle;
 mod static_cells;
+
 #[cfg(test)]
 pub(crate) use static_cells::BINDING_BYTES as STATIC_BINDING_BYTES;
 pub(crate) use static_cells::load_mixed_value as load_mixed_static_value;
@@ -43,6 +44,11 @@ pub(crate) use property_unset::emit_owned_property_unset;
 pub(crate) use mixed_payload::follow_mixed_reference_slot;
 pub(crate) use mixed_symbol::publish_mixed_symbol;
 pub(crate) use property_payload::resolve as resolve_property_payload;
+
+/// Emits the program-specific request release entry only for managed web bindings.
+pub(crate) fn emit_web_static_release(emitter: &mut Emitter) {
+    elephc_memoir::reference_cells::static_cells::emit_request_release(emitter, static_cells::unbind_source);
+}
 
 /// Byte length of `_unmanaged_reference_escape_msg`, kept beside the data that defines it.
 const UNMANAGED_REFERENCE_ESCAPE_MSG_LEN: i64 = 73;

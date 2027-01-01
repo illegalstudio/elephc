@@ -23,7 +23,7 @@
 //!   the static's init marker / typed-property sentinel so an uninitialized slot
 //!   (all-zero `.comm`) or a sentinel-as-pointer is never released.
 //! - Function statics are zeroed (value + marker) so their initializers re-run.
-//!   Raw static properties retain their old words until their initializers re-run.
+//!   Static properties are invalidated again after all destructor-capable cleanup.
 //!   Optional managed Mixed bindings detach their cell and restore the uninitialized marker.
 
 use elephc_memoir::{
@@ -44,9 +44,8 @@ use crate::types::PhpType;
 
 mod application;
 
-/// Minimal frame: just the x29/x30 footer (AArch64) or `push rbp` (x86_64),
-/// which keeps the stack 16-byte aligned across the runtime helper calls.
-const RESET_FRAME_SIZE: usize = 16;
+/// Aligned frame with a pass counter below the saved frame pointer.
+const RESET_FRAME_SIZE: usize = 32;
 
 /// Releases detached eval output handlers at a web request boundary.
 const DISCARD_EVAL_OUTPUT: &str = "__rt_web_discard_eval_output";
@@ -78,6 +77,9 @@ impl LabelGen {
 /// release previous owners; managed bindings also detach their cell before PHP cleanup.
 pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &DataSection) {
     let mut labels = LabelGen::new();
+    if module.required_runtime_features.native_reference_validation {
+        crate::codegen_support::runtime::reference_cells::emit_web_static_release(emitter);
+    }
     emit_web_roots_routine(emitter, module, data, &mut labels, false);
     emit_web_roots_routine(emitter, module, data, &mut labels, true);
     if emitter.target.arch == Arch::AArch64 {
@@ -113,7 +115,8 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         abi::emit_call_label(emitter, "__rt_pcntl_release_handlers");
     }
     let restart = labels.next("request_root_drain");
-    emitter.label(&restart);
+    let done = labels.next("request_roots_done");
+    elephc_memoir::symbol_owners::emit_request_pass_limit(emitter, &restart, &done);
     // The static locals and ordinary globals are released first, as the request's epilogue
     // already did; this call only reaches what a first request or an application worker left.
     abi::emit_call_label(emitter, "__rt_web_release_roots");
@@ -145,6 +148,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         owned_globals.push(symbol);
     }
     emit_root_rescan(emitter, data, &static_properties, &owned_globals, &restart, &mut labels);
+    emitter.label(&done);
     // A hosted extension ends the previous request (RSHUTDOWN) once its destructors have run,
     // while the tables and callbacks it may still call back into are alive; the tables go right
     // after, as php-src frees request memory after RSHUTDOWN, in the main epilogue's order.
@@ -152,8 +156,8 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         let symbol = emitter.target.extern_symbol(super::block_emit::HOSTED_REQUEST_SHUTDOWN);
         abi::emit_call_label(emitter, &symbol);
     }
-    for (symbol, php_type) in hosting_tables {
-        emit_static_property_release(emitter, &symbol, &php_type, &mut labels,
+    for (symbol, php_type) in &hosting_tables {
+        emit_static_property_release(emitter, symbol, php_type, &mut labels,
             module.required_runtime_features.native_reference_validation);
     }
     // Last owner teardown, as in the main epilogue: a destructor above, or an engine object a
@@ -233,6 +237,17 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
         abi::emit_call_label(emitter, DISCARD_EVAL_OUTPUT);
     }
     emit_output_buffer_reset(emitter);
+    // A late callback may have opened a stream or republished an already retired root.
+    // After this inventory sweep only invalidate storage, without invoking PHP.
+    abi::emit_call_label(emitter, "__rt_resource_inventory_reset");
+    abi::emit_call_label(emitter, "__rt_web_forget_roots");
+    for (symbol, ty) in static_properties.iter().chain(&hosting_tables) {
+        elephc_memoir::symbol_owners::emit_forget_request_property(emitter, symbol,
+            module.required_runtime_features.native_reference_validation && ty.codegen_repr() == PhpType::Mixed);
+    }
+    for name in superglobals::SUPERGLOBALS {
+        abi::emit_store_zero_to_symbol(emitter, &ir_global_symbol(name), 0);
+    }
     emit_print_r_capture_reset(emitter);
     emit_transient_pointer_reset(emitter);
     emit_extension_request_state_reset(emitter);
@@ -265,7 +280,7 @@ fn emit_root_rescan(
 ) {
     let static_locals = data.static_locals().iter().filter(|record| {
         let ty = record.php_type.codegen_repr();
-        ty == PhpType::Str || abi::refcount_release_helper(&ty).is_some()
+        record.is_ref_cell || ty == PhpType::Str || abi::refcount_release_helper(&ty).is_some()
     });
     let symbols = globals.iter().chain(properties.iter().map(|(symbol, _)| symbol))
         .chain(static_locals.map(|record| &record.symbol));
@@ -299,6 +314,12 @@ fn emit_web_roots_routine(
     emitter.comment(&format!("--- runtime: {name} ---"));
     emitter.label_global(name);
     abi::emit_frame_prologue(emitter, RESET_FRAME_SIZE);
+    let restart = labels.next("local_root_drain");
+    let done = labels.next("local_roots_done");
+    if !forget {
+        elephc_memoir::symbol_owners::emit_request_pass_limit(emitter, &restart, &done);
+    }
+    let mut globals = Vec::new();
     for record in data.static_locals() {
         emit_static_local_reset(emitter, record, labels, forget);
     }
@@ -314,6 +335,11 @@ fn emit_web_roots_routine(
             continue;
         }
         emit_ordinary_global_reset(emitter, data, name, &symbol, labels, forget);
+        globals.push(symbol);
+    }
+    if !forget {
+        emit_root_rescan(emitter, data, &[], &globals, &restart, labels);
+        emitter.label(&done);
     }
     abi::emit_frame_restore(emitter, RESET_FRAME_SIZE);
     abi::emit_return(emitter);
@@ -485,10 +511,12 @@ mod handler_reset_tests {
             let mut emitter = Emitter::new(target);
             emit_web_reset(&mut emitter, &module, &DataSection::new());
             let assembly = emitter.output();
-            let callbacks = assembly.find("__rt_resource_inventory_reset").unwrap();
+            let callbacks = assembly.rfind("__rt_resource_inventory_reset").unwrap();
+            let forget = assembly.rfind("__rt_web_forget_roots").unwrap();
+            assert!(assembly.find("__rt_resource_inventory_reset").unwrap() < callbacks && callbacks < forget, "{name}");
             let reset = assembly.find("__elephc_reference_sources_reset_v1").unwrap();
             let heap = assembly.find("__rt_heap_bins_clear").unwrap();
-            assert!(callbacks < reset && reset < heap, "{name}");
+            assert!(forget < reset && reset < heap, "{name}");
             module.required_runtime_features.native_reference_validation = false;
             let mut emitter = Emitter::new(target);
             emit_web_reset(&mut emitter, &module, &DataSection::new());
@@ -546,9 +574,13 @@ mod handler_reset_tests {
         let asm = emitter.output();
         let release = asm.find(crate::codegen::frame::EXTERN_CALLBACK_RELEASE_LABEL).unwrap();
         let global = asm.rfind(&ir_global_symbol("probe")).unwrap();
-        let superglobal = asm.rfind(&ir_global_symbol("_SERVER")).unwrap();
+        let server = ir_global_symbol("_SERVER");
+        let superglobal = asm.find(&server).unwrap();
+        let forget = asm.rfind("__rt_web_forget_roots").unwrap();
+        let clear = asm.rfind(&server).unwrap();
         let heap = asm.find("__rt_heap_bins_clear").unwrap();
-        assert!(global < release && superglobal < release && release < heap, "{asm}");
+        assert!(global < release && superglobal < release && release < forget, "{asm}");
+        assert!(forget < clear && clear < heap, "{asm}");
     }
 
     /// Every target releases handlers before inventory cleanup and before resetting the heap.
@@ -687,16 +719,17 @@ fn emit_static_local_reset(
     let ty = record.php_type.codegen_repr();
     let skip_label = labels.next("skip_static");
     emitter.comment(&format!("reset static local {}", record.symbol));
-    // Guard on the init marker: a zero marker means the initializer never ran
-    // this process, so the value slot is still all-zero `.comm` storage and there
-    // is nothing to release or zero. This also keeps us from releasing garbage.
-    abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), &record.init_symbol, 0);
-    abi::emit_branch_if_int_result_zero(emitter, &skip_label);
-
     if !forget {
+        abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), &record.init_symbol, 0);
+        abi::emit_branch_if_int_result_zero(emitter, &skip_label);
         let drain = labels.next("drain_static_local");
-        abi::emit_drain_static_owner_with_release(emitter, &record.symbol, &ty, &drain, Some(0), false,
+        abi::emit_request_owner(emitter, &record.symbol, &ty, &drain, Some(0),
             record.is_ref_cell.then_some(elephc_memoir::cleanup::NativeOwnerRelease::ReferenceCell));
+        // A callback may replace the slot. Preserve its marker for the next sweep.
+        if record.is_ref_cell || ty == PhpType::Str || abi::refcount_release_helper(&ty).is_some() {
+            elephc_memoir::symbol_owners::emit_branch_if_published_owner(
+                emitter, &record.symbol, &skip_label, &labels.next("local_empty"));
+        }
     }
     // Zero the 16-byte value slot and the init marker so the initializer re-runs.
     abi::emit_store_zero_to_symbol(emitter, &record.symbol, 0);
@@ -717,7 +750,7 @@ fn emit_static_property_release(
     let ty = php_type.codegen_repr();
     if native_validation && ty == PhpType::Mixed {
         abi::emit_symbol_address(emitter, abi::int_arg_reg_name(emitter.target, 0), symbol);
-        abi::emit_call_label(emitter, "__rt_reference_static_mixed_release");
+        abi::emit_call_label(emitter, elephc_memoir::reference_cells::static_cells::REQUEST_RELEASE);
         return;
     }
     let skip_label = labels.next("skip_prop");
@@ -728,8 +761,8 @@ fn emit_static_property_release(
     abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 8);
     emit_branch_if_equals_sentinel(emitter, &skip_label);
     let drain = labels.next("drain_static_property");
-    abi::emit_drain_static_owner(emitter, symbol, &ty, &drain,
-        Some(UNINITIALIZED_TYPED_PROPERTY_SENTINEL));
+    abi::emit_request_owner(emitter, symbol, &ty, &drain,
+        Some(UNINITIALIZED_TYPED_PROPERTY_SENTINEL), None);
     emitter.label(&skip_label);
 }
 
@@ -741,7 +774,7 @@ fn emit_static_property_release(
 fn emit_superglobal_reset(emitter: &mut Emitter, symbol: &str, labels: &mut LabelGen) {
     let ty = superglobals::superglobal_type().codegen_repr();
     emitter.comment(&format!("reset request superglobal {}", symbol));
-    abi::emit_drain_static_owner(emitter, symbol, &ty, &labels.next("drain_superglobal"), None);
+    abi::emit_request_owner(emitter, symbol, &ty, &labels.next("drain_superglobal"), None, None);
 }
 
 /// Releases and zeroes one ordinary PHP global, whose storage is a boxed Mixed cell.
@@ -763,7 +796,7 @@ fn emit_ordinary_global_reset(
     if forget {
         abi::emit_store_zero_to_symbol(emitter, symbol, 0);
     } else {
-        abi::emit_drain_static_owner(emitter, symbol, &PhpType::Mixed, &labels.next("drain_global"), None);
+        abi::emit_request_owner(emitter, symbol, &PhpType::Mixed, &labels.next("drain_global"), None, None);
     }
 }
 

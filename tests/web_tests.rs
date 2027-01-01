@@ -4831,3 +4831,77 @@ fn web_input_limits_follow_the_build_ini() {
     let warning = "PHP Warning:  PHP Request Startup: Input variables exceeded 5. To increase the limit change max_input_vars in php.ini. in Unknown on line 0";
     assert_eq!(log.matches(warning).count(), 3, "one warning per source: {log:?}");
 }
+
+/// Late destructors cannot carry arena-backed roots across pooled requests (#1975).
+#[test]
+fn web_reset_forgets_republished_request_roots() {
+    let dir = make_test_dir("web_reset_republished_roots");
+    let src = r#"<?php
+function cache(?array $put = null) {
+    static $slot = null;
+    if ($put !== null) { $slot = $put; }
+    return $slot;
+}
+class Earlier { public static mixed $value = null; }
+class Later { public static mixed $owner = null; }
+class Republish {
+    public function __destruct() {
+        global $saved;
+        $saved = [str_repeat('a', 32)];
+        cache($saved);
+        Earlier::$value = Earlier::$value === null ? $saved : ['old'];
+    }
+}
+echo getmypid(), ":";
+if (($_SERVER["REQUEST_URI"] ?? "") === "/first") {
+    cache(['first']);
+    $saved = ['first'];
+    Earlier::$value = ['first'];
+    Later::$owner = new Republish();
+    echo "first";
+} else {
+    echo isset($saved) ? "dirty" : "clean";
+    echo cache() === null ? ":empty" : ":cached";
+    echo Earlier::$value === null ? ":fresh" : ":stale";
+}
+"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--web-isolation=pool", "--heap-debug"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let first = http_get(&addr, "/first");
+    let pid = raw_response_body(&first).strip_suffix(":first").expect("first response");
+    assert!(pid.parse::<u32>().unwrap() > 0);
+    for path in ["/second", "/third"] {
+        let response = http_get(&addr, path);
+        assert_eq!(raw_response_body(&response), format!("{pid}:clean:empty:fresh"), "{path}");
+    }
+}
+
+/// A destructor replacing its own root forever must not strand the pooled worker.
+#[test]
+fn web_reset_bounds_repeated_static_republication() {
+    let dir = make_test_dir("web_reset_repeat_publication");
+    let src = r#"<?php
+class Registry { public static mixed $entry = null; }
+class Again {
+    public function __destruct() { Registry::$entry = new Again(); }
+}
+echo getmypid(), ":";
+if (($_SERVER["REQUEST_URI"] ?? "") === "/first") {
+    Registry::$entry = new Again();
+    echo "first";
+} else {
+    echo Registry::$entry === null ? "clean" : "stale";
+}
+"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--web-isolation=pool", "--heap-debug"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = spawn_server(&bin, &addr, "1");
+    let request = |path| http_get_with_timeout(&addr, path, Duration::from_secs(5)).unwrap();
+    let first = request("/first");
+    let pid = raw_response_body(&first).strip_suffix(":first").expect("first response");
+    assert!(pid.parse::<u32>().unwrap() > 0);
+    for path in ["/second", "/third"] {
+        assert_eq!(raw_response_body(&request(path)), format!("{pid}:clean"), "{path}");
+    }
+}
