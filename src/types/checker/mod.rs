@@ -449,6 +449,9 @@ pub(crate) struct Checker {
     pub program_global_names: HashSet<String>,
     /// Program globals some body writes elements of, collected with `program_global_names`.
     pub element_written_globals: HashSet<String>,
+    /// `static` declarations their body also uses by reference
+    /// (`crate::global_decls::collect_referenced_statics`).
+    pub referenced_statics: crate::global_decls::ReferencedStatics,
     /// Names introduced via `static` declarations in the current local scope.
     pub active_statics: HashSet<String>,
     /// Names bound as `foreach` loop keys in the current function/closure scope.
@@ -831,7 +834,7 @@ pub(crate) struct Checker {
     pub conditional_boxed_ref_invalidations: Vec<HashSet<String>>,
     /// Names declared `static` in the current body. Their storage outlives the call, so the
     /// binding is never killable.
-    pub static_local_names: HashSet<String>,
+    pub static_local_names: HashMap<String, Span>,
     /// Storage type of each scalar-initialized `static` local of the current body, widened by
     /// the stores seen so far. See `static_local_storage`.
     pub static_local_contracts: HashMap<String, PhpType>,
@@ -1093,7 +1096,7 @@ pub(crate) struct SavedLocalBindingScope {
     array_push_capture_sites: HashMap<String, HashSet<Span>>,
     boxed_ref_aliased: HashSet<String>,
     boxed_ref_invalidations: Vec<HashSet<String>>,
-    statics: HashSet<String>,
+    statics: HashMap<String, Span>,
     static_contracts: HashMap<String, PhpType>,
     parameters: HashSet<String>,
     boxed_parameters: HashSet<String>,
@@ -1208,7 +1211,7 @@ impl Checker {
             && !self.active_ref_params.contains(name)
             && !self.ref_aliased_locals.contains(name)
             && !self.active_globals.contains(name)
-            && !self.static_local_names.contains(name)
+            && !self.static_local_names.contains_key(name)
             && !self.typed_local_names.contains_key(name)
     }
 
@@ -1221,7 +1224,7 @@ impl Checker {
             && (self.ref_aliased_locals.contains(name)
                 || self.active_external_ref_bindings.contains(name))
             && !self.active_globals.contains(name)
-            && !self.static_local_names.contains(name)
+            && !self.static_local_names.contains_key(name)
             && !self.typed_local_names.contains_key(name)
             && !self.name_is_seeded_program_storage(name)
             && !self.top_level_binding_is_program_global(name)
@@ -2023,7 +2026,10 @@ fn check_types_on_compiler_stack(
         nullable_property_read_sites: checker.nullable_property_read_sites,
         first_class_builtin_call_types: checker.first_class_builtin_call_types,
         loop_storage_types: checker.loop_storage_types,
-        widened_static_locals: checker.widened_static_locals.into_keys().collect(),
+        static_locals: crate::types::StaticLocalStorage {
+            widened: checker.widened_static_locals.into_keys().collect(),
+            referenced: checker.referenced_statics.referenced,
+        },
         string_incdec_locals: checker.string_incdec_locals,
         typed_scalar_store_sites: checker.typed_scalar_store_sites,
         local_bind_kill_sites: checker.local_bind_kill_sites,

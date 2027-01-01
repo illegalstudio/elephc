@@ -413,7 +413,7 @@ value fits it unchanged (`Checker::type_contains_values`, which does not count P
 - A `static` local is loop-carried storage whose loop is the sequence of calls: its declaration reads
   what an earlier call stored further down the body. `src/types/checker/static_local_storage.rs`
   records the wider contract (`int|float` or `mixed`) and the body is walked again until no contract
-  widens, so reads above the store see it too. `CheckResult::widened_static_locals` tells EIR lowering
+  widens, so reads above the store see it too. `CheckResult::static_locals` tells EIR lowering
   to box the static from its initializer.
 - A `static` local initialized with `null`, or with nothing, names no type for later stores and is
   always boxed. It reads as `mixed` from its declaration, so
@@ -422,6 +422,13 @@ value fits it unchanged (`Checker::type_contains_values`, which does not count P
   A function without a return type that can return such a static has an inferred return of
   `array<mixed>` instead of the element type of its visible writes
   (`src/types/checker/boxed_array_returns.rs`).
+- A `static` local the body uses by reference is bound to a reference cell, which is boxed for everything
+  but a scalar. A scalar is `mixed` from its declaration when the body gives it a second name, because a
+  store through that name is not seen as a store into the static. Passing a static to a boxed
+  by-reference parameter widens it too. An element passed to a raw scalar parameter needs direct storage
+  instead, so only other element arguments select the cell (`Checker::bind_static_element`), and lowering
+  refuses a raw scalar parameter for a boxed element. A returned array of this kind is inferred as
+  `array<mixed>`, or as `mixed` in a `function &name()`.
 - Every global is boxed, so the same applies to a returned `global` array. Any body of the program can
   write its elements: `collect_element_written_globals` in `src/global_decls.rs` collects those names
   once per program, including globals passed to a user function that takes a parameter by reference.

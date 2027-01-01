@@ -781,6 +781,12 @@ Each instruction has:
 | `LoadStaticProperty(class, property)` | none | property type | `reads_global`, maybe `may_deopt` for late static |
 | `StoreStaticProperty(class, property, value, mode?, owner?)` | original value, optional assignment-site Bool and borrowed unwind owner | `Void` | `writes_global`, maybe `refcount_op`, `may_deopt` |
 
+A `static` local its body uses by reference has no direct loads and stores. Its declaration creates a
+managed reference cell once, keeps the cell pointer in a hidden static slot named `&name` with
+`iterable` storage (`InitStaticLocal` retains it, and cleanup releases it by heap kind), and binds the
+PHP local to that cell in every call (`LoadStaticLocal`, then `BindRefCellPtr`).
+`crate::global_decls::collect_referenced_statics` selects these statics.
+
 A `PromoteLocalRefCell` for a typed property carries the
 `Immediate::PropertyRefCell { slot, owner, suffix_and_type }` shape instead of a
 plain `LocalSlotPair`. The packed word holds the static diagnostic-suffix data id

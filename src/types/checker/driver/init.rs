@@ -142,6 +142,7 @@ impl Checker {
             // for the handful of tests that build a `Checker` directly.
             program_global_names: HashSet::new(),
             element_written_globals: HashSet::new(),
+            referenced_statics: Default::default(),
             active_statics: HashSet::new(),
             foreach_key_locals: HashSet::new(),
             proven_local_views: HashMap::new(),
@@ -217,7 +218,7 @@ impl Checker {
             array_push_capture_sites: HashMap::new(),
             boxed_ref_aliased_locals: HashSet::new(),
             conditional_boxed_ref_invalidations: Vec::new(),
-            static_local_names: HashSet::new(),
+            static_local_names: HashMap::new(),
             static_local_contracts: HashMap::new(),
             widened_static_locals: HashMap::new(),
             local_parameter_names: HashSet::new(),

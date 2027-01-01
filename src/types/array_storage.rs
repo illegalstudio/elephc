@@ -169,6 +169,15 @@ pub(crate) fn packed_reference_argument_storage(
     .then(|| PhpType::Array(Box::new(PhpType::Mixed)))
 }
 
+/// Returns whether a by-reference parameter of type `ty` shares a raw scalar with its caller,
+/// so that no boxed storage can be bound to it.
+pub(crate) fn is_raw_scalar_reference(ty: &PhpType) -> bool {
+    matches!(
+        ty.codegen_repr(),
+        PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str | PhpType::TaggedScalar
+    )
+}
+
 /// Returns whether binding the list `actual` by reference to the declared parameter `expected`
 /// needs the caller's storage in another layout, convertible or not.
 pub(crate) fn binds_packed_reference_argument(expected: &PhpType, actual: &PhpType) -> bool {

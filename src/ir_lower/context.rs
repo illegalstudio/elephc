@@ -587,8 +587,8 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// target. Those locals get boxed `Mixed` frame storage from their first store, so
     /// every read of the slot is already a boxed load instead of an owned string detach.
     pub string_incdec_locals: &'m HashSet<(String, String)>,
-    /// `static` locals the checker gave boxed storage (`CheckResult::widened_static_locals`).
-    pub widened_static_locals: &'m HashSet<(String, String)>,
+    /// `static` locals the checker gave boxed storage (`CheckResult::static_locals`).
+    pub static_locals: &'m crate::types::StaticLocalStorage,
     /// Checker-recorded stores into declared scalar locals that bind like a parameter
     /// (`CheckResult::typed_scalar_store_sites`), keyed by local name and value span.
     pub typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
@@ -818,7 +818,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         generic_call_sites: &'m HashMap<(String, Span), String>,
         loop_storage_types: &'m crate::types::LoopStorageTypes,
         string_incdec_locals: &'m HashSet<(String, String)>,
-        widened_static_locals: &'m HashSet<(String, String)>,
+        static_locals: &'m crate::types::StaticLocalStorage,
         typed_scalar_store_sites: &'m HashMap<(String, Span), PhpType>,
         bind_kill_sites: &'m HashMap<Span, HashSet<String>>,
         ref_detach_sites: &'m HashMap<Span, HashSet<String>>,
@@ -899,7 +899,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             generic_call_sites,
             loop_storage_types,
             string_incdec_locals,
-            widened_static_locals,
+            static_locals,
             typed_scalar_store_sites,
             bind_kill_sites,
             ref_detach_sites,

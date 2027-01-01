@@ -155,6 +155,15 @@ pub struct ArrayPushPropertyPlan {
     pub live_addressable: bool,
 }
 
+/// How the `static` locals of a program are stored, as decided by the checker.
+#[derive(Clone, Debug, Default)]
+pub struct StaticLocalStorage {
+    /// Statics given boxed storage, by function-like scope and name.
+    pub widened: HashSet<(String, String)>,
+    /// Statics their own body uses by reference, by name and declaration span.
+    pub referenced: HashSet<(String, Span)>,
+}
+
 #[derive(Debug)]
 /// Aggregate result of type checking, carrying type environments, declarations,
 /// class metadata, warnings, FFI data, and required libraries forward to optimizer,
@@ -305,7 +314,10 @@ pub struct CheckResult {
     /// `(function-like scope, local name)` pairs for scalar-initialized `static` locals that some
     /// store of the body cannot fit in the initializer's storage, so EIR lowering boxes them from
     /// the declaration. See `checker::static_local_storage`.
-    pub widened_static_locals: HashSet<(String, String)>,
+    ///
+    /// It also names, by declaration, the statics their body uses by reference
+    /// (`crate::global_decls::collect_referenced_statics`); lowering binds those to a cell.
+    pub static_locals: StaticLocalStorage,
     /// `(local name, value span)` of each store into a declared `int`, `float`, `string` or
     /// `bool` local that binds like a parameter of that type, with the declared type; a `++`/`--`
     /// of a declared `int` local is keyed by its own span. EIR lowering converts or checks

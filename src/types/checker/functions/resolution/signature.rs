@@ -362,7 +362,9 @@ impl Checker {
             for return_info in &all_return_infos[1..] {
                 return_type = Self::wider_type(&return_type, &return_info.ty);
             }
-            return_type = self.inferred_return_of_boxed_array(&decl.body, return_type);
+            return_type = self.inferred_return_of_boxed_array(
+                &decl.body, decl.by_ref_return, return_type,
+            );
         }
 
         let sig = FunctionSig {

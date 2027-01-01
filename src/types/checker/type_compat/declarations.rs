@@ -322,10 +322,8 @@ impl Checker {
             && !boxed_object_reference
             && !property_runtime_guard
             && (self.by_ref_argument_uses_mixed_or_hash_storage(&storage_ty, arg, env)?
-                || (matches!(
-                    expected_ty.codegen_repr(),
-                    PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str | PhpType::TaggedScalar
-                ) && self.is_global_array_element(by_ref_storage_place(arg))))
+                || (crate::types::is_raw_scalar_reference(expected_ty)
+                    && self.is_global_array_element(by_ref_storage_place(arg))))
         {
             let message = if expected_ty.codegen_repr() == PhpType::TaggedScalar {
                 by_ref_storage_recovery(context, expected_ty)
@@ -337,6 +335,7 @@ impl Checker {
             };
             return Err(CompileError::new(arg.span, &message));
         }
+        self.bind_static_element(expected_ty, arg);
         // A declared-type array/object/float local bound to a nullable parameter of its own
         // kind keeps its typed slot: the call writes the boxed cell back and verifies its kind.
         // Any other local takes the boxed cell below instead.
@@ -433,6 +432,14 @@ impl Checker {
             }
             if expected_ty.codegen_repr() == PhpType::Mixed && can_widen_local {
                 return Ok(());
+            }
+            // A static is re-walked with boxed storage, so its declaration already binds the cell.
+            if expected_ty.codegen_repr() == PhpType::Mixed {
+                if let ExprKind::Variable(name) = &by_ref_storage_place(arg).kind {
+                    if self.widen_static_local_for_reference(name) {
+                        return Ok(());
+                    }
+                }
             }
             // A `?int` parameter's cell is one inline tagged `{payload, tag}` pair, and a whole
             // ordinary local holding an int can take that layout in place: lowering widens the
@@ -709,7 +716,7 @@ impl Checker {
             && !self.by_ref_captured_locals.contains(name)
             && !self.boxed_ref_aliased_locals.contains(name)
             && !self.active_globals.contains(name)
-            && !self.static_local_names.contains(name)
+            && !self.static_local_names.contains_key(name)
             && !self.typed_local_names.contains_key(name)
             && !self.local_parameter_names.contains(name)
             && !self.name_is_seeded_program_storage(name)
@@ -731,7 +738,7 @@ impl Checker {
         !self.active_ref_params.contains(name)
             && !self.ref_aliased_locals.contains(name)
             && !self.active_globals.contains(name)
-            && !self.static_local_names.contains(name)
+            && !self.static_local_names.contains_key(name)
             && !self.typed_local_names.contains_key(name)
             && !self.name_is_seeded_program_storage(name)
             && !self.top_level_binding_is_program_global(name)
@@ -750,6 +757,27 @@ impl Checker {
                 self.active_globals.contains(name) || self.top_level_binding_is_program_global(name)
             }
             _ => self.is_global_array_element(array),
+        }
+    }
+
+    /// Gives the `static` an element passed by reference is taken from a reference cell.
+    ///
+    /// The cell's elements are boxed, as every parameter but a raw scalar one needs. A raw scalar
+    /// parameter shares an unboxed element, which only a static with direct storage has, so it
+    /// leaves the storage alone; lowering refuses it if the body needs the cell anyway.
+    fn bind_static_element(&mut self, expected_ty: &PhpType, arg: &Expr) {
+        let mut root = by_ref_storage_place(arg);
+        if !matches!(root.kind, ExprKind::ArrayAccess { .. })
+            || crate::types::is_raw_scalar_reference(expected_ty)
+        {
+            return;
+        }
+        while let ExprKind::ArrayAccess { array, .. } = &root.kind {
+            root = array;
+        }
+        let ExprKind::Variable(name) = &root.kind else { return };
+        if let Some(span) = self.static_local_names.get(name) {
+            self.referenced_statics.referenced.insert((name.clone(), *span));
         }
     }
 

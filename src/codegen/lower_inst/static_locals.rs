@@ -17,6 +17,8 @@
 //! - Both symbols come from `crate::names::static_local_symbol()` /
 //!   `static_local_init_symbol()`, which encode the (function, variable) pair injectively.
 //!   Building them by string concatenation merged unrelated statics onto one cell.
+//! - A static used by reference keeps a managed reference cell. Its pointer lives in `iterable`
+//!   storage, which every cleanup path releases by runtime heap kind, and is moved as a raw word.
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
@@ -44,7 +46,9 @@ pub(super) fn lower_load_static_local(ctx: &mut FunctionContext<'_>, inst: &Inst
     })?;
     abi::emit_load_symbol_to_result(ctx.emitter, &slot.symbol, &slot.php_type);
     let result_ty = ctx.value_php_type(result)?;
-    coerce_loaded_local_to_result_type(ctx, &slot.php_type, &result_ty)?;
+    if !is_reference_cell_transfer(&result_ty, &slot.php_type) {
+        coerce_loaded_local_to_result_type(ctx, &slot.php_type, &result_ty)?;
+    }
     ctx.store_result_value(result)
 }
 
@@ -160,6 +164,10 @@ pub(super) fn lower_init_static_local(ctx: &mut FunctionContext<'_>, inst: &Inst
         };
         crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
     }
+    if is_reference_cell_transfer(&loaded_ty, &slot.php_type) {
+        // The local that created the cell keeps its own reference and releases it.
+        abi::emit_call_label(ctx.emitter, "__rt_incref");
+    }
     let store_ty = slot.php_type.codegen_repr();
     abi::emit_store_result_to_symbol(ctx.emitter, &slot.symbol, &store_ty, false);
     clear_static_local_high_word_if_needed(ctx, &slot);
@@ -255,9 +263,14 @@ fn ensure_static_local_value_supported(
     )))
 }
 
+/// Returns whether a value is the raw pointer of the reference cell a static keeps.
+fn is_reference_cell_transfer(value_ty: &PhpType, slot_ty: &PhpType) -> bool {
+    matches!((value_ty, slot_ty), (PhpType::Pointer(_), PhpType::Iterable))
+}
+
 /// Returns true when a stored value can use the static-local symbol layout.
 fn static_local_value_type_matches(value_ty: &PhpType, slot_ty: &PhpType) -> bool {
-    if value_ty == slot_ty {
+    if value_ty == slot_ty || is_reference_cell_transfer(value_ty, slot_ty) {
         return true;
     }
     // PHP coercive mode: Mixed (from checked arithmetic) can be narrowed to Int,

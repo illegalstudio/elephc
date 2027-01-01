@@ -17,6 +17,8 @@
 //! - A null initializer names no type for later stores, and `ir_lower::stmt::declarations::
 //!   lower_static_var` always boxes it, so it reads as `mixed` from the declaration on. Tracking
 //!   its stores would miss `$s[] = 1` and by-reference arguments, which leave the environment null.
+//! - Passing a static to a by-reference parameter with boxed storage widens it, whatever its
+//!   initializer: the callee can store any value, which the next call then reads.
 //! - Empty-array initializers are boxed there too; arrays and objects keep their own rules.
 
 use crate::types::{loop_storage_scope_is_within, PhpType, TypeEnv};
@@ -32,22 +34,31 @@ impl Checker {
     /// that takes over a parameter or another variable keeps its null type: lowering reuses that
     /// variable's slot, so a `mixed` read there would return the value the static replaced. A
     /// declaration a loop reaches again is already a static of this body and rebinds nothing.
+    ///
+    /// `aliased` says the body gives the static a second name. A store through that name is not
+    /// seen as a store into the static, so a scalar one is `mixed` from the start.
     pub(crate) fn declare_static_local_storage(
         &mut self,
         name: &str,
         init_ty: PhpType,
         rebinds: bool,
+        aliased: bool,
     ) -> PhpType {
         let redeclared = self.static_local_contracts.remove(name).is_some();
         if init_ty == PhpType::Void && (redeclared || !rebinds) {
             self.static_local_contracts.insert(name.to_string(), PhpType::Mixed);
             return PhpType::Mixed;
         }
-        if !is_scalar_storage(&init_ty) {
-            return init_ty;
-        }
         let key = (self.current_loop_storage_scope.clone(), name.to_string());
-        let contract = self.widened_static_locals.get(&key).cloned().unwrap_or(init_ty);
+        let contract = match self.widened_static_locals.get(&key) {
+            Some(widened) => widened.clone(),
+            None if aliased && is_scalar_storage(&init_ty) => {
+                self.widened_static_locals.insert(key, PhpType::Mixed);
+                PhpType::Mixed
+            }
+            None if is_scalar_storage(&init_ty) => init_ty,
+            None => return init_ty,
+        };
         self.static_local_contracts.insert(name.to_string(), contract.clone());
         contract
     }
@@ -72,6 +83,18 @@ impl Checker {
         self.widened_static_locals.insert(key, widened.clone());
         self.static_local_contracts.insert(name.to_string(), widened.clone());
         Some(widened)
+    }
+
+    /// Gives static local `name` a `mixed` contract because a boxed by-reference parameter binds
+    /// it. Returns false when `name` is not a static of this body.
+    pub(crate) fn widen_static_local_for_reference(&mut self, name: &str) -> bool {
+        if !self.static_local_names.contains_key(name) {
+            return false;
+        }
+        let key = (self.current_loop_storage_scope.clone(), name.to_string());
+        self.widened_static_locals.insert(key, PhpType::Mixed);
+        self.static_local_contracts.insert(name.to_string(), PhpType::Mixed);
+        true
     }
 
     /// Widens every static local whose environment type after a statement escapes its contract.

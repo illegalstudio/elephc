@@ -147,6 +147,11 @@ pub(super) fn lower_global(
 /// its own block behind a `static_local_uninitialized` branch: `static $c = new C();` runs
 /// the constructor once, not on every call. The initializer is lowered first, out of line,
 /// because its type is what declares the slot the guard then names.
+///
+/// A static the body also uses by reference is not read and written in place. Like PHP, the
+/// declaration binds the name by reference to the persistent value: the static owns a managed
+/// reference cell, and each call binds the local to that cell, so every reference form the body
+/// uses works as it does on any reference-bound local.
 pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, init: &Expr, span: Span) {
     let entry_block = ctx
         .builder
@@ -169,8 +174,18 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
     );
     // A scalar static some store of the body cannot fit is boxed from its declaration: a later
     // call reads here what an earlier one stored further down.
-    let widened = ctx.widened_static_locals
+    let widened = ctx.static_locals.widened
         .contains(&(ctx.loop_storage_scope.clone(), name.to_string()));
+    let referenced = !ctx.local_uses_global_storage(name)
+        && ctx.static_locals.referenced.contains(&(name.to_string(), span));
+    if referenced {
+        if let Some(payload) = static_cell_payload(&initialized_type, widened) {
+            bind_static_reference_cell(
+                ctx, name, value, payload, [entry_block, init_block, after_block], span,
+            );
+            return;
+        }
+    }
     let boxed = empty_array || (widened && initialized_type.codegen_repr() != PhpType::Mixed);
     let value = if boxed { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
     let storage_type = if initialized_type == PhpType::Void || boxed {
@@ -190,7 +205,99 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
         Some(span),
     );
     branch_to(ctx, after_block);
+    branch_on_uninitialized_static(ctx, slot, [entry_block, init_block, after_block], span);
+    ctx.set_local_type(name, storage_type);
+    ctx.clear_static_callable_locals();
+}
 
+/// Returns the payload type of the reference cell of a static initialized with `initialized`, or
+/// `None` for the few types no boxed cell can hold.
+///
+/// Only a scalar no store widens keeps its raw representation, so that a parameter such as
+/// `int &$n` can share the cell. A container can change its layout through a reference, and a
+/// later call reads what an earlier one stored, so everything else is boxed.
+fn static_cell_payload(initialized: &PhpType, widened: bool) -> Option<PhpType> {
+    match initialized.codegen_repr() {
+        scalar @ (PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str) => {
+            Some(if widened { PhpType::Mixed } else { scalar })
+        }
+        PhpType::Mixed
+        | PhpType::Void
+        | PhpType::Array(_)
+        | PhpType::AssocArray { .. }
+        | PhpType::Object(_)
+        | PhpType::TaggedScalar => Some(PhpType::Mixed),
+        _ => None,
+    }
+}
+
+/// Finishes the declaration of a static used by reference: creates its cell from `value` in the
+/// initializer block, then binds `name` to the cell for the rest of this call.
+///
+/// `blocks` are the entry, initializer and continuation blocks. The cell pointer is kept in a
+/// hidden static whose `iterable` storage is released by the runtime kind of what it points to.
+/// Its name cannot be written in PHP, so it never meets the storage of a source variable.
+fn bind_static_reference_cell(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    value: crate::ir_lower::context::LoweredValue,
+    payload: PhpType,
+    blocks: [crate::ir::BlockId; 3],
+    span: Span,
+) {
+    let value = if payload == PhpType::Mixed {
+        ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span))
+    } else {
+        value
+    };
+    let staged = ctx.declare_synthetic_php_local(payload.clone());
+    ctx.store_local(&staged, value, payload.clone(), Some(span));
+    ctx.promote_local_ref_cell(&staged, Some(span));
+    let owner = ctx.ref_cell_owner_slot(&staged).expect("a promoted local owns its cell");
+    let cell = ctx.emit_value(
+        Op::LoadLocalRefCellPtr,
+        Vec::new(),
+        Some(Immediate::LocalSlot(owner)),
+        PhpType::Pointer(None),
+        Op::LoadLocalRefCellPtr.default_effects(),
+        Some(span),
+    );
+    let slot = ctx.declare_local_with_kind(
+        &format!("&{name}"), PhpType::Iterable, LocalKind::StaticLocal,
+    );
+    ctx.builder.emit_with_effects(
+        Op::InitStaticLocal,
+        vec![cell.value],
+        Some(Immediate::LocalSlot(slot)),
+        IrType::Void,
+        PhpType::Void,
+        Ownership::NonHeap,
+        Op::InitStaticLocal.default_effects(),
+        Some(span),
+    );
+    ctx.release_ref_cell_owner(&staged, Some(span));
+    branch_to(ctx, blocks[2]);
+    branch_on_uninitialized_static(ctx, slot, blocks, span);
+    let cell = ctx.emit_value(
+        Op::LoadStaticLocal,
+        Vec::new(),
+        Some(Immediate::LocalSlot(slot)),
+        PhpType::Pointer(None),
+        Op::LoadStaticLocal.default_effects(),
+        Some(span),
+    );
+    ctx.bind_owned_local_ref_cell_ptr(name, cell, payload, Some(span));
+    ctx.clear_static_callable_locals();
+}
+
+/// Enters the initializer block while the static in `slot` has no value yet, and continues after
+/// the declaration. `blocks` are the entry, initializer and continuation blocks.
+fn branch_on_uninitialized_static(
+    ctx: &mut LoweringContext<'_, '_>,
+    slot: crate::ir::LocalSlotId,
+    [entry_block, init_block, after_block]: [crate::ir::BlockId; 3],
+    span: Span,
+) {
     ctx.builder.position_at_end(entry_block);
     let uninitialized = ctx
         .builder
@@ -213,6 +320,4 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
         else_args: Vec::new(),
     });
     ctx.builder.position_at_end(after_block);
-    ctx.set_local_type(name, storage_type);
-    ctx.clear_static_callable_locals();
 }

@@ -37,6 +37,8 @@
 //! - Which globals get element writes is a whole-program fact as well: `global $g; return $g;` in one
 //!   body hands out the boxed elements another body appended. Writes are matched to a global per
 //!   body, so a local that merely shares a global's name does not count.
+//! - Which `static` declarations a body also uses by reference is collected here too, per body, so
+//!   the checker and lowering agree on the storage of each (`collect_referenced_statics`).
 //! - `StmtKind::PackedClassDecl` is not one of those blind spots at all: a packed class declares
 //!   typed FIELDS only, with no method bodies and no expressions, so there is nothing in it to walk.
 
@@ -53,16 +55,48 @@ struct GlobalScan {
     writes: HashSet<String>,
     element_writes: HashSet<String>,
     by_ref_callees: HashSet<String>,
+    referenced_statics: ReferencedStatics,
     body: BodyScan,
     dynamic_key: Option<Span>,
 }
 
+/// The `static` declarations, by name and declaration span, that their own body uses by reference.
+#[derive(Default)]
+pub(crate) struct ReferencedStatics {
+    /// Every such declaration.
+    pub referenced: HashSet<(String, Span)>,
+    /// Those bound to another name (`$r = &$s`, a by-reference capture or element), through which
+    /// the body can store a value of any type without naming the static.
+    pub aliased: HashSet<(String, Span)>,
+}
+
 /// What the function-like body being walked declares `global`, and the variables it writes
-/// elements of or hands to a reference such a write can go through.
+/// elements of or hands to a reference such a write can go through. `statics` are its `static`
+/// declarations, `referenced` the variables whose storage a reference may be bound to, `aliased`
+/// those among them that get a second name, and `returns_reference` says the body belongs to a
+/// `function &name()`.
 #[derive(Default)]
 struct BodyScan {
     globals: HashSet<String>,
     element_writes: HashSet<String>,
+    statics: Vec<(String, Span)>,
+    referenced: HashSet<String>,
+    aliased: HashSet<String>,
+    returns_reference: bool,
+}
+
+impl GlobalScan {
+    /// Keeps the `static` declarations of a finished body that the body also used by reference.
+    fn finish_statics(&mut self, body: BodyScan) {
+        for declaration in body.statics {
+            if body.aliased.contains(&declaration.0) {
+                self.referenced_statics.aliased.insert(declaration.clone());
+            }
+            if body.referenced.contains(&declaration.0) {
+                self.referenced_statics.referenced.insert(declaration);
+            }
+        }
+    }
 }
 
 /// Collects the PHP variable names that any function-like body in `statements` declares `global`.
@@ -108,6 +142,21 @@ pub(crate) fn collect_element_written_globals(statements: &[Stmt]) -> HashSet<St
     scan.element_writes
 }
 
+/// Collects the `static` declarations whose variable the same body binds, passes or returns by
+/// reference, loops over by reference, or unsets.
+///
+/// PHP binds such a name to the persistent value by reference. Lowering does the same for these,
+/// while a static that is only read and written keeps direct storage.
+pub(crate) fn collect_referenced_statics(statements: &[Stmt]) -> ReferencedStatics {
+    let mut declarations = GlobalScan::default();
+    collect_in_body(statements, &mut declarations);
+    let mut scan = GlobalScan { by_ref_callees: declarations.by_ref_callees, ..GlobalScan::default() };
+    collect_in_body(statements, &mut scan);
+    let top_level = std::mem::take(&mut scan.body);
+    scan.finish_statics(top_level);
+    scan.referenced_statics
+}
+
 /// Returns the first `$GLOBALS[...]` access whose key is not a string literal.
 ///
 /// Program globals live in compile-time-named symbols, so a runtime key cannot address them.
@@ -120,12 +169,14 @@ pub(crate) fn find_dynamic_globals_key(statements: &[Stmt]) -> Option<Span> {
 
 /// Scans the body of a function, method or closure, whose variables are its own unless it
 /// declares them `global`.
-fn collect_in_function_body(statements: &[Stmt], scan: &mut GlobalScan) {
-    let enclosing = std::mem::take(&mut scan.body);
+fn collect_in_function_body(statements: &[Stmt], returns_reference: bool, scan: &mut GlobalScan) {
+    let body = BodyScan { returns_reference, ..BodyScan::default() };
+    let enclosing = std::mem::replace(&mut scan.body, body);
     collect_in_body(statements, scan);
     let body = std::mem::replace(&mut scan.body, enclosing);
     scan.element_writes
-        .extend(body.element_writes.into_iter().filter(|name| body.globals.contains(name)));
+        .extend(body.element_writes.iter().filter(|name| body.globals.contains(*name)).cloned());
+    scan.finish_statics(body);
 }
 
 /// Records the variable an element write such as `$a[] = 1` or `$a["k"]["n"] = 1` goes into,
@@ -156,10 +207,66 @@ fn collect_element_write(target: &Expr, scan: &mut GlobalScan) {
 /// Records a variable or `$GLOBALS['name']` bound by reference, whose elements can then be
 /// written through the other name.
 fn collect_reference_source(source: &Expr, scan: &mut GlobalScan) {
+    collect_referenced_root(source, scan);
+    collect_reference_element_write(source, scan);
+}
+
+/// Records the variable or global whose elements a reference to `source` can write.
+fn collect_reference_element_write(source: &Expr, scan: &mut GlobalScan) {
     if let ExprKind::Variable(name) = &source.kind {
         scan.body.element_writes.insert(name.clone());
     } else if let Some(name) = globals_root_name(source) {
         scan.element_writes.insert(name.to_string());
+    }
+}
+
+/// Records the variable whose storage a reference to `place` addresses: the variable itself, or the
+/// one that holds the array an element is taken from.
+fn collect_referenced_root(place: &Expr, scan: &mut GlobalScan) {
+    match &place.kind {
+        ExprKind::Variable(name) => {
+            scan.body.referenced.insert(name.clone());
+        }
+        ExprKind::ArrayAccess { array: inner, .. }
+        | ExprKind::NamedArg { value: inner, .. }
+        | ExprKind::ErrorSuppress(inner) => collect_referenced_root(inner, scan),
+        _ => {}
+    }
+}
+
+/// Records a variable that `place` gives a second name to.
+fn collect_alias(place: &Expr, scan: &mut GlobalScan) {
+    if let ExprKind::Variable(name) = &place.kind {
+        scan.body.aliased.insert(name.clone());
+    }
+}
+
+/// Records the arguments a builtin binds by reference, and the variables `unset` unbinds.
+fn collect_builtin_reference_arguments(name: &str, args: &[Expr], scan: &mut GlobalScan) {
+    let name = callee_key(name);
+    if name == "unset" {
+        for arg in args.iter().filter(|arg| matches!(arg.kind, ExprKind::Variable(_))) {
+            collect_referenced_root(arg, scan);
+        }
+        return;
+    }
+    // `settype($v, ...)` is lowered as an assignment to `$v`, which direct storage supports.
+    if name == "settype" {
+        return;
+    }
+    let Some(builtin) = crate::builtins::registry::lookup(&name) else { return };
+    for (index, arg) in args.iter().enumerate() {
+        let by_ref = match &arg.kind {
+            ExprKind::NamedArg { .. } => builtin.ref_params.contains(&true),
+            _ => builtin
+                .ref_params
+                .get(index)
+                .copied()
+                .unwrap_or(builtin.spec.variadic_by_ref),
+        };
+        if by_ref {
+            collect_referenced_root(arg, scan);
+        }
     }
 }
 
@@ -189,7 +296,13 @@ fn collect_by_ref_arguments(name: &str, args: &[Expr], scan: &mut GlobalScan) {
         while let ExprKind::NamedArg { value, .. } | ExprKind::ErrorSuppress(value) = &place.kind {
             place = value;
         }
-        collect_reference_source(place, scan);
+        // Which storage an element argument needs depends on the parameter's type, so the checker
+        // adds the static an element is taken from (`Checker::bind_static_element`).
+        if matches!(place.kind, ExprKind::ArrayAccess { .. }) {
+            collect_reference_element_write(place, scan);
+        } else {
+            collect_reference_source(place, scan);
+        }
     }
 }
 
@@ -247,14 +360,14 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
             collect_in_expr(array, scan);
             collect_in_body(body, scan);
         }
-        StmtKind::FunctionDecl { name, params, variadic_by_ref, body, .. } => {
+        StmtKind::FunctionDecl { name, params, variadic_by_ref, by_ref_return, body, .. } => {
             collect_by_ref_callee(name, *variadic_by_ref || params.iter().any(|param| param.3), scan);
             for (_, _, default, _) in params {
                 if let Some(default) = default {
                     collect_in_expr(default, scan);
                 }
             }
-            collect_in_function_body(body, scan);
+            collect_in_function_body(body, *by_ref_return, scan);
         }
         StmtKind::NamespaceBlock { body, .. }
         | StmtKind::IncludeOnceGuard { body, .. }
@@ -316,7 +429,7 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
             for method in methods {
                 let by_ref = method.variadic_by_ref || method.params.iter().any(|param| param.3);
                 collect_by_ref_callee(&method.name, by_ref, scan);
-                collect_in_function_body(&method.body, scan);
+                collect_in_function_body(&method.body, method.by_ref_return, scan);
             }
         }
         // Statements whose children are EXPRESSIONS: a closure literal or an assignment prelude
@@ -324,7 +437,6 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         StmtKind::Echo(expr)
         | StmtKind::Throw(expr)
         | StmtKind::ExprStmt(expr)
-        | StmtKind::Return(Some(expr))
         | StmtKind::Include { path: expr, .. } => collect_in_expr(expr, scan),
         StmtKind::Assign { value, .. }
         | StmtKind::TypedAssign { value, .. }
@@ -338,11 +450,23 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         }
         StmtKind::RefAssign { target, source } => {
             scan.body.element_writes.insert(target.clone());
+            scan.body.referenced.insert(target.clone());
+            scan.body.aliased.insert(target.clone());
+            collect_alias(source, scan);
             collect_reference_source(source, scan);
             collect_globals_write_root(source, scan);
             collect_in_expr(source, scan);
         }
-        StmtKind::StaticVar { init, .. } => collect_in_expr(init, scan),
+        StmtKind::Return(Some(expr)) => {
+            if scan.body.returns_reference {
+                collect_referenced_root(expr, scan);
+            }
+            collect_in_expr(expr, scan);
+        }
+        StmtKind::StaticVar { name, init } => {
+            scan.body.statics.push((name.clone(), stmt.span));
+            collect_in_expr(init, scan);
+        }
         StmtKind::ArrayAssign { array, index, value } => {
             if array == "GLOBALS" {
                 if !matches!(&index.kind, ExprKind::StringLiteral(_)) {
@@ -460,6 +584,7 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
             }
         },
         ExprKind::Reference(inner) => {
+            collect_alias(inner, scan);
             collect_reference_source(inner, scan);
             collect_in_expr(inner, scan);
         }
@@ -470,16 +595,18 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
                 collect_in_expr(arg, scan);
             }
         }
-        ExprKind::Closure { params, variadic_by_ref, body, capture_refs, .. } => {
+        ExprKind::Closure { params, variadic_by_ref, by_ref_return, body, capture_refs, .. } => {
             let by_ref = *variadic_by_ref || params.iter().any(|param| param.3);
             collect_by_ref_callee(ANONYMOUS_CALLEE, by_ref, scan);
             scan.body.element_writes.extend(capture_refs.iter().cloned());
+            scan.body.referenced.extend(capture_refs.iter().cloned());
+            scan.body.aliased.extend(capture_refs.iter().cloned());
             for (_, _, default, _) in params {
                 if let Some(default) = default {
                     collect_in_expr(default, scan);
                 }
             }
-            collect_in_function_body(body, scan);
+            collect_in_function_body(body, *by_ref_return, scan);
         }
         ExprKind::Assignment {
             target,
@@ -577,6 +704,7 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
                 }
             }
             collect_by_ref_arguments(name, args, scan);
+            collect_builtin_reference_arguments(name, args, scan);
             for arg in args {
                 collect_in_expr(arg, scan);
             }

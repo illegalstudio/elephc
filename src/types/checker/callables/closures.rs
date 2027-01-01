@@ -183,7 +183,7 @@ impl Checker {
             param_hints,
         )?;
         let (return_type, declared_return) =
-            self.resolve_closure_return_type(body, return_type, span, &closure_sig.env)?;
+            self.resolve_closure_return_type(body, return_type, by_ref_return, span, &closure_sig.env)?;
         Ok(FunctionSig {
             params: closure_sig.params,
             param_type_exprs: closure_sig.param_type_exprs,
@@ -209,6 +209,7 @@ impl Checker {
         &mut self,
         body: &[Stmt],
         return_type: &Option<TypeExpr>,
+        by_ref_return: bool,
         span: Span,
         env: &TypeEnv,
     ) -> Result<(PhpType, bool), CompileError> {
@@ -277,7 +278,9 @@ impl Checker {
             for return_info in &all_return_infos[1..] {
                 inferred_return = Self::wider_type(&inferred_return, &return_info.ty);
             }
-            let inferred_return = self.inferred_return_of_boxed_array(body, inferred_return);
+            let inferred_return = self.inferred_return_of_boxed_array(
+                body, by_ref_return, inferred_return,
+            );
             Ok((self.caller_visible_direct_call_return(body, inferred_return), false))
         }
     }

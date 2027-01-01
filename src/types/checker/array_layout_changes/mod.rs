@@ -178,7 +178,7 @@ impl Checker {
     fn local_layout_is_body_private(&self, name: &str) -> bool {
         !self.active_globals.contains(name)
             && !self.active_statics.contains(name)
-            && !self.static_local_names.contains(name)
+            && !self.static_local_names.contains_key(name)
             && !self.active_external_ref_bindings.contains(name)
             && !self.typed_local_names.contains_key(name)
             && self

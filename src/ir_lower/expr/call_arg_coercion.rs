@@ -3009,6 +3009,23 @@ pub(super) fn lower_by_ref_array_element_arg_with_signature(
         );
         return Some(lease_managed_call_argument_ref_cell(ctx, cell, arg.span).value);
     }
+    let boxed_elements = match &local_ty {
+        PhpType::Mixed | PhpType::Union(_) => true,
+        PhpType::Array(element) => element.codegen_repr() == PhpType::Mixed,
+        _ => false,
+    };
+    if boxed_elements && crate::types::is_raw_scalar_reference(param_ty) {
+        // The callee would read the element's box pointer as its own value.
+        crate::ir_lower::diagnostics::refuse(
+            arg.span,
+            &format!(
+                "an element of ${array_name} cannot bind to the `{param_ty}` by-reference parameter: \
+                 the callee reads and writes a raw `{param_ty}`, but the elements of ${array_name} are \
+                 stored boxed in this scope (`[&$v]`, `use (&$v)`, `global $v` or another reference \
+                 shares the array). Declare the parameter as `mixed`"
+            ),
+        );
+    }
     if matches!(local_ty, PhpType::Mixed | PhpType::Union(_)) {
         // A declared PHP array reads back as one boxed value, so neither concrete branch above
         // matches even though the element is a managed cell just the same. Leasing it here is

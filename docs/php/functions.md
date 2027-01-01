@@ -460,9 +460,32 @@ function config(string $key): string {
 echo config("env"); // prod
 ```
 
-Array functions that modify their argument in place, such as `sort()` and `array_pop()`, are not
-supported directly on a `static` local. Call them in a function that takes the value as an `array`
-parameter and returns it, and store the result back.
+A `static` local can be used by reference like any other variable: `$r = &$n`, `foreach ($n as &$v)`,
+`use (&$n)`, by-reference arguments, array functions that modify their argument in place such as
+`sort()`, and `return $n` from a `function &name()` all reach the value later calls see. As in PHP,
+`unset($n)` and `$n = &$other` only unbind the name for the rest of the call.
+
+```php
+<?php
+function nextTicket(): int {
+    static $queue = [3, 1, 2];
+    sort($queue);
+    return array_shift($queue) ?? 0;
+}
+echo nextTicket(), nextTicket(); // 12
+```
+
+These uses are rejected at compile time:
+
+- Once it has another name (`$r = &$n`, `use (&$n)`), or can change type (`$n++` can overflow to a
+  float), it cannot be passed to an `int`, `float`, `bool` or `string` by-reference parameter.
+  Declare the parameter as `mixed`.
+- A `static` array cannot be passed to an `iterable` or written `array<...>` by-reference parameter.
+  Declare the parameter as plain `array`.
+- An element (`f($n[0])`) can be passed to an `int`, `float`, `bool` or `string` by-reference
+  parameter only when the function does not otherwise use `$n` by reference.
+- Array functions that modify their argument in place work on the static itself, not on an array
+  nested in it (`sort($n["key"])`). Copy the nested array, sort the copy, and assign it back.
 
 ## Pass by reference
 
@@ -585,8 +608,7 @@ Known gaps against PHP for these nullable by-reference parameters:
   `?array`.
 - An element of a `global` array passed to an `int`, `float`, `bool` or `string` by-reference
   parameter is rejected at compile time; declare the parameter as `mixed`.
-- A `static` local passed to `?float &$f` or `?array &$a` is rejected at compile time
-  ("requires a variable with mixed/union/nullable storage when passed by reference").
+- A `static` local passed to `?int &$n` is rejected at compile time.
 - A `?Item` property passed to `?Item &$item` is rejected at compile time with the same
   message. An `array`-typed property given `null` raises PHP's `TypeError`, as in PHP.
 - Passing the same property twice to two by-reference parameters (`f($box->n, $box->n)`)

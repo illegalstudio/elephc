@@ -513,7 +513,7 @@ impl Checker {
             || self.by_ref_captured_locals.contains(name)
             || self.boxed_ref_aliased_locals.contains(name)
             || self.active_globals.contains(name)
-            || self.static_local_names.contains(name)
+            || self.static_local_names.contains_key(name)
             || self.name_is_seeded_program_storage(name)
             || self.top_level_binding_is_program_global(name)
         {

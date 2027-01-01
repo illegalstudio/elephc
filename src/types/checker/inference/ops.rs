@@ -669,7 +669,8 @@ impl Checker {
                 self.byref_capture_writeback.insert(cap.clone(), widened);
             }
         }
-        self.resolve_closure_return_type(body, return_type, expr.span, &closure_sig.env)?;
+        let by_ref_return = matches!(&expr.kind, ExprKind::Closure { by_ref_return: true, .. });
+        self.resolve_closure_return_type(body, return_type, by_ref_return, expr.span, &closure_sig.env)?;
         Ok(PhpType::Callable)
     }
 

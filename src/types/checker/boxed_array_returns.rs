@@ -13,12 +13,14 @@
 //!   writes, so an inferred `array<int>` would describe slots the array does not have.
 //! - A static is written only by its own body. A global can be written by any body, so its writes
 //!   come from the whole program (`crate::global_decls::collect_element_written_globals`).
+//! - A static its body uses by reference is boxed whatever it started with.
 //! - Only packed results change: keyed results are converted while they are returned.
 //! - A variable that is only assigned as a whole keeps the element type of what it was assigned.
 
 use std::collections::HashSet;
 
 use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
+use crate::span::Span;
 use crate::types::PhpType;
 
 use super::loop_storage::{array_write_names, local_assignments};
@@ -27,11 +29,23 @@ use super::Checker;
 impl Checker {
     /// Returns `inferred` with boxed elements when `body` can return an array written in boxed
     /// storage.
-    pub(super) fn inferred_return_of_boxed_array(&self, body: &[Stmt], inferred: PhpType) -> PhpType {
+    ///
+    /// A `function &name()` transfers the reference cell itself, and the cell of a static holds a
+    /// boxed value, so its result is `mixed` rather than an array of boxed elements.
+    pub(super) fn inferred_return_of_boxed_array(
+        &self,
+        body: &[Stmt],
+        by_ref_return: bool,
+        inferred: PhpType,
+    ) -> PhpType {
+        if by_ref_return && matches!(&inferred, PhpType::Array(_) | PhpType::AssocArray { .. }) {
+            let boxed = returns_boxed_array(body, &HashSet::new(), &self.referenced_statics.referenced);
+            return if boxed { PhpType::Mixed } else { inferred };
+        }
         if !matches!(&inferred, PhpType::Array(element) if **element != PhpType::Mixed) {
             return inferred;
         }
-        if returns_boxed_array(body, &self.element_written_globals) {
+        if returns_boxed_array(body, &self.element_written_globals, &self.referenced_statics.referenced) {
             PhpType::Array(Box::new(PhpType::Mixed))
         } else {
             inferred
@@ -39,13 +53,21 @@ impl Checker {
     }
 }
 
-/// Returns whether `body` can return an element-written static that started as `[]` or one of
-/// `written_globals`, directly or through a local it was copied to. The order of the statements
+/// Returns whether `body` can return an element-written static that started as `[]`, one of
+/// `referenced_statics`, or one of `written_globals`, directly or through a local it was copied to. The order of the statements
 /// does not matter: a write further down runs before the next call's return.
-fn returns_boxed_array(body: &[Stmt], written_globals: &HashSet<String>) -> bool {
+fn returns_boxed_array(
+    body: &[Stmt],
+    written_globals: &HashSet<String>,
+    referenced_statics: &HashSet<(String, Span)>,
+) -> bool {
     let mut statics = HashSet::new();
     let mut names = HashSet::new();
     visit_statements(body, &mut |stmt| match &stmt.kind {
+        // A reference can write elements wherever the static is used.
+        StmtKind::StaticVar { name, .. } if referenced_statics.contains(&(name.clone(), stmt.span)) => {
+            names.insert(name.as_str());
+        }
         StmtKind::StaticVar { name, init } => {
             if matches!(&init.kind, ExprKind::ArrayLiteral(items) if items.is_empty()) {
                 statics.insert(name.as_str());

@@ -565,7 +565,9 @@ impl Checker {
                 }
             }
         } else {
-            self.inferred_return_of_boxed_array(&method.body, inferred_return)
+            self.inferred_return_of_boxed_array(
+                &method.body, method.by_ref_return, inferred_return,
+            )
         };
         let method_key = php_symbol_key(&method.name);
         // An untyped override family whose members return in different shapes shares `mixed`.

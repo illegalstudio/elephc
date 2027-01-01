@@ -84,6 +84,7 @@ pub(crate) use array_keys::{
 pub(crate) use array_cast::{array_cast_result_type, php_cast_result_type, ArrayCast};
 pub(crate) use array_storage::{
     array_storage_conversion, binds_packed_argument_to_hash, binds_packed_reference_argument,
+    is_raw_scalar_reference,
     is_written_reference_array_param, join_array_storage_conversion,
     packed_argument_hash_storage, packed_reference_argument_storage,
 };
@@ -112,7 +113,7 @@ pub use checker::CheckOptions;
 // production compile path; it stays public for tests that don't need `CheckOptions`.
 #[allow(unused_imports)]
 pub use result::{check_with_options_and_bounds, check_with_target, check_with_target_and_bounds};
-pub use result::{check_with_target_and_options, ArrayPushPropertyPlan, CheckResult, ThrowAccessInfo, ThrowAccessKind};
+pub use result::{check_with_target_and_options, ArrayPushPropertyPlan, CheckResult, StaticLocalStorage, ThrowAccessInfo, ThrowAccessKind};
 pub use schema::{constructor_owner, visible_class_name};
 pub use schema::{
     class_declares_private_property, class_inherits_from,

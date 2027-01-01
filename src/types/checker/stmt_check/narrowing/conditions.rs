@@ -95,7 +95,7 @@ impl Checker {
             || self.boxed_ref_aliased_locals.contains(name)
             || self.active_ref_params.contains(name)
             || self.active_external_ref_bindings.contains(name)
-            || self.active_globals.contains(name) || self.static_local_names.contains(name)
+            || self.active_globals.contains(name) || self.static_local_names.contains_key(name)
             || self.top_level_binding_is_program_global(name))
     }
 

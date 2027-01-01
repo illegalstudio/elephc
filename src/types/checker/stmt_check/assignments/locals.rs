@@ -376,7 +376,7 @@ fn check_assign_value_type(
             && !checker.ref_aliased_locals.contains(name)
             && !checker.active_ref_params.contains(name)
             && !checker.active_globals.contains(name)
-            && !checker.static_local_names.contains(name)
+            && !checker.static_local_names.contains_key(name)
             && !checker.top_level_binding_is_program_global(name)
         {
             if let Some(origin @ PhpType::Union(_)) = null_coalesce_origin {
@@ -2038,6 +2038,7 @@ pub(super) fn check_static_var(
     checker: &mut Checker,
     name: &str,
     init: &Expr,
+    span: Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
     let rebinds = env.contains_key(name);
@@ -2045,7 +2046,7 @@ pub(super) fn check_static_var(
     // it before inference so an erroring initializer still marks the name.
     checker.record_loop_binding_end(name);
     checker.invalidate_local_flow_narrowing(name, env);
-    checker.static_local_names.insert(name.to_string());
+    checker.static_local_names.insert(name.to_string(), span);
     let ty = match checker.infer_type_with_assignment_effects(init, env) {
         Ok(ty) => ty,
         Err(error) => {
@@ -2055,7 +2056,8 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
-    let ty = checker.declare_static_local_storage(name, ty, rebinds);
+    let aliased = checker.referenced_statics.aliased.contains(&(name.to_string(), span));
+    let ty = checker.declare_static_local_storage(name, ty, rebinds, aliased);
     env.insert(name.to_string(), ty);
     Ok(())
 }
