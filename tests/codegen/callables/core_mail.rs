@@ -265,8 +265,8 @@ bool(true)
 }
 
 /// Verifies the exit statuses that count as a delivery (0 and 75), the warnings for the others and
-/// for a signal, and that the extra parameters reach the command escaped. `exec`
-/// replaces the shell that runs the command: one that forks it reports the signal as status 137.
+/// for a signal, and that the extra parameters reach the command escaped. `exec` replaces the
+/// shell that runs the command: one that forks it reports the signal as status 137.
 #[test]
 fn test_core_mail_reports_how_the_command_ended() {
     let out = run(
@@ -744,7 +744,10 @@ var_dump(file_exists("out.txt"), file_exists("syslog"));
         &overrides(&[("sendmail_path", "cat > out.txt"), ("mail.log", "syslog")]),
     );
     assert_eq!(out.stdout, "bool(true)\nbool(true)\nbool(false)\n", "{}", out.stderr);
-    assert!(out.stderr.contains("mail-test: mail() on ["), "{}", out.stderr);
+    // glibc writes `<prefix>: <entry>`, macOS a date, `<prefix>[<pid>] <Notice>: <entry>`.
+    let prefix = if cfg!(target_os = "linux") { "mail-test: mail() on [" } else { "mail-test[" };
+    assert!(out.stderr.contains(prefix), "{}", out.stderr);
+    assert!(out.stderr.contains(": mail() on ["), "{}", out.stderr);
     assert!(out.stderr.contains("test.php:3]: To: a b -- Headers: X: 1  Y: 2  Y: 3 -- Subject: s"), "{}", out.stderr);
 }
 
