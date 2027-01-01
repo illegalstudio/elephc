@@ -139,6 +139,10 @@ run();
 }
 
 /// Binary payloads cannot make an interior byte view look like a transferable heap allocation.
+///
+/// The `$nested` read keeps a byte of a call result alive while its subscript replaces the
+/// property the call copied: PHP evaluates a call receiver before the subscripts, but fetches a
+/// property receiver (`$reader->bytes[8][...]`) only after them.
 #[test]
 fn test_string_offset_lifetime_binary_header_bytes() {
     let out = compile_and_run_with_heap_debug(r#"<?php
@@ -197,7 +201,7 @@ function binaryOffsetStore(string $payload, bool $select): void {
         default => "no",
     };
     $reader = new BinaryOffsetReader($payload . "!");
-    $nested = $reader->bytes[8][replaceBinaryOffsetBytes($reader)];
+    $nested = binaryOffsetIdentity($reader->bytes)[8][replaceBinaryOffsetBytes($reader)];
     $local = str_repeat("z", 4000);
     echo "|", ord($array[0]), "|", ord($appended[0]), "|", ord($mixed[0]),
         "|", ord($hash["value"]), "|", $keyed["Z"],

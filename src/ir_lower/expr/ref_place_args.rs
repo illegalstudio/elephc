@@ -40,6 +40,7 @@ use crate::parser::ast::{Expr, ExprKind};
 use crate::types::{FunctionSig, PhpType};
 
 mod key_sort;
+mod user_sort_alias;
 mod array_push;
 mod live_property;
 
@@ -828,6 +829,11 @@ pub(super) fn lower_builtin_ref_place_call(
         // A spread cannot be split into per-parameter places here; PHP also rejects spreading
         // into a by-reference parameter, and the checker already reports that.
         return None;
+    }
+    if let Some(result) =
+        user_sort_alias::lower_aliased_user_sort_call(ctx, name, canonical, &sig, args, expr)
+    {
+        return Some(result);
     }
     if let Some(result) = lower_declared_array_usort_ref_place_call(
         ctx,

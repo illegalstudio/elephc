@@ -18,6 +18,12 @@ pub(super) fn lower_native_isset_offset_probe(
     index: &Expr,
     expr: &Expr,
 ) -> LoweredValue {
+    // PHP evaluates the subscripts before it fetches the receiver chain (#2776).
+    if let Some(staged) = super::late_dimension_reads::stage_late_receiver_read(ctx, array, index, expr) {
+        let result = lower_native_isset_offset_probe(ctx, &staged.array, &staged.index, &staged.expr);
+        super::late_dimension_reads::release_staged_subscripts(ctx, staged, expr.span);
+        return result;
+    }
     let array_value = lower_subscript_receiver_silently(ctx, array);
     if value_is_nullable(ctx, array_value.value) {
         return lower_nullable_native_isset_offset_probe(ctx, array_value, index, expr);

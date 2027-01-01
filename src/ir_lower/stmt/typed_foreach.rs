@@ -356,6 +356,12 @@ fn lower_foreach_selected(
     // publish the split payload back into the original slot.
     let (source, source_owner) = if value_by_ref || source_is_borrowed_fetch {
         (source, None)
+    } else if by_value_source_is_aliased_local(ctx, array) {
+        // A by-value loop iterates a snapshot. A reference-bound, global or static local can be
+        // mutated through another name while the loop runs, and its load is only a borrowed view
+        // of that shared storage, so the loop takes its own reference: a mutation through the
+        // alias then separates instead of changing the array under the cursor (issue #2839).
+        crate::ir_lower::expr::root_call_operand(ctx, source, array.span)
     } else {
         crate::ir_lower::expr::root_owned_call_operand(ctx, source, array.span)
     };
@@ -759,6 +765,18 @@ pub(crate) fn promote_by_ref_foreach_source(
     );
     ctx.store_retyped_container_local(name, hash, storage_ty, Some(array.span));
     Some(slot)
+}
+
+/// Returns whether a by-value `foreach` source is a local the loop body can mutate through
+/// another name: a reference-bound local, a local in program-global storage (`global`,
+/// `$GLOBALS`), or a function-static local (a recursive call).
+fn by_value_source_is_aliased_local(ctx: &LoweringContext<'_, '_>, array: &Expr) -> bool {
+    let ExprKind::Variable(name) = &array.kind else {
+        return false;
+    };
+    ctx.is_ref_bound_local(name)
+        || ctx.local_uses_global_storage(name)
+        || ctx.local_kinds.get(name.as_str()) == Some(&crate::ir::LocalKind::StaticLocal)
 }
 
 /// Lowers the `foreach` source expression under the loop's binding mode.

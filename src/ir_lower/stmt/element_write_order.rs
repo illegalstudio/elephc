@@ -37,7 +37,10 @@ use super::*;
 
 /// Returns true when any of `operands` (the key and value of an element write) may write the
 /// receiver local `receiver`, so the receiver must be fetched after they are lowered.
-pub(super) fn element_write_operands_may_write_receiver(
+///
+/// Element reads (`$m[f($m)]`) use the same rule for the same reason: PHP fetches the receiver
+/// variable only after the subscripts (`crate::ir_lower::expr::late_dimension_reads`).
+pub(crate) fn element_write_operands_may_write_receiver(
     ctx: &LoweringContext<'_, '_>,
     receiver: &str,
     operands: &[&Expr],
@@ -60,6 +63,19 @@ fn receiver_is_aliased(ctx: &LoweringContext<'_, '_>, receiver: &str) -> bool {
     ctx.is_ref_bound_local(receiver)
         || ctx.local_uses_global_storage(receiver)
         || ctx.local_kinds.get(receiver) == Some(&LocalKind::StaticLocal)
+}
+
+/// Returns true when any of `operands` may run user code or write a variable, so a receiver that
+/// is not a plain local (a property, a static property) may be replaced or modified while they
+/// are evaluated: an explicit call, `new`, `clone`, `include`, `yield`, `eval()`, `extract()`,
+/// `parse_str()`, or any assignment or increment.
+pub(crate) fn operands_may_run_code_or_write(operands: &[&Expr]) -> bool {
+    operands.iter().any(|operand| {
+        expr_contains_call(operand)
+            || expr_writes_any_variable(operand)
+            || crate::ir_lower::expr::expr_contains_eval_call(operand)
+            || calls_a_local_scope_writer(operand)
+    })
 }
 
 /// Returns true when `expr` calls `extract()` or `parse_str()`, which write caller locals by
