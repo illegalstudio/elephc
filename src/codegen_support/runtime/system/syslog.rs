@@ -11,21 +11,27 @@
 //! Key details:
 //! - The helpers follow php-src's `ext/standard/syslog.c` and `main/php_syslog.c` as of PHP
 //!   8.5.13: `openlog()` keeps a C copy of the prefix (php's `BG(syslog_device)`), because the C
-//!   library keeps the pointer; `syslog()` opens the log as `php` with `LOG_USER` (the defaults
-//!   of `syslog.ident` and `syslog.facility`) when nothing opened it; `closelog()` and the
+//!   library keeps the pointer; `syslog()` opens the log with `syslog.ident` and
+//!   `syslog.facility` (`php` and `LOG_USER` by default) when nothing opened it; `closelog()` and the
 //!   release clear the open flag (php's `PG(have_called_openlog)`) and free the copy.
 //! - php 8.1 to 8.3 leave that opening to the C library, which names the entries after the
 //!   program and, after a `closelog()`, goes on with the last options and facility.
 //! - php 8.0 reads the message as a C string, up to its first NUL byte, and has no request
 //!   shutdown for the log: a `--web` worker keeps the log one request opened for the next.
-//! - A message goes through php's default `syslog.filter=no-ctrl`: printable ASCII and bytes
-//!   from 0x80 pass, each `\n` ends an entry, and every other byte is written as `\xNN`. The
-//!   entries are sent as `syslog(priority, "%s", entry)`, so `%` stays literal.
+//! - A message goes through `syslog.filter`: printable ASCII passes, each `\n` ends an entry,
+//!   and another byte is written as `\xNN` unless the filter lets it pass (`no-ctrl`, the
+//!   default, and `all`: bytes from 0x80; `all`: control bytes). `raw` sends the whole message
+//!   as one entry. The entries are sent as `syslog(priority, "%s", entry)`, so `%` stays
+//!   literal and an entry ends at its first NUL byte.
+//! - The directives' startup values are words of the program's data, because `--ini` sets them;
+//!   `ini_set('syslog.filter')` moves the live word, which `__rt_mbstring_request_reset` puts
+//!   back at the start of each request, together with the string `ini_get()` reads.
 //! - `syslog()` is variadic: Apple's AArch64 ABI reads the entry from the stack, at `[sp]`, the
 //!   other targets from the third argument register; the call passes it in both places, and
 //!   x86_64 clears `al`, the count of vector registers a variadic call uses.
 
 use crate::codegen_support::runtime::portable::{Asm, Cond};
+use crate::codegen_support::syslog_config::SyslogConfig;
 use crate::codegen_support::{abi, compile_php_version, emit::Emitter, platform::{Arch, Target}};
 use crate::php_version::PhpVersion;
 
@@ -34,16 +40,23 @@ const OPENED: &str = "_rt_syslog_opened";
 /// The C copy of the prefix `openlog()` passed, php-src's `BG(syslog_device)`, or 0.
 const DEVICE: &str = "_rt_syslog_device";
 
+/// The live `syslog.filter`, a `PHP_SYSLOG_FILTER_*` number.
+pub(crate) const FILTER: &str = "_rt_syslog_filter";
+/// The startup values of `syslog.filter`, `syslog.ident` (a C string) and `syslog.facility`.
+const STARTUP_FILTER: &str = "_syslog_startup_filter";
+const STARTUP_IDENT: &str = "_syslog_startup_ident";
+const STARTUP_FACILITY: &str = "_syslog_startup_facility";
+
+// php-src's `PHP_SYSLOG_FILTER_ALL`, `_ASCII` and `_RAW`; `_NO_CTRL` is 1.
+const FILTER_ALL: i64 = 0;
+const FILTER_ASCII: i64 = 2;
+const FILTER_RAW: i64 = 3;
+
 /// The texts the helpers pass to the C library: their symbols and contents.
-const TEXTS: [(&str, &str); 3] = [
-    // php-src's default `syslog.ident`.
-    ("_rt_syslog_ident", "php\0"),
+const TEXTS: [(&str, &str); 2] = [
     ("_rt_syslog_format", "%s\0"),
     ("_rt_syslog_hex", "0123456789abcdef"),
 ];
-
-/// php-src's default `syslog.facility`, `LOG_USER`, on every supported target.
-const LOG_USER: i64 = 8;
 
 // `__rt_openlog`: the prefix and its length, the options, the facility, the new copy and the
 // copy it replaces.
@@ -56,7 +69,7 @@ const O_OLD: usize = 48;
 const OPEN_FRAME: usize = O_OLD + 16;
 
 // `__rt_syslog`: the priority, the message and its length, the filtered entry, the next byte
-// of the message and the length of the entry. The last slot is `[sp]`, where Apple's AArch64
+// of the message, the length of the entry and the filter. The last slot is `[sp]`, where Apple's AArch64
 // ABI reads the first variadic argument.
 const L_PRIORITY: usize = 8;
 const L_MESSAGE: usize = 16;
@@ -64,6 +77,7 @@ const L_LENGTH: usize = 24;
 const L_BUFFER: usize = 32;
 const L_INDEX: usize = 40;
 const L_FILL: usize = 48;
+const L_FILTER: usize = 56;
 const L_VARARG: usize = 64;
 const LOG_FRAME: usize = L_VARARG + 16;
 
@@ -90,6 +104,23 @@ pub(crate) fn emit_syslog_data(out: &mut String, target: Target) {
         let escaped = text.replace('\0', "\\0");
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{escaped}\"\n"));
     }
+}
+
+/// Emits the program's syslog settings: the live filter and the startup values, the ident
+/// NUL-terminated for the C library.
+pub(crate) fn emit_syslog_config_data(out: &mut String, config: &SyslogConfig) {
+    out.push_str(".p2align 3\n");
+    for (symbol, value) in [
+        (FILTER, config.filter as u64),
+        (STARTUP_FILTER, config.filter as u64),
+        (STARTUP_FACILITY, u64::from(config.facility)),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .quad {value}\n"));
+    }
+    let ident = crate::codegen_support::runtime::data::instanceof::escaped_bytes(config.ident.as_bytes());
+    out.push_str(&format!(".globl {STARTUP_IDENT}\n{STARTUP_IDENT}:\n    .ascii \"{ident}\\000\"\n"));
+    // The words that follow in the program's data need their alignment back.
+    out.push_str(".p2align 3\n");
 }
 
 /// Marks the log open. Clobbers `t1` (AArch64 symbol stores borrow `x9`, `t0`).
@@ -183,9 +214,9 @@ fn open_closed_log(a: &mut Asm<'_>) {
     abi::emit_load_symbol_to_reg(a.e, t1, OPENED, 0);
     a.bri(Cond::Ne, t1, 0, "opened");
     let (ident, option, facility) = (a.arg(0), a.arg(1), a.arg(2));
-    a.symbol(ident, "_rt_syslog_ident");
+    a.symbol(ident, STARTUP_IDENT);
     a.li(option, 0);
-    a.li(facility, LOG_USER);
+    abi::emit_load_symbol_to_reg(a.e, facility, STARTUP_FACILITY, 0);
     a.e.bl_c("openlog");
     mark_opened(a, 1);
     a.label("opened");
@@ -234,6 +265,8 @@ fn emit_syslog_entry(emitter: &mut Emitter) {
     a.li(t0, 0);
     a.store(t0, L_INDEX);
     a.store(t0, L_FILL);
+    abi::emit_load_symbol_to_reg(a.e, t1, FILTER, 0);
+    a.store(t1, L_FILTER);
 
     a.label("loop");
     a.load(t0, L_INDEX);
@@ -248,9 +281,14 @@ fn emit_syslog_entry(emitter: &mut Emitter) {
     a.store(t0, L_INDEX);
     a.load(t4, L_BUFFER);
     a.load(t5, L_FILL);
+    a.load(t1, L_FILTER);
+    a.bri(Cond::Eq, t1, FILTER_RAW, "pass");
     a.bri(Cond::Lo, t3, 0x20, "control");
     a.bri(Cond::Eq, t3, 0x7f, "escape");
-    a.note("-- printable ASCII and bytes from 0x80 pass --");
+    a.bri(Cond::Lo, t3, 0x80, "pass");
+    a.bri(Cond::Eq, t1, FILTER_ASCII, "escape");
+    a.label("pass");
+    a.note("-- raw passes every byte; the others printable ASCII, and all but ascii bytes from 0x80 --");
     a.strb(t3, t4, t5);
     a.addi(t5, 1);
     a.store(t5, L_FILL);
@@ -258,6 +296,7 @@ fn emit_syslog_entry(emitter: &mut Emitter) {
 
     a.label("control");
     a.bri(Cond::Eq, t3, 0x0a, "line");
+    a.bri(Cond::Eq, t1, FILTER_ALL, "pass");
     a.label("escape");
     a.note("-- any other byte is written as \\xNN --");
     a.li(t2, b'\\' as i64);
@@ -329,18 +368,20 @@ fn emit_closelog(emitter: &mut Emitter) {
 /// Emits `__rt_syslog_release()`, php-src's request shutdown of the logger: it closes the log
 /// only when PHP code opened it, then frees the kept prefix. php 8.1 to 8.3 close it in any
 /// case, and php 8.0 leaves both alone, so the C library's log and prefix outlive the request.
+/// `syslog.filter` stays as the request left it: see [`emit_filter_reset`].
 fn emit_release(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: syslog_release ---");
     emitter.label_global("__rt_syslog_release");
-    if compile_php_version() < PhpVersion::Php81 {
-        abi::emit_return(emitter);
-        return;
-    }
     abi::emit_frame_prologue(emitter, 16);
     let mut a = Asm::new(emitter, "__rt_syslog_release");
+    let t1 = a.t[1];
+    if compile_php_version() < PhpVersion::Php81 {
+        abi::emit_frame_restore(a.e, 16);
+        abi::emit_return(a.e);
+        return;
+    }
     if !library_opens_log() {
-        let t1 = a.t[1];
         abi::emit_load_symbol_to_reg(a.e, t1, OPENED, 0);
         a.bri(Cond::Eq, t1, 0, "closed");
     }
@@ -349,6 +390,16 @@ fn emit_release(emitter: &mut Emitter) {
     forget_prefix(&mut a);
     abi::emit_frame_restore(a.e, 16);
     abi::emit_return(a.e);
+}
+
+/// Puts the live `syslog.filter` back to its startup value, as `zend_ini_deactivate()` does.
+/// Emitted right after the reset of the store `ini_get()` reads, so the two always agree, also in
+/// the destructors and the worker `shutdown()` that run after a request closed its log.
+/// Clobbers the integer result register.
+pub(crate) fn emit_filter_reset(emitter: &mut Emitter) {
+    let value = abi::int_result_reg(emitter);
+    abi::emit_load_symbol_to_reg(emitter, value, STARTUP_FILTER, 0);
+    abi::emit_store_reg_to_symbol(emitter, value, FILTER, 0);
 }
 
 #[cfg(test)]
@@ -385,10 +436,10 @@ mod tests {
     }
 
     /// Verifies `syslog()` without an `openlog()` first opens the log as php-src does since
-    /// GH-24308, `openlog("php", 0, LOG_USER)`, before it sends any entry. The expected lines come
-    /// from the same ABI helpers, so the check holds on every target's syntax.
+    /// GH-24308, `openlog(syslog.ident, 0, syslog.facility)`, before it sends any entry. The
+    /// expected lines come from the same ABI helpers, so the check holds on every target's syntax.
     #[test]
-    fn implicit_open_uses_php_src_ident_option_and_facility() {
+    fn implicit_open_uses_the_ident_and_facility_directives() {
         for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
             let target = Target::parse(name).expect("supported target");
             let mut emitter = Emitter::new(target);
@@ -401,14 +452,34 @@ mod tests {
             let before_open = &body[..open];
             assert!(!before_open.contains("_rt_syslog_format"), "{name}: an entry is sent before the open");
             let mut expected = Emitter::new(target);
-            abi::emit_symbol_address(&mut expected, abi::int_arg_reg_name(target, 0), "_rt_syslog_ident");
+            abi::emit_symbol_address(&mut expected, abi::int_arg_reg_name(target, 0), STARTUP_IDENT);
             abi::emit_load_int_immediate(&mut expected, abi::int_arg_reg_name(target, 1), 0);
-            abi::emit_load_int_immediate(&mut expected, abi::int_arg_reg_name(target, 2), LOG_USER);
+            abi::emit_load_symbol_to_reg(&mut expected, abi::int_arg_reg_name(target, 2), STARTUP_FACILITY, 0);
             let expected = expected.output();
             assert!(
                 before_open.trim_end().ends_with(expected.trim_end()),
-                "{name}: the implicit open must load php, 0 and LOG_USER right before openlog():\n{before_open}"
+                "{name}: the implicit open must load the ident, 0 and the facility right before openlog():\n{before_open}"
             );
+        }
+    }
+
+    /// Verifies the live filter goes back to its startup value with the store `ini_get()` reads,
+    /// after the destructors the same helper runs, and not when the log is released.
+    #[test]
+    fn filter_reset_follows_the_ini_store_reset() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            let target = Target::parse(name).expect("supported target");
+            let mut emitter = Emitter::new(target);
+            emit_syslog(&mut emitter);
+            assert!(!emitter.output().contains(STARTUP_FILTER), "{name}: the logger itself restores the filter");
+            let mut emitter = Emitter::new(target);
+            crate::codegen_support::runtime::strings::emit_mbstring(&mut emitter, false, false);
+            let assembly = emitter.output();
+            let reset = &assembly[assembly.find("__rt_mbstring_request_reset:").expect("request reset")..];
+            let drain = reset.find("__rt_mbstring_release_catalog").expect("deferred destructors");
+            let store = reset.find("elephc_mbstring_reset_v1").expect("store reset");
+            let filter = reset.find(STARTUP_FILTER).expect("filter reset");
+            assert!(drain < store && store < filter, "{name}: {reset}");
         }
     }
 
@@ -422,16 +493,25 @@ mod tests {
         assert!(O_OLD + 16 <= OPEN_FRAME);
         // The prologue points x29 at `sp + frame - 16`, so this slot is `[sp]`.
         assert_eq!(L_VARARG, LOG_FRAME - 16);
-        assert!(L_FILL < L_VARARG);
+        assert!(L_FILTER < L_VARARG);
     }
 
-    /// Verifies the C texts are NUL-terminated where the C library reads them as strings, and
-    /// that the default prefix is php-src's `syslog.ident`.
+    /// Verifies the C texts are NUL-terminated where the C library reads them as strings,
+    /// the configured prefix included, and that the live filter starts at its startup value.
     #[test]
     fn texts_follow_php_src() {
         let text = |symbol: &str| TEXTS.iter().find(|(name, _)| *name == symbol).expect("text").1;
-        assert_eq!(text("_rt_syslog_ident"), "php\0");
         assert_eq!(text("_rt_syslog_format"), "%s\0");
         assert_eq!(text("_rt_syslog_hex").len(), 16);
+        let mut data = String::new();
+        emit_syslog_config_data(&mut data, &SyslogConfig { ident: "a\"b".into(), facility: 16, filter: 3 });
+        for line in [
+            "_rt_syslog_filter:\n    .quad 3\n",
+            "_syslog_startup_filter:\n    .quad 3\n",
+            "_syslog_startup_facility:\n    .quad 16\n",
+            "_syslog_startup_ident:\n    .ascii \"a\\\"b\\000\"\n",
+        ] {
+            assert!(data.contains(line), "{line:?} in {data}");
+        }
     }
 }

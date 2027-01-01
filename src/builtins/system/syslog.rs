@@ -10,9 +10,9 @@
 //!   through the caller's `strict_types`, so the arguments lower with `PreserveValues`.
 //! - The shared validator refuses an array or a non-numeric string literal at `$priority`; the
 //!   checker refuses an array at `$message`.
-//! - `__rt_syslog` opens the log as `php` with `LOG_USER` when no `openlog()` did, then sends
-//!   one entry per line, writing the other control bytes as `\xNN`: php-src's default
-//!   `syslog.filter=no-ctrl`.
+//! - `__rt_syslog` opens the log with `syslog.ident` and `syslog.facility` when no `openlog()`
+//!   did, then sends one entry per line, with the bytes `syslog.filter` refuses written as
+//!   `\xNN`.
 
 use crate::builtins::semantics::{
     runtime_fn_semantics, BuiltinArgumentLowering, BuiltinSemanticInput, BuiltinSemantics, BuiltinValidation,

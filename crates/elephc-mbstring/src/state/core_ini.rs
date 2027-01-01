@@ -1,6 +1,6 @@
 //! Purpose:
 //! Owns the raw and parsed Core INI values used by mbstring query parsing, and the raw mail
-//! settings `ini_get()` reports.
+//! and syslog settings `ini_get()` reports.
 //!
 //! Called from:
 //! - Shared request initialization, Core INI operations, and the V5 query provider.
@@ -10,7 +10,9 @@
 //! - Runtime changes respect access masks and preserve leased PHP string identities.
 //! - Request reset restores the configured global values, including display_errors.
 
-use elephc_builtin_contract::mbstring_abi::ini::core::{lookup, Key, DIRECTIVES, MAIL_CR_LF_MODES, REGISTRATION_ORDER};
+use elephc_builtin_contract::mbstring_abi::ini::core::{
+    lookup, syslog_facility, syslog_filter, Key, DIRECTIVES, MAIL_CR_LF_MODES, REGISTRATION_ORDER,
+};
 use crate::{arrays::{ArrayGraph, Key as ArrayKey, Value}, coercion::Diagnostic};
 use super::{IniString, ini::numeric};
 
@@ -63,7 +65,9 @@ impl CoreIni {
                 // against real file access); empty means "no restriction" and stays valid.
                 Key::OpenBaseDir => true,
                 Key::Smtp | Key::SmtpPort | Key::SendmailFrom | Key::SendmailPath | Key::MailLog
-                    | Key::MailAddXHeader | Key::MailMixedLfAndCrlf => true,
+                    | Key::MailAddXHeader | Key::MailMixedLfAndCrlf | Key::SyslogIdent => true,
+                Key::SyslogFacility => syslog_facility(value).is_some(),
+                Key::SyslogFilter => syslog_filter(value).is_some(),
                 // The compiler reports a refused mode while it registers the overrides.
                 Key::MailCrLfMode => value.is_empty() || MAIL_CR_LF_MODES.iter().any(|mode| mode.as_bytes() == value.as_slice()),
                 Key::MailForceExtraParameters => !value.contains(&0),
@@ -92,8 +96,10 @@ impl CoreIni {
     /// an unknown exact name.
     pub fn get(&self, name: &[u8]) -> Option<IniString> { Some(scalar(&self.local[lookup(name)? as usize])) }
 
-    /// Applies a permitted runtime setting and returns its previous exact string identity.
+    /// Applies a permitted runtime setting and returns its previous exact string identity, or
+    /// None for a refused one: an unknown `syslog.filter` leaves the current filter in place.
     pub fn set(&mut self, name: &[u8], value: IniString) -> Option<IniString> {
+        if lookup(name) == Some(Key::SyslogFilter) && syslog_filter(&value).is_none() { return None; }
         self.replace(name, Some(value))
     }
 

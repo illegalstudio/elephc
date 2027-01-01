@@ -197,6 +197,9 @@ pub(super) fn lower(
         RuntimeFnId::Openlog => Some(crate::codegen::lower_inst::builtins::syslog::lower_openlog(ctx, inst)),
         RuntimeFnId::Syslog => Some(crate::codegen::lower_inst::builtins::syslog::lower_syslog(ctx, inst)),
         RuntimeFnId::Mail => Some(crate::codegen::lower_inst::builtins::mail::lower_mail(ctx, inst)),
+        RuntimeFnId::ElephcSetSyslogFilter => {
+            Some(crate::codegen::lower_inst::builtins::syslog::lower_set_syslog_filter(ctx, inst))
+        }
         RuntimeFnId::Closelog => Some(crate::codegen::lower_inst::builtins::syslog::lower_closelog(ctx, inst)),
         RuntimeFnId::Gmdate => Some({
             crate::codegen::lower_inst::builtins::system::lower_gmdate(ctx, inst)

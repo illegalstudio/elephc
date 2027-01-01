@@ -89,6 +89,10 @@ echo "chroot(\"/\") allowed: " . (@chroot("/") ? "yes" : "no") . PHP_EOL;
 // The entry goes to the system logger; LOG_PERROR also copies it to stderr.
 openlog("system-info", LOG_PERROR, LOG_USER);
 syslog(LOG_INFO, "report generated");
+// The "ascii" filter writes every other byte as \xNN, which keeps the log plain text.
+ini_set("syslog.filter", "ascii");
+syslog(LOG_INFO, "café report");
+ini_restore("syslog.filter");
 closelog();
 
 echo PHP_EOL . "=== Time ===" . PHP_EOL;

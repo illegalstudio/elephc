@@ -87,7 +87,7 @@ fn core_ini_mail_directives() {
     assert_eq!(&*state.get(b"sendmail_from").unwrap(), b"a@b");
     state.restore(b"sendmail_from");
     let (_, strings) = state.all(false);
-    assert_eq!(strings.len(), 13, "NULL values own no string, also after a restore");
+    assert_eq!(strings.len(), 16, "NULL values own no string, also after a restore");
     let (state, warnings) = CoreIni::with_overrides(&settings(&[
         (b"mail.cr_lf_mode", b"bogus"), (b"mail.force_extra_parameters", b"-f\0x"), (b"mail.log", b"syslog"),
     ]));
@@ -97,6 +97,40 @@ fn core_ini_mail_directives() {
     assert_eq!(&*state.get(b"mail.log").unwrap(), b"syslog");
     let (state, _) = CoreIni::with_overrides(&settings(&[(b"mail.cr_lf_mode", b"")]));
     assert_eq!(&*state.get(b"mail.cr_lf_mode").unwrap(), b"", "php accepts an empty mode");
+}
+
+/// Reports PHP's syslog defaults, refuses the values its handlers refuse at startup and at run
+/// time, and restores the startup filter.
+#[test]
+fn core_ini_syslog_directives() {
+    let mut state = CoreIni::default();
+    for (name, value) in [(b"syslog.facility".as_slice(), b"LOG_USER".as_slice()),
+        (b"syslog.filter", b"no-ctrl"), (b"syslog.ident", b"php")] {
+        assert_eq!(&*state.get(name).unwrap(), value, "{}", String::from_utf8_lossy(name));
+    }
+    for name in [b"syslog.facility".as_slice(), b"syslog.ident"] {
+        assert!(state.set(name, IniString::new(b"mail")).is_none());
+    }
+    for refused in [b"".as_slice(), b"RAW", b"raw\0x", b"1"] {
+        assert!(state.set(b"syslog.filter", IniString::new(refused)).is_none());
+        assert_eq!(&*state.get(b"syslog.filter").unwrap(), b"no-ctrl");
+    }
+    let (mut state, warnings) = CoreIni::with_overrides(&settings(&[
+        (b"syslog.filter", b"ascii"), (b"syslog.facility", b"local3"), (b"syslog.ident", b""),
+    ]));
+    assert!(warnings.is_empty());
+    assert_eq!(&*state.set(b"syslog.filter", IniString::new(b"raw")).unwrap(), b"ascii");
+    assert_eq!(&*state.get(b"syslog.filter").unwrap(), b"raw");
+    state.restore(b"syslog.filter");
+    assert_eq!(&*state.get(b"syslog.filter").unwrap(), b"ascii");
+    assert_eq!(&*state.get(b"syslog.facility").unwrap(), b"local3");
+    assert_eq!(&*state.get(b"syslog.ident").unwrap(), b"");
+    let (state, warnings) = CoreIni::with_overrides(&settings(&[
+        (b"syslog.filter", b"bogus"), (b"syslog.facility", b"8"),
+    ]));
+    assert!(warnings.is_empty());
+    assert_eq!(&*state.get(b"syslog.filter").unwrap(), b"no-ctrl");
+    assert_eq!(&*state.get(b"syslog.facility").unwrap(), b"LOG_USER");
 }
 
 /// Keeps original global/raw identities while scalar getters normalize one-byte strings.
@@ -167,9 +201,9 @@ fn core_ini_abi_and_query_provider_share_request_state() {
     let mut all = call(INI_GET_ALL, &[MbArgV1::boolean(true)]);
     let bytes = unsafe { std::slice::from_raw_parts(all.bytes, all.len as usize) };
     let (graph, owners) = decode_ini_array(bytes, all.value as u64).unwrap();
-    // Sixteen Core directives, three of them NULL; the others own a global and a local string.
-    assert_eq!(graph.arrays()[0].len(), 16);
-    assert_eq!(owners.len(), 26);
+    // Nineteen Core directives, three of them NULL; the others own a global and a local string.
+    assert_eq!(graph.arrays()[0].len(), 19);
+    assert_eq!(owners.len(), 32);
     unsafe { elephc_mbstring_release_v1(&mut all); }
     std::thread::spawn(|| assert_eq!(query(QUERY_CONFIG_ENTRY), (b";&".to_vec(), 2, 1, 0))).join().unwrap();
     assert_eq!(query(QUERY_CONFIG_FIELD).3, 1);

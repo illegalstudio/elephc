@@ -1285,6 +1285,95 @@ fn web_syslog_between_requests_before_php_8_4() {
     }
 }
 
+/// Verifies a request that changes `syslog.filter` leaves the startup filter to the next one,
+/// in every version: php 8.0 keeps the log open between requests, which still puts the filter
+/// back.
+#[test]
+fn web_syslog_filter_does_not_outlive_its_request() {
+    let src = r#"<?php
+$uri = $_SERVER["REQUEST_URI"] ?? "";
+if ($uri === "/open") { ini_set("syslog.filter", "ascii"); }
+openlog("web-syslog", LOG_PERROR, LOG_USER);
+syslog(LOG_ERR, "é of " . $uri . " " . ini_get("syslog.filter"));
+echo "logged";
+"#;
+    for version in ["8.0", "8.5"] {
+        let dir = make_test_dir("web_syslog_filter");
+        let bin = compile_web_with_flags(&dir, src, "app", &["--php-version", version]);
+        let logged = syslog_of_two_requests(&dir, &bin);
+        assert!(logged.contains("\\xc3\\xa9 of /open ascii"), "{version}: {logged:?}");
+        assert!(logged.contains("é of /next no-ctrl"), "{version}: {logged:?}");
+    }
+}
+
+/// Verifies a destructor that only the request reset runs still logs with the filter its request
+/// set, the one `ini_get()` answers. The value is one that the destructor of an output variable's
+/// old value assigns to it while `mb_parse_str()` fills it: the request holds it until its reset.
+#[test]
+fn web_syslog_filter_serves_the_destructors_of_the_request_reset() {
+    let dir = make_test_dir("web_syslog_filter_destructor");
+    let src = r#"<?php
+class Late {
+    public function __destruct() {
+        openlog("web-late", LOG_PERROR, LOG_USER);
+        syslog(LOG_ERR, "é of late " . ini_get("syslog.filter"));
+    }
+}
+class Old {
+    public function __construct(public Closure $replace) {}
+    public function __destruct() { ($this->replace)(); }
+}
+function fill(mixed $out): void {
+    $alias =& $out;
+    $replace = function () use (&$alias): void { $alias = new Late(); };
+    $out = new Old($replace);
+    unset($replace);
+    mb_parse_str("a=1", $alias);
+}
+$uri = $_SERVER["REQUEST_URI"] ?? "";
+if ($uri === "/open") { ini_set("syslog.filter", "ascii"); fill(null); }
+openlog("web-syslog", LOG_PERROR, LOG_USER);
+syslog(LOG_ERR, "é of " . $uri . " " . ini_get("syslog.filter"));
+echo "logged";
+"#;
+    let bin = compile_web(&dir, src, "app");
+    let logged = syslog_of_two_requests(&dir, &bin);
+    assert_eq!(logged.matches("of late").count(), 1, "{logged:?}");
+    for entry in ["\\xc3\\xa9 of /open ascii", "\\xc3\\xa9 of late ascii", "é of /next no-ctrl"] {
+        assert!(logged.contains(entry), "{entry}: {logged:?}");
+    }
+}
+
+/// Verifies the application lifecycle starts each request at the startup filter, and that the
+/// worker's `shutdown()` logs with the filter the last request left, the one `ini_get()` answers.
+#[test]
+fn web_application_syslog_filter_follows_ini_get() {
+    let dir = make_test_dir("web_application_syslog_filter");
+    let src = r#"<?php
+use Elephc\Web\Request;
+use Elephc\Web\Worker;
+use Elephc\Web\WorkerApplication;
+function entry(string $of): void {
+    openlog("web-app-filter", LOG_PERROR, LOG_USER);
+    syslog(LOG_ERR, "é of " . $of . " " . ini_get("syslog.filter"));
+}
+class LogApplication implements WorkerApplication {
+    public function handle(Request $request): void {
+        entry($_SERVER["REQUEST_URI"] ?? "");
+        ini_set("syslog.filter", "ascii");
+        echo "logged";
+    }
+    public function shutdown(): void { entry("shutdown"); }
+}
+Worker::register(new LogApplication());
+"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--web-lifecycle=application"]);
+    let logged = syslog_of_two_requests(&dir, &bin);
+    for entry in ["é of /open no-ctrl", "é of /next no-ctrl", "\\xc3\\xa9 of shutdown ascii"] {
+        assert!(logged.contains(entry), "{entry}: {logged:?}");
+    }
+}
+
 /// Verifies `mail()` in a request pipes the message through the bridge's `popen()`, and a second
 /// request sends its own.
 #[test]

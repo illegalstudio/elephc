@@ -68,6 +68,8 @@ pub(super) fn emit(emitter: &mut Emitter) {
     enter(emitter);
     abi::emit_call_label(emitter, "__rt_mbstring_release_catalog");
     emitter.bl_c("elephc_mbstring_reset_v1");
+    // -- the words that mirror a Core INI string go back with it --
+    crate::codegen_support::runtime::emit_syslog_filter_reset(emitter);
     leave(emitter);
 }
 

@@ -88,6 +88,12 @@ fn emit_mail_startup_data(out: &mut String) {
     crate::codegen_support::runtime::system::emit_mail_config_data(out, &config);
 }
 
+/// Emits the values the system logger starts with, from `--ini` / `elephc.toml`.
+fn emit_syslog_startup_data(out: &mut String) {
+    let config = crate::codegen_support::syslog_config::syslog_config(&crate::codegen_support::ini_overrides());
+    crate::codegen_support::runtime::system::emit_syslog_config_data(out, &config);
+}
+
 /// Emits the per-class "native SimpleXML storage" flag used by the user stream-wrapper
 /// dispatch: php-src assigns the stream context resource before calling `stream_open`, and a
 /// SimpleXML object rejects that write with its initialization Error.
@@ -399,6 +405,7 @@ pub(crate) fn emit_runtime_data_user(
     emit_assertion_startup_data(&mut out);
     emit_highlight_startup_data(&mut out);
     emit_mail_startup_data(&mut out);
+    emit_syslog_startup_data(&mut out);
 
     out.push_str(".globl _interface_count\n_interface_count:\n");
     out.push_str(&format!("    .quad {}\n", sorted_interfaces.len()));
