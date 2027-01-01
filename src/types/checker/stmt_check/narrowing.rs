@@ -430,6 +430,16 @@ impl Checker {
         };
         let get_hook = php_symbol_key(&property_hook_get_method(property));
         Ok(classes.iter().any(|class| {
+            if crate::types::inaccessible_property_getter(
+                &self.classes,
+                class,
+                property,
+                self.current_class.as_deref(),
+            )
+            .is_some()
+            {
+                return true;
+            }
             self.classes.get(class).is_some_and(|info| {
                 info.methods.contains_key(&get_hook)
                     || (!info.properties.iter().any(|(name, _)| name == property)

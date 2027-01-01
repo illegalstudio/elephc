@@ -44,6 +44,8 @@ pub(super) fn property_can_be_uninitialized(
     // on that silent probe rather than turning a coalesce read into a visibility Error.
     if singular_object_class(&object_ty).is_none()
         && !property_is_accessible_for_ir(ctx, class_name, info, property) { return false; }
+    // `__get()` answers an inaccessible name, so its slot's initialization state says nothing.
+    if property_access::inaccessible_property_getter(ctx, class_name, property).is_some() { return false; }
     // A get-HOOKED property has no slot to probe: its value comes from the synthetic accessor
     // that `lower_property_get_from_value` routes to, and the backing slot behind it is
     // legitimately uninitialized. Probing it answers "not initialized" and sends `??` to its

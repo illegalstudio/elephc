@@ -1055,18 +1055,18 @@ pub(super) fn resolve_property_read_arm(
 
 /// Returns whether the class declares the magic accessor php would consult in this fetch mode.
 ///
-/// `__get` for a value read, `__isset` for a probe. `ClassInfo::methods` is already flattened over
-/// the ancestry, so an inherited accessor counts, exactly as `magic_get_receiver_class` reads it.
+/// `__get` for a value read, `__isset` for a probe. A `??` probe also reads through `__get` when
+/// the class declares no `__isset`, so either accessor answers it. `ClassInfo::methods` is already
+/// flattened over the ancestry, so an inherited accessor counts, exactly as
+/// `magic_get_receiver_class` reads it.
 fn class_declares_property_magic(
     ctx: &FunctionContext<'_>,
     class_name: &str,
     mode: PropertyFetchMode,
 ) -> bool {
     let magic = if mode.uses_magic_get() { "__get" } else { "__isset" };
-    ctx.module
-        .class_infos
-        .get(class_name)
-        .is_some_and(|class_info| class_info.methods.contains_key(&php_symbol_key(magic)))
+    class_declares_method(ctx, class_name, magic)
+        || (mode == PropertyFetchMode::Probe && class_declares_method(ctx, class_name, "__get"))
 }
 
 /// Resolves the ladder arm a property name takes for a REFERENCE binding on ONE class.

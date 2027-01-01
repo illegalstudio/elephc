@@ -70,7 +70,9 @@ pub(super) fn lower_old_capture(
 fn declared_snapshot_type(ctx: &LoweringContext<'_, '_>, value: &Expr) -> PhpType {
     if let ExprKind::PropertyAccess { object, property } = &value.kind {
         if let Some(class) = instance_object_class_for_ir(ctx, object) {
-            if !crate::types::builtin_classes::has_native_dimensions(&class, ctx.classes) {
+            if !crate::types::builtin_classes::has_native_dimensions(&class, ctx.classes)
+                && property_access::inaccessible_property_getter(ctx, &class, property).is_none()
+            {
                 if let Some((_, ty)) = ctx.classes.get(class.trim_start_matches('\\'))
                     .and_then(|class| class.properties.iter().find(|(name, _)| name == property)) {
                     return ty.clone();

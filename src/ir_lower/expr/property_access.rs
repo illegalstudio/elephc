@@ -784,6 +784,18 @@ fn lower_property_get_without_runtime_hooks(
         };
         return lower_method_call_with_receiver(ctx, object, &accessor, &[], call_op, expr);
     }
+    // `__get()` answers a private or protected name this scope may not reach. When every runtime
+    // class agrees, the read IS that call: lowering it as one keeps the call's result ownership,
+    // which a slot read (borrowed from the receiver) does not have. A receiver that may be null
+    // stays a property read, because php warns and answers null there instead of raising.
+    if op == Op::PropGet
+        && !receiver_may_be_null(ctx, object.value)
+        && singular_object_class(&object_type).is_some_and(|(class, _)|
+            inaccessible_property_getter(ctx, class, property).is_some_and(|getter| getter.uniform))
+    {
+        let name = Expr::new(ExprKind::StringLiteral(property.into()), expr.span);
+        return lower_method_call_with_receiver(ctx, object, "__get", &[name], Op::MethodCall, expr);
+    }
     // A nullable base-class result already uses boxed storage. Preserve that storage while
     // selecting properties from the runtime subclass, including fields absent on the base.
     if object_type.codegen_repr() == PhpType::Mixed
@@ -940,6 +952,18 @@ fn property_result_type(
             property_ty
         };
     }
+    // A private or protected name this scope may not reach answers from `__get()`, never from its
+    // slot. A fetch-for-write keeps the slot type: it addresses the storage itself.
+    if receiver_miss_is_null {
+        if let Some(getter) = inaccessible_property_getter(ctx, normalized, property) {
+            // The runtime-class dispatch a nullable receiver takes answers an owned Mixed cell.
+            return if nullable {
+                nullable_result_type(PhpType::Mixed)
+            } else {
+                normalize_value_php_type(getter.result_type)
+            };
+        }
+    }
     // `visible_property` still answers for a strict ancestor's PRIVATE slot, which php resolves
     // to a dynamic property everywhere but the class that declared it. Typing the read from that
     // slot handed the backend a non-null-capable result for a name whose answer is the dynamic
@@ -1054,6 +1078,40 @@ pub(super) fn value_may_carry_container_miss(
             .is_some_and(|source| value_may_carry_container_miss(ctx, source)),
         _ => false,
     }
+}
+
+/// Returns how `__get()` answers a property this scope may not access.
+///
+/// `None` means the name is accessible, undeclared, or has no getter to answer it.
+pub(super) fn inaccessible_property_getter(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    property: &str,
+) -> Option<crate::types::InaccessiblePropertyGetter> {
+    crate::types::inaccessible_property_getter(
+        ctx.classes,
+        class_name.trim_start_matches('\\'),
+        property,
+        ctx.current_class.as_deref(),
+    )
+}
+
+/// Returns whether a receiver may be PHP null at run time, a missed container element included.
+fn receiver_may_be_null(ctx: &LoweringContext<'_, '_>, object: ValueId) -> bool {
+    value_is_nullable(ctx, object) || value_may_carry_container_miss(ctx, object)
+}
+
+/// Returns whether `??` must probe an inaccessible property instead of reading it.
+///
+/// A receiver that may be null has to answer the default without the warning a read raises.
+pub(super) fn inaccessible_getter_read_needs_probe(
+    ctx: &LoweringContext<'_, '_>,
+    object: ValueId,
+    property: &str,
+) -> bool {
+    receiver_may_be_null(ctx, object)
+        && singular_object_class(&ctx.builder.value_php_type(object))
+            .is_some_and(|(class, _)| inaccessible_property_getter(ctx, class, property).is_some())
 }
 
 /// Returns the normalized return type for a class `__get` magic property hook.
@@ -1416,6 +1474,13 @@ pub(super) fn lower_dynamic_property_fetch_from_value(
     // `isset($r->{'y'})`, `empty(...)` and `?? ...` read the field exactly like their named forms.
     if let ExprKind::StringLiteral(name) = &property.kind {
         if extern_receiver_class(ctx, &ctx.builder.value_php_type(object.value)).is_some() {
+            return lower_property_get_from_value(ctx, object, name, Op::PropGet, expr);
+        }
+        // `$o->{'p'}` on an inaccessible name is the same `__get()` call as `$o->p`.
+        if mode.is_read()
+            && singular_object_class(&ctx.builder.value_php_type(object.value))
+                .is_some_and(|(class, _)| inaccessible_property_getter(ctx, class, name).is_some())
+        {
             return lower_property_get_from_value(ctx, object, name, Op::PropGet, expr);
         }
     }

@@ -353,9 +353,11 @@ fn lower_nullsafe_postfix_segment(
             // answer, so a probe has to reach the ladder through the runtime-name form to keep
             // php's silence. Every other receiver keeps the ordinary named read.
             if !warn_on_missing
-                && property_probe_needs_runtime_name_form_for_type(
+                && (property_probe_needs_runtime_name_form_for_type(
                     &ctx.builder.value_php_type(current.value),
-                )
+                ) || super::property_access::inaccessible_getter_read_needs_probe(
+                    ctx, current.value, property,
+                ))
             {
                 return Some(lower_property_probe_from_value(ctx, current, property, expr));
             }

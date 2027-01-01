@@ -21,7 +21,9 @@ pub(super) fn lower_union_object_prop_get(
     if super::known_property_reads::class_routes_to_magic_get(ctx, class_name, property) {
         return lower_union_magic_get(ctx, inst, object, class_name, property);
     }
-    if ctx.module.class_infos.get(class_name).is_some_and(|info| info.visible_property(property).is_none()) {
+    if ctx.module.class_infos.get(class_name).is_some_and(|info| info.visible_property(property).is_none())
+        || super::known_property_reads::inaccessible_property_routes_to_magic_get(ctx, class_name, property)
+    {
         return lower_mixed_prop_get(ctx, inst, object, property);
     }
     let slot = resolve_property_slot_for_class(ctx, class_name, property, inst)?;
@@ -113,6 +115,36 @@ fn lower_nullable_magic_get(
 
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
+}
+
+/// Lowers a nullable receiver's inaccessible property on a class that declares `__get`.
+///
+/// A null receiver warns like any named read. A real object takes the boxed class ladder, so a
+/// subclass that redeclares the name `public` still answers from its own slot.
+fn lower_nullable_inaccessible_magic_get(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    object: ValueId,
+    property: &str,
+) -> Result<()> {
+    let null_label = ctx.next_label("nullable_inaccessible_null");
+    let done_label = ctx.next_label("nullable_inaccessible_done");
+    let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+    emit_nullable_receiver_object_payload(ctx, object, &null_label, base_reg)?;
+    lower_mixed_prop_get(ctx, inst, object, property)?;
+    abi::emit_jump(ctx.emitter, &done_label);
+
+    ctx.emitter.label(&null_label);
+    emit_property_on_null_warning(ctx, inst, property);
+    super::super::arrays::emit_array_get_null_fallback(
+        ctx,
+        &inst.result_php_type.codegen_repr(),
+        false,
+    );
+    store_if_result(ctx, inst)?;
+
+    ctx.emitter.label(&done_label);
+    Ok(())
 }
 
 /// Lowers `$mixed->property` through the shared stdClass-aware runtime helper.
@@ -381,6 +413,9 @@ fn magic_result_boxes_cleanly(ty: &PhpType) -> bool {
             | PhpType::Array(_)
             | PhpType::AssocArray { .. }
             | PhpType::Object(_)
+            // A getter that only returns null, or only throws, still has to run.
+            | PhpType::Void
+            | PhpType::Never
     )
 }
 
@@ -448,7 +483,6 @@ pub(super) fn magic_property_arm(
             target.return_ty.codegen_repr() == PhpType::Bool
         } else {
             magic_result_boxes_cleanly(&target.return_ty)
-                || target.return_ty.codegen_repr() == PhpType::Void
         };
         if !readable {
             return Ok(None);
@@ -973,6 +1007,9 @@ pub(super) fn lower_nullable_prop_get_with_warning(
 ) -> Result<()> {
     if super::known_property_reads::class_routes_to_magic_get(ctx, class_name, property) {
         return lower_nullable_magic_get(ctx, inst, object, class_name, property);
+    }
+    if super::known_property_reads::inaccessible_property_routes_to_magic_get(ctx, class_name, property) {
+        return lower_nullable_inaccessible_magic_get(ctx, inst, object, property);
     }
     let slot = resolve_property_slot_for_class(ctx, class_name, property, inst)?;
     let null_label = ctx.next_label("nullable_prop_warning_null");
