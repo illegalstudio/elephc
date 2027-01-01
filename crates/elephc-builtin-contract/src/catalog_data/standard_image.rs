@@ -56,7 +56,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         kind: BuiltinKind::PreludeProvided,
         params: &[
             ParamSpec {
-                name: "data",
+                name: "string",
                 ty: TypeSpec::Str,
                 default: None,
                 by_ref: false,
@@ -155,13 +155,13 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         kind: BuiltinKind::PreludeProvided,
         params: &[
             ParamSpec {
-                name: "iptcdata",
+                name: "iptc_data",
                 ty: TypeSpec::Str,
                 default: None,
                 by_ref: false,
             },
             ParamSpec {
-                name: "jpeg_file_name",
+                name: "filename",
                 ty: TypeSpec::Str,
                 default: None,
                 by_ref: false,
@@ -198,7 +198,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         kind: BuiltinKind::PreludeProvided,
         params: &[
             ParamSpec {
-                name: "iptcblock",
+                name: "iptc_block",
                 ty: TypeSpec::Str,
                 default: None,
                 by_ref: false,

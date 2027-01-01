@@ -57,7 +57,7 @@ a typed parameter: `image_type_to_extension((int) $info[2])`.
 ### `getimagesizefromstring`
 
 ```php
-getimagesizefromstring(string $data): array|false
+getimagesizefromstring(string $string): array|false
 ```
 
 Like `getimagesize`, but the image bytes arrive in a PHP string instead of a
@@ -446,8 +446,8 @@ PHP-compatibility notes (documented simplifications):
 ### IPTC
 
 ```php
-iptcparse(string $iptcblock): array|false
-iptcembed(string $iptcdata, string $jpeg_file_name, int $spool = 0): string|false
+iptcparse(string $iptc_block): array|false
+iptcembed(string $iptc_data, string $filename, int $spool = 0): string|false
 ```
 
 `iptcparse` decodes a raw IPTC IIM block into an array keyed by

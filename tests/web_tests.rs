@@ -3137,11 +3137,11 @@ fn web_request_superglobal_merges_get_post() {
 
 /// Verifies setcookie() (A3): emits a Set-Cookie response header (value
 /// percent-encoded, attributes appended), and multiple calls produce multiple
-/// headers (replace=false).
+/// headers (replace=false), also with PHP's parameter names.
 #[test]
 fn web_setcookie_emits_header() {
     let dir = make_test_dir("web_setcookie");
-    let src = "<?php setcookie('sid', 'ab c', 0, '/'); setcookie('x', 'y'); echo 'ok';";
+    let src = "<?php setcookie('sid', 'ab c', 0, '/'); setcookie('x', 'y'); setcookie('n', expires_or_options: 0, path: '/n'); setrawcookie(name: 'r', value: 'a b', expires_or_options: 0); echo 'ok';";
     let bin = compile_web(&dir, src, "app");
     let port = free_port();
     let addr = format!("127.0.0.1:{}", port);
@@ -3152,6 +3152,8 @@ fn web_setcookie_emits_header() {
     let lower = resp.to_lowercase();
     assert!(lower.contains("set-cookie: sid=ab%20c; path=/"), "first cookie: {:?}", resp);
     assert!(lower.contains("set-cookie: x=y"), "second cookie: {:?}", resp);
+    assert!(lower.contains("set-cookie: n=; path=/n"), "php's parameter names: {:?}", resp);
+    assert!(lower.contains("set-cookie: r=a b"), "raw cookie by name: {:?}", resp);
     assert!(resp.ends_with("ok"), "body: {:?}", resp);
 }
 

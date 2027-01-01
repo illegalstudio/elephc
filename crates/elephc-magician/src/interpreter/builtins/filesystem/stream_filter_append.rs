@@ -16,7 +16,7 @@ eval_builtin! {
 
 use super::super::super::*;
 
-/// Evaluates `stream_filter_append($stream, $filtername, $read_write = 3, $params = null)`.
+/// Evaluates `stream_filter_append($stream, $filter_name, $mode = 3, $params = null)`.
 pub(in crate::interpreter) fn eval_stream_filter_append_declared_call(
     args: &[EvalExpr],
     context: &mut ElephcEvalContext,

@@ -3878,7 +3878,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         kind: BuiltinKind::Function,
         params: &[
             ParamSpec {
-                name: "context",
+                name: "stream_or_context",
                 ty: TypeSpec::Mixed,
                 default: None,
                 by_ref: false,
@@ -4112,13 +4112,13 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 by_ref: false,
             },
             ParamSpec {
-                name: "filtername",
+                name: "filter_name",
                 ty: TypeSpec::Str,
                 default: None,
                 by_ref: false,
             },
             ParamSpec {
-                name: "read_write",
+                name: "mode",
                 ty: TypeSpec::Int,
                 default: Some(DefaultSpec::Int(3)),
                 by_ref: false,
@@ -4161,13 +4161,13 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 by_ref: false,
             },
             ParamSpec {
-                name: "filtername",
+                name: "filter_name",
                 ty: TypeSpec::Str,
                 default: None,
                 by_ref: false,
             },
             ParamSpec {
-                name: "read_write",
+                name: "mode",
                 ty: TypeSpec::Int,
                 default: Some(DefaultSpec::Int(3)),
                 by_ref: false,
