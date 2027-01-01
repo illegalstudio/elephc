@@ -37,6 +37,8 @@ mod previous;
 mod throw_current;
 mod throwable_trace;
 mod uncaught_report;
+mod uncaught_emit;
+mod runtime_fatal;
 
 pub use class_implements::emit_class_implements_interface;
 pub use boxed_owner::emit_throwable_boxed_owners;
@@ -62,6 +64,8 @@ pub use throw_current::emit_throw_current;
 pub use throw_current::emit_throw_current_for;
 pub use throwable_trace::emit_throwable_trace;
 pub use uncaught_report::emit_report_uncaught_exception;
+pub(crate) use uncaught_emit::emit_uncaught_finish;
+pub(crate) use runtime_fatal::{emit_runtime_fatal_call, emit_runtime_fatal_exit, emit_runtime_fatal_report};
 pub use fatal_route::emit_fatal_route;
 pub use fatal_site::emit_fatal_site_trace;
 pub use memory_fatal::emit_memory_fatal_report;

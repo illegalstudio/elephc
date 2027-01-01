@@ -11,7 +11,10 @@
 //!   stream held the text). The mode is set both at compile time (`--ini display_errors=...`) and at
 //!   run time (`ini_set('display_errors', ...)` before the fatal).
 //! - Reference: `php -n -d display_errors=<0|1|stderr> file.php` on php 8.5; `log_errors` is off
-//!   with `-n`, and elephc does not implement `log_errors`/`error_log` for warnings either.
+//!   with `-n` (its routing is covered in `error_routing.rs`).
+//! - The runtime-raised fatals (call-stack exhaustion, `ob_start()` inside an output handler,
+//!   printf's controlled fatals) follow the same routing with php's leading blank line, the
+//!   call-site location and exit status 255 (#2748).
 
 use crate::support::*;
 
@@ -44,6 +47,27 @@ const SYNTHESISED: Fatal = Fatal {
     source: "<?php\n{INI}echo \"before\\n\";\necho intdiv($argc, 0);\n",
     ini: &[],
     needle: "Fatal error: Uncaught DivisionByZeroError: Division by zero",
+};
+
+/// Unbounded recursion reaching the call-stack guard.
+const STACK_OVERFLOW: Fatal = Fatal {
+    source: "<?php\n{INI}echo \"before\\n\";\nfunction f($n) { return f($n + 1) + 1; }\nf(0);\n",
+    ini: &[],
+    needle: "Fatal error: Maximum call stack size reached. Infinite recursion? in ",
+};
+
+/// `ob_start()` called from inside a running output handler.
+const OB_IN_HANDLER: Fatal = Fatal {
+    source: "<?php\n{INI}echo \"before\\n\";\nob_start(function ($b) { ob_start(); return $b; });\necho \"x\\n\";\nob_end_flush();\n",
+    ini: &[],
+    needle: "Fatal error: ob_start(): Cannot use output buffering in output buffering display handlers in ",
+};
+
+/// A printf-family format string asking for more arguments than were supplied.
+const SPRINTF_ARGCOUNT: Fatal = Fatal {
+    source: "<?php\n{INI}echo \"before\\n\";\necho sprintf(\"%d %d\", 1);\n",
+    ini: &[],
+    needle: "Fatal error: Uncaught ArgumentCountError: sprintf(): too few arguments in ",
 };
 
 /// Compiles `fatal` with the compile-time `display_errors` value (when given) and a run-time
@@ -136,6 +160,26 @@ fn test_synthesised_uncaught_fatal_honours_compiled_display_errors() {
 #[test]
 fn test_synthesised_uncaught_fatal_honours_runtime_display_errors() {
     assert_routing("synth_rt", &SYNTHESISED, true);
+}
+
+/// Call-stack exhaustion follows the compiled `display_errors` value instead of writing a raw
+/// stderr line.
+#[test]
+fn test_stack_overflow_fatal_honours_compiled_display_errors() {
+    assert_routing("stack_ct", &STACK_OVERFLOW, false);
+}
+
+/// `ob_start()` inside an output handler follows the compiled value; it used to write raw to
+/// stdout and exit 1.
+#[test]
+fn test_ob_start_in_handler_fatal_honours_compiled_display_errors() {
+    assert_routing("ob_handler_ct", &OB_IN_HANDLER, false);
+}
+
+/// printf's controlled fatals follow a run-time `ini_set`.
+#[test]
+fn test_sprintf_fatal_honours_runtime_display_errors() {
+    assert_routing("sprintf_rt", &SPRINTF_ARGCOUNT, true);
 }
 
 /// Output buffers are still flushed before an uncaught report that is routed away from stdout, so

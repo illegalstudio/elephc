@@ -294,8 +294,9 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rsp + 24], r10");                       // remember the interpreter's file length
     emitter.instruction("mov r10, QWORD PTR [rsp + 8]");                        // reload the requested warning line
     abi::emit_store_reg_to_symbol(emitter, "r10", "_php_diagnostic_line", 0);
-    emitter.instruction("xor eax, eax");                                        // clear the file pointer: token_get_all names no file
+    abi::emit_symbol_address(emitter, "rax", "_script_source_file");
     abi::emit_store_reg_to_symbol(emitter, "rax", "_php_diagnostic_file", 0);
+    emitter.instruction("xor eax, eax");                                        // publish an empty, non-null file name: token_get_all names no file
     abi::emit_store_reg_to_symbol(emitter, "rax", "_php_diagnostic_file_len", 0);
     emitter.instruction("call __rt_diag_warning");                              // SysV rdi/rsi already match the warning dispatcher
     emitter.instruction("mov r10, QWORD PTR [rsp]");                            // recover the interpreter's line
@@ -330,6 +331,8 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to the Rust interpreter
     label_c_global(emitter, "__elephc_eval_warning_raw");
     emitter.instruction("jmp __rt_diag_write");                                 // do not redispatch already-filtered trigger_error output
+    label_c_global(emitter, "__elephc_eval_php_error");
+    emitter.instruction("jmp __rt_php_error_emit");                             // render eval's default-path error like php_error_cb, same six C arguments
     label_c_global(emitter, "__elephc_eval_record_last_error");
     emitter.instruction("jmp __rt_last_error_record");                          // record eval's default-path error with the same six C arguments
 
@@ -354,6 +357,7 @@ mod tests {
         assert!(body.contains("call __rt_diag_warning"), "{body}");
         assert!(body.contains("_php_diagnostic_file"), "{body}");
         assert!(body.contains("_php_diagnostic_file_len"), "{body}");
+        assert!(body.contains("_script_source_file"), "the file name must be empty, not null: {body}");
         assert!(!body.contains("mov rdx, rsi"), "{body}");
         assert!(!body.contains("mov rsi, rdi"), "{body}");
     }
