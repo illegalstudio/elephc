@@ -128,6 +128,9 @@ $a[] = $k + 1;    // float(9.2233720368547758E+18), as in PHP
 
 `$a[] =`, array literals, and lists that already hold mixed values promote to `float` as PHP does.
 
+A `mixed` or nullable value written by key into such a list is converted to `int` in the same way:
+`$a[0] = $value` stores `1` for `1.5` and `0` for `null`.
+
 ## String arrays
 ```php
 <?php

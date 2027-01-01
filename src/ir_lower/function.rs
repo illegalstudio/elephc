@@ -3046,11 +3046,6 @@ fn direct_closure_return_expr_type(
     // through them too: `fn() => @filesize($p)` fell to the syntactic fallback, which knows
     // `filesize` only as `int`, and lost the `false` of the checked `int|false`.
     match &expr.kind {
-        ExprKind::ErrorSuppress(inner)
-            if direct_closure_returns_nullable_element(inner, captures, params, ctx) =>
-        {
-            return PhpType::Mixed;
-        }
         ExprKind::ErrorSuppress(inner) | ExprKind::Clone(inner) => {
             return direct_closure_return_expr_type(inner, captures, params, ctx);
         }
@@ -3141,12 +3136,6 @@ fn direct_closure_return_expr_type(
         | ExprKind::NullsafeDynamicMethodCall { .. } => return PhpType::Mixed,
         _ => {}
     }
-    // An element read is typed from its receiver, as a named function's return is. The syntactic
-    // fallback answers `int`, which truncated a float and turned a string or an array into 0.
-    if let ExprKind::ArrayAccess { array, .. } = &expr.kind {
-        let receiver = direct_closure_return_expr_type(array, captures, params, ctx);
-        return direct_closure_element_type(&receiver, ctx);
-    }
     // An array literal returned directly is stamped with this inferred type and its elements
     // are coerced into it by `lower_return_expr`, so its slots must be resolved against the
     // closure signature instead of the syntactic integer default.
@@ -3233,17 +3222,6 @@ fn direct_closure_return_expr_type(
             ExprKind::This => Some("this"),
             _ => None,
         };
-        // `$items[$k]->name`: the element names the class whose property is read.
-        if matches!(object.kind, ExprKind::ArrayAccess { .. }) {
-            let receiver_ty = direct_closure_return_expr_type(object, captures, params, ctx);
-            let declared = match &receiver_ty {
-                PhpType::Object(class) => ctx.classes.get(class.trim_start_matches('\\'))
-                    .and_then(|info| info.properties.iter().find(|(name, _)| name == property))
-                    .map(|(_, ty)| ty.clone()),
-                _ => None,
-            };
-            return declared.unwrap_or(PhpType::Mixed);
-        }
         if let Some(receiver_name) = receiver_name {
             let receiver_ty = captures
                 .iter()
@@ -3347,46 +3325,6 @@ fn guessed_closure_return_expr_type(
     }
 }
 
-/// Returns the type a closure returns for an element read from a receiver of type `receiver`.
-///
-/// It follows the checker's rule for an undeclared return: a `float` or `bool` element is boxed so
-/// that a missing key stays `null`, and any other element keeps its own type. A receiver this
-/// module cannot type yields a box, which holds whatever the read returns.
-fn direct_closure_element_type(receiver: &PhpType, ctx: &LoweringContext<'_, '_>) -> PhpType {
-    match receiver {
-        PhpType::Array(element) | PhpType::AssocArray { value: element, .. } => {
-            if crate::types::null_reads::element_loses_missing_null(element)
-                || matches!(element.codegen_repr(), PhpType::Void | PhpType::Never)
-            {
-                PhpType::Mixed
-            } else {
-                (**element).clone()
-            }
-        }
-        _ => crate::ir_lower::expr::element_read_value_type_for_ir(ctx, receiver)
-            .unwrap_or(PhpType::Mixed),
-    }
-}
-
-/// Returns whether `read`, found under `@`, is an element read of an array with unboxed scalar
-/// elements. The checker types that return `mixed`, so that a miss reaches the caller as `null`.
-fn direct_closure_returns_nullable_element(
-    read: &crate::parser::ast::Expr,
-    captures: &[(String, PhpType, bool)],
-    params: &[(String, PhpType)],
-    ctx: &LoweringContext<'_, '_>,
-) -> bool {
-    let ExprKind::ArrayAccess { array, .. } = &crate::types::null_reads::peel_read(read).kind else {
-        return false;
-    };
-    match direct_closure_return_expr_type(array, captures, params, ctx) {
-        PhpType::Array(element) | PhpType::AssocArray { value: element, .. } => {
-            crate::types::null_reads::element_is_unboxed_scalar(&element)
-        }
-        _ => false,
-    }
-}
-
 /// Returns literal storage for a closure return, resolving elements and spread keys
 /// against the closure's captures and parameters.
 ///
@@ -3480,6 +3418,10 @@ fn direct_closure_return_array_item_type(
         if let PhpType::Array(element) | PhpType::AssocArray { value: element, .. } =
             direct_closure_return_expr_type(array, captures, params, ctx)
         {
+            // A scalar slot has no room for a missing element, so the literal boxes it.
+            if crate::types::null_reads::element_is_unboxed_scalar(&element) {
+                return PhpType::Mixed;
+            }
             if !matches!(*element, PhpType::Void | PhpType::Never) {
                 return crate::ir_lower::expr::ir_array_storage_type(*element);
             }

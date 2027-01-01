@@ -173,9 +173,9 @@ echo copied($argc), summed($argc), quiet($argc), cell($argc);
     });
 }
 
-/// A closure returning an element directly takes the element's type, as a named function does.
+/// A closure returning an element directly boxes it, so a missing key stays `null`.
 #[test]
-fn closure_element_returns_take_the_element_type() {
+fn closure_element_returns_are_boxed() {
     let source = r#"<?php
 $f = [1.5]; $s = ["x"]; $i = [1]; $r = [[1]];
 $a = fn(int $floats) => $f[$floats]; $b = fn(int $strings) => $s[$strings];
@@ -185,14 +185,11 @@ var_dump($a(0), $b(0), $c(0), $d(0));
     for_each_target(source, |target, module| {
         let mut seen = 0;
         for closure in &module.closures {
-            let expected = match closure.params.first().map(|param| param.name.as_str()) {
-                Some("floats") => PhpType::Mixed,
-                Some("strings") => PhpType::Str,
-                Some("ints") => PhpType::Int,
-                Some("rows") => PhpType::Array(Box::new(PhpType::Int)),
-                _ => continue,
-            };
-            assert_eq!(closure.return_php_type, expected, "{target}: {}", closure.name);
+            let read = closure.params.first().map(|param| param.name.as_str());
+            if !matches!(read, Some("floats" | "strings" | "ints" | "rows")) {
+                continue;
+            }
+            assert_eq!(closure.return_php_type, PhpType::Mixed, "{target}: {}", closure.name);
             seen += 1;
         }
         assert_eq!(seen, 4, "{target}: closures inspected");
