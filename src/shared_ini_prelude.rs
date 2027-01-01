@@ -19,6 +19,8 @@
 //!   `ini_get_all()` under Core (`zend.assertions`) and `standard` (`assert.*`).
 //! - The `highlight.*` colours live in the runtime store `highlight_*()` reads, through
 //!   `__elephc_ini_highlight_get` and `__elephc_ini_highlight_set`; they are Core directives.
+//! - `syslog.filter` lives in the shared store; each change is also published, as a number, to
+//!   the word the native `syslog()` reads, through `__elephc_set_syslog_filter`.
 //! - `browscap` is a `PHP_INI_SYSTEM` Core directive: its startup text is baked in, `ini_set()`
 //!   refuses it and `ini_restore()` leaves it alone.
 //!   For the memory limit, `ini_get()` answers the raw configured
@@ -104,6 +106,39 @@ fn display_errors_set_arm(call: Expr) -> Stmt {
     )
 }
 
+/// Publishes the live `syslog.filter` to the word `syslog()` reads, after `ini_set()` or
+/// `ini_restore()` moved the shared store. Reading it back keeps a refused value out and covers
+/// the startup value a restore reinstalls.
+fn syslog_filter_sync_arm() -> Stmt {
+    let live = "__elephc_syslog_filter_text";
+    let mode = core::SYSLOG_FILTERS
+        .iter()
+        .enumerate()
+        .rev()
+        .skip(1)
+        .fold(e_int(core::SYSLOG_FILTERS.len() as i64 - 1), |rest, (mode, name)| {
+            e_ternary(e_binop(e_var(live), BinOp::StrictEq, e_str(name)), e_int(mode as i64), rest)
+        });
+    s_if(
+        e_binop(e_var("option"), BinOp::StrictEq, e_str("syslog.filter")),
+        vec![
+            s_assign(
+                live,
+                e_cast(
+                    CastType::String,
+                    e_call(
+                        "__elephc_shared_ini",
+                        vec![e_int(i64::from(INI_GET)), e_var("option"), e_str(""), e_bool(false)],
+                    ),
+                ),
+            ),
+            s_expr(e_call("__elephc_set_syslog_filter", vec![mode])),
+        ],
+        vec![],
+        None,
+    )
+}
+
 /// Routes a known shared directive before the existing session/opcache fallback.
 pub(crate) fn directive(operation: u32) -> Stmt {
     let condition = core::DIRECTIVES.iter().chain(catalog::DIRECTIVES.iter())
@@ -119,9 +154,10 @@ pub(crate) fn directive(operation: u32) -> Stmt {
             // when `open_basedir_sync_arm` reads it back for the zip global.
             s_assign("__elephc_shared_ini_previous", call),
             open_basedir_sync_arm(),
+            syslog_filter_sync_arm(),
             s_return(e_var("__elephc_shared_ini_previous")),
         ],
-        INI_RESTORE => vec![s_expr(call), open_basedir_sync_arm(), s_return_void()],
+        INI_RESTORE => vec![s_expr(call), open_basedir_sync_arm(), syslog_filter_sync_arm(), s_return_void()],
         _ => unreachable!("single-directive INI operation"),
     };
     s_if(

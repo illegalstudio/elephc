@@ -65,6 +65,7 @@ pub mod __elephc_ini_highlight_set;
 pub mod __elephc_ini_time_limit_get;
 pub mod __elephc_ini_time_limit_set;
 pub mod __elephc_set_memory_limit;
+pub mod __elephc_set_syslog_filter;
 pub mod __elephc_pdo_called_class_status;
 pub mod __elephc_pdo_statement_class_status;
 pub mod __elephc_preg_compile;

@@ -27,9 +27,10 @@ pub fn arguments(overrides: &[(String, String)]) -> Vec<Vec<u8>> {
     let mut args: Vec<_> = core[1..].iter().map(|name| effective(name).unwrap_or(charset).to_vec()).collect();
     for (name, value) in overrides.iter().filter(|(name, _)| directive(name)) {
         args.push(name.as_bytes().to_vec());
-        // `mail()` reads the mail settings as php's INI scanner spells them; `ini_get()` agrees.
-        let mail = name.starts_with("mail.") || matches!(name.as_str(), "sendmail_path" | "sendmail_from" | "SMTP" | "smtp_port");
-        let value = if mail { crate::opcache::directives::ini_scanner_value(value) } else { value };
+        // `mail()` and `syslog()` read their settings as php's INI scanner spells them;
+        // `ini_get()` agrees.
+        let scanned = name.starts_with("mail.") || name.starts_with("syslog.") || matches!(name.as_str(), "sendmail_path" | "sendmail_from" | "SMTP" | "smtp_port");
+        let value = if scanned { crate::opcache::directives::ini_scanner_value(value) } else { value };
         args.push(value.as_bytes().to_vec());
     }
     args
@@ -86,6 +87,16 @@ mod tests {
         assert_eq!(arguments(&settings), expected);
         assert_eq!(arguments(&[("default_mimetype".into(), "".into())]),
             ["UTF-8", "UTF-8", "UTF-8", "default_mimetype", ""].map(|value| value.as_bytes().to_vec()).to_vec());
+    }
+
+    /// Sends the system logger settings as php's INI scanner spells them.
+    #[test]
+    fn mbstring_startup_syslog_settings() {
+        let settings = [("syslog.ident", "Off"), ("syslog.filter", "raw"), ("SYSLOG.filter", "all")]
+            .map(|(key, value)| (key.into(), value.into()));
+        let expected: Vec<_> = ["UTF-8", "UTF-8", "UTF-8", "syslog.ident", "", "syslog.filter", "raw"]
+            .map(|value| value.as_bytes().to_vec()).into();
+        assert_eq!(arguments(&settings), expected);
     }
 
     /// Sends system mail settings to the bridge before either native or eval mail calls.

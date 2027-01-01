@@ -504,6 +504,8 @@ pub enum RuntimeFnId {
     ElephcEvalReflectionClassBuild,
     ElephcSetDisplayErrors,
     ElephcSetMemoryLimit,
+    /// `__elephc_set_syslog_filter()`: installs the live `syslog.filter` mode.
+    ElephcSetSyslogFilter,
     ElephcIniSetIncludePath,
     ElephcIniTimeLimitGet,
     ElephcIniTimeLimitSet,
@@ -1098,8 +1100,8 @@ pub enum RuntimeFnId {
     /// `openlog()`: opens the system logger with a C copy of the prefix, which the runtime
     /// keeps while the log is open.
     Openlog,
-    /// `syslog()`: opens the system logger as `php` when nothing did, then logs one entry per
-    /// line through php-src's `no-ctrl` filter.
+    /// `syslog()`: opens the system logger as `syslog.ident` when nothing did, then logs one
+    /// entry per line through `syslog.filter`.
     Syslog,
     /// `closelog()`: closes the system logger and frees the kept prefix.
     Closelog,
@@ -2390,6 +2392,8 @@ impl RuntimeFnId {
             // The diagnostic writer reads `_rt_display_errors` at every warning, so this
             // store must neither fold nor hoist.
             RuntimeFnId::ElephcSetDisplayErrors => crate::ir::Effects::WRITES_GLOBAL,
+            // `syslog()` reads `_rt_syslog_filter` at every call, so this store stays put too.
+            RuntimeFnId::ElephcSetSyslogFilter => crate::ir::Effects::WRITES_GLOBAL,
             RuntimeFnId::ElephcSetMemoryLimit => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
             ),
@@ -4868,6 +4872,7 @@ impl RuntimeFnId {
             RuntimeFnId::ElephcEvalReflectionClassBuild => "__elephc_eval_reflection_class_build",
             RuntimeFnId::ElephcSetDisplayErrors => "__elephc_set_display_errors",
             RuntimeFnId::ElephcSetMemoryLimit => "__elephc_set_memory_limit",
+            RuntimeFnId::ElephcSetSyslogFilter => "__elephc_set_syslog_filter",
             RuntimeFnId::ElephcIniSetIncludePath => "__elephc_ini_set_include_path",
             RuntimeFnId::ElephcIniTimeLimitGet => "__elephc_ini_time_limit_get",
             RuntimeFnId::ElephcIniTimeLimitSet => "__elephc_ini_time_limit_set",

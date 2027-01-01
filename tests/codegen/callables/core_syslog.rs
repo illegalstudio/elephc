@@ -219,3 +219,76 @@ try { openlog("a\0b", pick("x"), LOG_USER); } catch (\Throwable $e) { echo get_c
         )
     );
 }
+
+/// Verifies `ini_set('syslog.filter')` changes what the next entries let through, from compiled
+/// code and from `eval()`, refuses an unknown filter, and that `ini_restore()` brings the
+/// startup one back. The output is that of `php -n` 8.5.10 and 8.6.1.
+#[test]
+fn test_core_syslog_filter_directive_at_run_time() {
+    let out = compile_and_run_capture(r##"<?php
+openlog("t", LOG_PERROR, LOG_USER);
+function log_both(string $filter): void {
+    echo json_encode(ini_set("syslog.filter", $filter)), " ", ini_get("syslog.filter"), "\n";
+    syslog(LOG_ERR, "a\tb\x7fé\x01\nsecond\n");
+}
+foreach (["raw", "ascii", "all", "no-ctrl", "RAW", "", "bogus"] as $filter) {
+    log_both($filter);
+}
+$name = "ini_" . ($argc > 0 ? "set" : "get");
+var_dump($name("syslog.filter", "ascii"));
+syslog(LOG_ERR, "dynamic é");
+ini_restore("syslog.filter");
+syslog(LOG_ERR, "restored é\t");
+eval('ini_set("syslog.filter", "ascii"); syslog(LOG_ERR, "eval é");');
+var_dump(ini_get("syslog.filter"), ini_set("syslog.ident", "x"), ini_set("syslog.facility", "LOG_MAIL"));
+$all = ini_get_all("core");
+foreach (["syslog.facility", "syslog.filter", "syslog.ident"] as $name) { echo json_encode($all[$name]), "\n"; }
+"##);
+    assert!(out.success, "stdout: {}\nstderr: {}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "\
+         \"no-ctrl\" raw\n\"raw\" ascii\n\"ascii\" all\n\"all\" no-ctrl\nfalse no-ctrl\nfalse no-ctrl\nfalse no-ctrl\n\
+         string(7) \"no-ctrl\"\n\
+         string(5) \"ascii\"\nbool(false)\nbool(false)\n\
+         {\"global_value\":\"LOG_USER\",\"local_value\":\"LOG_USER\",\"access\":4}\n\
+         {\"global_value\":\"no-ctrl\",\"local_value\":\"ascii\",\"access\":7}\n\
+         {\"global_value\":\"php\",\"local_value\":\"php\",\"access\":4}\n");
+    let default = "t: a\\x09b\\x7fé\\x01\nt: second\nt: \n";
+    assert_logged(
+        &out.stderr,
+        &format!(
+            "t: a\tb\x7fé\x01\nsecond\n\
+             t: a\\x09b\\x7f\\xc3\\xa9\\x01\nt: second\nt: \n\
+             t: a\tb\\x7fé\x01\nt: second\nt: \n{}\
+             t: dynamic \\xc3\\xa9\nt: restored é\\x09\nt: eval \\xc3\\xa9\n",
+            default.repeat(4)
+        ),
+        &["a\\x09b\\x7f\\xc3\\xa9\\x01", "dynamic \\xc3\\xa9", "restored é\\x09", "eval \\xc3\\xa9"],
+        &[],
+    );
+}
+
+/// Verifies the startup values: `--ini` sets the first filter, `ini_get()` reports the spelling
+/// given, and php's handlers keep the default for a value they refuse. `raw` ends an entry at a
+/// NUL byte, as the C library does.
+#[test]
+fn test_core_syslog_directives_at_startup() {
+    let source = r##"<?php
+openlog("t", LOG_PERROR, LOG_USER);
+syslog(LOG_ERR, "é\t\0rest");
+echo json_encode([ini_get("syslog.filter"), ini_get("syslog.facility"), ini_get("syslog.ident")]);
+"##;
+    for (ini, reported, linux) in [
+        (&[("syslog.filter", "raw"), ("syslog.facility", "local3"), ("syslog.ident", "app")][..],
+            r#"["raw","local3","app"]"#, "t: é\t\n"),
+        (&[("syslog.filter", "ascii"), ("syslog.facility", "LOG_MAIL"), ("syslog.ident", "Off")],
+            r#"["ascii","LOG_MAIL",""]"#, "t: \\xc3\\xa9\\x09\\x00rest\n"),
+        (&[("syslog.filter", "bogus"), ("syslog.facility", "8")],
+            r#"["no-ctrl","LOG_USER","php"]"#, "t: é\\x09\\x00rest\n"),
+    ] {
+        let ini: Vec<_> = ini.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+        let out = compile_and_run_capture_with_ini(source, &ini);
+        assert!(out.success, "{ini:?}: {}", out.stderr);
+        assert_eq!(out.stdout, reported, "{ini:?}");
+        assert_logged(&out.stderr, linux, &[], &[]);
+    }
+}

@@ -1,5 +1,6 @@
 //! Purpose:
-//! Lowers `openlog()`, `syslog()` and `closelog()` onto their runtime helpers.
+//! Lowers `openlog()`, `syslog()` and `closelog()` onto their runtime helpers, and the
+//! internal setter of the live `syslog.filter`.
 //!
 //! Called from:
 //! - `crate::codegen::lower_inst::runtime_functions::group_11`.
@@ -165,5 +166,16 @@ pub(crate) fn lower_syslog(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
 pub(crate) fn lower_closelog(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count(inst, "closelog", 0)?;
     abi::emit_call_label(ctx.emitter, "__rt_closelog");
+    store_if_result(ctx, inst)
+}
+
+/// Lowers the internal `__elephc_set_syslog_filter($mode)`: stores the `PHP_SYSLOG_FILTER_*`
+/// number the next `syslog()` reads.
+pub(crate) fn lower_set_syslog_filter(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    ensure_arg_count(inst, "__elephc_set_syslog_filter", 1)?;
+    ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+    ctx.emitter.comment("__elephc_set_syslog_filter()");
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_store_reg_to_symbol(ctx.emitter, result, crate::codegen_support::runtime::SYSLOG_FILTER, 0);
     store_if_result(ctx, inst)
 }

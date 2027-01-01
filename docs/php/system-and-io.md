@@ -37,7 +37,7 @@ sidebar:
 | `cli_set_process_title()` | `cli_set_process_title(string $title): bool` | Set the process title that `ps` and `top` show, as PHP's CLI does on Linux and macOS: the title overwrites the area of the program's argument and environment strings, and NUL bytes pad the rest. A title that does not fit warns `cli_set_process_title had an error: Too long` and answers `false`; with `--php-version` 8.4 or lower it is shortened to fit, and it ends at a NUL byte, as in those versions. The arguments and the environment move to copies first, so `$argv`, `getopt()` and `getenv()` keep their values. PHP prepares the area at startup; elephc prepares it at the first title call, so a variable that `putenv()` replaced earlier can leave a shorter area |
 | `cli_get_process_title()` | `cli_get_process_title(): ?string` | The title set last, or `""` before any. When the program has no argument area (a library build), it warns `cli_get_process_title had an error: Not initialized correctly` and answers `null` |
 | `openlog()` | `openlog(string $prefix, int $flags, int $facility): true` | Open the connection to the system logger: `$prefix` starts every entry, `$flags` combines the `LOG_*` options (`LOG_PID`, `LOG_PERROR`, `LOG_NDELAY`, ...), and `$facility` is a `LOG_*` facility (`LOG_USER`, `LOG_LOCAL0`, ...). The C library reads the prefix up to a NUL byte; with `--php-version 8.6` a NUL byte throws `ValueError` |
-| `syslog()` | `syslog(int $priority, string $message): true` | Send `$message` to the system logger at a `LOG_*` priority (`LOG_ERR`, `LOG_WARNING`, ...). Each line of the message is one entry, and the other control bytes are written as `\xNN`, as PHP's default `syslog.filter=no-ctrl` does. When no `openlog()` opened the log, the first `syslog()` opens it with the prefix `php` and the facility `LOG_USER`, as PHP 8.5.13 and later do; with `--php-version` 8.1 to 8.3 the C library opens it under the name of the program, with the options and facility of the last `openlog()`, and with 8.0 the message ends at a NUL byte, as in those versions |
+| `syslog()` | `syslog(int $priority, string $message): true` | Send `$message` to the system logger at a `LOG_*` priority (`LOG_ERR`, `LOG_WARNING`, ...). Each line of the message is one entry, and the other control bytes are written as `\xNN`, unless [`syslog.filter`](#system-logger-directives) says otherwise. When no `openlog()` opened the log, the first `syslog()` opens it with the prefix `syslog.ident` (`php`) and the facility `syslog.facility` (`LOG_USER`), as PHP 8.5.13 and later do; with `--php-version` 8.1 to 8.3 the C library opens it under the name of the program, with the options and facility of the last `openlog()`, and with 8.0 the message ends at a NUL byte, as in those versions |
 | `closelog()` | `closelog(): true` | Close the connection to the system logger; the next `syslog()` opens it again as described above. A program, or a `--web` request, that opened the log closes it when it ends; with `--php-version 8.0` the log stays open for the next request of the worker, as in that version |
 | `mail()` | `mail(string $to, string $subject, string $message, array\|string $additional_headers = [], string $additional_params = ""): bool` | Send a message by piping it to the `sendmail_path` command. Headers are a string, or an array of names to a value or a list of values. Returns `true` when the command takes the message (exit status 0, or 75 for "queued"), and warns and returns `false` otherwise. A compile error on iOS, whose sandbox forbids spawning a process. See [Sending mail](#sending-mail) |
 | `phpcredits()` | `phpcredits(int $flags = CREDITS_ALL): bool` | Print PHP 8.5's credits as the PHP CLI does, and return `true`. The `CREDITS_*` flags select the sections (bit 128 selects the websites team, which has no constant), and `CREDITS_FULLPAGE` adds nothing in text form. The text form is printed under `--web` too, as `phpinfo()` prints its table. Not available inside `eval()` |
@@ -131,6 +131,29 @@ syslog(LOG_WARNING, "invoice 42 is overdue");
 syslog(LOG_INFO, "retrying\nattempt 2\tof 3");
 closelog();
 ```
+
+### System logger directives
+
+| Directive | Default | Changeable | Meaning |
+|---|---|---|---|
+| `syslog.filter` | `no-ctrl` | `ini_set()`, `--ini` | The bytes an entry keeps. `no-ctrl` writes control bytes as `\xNN`, `ascii` also the bytes from `0x80`, `all` keeps both (and still writes `0x7f` as `\x7f`), and `raw` sends the message as it is, newlines included, up to its first NUL byte |
+| `syslog.ident` | `php` | `--ini` | The prefix of a log that no `openlog()` opened |
+| `syslog.facility` | `LOG_USER` | `--ini` | The facility of such a log, as `LOG_MAIL` or `mail` |
+
+```php
+<?php
+openlog("import", LOG_PERROR, LOG_USER);
+ini_set("syslog.filter", "ascii");
+syslog(LOG_INFO, "café"); // import: caf\xc3\xa9
+ini_restore("syslog.filter");
+```
+
+`ini_set()` answers `false` for an unknown filter and keeps the current one; an unknown filter or
+facility in `--ini` keeps the default. A `--web` request starts with the startup filter. The
+entries `mail.log=syslog` writes follow the same directives.
+
+With `--php-version 8.0`, PHP also accepts a filter followed by a NUL byte (`"raw\0x"`); elephc
+refuses it in every version.
 
 ## Sending mail
 

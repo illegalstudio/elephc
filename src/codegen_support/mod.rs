@@ -31,6 +31,7 @@ pub(crate) mod mail_config;
 pub(crate) mod mbstring_query;
 pub(crate) mod phar_stream;
 pub(crate) mod random;
+pub(crate) mod syslog_config;
 /// Platform module.
 pub mod platform;
 mod prescan;

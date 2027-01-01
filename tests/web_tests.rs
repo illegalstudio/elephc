@@ -1285,6 +1285,27 @@ fn web_syslog_between_requests_before_php_8_4() {
     }
 }
 
+/// Verifies a request that changes `syslog.filter` leaves the startup filter to the next one,
+/// in every version: php 8.0 keeps the log open between requests, which still puts the filter
+/// back.
+#[test]
+fn web_syslog_filter_does_not_outlive_its_request() {
+    let src = r#"<?php
+$uri = $_SERVER["REQUEST_URI"] ?? "";
+if ($uri === "/open") { ini_set("syslog.filter", "ascii"); }
+openlog("web-syslog", LOG_PERROR, LOG_USER);
+syslog(LOG_ERR, "é of " . $uri . " " . ini_get("syslog.filter"));
+echo "logged";
+"#;
+    for version in ["8.0", "8.5"] {
+        let dir = make_test_dir("web_syslog_filter");
+        let bin = compile_web_with_flags(&dir, src, "app", &["--php-version", version]);
+        let logged = syslog_of_two_requests(&dir, &bin);
+        assert!(logged.contains("\\xc3\\xa9 of /open ascii"), "{version}: {logged:?}");
+        assert!(logged.contains("é of /next no-ctrl"), "{version}: {logged:?}");
+    }
+}
+
 /// Verifies `mail()` in a request pipes the message through the bridge's `popen()`, and a second
 /// request sends its own.
 #[test]
