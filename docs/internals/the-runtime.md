@@ -1067,7 +1067,7 @@ Extern callback trampolines use the same descriptor invoker from a C-facing entr
 | Routine | What it does | Input | Output |
 |---|---|---|---|
 | `__rt_is_callable_string` | Resolve a string as a builtin, active user function, or `Class::method` static-method callable | `x1`/`x2` = string | `x0` = bool |
-| `__rt_is_callable_method_name` | Check whether an object exposes a public method with the supplied name | object pointer + method string | `x0` = bool |
+| `__rt_is_callable_method_name` | Check whether an object exposes a public instance or static method with the supplied name; methods only the calling class can call are matched by a probe emitted at the call site | object pointer + method string | `x0` = bool |
 | `__rt_is_callable_static_method_name` | Check whether a class string exposes a public static method with the supplied name | class string + method string | `x0` = bool |
 | `__rt_is_callable_object` | Check object callability through public `__invoke` metadata | object pointer | `x0` = bool |
 | `__rt_is_callable_array` | Validate indexed callable arrays such as `[$obj, "method"]` or `[ClassName::class, "method"]` | array pointer | `x0` = bool |
