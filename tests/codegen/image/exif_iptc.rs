@@ -253,6 +253,26 @@ echo $hasPs, "|", $hasData, "|", imagesx($re), "x", imagesy($re);
     assert_eq!(out, "Y|Y|5x7");
 }
 
+/// Verifies `iptcparse()`, `iptcembed()` and `getimagesizefromstring()` take PHP's parameter names.
+#[test]
+fn test_iptc_and_image_size_named_arguments() {
+    let src = format!(
+        r#"<?php
+{HELPERS}
+$im = imagecreatetruecolor(5, 7);
+$p = (string) tempnam(sys_get_temp_dir(), "elephc_img_names_");
+imagejpeg($im, $p);
+$iptc = chr(0x1C).chr(2).chr(5).be16(5)."Title";
+echo iptcparse(iptc_block: $iptc)["2#005"][0], "|";
+$embedded = (string) iptcembed(filename: $p, iptc_data: $iptc);
+echo strpos($embedded, "Title") !== false ? "Y" : "N", "|";
+echo getimagesizefromstring(string: $embedded)[3];
+unlink($p);
+"#
+    );
+    assert_eq!(compile_and_run(&src), "Title|Y|width=\"5\" height=\"7\"");
+}
+
 /// `iptcembed` replaces an existing APP13 rather than appending a second one, so a
 /// re-embed leaves exactly one Photoshop marker.
 #[test]

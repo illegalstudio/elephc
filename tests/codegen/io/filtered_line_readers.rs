@@ -1063,3 +1063,35 @@ fclose($in);
         }
     }
 }
+
+/// Verifies `stream_filter_append()`, `stream_filter_prepend()` and `stream_context_get_options()`
+/// take PHP's parameter names, in compiled code and in `eval()`. Each stream has one filter, and
+/// the `eval()` part does not read through it, because of #3401.
+#[test]
+fn test_stream_filter_and_context_named_arguments() {
+    let (out, dir) = compile_and_run_in_dir(
+        r#"<?php
+function names(): void {
+    file_put_contents("names.txt", "abc\n");
+    $h = fopen("names.txt", "r+");
+    var_dump(is_resource(stream_filter_append(stream: $h, filter_name: "string.toupper", mode: STREAM_FILTER_READ)));
+    echo fgets($h);
+    fclose($h);
+    $h = fopen("names.txt", "r+");
+    var_dump(is_resource(stream_filter_prepend($h, mode: STREAM_FILTER_READ, filter_name: "string.rot13")));
+    echo fgets($h);
+    fclose($h);
+    $c = stream_context_create(["http" => ["method" => "POST"]]);
+    echo json_encode(stream_context_get_options(stream_or_context: $c)), "\n";
+}
+names();
+eval('$h = fopen("names.txt", "r+");
+var_dump(is_resource(stream_filter_append(stream: $h, filter_name: "string.toupper", mode: STREAM_FILTER_READ)));
+var_dump(is_resource(stream_filter_prepend($h, mode: STREAM_FILTER_READ, filter_name: "string.rot13")));
+fclose($h);
+echo count(stream_context_get_options(stream_or_context: stream_context_create())), "\n";');
+"#,
+    );
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(out, "bool(true)\nABC\nbool(true)\nnop\n{\"http\":{\"method\":\"POST\"}}\nbool(true)\nbool(true)\n0\n");
+}

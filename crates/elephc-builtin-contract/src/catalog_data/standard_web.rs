@@ -517,7 +517,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 by_ref: false,
             },
             ParamSpec {
-                name: "expires",
+                name: "expires_or_options",
                 ty: TypeSpec::Mixed,
                 default: Some(DefaultSpec::Int(0)),
                 by_ref: false,
@@ -584,7 +584,7 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 by_ref: false,
             },
             ParamSpec {
-                name: "expires",
+                name: "expires_or_options",
                 ty: TypeSpec::Mixed,
                 default: Some(DefaultSpec::Int(0)),
                 by_ref: false,

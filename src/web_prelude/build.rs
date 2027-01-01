@@ -1354,13 +1354,13 @@ fn decl_fn_setcookie() -> Stmt {
     function("setcookie")
         .param_untyped("name")
         .param_untyped_default("value", e_str(""))
-        .param_untyped_default("expires", e_int(0))
+        .param_untyped_default("expires_or_options", e_int(0))
         .param_untyped_default("path", e_str(""))
         .param_untyped_default("domain", e_str(""))
         .param_untyped_default("secure", e_bool(false))
         .param_untyped_default("httponly", e_bool(false))
         .body(vec![
-            s_return(e_call("__elephc_emit_cookie", vec![e_var("name"), e_call("rawurlencode", vec![e_var("value")]), e_var("expires"), e_var("path"), e_var("domain"), e_var("secure"), e_var("httponly")])),
+            s_return(e_call("__elephc_emit_cookie", vec![e_var("name"), e_call("rawurlencode", vec![e_var("value")]), e_var("expires_or_options"), e_var("path"), e_var("domain"), e_var("secure"), e_var("httponly")])),
         ])
         .build()
 }
@@ -1370,13 +1370,13 @@ fn decl_fn_setrawcookie() -> Stmt {
     function("setrawcookie")
         .param_untyped("name")
         .param_untyped_default("value", e_str(""))
-        .param_untyped_default("expires", e_int(0))
+        .param_untyped_default("expires_or_options", e_int(0))
         .param_untyped_default("path", e_str(""))
         .param_untyped_default("domain", e_str(""))
         .param_untyped_default("secure", e_bool(false))
         .param_untyped_default("httponly", e_bool(false))
         .body(vec![
-            s_return(e_call("__elephc_emit_cookie", vec![e_var("name"), e_var("value"), e_var("expires"), e_var("path"), e_var("domain"), e_var("secure"), e_var("httponly")])),
+            s_return(e_call("__elephc_emit_cookie", vec![e_var("name"), e_var("value"), e_var("expires_or_options"), e_var("path"), e_var("domain"), e_var("secure"), e_var("httponly")])),
         ])
         .build()
 }

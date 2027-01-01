@@ -3883,9 +3883,9 @@ fn decl_fn_getimagesize() -> Stmt {
 /// `getimagesizefromstring` — transcribed from the PHP form.
 fn decl_fn_getimagesizefromstring() -> Stmt {
     function("getimagesizefromstring")
-        .param("data", TypeExpr::Str)
+        .param("string", TypeExpr::Str)
         .body(vec![
-            s_assign("_len", e_call("strlen", vec![e_var("data")])),
+            s_assign("_len", e_call("strlen", vec![e_var("string")])),
             s_if(
                 e_binop(e_var("_len"), BinOp::LtEq, e_int(0)),
                 vec![
@@ -3903,7 +3903,7 @@ fn decl_fn_getimagesizefromstring() -> Stmt {
                 vec![],
                 None,
             ),
-            s_expr(e_call("__elephc_ptr_write_string", vec![e_var("_buf"), e_var("data")])),
+            s_expr(e_call("__elephc_ptr_write_string", vec![e_var("_buf"), e_var("string")])),
             s_if(
                 e_binop(e_call("elephc_img_probe_stage", vec![e_var("_len")]), BinOp::StrictNotEq, e_int(0)),
                 vec![
@@ -4043,9 +4043,9 @@ fn decl_fn_exif_thumbnail() -> Stmt {
 /// `iptcparse` — transcribed from the PHP form.
 fn decl_fn_iptcparse() -> Stmt {
     function("iptcparse")
-        .param("iptcblock", TypeExpr::Str)
+        .param("iptc_block", TypeExpr::Str)
         .body(vec![
-            s_assign("_len", e_call("strlen", vec![e_var("iptcblock")])),
+            s_assign("_len", e_call("strlen", vec![e_var("iptc_block")])),
             s_if(
                 e_binop(e_var("_len"), BinOp::LtEq, e_int(0)),
                 vec![
@@ -4063,7 +4063,7 @@ fn decl_fn_iptcparse() -> Stmt {
                 vec![],
                 None,
             ),
-            s_expr(e_call("__elephc_ptr_write_string", vec![e_var("_buf"), e_var("iptcblock")])),
+            s_expr(e_call("__elephc_ptr_write_string", vec![e_var("_buf"), e_var("iptc_block")])),
             s_assign("_keys", e_call("elephc_iptc_parse", vec![e_var("_len")])),
             s_if(
                 e_binop(e_var("_keys"), BinOp::Lt, e_int(0)),
@@ -4093,12 +4093,12 @@ fn decl_fn_iptcparse() -> Stmt {
 /// `iptcembed` — transcribed from the PHP form.
 fn decl_fn_iptcembed() -> Stmt {
     function("iptcembed")
-        .param("iptcdata", TypeExpr::Str)
-        .param("jpeg_file_name", TypeExpr::Str)
+        .param("iptc_data", TypeExpr::Str)
+        .param("filename", TypeExpr::Str)
         .param_default("spool", TypeExpr::Int, e_int(0))
         .body(vec![
-            s_reject_nul_byte("jpeg_file_name", "ValueError", "iptcembed(): Argument #2 ($filename) must not contain any null bytes"),
-            s_assign("_len", e_call("strlen", vec![e_var("iptcdata")])),
+            s_reject_nul_byte("filename", "ValueError", "iptcembed(): Argument #2 ($filename) must not contain any null bytes"),
+            s_assign("_len", e_call("strlen", vec![e_var("iptc_data")])),
             s_assign("_buf", e_call("elephc_img_in_ptr", vec![e_var("_len")])),
             s_if(
                 e_call("__elephc_ptr_is_null", vec![e_var("_buf")]),
@@ -4108,8 +4108,8 @@ fn decl_fn_iptcembed() -> Stmt {
                 vec![],
                 None,
             ),
-            s_expr(e_call("__elephc_ptr_write_string", vec![e_var("_buf"), e_var("iptcdata")])),
-            s_assign("_outlen", e_call("elephc_iptc_embed", vec![e_var("jpeg_file_name"), e_var("_len")])),
+            s_expr(e_call("__elephc_ptr_write_string", vec![e_var("_buf"), e_var("iptc_data")])),
+            s_assign("_outlen", e_call("elephc_iptc_embed", vec![e_var("filename"), e_var("_len")])),
             s_if(
                 e_binop(e_var("_outlen"), BinOp::Lt, e_int(0)),
                 vec![
