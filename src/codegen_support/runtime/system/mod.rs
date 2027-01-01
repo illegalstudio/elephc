@@ -17,6 +17,7 @@ mod getdate;
 mod getopt;
 mod last_error;
 mod locale_info;
+mod posix_user;
 mod process_info;
 mod process_title;
 mod syslog;
@@ -104,6 +105,7 @@ pub(crate) use time_sleep::{
     emit_time_sleep, emit_time_sleep_data, SLEEP_UNTIL_CEILING, SLEEP_UNTIL_PAST, SLEEP_UNTIL_RANGE,
 };
 pub(crate) use locale_info::{emit_locale_info, emit_locale_info_data};
+pub(crate) use posix_user::{emit_posix_user_array, emit_posix_user_data};
 pub(crate) use process_info::{
     emit_process_info, emit_process_info_data, SCRIPT_GID, SCRIPT_INODE, SCRIPT_MTIME, SCRIPT_UID,
 };

@@ -101,6 +101,10 @@ The ext/posix helpers below are served by the same bridge, on the same targets:
   id and the process group id of the calling process.
 - `posix_getpid(): int` returns the process id of the calling process. The id
   is read on every call, so a `pcntl_fork()` child reports its own pid.
+- `posix_getpwuid(int $user_id): array|false` and
+  `posix_getpwnam(string $username): array|false` look up a host user account.
+  Both return the same seven fields (name, passwd, uid, gid, gecos, dir, shell)
+  or `false` if the account lookup fails.
 - `posix_get_last_error(): int` (alias `posix_errno()`) returns the errno of the
   most recent failing `posix_*` call, and `posix_strerror(int $error_code):
   string` returns its system message.

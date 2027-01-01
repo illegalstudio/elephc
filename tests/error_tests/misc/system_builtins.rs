@@ -94,6 +94,18 @@ expect_builtin_arity_error!(
 );
 
 expect_builtin_arity_error!(
+    test_error_posix_user_lookups_posix_getpwnam_arity,
+    "<?php posix_getpwnam();",
+    "posix_getpwnam() takes exactly 1 argument"
+);
+
+expect_builtin_arity_error!(
+    test_error_posix_user_lookups_posix_getpwuid_arity,
+    "<?php posix_getpwuid();",
+    "posix_getpwuid() takes exactly 1 argument"
+);
+
+expect_builtin_arity_error!(
     test_error_posix_get_last_error_wrong_args,
     "<?php posix_get_last_error(1);",
     "posix_get_last_error() takes no arguments"

@@ -40,6 +40,12 @@ pub(super) fn eval_posix_result(
             eval_posix_no_args(args)?;
             values.int(i64::from(std::process::id()))?
         }
+        "posix_getpwuid" => {
+            let arg = eval_pcntl_required_arg(args, 0)?.value;
+            let uid = eval_int_param(arg, name, 1, "user_id", context, values)?;
+            eval_posix_user_record(elephc_pcntl::posix_user_by_uid(uid), values)?
+        }
+        "posix_getpwnam" => eval_posix_user_by_name(args, context, values)?,
         "posix_isatty" => eval_posix_isatty(args, context, values)?,
         "posix_kill" => {
             // Both operands are validated before the bridge runs: a refused value must throw,
@@ -61,6 +67,50 @@ pub(super) fn eval_posix_result(
         _ => return Ok(None),
     };
     Ok(Some(result))
+}
+
+/// Applies PHP string parameter binding, then looks up the resulting username bytes.
+fn eval_posix_user_by_name(
+    args: &[Option<EvaluatedCallArg>],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let arg = eval_pcntl_required_arg(args, 0)?.value;
+    let callee = "posix_getpwnam";
+    let param = Some("username");
+    let ty = EvalParameterType::new(vec![EvalParameterTypeVariant::String], false);
+    let text = if let Some(text) = eval_internal_null_argument(callee, 1, param, &ty, arg, context, values)? {
+        text
+    } else {
+        eval_method_parameter_value_or_throw(callee, 1, param, &ty, arg, context, values)?
+    };
+    let bytes = values.string_bytes(text);
+    if text != arg {
+        release_expr_result(text, context, values)?;
+    }
+    eval_posix_user_record(elephc_pcntl::posix_user_by_name(&bytes?), values)
+}
+
+/// Builds the same ordered associative record as PHP, retaining non-UTF-8 field bytes.
+fn eval_posix_user_record(
+    record: Option<elephc_pcntl::PosixUserRecord>,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let Some(record) = record else {
+        return values.bool_value(false);
+    };
+    let mut result = values.assoc_new(7)?;
+    for (index, name) in ["name", "passwd", "uid", "gid", "gecos", "dir", "shell"].iter().enumerate() {
+        let key = values.string(name)?;
+        let value = match index {
+            2 => values.int(record.uid)?,
+            3 => values.int(record.gid)?,
+            0 | 1 => values.string_bytes_value(record.text(index))?,
+            _ => values.string_bytes_value(record.text(index - 2))?,
+        };
+        result = values.array_set(result, key, value)?;
+    }
+    Ok(result)
 }
 
 /// Rejects any supplied argument for a zero-parameter ext/posix builtin.
