@@ -51,6 +51,7 @@ pub(super) fn eval_property_compound_assign_value(
         values, object, property, op, right, false,
     )? { return Ok(result); }
     let current = eval_write_property_get_result(object, property, context, values)?;
+    let current = eval_warn_missing_property(object, property, current, context, values)?;
     let current = if current.is_borrowed() { values.retain(current)? } else { current };
     let result = (|| {
         let value = eval_binary_result(op, current, right, context, values)?;
@@ -79,6 +80,7 @@ pub(super) fn eval_property_inc_dec_value(
         return finish_synthesized_method_arguments(result, vec![one], context, values);
     }
     let current = eval_write_property_get_result(object, property, context, values)?;
+    let current = eval_warn_missing_property(object, property, current, context, values)?;
     let current = if current.is_borrowed() { values.retain(current)? } else { current };
     let updated = match eval_inc_dec_value(current, increment, values) {
         Ok(updated) => updated,
@@ -109,18 +111,8 @@ fn normalize_update_storage(
             || eval_method_parameter_type_accepts_exact(&ty, value, context, values)?
         { return Ok(value); }
         let tag = values.type_tag(value)?;
-        for variant in ty.variants() {
-            if matches!(variant, EvalParameterTypeVariant::Int) && tag == EVAL_TAG_FLOAT {
-                let bytes = values.string_bytes(value)?;
-                let number = std::str::from_utf8(&bytes).ok().and_then(|text| text.parse::<f64>().ok())
-                    .ok_or(EvalStatus::RuntimeFatal)?;
-                if !number.is_finite() || number < i64::MIN as f64 || number >= -(i64::MIN as f64) { continue; }
-                let integer = eval_int_value(value, values)?;
-                return values.int(integer);
-            }
-            if let Some(coerced) = eval_method_parameter_scalar_coercion(variant, value, context, values)? {
-                return Ok(coerced);
-            }
+        if let Some(converted) = eval_weak_scalar_conversion(ty.variants(), value, context, values)? {
+            return Ok(converted);
         }
         let actual = match tag {
             EVAL_TAG_OBJECT => {

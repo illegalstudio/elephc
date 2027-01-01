@@ -12,8 +12,23 @@ use super::*;
 /// Dynamic eval expressions evaluated by the interpreter against runtime cells.
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone, PartialEq)]
 pub enum EvalExpr {
+    /// Evaluates `value` with diagnostics reported at `line`, a different line from the
+    /// enclosing expression's. `keep` leaves the line there afterwards, as PHP does for an
+    /// operand: the operator that consumes it reports the line of its last operand.
+    AtLine {
+        line: i64,
+        keep: bool,
+        value: Box<EvalExpr>,
+    },
     /// Native default metadata raises an Error lazily, without crossing a compiled callback.
     DeferredDefaultError(String),
+    /// `yield`, inside a generator body: hands a pair to the generator and takes what it is sent.
+    Yield {
+        key: Option<Box<EvalExpr>>,
+        value: Option<Box<EvalExpr>>,
+    },
+    /// `yield from`: delegates to an array or a Traversable.
+    YieldFrom(Box<EvalExpr>),
     Array(Vec<EvalArrayElement>),
     ArrayGet {
         array: Box<EvalExpr>,
@@ -117,6 +132,40 @@ pub enum EvalExpr {
         value: Box<EvalExpr>,
     },
     /// A property read-modify-write yields its computed value without replaying the receiver.
+    /// `$GLOBALS[name]`.
+    Global(Box<EvalExpr>),
+    /// A bare `$GLOBALS`: a copy of the global symbol table.
+    GlobalsArray,
+    /// The reference cell shared by a variable or array element, for `&` bindings.
+    ReferenceOf(Box<EvalExpr>),
+    /// The cell a hidden local holds, taken as it is so that a reference stays one.
+    ReferenceCell(String),
+    /// A write spelled as an expression: statements over hidden locals, then the value
+    /// yielded, after which the hidden locals named by `temps` are released.
+    Sequence {
+        body: Vec<EvalStmt>,
+        result: Box<EvalExpr>,
+        temps: Vec<String>,
+    },
+    /// The test guarding an element update through a property. When only `__get()` provides
+    /// the property, its value is read into the hidden local `local` and this yields true.
+    /// What an assignment to a property yields: the stored value when the property's declared
+    /// type converted it, and `value` otherwise.
+    AssignedValue {
+        target: Box<EvalExpr>,
+        value: Box<EvalExpr>,
+    },
+    OverloadedContainer {
+        object: Box<EvalExpr>,
+        property: Box<EvalExpr>,
+        local: String,
+    },
+    /// One element fetched by destructuring: a missing array key warns, an `ArrayAccess`
+    /// object is asked, and any other source yields null.
+    ListElement {
+        source: Box<EvalExpr>,
+        key: Box<EvalExpr>,
+    },
     PropertyCompoundAssign {
         object: Box<EvalExpr>,
         property: Box<EvalExpr>,
@@ -244,6 +293,8 @@ pub struct EvalCallArg {
     name: Option<String>,
     spread: bool,
     value: EvalExpr,
+    /// Source line of the argument when it is not the call's own line, else 0.
+    line: i64,
 }
 
 impl EvalCallArg {
@@ -253,6 +304,7 @@ impl EvalCallArg {
             name: None,
             spread: false,
             value,
+            line: 0,
         }
     }
 
@@ -262,6 +314,7 @@ impl EvalCallArg {
             name: Some(name.into()),
             spread: false,
             value,
+            line: 0,
         }
     }
 
@@ -271,7 +324,19 @@ impl EvalCallArg {
             name: None,
             spread: true,
             value,
+            line: 0,
         }
+    }
+
+    /// Returns this argument reporting diagnostics at `line`.
+    pub(crate) const fn at_line(mut self, line: i64) -> Self {
+        self.line = line;
+        self
+    }
+
+    /// Returns the argument's own source line when it differs from the call's.
+    pub(crate) const fn line(&self) -> Option<i64> {
+        if self.line > 0 { Some(self.line) } else { None }
     }
 
     /// Returns the source argument name without `$`, if the argument was named.
@@ -375,6 +440,7 @@ pub enum EvalCastType {
     Float,
     String,
     Bool,
+    Object,
 }
 
 /// Unary operations supported by the initial EvalIR parser.

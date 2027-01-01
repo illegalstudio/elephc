@@ -22,6 +22,7 @@ eval_builtin! {
 
 use super::super::super::*;
 use super::*;
+use crate::stream_resources::php_process_stream;
 use crate::stream_wrappers;
 
 /// Dispatches direct eval calls for the `file_put_contents` filesystem builtin through the area dispatcher.
@@ -100,6 +101,17 @@ pub(in crate::interpreter) fn eval_file_put_contents_result(
         eval_user_wrapper_file_put_contents_result(&path, &data, context, values)?
     {
         return Ok(result);
+    }
+    if php_process_stream(&path).is_some() {
+        let Some(id) = context.stream_resources_mut().open_path(&path, "w") else {
+            return values.bool_value(false);
+        };
+        let written = eval_write_stream_bytes(id, &data, context, values);
+        context.stream_resources_mut().close(id);
+        return match written? {
+            Some(Ok(written)) => values.int(i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?),
+            _ => values.bool_value(false),
+        };
     }
     let Some(path) = stream_wrappers::local_filesystem_path(&path) else {
         return values.bool_value(false);

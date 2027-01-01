@@ -885,7 +885,7 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object for the dynamic hash lookup
     emitter.instruction("bl __rt_obj_dump_dyn_props");                          // x0 = dynamic-property hash, or 0
     emitter.instruction("cbz x0, __rt_vd_obj_mark_dyn_first");                  // no dynamic properties: just mark the order
-    emitter.instruction("bl __rt_var_dump_hash");                               // emit the dynamic tail before the projection rows
+    emitter.instruction("bl __rt_var_dump_hash_props");                         // emit the dynamic tail before the projection rows
     emitter.label("__rt_vd_obj_mark_dyn_first");
     emitter.instruction("mov x9, #1");                                          // record that the dynamic tail is already emitted
     emitter.instruction("str x9, [sp, #48]");                                   // save the ordering state for the done path
@@ -946,21 +946,13 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [x11, #24]");                                  // property value tag → value renderer
     emitter.instruction(&format!("tst x0, #{}", crate::codegen_support::sentinels::SERPROP_REFERENCE_PROPERTY_FLAG)); // does the descriptor mark a reference cell?
     emitter.instruction("b.eq __rt_vd_obj_no_ref_pending");                     // ordinary cells request no reference prefix
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_vd_zval");
-    emitter.instruction("ldr x9, [x9]");                                        // load the debug_zval_dump() mode word
-    emitter.instruction("cbnz x9, __rt_vd_obj_zval_ref");                       // debug_zval_dump() wraps the value instead
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_vd_ref_prefix");
-    emitter.instruction("mov x10, #1");                                         // request the `&` prefix on the next pad
-    emitter.instruction("str x10, [x9]");                                       // publish the one-shot prefix request
-    emitter.instruction("b __rt_vd_obj_no_ref_pending");                        // the slot resolves below
-    emitter.label("__rt_vd_obj_zval_ref");
     emitter.instruction("ldr x0, [x13]");                                       // the slot holds a reference cell, or a borrowed constructor address
     emitter.instruction("bl __rt_vd_owner_count");                              // x0 = the cell's owner count, 0 for borrowed storage
     emitter.instruction(&format!("mov x9, #{BORROWED_REFERENCE_COUNT}"));       // borrowed storage: the property and the variable it aliases
     emitter.instruction("cmp x0, #0");                                          // does the slot point at an exact live cell?
     emitter.instruction("csel x9, x9, x0, eq");                                 // keep the cell's own count when it has one
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_vd_zref");
-    emitter.instruction("str x9, [x10]");                                       // request `reference refcount(N) {` around the value
+    emitter.instruction("mov x0, x9");                                          // pass the owner count to the mode-aware marker
+    emitter.instruction("bl __rt_vd_mark_reference");                           // `&` for a shared cell, or debug_zval_dump()'s wrapper
     emitter.instruction("ldr x11, [sp, #32]");                                  // reload the descriptor row pointer
     emitter.instruction("ldr x13, [sp, #40]");                                  // reload the property slot pointer
     emitter.instruction("ldr x0, [x11, #24]");                                  // reload the property value tag
@@ -984,7 +976,7 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
     emitter.instruction("bl __rt_obj_dump_dyn_props");                          // x0 = dynamic-property hash, or 0
     emitter.instruction("cbz x0, __rt_vd_obj_exit");                            // no dynamic properties to append
-    emitter.instruction("bl __rt_var_dump_hash");                               // emit one `["name"]=>` block per dynamic property
+    emitter.instruction("bl __rt_var_dump_hash_props");                         // emit one `["name"]=>` block per dynamic property
     emitter.instruction("b __rt_vd_obj_exit");                                  // skip the incomplete-object projection
 
     emitter.label("__rt_vd_obj_incomplete");
@@ -993,7 +985,7 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #-1");                                         // global lexical scope
     emitter.instruction("bl __rt_object_to_hash");                              // project the synthetic name and opaque properties
     emitter.instruction("str x0, [sp, #48]");                                   // preserve the projected hash for release
-    emitter.instruction("bl __rt_var_dump_hash");                               // dump the projected rows
+    emitter.instruction("bl __rt_var_dump_hash_props");                         // dump the projected rows
     emitter.instruction("ldr x0, [sp, #48]");                                   // reload the projected hash
     emitter.instruction("bl __rt_hash_free_deep");                              // release the throwaway projection
     emitter.instruction("b __rt_vd_obj_exit");                                  // finish the object body
@@ -1031,7 +1023,7 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // are there dynamic properties to emit?
     emitter.instruction("jz __rt_vd_obj_mark_dyn_first_x86");                   // no: just mark the order
     emitter.instruction("mov rdi, rax");                                        // dynamic-property hash -> hash walker
-    emitter.instruction("call __rt_var_dump_hash");                             // emit the dynamic tail before the projection rows
+    emitter.instruction("call __rt_var_dump_hash_props");                       // emit the dynamic tail before the projection rows
     emitter.label("__rt_vd_obj_mark_dyn_first_x86");
     emitter.instruction("mov QWORD PTR [rbp - 56], 1");                         // record that the dynamic tail is already emitted
     emitter.label("__rt_vd_obj_after_dyn_first_x86");
@@ -1084,20 +1076,13 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // property value tag → value renderer
     emitter.instruction(&format!("test rdi, {}", crate::codegen_support::sentinels::SERPROP_REFERENCE_PROPERTY_FLAG)); // does the descriptor mark a reference cell?
     emitter.instruction("jz __rt_vd_obj_no_ref_pending_x86");                   // ordinary cells request no reference prefix
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_vd_zval");
-    emitter.instruction("cmp QWORD PTR [r9], 0");                               // is debug_zval_dump() rendering?
-    emitter.instruction("jne __rt_vd_obj_zval_ref_x86");                        // debug_zval_dump() wraps the value instead
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_vd_ref_prefix");
-    emitter.instruction("mov QWORD PTR [r9], 1");                               // publish the one-shot prefix request
-    emitter.instruction("jmp __rt_vd_obj_no_ref_pending_x86");                  // the slot resolves below
-    emitter.label("__rt_vd_obj_zval_ref_x86");
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // the slot holds a reference cell, or a borrowed constructor address
     emitter.instruction("call __rt_vd_owner_count");                            // rax = the cell's owner count, 0 for borrowed storage
     emitter.instruction(&format!("mov r9d, {BORROWED_REFERENCE_COUNT}"));       // borrowed storage: the property and the variable it aliases
     emitter.instruction("test rax, rax");                                       // does the slot point at an exact live cell?
     emitter.instruction("cmovz rax, r9");                                       // keep the cell's own count when it has one
-    crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_vd_zref");
-    emitter.instruction("mov QWORD PTR [r8], rax");                             // request `reference refcount(N) {` around the value
+    emitter.instruction("mov rdi, rax");                                        // pass the owner count to the mode-aware marker
+    emitter.instruction("call __rt_vd_mark_reference");                         // `&` for a shared cell, or debug_zval_dump()'s wrapper
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the descriptor row pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the property slot pointer
     emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // reload the property value tag
@@ -1122,7 +1107,7 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // does the object carry dynamic properties?
     emitter.instruction("jz __rt_vd_obj_exit_x86");                             // no dynamic properties to append
     emitter.instruction("mov rdi, rax");                                        // dynamic-property hash → hash walker
-    emitter.instruction("call __rt_var_dump_hash");                             // emit one `["name"]=>` block per dynamic property
+    emitter.instruction("call __rt_var_dump_hash_props");                       // emit one `["name"]=>` block per dynamic property
     emitter.instruction("jmp __rt_vd_obj_exit_x86");                            // skip the incomplete-object projection
 
     emitter.label("__rt_vd_obj_incomplete_x86");
@@ -1132,7 +1117,7 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_object_to_hash");                            // project the synthetic name and opaque properties
     emitter.instruction("mov QWORD PTR [rbp - 56], rax");                       // preserve the projected hash for release
     emitter.instruction("mov rdi, rax");                                        // pass the projected hash to the walker
-    emitter.instruction("call __rt_var_dump_hash");                             // dump the projected rows
+    emitter.instruction("call __rt_var_dump_hash_props");                       // dump the projected rows
     emitter.instruction("mov rax, QWORD PTR [rbp - 56]");                       // reload the projected hash into the free ABI
     emitter.instruction("call __rt_hash_free_deep");                            // release the throwaway projection
     emitter.instruction("jmp __rt_vd_obj_exit_x86");                            // finish the object body

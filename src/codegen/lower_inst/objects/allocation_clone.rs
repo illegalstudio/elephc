@@ -16,7 +16,7 @@ pub(in crate::codegen::lower_inst) fn emit_object_allocation(
     property_count: usize,
     allow_dynamic_properties: bool,
     uninitialized_marker_offsets: &[usize],
-    owned_reference_property_offsets: &[(usize, PhpType, bool)],
+    owned_reference_property_offsets: &[OwnedReferenceProperty],
 ) -> Result<()> {
     let dynamic_properties_offset = dynamic_property_hash_offset(property_count);
     let dynamic_properties_bytes = if allow_dynamic_properties { 8 } else { 0 };
@@ -69,14 +69,8 @@ pub(in crate::codegen::lower_inst) fn emit_object_allocation(
             abi::emit_store_to_address(ctx.emitter, marker_reg, object_reg, *offset);
         }
     }
-    for (offset, php_type, starts_uninitialized) in owned_reference_property_offsets {
-        emit_owned_reference_property_cell(
-            ctx,
-            object_reg,
-            *offset,
-            php_type,
-            *starts_uninitialized,
-        );
+    for property in owned_reference_property_offsets {
+        emit_owned_reference_property_cell(ctx, object_reg, property);
     }
     if allow_dynamic_properties {
         emit_dynamic_property_hash_init(ctx, object_reg, dynamic_properties_offset);
@@ -102,10 +96,10 @@ pub(super) fn emit_native_reference_bindings(ctx: &mut FunctionContext<'_>, obje
 pub(super) fn emit_owned_reference_property_cell(
     ctx: &mut FunctionContext<'_>,
     object_reg: &str,
-    offset: usize,
-    php_type: &PhpType,
-    starts_uninitialized: bool,
+    property: &OwnedReferenceProperty,
 ) {
+    let OwnedReferenceProperty { offset, php_type, starts_uninitialized, guard } = property;
+    let (offset, starts_uninitialized) = (*offset, *starts_uninitialized);
     let result_reg = abi::int_result_reg(ctx.emitter);
     let cell_reg = if object_reg == abi::secondary_scratch_reg(ctx.emitter) {
         abi::tertiary_scratch_reg(ctx.emitter)
@@ -115,7 +109,26 @@ pub(super) fn emit_owned_reference_property_cell(
     abi::emit_push_reg(ctx.emitter, object_reg);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0),
         crate::codegen_support::runtime::reference_cells::payload_tag(php_type));
-    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");
+    match guard {
+        Some(guard) => {
+            let (label, len) = ctx.data.add_string(guard.suffix.as_bytes());
+            let target = ctx.emitter.target;
+            abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 1), &label);
+            abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), len as i64);
+            abi::emit_load_int_immediate(
+                ctx.emitter,
+                abi::int_arg_reg_name(target, 3),
+                guard.type_code,
+            );
+            let coercer_reg = abi::int_arg_reg_name(target, 4);
+            match &guard.coercer {
+                Some(symbol) => abi::emit_symbol_address(ctx.emitter, coercer_reg, symbol),
+                None => abi::emit_load_int_immediate(ctx.emitter, coercer_reg, 0),
+            }
+            abi::emit_call_label(ctx.emitter, "__rt_property_reference_cell_new");
+        }
+        None => abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new"),
+    }
     if starts_uninitialized {
         let marker_reg = abi::tertiary_scratch_reg(ctx.emitter);
         abi::emit_load_int_immediate(
@@ -131,6 +144,32 @@ pub(super) fn emit_owned_reference_property_cell(
     abi::emit_reg_move(ctx.emitter, cell_reg, result_reg);                      // preserve the cell pointer across the object restore
     abi::emit_pop_reg(ctx.emitter, object_reg);
     abi::emit_store_to_address(ctx.emitter, cell_reg, object_reg, offset);      // store the cell pointer in the reference-property slot
+    if guard.is_some() {
+        emit_record_reference_source(ctx, object_reg, object_reg, offset);
+    }
+}
+
+/// Records that the property at `offset` of `object_reg` holds its cell, taking the declared
+/// type from the cell the same property of `typed_object_reg` holds. `object_reg` survives.
+fn emit_record_reference_source(
+    ctx: &mut FunctionContext<'_>,
+    typed_object_reg: &str,
+    object_reg: &str,
+    offset: usize,
+) {
+    let target = ctx.emitter.target;
+    abi::emit_push_reg(ctx.emitter, object_reg);
+    abi::emit_push_reg(ctx.emitter, typed_object_reg);
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 1));
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 3));
+    abi::emit_push_reg(ctx.emitter, abi::int_arg_reg_name(target, 3));
+    abi::emit_load_from_address(ctx.emitter, abi::int_arg_reg_name(target, 0),
+        abi::int_arg_reg_name(target, 1), offset);
+    abi::emit_load_from_address(ctx.emitter, abi::int_arg_reg_name(target, 2),
+        abi::int_arg_reg_name(target, 3), offset);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 4), offset as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_reference_source_transfer");
+    abi::emit_pop_reg(ctx.emitter, object_reg);
 }
 
 /// Returns the byte offset of the dynamic-property hash pointer for this layout.
@@ -166,14 +205,14 @@ pub(super) fn emit_clone_declared_property_slots(
     dest_reg: &str,
     property_count: usize,
     retained_offsets: &[usize],
-    owned_references: &[(usize, PhpType, bool)],
+    owned_references: &[OwnedReferenceProperty],
 ) {
     for index in 0..property_count {
         let offset = 8 + index * 16;
         emit_copy_property_slot(ctx, source_reg, dest_reg, offset);
         if owned_references
             .iter()
-            .any(|(owned_offset, _, _)| *owned_offset == offset)
+            .any(|owned| owned.offset == offset)
         {
             let result = abi::int_result_reg(ctx.emitter);
             abi::emit_push_reg(ctx.emitter, source_reg);
@@ -183,6 +222,9 @@ pub(super) fn emit_clone_declared_property_slots(
             abi::emit_pop_reg(ctx.emitter, dest_reg);
             abi::emit_pop_reg(ctx.emitter, source_reg);
             abi::emit_store_to_address(ctx.emitter, result, dest_reg, offset);
+            abi::emit_push_reg(ctx.emitter, source_reg);
+            emit_record_reference_source(ctx, source_reg, dest_reg, offset);
+            abi::emit_pop_reg(ctx.emitter, source_reg);
         } else if retained_offsets.contains(&offset) {
             emit_retain_cloned_property_pointer(ctx, source_reg, dest_reg, offset);
         }

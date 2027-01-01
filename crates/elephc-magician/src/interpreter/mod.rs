@@ -56,6 +56,7 @@ use crate::context::{
     EvalReferenceTarget, EvalClosure, EvalClosureCaptureBinding, EvalClosureObjectTarget,
     NativeCallableDefault, NativeCallableSignature, NativeFunction,
 };
+use crate::diagnostic_site::{self, SiteGuard};
 use crate::errors::{EvalParseError, EvalStatus};
 use crate::eval_ir::{
     EvalArrayElement, EvalAttribute, EvalAttributeArg, EvalBinOp, EvalCallArg, EvalCatch,
@@ -70,6 +71,7 @@ use crate::parser::parse_fragment;
 use crate::scope::{ElephcEvalScope, ScopeCellOwnership, ScopeEntry};
 use crate::value::RuntimeCellHandle;
 use array_literals::*;
+pub(crate) use array_literals::eval_numeric_string_array_key;
 use array_references::eval_owned_reference_target_value;
 use builtin_interfaces::*;
 use builtins::*;
@@ -78,7 +80,7 @@ use constants::*;
 pub(crate) use bytecode::with_executable_cache_key;
 pub use control::EvalOutcome;
 use control::{
-    BoundMethodArg, BoundNativeFunctionArgs, BoundNativeFunctionRefSlot, EvalArraySpliceDirectArgs,
+    BoundMethodArg, BoundNativeFunctionArgs, BoundNativeFunctionRefSlot,
     EvalByRefBindingMode, EvalControl, EvalPredefinedConstant, EvalSprintfSpec,
     EvaluatedCallArg, EvaluatedCallable,
 };
@@ -100,7 +102,14 @@ use runtime_ops::*;
 pub(crate) use pcntl_escape::value_contains_foreign_pcntl_callable;
 use scope_cells::*;
 use persistent_references::*;
+#[cfg_attr(test, allow(unused_imports))]
+pub(crate) use persistent_references::publish_native_references;
+#[cfg(not(test))]
+pub(crate) use generics::reference_sources::{
+    coerce_compiled_reference_write, compiled_write_constraint, CompiledWriteConstraint,
+};
 use superglobals::*;
+pub(crate) use superglobals::reset_unset_superglobals;
 #[cfg(not(test))]
 pub(crate) use statements::eval_dynamic_destructor_for_object_cell;
 #[cfg(not(test))]
@@ -119,6 +128,15 @@ use std::net::ToSocketAddrs;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::sync::atomic::Ordering;
 use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Renders the stack trace of a Throwable that interpreted code is creating.
+#[cfg(not(test))]
+pub(crate) fn throwable_trace_text(
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> String {
+    builtins::eval_throwable_trace_text(context, values)
+}
 
 /// Executes an EvalIR program and returns the eval result cell.
 pub fn execute_program(
@@ -158,11 +176,13 @@ pub fn execute_program_outcome_with_context(
 ) -> Result<EvalOutcome, EvalStatus> {
     let previous_strict_types = context.strict_types();
     context.set_strict_types(program.strict_types());
+    let site = SiteGuard::enter(diagnostic_site::intern(&context.eval_file_magic()), 1);
     let executed = match bytecode::try_execute(context, program, scope, values) {
         Ok(Some(control)) => Ok(control),
         Ok(None) => execute_program_statements(program, context, scope, values),
         Err(status) => Err(status),
     };
+    drop(site);
     context.set_strict_types(previous_strict_types);
     match executed {
         Ok(EvalControl::None | EvalControl::ReturnVoid) => values.null().map(EvalOutcome::Value),
@@ -174,7 +194,8 @@ pub fn execute_program_outcome_with_context(
             let result = if result.is_borrowed() { values.retain(result)? } else { result };
             Ok(EvalOutcome::Throwable(result))
         }
-        Ok(EvalControl::Break | EvalControl::Continue | EvalControl::Goto(_)) => {
+        Ok(EvalControl::Break | EvalControl::Continue | EvalControl::Goto(_)
+            | EvalControl::BreakOuter(_) | EvalControl::ContinueOuter(_)) => {
             Err(EvalStatus::UnsupportedConstruct)
         }
         Err(EvalStatus::UncaughtThrowable) => context

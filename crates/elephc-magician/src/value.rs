@@ -19,6 +19,7 @@ pub type RuntimeCell = c_void;
 pub struct RuntimeCellHandle {
     ptr: *mut RuntimeCell,
     borrowed: bool,
+    name: bool,
 }
 
 impl RuntimeCellHandle {
@@ -26,7 +27,7 @@ impl RuntimeCellHandle {
     ///
     /// Storage lookup paths must explicitly mark their returned view as borrowed.
     pub const fn from_raw(ptr: *mut RuntimeCell) -> Self {
-        Self { ptr, borrowed: false }
+        Self { ptr, borrowed: false, name: false }
     }
 
     /// Returns the raw runtime-cell pointer for ABI calls back into elephc.
@@ -48,6 +49,22 @@ impl RuntimeCellHandle {
     /// Marks a storage read as borrowed without changing the runtime reference count.
     pub(crate) const fn borrowed(self) -> Self {
         Self { borrowed: true, ..self }
+    }
+
+    /// Marks a string key that is an argument name reading as an integer. Array reads and writes
+    /// given such a handle use the string as written instead of normalizing it.
+    pub(crate) const fn named(self) -> Self {
+        Self { name: true, ..self }
+    }
+
+    /// Drops the name mark: a key that reaches a PHP variable is an ordinary string again.
+    pub(crate) const fn unnamed(self) -> Self {
+        Self { name: false, ..self }
+    }
+
+    /// Returns whether this key keeps its string spelling in arrays.
+    pub(crate) const fn is_name(self) -> bool {
+        self.name
     }
 
     /// Marks a fixture value as independently owned without changing its runtime count.

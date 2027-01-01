@@ -135,9 +135,11 @@ pub(in crate::interpreter) fn eval_weak_int_param(
     } else if tag == EVAL_TAG_INT || tag == EVAL_TAG_BOOL {
         return eval_int_value(value, values).map(Some);
     } else if tag == EVAL_TAG_NULL {
-        values.warning(&format!(
-            "Deprecated: {name}(): Passing null to parameter #{number} (${parameter}) of type int is deprecated\n"
-        ))?;
+        if crate::eval_php_profile::eval_reports_conversion_deprecations() {
+            values.warning(&format!(
+                "Deprecated: {name}(): Passing null to parameter #{number} (${parameter}) of type int is deprecated\n"
+            ))?;
+        }
         return Ok(Some(0));
     }
     Ok(None)
@@ -154,7 +156,9 @@ pub(in crate::interpreter) fn eval_weak_text_int(
     }
     if let Ok(float) = numeric.parse::<f64>() {
         if eval_float_fits_php_int(float) {
-            if float.trunc() != float {
+            if float.trunc() != float
+                && crate::eval_php_profile::eval_reports_conversion_deprecations()
+            {
                 values.warning(&format!(
                     "Deprecated: Implicit conversion from float-string \"{source}\" to int loses precision\n"
                 ))?;
@@ -223,13 +227,25 @@ pub(in crate::interpreter) fn eval_int_value(
             .map_err(|_| EvalStatus::RuntimeFatal)?
             .parse::<f64>()
             .map_err(|_| EvalStatus::RuntimeFatal)?;
-        if float.is_finite() && float.trunc() != float {
+        if float.is_finite()
+            && float.trunc() != float
+            && crate::eval_php_profile::eval_reports_conversion_deprecations()
+        {
             values.warning(&format!(
                 "Deprecated: Implicit conversion from float {} to int loses precision\n",
                 String::from_utf8_lossy(&display)
             ))?;
         }
     }
+    eval_quiet_int_value(value, values)
+}
+
+/// Converts a value to an int without the deprecation of a fractional float, for a second look
+/// at a value whose conversion PHP reports only once.
+pub(in crate::interpreter) fn eval_quiet_int_value(
+    value: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<i64, EvalStatus> {
     let integer = values.cast_int(value)?;
     let bytes = values.string_bytes(integer);
     let released = values.release(integer);

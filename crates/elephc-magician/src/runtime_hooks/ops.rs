@@ -17,7 +17,8 @@ use elephc_builtin_contract::output_abi::OutputAction;
 use crate::errors::EvalStatus;
 use crate::eval_ir::EvalBinOp;
 use crate::interpreter::{
-    NativeCallableParameterMetadata, NativeCallableSignatureMetadata, RuntimeValueOps,
+    eval_numeric_string_array_key, NativeCallableParameterMetadata,
+    NativeCallableSignatureMetadata, RuntimeValueOps, EVAL_TAG_STRING,
 };
 use crate::value::{RuntimeCell, RuntimeCellHandle};
 

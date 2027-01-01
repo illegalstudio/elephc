@@ -21,22 +21,29 @@ use elephc_builtin_contract::{
 };
 
 use super::super::*;
+use super::host_streams::{eval_host_stream_builtin, eval_host_stream_call};
 use super::spec::{EvalArea, EvalBuiltinBinding, EvalBuiltinSpec};
 
+mod argument_types;
+mod argument_values;
 mod arity;
 mod binding;
 mod callable;
 mod callable_validation;
+mod checked_arguments;
 mod dispatch;
 mod dynamic_mutation;
 mod names;
 mod owned_arguments;
 mod signature;
 
+pub(in crate::interpreter) use argument_types::*;
+pub(in crate::interpreter) use argument_values::*;
 pub(in crate::interpreter) use arity::*;
 pub(in crate::interpreter) use binding::*;
 pub(in crate::interpreter) use callable::*;
 pub(in crate::interpreter) use callable_validation::*;
+pub(in crate::interpreter) use checked_arguments::*;
 pub(in crate::interpreter) use dispatch::*;
 pub(in crate::interpreter) use dynamic_mutation::*;
 pub(in crate::interpreter) use names::*;
@@ -310,7 +317,11 @@ pub(in crate::interpreter) fn eval_declared_builtin_direct_call(
     // A builtin that hands a string to libc as a C string refuses a NUL byte before any
     // implementation runs. Direct hooks evaluate their own operands, so the call is routed
     // through the evaluated-argument path, where the one central check lives.
-    if !spec.path_arguments.is_empty() && spec.values.is_some() && spec.by_ref_params.is_empty() {
+    // The program's own handles are resolved on the evaluated-argument path as well.
+    if (!spec.path_arguments.is_empty() || eval_host_stream_builtin(name))
+        && spec.values.is_some()
+        && spec.by_ref_params.is_empty()
+    {
         let operands = args.iter().collect::<Vec<_>>();
         return with_eval_operands(&operands, context, scope, values, |args, context, scope, values| {
             let borrowed = args.iter().map(|value| value.borrowed()).collect::<Vec<_>>();
@@ -353,8 +364,30 @@ pub(in crate::interpreter) fn eval_declared_builtin_values_call_from_scope(
     let Some(spec) = eval_declared_builtin_spec(name) else {
         return Ok(None);
     };
+    let checked = eval_check_builtin_argument_types(spec, evaluated_args, lexical_scope, context, values)?;
+    let Some(checked) = checked else {
+        eval_check_builtin_argument_values(spec.name, evaluated_args, context, values)?;
+        return eval_checked_builtin_call(spec, evaluated_args, lexical_scope, context, values);
+    };
+    let result = eval_check_builtin_argument_values(spec.name, &checked.arguments, context, values)
+        .and_then(|()| eval_checked_builtin_call(spec, &checked.arguments, lexical_scope, context, values))
+        .and_then(|result| result.ok_or(EvalStatus::UnsupportedConstruct));
+    finish_eval_argument_values(result, checked.owned, context, values).map(Some)
+}
+
+/// Runs one builtin implementation on arguments whose types PHP accepts.
+fn eval_checked_builtin_call(
+    spec: &'static EvalBuiltinSpec,
+    evaluated_args: &[RuntimeCellHandle],
+    lexical_scope: Option<&ElephcEvalScope>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     if let Some(refusal) = eval_refuse_path_nul(spec, evaluated_args, context, values)? {
         return Ok(Some(refusal));
+    }
+    if let Some(result) = eval_host_stream_call(spec.name, evaluated_args, context, values)? {
+        return Ok(Some(result));
     }
     if let Some(runtime_builtin) = spec.runtime_builtin {
         if runtime_builtin.supports_arity(evaluated_args.len()) || RuntimeBuiltinId::MBSTRING.contains(&runtime_builtin) {
@@ -456,7 +489,18 @@ fn call_shared_runtime_builtin(
             }
         }
     }
-    match values.runtime_builtin_call(id, args) {
+    if id == elephc_builtin_contract::RuntimeBuiltinId::ArrayKeyExists {
+        if let [key, _] = args {
+            eval_report_float_key(*key, values)?;
+        }
+    }
+    // The response adapters cast whatever they receive, so PHP's parameter types apply here.
+    let checked = eval_response_arguments(id, args, context, values)?;
+    let result = values.runtime_builtin_call(id, checked.as_ref().map_or(args, |checked| &checked.args));
+    for cell in checked.into_iter().flat_map(|checked| checked.owned) {
+        values.release(cell)?;
+    }
+    match result {
         Err(EvalStatus::UncaughtThrowable) => {
             if let Some(thrown) = values.take_pending_runtime_throwable()? {
                 context.set_pending_throw(thrown);

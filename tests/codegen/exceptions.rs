@@ -203,8 +203,7 @@ try {
 /// every run. `getLine()` is `1` because the whole probe is one line — and it is the line of the
 /// `new`, which is what PHP records; the two coincide here only because they are the same line.
 ///
-/// `getTrace()` stays empty: elephc records the trace as text, not as an array of frames. It is
-/// empty in PHP as well here, because the exception is created outside every function.
+/// `getTrace()` is empty, as in PHP, because the exception is created outside every function.
 #[test]
 fn test_builtin_throwable_catch_exposes_standard_api() {
     let out = compile_and_run(
@@ -214,6 +213,36 @@ fn test_builtin_throwable_catch_exposes_standard_api() {
         out,
         "caught:42:file:1:0:#0 {main}:none:Exception: caught in F:1\nStack trace:\n#0 {main}"
     );
+}
+
+/// Verifies that `getTrace()` reads the recorded frames back in compiled code, through a direct
+/// call, an interface receiver and a callable, with PHP's keys and no `args`.
+#[test]
+fn test_compiled_get_trace_lists_the_recorded_frames() {
+    let out = compile_and_run_with_heap_debug(r##"<?php
+class Runner {
+    public static function fail(string $why): void { throw new RuntimeException($why); }
+    public function go(object $o): void { self::fail('x): y'); }
+}
+function start(): void { (new Runner())->go(new stdClass()); }
+function lines(Throwable $t): void {
+    foreach ($t->getTrace() as $frame) {
+        echo implode(",", array_keys($frame)), " ", $frame["line"], " ",
+            $frame["class"] ?? "", $frame["type"] ?? "", $frame["function"], "\n";
+    }
+}
+try { start(); } catch (Exception $e) { lines($e); }
+$read = [new LogicException("made"), "getTrace"];
+echo count($read()), "\n";
+"##);
+    assert!(out.success, "{}{}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "file,line,function,class,type 4 Runner::fail\n\
+         file,line,function,class,type 6 Runner->go\n\
+         file,line,function 13 start\n0\n"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Tests a user-defined interface (AppThrowable) that extends Throwable and an

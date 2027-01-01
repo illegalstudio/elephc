@@ -52,7 +52,8 @@ pub(super) fn eval_property_dimension_write(
                 &mut operands, &mut receiver_roots, context, scope, values)?;
             object
         };
-        write_selected(object, &property, key, late_index, op, assigned, &mut operands,
+        let binding = matches!(value, EvalExpr::ReferenceOf(_));
+        write_selected(object, &property, key, late_index, op, assigned, binding, &mut operands,
             &receiver_roots, context, scope, values)
     })();
     for operand in operands.into_iter().rev() {
@@ -98,7 +99,7 @@ pub(super) fn stage_operands(
 /// Selects a native writable child or ordinary property only after key and RHS evaluation.
 fn write_selected(
     object: RuntimeCellHandle, property: &str, index: Option<RuntimeCellHandle>, late_index: Option<&EvalExpr>,
-    op: Option<EvalBinOp>, assigned: RuntimeCellHandle, operands: &mut Vec<RuntimeCellHandle>,
+    op: Option<EvalBinOp>, assigned: RuntimeCellHandle, binding: bool, operands: &mut Vec<RuntimeCellHandle>,
     receiver_roots: &[usize], context: &mut ElephcEvalContext, scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
@@ -111,11 +112,20 @@ fn write_selected(
         operands.push(current);
         retire_native_parent(operands, receiver_roots, context, values)?;
         let index = finish_dimension_index(index, late_index, operands, context, scope, values)?;
-        return match write_value(current, index, op, assigned, operands, context, values)? {
+        return match write_value(current, index, op, assigned, binding, operands, context, values)? {
             None => Ok(()), Some(_) => Err(EvalStatus::RuntimeFatal),
         };
     }
     retire_duplicate_receiver_captures(object, operands, receiver_roots, context, values)?;
+    if !binding {
+        if let Some(current) = super::property_append_fetch::overloaded_value(object, property, context, values)? {
+            // The write lands in the getter's copy and is dropped with it.
+            operands.push(current);
+            let index = finish_dimension_index(index, late_index, operands, context, scope, values)?;
+            write_value(current, index, op, assigned, binding, operands, context, values)?;
+            return Ok(());
+        }
+    }
     let probed = if late_index.is_some() {
         property_dimension_guards::probe_native_child(object, property, context, values)?
     } else { None };
@@ -143,7 +153,7 @@ fn write_selected(
     if stored && super::super::runtime_ops::simplexml_properties::is_native(values, current, "")? {
         retire_native_parent(operands, receiver_roots, context, values)?;
         let index = finish_dimension_index(index, late_index, operands, context, scope, values)?;
-        return match write_value(current, index, op, assigned, operands, context, values)? {
+        return match write_value(current, index, op, assigned, binding, operands, context, values)? {
             None => Ok(()), Some(_) => Err(EvalStatus::RuntimeFatal),
         };
     }
@@ -154,11 +164,11 @@ fn write_selected(
         let index = finish_dimension_index(index, late_index, operands, context, scope, values)?;
         // The parent expired before mutation. Its selected array remains an independent
         // value, so publishing the updated copy back would access destroyed object storage.
-        write_value(current, index, op, assigned, operands, context, values)?;
+        write_value(current, index, op, assigned, binding, operands, context, values)?;
         return Ok(());
     }
     let index = finish_dimension_index(index, late_index, operands, context, scope, values)?;
-    if let Some(array) = write_value(current, index, op, assigned, operands, context, values)? {
+    if let Some(array) = write_value(current, index, op, assigned, binding, operands, context, values)? {
         if dynamic {
             super::property_append_fetch::write(object, property, array, context, values)?;
         } else {
@@ -212,20 +222,20 @@ fn retire_native_parent(
 /// Writes an already selected container and returns an independent array requiring writeback.
 pub(super) fn write_value(
     current: RuntimeCellHandle, index: Option<RuntimeCellHandle>, op: Option<EvalBinOp>,
-    assigned: RuntimeCellHandle, operands: &mut Vec<RuntimeCellHandle>,
+    assigned: RuntimeCellHandle, binding: bool, operands: &mut Vec<RuntimeCellHandle>,
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    write_value_in_storage(current, index, op, assigned, ArrayWriteStorage::Snapshot,
+    write_value_in_storage(current, index, op, assigned, binding, ArrayWriteStorage::Snapshot,
         operands, context, values)
 }
 
 /// Mutates an attached cell in place so its parent observes payload promotion and replacement.
 pub(super) fn write_attached_value(
     current: RuntimeCellHandle, index: Option<RuntimeCellHandle>, op: Option<EvalBinOp>,
-    assigned: RuntimeCellHandle, operands: &mut Vec<RuntimeCellHandle>,
+    assigned: RuntimeCellHandle, binding: bool, operands: &mut Vec<RuntimeCellHandle>,
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
-    write_value_in_storage(current, index, op, assigned, ArrayWriteStorage::Attached,
+    write_value_in_storage(current, index, op, assigned, binding, ArrayWriteStorage::Attached,
         operands, context, values)
 }
 
@@ -240,7 +250,8 @@ enum ArrayWriteStorage {
 /// Shares dimension semantics while preserving published or attached runtime storage identity.
 fn write_value_in_storage(
     current: RuntimeCellHandle, index: Option<RuntimeCellHandle>, op: Option<EvalBinOp>,
-    assigned: RuntimeCellHandle, storage: ArrayWriteStorage, operands: &mut Vec<RuntimeCellHandle>,
+    assigned: RuntimeCellHandle, binding: bool, storage: ArrayWriteStorage,
+    operands: &mut Vec<RuntimeCellHandle>,
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     let append = index.is_none();
@@ -265,6 +276,7 @@ fn write_value_in_storage(
             None => eval_method_call_result(current, "offsetSet", vec![index, value], context, values)?,
         };
         operands.push(returned);
+        context.string_offset_written = None;
         return Ok(None);
     }
     let attached = matches!(storage, ArrayWriteStorage::Attached);
@@ -295,7 +307,7 @@ fn write_value_in_storage(
         }
     }
     let index = match index {
-        Some(index) if values.type_tag(index)? == EVAL_TAG_STRING => {
+        Some(index) if values.type_tag(index)? == EVAL_TAG_STRING && !index.is_name() => {
             if let Some(key) = eval_numeric_string_array_key(&values.string_bytes(index)?) {
                 let key = values.int(key)?; operands.push(key); key
             } else { index }
@@ -338,7 +350,23 @@ fn write_value_in_storage(
     for declared in context.local_reference_types(current) {
         validate_generic_local_element(Some(&declared), array, index, value, context, values)?;
     }
-    eval_array_element_reference_write(array, index, value, context, values)?;
+    let value = if append || binding { value } else {
+        match coerce_referenced_element_value(array, index, value, context, values)? {
+            Some(converted) => { operands.push(converted); converted }
+            None => value,
+        }
+    };
+    // A binding replaces the element's reference; an attached SPL array cannot be rebuilt.
+    let rebound = if binding && !append && !attached {
+        super::super::array_literals::detach_replaced_entry(array, index, context, values)?
+    } else {
+        eval_array_element_reference_write(array, index, value, context, values)?;
+        None
+    };
+    let array = match rebound {
+        Some(rebuilt) => { operands.push(rebuilt); rebuilt }
+        None => array,
+    };
     if attached {
         values.spl_storage_array_set(array, index, value)?;
     } else {
@@ -383,8 +411,9 @@ fn static_write(
             }
             None => (current, ArrayWriteStorage::Snapshot),
         };
+        let binding = matches!(value, EvalExpr::ReferenceOf(_));
         if let Some(array) = write_value_in_storage(
-            current, key, op, assigned, storage, &mut operands, context, values,
+            current, key, op, assigned, binding, storage, &mut operands, context, values,
         )? {
             eval_static_property_set_result(class_name, property, array, context, values)?;
         }
@@ -430,7 +459,7 @@ fn compound_value(
     context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let Some(op) = op else { return Ok(assigned); };
-    let current = eval_array_get_result(array, index, context, values)?;
+    let current = eval_array_read_result(array, index, context, values)?;
     let current = if current.is_borrowed() { values.retain(current)? } else { current };
     operands.push(current);
     let result = eval_binary_result(op, current, assigned, context, values)?;

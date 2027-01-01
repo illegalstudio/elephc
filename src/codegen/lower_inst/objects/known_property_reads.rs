@@ -414,7 +414,7 @@ fn lower_mixed_load_prop_ref_cell_checked(
     property: &str,
     expected: &PhpType,
 ) -> Result<()> {
-    let candidates = declared_mixed_reference_property_candidates(ctx, property, inst)?;
+    let candidates = declared_mixed_reference_property_candidates(ctx, property, inst, false)?;
     if candidates.is_empty() {
         return Err(CodegenIrError::unsupported(format!(
             "load_prop_ref_cell_checked on Mixed receiver for property ${} with no \
@@ -488,6 +488,65 @@ fn lower_mixed_load_prop_ref_cell_checked(
     store_ref_cell_pointer_result(ctx, inst)
 }
 
+/// Lowers `LoadPropRefCellOrNull`: the cell a by-reference argument binds on a receiver whose
+/// class is only known at run time, or zero when that class stores no boxed reference cell.
+///
+/// Zero is not an error here: stdClass and dynamic properties have no cell, so the argument
+/// gets a fresh one and the call writes it back into the property.
+pub(in crate::codegen::lower_inst) fn lower_load_prop_ref_cell_or_null(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    let object = expect_operand(inst, 0)?;
+    let property = property_name_immediate(ctx, inst)?.to_string();
+    let candidates = declared_mixed_reference_property_candidates(ctx, &property, inst, true)?;
+    let int_reg = abi::int_result_reg(ctx.emitter);
+    if candidates.is_empty() {
+        abi::emit_load_int_immediate(ctx.emitter, int_reg, 0);
+        return store_ref_cell_pointer_result(ctx, inst);
+    }
+    let done_label = ctx.next_label("mixed_propref_optional_done");
+    let null_label = ctx.next_label("mixed_propref_optional_null");
+    let match_labels = candidates
+        .iter()
+        .map(|candidate| {
+            ctx.next_label(&format!(
+                "mixed_propref_optional_{}",
+                label_fragment(&candidate.candidate.slot.class_name)
+            ))
+        })
+        .collect::<Vec<_>>();
+    ctx.load_value_to_reg(object, int_reg)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    emit_mixed_object_payload_or_null(ctx, &null_label);
+    let dispatch = mixed_reference_dispatch_candidates(&candidates);
+    emit_mixed_property_class_dispatch(ctx, &dispatch, &match_labels, &null_label, &null_label);
+    for (candidate, label) in candidates.iter().zip(match_labels.iter()) {
+        ctx.emitter.label(label);
+        if let Some(message) = &candidate.refusal {
+            let message = message.clone();
+            super::super::exceptions::emit_error(ctx, &message);
+            continue;
+        }
+        let slot = &candidate.candidate.slot;
+        if slot.php_type.codegen_repr() != PhpType::Mixed {
+            // A raw slot cannot be read as the boxed cell the parameter needs.
+            abi::emit_jump(ctx.emitter, &null_label);
+            continue;
+        }
+        abi::emit_load_from_address(ctx.emitter, int_reg, int_reg, slot.offset); // load the reference-cell pointer from the matched class's property slot
+        if slot.is_declared {
+            emit_reference_fetch_initialization(ctx, slot, int_reg);
+        }
+        promote_mixed_property_reference(ctx, slot);
+        abi::emit_jump(ctx.emitter, &done_label);
+    }
+    ctx.emitter.label(&null_label);
+    abi::emit_load_int_immediate(ctx.emitter, int_reg, 0);
+    ctx.emitter.label(&done_label);
+    store_ref_cell_pointer_result(ctx, inst)
+}
+
 /// Projects the reference arms onto the class-id dispatch shape the shared ladder expects.
 fn mixed_reference_dispatch_candidates(candidates: &[MixedReferenceCandidate]) -> Vec<u64> {
     candidates
@@ -530,7 +589,7 @@ pub(super) fn lower_mixed_load_prop_ref_cell(
     object: ValueId,
     property: &str,
 ) -> Result<()> {
-    let candidates = declared_mixed_reference_property_candidates(ctx, property, inst)?;
+    let candidates = declared_mixed_reference_property_candidates(ctx, property, inst, false)?;
     if candidates.is_empty() {
         return Err(CodegenIrError::unsupported(format!(
             "load_prop_ref_cell on Mixed receiver for property ${} with no reference-property class",
@@ -1021,7 +1080,7 @@ pub(super) fn emit_hash_or_magic_isset_read(
     emit_magic_get_args(ctx, object, property)?;
     super::super::emit_resolved_method_call(ctx, &target)?;
     if target.by_ref_return {
-        super::runtime_magic_reads::preserve_and_release_reference_bool(ctx);
+        super::runtime_magic_reads::preserve_and_release_reference_bool(ctx, &target.return_ty);
     }
     emit_magic_isset_result_bool(ctx, &target);
     let absent_label = ctx.next_label("hash_magic_isset_absent");
@@ -1089,7 +1148,7 @@ pub(super) fn emit_hash_or_magic_empty_read(
     emit_magic_get_args(ctx, object, property)?;
     super::super::emit_resolved_method_call(ctx, &isset)?;
     if isset.by_ref_return {
-        super::runtime_magic_reads::preserve_and_release_reference_bool(ctx);
+        super::runtime_magic_reads::preserve_and_release_reference_bool(ctx, &isset.return_ty);
     }
     emit_magic_isset_result_bool(ctx, &isset);
     let absent_label = ctx.next_label("hash_magic_empty_absent");

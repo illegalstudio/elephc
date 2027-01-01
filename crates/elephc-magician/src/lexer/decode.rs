@@ -49,6 +49,18 @@ pub(super) fn decode_double_quoted(text: &str, line: i64) -> Result<(Vec<Token>,
     Ok((tokens, lexer.pos))
 }
 
+/// Expands a backtick command string, returning its tokens and byte length.
+pub(super) fn decode_backtick(text: &str, line: i64) -> Result<(Vec<Token>, usize), EvalParseError> {
+    let mut lexer = LiteralCursor::new(text);
+    let tokens = lexer.lex_backtick(line)?;
+    Ok((tokens, lexer.pos))
+}
+
+/// Expands a dedented heredoc body into its literal or interpolation token stream.
+pub(super) fn decode_heredoc_body(body: &str, line: i64) -> Result<Vec<Token>, EvalParseError> {
+    LiteralCursor::new(body).lex_heredoc(line)
+}
+
 /// A cursor over the bytes of a scanned literal.
 pub(super) struct LiteralCursor<'a> {
     source: &'a str,
@@ -119,8 +131,7 @@ impl<'a> LiteralCursor<'a> {
 pub(super) fn eval_operator(source: &[u8]) -> Option<(TokenKind, usize)> {
     let (op, len) = operator(source)?;
     let kind = match op {
-        // Preserve the eval lexer's two-token spelling for coalescing assignment.
-        Operator::QuestionQuestionAssign => return Some((TokenKind::QuestionQuestion, 2)),
+        Operator::QuestionQuestionAssign => TokenKind::QuestionQuestionEqual,
         // These spellings were separate punctuation in the eval token stream.
         Operator::LessGreater | Operator::PipeArrow => return None,
         Operator::StarStarAssign => TokenKind::StarStarEqual,

@@ -15,6 +15,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use super::super::host_streams::eval_read_host_stream_contents;
 use super::*;
 
 /// Dispatches direct eval calls for the `stream_copy_to_stream` filesystem builtin through the area dispatcher.
@@ -73,8 +74,9 @@ pub(in crate::interpreter) fn eval_stream_copy_to_stream_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let from = eval_stream_resource_id(from, values)?;
-    let to = eval_stream_resource_id(to, values)?;
+    let source = from;
+    let from = eval_stream_resource_id(from, context, values)?;
+    let to = eval_stream_resource_id(to, context, values)?;
     let length = eval_optional_stream_length(length, values)?;
     let offset = eval_optional_stream_offset(offset, values)?;
     if let Some(result) =
@@ -82,11 +84,22 @@ pub(in crate::interpreter) fn eval_stream_copy_to_stream_result(
     {
         return Ok(result);
     }
-    match context
-        .stream_resources_mut()
-        .copy_to_stream(from, to, length, offset)
-    {
-        Some(written) => values.int(i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?),
-        None => values.bool_value(false),
+    let (bytes, _charge) = if crate::stream_resources::is_transformed_host_stream(from) {
+        // Only the compiled reader applies the source's filter, TLS session and read-ahead.
+        let length = match length {
+            Some(length) => i64::try_from(length).map_err(|_| EvalStatus::RuntimeFatal)?,
+            None => -1,
+        };
+        eval_read_host_stream_contents(source, length, offset.unwrap_or(-1), context, values)?
+            .map_or((None, None), |(bytes, charge)| (Some(bytes), Some(charge)))
+    } else {
+        (context.stream_resources_mut().get_contents(from, length, offset), None)
+    };
+    let Some(bytes) = bytes else {
+        return values.bool_value(false);
+    };
+    match eval_write_stream_bytes(to, &bytes, context, values)? {
+        Some(Ok(written)) => values.int(i64::try_from(written).map_err(|_| EvalStatus::RuntimeFatal)?),
+        _ => values.bool_value(false),
     }
 }

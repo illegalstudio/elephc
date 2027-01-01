@@ -177,15 +177,18 @@ fn test_mem2reg_keeps_dynamic_eval_slot_traffic() {
         .find_map(|line| line.split_once(" = const_i64 7").map(|(definition, _)| definition))
         .expect("the eval-visible scalar is initialized to seven")
         .split(':').next().expect("constant result").trim();
-    let store = format!("store_local {value} ");
+    // The loop gives `$n` a reference cell before `eval()`, so its traffic may be either form.
+    let stores = [format!("store_local {value} "), format!("store_ref_cell {value} ")];
     let slot = plain.lines()
-        .find_map(|line| line.trim().strip_prefix(&store))
-        .expect("the scalar is written to a local slot")
-        .split_whitespace().next().expect("local slot");
+        .find_map(|line| stores.iter().find_map(|store| line.trim().strip_prefix(store)))
+        .and_then(|rest| rest.split_whitespace().find(|word| word.starts_with("slot[")))
+        .expect("the scalar is written to a local slot");
     for ir in [&plain, &optimized] {
-        assert!(ir.contains(&format!("load_local {slot}")), "AOT reads the eval-visible scalar: {ir}");
-        assert_eq!(ir.lines().filter(|line| line.contains("store_local") && line.contains(slot)).count(),
-            2, "both eval-visible assignments stay in memory: {ir}");
+        assert!(ir.contains(&format!("load_local {slot}")) || ir.contains(&format!("load_ref_cell {slot}")),
+            "AOT reads the eval-visible scalar: {ir}");
+        assert_eq!(ir.lines().filter(|line| {
+            (line.contains("store_local") || line.contains("store_ref_cell")) && line.contains(slot)
+        }).count(), 2, "both eval-visible assignments stay in memory: {ir}");
     }
 }
 

@@ -28,5 +28,13 @@ pub(in crate::interpreter) fn eval_native_static_property_reference_after_read(
     if validate_eval_member_access(&owner, visibility, context).is_err() {
         return eval_throw_property_access_error(&owner, property, visibility, context, values);
     }
-    eval_with_native_bridge_scope(&owner, context, values, |values| values.static_property_reference(&owner, property, &owner))
+    let cell = eval_with_native_bridge_scope(&owner, context, values, |values| {
+        values.static_property_reference(&owner, property, &owner)
+    })?;
+    if let Some(cell) = cell {
+        if context.native_property_type(&owner, property).is_some() {
+            context.record_native_static_reference(&owner, property, cell);
+        }
+    }
+    Ok(cell)
 }

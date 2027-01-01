@@ -441,11 +441,12 @@ pub(super) fn magic_property_arm(
         let target = resolve_method_call_target(ctx, class_name, "__isset", 2)?;
         // A probe php answers from `__isset` must never call `__get` in its place. An undeclared
         // return type keeps php's truthiness: `emit_magic_isset_answer` coerces any boxable answer
-        // to bool. A by-reference answer is only read as a bool cell, so anything else gets no arm.
+        // to bool. A by-reference answer is only read from a bool cell, or from the boxed cell a
+        // shared typed property uses, so anything else gets no arm.
         // An untyped `__isset` that returns null or nothing is inferred `void`: it boxes as null,
         // which is falsy, so it still answers the probe.
         let readable = if target.by_ref_return {
-            target.return_ty.codegen_repr() == PhpType::Bool
+            matches!(target.return_ty.codegen_repr(), PhpType::Bool | PhpType::Mixed)
         } else {
             magic_result_boxes_cleanly(&target.return_ty)
                 || target.return_ty.codegen_repr() == PhpType::Void
@@ -543,16 +544,7 @@ pub(super) fn emit_magic_property_arm(
         emit_magic_accessor_args(ctx, property);
         super::super::emit_resolved_method_call(ctx, isset)?;
         if isset.by_ref_return {
-            // Bool has one raw payload word; preserve it while retiring the transferred cell.
-            let result = abi::int_result_reg(ctx.emitter);
-            abi::emit_push_reg(ctx.emitter, result);
-            abi::emit_load_from_address(ctx.emitter, result, result, 0);
-            abi::emit_push_reg(ctx.emitter, result);
-            abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
-            abi::emit_call_label(ctx.emitter, "__rt_reference_cell_owner");
-            abi::emit_call_label(ctx.emitter, "__rt_reference_cell_release");
-            abi::emit_pop_reg(ctx.emitter, result);
-            abi::emit_release_temporary_stack(ctx.emitter, 16);
+            super::runtime_magic_reads::preserve_and_release_reference_bool(ctx, &isset.return_ty);
         }
         emit_magic_isset_answer(ctx, isset);
         match ctx.emitter.target.arch {
@@ -695,6 +687,7 @@ pub(super) fn declared_mixed_reference_property_candidates(
     ctx: &FunctionContext<'_>,
     property: &str,
     inst: &Instruction,
+    skip_dynamic: bool,
 ) -> Result<Vec<MixedReferenceCandidate>> {
     let mut candidates = Vec::new();
     for (class_name, class_info) in &ctx.module.class_infos {
@@ -723,6 +716,7 @@ pub(super) fn declared_mixed_reference_property_candidates(
                 continue;
             }
             Some(PropertyNameArm::Refuse { message, .. }) => message,
+            _ if skip_dynamic => continue,
             _ => {
                 return Err(CodegenIrError::unsupported(format!(
                     "{} for a Mixed receiver whose class {} resolves ${} to a dynamic property; \

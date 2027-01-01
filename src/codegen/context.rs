@@ -102,6 +102,8 @@ pub(crate) struct FunctionContext<'a> {
     pub(super) unwinding_cleanup: bool,
     pub(super) backtrace_activation: bool,
     pub(super) backtrace_enabled: bool,
+    /// Whether `echo` publishes its source site for `headers_sent()` and the late-header warnings.
+    pub(super) output_start_observed: bool,
     /// Source line last published as the diagnostic site by an allocating non-call instruction of
     /// the current basic block, while nothing that could run PHP code has executed since. A repeat
     /// publication of the same line is skipped; `None` means no such site is known to be live.
@@ -117,6 +119,9 @@ pub(crate) struct FunctionContext<'a> {
     /// `--instrument` id assigned to this function in its prologue, consumed by
     /// its epilogue's `elephc_instr_exit(id)`. `None` outside `--instrument`.
     pub(super) instr_id: Option<usize>,
+    /// The `strict_types` mode of the instruction being lowered, which typed property stores
+    /// apply to boxed values.
+    pub(super) strict_store: bool,
     pub(super) is_main: bool,
     pub(super) web: bool,
     pub(super) gc_stats: bool,
@@ -279,11 +284,13 @@ impl<'a> FunctionContext<'a> {
             backtrace_activation: layout.backtrace_activation
                 && !super::frame::is_compiler_helper(module, function),
             backtrace_enabled: module_runtime.backtrace,
+            output_start_observed: module_runtime.output_start,
             alloc_site_line: None,
             epilogue_emitted: false,
             web_shutdown_resume_defined: false,
             web_cleanup_resume_defined: false,
             instr_id: None,
+            strict_store: false,
             is_main,
             web: false,
             gc_stats,
@@ -674,16 +681,22 @@ impl<'a> FunctionContext<'a> {
         self.current_inst_promoted_ref_cells.clear();
     }
 
-    /// Returns the script file and source line of the instruction being lowered, when both are
+    /// Returns the source span of the instruction being lowered.
+    pub(super) fn current_source_span(&self) -> Option<crate::span::Span> {
+        self.current_inst.and_then(|inst| self.function.instruction(inst)).and_then(|inst| inst.span)
+    }
+
+    /// Returns the source file and line of the instruction being lowered, when both are
     /// known: where php locates an error an internal call raises.
     pub(super) fn current_source_location(&self) -> Option<(String, u32)> {
-        let line = self
-            .current_inst
-            .and_then(|inst| self.function.instruction(inst))
-            .and_then(|inst| inst.span)
-            .map(|span| span.reported_line())
-            .filter(|line| *line > 0)?;
-        Some((self.module.source_path.clone()?, line))
+        let span = self.current_source_span().filter(|span| span.reported_line() > 0)?;
+        let file = self.module.source_paths.get(&span.source_id()).or(self.module.source_path.as_ref())?;
+        Some((file.clone(), span.reported_line()))
+    }
+
+    /// Returns whether the current instruction reads this slot through a reference cell on every path.
+    pub(super) fn slot_is_always_ref_cell(&self, slot: LocalSlotId) -> bool {
+        matches!(self.local_slot_representation(slot), LocalSlotRepresentation::RefCell)
     }
 
     /// Returns the frame flag that records whether this slot currently stores a cell pointer.
@@ -725,6 +738,23 @@ impl<'a> FunctionContext<'a> {
             abi::emit_load_int_immediate(self.emitter, abi::int_result_reg(self.emitter), 1);
             abi::store_at_offset(self.emitter, abi::int_result_reg(self.emitter), offset);
         }
+    }
+
+    /// Runs `emit` for a promotion that only one runtime branch of the current instruction takes.
+    ///
+    /// The other branches keep the slot's previous storage, so code emitted afterwards must keep
+    /// selecting the representation from the runtime state instead of assuming a cell.
+    pub(super) fn emit_conditional_promotion(
+        &mut self,
+        slot: LocalSlotId,
+        emit: impl FnOnce(&mut Self) -> Result<()>,
+    ) -> Result<()> {
+        let already_promoted = self.current_inst_promoted_ref_cells.contains(&slot);
+        emit(self)?;
+        if !already_promoted {
+            self.current_inst_promoted_ref_cells.remove(&slot);
+        }
+        Ok(())
     }
 
     /// Records at runtime that `unset()` restored this local slot to raw representation.
@@ -1251,6 +1281,13 @@ impl<'a> FunctionContext<'a> {
         }
     }
 
+    /// Returns whether preparing a write through `slot` releases the box `value` was read from.
+    pub(super) fn releases_source_box(&self, slot: LocalSlotId, value: ValueId) -> Result<bool> {
+        Ok(self.local_slot_representation(slot) == LocalSlotRepresentation::Raw
+            && matches!(self.local_php_type(slot)?, PhpType::Mixed | PhpType::Union(_))
+            && !matches!(self.value_php_type(value)?, PhpType::Mixed | PhpType::Union(_)))
+    }
+
     /// Releases a boxed source-local owner before a consuming container mutation.
     ///
     /// A concrete container loaded from a final Mixed frame slot is unboxed with an
@@ -1265,10 +1302,11 @@ impl<'a> FunctionContext<'a> {
     ) -> Result<()> {
         let source_ty = self.value_php_type(value)?;
         let target_ty = self.local_php_type(slot)?;
-        if self.local_slot_representation(slot) == LocalSlotRepresentation::Raw
+        if self.local_slot_representation(slot) != LocalSlotRepresentation::RefCell
             && matches!(target_ty, PhpType::Mixed | PhpType::Union(_))
             && !matches!(source_ty, PhpType::Mixed | PhpType::Union(_))
         {
+            // The cleanup skips itself at run time while a dynamic slot holds a ref-cell.
             let offset = self.local_offset(slot)?;
             super::frame::emit_owned_local_cleanup(self, slot, offset, &target_ty);
         }
@@ -1418,12 +1456,27 @@ impl<'a> FunctionContext<'a> {
     ) -> Result<()> {
         let source_ty = self.value_php_type(value)?;
         let target_ty = self.local_php_type(slot)?;
-        if self.local_slot_representation(slot) == LocalSlotRepresentation::Raw
+        let representation = self.local_slot_representation(slot);
+        if representation != LocalSlotRepresentation::RefCell
             && matches!(target_ty, PhpType::Mixed | PhpType::Union(_))
             && !matches!(source_ty, PhpType::Mixed | PhpType::Union(_))
         {
+            // Only a raw occupant loses its box below, so a held ref-cell takes no extra owner.
+            let done = if representation == LocalSlotRepresentation::Dynamic {
+                let state_offset = self.dynamic_ref_cell_state_offset(slot)?;
+                let done = self.next_label("retake_mutated_source_done");
+                let state_reg = abi::int_result_reg(self.emitter);
+                abi::load_at_offset(self.emitter, state_reg, state_offset);
+                abi::emit_branch_if_int_result_nonzero(self.emitter, &done);
+                Some(done)
+            } else {
+                None
+            };
             let ty = self.load_value_to_result(value)?;
             abi::emit_incref_if_refcounted(self.emitter, &ty);
+            if let Some(done) = done {
+                self.emitter.label(&done);
+            }
         }
         self.release_mutated_source_local_owner(slot, value)
     }
@@ -1606,7 +1659,15 @@ impl<'a> FunctionContext<'a> {
         }
         self.data.add_comm(symbol.clone(), ty.codegen_repr().stack_size().max(8));
         self.load_value_to_result(value)?;
-        abi::emit_store_result_to_symbol(self.emitter, &symbol, &ty, false);
+        if crate::codegen::lower_inst::symbol_holds_boxed_hash(self.module, &symbol, &ty) {
+            let slot = abi::symbol_scratch_reg(self.emitter);
+            crate::codegen::lower_inst::emit_global_container_address(
+                self.emitter, self.module, slot, &symbol, &ty,
+            );
+            abi::emit_store_to_address(self.emitter, abi::int_result_reg(self.emitter), slot, 0);
+        } else {
+            abi::emit_store_result_to_symbol(self.emitter, &symbol, &ty, false);
+        }
         Ok(())
     }
 

@@ -78,7 +78,7 @@ fn eval_literal_func_args_array_call(
     with_eval_operands(&[arg_array], context, scope, values, |args, context, _, values| {
         let arg_array = args[0];
         if !values.is_array_like(arg_array)? {
-            return Err(EvalStatus::RuntimeFatal);
+            return eval_throw_call_array_type_error("call_user_func_array", arg_array, context, values);
         }
         with_eval_array_call_arguments(arg_array, context, values, |arguments, context, values| {
             if arguments.iter().any(|arg| {

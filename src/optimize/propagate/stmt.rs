@@ -44,6 +44,21 @@ thread_local! {
         std::cell::RefCell::new(HashSet::new());
 }
 
+thread_local! {
+    /// Set while the program's array entries can alias a typed property's cell.
+    static TYPED_SHARED_CELLS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Records whether this run's program can share a typed property's cell with an array entry.
+pub(in crate::optimize) fn set_typed_shared_cells(shared: bool) {
+    TYPED_SHARED_CELLS.with(|cell| cell.set(shared));
+}
+
+/// Returns whether a by-reference `foreach` value can write a type-checked property cell.
+pub(in crate::optimize) fn typed_shared_cells() -> bool {
+    TYPED_SHARED_CELLS.with(std::cell::Cell::get)
+}
+
 /// Clears the reference-volatile set before a fresh constant-propagation run.
 pub(crate) fn reset_reference_volatile() {
     REFERENCE_VOLATILE.with(|cell| cell.borrow_mut().clear());
@@ -478,7 +493,8 @@ fn propagate_stmt_in_source_mode(stmt: Stmt, env: ConstantEnv) -> (Stmt, Constan
             return_type,
             body,
         } => {
-            let reference_parameters = reference_parameter_names(&params, variadic.as_deref(), variadic_by_ref);
+            let mut reference_parameters = reference_parameter_names(&params, variadic.as_deref(), variadic_by_ref);
+            reference_parameters.extend(crate::global_decls::eval_exposed_variables(&body));
             (
                 Stmt::new(
                     StmtKind::FunctionDecl {

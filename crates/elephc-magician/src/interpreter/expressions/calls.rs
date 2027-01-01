@@ -33,6 +33,45 @@ pub(in crate::interpreter) fn positional_call_arg_exprs(
     Ok(args.iter().map(|arg| arg.value().clone()).collect())
 }
 
+/// Returns an argument expression without its source-line wrappers, for callers that
+/// recognize it by its shape.
+pub(in crate::interpreter) fn unlocated_arg(expr: &EvalExpr) -> &EvalExpr {
+    match expr {
+        EvalExpr::AtLine { value, .. } => unlocated_arg(value),
+        other => other,
+    }
+}
+
+/// Returns positional argument expressions that evaluate at their own source lines.
+///
+/// A by-reference argument stays bare: the builtin recognizes the variable or element it
+/// writes by the shape of the expression. So does the argument of `buffer_free()`, which nulls
+/// the variable it is given although its parameter is declared by value.
+fn located_call_arg_exprs(name: &str, args: &[EvalCallArg]) -> Result<Vec<EvalExpr>, EvalStatus> {
+    let mut exprs = positional_call_arg_exprs(args)?;
+    if args.iter().any(|arg| arg.line().is_some()) {
+        let spec = eval_declared_builtin_spec(name);
+        for (position, (expr, arg)) in exprs.iter_mut().zip(args).enumerate() {
+            let Some(line) = arg.line() else { continue };
+            if name == "buffer_free" || spec.is_none_or(|spec| spec.param_is_by_ref(position)) { continue; }
+            let value = Box::new(std::mem::replace(expr, EvalExpr::Const(EvalConst::Null)));
+            *expr = EvalExpr::AtLine { line, keep: false, value };
+        }
+    }
+    Ok(exprs)
+}
+
+/// Evaluates one by-value argument with diagnostics reported at its own line.
+pub(in crate::interpreter) fn eval_located_arg(
+    arg: &EvalCallArg,
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    let _site = argument_site(arg);
+    eval_expr(arg.value(), context, scope, values)
+}
+
 /// Evaluates supported function-like calls from a runtime eval fragment.
 pub(in crate::interpreter) fn eval_call(
     name: &str,
@@ -193,7 +232,7 @@ fn eval_call_with_error_name(
         if eval_call_args_are_plain_positional(args)
             && eval_declared_builtin_requires_source_arguments(name)
         {
-            let args = positional_call_arg_exprs(args)?;
+            let args = located_call_arg_exprs(name, args)?;
             return eval_positional_expr_call(name, &args, context, scope, values);
         }
         return eval_builtin_call(name, args, context, scope, values);
@@ -295,11 +334,20 @@ pub(in crate::interpreter) fn eval_dynamic_call_with_callback(
             });
         }
     }
+    if !matches!(
+        values.type_tag(callback)?,
+        EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE | EVAL_TAG_STRING | EVAL_TAG_ARRAY | EVAL_TAG_ASSOC
+    ) {
+        let given = eval_given_type_name(callback, context, values)?;
+        return eval_throw_error(&format!("Value of type {given} is not callable"), context, values);
+    }
     let callback = eval_callable(callback, context, values)?;
     callback.with_values(context, values, |callback, context, values| {
         let modes = CallArgumentModes::for_callable(&callback, context, values)?;
         with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |arguments, context, _, values| {
-            eval_evaluated_callable_with_call_array_args(&callback, arguments, context, values)
+            let strict = strict_user_callback(&callback, context);
+            let callback = strict.as_ref().unwrap_or(&callback);
+            eval_evaluated_callable_with_call_array_args(callback, arguments, context, values)
         })
     })
 }

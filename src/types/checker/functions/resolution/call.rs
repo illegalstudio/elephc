@@ -573,7 +573,7 @@ impl Checker {
                 if supplied_reference {
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
-                    self.record_reference_alias_root(arg);
+                    self.record_reference_argument_root(arg);
                     let lvalue = self.is_by_ref_argument_lvalue(arg, caller_env)?;
                     let property_place = match declared_ty.as_ref() {
                         Some(expected_ty) => {
@@ -584,6 +584,7 @@ impl Checker {
                                 arg,
                                 expected_ty,
                                 caller_env,
+                                arg_idx < decl.params.len(),
                             )?)
                                 || self.by_ref_property_place(arg, expected_ty, caller_env)?
                         }
@@ -598,6 +599,7 @@ impl Checker {
                                 arg,
                                 &crate::types::PhpType::Mixed,
                                 caller_env,
+                                arg_idx < decl.params.len(),
                             )?)
                                 || self.by_ref_property_place(
                                     arg,

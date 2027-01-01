@@ -179,7 +179,7 @@ fn dispatch(
         let _pins = crate::ir_lower::expr::pin_in_flight_owners(ctx, &[value.value], span);
         crate::ir_lower::stmt::lower_throw_access_error(ctx, &message, span);
     } else if accessible(ctx, class, property) {
-        emit_setter(ctx, object, value, class, method, span);
+        emit_setter(ctx, object, property, value, class, method, span);
     } else {
         let retained = receiver_retains_abstract_setter(ctx, object.value, property);
         fallback_slot_assign(ctx, object, property, value, true, retained, span);
@@ -198,7 +198,7 @@ fn dispatch(
 
 /// Extracts a typed receiver and owns parameter conversions explicitly through the setter call.
 fn emit_setter(
-    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, value: LoweredValue,
+    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: &str, value: LoweredValue,
     class: &str, method: &str, span: Span,
 ) {
     // Borrowing the assignment RHS does not lend the separately acquired receiver payload.
@@ -222,12 +222,17 @@ fn emit_setter(
     let borrowed = ctx.emit_value(Op::Borrow, vec![value.value], None, value_type,
         Op::Borrow.default_effects(), Some(span));
     ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
+    // A refused argument names the hook as PHP does, not the synthetic accessor call.
+    let declaring = ctx.classes[class].property_declaring_classes.get(property)
+        .map_or(class, String::as_str).trim_start_matches('\\');
+    let previous_description = ctx.call_description.replace(format!("{declaring}::${property}::set"));
     let (argument, argument_owner) = ctx.with_independent_write_receiver(|ctx| {
         let argument = if let Some(signature) = signature.as_ref() {
             crate::ir_lower::expr::coerce_scalar_arg_to_param_storage(ctx, signature, 0, borrowed, &expression)
         } else { borrowed };
         crate::ir_lower::expr::root_owned_call_operand(ctx, argument, span)
     });
+    ctx.call_description = previous_description;
     let mut operands = vec![receiver.value, argument.value];
     let extra = crate::ir_lower::expr::object_operators::append_hidden_arguments(
         ctx, signature.as_ref(), &mut operands, 1, &expression,

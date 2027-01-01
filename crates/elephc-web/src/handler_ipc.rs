@@ -250,17 +250,19 @@ pub(crate) fn read_request(reader: &mut impl Read) -> io::Result<HandlerRequest>
     })
 }
 
-/// Writes the status/header frame that commits a handler response.
-pub(crate) unsafe fn write_response_start(
+/// Writes the status/header frame that commits a handler response. Headers are borrowed and
+/// written without an intermediate copy of a long one, which `memory_limit` would not see.
+pub(crate) unsafe fn write_response_start<'a>(
     fd: RawFd,
     status: u16,
-    headers: &[(String, String)],
+    headers: impl Iterator<Item = (&'a str, &'a str)> + Clone,
 ) -> bool {
-    if headers.len() > MAX_HEADER_COUNT {
+    let count = headers.clone().count();
+    if count > MAX_HEADER_COUNT {
         return false;
     }
     let mut total = 0usize;
-    if headers.iter().any(|(name, value)| {
+    if headers.clone().any(|(name, value)| {
         account_bytes(&mut total, name.len(), MAX_RESPONSE_HEADER_BYTES).is_err()
             || account_bytes(&mut total, value.len(), MAX_RESPONSE_HEADER_BYTES).is_err()
     }) {
@@ -268,20 +270,28 @@ pub(crate) unsafe fn write_response_start(
     }
     if !write_all_fd(fd, &[RESPONSE_START])
         || !write_all_fd(fd, &status.to_be_bytes())
-        || !write_all_fd(fd, &(headers.len() as u32).to_be_bytes())
+        || !write_all_fd(fd, &(count as u32).to_be_bytes())
     {
         return false;
     }
     for (name, value) in headers {
-        let mut frame = Vec::with_capacity(8 + name.len() + value.len());
-        if write_bytes(&mut frame, name.as_bytes()).is_err()
-            || write_bytes(&mut frame, value.as_bytes()).is_err()
-            || !write_all_fd(fd, &frame)
-        {
+        if !write_field(fd, name.as_bytes()) || !write_field(fd, value.as_bytes()) {
             return false;
         }
     }
     true
+}
+
+/// Writes one length-prefixed field, gathering only a short one with its length.
+unsafe fn write_field(fd: RawFd, bytes: &[u8]) -> bool {
+    let mut frame = [0u8; 256];
+    let mut writer = &mut frame[..];
+    if write_bytes(&mut writer, bytes).is_ok() {
+        let used = 256 - writer.len();
+        return write_all_fd(fd, &frame[..used]);
+    }
+    u32::try_from(bytes.len())
+        .is_ok_and(|len| write_all_fd(fd, &len.to_be_bytes()) && write_all_fd(fd, bytes))
 }
 
 /// Writes body bytes as independently bounded response-chunk frames.

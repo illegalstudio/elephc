@@ -171,9 +171,10 @@ fn parse_expr_bp_inner(
                 }
                 let span = tokens[*pos].1.span;
                 let increment = tokens[*pos].0 == Token::PlusPlus;
-                if crate::syntax::parser::runtime_fragment() && matches!(
-                    lhs.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
-                ) {
+                if crate::syntax::parser::runtime_fragment() && !validating
+                    && !matches!(lhs.kind, ExprKind::Variable(_))
+                    && !super::append_writes::is_null_append_property(&lhs)
+                {
                     *pos += 1;
                     lhs = super::runtime_members::property_update(lhs,
                         crate::syntax::parser::ast::RuntimeWrite::IncDec { increment, prefix: false }, span);
@@ -698,6 +699,20 @@ fn parse_expr_bp_inner(
             continue;
         }
 
+        // `[$a, $b] = $value` in a fragment expression destructures like the statement does.
+        if crate::syntax::parser::runtime_fragment() && !validating && tokens[*pos].0 == Token::Assign {
+            if let Some(entries) = super::literal_destructure::pattern(&lhs) {
+                let span = tokens[*pos].1.span;
+                *pos += 1;
+                // Assignment is right-associative, so the value takes the rest of the chain.
+                let value = parse_expr_bp(tokens, pos, 6)?;
+                let span = span.merge(value.span);
+                let destructure = crate::syntax::parser::ast::RuntimeExpr::Destructure { entries, value };
+                lhs = Expr::new(ExprKind::Runtime(Box::new(destructure)), span);
+                continue;
+            }
+        }
+
         if let Some((op, l_bp, r_bp)) = assignment_bp(&tokens[*pos].0) {
             if l_bp < min_bp && !is_assignment_expression_target(&lhs) {
                 break;
@@ -715,14 +730,19 @@ fn parse_expr_bp_inner(
             // Widen only the END so the span covers through the value expression;
             // the start stays on the operator token, keeping diagnostics anchored.
             let span = span.merge(rhs.span);
-            if crate::syntax::parser::runtime_fragment() && matches!(
-                lhs.kind, ExprKind::PropertyAccess { .. } | ExprKind::DynamicPropertyAccess { .. }
-            ) {
-                if let AssignmentOperator::Compound(op) = op {
-                    lhs = super::runtime_members::property_update(lhs,
-                        crate::syntax::parser::ast::RuntimeWrite::Assign { op: Some(op), value: rhs }, span);
-                    continue;
-                }
+            // A fragment keeps every other write as written: the interpreter performs it.
+            if crate::syntax::parser::runtime_fragment() && !validating
+                && !super::append_writes::is_null_append_property(&lhs)
+                && (op != AssignmentOperator::Assign || is_non_local_assignment_target(&lhs))
+            {
+                let op = match op {
+                    AssignmentOperator::Assign => None,
+                    AssignmentOperator::Compound(op) => Some(op),
+                    AssignmentOperator::NullCoalesce => Some(BinOp::NullCoalesce),
+                };
+                lhs = super::runtime_members::property_update(lhs,
+                    crate::syntax::parser::ast::RuntimeWrite::Assign { op, value: rhs }, span);
+                continue;
             }
             if super::append_writes::is_null_append_property(&lhs) {
                 if matches!(op, AssignmentOperator::NullCoalesce) {

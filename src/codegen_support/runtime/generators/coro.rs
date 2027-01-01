@@ -34,7 +34,8 @@
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::runtime::fibers::{
-    FIBER_STATE_NOT_STARTED, FIBER_STATE_OFFSET, FIBER_STATE_SUSPENDED, FIBER_STATE_TERMINATED,
+    FIBER_STATE_NOT_STARTED, FIBER_STATE_OFFSET, FIBER_STATE_RUNNING, FIBER_STATE_SUSPENDED,
+    FIBER_STATE_TERMINATED,
 };
 
 /// Runtime Mixed tag for an integer payload (used to box auto-increment keys).
@@ -49,8 +50,12 @@ pub(crate) const GEN_LAST_VALUE_OFFSET: i32 = 192;
 pub(crate) const GEN_RETURN_VALUE_OFFSET: i32 = 200;
 /// Byte offset of `gen_auto_key`: next auto-increment integer key (raw i64).
 pub(crate) const GEN_AUTO_KEY_OFFSET: i32 = 208;
-/// Byte offset of `gen_delegated_iter`: inner iterator for `yield from`.
-pub(crate) const GEN_DELEGATED_ITER_OFFSET: i32 = 216;
+/// Byte offset of `gen_flags`: the `GEN_FLAG_*` bits.
+pub(crate) const GEN_FLAGS_OFFSET: i32 = 216;
+/// The generator has been resumed past its first yield, so it cannot be rewound.
+pub(crate) const GEN_FLAG_ADVANCED: i32 = 1;
+/// The body returned, so `getReturn()` has a value to report.
+pub(crate) const GEN_FLAG_RETURNED: i32 = 2;
 
 /// Emits the ARM64 auto-key bookkeeping that fronts `__rt_gen_suspend`.
 ///
@@ -160,7 +165,8 @@ pub(crate) fn emit_gen_suspend(emitter: &mut Emitter) {
     // -- suspend back to the resumer; reuse the fiber suspend boundary --
     emitter.label("__rt_gen_suspend_yield");
     emitter.instruction("mov x0, #0");                                          // generators read last_value, so the fiber transfer value is unused
-    emitter.instruction("bl __rt_fiber_suspend");                               // suspend; on resume re-raises a pending throw or returns the sent value
+    emitter.instruction("mov x1, x19");                                         // `yield` suspends this generator itself
+    emitter.instruction("bl __rt_coroutine_suspend");                           // suspend; on resume re-raises a pending throw or returns the sent value
 
     // -- epilogue: x0 already holds the resumer-delivered value (owned) --
     emitter.instruction("ldr x21, [sp]");                                       // restore caller's x21
@@ -250,7 +256,8 @@ fn emit_gen_suspend_x86_64(emitter: &mut Emitter) {
     // -- suspend back to the resumer; reuse the fiber suspend boundary --
     emitter.label("__rt_gen_suspend_yield");
     emitter.instruction("xor edi, edi");                                        // generators read last_value, so the fiber transfer value is unused
-    emitter.instruction("call __rt_fiber_suspend");                             // suspend; on resume re-raises a pending throw or returns the sent value
+    emitter.instruction("mov rsi, r12");                                        // `yield` suspends this generator itself
+    emitter.instruction("call __rt_coroutine_suspend");                         // suspend; on resume re-raises a pending throw or returns the sent value
 
     // -- epilogue: rax already holds the resumer-delivered value (owned) --
     emitter.instruction("add rsp, 8");                                          // release the alignment pad
@@ -283,8 +290,16 @@ pub(crate) fn emit_gen_accessors(emitter: &mut Emitter) {
     emit_gen_send_arm64(emitter);
     emit_gen_throw_arm64(emitter);
     emit_gen_rewind_arm64(emitter);
+    emit_gen_traverse_arm64(emitter);
     emit_gen_get_return_arm64(emitter);
     emit_gen_delegate_arm64(emitter);
+}
+
+/// Sets a `GEN_FLAG_*` bit on the ARM64 generator held in `generator`, clobbering `x9`.
+fn arm64_set_flag(emitter: &mut Emitter, generator: &str, flag: i32) {
+    emitter.instruction(&format!("ldr x9, [{generator}, #{GEN_FLAGS_OFFSET}]")); // x9 = generator flags
+    emitter.instruction(&format!("orr x9, x9, #{flag}"));                       // add the requested flag
+    emitter.instruction(&format!("str x9, [{generator}, #{GEN_FLAGS_OFFSET}]")); // publish the generator's flags
 }
 
 // ── ARM64 accessor prologue/epilogue helpers ──────────────────────────────
@@ -349,8 +364,15 @@ fn emit_gen_current_arm64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_current");
     arm64_acc_prologue1(emitter);
     arm64_ensure_started(emitter, "current");
+    emitter.instruction("mov x0, x19");                                         // pass the generator to the guard
+    emitter.instruction("bl __rt_gen_require_value");                           // a generator running towards its first yield cannot be read
+    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = generator state
+    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // has the generator finished?
+    emitter.instruction("mov x0, #0");                                          // a finished generator has no current value
+    emitter.instruction("b.eq __rt_gen_current_done");                          // report null
     emitter.instruction(&format!("ldr x0, [x19, #{}]", GEN_LAST_VALUE_OFFSET)); // load the boxed most-recent yield value
     emitter.instruction("bl __rt_incref");                                      // hand the caller an owned reference
+    emitter.label("__rt_gen_current_done");
     arm64_acc_epilogue1(emitter);
 }
 
@@ -362,8 +384,15 @@ fn emit_gen_key_arm64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_key");
     arm64_acc_prologue1(emitter);
     arm64_ensure_started(emitter, "key");
+    emitter.instruction("mov x0, x19");                                         // pass the generator to the guard
+    emitter.instruction("bl __rt_gen_require_value");                           // a generator running towards its first yield cannot be read
+    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = generator state
+    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // has the generator finished?
+    emitter.instruction("mov x0, #0");                                          // a finished generator has no current key
+    emitter.instruction("b.eq __rt_gen_key_done");                              // report null
     emitter.instruction(&format!("ldr x0, [x19, #{}]", GEN_LAST_KEY_OFFSET));   // load the boxed most-recent yield key
     emitter.instruction("bl __rt_incref");                                      // hand the caller an owned reference
+    emitter.label("__rt_gen_key_done");
     arm64_acc_epilogue1(emitter);
 }
 
@@ -375,6 +404,8 @@ fn emit_gen_valid_arm64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_valid");
     arm64_acc_prologue1(emitter);
     arm64_ensure_started(emitter, "valid");
+    emitter.instruction("mov x0, x19");                                         // pass the generator to the guard
+    emitter.instruction("bl __rt_gen_require_value");                           // a generator running towards its first yield cannot be read
     emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = current generator state
     emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // has the generator finished?
     emitter.instruction("cset x0, ne");                                         // x0 = 1 while the generator can still produce values
@@ -388,16 +419,13 @@ fn emit_gen_next_arm64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: __rt_gen_next ---");
     emitter.label_global("__rt_gen_next");
     arm64_acc_prologue1(emitter);
-    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = generator state
-    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_NOT_STARTED));      // has the generator started yet?
-    emitter.instruction("b.ne __rt_gen_next_resume");                           // started generators advance through resume
-    emitter.instruction("mov x0, x19");                                         // pass the generator to the starter
-    emitter.instruction("bl __rt_fiber_start");                                 // run the body up to its first yield
-    emitter.instruction("bl __rt_decref_mixed");                                // release the unused suspend value
-    emitter.instruction("b __rt_gen_next_done");                                // first start already advanced to a yield
-    emitter.label("__rt_gen_next_resume");
+    emitter.instruction("mov x0, x19");                                         // pass the generator to the guard
+    emitter.instruction("bl __rt_gen_require_idle");                            // a running generator cannot be resumed
+    arm64_ensure_started(emitter, "next");
+    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = generator state after the implicit start
     emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_SUSPENDED));        // can the generator be resumed?
     emitter.instruction("b.ne __rt_gen_next_done");                             // terminated generators are a no-op
+    arm64_set_flag(emitter, "x19", GEN_FLAG_ADVANCED);
     emitter.instruction("mov x0, x19");                                         // pass the generator to the resumer
     emitter.instruction("mov x1, #0");                                          // deliver a null sent value (plain next())
     emitter.instruction("bl __rt_fiber_resume");                                // advance to the next yield (or termination)
@@ -414,6 +442,11 @@ fn emit_gen_send_arm64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_send");
     arm64_acc_prologue2(emitter);
     emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = generator state
+    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_RUNNING));          // is this generator currently running?
+    emitter.instruction("b.ne __rt_gen_send_idle");                             // idle generators may be driven
+    emitter.instruction("b __rt_gen_fail_running");                             // the caller still owns the rejected value
+    emitter.label("__rt_gen_send_idle");
+    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = generator state
     emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_NOT_STARTED));      // not yet started?
     emitter.instruction("b.ne __rt_gen_send_resume");                           // started generators skip the implicit first start
     emitter.instruction("mov x0, x19");                                         // pass the generator to the starter
@@ -423,8 +456,11 @@ fn emit_gen_send_arm64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // reload the state after a possible implicit start
     emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_SUSPENDED));        // is the generator paused at a yield?
     emitter.instruction("b.ne __rt_gen_send_null");                             // terminated generators return null from send()
+    arm64_set_flag(emitter, "x19", GEN_FLAG_ADVANCED);
+    emitter.instruction("mov x0, x20");                                         // the sent value stays the caller's
+    emitter.instruction("bl __rt_incref");                                      // the suspended yield receives its own reference
+    emitter.instruction("mov x1, x0");                                          // deliver the sent value to the suspended yield
     emitter.instruction("mov x0, x19");                                         // pass the generator to the resumer
-    emitter.instruction("mov x1, x20");                                         // deliver the sent value to the suspended yield
     emitter.instruction("bl __rt_fiber_resume");                                // resume the generator with the sent value
     emitter.instruction("bl __rt_decref_mixed");                                // release the unused suspend value
     emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = state after the resume
@@ -448,6 +484,8 @@ fn emit_gen_throw_arm64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: __rt_gen_throw ---");
     emitter.label_global("__rt_gen_throw");
     arm64_acc_prologue2(emitter);
+    emitter.instruction("mov x0, x19");                                         // pass the generator to the guard
+    emitter.instruction("bl __rt_gen_require_idle");                            // a running generator cannot be resumed
     emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = generator state
     emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_NOT_STARTED));      // not yet started?
     emitter.instruction("b.ne __rt_gen_throw_inject");                          // started generators skip the implicit first start
@@ -457,7 +495,8 @@ fn emit_gen_throw_arm64(emitter: &mut Emitter) {
     emitter.label("__rt_gen_throw_inject");
     emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // reload the state after a possible implicit start
     emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_SUSPENDED));        // is the generator paused at a yield?
-    emitter.instruction("b.ne __rt_gen_throw_null");                            // nothing to inject into a finished generator
+    emitter.instruction("b.ne __rt_gen_throw_closed");                          // a finished generator hands the exception back
+    arm64_set_flag(emitter, "x19", GEN_FLAG_ADVANCED);
     emitter.instruction("mov x0, x19");                                         // pass the generator to the thrower
     emitter.instruction("mov x1, x20");                                         // deliver the Throwable to inject at the yield
     emitter.instruction("bl __rt_fiber_throw");                                 // re-raise the exception inside the generator (or escape to us)
@@ -468,30 +507,67 @@ fn emit_gen_throw_arm64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x0, [x19, #{}]", GEN_LAST_VALUE_OFFSET)); // load the value yielded after the catch
     emitter.instruction("bl __rt_incref");                                      // hand the caller an owned reference
     emitter.instruction("b __rt_gen_throw_done");                               // skip the null fallback
+    emitter.instruction("b __rt_gen_throw_null");                               // the generator caught it and finished
+    emitter.label("__rt_gen_throw_closed");
+    emitter.instruction("mov x0, x20");                                         // the caller keeps its own Throwable reference
+    emitter.instruction("bl __rt_incref");                                      // the pending exception slot needs its own
+    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);
+    emitter.instruction("bl __rt_throw_current");                               // raise it in the caller (no return)
     emitter.label("__rt_gen_throw_null");
     emitter.instruction("mov x0, #0");                                          // throw() returns null when the generator is finished
     emitter.label("__rt_gen_throw_done");
     arm64_acc_epilogue2(emitter);
 }
 
-/// `__rt_gen_rewind(gen)` — lazily start the generator (run to its first yield).
+/// `__rt_gen_rewind(gen)` — run to the first yield, refusing a generator that is already past it.
 fn emit_gen_rewind_arm64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: __rt_gen_rewind ---");
     emitter.label_global("__rt_gen_rewind");
     arm64_acc_prologue1(emitter);
     arm64_ensure_started(emitter, "rewind");
+    emitter.instruction("mov x0, x19");                                         // pass the generator to the guard
+    emitter.instruction("bl __rt_gen_require_value");                           // a generator running towards its first yield cannot rewind
+    emitter.instruction(&format!("ldr x9, [x19, #{}]", GEN_FLAGS_OFFSET));      // x9 = generator flags
+    emitter.instruction(&format!("and x9, x9, #{}", GEN_FLAG_ADVANCED));        // was it resumed past its first yield?
+    emitter.instruction("cbz x9, __rt_gen_rewind_ok");                          // still at the first yield
+    emitter.instruction("b __rt_gen_fail_rewind");                              // PHP generators cannot run backwards
+    emitter.label("__rt_gen_rewind_ok");
     arm64_acc_epilogue1(emitter);
 }
 
+/// `__rt_gen_traverse(gen)` — the rewind that opens a `foreach`, which first refuses a
+/// generator that has already finished.
+fn emit_gen_traverse_arm64(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: __rt_gen_traverse ---");
+    emitter.label_global("__rt_gen_traverse");
+    emitter.instruction(&format!("ldr x9, [x0, #{}]", FIBER_STATE_OFFSET));     // x9 = generator state
+    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // has the generator already finished?
+    emitter.instruction("b.ne __rt_gen_traverse_open");                         // open generators rewind as usual
+    emitter.instruction("b __rt_gen_fail_closed");                              // a closed generator cannot be traversed
+    emitter.label("__rt_gen_traverse_open");
+    emitter.instruction("b __rt_gen_rewind");                                   // tail-call the ordinary rewind
+}
+
 /// `__rt_gen_get_return(gen) -> mixed` — return an owned copy of the value the
-/// generator body passed to `return` (stored by the generator callback).
+/// generator body passed to `return`, raising while it has not returned.
 fn emit_gen_get_return_arm64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: __rt_gen_get_return ---");
     emitter.label_global("__rt_gen_get_return");
-    emitter.instruction(&format!("ldr x0, [x0, #{}]", GEN_RETURN_VALUE_OFFSET)); // load the boxed body return value
-    emitter.instruction("b __rt_incref");                                       // tail-call incref so the caller owns a fresh reference
+    arm64_acc_prologue1(emitter);
+    arm64_ensure_started(emitter, "get_return");
+    emitter.instruction("mov x0, x19");                                         // pass the generator to the guard
+    emitter.instruction("bl __rt_gen_require_value");                           // a generator running towards its first yield cannot be read
+    emitter.instruction(&format!("ldr x9, [x19, #{}]", GEN_FLAGS_OFFSET));      // x9 = generator flags
+    emitter.instruction(&format!("and x9, x9, #{}", GEN_FLAG_RETURNED));        // did the body return?
+    emitter.instruction("cbnz x9, __rt_gen_get_return_ok");                     // a returned generator has a value to report
+    emitter.instruction("b __rt_gen_fail_no_return");                           // suspended, running and aborted generators have none
+    emitter.label("__rt_gen_get_return_ok");
+    emitter.instruction(&format!("ldr x0, [x19, #{}]", GEN_RETURN_VALUE_OFFSET)); // load the boxed body return value
+    emitter.instruction("bl __rt_incref");                                      // hand the caller a fresh reference
+    arm64_acc_epilogue1(emitter);
 }
 
 // ── x86_64 accessor prologue/epilogue helpers ─────────────────────────────
@@ -553,8 +629,14 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_current");
     x86_acc_prologue1(emitter);
     x86_ensure_started(emitter, "current");
+    emitter.instruction("mov rdi, r12");                                        // pass the generator to the guard
+    emitter.instruction("call __rt_gen_require_value");                         // a generator running towards its first yield cannot be read
+    emitter.instruction("xor eax, eax");                                        // a finished generator has no current value
+    emitter.instruction(&format!("cmp QWORD PTR [r12 + {}], {}", FIBER_STATE_OFFSET, FIBER_STATE_TERMINATED)); // has the generator finished?
+    emitter.instruction("je __rt_gen_current_done");                            // report null
     emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_LAST_VALUE_OFFSET)); // load the boxed most-recent yield value
     emitter.instruction("call __rt_incref");                                    // hand the caller an owned reference
+    emitter.label("__rt_gen_current_done");
     x86_acc_epilogue1(emitter);
 
     // key
@@ -563,8 +645,14 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_key");
     x86_acc_prologue1(emitter);
     x86_ensure_started(emitter, "key");
+    emitter.instruction("mov rdi, r12");                                        // pass the generator to the guard
+    emitter.instruction("call __rt_gen_require_value");                         // a generator running towards its first yield cannot be read
+    emitter.instruction("xor eax, eax");                                        // a finished generator has no current key
+    emitter.instruction(&format!("cmp QWORD PTR [r12 + {}], {}", FIBER_STATE_OFFSET, FIBER_STATE_TERMINATED)); // has the generator finished?
+    emitter.instruction("je __rt_gen_key_done");                                // report null
     emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_LAST_KEY_OFFSET)); // load the boxed most-recent yield key
     emitter.instruction("call __rt_incref");                                    // hand the caller an owned reference
+    emitter.label("__rt_gen_key_done");
     x86_acc_epilogue1(emitter);
 
     // valid
@@ -573,6 +661,8 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_valid");
     x86_acc_prologue1(emitter);
     x86_ensure_started(emitter, "valid");
+    emitter.instruction("mov rdi, r12");                                        // pass the generator to the guard
+    emitter.instruction("call __rt_gen_require_value");                         // a generator running towards its first yield cannot be read
     emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = current generator state
     emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_TERMINATED));       // has the generator finished?
     emitter.instruction("setne al");                                            // al = 1 while the generator can still produce values
@@ -584,16 +674,12 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: __rt_gen_next ---");
     emitter.label_global("__rt_gen_next");
     x86_acc_prologue1(emitter);
-    emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = generator state
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_NOT_STARTED));      // has the generator started yet?
-    emitter.instruction("jne __rt_gen_next_resume");                            // started generators advance through resume
-    emitter.instruction("mov rdi, r12");                                        // pass the generator to the starter
-    emitter.instruction("call __rt_fiber_start");                               // run the body up to its first yield
-    emitter.instruction("call __rt_decref_mixed");                              // release the unused suspend value
-    emitter.instruction("jmp __rt_gen_next_done");                              // first start already advanced to a yield
-    emitter.label("__rt_gen_next_resume");
-    emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_SUSPENDED));        // can the generator be resumed?
+    emitter.instruction("mov rdi, r12");                                        // pass the generator to the guard
+    emitter.instruction("call __rt_gen_require_idle");                          // a running generator cannot be resumed
+    x86_ensure_started(emitter, "next");
+    emitter.instruction(&format!("cmp QWORD PTR [r12 + {}], {}", FIBER_STATE_OFFSET, FIBER_STATE_SUSPENDED)); // can the generator be resumed?
     emitter.instruction("jne __rt_gen_next_done");                              // terminated generators are a no-op
+    emitter.instruction(&format!("or QWORD PTR [r12 + {}], {}", GEN_FLAGS_OFFSET, GEN_FLAG_ADVANCED)); // the generator is now past its first yield
     emitter.instruction("mov rdi, r12");                                        // pass the generator to the resumer
     emitter.instruction("xor esi, esi");                                        // deliver a null sent value (plain next())
     emitter.instruction("call __rt_fiber_resume");                              // advance to the next yield (or termination)
@@ -606,6 +692,10 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: __rt_gen_send ---");
     emitter.label_global("__rt_gen_send");
     x86_acc_prologue2(emitter);
+    emitter.instruction(&format!("cmp QWORD PTR [r12 + {}], {}", FIBER_STATE_OFFSET, FIBER_STATE_RUNNING)); // is this generator currently running?
+    emitter.instruction("jne __rt_gen_send_idle");                              // idle generators may be driven
+    emitter.instruction("call __rt_gen_fail_running");                          // raise; the caller still owns the rejected value
+    emitter.label("__rt_gen_send_idle");
     emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = generator state
     emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_NOT_STARTED));      // not yet started?
     emitter.instruction("jne __rt_gen_send_resume");                            // started generators skip the implicit first start
@@ -616,8 +706,11 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // reload the state after a possible implicit start
     emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_SUSPENDED));        // is the generator paused at a yield?
     emitter.instruction("jne __rt_gen_send_null");                              // terminated generators return null from send()
+    emitter.instruction(&format!("or QWORD PTR [r12 + {}], {}", GEN_FLAGS_OFFSET, GEN_FLAG_ADVANCED)); // the generator is now past its first yield
+    emitter.instruction("mov rax, r13");                                        // the sent value stays the caller's
+    emitter.instruction("call __rt_incref");                                    // the suspended yield receives its own reference
+    emitter.instruction("mov rsi, rax");                                        // deliver the sent value to the suspended yield
     emitter.instruction("mov rdi, r12");                                        // pass the generator to the resumer
-    emitter.instruction("mov rsi, r13");                                        // deliver the sent value to the suspended yield
     emitter.instruction("call __rt_fiber_resume");                              // resume the generator with the sent value
     emitter.instruction("call __rt_decref_mixed");                              // release the unused suspend value
     emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = state after the resume
@@ -636,6 +729,8 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.comment("--- runtime: __rt_gen_throw ---");
     emitter.label_global("__rt_gen_throw");
     x86_acc_prologue2(emitter);
+    emitter.instruction("mov rdi, r12");                                        // pass the generator to the guard
+    emitter.instruction("call __rt_gen_require_idle");                          // a running generator cannot be resumed
     emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = generator state
     emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_NOT_STARTED));      // not yet started?
     emitter.instruction("jne __rt_gen_throw_inject");                           // started generators skip the implicit first start
@@ -645,7 +740,8 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_gen_throw_inject");
     emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // reload the state after a possible implicit start
     emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_SUSPENDED));        // is the generator paused at a yield?
-    emitter.instruction("jne __rt_gen_throw_null");                             // nothing to inject into a finished generator
+    emitter.instruction("jne __rt_gen_throw_closed");                           // a finished generator hands the exception back
+    emitter.instruction(&format!("or QWORD PTR [r12 + {}], {}", GEN_FLAGS_OFFSET, GEN_FLAG_ADVANCED)); // the generator is now past its first yield
     emitter.instruction("mov rdi, r12");                                        // pass the generator to the thrower
     emitter.instruction("mov rsi, r13");                                        // deliver the Throwable to inject at the yield
     emitter.instruction("call __rt_fiber_throw");                               // re-raise the exception inside the generator (or escape to us)
@@ -656,6 +752,12 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_LAST_VALUE_OFFSET)); // load the value yielded after the catch
     emitter.instruction("call __rt_incref");                                    // hand the caller an owned reference
     emitter.instruction("jmp __rt_gen_throw_done");                             // skip the null fallback
+    emitter.instruction("jmp __rt_gen_throw_null");                             // the generator caught it and finished
+    emitter.label("__rt_gen_throw_closed");
+    emitter.instruction("mov rax, r13");                                        // the caller keeps its own Throwable reference
+    emitter.instruction("call __rt_incref");                                    // the pending exception slot needs its own
+    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
+    emitter.instruction("call __rt_throw_current");                             // raise it in the caller (no return)
     emitter.label("__rt_gen_throw_null");
     emitter.instruction("xor eax, eax");                                        // throw() returns null when the generator is finished
     emitter.label("__rt_gen_throw_done");
@@ -667,14 +769,39 @@ fn emit_gen_accessors_x86_64(emitter: &mut Emitter) {
     emitter.label_global("__rt_gen_rewind");
     x86_acc_prologue1(emitter);
     x86_ensure_started(emitter, "rewind");
+    emitter.instruction("mov rdi, r12");                                        // pass the generator to the guard
+    emitter.instruction("call __rt_gen_require_value");                         // a generator running towards its first yield cannot rewind
+    emitter.instruction(&format!("test QWORD PTR [r12 + {}], {}", GEN_FLAGS_OFFSET, GEN_FLAG_ADVANCED)); // was it resumed past its first yield?
+    emitter.instruction("jz __rt_gen_rewind_ok");                               // still at the first yield
+    emitter.instruction("call __rt_gen_fail_rewind");                           // PHP generators cannot run backwards (no return)
+    emitter.label("__rt_gen_rewind_ok");
     x86_acc_epilogue1(emitter);
+
+    // traverse
+    emitter.blank();
+    emitter.comment("--- runtime: __rt_gen_traverse ---");
+    emitter.label_global("__rt_gen_traverse");
+    emitter.instruction(&format!("cmp QWORD PTR [rdi + {}], {}", FIBER_STATE_OFFSET, FIBER_STATE_TERMINATED)); // has the generator already finished?
+    emitter.instruction("jne __rt_gen_traverse_open");                          // open generators rewind as usual
+    emitter.instruction("jmp __rt_gen_fail_closed");                            // a closed generator cannot be traversed
+    emitter.label("__rt_gen_traverse_open");
+    emitter.instruction("jmp __rt_gen_rewind");                                 // tail-call the ordinary rewind
 
     // getReturn
     emitter.blank();
     emitter.comment("--- runtime: __rt_gen_get_return ---");
     emitter.label_global("__rt_gen_get_return");
-    emitter.instruction(&format!("mov rax, QWORD PTR [rdi + {}]", GEN_RETURN_VALUE_OFFSET)); // load the boxed body return value
-    emitter.instruction("jmp __rt_incref");                                     // tail-call incref so the caller owns a fresh reference
+    x86_acc_prologue1(emitter);
+    x86_ensure_started(emitter, "get_return");
+    emitter.instruction("mov rdi, r12");                                        // pass the generator to the guard
+    emitter.instruction("call __rt_gen_require_value");                         // a generator running towards its first yield cannot be read
+    emitter.instruction(&format!("test QWORD PTR [r12 + {}], {}", GEN_FLAGS_OFFSET, GEN_FLAG_RETURNED)); // did the body return?
+    emitter.instruction("jnz __rt_gen_get_return_ok");                          // a returned generator has a value to report
+    emitter.instruction("call __rt_gen_fail_no_return");                        // suspended, running and aborted generators have none (no return)
+    emitter.label("__rt_gen_get_return_ok");
+    emitter.instruction(&format!("mov rax, QWORD PTR [r12 + {}]", GEN_RETURN_VALUE_OFFSET)); // load the boxed body return value
+    emitter.instruction("call __rt_incref");                                    // hand the caller a fresh reference
+    x86_acc_epilogue1(emitter);
 }
 
 /// `__rt_gen_delegate(inner) -> mixed` — drives an inner Generator on behalf of
@@ -696,6 +823,17 @@ fn emit_gen_delegate_arm64(emitter: &mut Emitter) {
     emitter.instruction("stp x19, x20, [sp, #16]");                             // preserve callee-saved x19/x20
     emitter.instruction("add x29, sp, #32");                                    // anchor the frame pointer
     emitter.instruction("mov x19, x0");                                         // x19 = inner generator object (borrowed)
+
+    // -- PHP only delegates to a generator that can still continue --
+    emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = inner generator state
+    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_RUNNING));          // is the inner generator the one running?
+    emitter.instruction("b.ne __rt_gen_delegate_idle");                         // idle generators may be delegated to
+    emitter.instruction("b __rt_gen_fail_delegate_running");                    // a running generator cannot be delegated to
+    emitter.label("__rt_gen_delegate_idle");
+    emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_TERMINATED));       // has the inner generator already finished?
+    emitter.instruction("b.ne __rt_gen_delegate_open");                         // unfinished generators are delegated to
+    emitter.instruction("b __rt_gen_fail_delegate_aborted");                    // a finished generator cannot continue
+    emitter.label("__rt_gen_delegate_open");
 
     // -- lazily start the inner generator so its first yield is available --
     emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // x9 = inner generator state
@@ -723,6 +861,7 @@ fn emit_gen_delegate_arm64(emitter: &mut Emitter) {
     emitter.instruction(&format!("ldr x9, [x19, #{}]", FIBER_STATE_OFFSET));    // reload the inner state before resuming
     emitter.instruction(&format!("cmp x9, #{}", FIBER_STATE_SUSPENDED));        // can the inner generator accept the sent value?
     emitter.instruction("b.ne __rt_gen_delegate_drop");                         // drop the sent value when the inner generator cannot resume
+    arm64_set_flag(emitter, "x19", GEN_FLAG_ADVANCED);
     emitter.instruction("mov x0, x19");                                         // pass the inner generator to the resumer
     emitter.instruction("mov x1, x20");                                         // forward the sent value into the inner generator
     emitter.instruction("bl __rt_fiber_resume");                                // advance the inner generator to its next yield (or termination)
@@ -754,6 +893,16 @@ fn emit_gen_delegate_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push r13");                                            // preserve r13 (key/sent scratch)
     emitter.instruction("mov r12, rdi");                                        // r12 = inner generator object (borrowed)
 
+    // -- PHP only delegates to a generator that can still continue --
+    emitter.instruction(&format!("cmp QWORD PTR [r12 + {}], {}", FIBER_STATE_OFFSET, FIBER_STATE_RUNNING)); // is the inner generator the one running?
+    emitter.instruction("jne __rt_gen_delegate_idle");                          // idle generators may be delegated to
+    emitter.instruction("call __rt_gen_fail_delegate_running");                 // a running generator cannot be delegated to (no return)
+    emitter.label("__rt_gen_delegate_idle");
+    emitter.instruction(&format!("cmp QWORD PTR [r12 + {}], {}", FIBER_STATE_OFFSET, FIBER_STATE_TERMINATED)); // has the inner generator already finished?
+    emitter.instruction("jne __rt_gen_delegate_open");                          // unfinished generators are delegated to
+    emitter.instruction("call __rt_gen_fail_delegate_aborted");                 // a finished generator cannot continue (no return)
+    emitter.label("__rt_gen_delegate_open");
+
     emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // r10 = inner generator state
     emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_NOT_STARTED));      // has the inner generator started yet?
     emitter.instruction("jne __rt_gen_delegate_loop");                          // skip the lazy start when already advanced
@@ -777,6 +926,7 @@ fn emit_gen_delegate_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov r10, QWORD PTR [r12 + {}]", FIBER_STATE_OFFSET)); // reload the inner state before resuming
     emitter.instruction(&format!("cmp r10, {}", FIBER_STATE_SUSPENDED));        // can the inner generator accept the sent value?
     emitter.instruction("jne __rt_gen_delegate_drop");                          // drop the sent value when the inner generator cannot resume
+    emitter.instruction(&format!("or QWORD PTR [r12 + {}], {}", GEN_FLAGS_OFFSET, GEN_FLAG_ADVANCED)); // the generator is now past its first yield
     emitter.instruction("mov rdi, r12");                                        // pass the inner generator to the resumer
     emitter.instruction("mov rsi, r13");                                        // forward the sent value into the inner generator
     emitter.instruction("call __rt_fiber_resume");                              // advance the inner generator to its next yield

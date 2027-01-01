@@ -26,7 +26,8 @@ use crate::syntax::span::Span;
 
 use super::{
     ArrayEntry, BinOp, CallableTarget, CastType, Expr, ExprKind, InstanceOfTarget, MagicConstant,
-    MemberArguments, RuntimeClassMember, RuntimeClassReceiver, RuntimeExpr, RuntimeWrite,
+    MemberArguments, RuntimeClassMember, RuntimeClassReceiver, RuntimeExpr, RuntimeListEntry,
+    RuntimeListTarget, RuntimeWrite,
     StaticReceiver, Stmt, StmtKind, TypeExpr,
 };
 
@@ -1075,6 +1076,11 @@ impl Printer {
                 self.type_args(type_args);
                 self.member_arguments(arguments, indent);
             }
+            RuntimeExpr::Destructure { entries, value } => {
+                self.list_pattern(entries, indent);
+                self.push(" = ");
+                self.expr(value, 90, indent);
+            }
             RuntimeExpr::Write { target, operation } => match operation {
                 RuntimeWrite::Assign { op, value } => {
                     let text = match op {
@@ -1101,7 +1107,7 @@ impl Printer {
                     }
                     self.expr(target, 91, indent);
                     self.push(" =& ");
-                    self.variable(source);
+                    self.expr(source, 91, indent);
                     if priority > 90 {
                         self.push(")");
                     }
@@ -1124,6 +1130,34 @@ impl Printer {
                 }
             },
         }
+    }
+
+    /// Exports a `[...]` destructuring pattern.
+    fn list_pattern(&mut self, entries: &[RuntimeListEntry], indent: usize) {
+        self.push("[");
+        for (index, entry) in entries.iter().enumerate() {
+            if index > 0 {
+                self.push(", ");
+            }
+            if let Some(key) = &entry.key {
+                self.expr(key, 0, indent);
+                self.push(" => ");
+            }
+            match &entry.target {
+                Some(RuntimeListTarget::Value(target)) => self.expr(target, 0, indent),
+                Some(RuntimeListTarget::Reference(target)) => {
+                    self.push("&");
+                    self.expr(target, 0, indent);
+                }
+                Some(RuntimeListTarget::Append(target)) => {
+                    self.expr(target, 260, indent);
+                    self.push("[]");
+                }
+                Some(RuntimeListTarget::Nested(nested)) => self.list_pattern(nested, indent),
+                None => {}
+            }
+        }
+        self.push("]");
     }
 
     /// Exports `(args)` or `(...)` after a member.

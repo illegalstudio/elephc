@@ -32,6 +32,7 @@ pub fn display_errors_mode(value: &[u8]) -> u8 {
 }
 pub use output::{OutputHeaders, OutputPlan};
 pub use response::Response;
+pub(crate) use response::HEADERS_SENT;
 pub(crate) use output::mime_pattern;
 use crate::encoding::{parse_encoding_list, Encoding, EncodingList, EncodingListBuilder, Substitute, SubstituteMode};
 use crate::error::{MbError, MbResult};

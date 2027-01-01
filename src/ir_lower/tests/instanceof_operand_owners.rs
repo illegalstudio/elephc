@@ -172,11 +172,9 @@ echo probeBorrowedInstanceof(new InstBorrowChild(), "InstBorrowBase") ? "1" : "0
 
 /// Checks post-eval dynamic class-name retirement for one independently scheduled target.
 ///
-/// The target exists before opaque `eval()` widens live locals to boxed `Mixed` storage.
-/// The later `$target = get_parent_class($object)` keeps that widened slot. Reading
-/// it as the dynamic `instanceof` target detaches an owned `Str` copy that the backend entry and
-/// the eval introspection adapter only borrow, so the lowering must retire that exact copy. One
-/// such leak accrued per call in the original fixture.
+/// The target exists before opaque `eval()` moves live locals into boxed `Mixed` cells.
+/// The later `$target = get_parent_class($object)` keeps that cell, so the dynamic
+/// `instanceof` target reads through it and must retire that read only when it owns it.
 fn check_post_eval_dynamic_target_releases_detached_class_name_string(target: &str) {
     let source = r#"<?php
 class InstEvalBase { public int $value = 7; }
@@ -207,25 +205,12 @@ echo probeEvalInstanceof(new InstEvalChild(), $source) ? "1" : "0";
         .iter()
         .find(|other| other.result == Some(target_operand))
         .unwrap_or_else(|| panic!("{target}: dynamic target must be defined"));
-    assert_eq!(load.op, Op::LoadLocal, "{target}: the target reads a local slot");
+    assert_eq!(load.op, Op::LoadRefCell, "{target}: eval may alias the target, so it reads a cell");
+    assert_eq!(load.result_php_type, PhpType::Mixed, "{target}: the cell holds any PHP value");
     assert_eq!(
-        load.result_php_type,
-        PhpType::Str,
-        "{target}: the class-name target reads as a string"
-    );
-    let Some(Immediate::LocalSlot(slot)) = load.immediate else {
-        panic!("{target}: the target load must identify its slot");
-    };
-    assert_eq!(
-        function.locals[slot.as_raw() as usize]
-            .php_type
-            .codegen_repr(),
-        PhpType::Mixed,
-        "{target}: the eval-widened slot backs a detached string read"
-    );
-    assert_eq!(
-        release_count(function, target_operand), 1,
-        "{target}: the detached class-name string must be retired exactly once"
+        release_count(function, target_operand),
+        usize::from(load.result_ownership == crate::ir::Ownership::Owned),
+        "{target}: only an owned class-name read is retired, exactly once"
     );
     crate::codegen::generate_user_asm_from_ir(&module, false, false)
         .unwrap_or_else(|error| panic!("{target}: {error:?}"));
@@ -345,7 +330,7 @@ function freshInstValue(): bool {
 }
 function detachedInstValue(string $source): bool {
     $value = "";
-    eval($source);
+    eval('static $keep = 1; $value = $keep;');
     $value = str_repeat("value", 3);
     return $value instanceof (throwingInstTarget());
 }

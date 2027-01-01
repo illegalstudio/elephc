@@ -331,6 +331,9 @@ fn apply_instance_method(
                 false,
                 parent_is_source,
             )?;
+            if method_key != "__construct" {
+                super::narrowed_slots::box_untyped_override_params(&parent_sig, &mut sig);
+            }
             // Magic methods get no parameter adapter, but a narrower return still
             // needs the boxing adapter behind the inherited slot.
             if method_key != "__construct" {

@@ -15,29 +15,70 @@ pub(crate) fn lower_define(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     let name_value = expect_operand(inst, 0)?;
     let value = expect_operand(inst, 1)?;
     let constant_name = const_string_operand(ctx, name_value)?;
-    let flag_symbol = ctx.data.add_comm(define_seen_symbol(&constant_name), 8);
-    let global_symbol = ir_global_symbol(&constant_name);
-    let value_ty = ctx.value_php_type(value)?;
-    ctx.data
-        .add_comm(global_symbol.clone(), value_ty.codegen_repr().stack_size().max(8));
+    let (flag_symbol, cell_symbol) = define_storage_symbols(ctx, &constant_name);
 
     let first_label = ctx.next_label("define_first");
+    let duplicate_label = ctx.next_label("define_duplicate");
     let done_label = ctx.next_label("define_done");
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, &flag_symbol, 0);
-    abi::emit_branch_if_int_result_zero(ctx.emitter, &first_label);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &duplicate_label);
+    if has_eval_context(ctx) {
+        // -- PHP has one constant table: a name an eval() defined first keeps its value --
+        super::eval::emit_eval_constant_exists(ctx, &constant_name)?;
+        abi::emit_branch_if_int_result_zero(ctx.emitter, &first_label);
+    } else {
+        abi::emit_jump(ctx.emitter, &first_label);
+    }
+    ctx.emitter.label(&duplicate_label);
     emit_duplicate_define_warning(ctx);
     abi::emit_load_int_immediate(ctx.emitter, result_reg, 0);
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&first_label);
-    ctx.load_value_to_result(value)?;
-    abi::emit_store_result_to_symbol(ctx.emitter, &global_symbol, &value_ty, false);
+    // The constant outlives the call, so its cell owns the value: boxing takes a reference.
+    let value_ty = ctx.load_value_to_result(value)?;
+    if value_ty.codegen_repr() == PhpType::Mixed {
+        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    } else {
+        let box_ty = ctx.mixed_box_type(value)?;
+        crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
+    }
+    abi::emit_store_result_to_symbol(ctx.emitter, &cell_symbol, &PhpType::Mixed, false);
     abi::emit_load_int_immediate(ctx.emitter, result_reg, 1);
     abi::emit_store_reg_to_symbol(ctx.emitter, result_reg, &flag_symbol, 0);
 
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
+}
+
+/// Declares and returns the flag and boxed cell symbols of one compiled `define()`.
+///
+/// The call may sit in a function the optimizer removed, so every reader declares them too.
+pub(in crate::codegen::lower_inst) fn define_storage_symbols(
+    ctx: &mut FunctionContext<'_>,
+    constant_name: &str,
+) -> (String, String) {
+    let bare = constant_name.trim_start_matches('\\');
+    let flag = ctx.data.add_comm(define_seen_symbol(bare), 8);
+    let cell = ir_global_symbol(&crate::names::define_value_global(bare));
+    ctx.data.add_comm(cell.clone(), 8);
+    (flag, cell)
+}
+
+/// Returns the names only a compiled `define()` of this module can create, sorted.
+pub(in crate::codegen::lower_inst) fn compiled_define_names(ctx: &FunctionContext<'_>) -> Vec<String> {
+    let mut names = ctx
+        .module
+        .data
+        .global_names
+        .iter()
+        .filter_map(|name| crate::names::define_value_global_constant(name))
+        .filter(|name| ctx.module.runtime_defines.contains(*name))
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    names.sort();
+    names
 }
 
 /// Emits the PHP warning for a repeated `define()` call.
@@ -393,6 +434,13 @@ pub(crate) fn lower_defined(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     ensure_arg_count(inst, "defined", 1)?;
     let value = expect_operand(inst, 0)?;
     let constant_name = const_string_operand(ctx, value)?;
+    let bare = constant_name.trim_start_matches('\\');
+    if ctx.module.runtime_defines.contains(bare) {
+        let (flag, _) = define_storage_symbols(ctx, bare);
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, &flag, 0);
+        return store_if_result(ctx, inst);
+    }
     emit_static_bool(ctx, literal_constant_is_defined(ctx, &constant_name));
     store_if_result(ctx, inst)
 }

@@ -58,6 +58,7 @@ mod langinfo_items;
 mod core_attributes;
 mod eval_profile;
 mod id;
+mod php_parameter_types;
 mod internal_final;
 mod module;
 mod object_operators;
@@ -92,6 +93,9 @@ pub use constant_deprecation::{
     ConstantDeprecation,
 };
 pub use id::BuiltinId;
+pub use php_parameter_types::{
+    gmp_parameter_type, php_array_tail, php_parameter_types, php_trailing_parameter_name,
+};
 pub use internal_final::{
     internal_class_forbids_dynamic_properties, is_internal_readonly_class, INTERNAL_FINAL_CLASSES, INTERNAL_READONLY_CLASSES,
 };
@@ -123,7 +127,7 @@ pub use spec::{
 };
 pub use support::{
     aot_class_support, aot_constant_support, aot_support, backend_support, eval_class_support,
-    eval_constant_support, eval_execution, eval_runtime_bridge_names, eval_support,
+    eval_constant_support, eval_execution, eval_host_stream_builtin_name, eval_host_stream_entry_name, eval_host_stream_names, eval_runtime_bridge_names, eval_support,
     BackendImplementation,
     BackendSupport, BuiltinBackend, EvalAdapterReason, EvalExecution, UnsupportedReason,
 };

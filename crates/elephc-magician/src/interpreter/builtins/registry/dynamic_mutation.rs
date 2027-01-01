@@ -22,6 +22,48 @@ pub(in crate::interpreter) fn eval_mutating_builtin_with_call_array_args(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    if !eval_builtin_binds_evaluated_arguments(name) {
+        return eval_mutating_builtin_with_checked_args(name, evaluated_args, context, values);
+    }
+    let mut arguments = evaluated_args.to_vec();
+    let owned = eval_check_builtin_call_arguments(name, &mut arguments, None, context, values)?;
+    let result = eval_mutating_builtin_with_checked_args(name, &arguments, context, values);
+    if owned.is_empty() {
+        return result;
+    }
+    match result {
+        Ok(Some(result)) => finish_eval_argument_values(Ok(result), owned, context, values).map(Some),
+        Ok(None) => {
+            for value in owned { eval_release_value(context, values, value)?; }
+            Ok(None)
+        }
+        Err(status) => {
+            for value in owned { let _ = eval_release_value(context, values, value); }
+            Err(status)
+        }
+    }
+}
+
+/// Names the builtins below that index their evaluated arguments themselves.
+fn eval_builtin_binds_evaluated_arguments(name: &str) -> bool {
+    matches!(
+        name,
+        "settype" | "array_walk" | "array_pop" | "array_shift" | "array_push" | "array_unshift"
+            | "array_splice" | "end" | "next" | "prev" | "reset" | "arsort" | "asort" | "krsort"
+            | "ksort" | "natcasesort" | "natsort" | "rsort" | "shuffle" | "sort" | "uasort"
+            | "uksort" | "usort" | "preg_match" | "preg_match_all" | "is_callable" | "flock"
+            | "fsockopen" | "pfsockopen" | "stream_select" | "stream_socket_accept"
+            | "stream_socket_recvfrom" | "curl_multi_exec" | "curl_multi_info_read"
+    ) || name.starts_with("pcntl_")
+}
+
+/// Dispatches one checked call to the owner of its by-reference write.
+fn eval_mutating_builtin_with_checked_args(
+    name: &str,
+    evaluated_args: &[EvaluatedCallArg],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     let result = match name {
         "settype" => eval_dynamic_settype_call(evaluated_args, context, values)?,
         "array_walk" => eval_dynamic_array_walk_call(evaluated_args, context, values)?,
@@ -154,7 +196,7 @@ fn eval_dynamic_settype_call(
     let Some(target) = var.ref_target.as_ref() else {
         return Ok(None);
     };
-    let Some(converted) = eval_settype_cast_value(var.value, type_name.value, values)? else {
+    let Some(converted) = eval_settype_cast_value(var.value, type_name.value, context, values)? else {
         return values.bool_value(false).map(Some);
     };
     eval_write_direct_ref_target(

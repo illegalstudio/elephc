@@ -204,14 +204,18 @@ pub(crate) fn lower_preg_replace(ctx: &mut FunctionContext<'_>, inst: &Instructi
     let subject = super::expect_operand(inst, 2)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
-            load_string_arg(ctx, pattern, "x1", "x2", "preg_replace pattern")?;
-            load_string_arg(ctx, replacement, "x3", "x4", "preg_replace replacement")?;
-            load_string_arg(ctx, subject, "x5", "x6", "preg_replace subject")?;
+            load_string_args(ctx, &[
+                (pattern, "x1", "x2", "preg_replace pattern"),
+                (replacement, "x3", "x4", "preg_replace replacement"),
+                (subject, "x5", "x6", "preg_replace subject"),
+            ])?;
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_replace pattern")?;
-            load_string_arg(ctx, replacement, "rdx", "rcx", "preg_replace replacement")?;
-            load_string_arg(ctx, subject, "r8", "r9", "preg_replace subject")?;
+            load_string_args(ctx, &[
+                (pattern, "rdi", "rsi", "preg_replace pattern"),
+                (replacement, "rdx", "rcx", "preg_replace replacement"),
+                (subject, "r8", "r9", "preg_replace subject"),
+            ])?;
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_preg_replace");
@@ -253,14 +257,18 @@ pub(crate) fn lower_preg_replace_callback(
         Arch::AArch64 => {
             // Materialize a boxed/union subject first: scalar coercion uses scratch
             // registers that would otherwise clobber the already-loaded pattern.
-            load_string_arg(ctx, subject, "x5", "x6", "preg_replace_callback subject")?;
-            load_string_arg(ctx, pattern, "x1", "x2", "preg_replace_callback pattern")?;
+            load_string_args(ctx, &[
+                (subject, "x5", "x6", "preg_replace_callback subject"),
+                (pattern, "x1", "x2", "preg_replace_callback pattern"),
+            ])?;
             abi::emit_symbol_address(ctx.emitter, "x3", &callback_target.entry_label);
             load_static_callback_env_arg(ctx, "x4", env_bytes, env_offset);
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, subject, "r8", "r9", "preg_replace_callback subject")?;
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_replace_callback pattern")?;
+            load_string_args(ctx, &[
+                (subject, "r8", "r9", "preg_replace_callback subject"),
+                (pattern, "rdi", "rsi", "preg_replace_callback pattern"),
+            ])?;
             abi::emit_symbol_address(ctx.emitter, "rdx", &callback_target.entry_label);
             load_static_callback_env_arg(ctx, "rcx", env_bytes, env_offset);
         }
@@ -555,8 +563,10 @@ pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction
         Arch::AArch64 => {
             // Materialize a boxed/union subject first: scalar coercion uses scratch
             // registers that would otherwise clobber the already-loaded pattern.
-            load_string_arg(ctx, subject, "x3", "x4", "preg_split subject")?;
-            load_string_arg(ctx, pattern, "x1", "x2", "preg_split pattern")?;
+            load_string_args(ctx, &[
+                (subject, "x3", "x4", "preg_split subject"),
+                (pattern, "x1", "x2", "preg_split pattern"),
+            ])?;
             load_limit_arg(ctx, limit, "x5")?;
             load_flags_arg(ctx, flags, "x6")?;
             ctx.emitter
@@ -564,8 +574,10 @@ pub(crate) fn lower_preg_split(ctx: &mut FunctionContext<'_>, inst: &Instruction
             // force boxed-Mixed split slots for EIR result layout
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, subject, "rdx", "rcx", "preg_split subject")?;
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg_split pattern")?;
+            load_string_args(ctx, &[
+                (subject, "rdx", "rcx", "preg_split subject"),
+                (pattern, "rdi", "rsi", "preg_split pattern"),
+            ])?;
             load_limit_arg(ctx, limit, "r8")?;
             load_flags_arg(ctx, flags, "r9")?;
             ctx.emitter
@@ -588,12 +600,16 @@ pub(super) fn load_pattern_and_subject(
         Arch::AArch64 => {
             // Materialize a boxed/union subject first: scalar coercion uses scratch
             // registers that would otherwise clobber the already-loaded pattern.
-            load_string_arg(ctx, subject, "x3", "x4", "preg subject")?;
-            load_string_arg(ctx, pattern, "x1", "x2", "preg pattern")
+            load_string_args(ctx, &[
+                (subject, "x3", "x4", "preg subject"),
+                (pattern, "x1", "x2", "preg pattern"),
+            ])
         }
         Arch::X86_64 => {
-            load_string_arg(ctx, subject, "rdx", "rcx", "preg subject")?;
-            load_string_arg(ctx, pattern, "rdi", "rsi", "preg pattern")
+            load_string_args(ctx, &[
+                (subject, "rdx", "rcx", "preg subject"),
+                (pattern, "rdi", "rsi", "preg pattern"),
+            ])
         }
     }
 }
@@ -951,6 +967,26 @@ fn load_string_arg(
     context: &str,
 ) -> Result<()> {
     super::strings::load_value_as_string_to_regs(ctx, value, context, ptr_reg, len_reg)
+}
+
+/// Loads several string operands into their argument registers, in the order given.
+///
+/// Converting a boxed operand calls a runtime helper that clobbers argument registers, so each
+/// earlier pair waits on the stack until the last one is materialized.
+fn load_string_args(
+    ctx: &mut FunctionContext<'_>,
+    operands: &[(ValueId, &str, &str, &str)],
+) -> Result<()> {
+    for (index, (value, ptr_reg, len_reg, context)) in operands.iter().enumerate() {
+        load_string_arg(ctx, *value, ptr_reg, len_reg, context)?;
+        if index + 1 < operands.len() {
+            abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+        }
+    }
+    for (_, ptr_reg, len_reg, _) in operands.iter().rev().skip(1) {
+        abi::emit_pop_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    }
+    Ok(())
 }
 
 /// Loads the optional `preg_split()` limit, using PHP's default `-1`.

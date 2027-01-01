@@ -15,6 +15,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use crate::stream_resources::php_process_stream;
 use super::*;
 
 /// Dispatches direct eval calls for the `stream_get_meta_data` filesystem builtin through the area dispatcher.
@@ -48,15 +49,20 @@ pub(in crate::interpreter) fn eval_stream_get_meta_data_result(
     let Some(meta) = context.stream_resources().meta_data(id) else {
         return values.bool_value(false);
     };
+    let wrapper = if php_process_stream(&meta.uri).is_some() { "PHP" } else { "plainfile" };
     let mut result = values.assoc_new(9)?;
     result = eval_stream_meta_set_bool(result, "timed_out", false, values)?;
     result = eval_stream_meta_set_bool(result, "blocked", true, values)?;
     result = eval_stream_meta_set_bool(result, "eof", meta.eof, values)?;
-    result = eval_stream_meta_set_string(result, "wrapper_type", "plainfile", values)?;
+    result = eval_stream_meta_set_string(result, "wrapper_type", wrapper, values)?;
     result = eval_stream_meta_set_string(result, "stream_type", "STDIO", values)?;
     result = eval_stream_meta_set_string(result, "mode", &meta.mode, values)?;
     result = eval_stream_meta_set_int(result, "unread_bytes", 0, values)?;
-    result = eval_stream_meta_set_bool(result, "seekable", true, values)?;
+    result = eval_stream_meta_set_bool(result, "seekable", meta.seekable, values)?;
+    // A stream of the compiled program carries no name eval can read.
+    if meta.uri.is_empty() {
+        return Ok(result);
+    }
     eval_stream_meta_set_string(result, "uri", &meta.uri, values)
 }
 
@@ -116,6 +122,6 @@ pub(in crate::interpreter) fn eval_stream_get_meta_data_handle_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     eval_stream_get_meta_data_result(id, context, values)
 }

@@ -65,7 +65,9 @@ pub(super) fn tokenizer_source(
         let given = eval_given_type_name(code, context, values)?;
         return eval_throw_type_error(&format!("{name}(): Argument #1 ($code) must be of type string, {given} given"), context, values);
     }
-    if tag == EVAL_TAG_NULL {
+    if tag == EVAL_TAG_NULL
+        && crate::eval_php_profile::eval_reports_conversion_deprecations()
+    {
         values.warning(&format!("Deprecated: {name}(): Passing null to parameter #1 ($code) of type string is deprecated\n"))?;
     }
     if tag == EVAL_TAG_OBJECT {

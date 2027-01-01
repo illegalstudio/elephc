@@ -56,6 +56,9 @@ pub struct Instruction {
     /// `Instruction` sits in the recursive lowering paths' stack frames, and
     /// growing it measurably shrinks the headroom before test threads overflow.
     pub origin: Option<PassOrigin>,
+    /// The writing file's `declare(strict_types=1)` at the source site, which a typed property
+    /// store reads to decide whether a boxed value may be converted.
+    pub strict_types: bool,
 }
 
 // `Instruction` is passed by value through recursive AST-to-EIR lowering. Keep this assertion in
@@ -137,6 +140,7 @@ impl Instruction {
             effects,
             span,
             origin: None,
+            strict_types: false,
         }
     }
 
@@ -985,6 +989,18 @@ pub enum CoreBuiltinOp {
     /// Answers the `assert.callback` callback a failed `assert()` calls, retained: the one
     /// stored at run time, else a string cell with the startup `assert.callback`, else null.
     AssertCallbackCurrent = 37,
+    /// Reads whether the response headers are sent, for `headers_sent()`.
+        HeadersSent = 38,
+    /// Reads the file the first output came from, or an empty string while it is unknown.
+    OutputStartFile = 39,
+    /// Reads the line the first output came from, or zero while it is unknown.
+    OutputStartLine = 40,
+    /// Compresses one part of a raw deflate stream, ended on a byte boundary so that the
+    /// next part continues it. `ob_gzhandler()` sends one for each flush.
+    DeflateSync = 41,
+    /// Marks the buffer whose `ob_gzhandler` sent its first compressed output as one that can
+    /// no longer be cleaned or removed.
+    ObCompressionStarted = 42,
 }
 
 impl CoreBuiltinOp {
@@ -993,6 +1009,7 @@ impl CoreBuiltinOp {
         use crate::builtins::semantics::BuiltinResultOwnership;
         match self {
             Self::DebugBacktrace
+            | Self::DeflateSync
             | Self::SetErrorHandler
             | Self::SetExceptionHandler
             | Self::GetDefinedConstants
@@ -1026,7 +1043,11 @@ impl CoreBuiltinOp {
             | Self::AssertCallbackBind
             | Self::AssertCallbackRefuse
             | Self::AssertCallbackSettle
-            | Self::EchoIfFlagSet => BuiltinResultOwnership::NonHeap,
+            | Self::EchoIfFlagSet
+            | Self::HeadersSent
+            | Self::OutputStartFile
+            | Self::OutputStartLine
+            | Self::ObCompressionStarted => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -1076,6 +1097,11 @@ impl CoreBuiltinOp {
             35 => Some(Self::AssertCallbackSettle),
             36 => Some(Self::EchoIfFlagSet),
             37 => Some(Self::AssertCallbackCurrent),
+            38 => Some(Self::HeadersSent),
+            39 => Some(Self::OutputStartFile),
+            40 => Some(Self::OutputStartLine),
+            41 => Some(Self::DeflateSync),
+            42 => Some(Self::ObCompressionStarted),
             _ => None,
         }
     }
@@ -1115,8 +1141,12 @@ impl CoreBuiltinOp {
             | Self::DeprecatedOnceBegin
             | Self::AssertCallbackTake
             | Self::AssertCallbackCurrent
-            | Self::AssertCallbackSettle => 0,
-            Self::PublishCallStrictness => 1,
+            | Self::AssertCallbackSettle
+            | Self::HeadersSent
+            | Self::OutputStartFile
+            | Self::OutputStartLine
+            | Self::ObCompressionStarted => 0,
+            Self::PublishCallStrictness | Self::DeflateSync => 1,
             Self::GetDefinedFunctions => 1,
             Self::EchoIfFlagSet => 3,
         }
@@ -1132,10 +1162,15 @@ impl CoreBuiltinOp {
             Self::DiagnosticCallerLine => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits() | E::READS_HEAP.bits(),
             ),
-            Self::PublishCallStrictness => E::WRITES_GLOBAL,
+            Self::PublishCallStrictness | Self::ObCompressionStarted => E::WRITES_GLOBAL,
+            Self::DeflateSync => Effects::from_bits_retain(E::READS_HEAP.bits() | E::ALLOC_HEAP.bits()),
             // Like `echo`: a hosted output handler can throw.
             Self::EchoIfFlagSet => Effects::from_bits_retain(E::OUTPUT.bits() | E::MAY_THROW.bits()),
-            Self::CallStrictTypes | Self::DiagnosticCallerFile => E::READS_GLOBAL,
+            Self::CallStrictTypes
+            | Self::DiagnosticCallerFile
+            | Self::HeadersSent
+            | Self::OutputStartFile
+            | Self::OutputStartLine => E::READS_GLOBAL,
             Self::DeprecatedOnceBegin => {
                 Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())
             }
@@ -1608,6 +1643,13 @@ pub enum Op {
     /// An alias `$x = &$obj->prop` through a BOXED receiver uses it too: the alias local is typed
     /// with one payload while the runtime class decides the cell, which is such a claim.
     LoadPropRefCellChecked,
+    /// Offers a property's shared reference cell for a by-reference argument, when it has one.
+    ///
+    /// Operands: a boxed receiver. Immediate: property name data id. The result is the cell of a
+    /// boxed reference slot on the receiver's runtime class, or zero when the class (stdClass,
+    /// a dynamic property, a magic accessor) stores no such cell. `BindRefCellPtr` with an owner
+    /// then gives the argument a fresh cell, which the call writes back into the property.
+    LoadPropRefCellOrNull,
     /// Binds a reference property's slot to an already-live managed reference cell.
     ///
     /// Operands: object, cell pointer. Immediate: property name data id. The old cell is
@@ -2039,7 +2081,7 @@ impl Op {
             // runtime class, and that throw unwinds through frame cleanup that can run PHP
             // destructors. Modelling it as a plain heap read would let the optimizer hoist,
             // sink or drop the guarded load across the very cleanup the throw depends on.
-            LoadPropRefCellChecked => {
+            LoadPropRefCellChecked | LoadPropRefCellOrNull => {
                 E::READS_HEAP | E::WRITES_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP
                     | E::MAY_THROW | E::MAY_FATAL
             }
@@ -2509,6 +2551,7 @@ impl Op {
             PropUnset => "prop_unset",
             LoadPropRefCell => "load_prop_ref_cell",
             LoadPropRefCellChecked => "load_prop_ref_cell_checked",
+            LoadPropRefCellOrNull => "load_prop_ref_cell_or_null",
             BindPropertyRefCell => "bind_property_ref_cell",
             LoadArrayElemRefCell => "load_array_elem_ref_cell",
             LoadArrayElemRefCellExisting => "load_array_elem_ref_cell_existing",

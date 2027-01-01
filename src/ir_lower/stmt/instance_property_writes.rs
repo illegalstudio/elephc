@@ -58,6 +58,8 @@ fn lower_reference_property_bind(
     // lowering cannot express safely, so refuse instead of writing a raw scalar through a
     // property reader that expects a boxed Mixed value.
     if ctx.is_ref_bound_local(source) {
+        // The property shares the variable's cell from here on.
+        ctx.set_eval_only_ref_cell(source, false);
         let receiver = crate::ir_lower::expr::lower_property_write_receiver(ctx, object);
         let receiver = crate::ir_lower::expr::refine_member_receiver_at_span(ctx, receiver, span);
         let property_ty = object_property_type(ctx, receiver.value, property)

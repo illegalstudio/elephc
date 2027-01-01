@@ -63,7 +63,8 @@ pub(super) fn propagate_property(property: ClassProperty) -> ClassProperty {
 /// using a fresh empty scalar environment (no enclosing scope bindings). Other method
 /// metadata (name, visibility, attributes, return type, etc.) is copied unchanged.
 pub(super) fn propagate_method(method: ClassMethod) -> ClassMethod {
-    let reference_parameters = reference_parameter_names(&method.params, method.variadic.as_deref(), method.variadic_by_ref);
+    let mut reference_parameters = reference_parameter_names(&method.params, method.variadic.as_deref(), method.variadic_by_ref);
+    reference_parameters.extend(crate::global_decls::eval_exposed_variables(&method.body));
     ClassMethod {
         // A REBUILD. Constant propagation rewrites params and body, not the declaration.
         type_params: method.type_params,

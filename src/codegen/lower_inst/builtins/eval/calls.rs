@@ -50,6 +50,10 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval(ctx: &mut FunctionCon
     mark_eval_scope_global_aliases(ctx, &global_aliases);
     set_eval_context_global_scope(ctx);
     prepare_eval_native_catalog(ctx, catalog)?;
+    bind_eval_native_property_references(ctx, &sync_locals)?;
+    bind_eval_native_local_aliases(ctx, &sync_locals)?;
+    link_eval_native_global_references(ctx, &sync_locals, &global_aliases)?;
+    register_eval_native_owners(ctx, &sync_locals, &sync_globals)?;
     let pushed_class_scope = push_eval_context_class_scope(ctx)?;
     load_eval_context_to_arg(ctx, 0);
     load_eval_scope_to_arg(ctx, 1);
@@ -64,9 +68,14 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval(ctx: &mut FunctionCon
     abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_RESULT_VALUE_CELL_OFFSET);
     abi::emit_store_to_sp(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
     protect_eval_reload_owners(ctx);
+    clear_eval_native_owners(ctx);
+    unlink_eval_native_global_references(ctx);
+    // After the unlink, the remaining global aliases are references the fragment made itself.
+    publish_eval_native_references(ctx);
     ctx.emitter.comment("reload eval scope before propagating its pending exception");
     reload_dynamic_eval_scope_locals(ctx, &sync_locals, Some(EVAL_RELOAD_THROWABLE_OFFSET))?;
     reload_dynamic_eval_global_scope(ctx, &sync_globals, Some(EVAL_RELOAD_THROWABLE_OFFSET))?;
+    release_eval_native_local_aliases(ctx);
     finish_eval_scope_reload(ctx);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result_reg, EVAL_TEMP_CELL_OFFSET);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_BRIDGE_STACK_BYTES);
@@ -80,7 +89,9 @@ pub(super) fn lower_eval_literal_eir_function(
     fragment: &str,
 ) -> Result<bool> {
     let strict_php = super::super::instruction_strict_php_profile(inst);
-    let function_name = crate::eval_aot::eir_function_name(fragment, strict_php);
+    let function_name = crate::eval_aot::name_at_call_site(
+        &crate::eval_aot::eir_function_name(fragment, strict_php), inst.span,
+    );
     if let Some(callee) = ctx.callable_function_by_name(&function_name) {
         if callee.params.is_empty() && callee.return_php_type.codegen_repr() == PhpType::Mixed {
             ctx.emitter
@@ -103,7 +114,9 @@ pub(super) fn lower_eval_literal_scope_eir_function(
     fragment: &str,
 ) -> Result<bool> {
     let strict_php = super::super::instruction_strict_php_profile(inst);
-    let function_name = crate::eval_aot::eir_scope_function_name(fragment, strict_php);
+    let function_name = crate::eval_aot::name_at_call_site(
+        &crate::eval_aot::eir_scope_function_name(fragment, strict_php), inst.span,
+    );
     let Some(callee) = ctx.callable_function_by_name(&function_name) else {
         return Ok(false);
     };
@@ -122,6 +135,9 @@ pub(super) fn lower_eval_literal_scope_eir_function(
             eval_literal_static_method_supported_by_codegen(ctx, receiver, method, args)
         },
     );
+    if crate::codegen::literal_eval_writes_through_reference(ctx.function, plan.writes()) {
+        return Ok(false);
+    }
     if plan.uses_scope_read_params() {
         return lower_eval_literal_scope_read_param_eir_function(
             ctx,

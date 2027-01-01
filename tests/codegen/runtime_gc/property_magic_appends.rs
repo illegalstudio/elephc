@@ -173,8 +173,9 @@ echo $visibilityPrivateGetter->size(), '|';
     let renamed = format!("{renamed}\n{runtime_names}");
     let body = renamed.strip_prefix("<?php").unwrap().replace('\\', "\\\\").replace('\'', "\\'");
     let eval = format!("<?php {eval_capability} $source = $argc > 0 ? '{body}' : ''; eval($source);");
-    let named_expected = "named:Error:Cannot access protected property EvalAppendMagicProtected::$items|2|named:Error:Cannot access private property EvalAppendMagicPrivate::$items|2|named:Error:Unsupported property append through an overloaded __get()|1|named:Error:Unsupported property append through an overloaded __get()|1|";
-    let eval_expected = format!("{}{named_expected}", expected.replace("AppendMagic", "EvalAppendMagic"));
+    // Compiled code refuses these appends. The interpreter follows PHP, which reads `__get()`,
+    // raises the "Indirect modification" notice and writes to the discarded copy.
+    let eval_expected = r#"1:[1,2,2,2]|0:[2,2,2]|8192:Creation of dynamic property EvalAppendMagicT::$items is deprecated|1:[3,2]|get:items|8:Indirect modification of overloaded property EvalAppendMagicValue::$items has no effect|absent:[5]|get:items|8:Indirect modification of overloaded property EvalAppendMagicValue::$items has no effect|absent:null|get:items|8:Indirect modification of overloaded property EvalAppendMagicValue::$items has no effect|8192:Automatic conversion of false to array is deprecated|absent:false|get:items|8:Indirect modification of overloaded property EvalAppendMagicValue::$items has no effect|Error:Cannot use a scalar value as an array|absent:7|get:items|8:Indirect modification of overloaded property EvalAppendMagicValue::$items has no effect|Error:[] operator not supported for strings|absent:"s"|get:items|8:Indirect modification of overloaded property EvalAppendMagicValue::$items has no effect|Error:Cannot use a scalar value as an array|2|[7,2]|[2]|get:items|2|get-nohash|8:Indirect modification of overloaded property EvalAppendMagicNoHash::$items has no effect|absent|readonly-blocked|2|create-warning|["handler",2]|Error:Cannot access protected property EvalAppendMagicProtected::$items|1|Error:Cannot access private property EvalAppendMagicPrivate::$items|1|unexpected-visibility-get|8:Indirect modification of overloaded property EvalAppendMagicProtectedGetter::$items has no effect|1|unexpected-visibility-get|8:Indirect modification of overloaded property EvalAppendMagicPrivateGetter::$items has no effect|1|2:2|named:Error:Cannot access protected property EvalAppendMagicProtected::$items|2|named:Error:Cannot access private property EvalAppendMagicPrivate::$items|2|unexpected-visibility-get|1|unexpected-visibility-get|1|"#;
     let guarded = r#"<?php
 class AppendGuardReadonlyArray {
     public readonly array $items;
@@ -207,7 +208,7 @@ unset($guardArray, $guardSet, $guardBox, $guardChild, $guardValue, $error);
     let guarded_expected = "array-blocked|[1]|set-blocked|[1]|scalar-blocked|scalar-blocked|scalar-blocked|scalar-blocked|scalar-blocked|2|";
     assert_bundle_with(&[
         BundleCase { name: "magic_append_native", source: &native, expected },
-        BundleCase { name: "magic_append_eval", source: &eval, expected: &eval_expected },
+        BundleCase { name: "magic_append_eval", source: &eval, expected: eval_expected },
         BundleCase { name: "readonly_container_native", source: guarded, expected: guarded_expected },
         BundleCase { name: "readonly_container_eval", source: &guarded_eval, expected: guarded_expected },
     ], |source| {

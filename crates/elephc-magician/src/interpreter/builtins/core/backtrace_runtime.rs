@@ -2,6 +2,7 @@
 //! Materializes and formats active eval callable frames for PHP backtrace builtins.
 //!
 //! Called from:
+//! - The runtime adapter, for the trace of a Throwable created by interpreted code.
 //! - `super::runtime_introspection` for `debug_backtrace()` and `debug_print_backtrace()`.
 //!
 //! Key details:
@@ -53,25 +54,57 @@ pub(super) fn eval_debug_print_backtrace(
     }
     let options = optional_int_arg(args.first().copied(), 0, values)?;
     let limit = optional_int_arg(args.get(1).copied(), 0, values)?;
+    render_backtrace(options, limit, context, values, |rendered, values| {
+        let rendered = values.string(rendered)?;
+        let echoed = values.echo(rendered);
+        let released = values.release(rendered);
+        echoed.and(released)
+    })?;
+    values.null()
+}
+
+/// Renders the active call stack as `Throwable::getTraceAsString()` does, closed by `{main}`.
+///
+/// A frame that cannot be rendered ends the list early: a trace never replaces its exception.
+#[cfg(not(test))]
+pub(in crate::interpreter) fn eval_throwable_trace_text(
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> String {
+    let mut text = String::new();
+    let mut frames = 0;
+    let _ = render_backtrace(0, 0, context, values, |rendered, _| {
+        text.push_str(rendered);
+        frames += 1;
+        Ok(())
+    });
+    text.push_str(&format!("#{frames} {{main}}"));
+    text
+}
+
+/// Passes each selected frame, interpreted ones first, to `emit` as one numbered line.
+fn render_backtrace<V: RuntimeValueOps>(
+    options: i64,
+    limit: i64,
+    context: &ElephcEvalContext,
+    values: &mut V,
+    mut emit: impl FnMut(&str, &mut V) -> Result<(), EvalStatus>,
+) -> Result<(), EvalStatus> {
     let frames = context.backtrace_frames();
     let frame_limit = backtrace_frame_limit(limit, frames.len());
     for (index, frame) in frames.into_iter().take(frame_limit).enumerate() {
         let rendered = render_backtrace_frame(index, &frame, options, context, values)?;
-        let rendered = values.string(&rendered)?;
-        values.echo(rendered)?;
-        values.release(rendered)?;
+        emit(&rendered, values)?;
     }
     let mut native_index = 0;
     while limit >= 0 && (limit == 0 || frame_limit + native_index < limit as usize) {
         let Some(frame) = values.runtime_backtrace_entry(native_index, options)? else { break };
         let rendered = render_native_frame(frame_limit + native_index, frame, options, context, values)?;
         values.release(frame)?;
-        let rendered = values.string(&rendered)?;
-        values.echo(rendered)?;
-        values.release(rendered)?;
+        emit(&rendered, values)?;
         native_index += 1;
     }
-    values.null()
+    Ok(())
 }
 
 /// Formats one materialized native frame using the same scalar spellings as eval frames.
@@ -148,8 +181,10 @@ fn build_backtrace_frame(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let mut result = EvalArrayBuilder::assoc(values, 7)?;
-    result.string("file", |values| values.string(frame.file()))?;
-    result.string("line", |values| values.int(frame.line()))?;
+    if !frame.file().is_empty() {
+        result.string("file", |values| values.string(frame.file()))?;
+        result.string("line", |values| values.int(frame.line()))?;
+    }
     result.string("function", |values| values.string(frame.function()))?;
     if let Some(class_name) = frame.class_name() {
         result.string("class", |values| values.string(class_name))?;
@@ -207,12 +242,11 @@ fn render_backtrace_frame(
 ) -> Result<String, EvalStatus> {
     let class = frame.class_name().unwrap_or_default();
     let call_type = frame.call_type().unwrap_or_default();
-    let mut rendered = format!(
-        "#{index} {}({}): {class}{call_type}{}(",
-        frame.file(),
-        frame.line(),
-        frame.function()
-    );
+    let location = match frame.file() {
+        "" => "[internal function]".to_string(),
+        file => format!("{file}({})", frame.line()),
+    };
+    let mut rendered = format!("#{index} {location}: {class}{call_type}{}(", frame.function());
     if options & DEBUG_BACKTRACE_IGNORE_ARGS == 0 {
         append_rendered_arguments(&mut rendered, frame.arguments(), context, values)?;
     }

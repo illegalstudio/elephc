@@ -21,11 +21,14 @@ mod getdate;
 mod gmdate;
 mod gmmktime;
 mod header;
+mod header_remove;
+mod headers_list;
 mod hrtime;
 mod http_response_code;
 mod localtime;
 mod microtime;
 mod mktime;
+mod response_arguments;
 mod sleep;
 mod strtotime;
 mod time;
@@ -39,12 +42,11 @@ pub(in crate::interpreter) use date_default_timezone_set::*;
 pub(in crate::interpreter) use getdate::*;
 pub(in crate::interpreter) use gmdate::*;
 pub(in crate::interpreter) use gmmktime::*;
-pub(in crate::interpreter) use header::*;
 pub(in crate::interpreter) use hrtime::*;
-pub(in crate::interpreter) use http_response_code::*;
 pub(in crate::interpreter) use localtime::*;
 pub(in crate::interpreter) use microtime::*;
 pub(in crate::interpreter) use mktime::*;
+pub(in crate::interpreter) use response_arguments::*;
 pub(in crate::interpreter) use sleep::*;
 pub(in crate::interpreter) use strtotime::*;
 pub(in crate::interpreter) use time::*;
@@ -69,9 +71,7 @@ pub(in crate::interpreter) fn eval_builtin_time_call(
         "getdate" => eval_builtin_getdate(args, context, scope, values),
         "gmmktime" => eval_builtin_gmmktime(args, context, scope, values),
         "mktime" => eval_builtin_mktime(args, context, scope, values),
-        "header" => eval_builtin_header(args, context, scope, values),
         "hrtime" => eval_builtin_hrtime(args, context, scope, values),
-        "http_response_code" => eval_builtin_http_response_code(args, context, scope, values),
         "localtime" => eval_builtin_localtime(args, context, scope, values),
         "microtime" => eval_builtin_microtime(args, context, scope, values),
         "sleep" => eval_builtin_sleep(args, context, scope, values),
@@ -135,22 +135,9 @@ pub(in crate::interpreter) fn eval_time_values_result(
             };
             eval_mktime_result("mktime", *hour, *minute, *second, *month, *day, *year, context, values)
         }
-        "header" => match evaluated_args {
-            [line] => eval_header_result(*line, None, None, context, values),
-            [line, replace] => eval_header_result(*line, Some(*replace), None, context, values),
-            [line, replace, response_code] => {
-                eval_header_result(*line, Some(*replace), Some(*response_code), context, values)
-            }
-            _ => Err(EvalStatus::RuntimeFatal),
-        },
         "hrtime" => match evaluated_args {
             [] => eval_hrtime_result(None, values),
             [as_number] => eval_hrtime_result(Some(*as_number), values),
-            _ => Err(EvalStatus::RuntimeFatal),
-        },
-        "http_response_code" => match evaluated_args {
-            [] => eval_http_response_code_result(None, context, values),
-            [response_code] => eval_http_response_code_result(Some(*response_code), context, values),
             _ => Err(EvalStatus::RuntimeFatal),
         },
         "localtime" => match evaluated_args {

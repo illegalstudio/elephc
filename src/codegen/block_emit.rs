@@ -287,7 +287,9 @@ pub(super) fn emit_module(
         let sg_type = crate::superglobals::superglobal_type();
         let sg_size = sg_type.codegen_repr().stack_size().max(8);
         for name in crate::superglobals::SUPERGLOBALS {
-            data.add_comm(crate::names::ir_global_symbol(name), sg_size);
+            // A boxed one also keeps the word that marks a published reference.
+            let size = if crate::superglobals::is_boxed_superglobal(name) { 16 } else { sg_size };
+            data.add_comm(crate::names::ir_global_symbol(name), size);
         }
     }
     // A folded candidate keeps its EIR function — so a caller still resolves its parameter types
@@ -1005,7 +1007,9 @@ fn emit_generator_callback(
     body_label: &str,
     param_types: &[PhpType],
 ) {
-    use crate::codegen::runtime::generators::coro::GEN_RETURN_VALUE_OFFSET;
+    use crate::codegen::runtime::generators::coro::{
+        GEN_FLAGS_OFFSET, GEN_FLAG_RETURNED, GEN_RETURN_VALUE_OFFSET,
+    };
     use crate::codegen::runtime::FIBER_START_ARGS_OFFSET;
     let target = emitter.target;
     let n = param_types.len();
@@ -1088,6 +1092,9 @@ fn emit_generator_callback(
             emitter.instruction(                                                // park the body return value for getReturn()
                 &format!("str x0, [x19, #{}]", GEN_RETURN_VALUE_OFFSET)
             );
+            emitter.instruction(&format!("ldr x9, [x19, #{}]", GEN_FLAGS_OFFSET)); // x9 = generator flags
+            emitter.instruction(&format!("orr x9, x9, #{}", GEN_FLAG_RETURNED)); // getReturn() now has a value
+            emitter.instruction(&format!("str x9, [x19, #{}]", GEN_FLAGS_OFFSET)); // publish the generator's flags
             emitter.instruction("mov x0, #0");                                  // hand the fiber transfer value a null so it does not alias the return
         }
         Arch::X86_64 => {
@@ -1095,6 +1102,7 @@ fn emit_generator_callback(
                 "mov QWORD PTR [r12 + {}], rax",
                 GEN_RETURN_VALUE_OFFSET
             ));
+            emitter.instruction(&format!("or QWORD PTR [r12 + {}], {}", GEN_FLAGS_OFFSET, GEN_FLAG_RETURNED)); // getReturn() now has a value
             emitter.instruction("xor eax, eax");                                // hand the fiber transfer value a null so it does not alias the return
         }
     }

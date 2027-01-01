@@ -145,7 +145,7 @@ var_dump([10, 20]);
 var_dump(["x" => true]);
 var_dump(1, "m", [2]);
 $call = call_user_func("var_dump", 3.5, false);
-$spread = call_user_func_array("var_dump", ["value" => "z", "values" => true]);
+$spread = call_user_func_array("var_dump", ["z", true]);
 echo ($call === null ? "call-null" : "bad") . ":" . ($spread === null ? "spread-null" : "bad") . ":";
 return function_exists("var_dump");"#,
     )

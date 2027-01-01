@@ -489,6 +489,10 @@ impl Checker {
                     {
                         return Ok(());
                     }
+                    // A superglobal has no slot of its own and takes the same rewrite.
+                    ExprKind::Variable(name) if crate::superglobals::is_superglobal(name) => {
+                        return Ok(());
+                    }
                     ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. } => {
                         return Ok(());
                     }

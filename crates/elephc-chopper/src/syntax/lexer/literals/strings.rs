@@ -493,7 +493,7 @@ pub(crate) fn scan_heredoc(
 /// A non-blank line indented by fewer than `indent` whitespace characters is a PHP
 /// "Invalid body indentation level" error. Blank lines keep whatever they had (after
 /// removing up to `indent` leading whitespace). `\r` line endings are preserved.
-fn strip_heredoc_indentation(
+pub fn strip_heredoc_indentation(
     content: &str,
     indent: usize,
     is_nowdoc: bool,

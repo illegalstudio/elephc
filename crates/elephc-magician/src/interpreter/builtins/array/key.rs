@@ -28,7 +28,9 @@ pub(in crate::interpreter) fn eval_key_declared_call(
         return Err(EvalStatus::RuntimeFatal);
     };
     let array = eval_expr(array, context, scope, values)?;
-    eval_key_result(array, context, values)
+    let result = eval_key_result(array, context, values);
+    release_expr_result(array, context, values)?;
+    result
 }
 
 /// Dispatches evaluated-argument eval calls for the `key` array builtin.

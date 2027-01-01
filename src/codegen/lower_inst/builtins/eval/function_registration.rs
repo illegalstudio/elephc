@@ -44,6 +44,33 @@ pub(super) fn class_static_method_visibility_bridge_supported(
         })
 }
 
+/// Tells the eval context where the program declares a callable it just registered, so that a
+/// refused argument names that line as PHP does. Callables without a source file are skipped.
+pub(super) fn register_eval_native_declaration(
+    ctx: &mut FunctionContext<'_>,
+    context_source: EvalContextSource,
+    name_label: &str,
+    name_len: usize,
+    name: &str,
+    is_static: bool,
+) {
+    let key = name.trim_start_matches('\\').to_ascii_lowercase();
+    let Some((file, line)) = ctx.module.declaration_sites.get(&key).cloned() else {
+        return;
+    };
+    let (file_label, file_len) = ctx.data.add_string(file.as_bytes());
+    let line_and_flags = u64::from(line) | (u64::from(is_static) << 63);
+    load_eval_context_source_to_arg(ctx, context_source, 0);
+    let target = ctx.emitter.target;
+    abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 1), name_label);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), name_len as i64);
+    abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 3), &file_label);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 4), file_len as i64);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 5), line_and_flags as i64);
+    let symbol = target.extern_symbol("__elephc_eval_register_native_declaration");
+    abi::emit_call_label(ctx.emitter, &symbol);
+}
+
 /// Emits one native-function registration call into the just-created eval context.
 pub(super) fn register_eval_native_function(
     ctx: &mut FunctionContext<'_>,
@@ -110,6 +137,11 @@ pub(super) fn register_eval_native_function(
         .target
         .extern_symbol("__elephc_eval_register_native_function");
     abi::emit_call_label(ctx.emitter, &symbol);
+    if !registration.runtime_builtin && !registration.is_internal {
+        register_eval_native_declaration(
+            ctx, context_source, &name_label, name_len, &registration.name, false,
+        );
+    }
     register_eval_native_function_bridge_support(
         ctx,
         context_source,

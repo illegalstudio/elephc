@@ -28,11 +28,11 @@ pub(in crate::interpreter) fn eval_iterator_count_declared_call(
 /// Dispatches evaluated-argument eval calls for the `iterator_count` array builtin.
 pub(in crate::interpreter) fn eval_iterator_count_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    _context: &mut ElephcEvalContext,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let [iterator] = evaluated_args else { return Err(EvalStatus::RuntimeFatal); };
-    eval_iterator_count_result(*iterator, values)
+    eval_iterator_count_result(*iterator, context, values)
 }
 
 /// Evaluates PHP `iterator_count()` for eval-supported array iterator inputs.
@@ -46,14 +46,23 @@ pub(in crate::interpreter) fn eval_builtin_iterator_count(
         return Err(EvalStatus::RuntimeFatal);
     };
     let iterator = eval_expr(iterator, context, scope, values)?;
-    eval_iterator_count_result(iterator, values)
+    eval_iterator_count_result(iterator, context, values)
 }
 
 /// Returns the element count for eval-supported array iterator inputs.
 pub(in crate::interpreter) fn eval_iterator_count_result(
     iterator: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    if values.type_tag(iterator)? == EVAL_TAG_OBJECT {
+        let mut count = 0_i64;
+        super::traversable::eval_each_traversable(iterator, context, values, |_, _, _| {
+            count += 1;
+            Ok(())
+        })?;
+        return values.int(count);
+    }
     if !matches!(values.type_tag(iterator)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
         return Err(EvalStatus::RuntimeFatal);
     }

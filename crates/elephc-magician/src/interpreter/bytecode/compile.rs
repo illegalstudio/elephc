@@ -78,6 +78,8 @@ struct Compiler<'a> {
     next_defined: usize,
     /// Per entry of `defined_names`, whether `define_program_functions` already defined it.
     hoisted: Vec<bool>,
+    /// Line reported at the current instruction, in source order.
+    line: i64,
 }
 
 impl<'a> Compiler<'a> {
@@ -86,6 +88,7 @@ impl<'a> Compiler<'a> {
         params: &[String],
         defined: &[Arc<CompiledBody>],
         shapes: &'a HashMap<String, usize>,
+        line: i64,
     ) -> Result<Self, CompileGap> {
         if defined.len() > u16::MAX as usize {
             return Err(CompileGap::new("TooManyFunctions"));
@@ -109,6 +112,7 @@ impl<'a> Compiler<'a> {
             defined_names: defined.iter().map(|body| body.name.clone()).collect(),
             next_defined: 0,
             hoisted: vec![false; defined.len()],
+            line,
         })
     }
 
@@ -144,6 +148,26 @@ impl<'a> Compiler<'a> {
         }
         self.ops.push(op);
         Ok(())
+    }
+
+    /// Emits a line change.
+    fn set_line(&mut self, line: i64) -> Result<(), CompileGap> {
+        let encoded = u32::try_from(line).map_err(|_| CompileGap::new("Line"))?;
+        self.line = line;
+        self.emit(Op::Line(encoded))
+    }
+
+    /// Compiles code that reports `line`, then returns to the enclosing line unless `keep`.
+    fn at_line(
+        &mut self,
+        line: i64,
+        keep: bool,
+        compile: impl FnOnce(&mut Self) -> Result<(), CompileGap>,
+    ) -> Result<(), CompileGap> {
+        let enclosing = self.line;
+        self.set_line(line)?;
+        compile(self)?;
+        if keep { Ok(()) } else { self.set_line(enclosing) }
     }
 
     /// Returns the instruction index a jump can target.
@@ -244,6 +268,10 @@ impl<'a> Compiler<'a> {
     /// Compiles a statement list in source order.
     fn compile_stmts(&mut self, stmts: &[EvalStmt]) -> Result<(), CompileGap> {
         for stmt in stmts {
+            if let EvalStmt::Line(line) = stmt {
+                self.set_line(*line)?;
+                continue;
+            }
             self.emit(Op::StatementBoundary)?;
             self.compile_stmt(stmt)?;
         }
@@ -253,8 +281,12 @@ impl<'a> Compiler<'a> {
     /// Compiles one statement or names the variant the slice does not run.
     fn compile_stmt(&mut self, stmt: &EvalStmt) -> Result<(), CompileGap> {
         match stmt {
+            EvalStmt::Line(line) => self.set_line(*line),
+            EvalStmt::Generator(_) => Err(CompileGap::new("Generator")),
             EvalStmt::Break => self.emit_break(),
             EvalStmt::Continue => self.emit_continue(),
+            EvalStmt::BreakLevels(_) => Err(CompileGap::new("BreakLevels")),
+            EvalStmt::ContinueLevels(_) => Err(CompileGap::new("ContinueLevels")),
             EvalStmt::DoWhile { body, condition } => {
                 let start = self.here();
                 self.loops.push(OpenLoop::default());
@@ -342,12 +374,18 @@ impl<'a> Compiler<'a> {
             EvalStmt::TypedVar { .. } => Err(CompileGap::new("TypedVar")),
             EvalStmt::ArrayAppendVar { .. } => Err(CompileGap::new("ArrayAppendVar")),
             EvalStmt::ArraySetVar { .. } => Err(CompileGap::new("ArraySetVar")),
+            EvalStmt::StoreElementResult { .. } => Err(CompileGap::new("StoreElementResult")),
+            EvalStmt::ElementUpdateRead { .. } => Err(CompileGap::new("ElementUpdateRead")),
             EvalStmt::DimensionWrite { .. } => Err(CompileGap::new("DimensionWrite")),
             EvalStmt::ClassDecl(_) => Err(CompileGap::new("ClassDecl")),
             EvalStmt::EnumDecl(_) => Err(CompileGap::new("EnumDecl")),
             EvalStmt::InterfaceDecl(_) => Err(CompileGap::new("InterfaceDecl")),
             EvalStmt::TraitDecl(_) => Err(CompileGap::new("TraitDecl")),
             EvalStmt::Foreach { .. } => Err(CompileGap::new("Foreach")),
+            EvalStmt::ForeachReference { .. } => Err(CompileGap::new("ForeachReference")),
+            EvalStmt::BindGlobal { .. } => Err(CompileGap::new("BindGlobal")),
+            EvalStmt::UnsetGlobal { .. } => Err(CompileGap::new("UnsetGlobal")),
+            EvalStmt::BindLocalReference { .. } => Err(CompileGap::new("BindLocalReference")),
             EvalStmt::Goto(_) => Err(CompileGap::new("Goto")),
             EvalStmt::Label(_) => Err(CompileGap::new("Label")),
             EvalStmt::Global { .. } => Err(CompileGap::new("Global")),
@@ -397,6 +435,9 @@ impl<'a> Compiler<'a> {
 
     /// Compiles an expression whose value is discarded, without retaining an assignment.
     fn compile_discarded(&mut self, expr: &EvalExpr) -> Result<(), CompileGap> {
+        if let EvalExpr::AtLine { line, keep, value } = expr {
+            return self.at_line(*line, *keep, |compiler| compiler.compile_discarded(value));
+        }
         if let EvalExpr::Call { name, args } = expr {
             let index = u16::try_from(self.calls.len()).map_err(|_| CompileGap::new("TooManyCalls"))?;
             self.compile_call(name, args)?;
@@ -414,6 +455,9 @@ impl<'a> Compiler<'a> {
     /// Compiles an expression that leaves one value on the stack.
     fn compile_expr(&mut self, expr: &EvalExpr) -> Result<(), CompileGap> {
         match expr {
+            EvalExpr::AtLine { line, keep, value } => {
+                self.at_line(*line, *keep, |compiler| compiler.compile_expr(value))
+            }
             EvalExpr::Call { name, args } => self.compile_call(name, args),
             EvalExpr::Cast { target, expr } => {
                 self.compile_expr(expr)?;
@@ -423,6 +467,7 @@ impl<'a> Compiler<'a> {
                     EvalCastType::Float => self.emit(Op::CastFloat),
                     EvalCastType::String => self.emit(Op::CastString),
                     EvalCastType::Bool => self.emit(Op::CastBool),
+                    EvalCastType::Object => Err(CompileGap::new("CastObject")),
                 }
             }
             EvalExpr::Const(constant) => match constant {
@@ -476,6 +521,8 @@ impl<'a> Compiler<'a> {
             }
             EvalExpr::Binary { op, left, right } => self.compile_binary(*op, left, right),
             EvalExpr::DeferredDefaultError(_) => Err(CompileGap::new("DeferredDefaultError")),
+            EvalExpr::Yield { .. } => Err(CompileGap::new("Yield")),
+            EvalExpr::YieldFrom(_) => Err(CompileGap::new("YieldFrom")),
             EvalExpr::Array(_) => Err(CompileGap::new("Array")),
             EvalExpr::ArrayGet { .. } => Err(CompileGap::new("ArrayGet")),
             EvalExpr::ConstFetch(_) => Err(CompileGap::new("ConstFetch")),
@@ -517,6 +564,14 @@ impl<'a> Compiler<'a> {
             EvalExpr::ClassConstantFetch { .. } => Err(CompileGap::new("ClassConstantFetch")),
             EvalExpr::ClassNameFetch { .. } => Err(CompileGap::new("ClassNameFetch")),
             EvalExpr::NullCoalesce { .. } => Err(CompileGap::new("NullCoalesce")),
+            EvalExpr::Sequence { .. } => Err(CompileGap::new("Sequence")),
+            EvalExpr::Global(_) => Err(CompileGap::new("Global")),
+            EvalExpr::GlobalsArray => Err(CompileGap::new("GlobalsArray")),
+            EvalExpr::ReferenceOf(_) => Err(CompileGap::new("ReferenceOf")),
+            EvalExpr::ReferenceCell(_) => Err(CompileGap::new("ReferenceCell")),
+            EvalExpr::ListElement { .. } => Err(CompileGap::new("ListElement")),
+            EvalExpr::OverloadedContainer { .. } => Err(CompileGap::new("OverloadedContainer")),
+            EvalExpr::AssignedValue { .. } => Err(CompileGap::new("AssignedValue")),
             EvalExpr::NullsafePropertyGet { .. } => Err(CompileGap::new("NullsafePropertyGet")),
             EvalExpr::NullsafeDynamicPropertyGet { .. } => Err(CompileGap::new("NullsafeDynamicPropertyGet")),
             EvalExpr::PropertyGet { .. } => Err(CompileGap::new("PropertyGet")),
@@ -546,7 +601,10 @@ impl<'a> Compiler<'a> {
         let guard = self.ops.len();
         self.emit(Op::PrepareCall(index, 0))?;
         for arg in args {
-            self.compile_expr(arg.value())?;
+            match arg.line() {
+                Some(line) => self.at_line(line, false, |compiler| compiler.compile_expr(arg.value()))?,
+                None => self.compile_expr(arg.value())?,
+            }
         }
         self.emit(Op::Call(argc))?;
         self.patch(guard, self.here());
@@ -765,7 +823,9 @@ fn compile_body(
     source_location: Option<EvalSourceLocation>,
     source_body: Vec<EvalStmt>,
 ) -> Result<Arc<CompiledBody>, CompileGap> {
-    let mut compiler = Compiler::new(params, defined, shapes)?;
+    let mut compiler = Compiler::new(
+        params, defined, shapes, source_location.map_or(1, |location| location.start_line()),
+    )?;
     compiler.compile_stmts(statements)?;
     compiler.finish(name, params, fast, defined.to_vec(), source_body, source_location)
 }
@@ -790,7 +850,7 @@ pub(in crate::interpreter) fn compile_program(program: &EvalProgram) -> Result<A
     for key in &top {
         defined.push(compile_key(key, &decls, &shapes, &mut memo)?);
     }
-    let mut compiler = Compiler::new(&[], &defined, &shapes)?;
+    let mut compiler = Compiler::new(&[], &defined, &shapes, 1)?;
     compiler.define_program_functions(program.statements())?;
     compiler.compile_stmts(program.statements())?;
     let main = compiler.finish("", &[], false, defined, Vec::new(), None)?;

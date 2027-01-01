@@ -1,7 +1,8 @@
 //! Purpose:
 //! Collects the PHP variable names that any function-like body in a program declares with
 //! `global`, so the checker and EIR lowering answer "does program storage back this name?" from
-//! ONE walk instead of two that can drift.
+//! ONE walk instead of two that can drift. The same walk lists every variable a body names,
+//! for bodies that call `eval()`.
 //!
 //! Called from:
 //! - `crate::types::checker::driver::check_types_impl` (once per check, before the first walk)
@@ -49,6 +50,11 @@ struct GlobalScan {
     names: HashSet<String>,
     writes: HashSet<String>,
     dynamic_key: Option<Span>,
+    variables: HashSet<String>,
+    eval_may_bind_references: bool,
+    calls_eval: bool,
+    /// Set to stay in one variable scope instead of entering nested function-like bodies.
+    own_scope_only: bool,
 }
 
 /// Collects the PHP variable names that any function-like body in `statements` declares `global`.
@@ -82,6 +88,66 @@ pub(crate) fn find_dynamic_globals_key(statements: &[Stmt]) -> Option<Span> {
     scan.dynamic_key
 }
 
+/// Returns every variable of this scope when its own `statements` hold an `eval()` that may bind
+/// references, and nothing otherwise. Nested functions, methods and closures have their own.
+///
+/// Such a fragment can alias any of them, including one the body only reaches later, so lowering
+/// gives them all a reference cell and constant propagation keeps no fact about them.
+pub(crate) fn eval_exposed_variables(statements: &[Stmt]) -> HashSet<String> {
+    let mut scan = GlobalScan { own_scope_only: true, ..GlobalScan::default() };
+    collect_in_body(statements, &mut scan);
+    if scan.eval_may_bind_references {
+        scan.variables
+    } else {
+        HashSet::new()
+    }
+}
+
+/// Returns whether these statements call `eval()` in their own scope, which can give a variable
+/// of that scope a value of any type.
+pub(crate) fn own_scope_calls_eval(statements: &[Stmt]) -> bool {
+    let mut scan = GlobalScan { own_scope_only: true, ..GlobalScan::default() };
+    collect_in_body(statements, &mut scan);
+    scan.calls_eval
+}
+
+/// Returns whether an `eval()` of this source may create a reference.
+///
+/// Only a literal source can be ruled out, when its sole ampersands spell `&&`.
+pub(crate) fn eval_source_may_bind_references(literal: Option<&str>) -> bool {
+    literal.is_none_or(|source| source.replace("&&", "").contains('&'))
+}
+
+/// Records the variables a statement binds by name rather than through an expression.
+fn collect_bound_variables(stmt: &Stmt, variables: &mut HashSet<String>) {
+    match &stmt.kind {
+        StmtKind::Global { vars } | StmtKind::ListUnpack { vars, .. } => {
+            variables.extend(vars.iter().cloned());
+        }
+        StmtKind::Assign { name, .. }
+        | StmtKind::TypedAssign { name, .. }
+        | StmtKind::StaticVar { name, .. } => {
+            variables.insert(name.clone());
+        }
+        StmtKind::RefAssign { target, .. } => {
+            variables.insert(target.clone());
+        }
+        StmtKind::ArrayAssign { array, .. } | StmtKind::ArrayPush { array, .. } => {
+            variables.insert(array.clone());
+        }
+        StmtKind::Foreach {
+            key_var, value_var, ..
+        } => {
+            variables.extend(key_var.iter().cloned());
+            variables.insert(value_var.clone());
+        }
+        StmtKind::Try { catches, .. } => {
+            variables.extend(catches.iter().filter_map(|catch| catch.variable.clone()));
+        }
+        _ => {}
+    }
+}
+
 /// Recursively scans statement bodies for `global` declarations.
 fn collect_in_body(statements: &[Stmt], scan: &mut GlobalScan) {
     for stmt in statements {
@@ -94,6 +160,19 @@ fn collect_in_body(statements: &[Stmt], scan: &mut GlobalScan) {
 /// Exhaustive on `StmtKind`: a new statement that can carry a body or an expression has to be
 /// classified here rather than defaulting to "declares nothing".
 fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
+    collect_bound_variables(stmt, &mut scan.variables);
+    if scan.own_scope_only
+        && matches!(
+            stmt.kind,
+            StmtKind::FunctionDecl { .. }
+                | StmtKind::ClassDecl { .. }
+                | StmtKind::InterfaceDecl { .. }
+                | StmtKind::TraitDecl { .. }
+                | StmtKind::EnumDecl { .. }
+        )
+    {
+        return;
+    }
     match &stmt.kind {
         StmtKind::Global { vars } => {
             scan.names.extend(vars.iter().cloned());
@@ -328,6 +407,19 @@ fn globals_root_name(expr: &Expr) -> Option<&str> {
 /// anywhere inside an expression is still found. Exhaustive on `ExprKind` for the same reason
 /// `collect_in_stmt` is exhaustive on `StmtKind`.
 fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
+    if let ExprKind::FunctionCall { name, args } = &expr.kind {
+        if crate::names::php_symbol_key(name.as_str().trim_start_matches('\\')) == "eval" {
+            let literal = match args.first().map(|arg| &arg.kind) {
+                Some(ExprKind::StringLiteral(source)) => Some(source.as_str()),
+                _ => None,
+            };
+            scan.calls_eval = true;
+            scan.eval_may_bind_references |= eval_source_may_bind_references(literal);
+        }
+    }
+    if let ExprKind::Variable(name) = &expr.kind {
+        scan.variables.insert(name.clone());
+    }
     match &expr.kind {
         ExprKind::Runtime(runtime) => {
             for value in runtime.exprs() {
@@ -341,6 +433,9 @@ fn collect_in_expr(expr: &Expr, scan: &mut GlobalScan) {
             for arg in args {
                 collect_in_expr(arg, scan);
             }
+        }
+        ExprKind::Closure { captures, .. } if scan.own_scope_only => {
+            scan.variables.extend(captures.iter().cloned());
         }
         ExprKind::Closure { params, body, .. } => {
             for (_, _, default, _) in params {

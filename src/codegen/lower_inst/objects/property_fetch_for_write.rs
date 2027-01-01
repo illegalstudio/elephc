@@ -136,7 +136,13 @@ fn emit_recreate_removed_untyped_property_for_write(
     let initialized_label = ctx.next_label("untyped_prop_write_present");
     let marker_reg = abi::secondary_scratch_reg(ctx.emitter);
     let sentinel_reg = abi::tertiary_scratch_reg(ctx.emitter);
-    abi::emit_load_from_address(ctx.emitter, marker_reg, object_reg, slot.offset + 8);
+    if slot.is_reference {
+        // The marker of a reference slot is the low word of its cell.
+        abi::emit_load_from_address(ctx.emitter, marker_reg, object_reg, slot.offset);
+        abi::emit_load_from_address(ctx.emitter, marker_reg, marker_reg, 0);
+    } else {
+        abi::emit_load_from_address(ctx.emitter, marker_reg, object_reg, slot.offset + 8);
+    }
     abi::emit_load_int_immediate(
         ctx.emitter,
         sentinel_reg,
@@ -158,16 +164,23 @@ fn emit_recreate_removed_untyped_property_for_write(
     }
     emit_boxed_null(ctx);
     ctx.load_value_to_reg(object, object_reg)?;
-    abi::emit_store_to_address(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        object_reg,
-        slot.offset,
-    );
-    // PHP's write fetch RECREATES the removed property as null, so the removed-state marker is
-    // cleared too: a later read answers null without the undefined-property warning, and
-    // `print_r()`/`get_object_vars()` list the property again.
-    abi::emit_store_zero_to_address(ctx.emitter, object_reg, slot.offset + 8);
+    if slot.is_reference {
+        // The new null goes into the cell, over the marker.
+        let cell_reg = abi::secondary_scratch_reg(ctx.emitter);
+        abi::emit_load_from_address(ctx.emitter, cell_reg, object_reg, slot.offset);
+        abi::emit_store_to_address(ctx.emitter, abi::int_result_reg(ctx.emitter), cell_reg, 0);
+    } else {
+        abi::emit_store_to_address(
+            ctx.emitter,
+            abi::int_result_reg(ctx.emitter),
+            object_reg,
+            slot.offset,
+        );
+        // PHP's write fetch RECREATES the removed property as null, so the removed-state marker is
+        // cleared too: a later read answers null without the undefined-property warning, and
+        // `print_r()`/`get_object_vars()` list the property again.
+        abi::emit_store_zero_to_address(ctx.emitter, object_reg, slot.offset + 8);
+    }
     ctx.emitter.label(&initialized_label);
     Ok(())
 }

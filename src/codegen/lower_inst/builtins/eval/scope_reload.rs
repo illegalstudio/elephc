@@ -138,6 +138,9 @@ fn store_mixed_scope_cell_to_ref_cell(
         }
     }
     abi::emit_pop_reg(ctx.emitter, incoming);
+    if payload_ty.codegen_repr() == PhpType::Mixed {
+        rebind_eval_ref_cell(ctx, local, pending_throw, &rejected)?;
+    }
     scope_reload_checks::guard_heap_replacement(
         ctx,
         payload_ty,
@@ -200,6 +203,79 @@ fn store_mixed_scope_cell_to_ref_cell(
     Ok(())
 }
 
+/// Branches to `ordinary` unless the Mixed cell in `value` is a persistent PHP reference wrapper.
+pub(super) fn branch_unless_reference_wrapper(
+    ctx: &mut FunctionContext<'_>, value: &str, ordinary: &str,
+) {
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    for (offset, expected) in [(0, 7), (16, 1)] {
+        abi::emit_load_from_address(ctx.emitter, scratch, value, offset);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("cmp {scratch}, #{expected}")); // only a persistent reference wrapper carries this word
+                ctx.emitter.instruction(&format!("b.ne {ordinary}"));           // ordinary values are not references
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction(&format!("cmp {scratch}, {expected}")); // only a persistent reference wrapper carries this word
+                ctx.emitter.instruction(&format!("jne {ordinary}"));            // ordinary values are not references
+            }
+        }
+    }
+}
+
+/// Writes the boxed result through a global that eval() made a reference, then jumps to `done`.
+/// Falls through with the result untouched when the symbol holds an ordinary value.
+pub(crate) fn emit_store_through_global_reference(
+    ctx: &mut FunctionContext<'_>, symbol: &str, done: &str,
+) {
+    let ordinary = ctx.next_label("global_store_no_reference");
+    let result = abi::int_result_reg(ctx.emitter);
+    let cell = abi::symbol_scratch_reg(ctx.emitter);
+    abi::emit_load_symbol_to_reg(ctx.emitter, cell, symbol, 0);
+    abi::emit_branch_if_zero_wide(ctx.emitter, cell, &ordinary);
+    branch_unless_reference_wrapper(ctx, cell, &ordinary);
+    // -- convert the value as every typed property sharing the reference declares --
+    let target = ctx.emitter.target;
+    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 1), result);
+    abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(target, 0), symbol);
+    let strict = i64::from(ctx.strict_store);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(target, 2), strict);
+    abi::emit_call_label(ctx.emitter, "__rt_reference_eval_write");
+    abi::emit_load_symbol_to_reg(ctx.emitter, cell, symbol, 0);
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    abi::emit_load_from_address(ctx.emitter, scratch, cell, 8);
+    abi::emit_store_to_address(ctx.emitter, result, cell, 8);
+    abi::emit_reg_move(ctx.emitter, result, scratch);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    abi::emit_jump(ctx.emitter, done);
+    ctx.emitter.label(&ordinary);
+}
+
+/// Points a variable's cell at the reference eval() bound it to, as `$a = &$b` does, when the
+/// incoming scope value is another PHP reference wrapper. Falls through for ordinary values.
+fn rebind_eval_ref_cell(
+    ctx: &mut FunctionContext<'_>,
+    local: &EvalSyncLocal,
+    pending_throw: Option<usize>,
+    done: &str,
+) -> Result<()> {
+    let ordinary = ctx.next_label("eval_ref_cell_reload_value");
+    let incoming = abi::int_result_reg(ctx.emitter);
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    branch_unless_reference_wrapper(ctx, incoming, &ordinary);
+    abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    let offset = ctx.local_offset(local.slot)?;
+    let cell = abi::symbol_scratch_reg(ctx.emitter);
+    abi::load_at_offset(ctx.emitter, cell, offset);
+    abi::emit_load_from_address(ctx.emitter, scratch, cell, 0);
+    abi::emit_store_to_address(ctx.emitter, incoming, cell, 0);
+    abi::emit_reg_move(ctx.emitter, incoming, scratch);
+    retire_eval_replacement_owner(ctx.emitter, &PhpType::Mixed, pending_throw);
+    abi::emit_jump(ctx.emitter, done);
+    ctx.emitter.label(&ordinary);
+    Ok(())
+}
+
 /// Preserves null and applies the integer reload policy before storing a nullable scalar.
 /// Foreign heap tags must never enter the two-word nullable-integer representation.
 fn emit_nullable_int_reload(ctx: &mut FunctionContext<'_>) {
@@ -238,7 +314,13 @@ pub(super) fn store_mixed_scope_cell_to_global(
     let ty = global.ty.codegen_repr();
     ctx.data.add_comm(symbol.clone(), ty.stack_size().max(8));
     let rejected = ctx.next_label("eval_global_reload_rejected");
-    scope_reload_checks::guard_heap_replacement(ctx, &ty, &global.name, pending_throw, &rejected);
+    // A boxed superglobal still only holds an array, as its hash-typed form does.
+    let guarded = if ctx.module.web && crate::superglobals::is_boxed_superglobal(&global.name) {
+        crate::superglobals::superglobal_type()
+    } else {
+        ty.clone()
+    };
+    scope_reload_checks::guard_heap_replacement(ctx, &guarded, &global.name, pending_throw, &rejected);
     match &ty {
         PhpType::Mixed | PhpType::Union(_) => {
             abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);

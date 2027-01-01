@@ -165,6 +165,7 @@ pub(in crate::interpreter) fn eval_empty_arg(
     }
     if let EvalExpr::ArrayGet { array, index } = arg {
         let mut empty = false;
+        context.request_quiet_read();
         with_eval_void_operands(&[array.as_ref(), index.as_ref()], context, scope, values,
             |args, context, _, values| {
                 let array = args[0].borrowed();
@@ -172,6 +173,7 @@ pub(in crate::interpreter) fn eval_empty_arg(
                 if values.type_tag(array)? == EVAL_TAG_OBJECT {
                     empty = eval_array_access_empty_result(array, index, context, values)?;
                 } else {
+                    eval_report_float_key(index, values)?;
                     let value = values.array_get(array, index)?;
                     let answer = values.truthy(value).map(|truthy| !truthy);
                     let released = eval_release_value(context, values, value);
@@ -182,6 +184,7 @@ pub(in crate::interpreter) fn eval_empty_arg(
             })?;
         return Ok(empty);
     }
+    if matches!(arg, EvalExpr::Global(_)) { context.request_quiet_read(); }
     eval_condition(arg, context, scope, values).map(|truthy| !truthy)
 }
 

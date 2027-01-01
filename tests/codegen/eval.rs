@@ -16050,8 +16050,8 @@ echo $box->id();');
 "#,
     );
     assert!(
-        err.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {err}"
+        err.contains("Fatal error: Uncaught TypeError: "),
+        "stderr did not contain PHP's uncaught error: {err}"
     );
 
     let err = compile_and_run_expect_failure(
@@ -16079,8 +16079,8 @@ $child->make();');
 "#,
     );
     assert!(
-        err.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {err}"
+        err.contains("Fatal error: Uncaught TypeError: EvalReturnStaticRuntimeBase::make(): Return value must be of type EvalReturnStaticRuntimeChild, EvalReturnStaticRuntimeBase returned in "),
+        "stderr did not contain PHP's uncaught error: {err}"
     );
 
     let err = compile_and_run_expect_failure(
@@ -16093,8 +16093,8 @@ $box->id();');
 "#,
     );
     assert!(
-        err.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {err}"
+        err.contains("Fatal error: Uncaught TypeError: EvalReturnImplicitBad::id(): Return value must be of type ?int, none returned in "),
+        "stderr did not contain PHP's uncaught error: {err}"
     );
 }
 
@@ -25988,11 +25988,10 @@ echo $typed->getValue($object);
         "program unexpectedly succeeded: stdout={:?}",
         out.stdout
     );
-    assert_eq!(
-        out.stdout,
-        "Ada:\nFatal error: Uncaught Error: Typed property \
-EvalAotReflectUninitializedGetTarget::$typed must not be accessed before initialization\nStack trace:\n#0 {main}\n"
-    );
+    let report = "Ada:\nFatal error: Uncaught Error: Typed property \
+EvalAotReflectUninitializedGetTarget::$typed must not be accessed before initialization in ";
+    assert!(out.stdout.starts_with(report), "{}", out.stdout);
+    assert!(out.stdout.ends_with("(7) : eval()'d code on line 4\n"), "{}", out.stdout);
     assert_eq!(out.stderr, "");
 }
 
@@ -30008,8 +30007,8 @@ echo eval('$box = new EvalDynamicNewNoCtorArgs(99); return $box->x;');
 fn test_eval_dynamic_new_missing_class_fails() {
     let err = compile_and_run_expect_failure("<?php eval('new EvalDynamicNewMissingClass();');");
     assert!(
-        err.contains("Fatal error: eval() runtime failed"),
-        "stderr did not contain eval runtime fatal diagnostic: {err}"
+        err.contains("Fatal error: Uncaught Error: Class \"EvalDynamicNewMissingClass\" not found in "),
+        "stderr did not contain PHP's uncaught error: {err}"
     );
 }
 
@@ -31274,10 +31273,9 @@ __ELEPHC_EVAL__ : '';
 eval($code);
 "#,
     );
-    assert_eq!(
-        strict,
-        "caught:f(): Argument #1 ($x) must be of type int, string given\n"
-    );
+    let message = "caught:f(): Argument #1 ($x) must be of type int, string given, called in ";
+    assert!(strict.starts_with(message), "{strict}");
+    assert!(strict.ends_with(" : eval()'d code on line 4\n"), "{strict}");
 }
 
 /// Verifies a saved eval function and closure run their bodies under the strict mode of the
@@ -31381,8 +31379,7 @@ __ELEPHC_EVAL__ : '';
 eval($code);
 "#,
     );
-    assert_eq!(
-        out,
-        "caught:EvalStrictAotMethodBox::read(): Argument #1 ($value) must be of type int, string given\n"
-    );
+    let message = "caught:EvalStrictAotMethodBox::read(): Argument #1 ($value) must be of type int, string given, called in ";
+    assert!(out.starts_with(message), "{out}");
+    assert!(out.ends_with(" : eval()'d code on line 3\n"), "{out}");
 }

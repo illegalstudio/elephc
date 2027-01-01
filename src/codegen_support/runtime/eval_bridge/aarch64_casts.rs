@@ -8,6 +8,11 @@
 //! - Mixed tag dispatch and raw heap ownership are preserved.
 
 use super::*;
+use crate::codegen_support::abi;
+use crate::codegen_support::runtime::fibers::{
+    FIBER_CALLABLE_WRAPPER_OFFSET, FIBER_EVALUATED_OFFSET, FIBER_STATE_NOT_STARTED,
+    FIBER_STATE_OFFSET,
+};
 
 /// Emits AArch64 value predicates, raw handles, and cast wrappers.
 pub(super) fn emit_aarch64_casts(emitter: &mut Emitter) {
@@ -190,6 +195,44 @@ pub(super) fn emit_aarch64_casts(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp]");                                  // restore frame pointer and return address
     emitter.instruction("add sp, sp, #16");                                     // release the object-handle wrapper frame
     emitter.instruction("ret");                                                 // return the PHP object handle to Rust
+
+    label_c_global(emitter, "__elephc_eval_value_fiber_evaluated");
+    emitter.instruction("sub sp, sp, #32");                                     // allocate a wrapper frame that also keeps the mark request
+    emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address across mixed_unbox
+    emitter.instruction("add x29, sp, #16");                                    // establish a stable wrapper frame pointer
+    emitter.instruction("str x1, [sp]");                                        // keep the mark request across mixed_unbox
+    emitter.instruction("bl __rt_mixed_unbox");                                 // unwrap nested Mixed cells to tag and object payload
+    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means PHP object
+    emitter.instruction("b.ne __elephc_eval_value_fiber_evaluated_zero");       // non-object values are never evaluated Fibers
+    emitter.instruction("ldr x9, [sp]");                                        // reload the mark request
+    emitter.instruction("cbz x9, __elephc_eval_value_fiber_evaluated_read");    // a query leaves the flag unchanged
+    emitter.instruction("mov x9, #1");                                          // normalize the flag stored on the Fiber
+    emitter.instruction(&format!("str x9, [x1, #{FIBER_EVALUATED_OFFSET}]"));   // mark this Fiber as built by eval()
+    emitter.label("__elephc_eval_value_fiber_evaluated_read");
+    emitter.instruction(&format!("ldr x0, [x1, #{FIBER_EVALUATED_OFFSET}]"));   // return the flag held by the live object
+    emitter.instruction("b __elephc_eval_value_fiber_evaluated_done");          // return the resolved flag
+    emitter.label("__elephc_eval_value_fiber_evaluated_zero");
+    emitter.instruction("mov x0, #0");                                          // report "not evaluated" for non-object values
+    emitter.label("__elephc_eval_value_fiber_evaluated_done");
+    emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #32");                                     // release the wrapper frame
+    emitter.instruction("ret");                                                 // return the flag to Rust
+
+    // A compiled Fiber that has not started binds a named `start()` through its invoker.
+    label_c_global(emitter, "__elephc_eval_value_fiber_named_start");
+    emitter.instruction("stp x29, x30, [sp, #-16]!");                           // save linkage across mixed_unbox
+    emitter.instruction("mov x29, sp");                                         // establish a stable wrapper frame pointer
+    emitter.instruction("bl __rt_mixed_unbox");                                 // unwrap nested Mixed cells to tag and object payload
+    emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means PHP object
+    emitter.instruction("b.ne __elephc_eval_value_fiber_named_start_done");     // non-objects have no wrapper to replace
+    emitter.instruction(&format!("ldr x9, [x1, #{FIBER_STATE_OFFSET}]"));       // load the Fiber state
+    emitter.instruction(&format!("cmp x9, #{FIBER_STATE_NOT_STARTED}"));        // a started Fiber keeps its wrapper
+    emitter.instruction("b.ne __elephc_eval_value_fiber_named_start_done");     // start() raises FiberError by itself
+    abi::emit_symbol_address(emitter, "x9", "__rt_fiber_named_start_wrapper");
+    emitter.instruction(&format!("str x9, [x1, #{FIBER_CALLABLE_WRAPPER_OFFSET}]")); // start() now hands over one container
+    emitter.label("__elephc_eval_value_fiber_named_start_done");
+    emitter.instruction("ldp x29, x30, [sp], #16");                             // restore linkage
+    emitter.instruction("ret");                                                 // return to Rust
 
     label_c_global(emitter, "__elephc_eval_value_cast_int");
     emitter.instruction("sub sp, sp, #16");                                     // allocate a wrapper frame while casting and boxing the value

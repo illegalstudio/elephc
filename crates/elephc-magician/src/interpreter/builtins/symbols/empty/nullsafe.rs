@@ -51,6 +51,7 @@ pub(super) fn evaluate(
 /// Finds only postfix receivers, keeping keys and arguments outside the chain's structure.
 fn receiver(expr: &EvalExpr) -> Option<(&EvalExpr, bool)> {
     match expr {
+        EvalExpr::AtLine { value, .. } => receiver(value),
         EvalExpr::NullsafePropertyGet { object, .. } | EvalExpr::NullsafeDynamicPropertyGet { object, .. }
         | EvalExpr::NullsafeMethodCall { object, .. } | EvalExpr::NullsafeDynamicMethodCall { object, .. } => Some((object, true)),
         EvalExpr::PropertyGet { object, .. } | EvalExpr::DynamicPropertyGet { object, .. }
@@ -71,8 +72,14 @@ fn evaluate_receiver(
     expr: &EvalExpr, context: &mut ElephcEvalContext, scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    if let EvalExpr::AtLine { line, value, .. } = expr {
+        let previous = diagnostic_site::set_line(*line);
+        let result = evaluate_receiver(value, context, scope, values);
+        diagnostic_site::set_line(previous);
+        return result;
+    }
     let Some((object, nullsafe)) = receiver(expr) else {
-        return eval_owned_expr(expr, context, scope, values).map(Some);
+        return eval_quiet_owned_expr(expr, context, scope, values).map(Some);
     };
     let Some(object) = evaluate_receiver(object, context, scope, values)? else { return Ok(None); };
     let result = (|| {

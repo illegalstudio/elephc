@@ -143,7 +143,11 @@ pub(super) fn push_eval_process_superglobal(
 
 /// Returns one unambiguous codegen type used for a program global, if available.
 pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Option<PhpType> {
-    let is_typed_superglobal = ctx.module.web && crate::superglobals::is_superglobal(name);
+    // The cell of a `define()`d constant is not a PHP variable.
+    if crate::names::define_value_global_constant(name).is_some() {
+        return None;
+    }
+    let is_typed_superglobal = ctx.module.web && crate::superglobals::is_hash_superglobal(name);
     let mut inferred = None;
     for function in ctx
         .module
@@ -168,7 +172,12 @@ pub(super) fn eval_sync_global_type(ctx: &FunctionContext<'_>, name: &str) -> Op
                 // written as scalars and read back as Mixed after a barrier.
                 return Some(PhpType::Mixed);
             }
-            let candidate = global_instruction_value_type(function, inst)?;
+            let candidate = if inst.op == Op::LoadGlobalRefCell {
+                // A reference borrows the symbol itself, whose payload keeps the fixed type.
+                crate::superglobals::superglobal_type()
+            } else {
+                global_instruction_value_type(function, inst)?
+            };
             let candidate = candidate.codegen_repr();
             if !eval_sync_global_type_supported(&candidate) {
                 return None;
@@ -285,6 +294,52 @@ fn flush_eval_scope_locals_with_mask(
     Ok(())
 }
 
+/// Tells eval which synchronized locals are references to typed properties, so it checks and
+/// converts its own writes to them like PHP does. Requires the eval context of a dynamic fragment.
+pub(super) fn bind_eval_native_property_references(
+    ctx: &mut FunctionContext<'_>,
+    locals: &[EvalSyncLocal],
+) -> Result<()> {
+    for local in locals {
+        if !ctx.local_slot_ever_stores_ref_cell_pointer(local.slot) {
+            continue;
+        }
+        let done = ctx.next_label("eval_native_property_reference_done");
+        let result = abi::int_result_reg(ctx.emitter);
+        if let Some(state) = ctx.ref_cell_state_offset(local.slot) {
+            abi::load_at_offset(ctx.emitter, result, state);
+            abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
+        }
+        let offset = ctx.local_offset(local.slot)?;
+        abi::load_at_offset(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), offset);
+        abi::emit_call_label(ctx.emitter, "__rt_property_reference_suffix");
+        let (suffix, suffix_len) = match ctx.emitter.target.arch {
+            Arch::AArch64 => ("x0", "x1"),
+            Arch::X86_64 => ("rax", "rdx"),
+        };
+        abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 4), suffix_len);
+        abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), suffix);
+        let (name, name_len) = ctx.data.add_string(local.name.as_bytes());
+        load_eval_context_to_arg(ctx, 0);
+        load_eval_scope_to_arg(ctx, 1);
+        abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), &name);
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 5), name_len as i64);
+        let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_native_property_reference_v1");
+        abi::emit_call_label(ctx.emitter, &symbol);
+        emit_eval_status_check(ctx);
+        // The cell lets eval drop the contract once no property holds it any more.
+        load_eval_scope_to_arg(ctx, 0);
+        abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), &name);
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), name_len as i64);
+        abi::load_at_offset(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), offset);
+        let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_native_property_cell_v1");
+        abi::emit_call_label(ctx.emitter, &symbol);
+        emit_eval_status_check(ctx);
+        ctx.emitter.label(&done);
+    }
+    Ok(())
+}
+
 /// Rejects invalid object-reference assignments inside eval, before a surrounding catch executes.
 fn emit_eval_native_local_type(ctx: &mut FunctionContext<'_>, local: &EvalSyncLocal) {
     let expected = match &local.ty {
@@ -302,6 +357,204 @@ fn emit_eval_native_local_type(ctx: &mut FunctionContext<'_>, local: &EvalSyncLo
     let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_native_type_v1");
     abi::emit_call_label(ctx.emitter, &symbol);
     emit_eval_status_check(ctx);
+}
+
+/// Tells eval which reference cell each synchronized reference variable reads, so that variables
+/// bound together with `=&` stay bound inside the fragment.
+pub(super) fn bind_eval_native_local_aliases(
+    ctx: &mut FunctionContext<'_>,
+    locals: &[EvalSyncLocal],
+) -> Result<()> {
+    let references: Vec<&EvalSyncLocal> = locals.iter()
+        .filter(|local| ctx.local_slot_ever_stores_ref_cell_pointer(local.slot))
+        .collect();
+    if references.len() < 2 {
+        return Ok(());
+    }
+    for local in references {
+        let done = ctx.next_label("eval_native_local_alias_done");
+        emit_branch_if_eval_name_unaccessed(ctx.emitter, &local.name, EVAL_SCOPE_ACCESS_MASK_OFFSET, &done);
+        if let Some(state) = ctx.ref_cell_state_offset(local.slot) {
+            let result = abi::int_result_reg(ctx.emitter);
+            abi::load_at_offset(ctx.emitter, result, state);
+            abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
+        }
+        let offset = ctx.local_offset(local.slot)?;
+        load_eval_scope_to_arg(ctx, 0);
+        emit_eval_native_owner_name(ctx, &local.name);
+        abi::load_at_offset(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), offset);
+        let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_native_alias_v1");
+        abi::emit_call_label(ctx.emitter, &symbol);
+        emit_eval_status_check(ctx);
+        ctx.emitter.label(&done);
+    }
+    Ok(())
+}
+
+/// Links each reference variable that points into the storage of one of the function's `global`
+/// names to that global, so the fragment sees one variable.
+pub(super) fn link_eval_native_global_references(
+    ctx: &mut FunctionContext<'_>,
+    locals: &[EvalSyncLocal],
+    aliases: &[EvalGlobalAlias],
+) -> Result<()> {
+    for local in locals {
+        if !ctx.local_slot_ever_stores_ref_cell_pointer(local.slot) {
+            continue;
+        }
+        for alias in aliases {
+            let done = ctx.next_label("eval_native_global_link_done");
+            emit_branch_if_eval_name_unaccessed(ctx.emitter, &local.name, EVAL_SCOPE_ACCESS_MASK_OFFSET, &done);
+            let result = abi::int_result_reg(ctx.emitter);
+            if let Some(state) = ctx.ref_cell_state_offset(local.slot) {
+                abi::load_at_offset(ctx.emitter, result, state);
+                abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
+            }
+            let symbol = ir_global_symbol(&alias.global_name);
+            ctx.data.add_comm(symbol.clone(), 8);
+            let offset = ctx.local_offset(local.slot)?;
+            let scratch = abi::secondary_scratch_reg(ctx.emitter);
+            abi::load_at_offset(ctx.emitter, result, offset);
+            abi::emit_symbol_address(ctx.emitter, scratch, &symbol);
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction(&format!("cmp {result}, {scratch}"));   // does the reference point into this global's storage
+                    ctx.emitter.instruction(&format!("b.ne {done}"));               // other references stay ordinary entries
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction(&format!("cmp {result}, {scratch}"));   // does the reference point into this global's storage
+                    ctx.emitter.instruction(&format!("jne {done}"));                // other references stay ordinary entries
+                }
+            }
+            load_eval_scope_to_arg(ctx, 0);
+            emit_eval_native_owner_name(ctx, &local.name);
+            let (label, len) = ctx.data.add_string(alias.global_name.as_bytes());
+            abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), &label);
+            abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 4), len as i64);
+            let link = ctx.emitter.target.extern_symbol("__elephc_eval_scope_native_global_link_v1");
+            abi::emit_call_label(ctx.emitter, &link);
+            emit_eval_status_check(ctx);
+            ctx.emitter.label(&done);
+        }
+    }
+    Ok(())
+}
+
+/// Ends the global links before generated code reloads the scope.
+pub(super) fn unlink_eval_native_global_references(ctx: &mut FunctionContext<'_>) {
+    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_native_global_unlink_v1");
+    load_eval_global_scope_to_arg(ctx, 1);
+    load_eval_scope_to_arg(ctx, 0);
+    abi::emit_call_label(ctx.emitter, &symbol);
+}
+
+/// Drops the alias entries `bind_eval_native_local_aliases` created, after the reload.
+pub(super) fn release_eval_native_local_aliases(ctx: &mut FunctionContext<'_>) {
+    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_native_aliases_release_v1");
+    load_eval_scope_to_arg(ctx, 0);
+    abi::emit_call_label(ctx.emitter, &symbol);
+}
+
+/// Tells eval which boxed native slots still hold the flushed values, so that `unset()` or an
+/// overwrite inside the fragment drops the last reference at once, as PHP does.
+pub(super) fn register_eval_native_owners(
+    ctx: &mut FunctionContext<'_>,
+    locals: &[EvalSyncLocal],
+    globals: &[EvalSyncGlobal],
+) -> Result<()> {
+    for local in locals {
+        let attached = ctx.local_slot_ever_stores_ref_cell_pointer(local.slot);
+        let payload = if attached { ctx.ref_cell_payload_type(local.slot)? } else { local.ty.clone() };
+        if !matches!(payload.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+            continue;
+        }
+        let skip = ctx.next_label("eval_native_owner_unaccessed");
+        emit_branch_if_eval_name_unaccessed(ctx.emitter, &local.name, EVAL_SCOPE_ACCESS_MASK_OFFSET, &skip);
+        let offset = ctx.local_offset(local.slot)?;
+        let slot_arg = abi::int_arg_reg_name(ctx.emitter.target, 3);
+        if attached {
+            // A reference variable's value lives in its cell; an unattached one is still raw.
+            let ready = ctx.next_label("eval_native_owner_slot_ready");
+            if let Some(state) = ctx.ref_cell_state_offset(local.slot) {
+                let raw = ctx.next_label("eval_native_owner_raw_slot");
+                let result = abi::int_result_reg(ctx.emitter);
+                abi::load_at_offset(ctx.emitter, result, state);
+                abi::emit_branch_if_int_result_zero(ctx.emitter, &raw);
+                abi::load_at_offset(ctx.emitter, slot_arg, offset);
+                abi::emit_jump(ctx.emitter, &ready);
+                ctx.emitter.label(&raw);
+                abi::emit_frame_slot_address(ctx.emitter, slot_arg, offset);
+            } else {
+                abi::load_at_offset(ctx.emitter, slot_arg, offset);
+            }
+            ctx.emitter.label(&ready);
+            // Park the slot while the scope and name arguments load over the same registers.
+            abi::emit_store_to_sp(ctx.emitter, slot_arg, EVAL_TEMP_CELL_OFFSET);
+            load_eval_scope_to_arg(ctx, 0);
+            emit_eval_native_owner_name(ctx, &local.name);
+            abi::emit_load_temporary_stack_slot(ctx.emitter, slot_arg, EVAL_TEMP_CELL_OFFSET);
+        } else {
+            load_eval_scope_to_arg(ctx, 0);
+            emit_eval_native_owner_name(ctx, &local.name);
+            abi::emit_frame_slot_address(ctx.emitter, slot_arg, offset);
+        }
+        // A cell nothing else reads retires its value like a plain slot.
+        let shared = attached && !ctx.function.locals[local.slot.as_raw() as usize].is_eval_only_ref_cell;
+        emit_eval_native_owner_call(ctx, shared);
+        ctx.emitter.label(&skip);
+    }
+    for global in globals {
+        if !matches!(global.ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+            || main_eval_local_supplies_global(ctx, &global.name)
+        {
+            continue;
+        }
+        let skip = ctx.next_label("eval_native_global_owner_unaccessed");
+        emit_branch_if_eval_name_unaccessed(ctx.emitter, &global.name, EVAL_SCOPE_ACCESS_MASK_OFFSET, &skip);
+        let symbol = ir_global_symbol(&global.name);
+        ctx.data.add_comm(symbol.clone(), global.ty.codegen_repr().stack_size().max(8));
+        load_eval_global_scope_to_arg(ctx, 0);
+        emit_eval_native_owner_name(ctx, &global.name);
+        abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 3), &symbol);
+        emit_eval_native_owner_call(ctx, false);
+        ctx.emitter.label(&skip);
+    }
+    Ok(())
+}
+
+/// Loads the name and length arguments of a native owner registration.
+fn emit_eval_native_owner_name(ctx: &mut FunctionContext<'_>, name: &str) {
+    let (label, len) = ctx.data.add_string(name.as_bytes());
+    abi::emit_symbol_address(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), &label);
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 2), len as i64);
+}
+
+/// Calls the registration once its arguments are loaded and checks its status. `shared` marks a
+/// reference cell that other names read.
+fn emit_eval_native_owner_call(ctx: &mut FunctionContext<'_>, shared: bool) {
+    abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 4), i64::from(shared));
+    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_native_owner_v1");
+    abi::emit_call_label(ctx.emitter, &symbol);
+    emit_eval_status_check(ctx);
+}
+
+/// Turns references the fragment bound between variables into shared reference cells before the
+/// reload, so that generated code adopts them.
+pub(super) fn publish_eval_native_references(ctx: &mut FunctionContext<'_>) {
+    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_native_publish_v1");
+    load_eval_context_to_arg(ctx, 0);
+    load_eval_scope_to_arg(ctx, 1);
+    abi::emit_call_label(ctx.emitter, &symbol);
+    emit_eval_status_check(ctx);
+}
+
+/// Makes both scopes forget the registered native slots before generated code reloads them.
+pub(super) fn clear_eval_native_owners(ctx: &mut FunctionContext<'_>) {
+    let symbol = ctx.emitter.target.extern_symbol("__elephc_eval_scope_native_owners_clear_v1");
+    load_eval_scope_to_arg(ctx, 0);
+    abi::emit_call_label(ctx.emitter, &symbol);
+    load_eval_global_scope_to_arg(ctx, 0);
+    abi::emit_call_label(ctx.emitter, &symbol);
 }
 
 /// Flushes only dynamic-eval globals selected by the parsed fragment's access mask.

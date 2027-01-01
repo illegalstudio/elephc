@@ -17,11 +17,24 @@ use crate::value::RuntimeCell;
 
 #[cfg(not(test))]
 unsafe extern "C" {
+    /// Shares the state of a descriptor the compiled program owns: `action` 0 clears and 1 sets
+    /// its end-of-file flag, 2 answers its state bits and 3 forgets it before a close.
+    pub(super) fn __elephc_eval_host_stream(descriptor: i64, action: u64) -> u64;
     /// Casts one borrowed Mixed value to a fresh boxed PHP array.
     pub(super) fn __elephc_eval_value_cast_array(value: *mut RuntimeCell) -> *mut RuntimeCell;
     /// Shares find (0), push (1), and saved-depth restore (2) with the native debug walk.
     pub(super) fn __elephc_eval_debug_guard(value: *mut RuntimeCell, operation: u64, depth: u64) -> u64;
 
+    /// Points a declared instance property at eval's reference wrapper; zero declines, one leaves
+    /// nothing to release, any other value is the displaced boxed value with its own owner.
+    pub(super) fn __elephc_eval_value_property_rebind_declared(
+        object: *mut RuntimeCell,
+        name: *const u8,
+        name_len: u64,
+        scope: *const u8,
+        scope_len: u64,
+        cell: *mut RuntimeCell,
+    ) -> *mut RuntimeCell;
     /// Boxes a borrowed persistent native descriptor for a lazy Reflection default factory.
     pub(super) fn __elephc_eval_value_callable_from_raw(descriptor: usize) -> *mut RuntimeCell;
     /// Contains a three-argument descriptor invocation and transfers only a successful owned result.
@@ -146,6 +159,19 @@ unsafe extern "C" {
     /// Copies one element by exact insertion-order position without normalizing keys.
     pub(super) fn __elephc_eval_value_array_iter_value(array: *mut RuntimeCell, position: u64) -> *mut RuntimeCell;
     /// Stores a copied element under the normalized key and returns the mutated array box.
+    pub(super) fn __elephc_eval_value_array_get_name(
+        array: *mut RuntimeCell,
+        name: *mut RuntimeCell,
+    ) -> *mut RuntimeCell;
+    pub(super) fn __elephc_eval_value_array_key_exists_name(
+        name: *mut RuntimeCell,
+        array: *mut RuntimeCell,
+    ) -> *mut RuntimeCell;
+    pub(super) fn __elephc_eval_value_array_set_name(
+        array: *mut RuntimeCell,
+        name: *mut RuntimeCell,
+        value: *mut RuntimeCell,
+    ) -> *mut RuntimeCell;
     pub(super) fn __elephc_eval_value_array_set(
         array: *mut RuntimeCell,
         index: *mut RuntimeCell,
@@ -166,6 +192,19 @@ unsafe extern "C" {
         scope_ptr: *const u8,
         scope_len: u64,
     ) -> *mut RuntimeCell;
+    /// Returns the reference cell of eligible native property storage without owning it, or null.
+    pub(super) fn __elephc_eval_value_property_reference_cell(
+        object: *mut RuntimeCell,
+        name_ptr: *const u8,
+        name_len: u64,
+        scope_ptr: *const u8,
+        scope_len: u64,
+    ) -> *mut RuntimeCell;
+    /// Returns one while a typed property still constrains a reference cell eval bound earlier.
+    pub(super) fn __elephc_eval_value_reference_cell_constrains(
+        cell: usize,
+        wrapper: *mut RuntimeCell,
+    ) -> u64;
     /// Returns an owned alias of eligible native property storage, or null when unsupported.
     pub(super) fn __elephc_eval_value_property_reference(
         object: *mut RuntimeCell,
@@ -278,6 +317,14 @@ unsafe extern "C" {
         property_ptr: *const u8,
         property_len: u64,
     ) -> u64;
+    /// Points the named dynamic property at another reference cell without moving its entry,
+    /// and returns the displaced cell's owner, or null when nothing changed.
+    pub(super) fn __elephc_eval_value_dynamic_property_rebind(
+        object: *mut RuntimeCell,
+        property_ptr: *const u8,
+        property_len: u64,
+        cell: *mut RuntimeCell,
+    ) -> *mut RuntimeCell;
     /// Invokes a scoped native instance method over the boxed argument array.
     pub(super) fn __elephc_eval_value_method_call(
         object: *mut RuntimeCell,
@@ -423,6 +470,15 @@ unsafe extern "C" {
         name_ptr: *const u8,
         name_len: u64,
     ) -> *mut RuntimeCell;
+    /// Returns whether the borrowed cell is a Throwable whose creation line or trace is unknown.
+    pub(super) fn __elephc_eval_throwable_lacks_site(cell: *mut RuntimeCell) -> u64;
+    /// Gives such a Throwable its line and the text `NUL file NUL trace`, which is copied.
+    pub(super) fn __elephc_eval_throwable_adopt_site(
+        cell: *mut RuntimeCell,
+        line: i64,
+        text: *const u8,
+        length: u64,
+    );
     /// Runs the native constructor with prepared arguments and an explicit calling scope.
     pub(super) fn __elephc_eval_value_construct_object(
         object: *mut RuntimeCell,
@@ -523,10 +579,16 @@ unsafe extern "C" {
     pub(super) fn __elephc_eval_value_object_identity(value: *mut RuntimeCell) -> u64;
     /// Returns the PHP object handle (`spl_object_id`) for object-tagged eval values.
     pub(super) fn __elephc_eval_value_object_handle(value: *mut RuntimeCell) -> u64;
+    /// Marks a Fiber as built by `eval()` when `mark` is nonzero, and returns its flag.
+    pub(super) fn __elephc_eval_value_fiber_named_start(value: *mut RuntimeCell);
+    pub(super) fn __elephc_eval_value_fiber_evaluated(value: *mut RuntimeCell, mark: u64) -> u64;
     /// Emits the supplied warning bytes through the native diagnostic path.
-    pub(super) fn __elephc_eval_warning(message_ptr: *const u8, message_len: u64);
+    /// Returns 2 when a user error handler threw; the Throwable is then pending.
+    #[link_name = "__elephc_eval_warning_v2"]
+    pub(super) fn __elephc_eval_warning(message_ptr: *const u8, message_len: u64) -> u64;
     /// Emits warning bytes through the native diagnostic path at the supplied source line.
-    pub(super) fn __elephc_eval_warning_at(message_ptr: *const u8, message_len: u64, line: u64);
+    #[link_name = "__elephc_eval_warning_at_v2"]
+    pub(super) fn __elephc_eval_warning_at(message_ptr: *const u8, message_len: u64, line: u64) -> u64;
     /// Emits a fatal diagnostic and terminates through the native runtime path.
     pub(super) fn __elephc_eval_fatal(message_ptr: *const u8, message_len: u64);
     /// Mirrors Magician's signal-dispatch region into the generated runtime Fiber guard.

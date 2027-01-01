@@ -10,13 +10,26 @@
 
 use super::*;
 
-/// Emits a scoped optional reference getter for object-owned Mixed native cells.
+/// Emits the scoped optional reference getters for object-owned Mixed native cells: one returns
+/// the PHP reference a slot holds, the other the reference cell itself, which eval keeps as a
+/// plain address to ask the runtime later whether a typed property still constrains it.
 pub(super) fn emit(module: &Module, emitter: &mut Emitter, data: &mut DataSection, slots: &[EvalPropertySlot]) {
     let slots = slots.iter().filter(|slot| eligible(module, slot)).cloned().collect::<Vec<_>>();
-    let fail = "__elephc_eval_property_reference_fail";
-    let done = "__elephc_eval_property_reference_done";
+    emit_getter(module, emitter, data, &slots, false);
+    emit_getter(module, emitter, data, &slots, true);
+}
+
+/// Emits one of the two getters over the eligible slots.
+fn emit_getter(module: &Module, emitter: &mut Emitter, data: &mut DataSection, slots: &[EvalPropertySlot], cell: bool) {
+    let (symbol, kind) = if cell {
+        ("__elephc_eval_value_property_reference_cell", "reference_cell")
+    } else {
+        ("__elephc_eval_value_property_reference", "reference")
+    };
+    let fail = if cell { "__elephc_eval_property_reference_cell_fail" } else { "__elephc_eval_property_reference_fail" };
+    let done = if cell { "__elephc_eval_property_reference_cell_done" } else { "__elephc_eval_property_reference_done" };
     emitter.blank();
-    label_c_global(module, emitter, "__elephc_eval_value_property_reference");
+    label_c_global(module, emitter, symbol);
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("sub sp, sp, #80");                             // reserve the ordinary scoped-getter frame layout
@@ -33,7 +46,7 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter, data: &mut DataSectio
             emitter.instruction(&format!("b.ne {fail}"));                       // decline unsupported receiver shapes
             emitter.instruction("str x1, [sp, #16]");                           // preserve the physical object for the selected body
             emitter.instruction("ldr x9, [x1]");                                // dispatch by the receiver's actual class identifier
-            emit_aarch64_property_dispatch(module, emitter, data, &slots, "reference", fail);
+            emit_aarch64_property_dispatch(module, emitter, data, slots, kind, fail);
         }
         Arch::X86_64 => {
             emitter.instruction("push rbp");                                    // preserve the C caller and align nested calls
@@ -51,12 +64,12 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter, data: &mut DataSectio
             emitter.instruction(&format!("jne {fail}"));                        // decline unsupported receiver shapes
             emitter.instruction("mov QWORD PTR [rbp - 24], rdi");               // preserve the physical object for the selected body
             emitter.instruction("mov r11, QWORD PTR [rdi]");                    // dispatch by the receiver's actual class identifier
-            emit_x86_64_property_dispatch(module, emitter, data, &slots, "reference", fail);
+            emit_x86_64_property_dispatch(module, emitter, data, slots, kind, fail);
         }
     }
     abi::emit_jump(emitter, fail);
-    for slot in &slots {
-        emitter.label(&slot_body_label(module, slot, "reference"));
+    for slot in slots {
+        emitter.label(&slot_body_label(module, slot, kind));
         let result = abi::int_result_reg(emitter);
         let scratch = abi::secondary_scratch_reg(emitter);
         let marker = abi::tertiary_scratch_reg(emitter);
@@ -76,8 +89,10 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter, data: &mut DataSectio
             }
         }
         abi::emit_call_label(emitter, "__rt_reference_cell_promote_mixed");
-        abi::emit_load_from_address(emitter, result, result, 0);
-        abi::emit_incref_if_refcounted(emitter, &PhpType::Mixed);
+        if !cell {
+            abi::emit_load_from_address(emitter, result, result, 0);
+            abi::emit_incref_if_refcounted(emitter, &PhpType::Mixed);
+        }
         abi::emit_jump(emitter, done);
     }
     emitter.label(fail);
@@ -95,13 +110,12 @@ pub(super) fn emit(module: &Module, emitter: &mut Emitter, data: &mut DataSectio
 }
 
 /// Limits the first canonical-storage layer to owned user Mixed slots with ordinary backing.
-fn eligible(module: &Module, slot: &EvalPropertySlot) -> bool {
+pub(super) fn eligible(module: &Module, slot: &EvalPropertySlot) -> bool {
     slot.is_reference && slot.ty.codegen_repr() == PhpType::Mixed
         && module.class_infos.get(&slot.declaring_class).is_some_and(|class|
             !class.is_internal && class.property_slot_owns_reference((slot.offset - 8) / 16)
-                && class.properties.get((slot.offset - 8) / 16).is_some_and(|(_, ty)| ty == &PhpType::Mixed)
+                && class.properties.get((slot.offset - 8) / 16).is_some_and(|(_, ty)| ty.codegen_repr() == PhpType::Mixed)
                 && !class.readonly_properties.contains(&slot.property)
-                && !class.property_set_visibilities.contains_key(&slot.property)
                 && class.property_hooks.get(&slot.property).is_none_or(|hooks| !hooks.any()))
 }
 
@@ -110,11 +124,11 @@ mod tests {
     use super::*;
     use crate::codegen_support::platform::Target;
 
-    /// Mixed constructor slots own exportable cells while raw and constrained storage stays distinct.
+    /// Mixed and typed slots own exportable cells under eval, while restricted slots stay raw.
     #[test]
     fn native_mixed_reference_export_preserves_storage_boundaries_on_every_target() {
         let source = "<?php class MixedExportParent { public mixed $value = 'old'; \
-            public int $number = 1; public int|string $union = 1; } \
+            public int $number = 1; public readonly int|string $union; } \
             class MixedExportChild extends MixedExportParent {} \
             class BorrowedExport { public function __construct(public mixed &$borrowed) {} } \
             class RawBorrowedExport { public function __construct(public int &$borrowed) {} } \
@@ -132,26 +146,28 @@ mod tests {
             for class in ["MixedExportParent", "MixedExportChild"] {
                 let info = &module.class_infos[class];
                 assert!(info.owned_reference_properties.contains("value"), "{name}: owned Mixed backing");
-                assert!(!info.reference_properties.contains("number"), "{name}: raw integer layout");
-                assert!(!info.reference_properties.contains("union"), "{name}: constrained union layout");
+                assert!(info.owned_reference_properties.contains("number"), "{name}: eval shares typed backing");
+                assert!(!info.reference_properties.contains("union"), "{name}: restricted-write layout");
             }
             assert!(module.class_infos["BorrowedExport"].owned_reference_properties.contains("borrowed"));
             assert!(!module.class_infos["RawBorrowedExport"].owned_reference_properties.contains("borrowed"));
-            assert_eq!(slots.iter().filter(|slot| eligible(&module, slot)).count(), 3);
+            assert_eq!(slots.iter().filter(|slot| eligible(&module, slot)).count(), 5);
             let mut emitter = Emitter::new(target);
             emit(&module, &mut emitter, &mut DataSection::new(), &slots);
             let assembly = emitter.output();
-            assert_eq!(assembly.matches("__rt_reference_cell_promote_mixed").count(), 3);
+            // Both exports, the reference and its cell address, promote each eligible slot.
+            assert_eq!(assembly.matches("__rt_reference_cell_promote_mixed").count(), 10);
             assert!(!assembly.contains("__rt_mixed_clone"), "{name}: reference export must preserve its current child");
             assert!(assembly.contains("__rt_incref"), "{name}: the exported wrapper owns a receiver-independent lease");
             assert!(!assembly.contains("RawBorrowedExport"), "{name}: raw borrowed constructor cells are not promoted");
         }
     }
     /// Private ancestor cells retain physical ownership beneath both promoted and raw shadows.
+    /// A `readonly` property stays raw under eval, so it stands for the raw shadow.
     fn verify_hidden_mixed_reference_cells_keep_physical_ownership(name: &str) {
         let source = "<?php class HiddenCellParent { private mixed $value = 'parent'; } \
             class HiddenCellChild extends HiddenCellParent { public mixed $value = 'child'; } \
-            class HiddenRawChild extends HiddenCellParent { public string $value = 'raw'; } \
+            class HiddenRawChild extends HiddenCellParent { public readonly string $value; } \
             $code = $argc > 0 ? '' : 'echo 1;'; eval($code);";
         let target = Target::parse(name).unwrap();
         let module = crate::ir_lower::tests::lower_source_at_for_target(

@@ -17,6 +17,7 @@
 //!    coroutine through `__rt_fiber_*` primitives.
 
 pub(crate) mod coro;
+mod errors;
 pub(crate) mod frame;
 
 use crate::codegen_support::emit::Emitter;
@@ -30,4 +31,5 @@ use crate::codegen_support::emit::Emitter;
 pub(crate) fn emit_generator_runtime(emitter: &mut Emitter) {
     coro::emit_gen_suspend(emitter);
     coro::emit_gen_accessors(emitter);
+    errors::emit_generator_errors(emitter);
 }

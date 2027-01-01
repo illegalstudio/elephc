@@ -697,7 +697,7 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
         }
 
         if c.is_ascii_digit()
-            || (!self.runtime && c == b'.' && self.source.get(self.i + 1).is_some_and(u8::is_ascii_digit))
+            || (c == b'.' && self.source.get(self.i + 1).is_some_and(u8::is_ascii_digit))
         {
             let number = scan_number(&self.source[self.i..], self.number_profile);
             let end = self.i + number.len;
@@ -723,7 +723,7 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
             }
             return;
         }
-        if !C::ACTIVE && !self.runtime && matches!(c, b'b' | b'B')
+        if !C::ACTIVE && matches!(c, b'b' | b'B')
             && self
                 .source
                 .get(self.i + 1)
@@ -737,7 +737,7 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
             }
             return;
         }
-        if !C::ACTIVE && !self.runtime && c == b'`' {
+        if !C::ACTIVE && c == b'`' {
             self.push_byte(self.i);
             self.i += 1;
             self.mode = Mode::Backtick;
@@ -746,11 +746,11 @@ impl<'a, C: CompilerOutput> Lexer<'a, C> {
             return;
         }
 
-        if !C::ACTIVE && !self.runtime && matches!(c, b'b' | b'B') && self.source.get(self.i + 1..self.i + 4) == Some(b"<<<") {
+        if !C::ACTIVE && matches!(c, b'b' | b'B') && self.source.get(self.i + 1..self.i + 4) == Some(b"<<<") {
             self.scan_heredoc_open_at(self.i, self.i + 1);
             return;
         }
-        if !self.runtime && c == b'<' && self.source.get(self.i + 1..self.i + 3) == Some(b"<<") {
+        if c == b'<' && self.source.get(self.i + 1..self.i + 3) == Some(b"<<") {
             if C::ACTIVE {
                 self.emit_compiler(CompilerLexeme::Heredoc, self.i + 3);
             } else {

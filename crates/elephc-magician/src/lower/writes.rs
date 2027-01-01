@@ -7,67 +7,120 @@
 //! Key details:
 //! - Static and computed receivers retain the same interpreter write forms.
 
-use elephc_chopper::syntax::parser::ast::{Expr, RuntimeWrite};
+use elephc_chopper::syntax::parser::ast::{BinOp, Expr, ExprKind, RuntimeWrite};
 
 use crate::{
     errors::EvalParseError,
     eval_ir::{EvalBinOp, EvalConst, EvalExpr, EvalStmt},
 };
 
-use super::{Scope, lower_bin_op, lower_expression};
+use super::{Scope, local_name, lower_bin_op, lower_expression, lower_value, updates};
 
 /// Lowers a source mutation without applying native assignment rewrites.
 pub(super) fn lower_write(scope: &Scope<'_>, target: Expr, write: RuntimeWrite) -> Option<EvalStmt> {
-    let target = lower_expression(scope, target)?;
+    let target = lower_target(scope, target)?;
+    if updates::reaches_globals(&target) {
+        // Every write through `$GLOBALS` binds the global to a hidden local first.
+        return lower_write_value(scope, target, write).map(EvalStmt::Expr);
+    }
     match write {
+        RuntimeWrite::Assign { op: Some(BinOp::NullCoalesce), value } => {
+            let value = lower_value(scope, value)?;
+            updates::coalesce_assignment(target, value).map(EvalStmt::Expr)
+        }
         RuntimeWrite::Assign { op, value } => {
             let op = match op {
                 Some(op) => Some(lower_bin_op(op)?),
                 None => None,
             };
-            let value = lower_expression(scope, value)?;
+            let value = lower_value(scope, value)?;
             if let EvalExpr::ArrayGet { array, index } = &target {
                 if let (EvalExpr::LoadVar(name), None) = (array.as_ref(), op) {
                     return Some(EvalStmt::ArraySetVar { name: name.clone(), index: *index.clone(), value });
                 }
             }
+            if matches!(target, EvalExpr::LoadVar(_)) {
+                return updates::assignment(target, op, value).map(EvalStmt::Expr);
+            }
             property_assignment_stmt(target, op, value).ok()
         }
         RuntimeWrite::Append(value) => {
-            let value = lower_expression(scope, value)?;
+            let value = lower_value(scope, value)?;
             match target {
                 EvalExpr::LoadVar(name) => Some(EvalStmt::ArrayAppendVar { name, value }),
                 _ => property_array_append_stmt(target, value).ok(),
             }
         }
-        RuntimeWrite::BindReference(source) => property_reference_bind_stmt(target, source).ok(),
-        RuntimeWrite::IncDec { increment, .. } => property_inc_dec_stmt(target, increment).ok(),
+        RuntimeWrite::BindReference(source) if matches!(target, EvalExpr::ArrayGet { .. }) => {
+            let source = lower_expression(scope, *source)?;
+            updates::reference_assignment(target, source).map(EvalStmt::Expr)
+        }
+        RuntimeWrite::BindReference(source) => {
+            let ExprKind::Variable(source) = source.kind else { return None };
+            property_reference_bind_stmt(target, local_name(source)?).ok()
+        }
+        RuntimeWrite::IncDec { increment, prefix } => match target {
+            EvalExpr::ArrayGet { .. } => {
+                updates::increment(target, increment, prefix).map(EvalStmt::Expr)
+            }
+            target => property_inc_dec_stmt(target, increment).ok(),
+        },
     }
 }
 
-/// Converts a property mutation that yields the old or updated value.
+/// Converts a mutation that yields the old or updated value.
 pub(super) fn lower_write_expression(
     scope: &Scope<'_>,
     target: Expr,
     write: RuntimeWrite,
 ) -> Option<EvalExpr> {
-    let (object, property, dynamic) = match lower_expression(scope, target)? {
-        EvalExpr::PropertyGet { object, property } => {
-            (object, Box::new(EvalExpr::Const(EvalConst::String(property))), false)
+    let target = lower_target(scope, target)?;
+    lower_write_value(scope, target, write)
+}
+
+/// Builds the expression form of a write to an already lowered target.
+fn lower_write_value(scope: &Scope<'_>, target: EvalExpr, write: RuntimeWrite) -> Option<EvalExpr> {
+    match write {
+        RuntimeWrite::Assign { op: Some(BinOp::NullCoalesce), value } => {
+            updates::coalesce_assignment(target, lower_value(scope, value)?)
         }
-        EvalExpr::DynamicPropertyGet { object, property } => (object, property, true),
-        _ => return None,
-    };
-    Some(match write {
-        RuntimeWrite::Assign { op: Some(op), value } => EvalExpr::PropertyCompoundAssign {
-            object, property, dynamic, op: lower_bin_op(op)?,
-            value: Box::new(lower_expression(scope, value)?),
+        RuntimeWrite::Assign { op: Some(op), value } => {
+            let op = lower_bin_op(op)?;
+            let value = lower_value(scope, value)?;
+            match target {
+                EvalExpr::PropertyGet { object, property } => Some(EvalExpr::PropertyCompoundAssign {
+                    object, property: Box::new(EvalExpr::Const(EvalConst::String(property))),
+                    dynamic: false, op, value: Box::new(value),
+                }),
+                EvalExpr::DynamicPropertyGet { object, property } => Some(EvalExpr::PropertyCompoundAssign {
+                    object, property, dynamic: true, op, value: Box::new(value),
+                }),
+                target => updates::assignment(target, Some(op), value),
+            }
+        }
+        RuntimeWrite::Assign { op: None, value } => {
+            updates::assignment(target, None, lower_value(scope, value)?)
+        }
+        RuntimeWrite::Append(value) => updates::append_expression(target, lower_value(scope, value)?),
+        RuntimeWrite::IncDec { increment, prefix } => match target {
+            EvalExpr::PropertyGet { object, property } => Some(EvalExpr::PropertyIncDec {
+                object, property: Box::new(EvalExpr::Const(EvalConst::String(property))),
+                dynamic: false, increment, prefix,
+            }),
+            EvalExpr::DynamicPropertyGet { object, property } => Some(EvalExpr::PropertyIncDec {
+                object, property, dynamic: true, increment, prefix,
+            }),
+            target => updates::increment(target, increment, prefix),
         },
-        RuntimeWrite::IncDec { increment, prefix } => EvalExpr::PropertyIncDec {
-            object, property, dynamic, increment, prefix,
-        },
-        _ => return None,
-    })
+        RuntimeWrite::BindReference(source) => {
+            updates::reference_assignment(target, lower_expression(scope, *source)?)
+        }
+    }
+}
+
+/// Lowers a written target, keeping a variable bare so the write can bind to it.
+fn lower_target(scope: &Scope<'_>, target: Expr) -> Option<EvalExpr> {
+    lower_expression(scope, target)
 }
 
 /// Lowers a simple or compound assignment to a member or a dimension.

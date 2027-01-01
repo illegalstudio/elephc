@@ -648,6 +648,21 @@ fn compile_and_run_files_with_defines_per_argv(
         &mut prelude_inventory,
     );
     let resolved = elephc::random_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::response_prelude::inject_if_used(
+        resolved,
+        elephc::web_prelude::PhpVersion::Php85,
+        false,
+        &elephc::version_prelude::AutoloadedFunctions::default(),
+        &mut prelude_inventory,
+    );
+    let resolved = elephc::throwable_trace_prelude::inject_if_used(resolved, &mut prelude_inventory);
+    let resolved = elephc::eval_prelude::inject_if_used(resolved, false, &mut prelude_inventory);
+    let resolved = elephc::version_prelude::inject_if_used(
+        resolved,
+        elephc::web_prelude::PhpVersion::Php85,
+        &elephc::version_prelude::AutoloadedFunctions::default(),
+        &mut prelude_inventory,
+    );
     let resolved = elephc::name_resolver::resolve(resolved).expect("name resolve failed");
     let resolved =
         elephc::autoload::run(resolved, base_dir, &autoload_registry).expect("autoload failed");

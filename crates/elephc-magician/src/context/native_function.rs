@@ -16,6 +16,19 @@
 
 use super::*;
 
+/// Where the compiled program declares one of its functions or methods.
+#[derive(Clone, Copy)]
+pub struct NativeDeclarationSite {
+    /// Name or `Class::method` as the program spells it.
+    pub name: &'static str,
+    /// Declaring file, interned for the life of the thread.
+    pub file: &'static str,
+    /// Line of the declaration.
+    pub line: i64,
+    /// Whether the declaration is a static method.
+    pub is_static: bool,
+}
+
 /// Native AOT function callback metadata visible to runtime eval fragments.
 #[derive(Clone)]
 pub struct NativeFunction {
@@ -64,6 +77,12 @@ impl NativeFunction {
             bridge_supported: true,
             shape: None,
         }
+    }
+
+    /// Returns this entry point reporting `name`, for a wrapper called in place of a builtin.
+    pub(crate) fn with_public_name(mut self, name: &str) -> Self {
+        self.name = name.to_string();
+        self
     }
 
     /// Returns the lowercase name this callback was registered under, empty until registered.

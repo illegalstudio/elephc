@@ -12,7 +12,7 @@ use crate::syntax::{
     errors::CompileError,
     lexer::{SpannedToken, Token},
     parser::{
-        ast::{Expr, ExprKind, RuntimeClassMember, RuntimeExpr, RuntimeWrite, Stmt, StmtKind},
+        ast::{BinOp, Expr, ExprKind, RuntimeClassMember, RuntimeExpr, RuntimeWrite, Stmt, StmtKind},
         expr::parse_expr,
     },
     span::Span,
@@ -53,17 +53,24 @@ pub(in crate::syntax::parser::stmt) fn try_parse_runtime_write(
         let append = matches!(
             lhs, [.., (Token::LBracket, _), (Token::RBracket, _)]
         );
+        // `$name ??= value;` has no direct-variable statement of its own in a fragment.
+        if let (AssignmentOperator::NullCoalesce, [(Token::Variable(name), metadata)]) = (&op, lhs) {
+            let target = Expr::new(ExprKind::Variable(name.clone()), metadata.span);
+            let mut cursor = end + 1;
+            let value = parse_expr(tokens, &mut cursor)?;
+            expect_semicolon(tokens, &mut cursor)?;
+            *pos = cursor;
+            let operation = RuntimeWrite::Assign { op: Some(BinOp::NullCoalesce), value };
+            return Ok(Some(write_stmt(target, operation, span)));
+        }
         let target_tokens = if append { &lhs[..lhs.len() - 2] } else { lhs };
         let Some(target) = parse_target(target_tokens, append) else { return Ok(None) };
         let mut cursor = end + 1;
         let operation = match (op, append) {
             (AssignmentOperator::Assign, true) => RuntimeWrite::Append(parse_expr(tokens, &mut cursor)?),
             (AssignmentOperator::Assign, false) if matches!(tokens.get(cursor), Some((Token::Ampersand, _))) => {
-                let Some((Token::Variable(source), _)) = tokens.get(cursor + 1) else {
-                    return Err(CompileError::new(span, "Expected reference variable"));
-                };
-                cursor += 2;
-                RuntimeWrite::BindReference(source.clone())
+                cursor += 1;
+                RuntimeWrite::BindReference(Box::new(parse_expr(tokens, &mut cursor)?))
             }
             (AssignmentOperator::Assign, false) => RuntimeWrite::Assign {
                 op: None,
@@ -81,6 +88,10 @@ pub(in crate::syntax::parser::stmt) fn try_parse_runtime_write(
                 };
                 RuntimeWrite::Assign { op: Some(op), value }
             }
+            (AssignmentOperator::NullCoalesce, false) => RuntimeWrite::Assign {
+                op: Some(BinOp::NullCoalesce),
+                value: parse_expr(tokens, &mut cursor)?,
+            },
             _ => return Ok(None),
         };
         expect_semicolon(tokens, &mut cursor)?;

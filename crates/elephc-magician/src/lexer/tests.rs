@@ -82,8 +82,7 @@ fn shared_operator_scan_preserves_eval_token_shapes() {
     assert_eq!(
         kinds("??= >>= <=> <> |>"),
         vec![
-            TokenKind::QuestionQuestion,
-            TokenKind::Equal,
+            TokenKind::QuestionQuestionEqual,
             TokenKind::GreaterGreaterEqual,
             TokenKind::Spaceship,
             TokenKind::Less,

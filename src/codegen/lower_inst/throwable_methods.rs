@@ -52,7 +52,6 @@ pub(super) fn is_throwable_standard_method_key(method_key: &str) -> bool {
             | "getcode"
             | "getfile"
             | "getline"
-            | "gettrace"
             | "gettraceasstring"
             | "getprevious"
     )
@@ -151,7 +150,6 @@ pub(super) fn lower_throwable_standard_method_loaded(
         "getfile" => lower_throwable_get_file(ctx, object_reg),
         "gettraceasstring" => lower_throwable_get_trace_as_string(ctx, object_reg),
         "getline" => lower_throwable_get_line(ctx, object_reg),
-        "gettrace" => lower_throwable_empty_trace_array(ctx),
         "getprevious" => lower_throwable_get_previous(ctx, object_reg, inst),
         _ => Err(CodegenIrError::unsupported(format!(
             "Throwable intrinsic method {}",
@@ -219,27 +217,6 @@ pub(super) fn lower_throwable_get_line(ctx: &mut FunctionContext<'_>, object_reg
     abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), object_reg);
     abi::emit_call_label(ctx.emitter, "__rt_throwable_get_line");
     Ok(PhpType::Int)
-}
-
-/// Materializes the synthetic empty indexed array used by `Throwable::getTrace()`.
-pub(super) fn lower_throwable_empty_trace_array(ctx: &mut FunctionContext<'_>) -> Result<PhpType> {
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x0", 4);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 8);
-        }
-        Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "rdi", 4);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 8);
-        }
-    }
-    abi::emit_call_label(ctx.emitter, "__rt_array_new");
-    crate::codegen::emit_array_value_type_stamp(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
-        &PhpType::Mixed,
-    );
-    Ok(PhpType::Array(Box::new(PhpType::Mixed)))
 }
 
 /// Reads `Throwable::getPrevious()` through runtime layout metadata, retaining a non-null previous.
@@ -361,11 +338,13 @@ mod tests {
         }
     }
 
-    /// `__toString()` can be overridden, so only the final accessors bypass virtual dispatch.
+    /// `__toString()` can be overridden and `getTrace()` has a compiled body, so only the other
+    /// accessors bypass virtual dispatch.
     #[test]
     fn throwable_to_string_is_not_an_intrinsic_accessor() {
         assert!(!is_throwable_standard_method_key("__tostring"));
-        for accessor in ["getmessage", "getcode", "getfile", "getline", "gettrace",
+        assert!(!is_throwable_standard_method_key("gettrace"));
+        for accessor in ["getmessage", "getcode", "getfile", "getline",
             "gettraceasstring", "getprevious"] {
             assert!(is_throwable_standard_method_key(accessor), "{accessor}");
         }

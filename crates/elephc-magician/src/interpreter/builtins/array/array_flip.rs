@@ -59,10 +59,17 @@ pub(in crate::interpreter) fn eval_array_flip_result(
     for position in 0..len {
         let key = values.array_iter_key(array, position)?;
         let value = values.array_get(array, key)?;
-        if !matches!(values.type_tag(value)?, EVAL_TAG_INT | EVAL_TAG_STRING) {
-            continue;
+        let flipped = match values.type_tag(value)? {
+            EVAL_TAG_INT | EVAL_TAG_STRING => values.array_set(result, value, key).map(|next| result = next),
+            _ => values.warning("Warning: array_flip(): Can only flip string and integer values, entry skipped\n"),
+        };
+        values.release(key)?;
+        values.release(value)?;
+        if let Err(status) = flipped {
+            // An error handler threw, so nothing receives the array being built.
+            let _ = values.release(result);
+            return Err(status);
         }
-        result = values.array_set(result, value, key)?;
     }
     Ok(result)
 }

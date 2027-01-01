@@ -223,7 +223,7 @@ fn eval_print_r_append_object(
     output.extend_from_slice(b" Object\n");
     eval_print_r_append_indent(depth, output);
     output.extend_from_slice(b"(\n");
-    for property in &properties {
+    let rendered = properties.iter().try_for_each(|property| {
         eval_print_r_append_indent(depth + 1, output);
         eval_print_r_append_object_key(property, output);
         output.extend_from_slice(b" => ");
@@ -237,7 +237,10 @@ fn eval_print_r_append_object(
             output,
         )?;
         output.extend_from_slice(b"\n");
-    }
+        Ok(())
+    });
+    let released = eval_debug_release_properties(properties, context, values);
+    rendered.and(released)?;
     eval_print_r_append_indent(depth, output);
     output.extend_from_slice(b")\n");
     objects_seen.pop();
@@ -348,25 +351,132 @@ pub(in crate::interpreter) fn eval_debug_object_properties(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<EvalDebugObjectProperty>, EvalStatus> {
-    if let Some(properties) = eval_debug_info_properties(object, class_name, context, values)? {
-        return Ok(properties);
+    let mut properties = Vec::new();
+    match eval_debug_collect_properties(object, identity, class_name, &mut properties, context, values) {
+        Ok(()) => Ok(properties),
+        Err(status) => {
+            let _ = eval_debug_release_properties(properties, context, values);
+            Err(status)
+        }
+    }
+}
+
+/// Releases the property values that debug-output rows own.
+pub(in crate::interpreter) fn eval_debug_release_properties(
+    properties: Vec<EvalDebugObjectProperty>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    properties.into_iter().fold(Ok(()), |released, property| {
+        released.and(eval_release_value(context, values, property.value))
+    })
+}
+
+/// Takes ownership of one property read and reports whether its slot holds a reference that
+/// something else still shares, which `var_dump()` marks with `&`.
+fn eval_debug_owned_property(
+    value: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(RuntimeCellHandle, bool), EvalStatus> {
+    if !values.is_reference(value)? {
+        return Ok((eval_debug_owned_value(value, values)?, false));
+    }
+    // The slot keeps the reference cell alive, so the read's own count is left out of the test.
+    if !value.is_borrowed() {
+        values.release(value)?;
+    }
+    let shared = values.reference_is_shared(value);
+    let value = values.retain(value)?;
+    match shared {
+        Ok(shared) => Ok((value, shared)),
+        Err(status) => {
+            let _ = values.release(value);
+            Err(status)
+        }
+    }
+}
+
+/// Returns `value` as a cell the caller owns, retaining a borrowed storage read.
+fn eval_debug_owned_value(
+    value: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if value.is_borrowed() { values.retain(value) } else { Ok(value) }
+}
+
+/// Appends the rows of one object to `properties`, which keeps what was read before a failure.
+fn eval_debug_collect_properties(
+    object: RuntimeCellHandle,
+    identity: Option<u64>,
+    class_name: &str,
+    properties: &mut Vec<EvalDebugObjectProperty>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    if eval_debug_info_properties(object, class_name, properties, context, values)? {
+        return Ok(());
     }
     if let Some(identity) = identity {
         if context.dynamic_object_class(identity).is_some() {
-            return eval_debug_dynamic_object_properties(object, identity, class_name, context, values);
+            return eval_debug_dynamic_object_properties(object, identity, class_name, properties, context, values);
         }
     }
-    eval_debug_public_object_properties(object, values)
+    if let Some(mangled) = eval_compiled_user_object_vars(object, context, values)? {
+        let collected = eval_debug_mangled_properties(mangled, properties, values);
+        let released = eval_release_value(context, values, mangled);
+        return collected.and(released);
+    }
+    eval_debug_public_object_properties(object, properties, values)
+}
+
+/// Turns a mangled property array into debug-output rows that own their values.
+fn eval_debug_mangled_properties(
+    mangled: RuntimeCellHandle,
+    properties: &mut Vec<EvalDebugObjectProperty>,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let count = values.array_len(mangled)?;
+    for position in 0..count {
+        let key = values.array_iter_key(mangled, position)?;
+        let read = values.string_bytes(key).and_then(|key_bytes| {
+            let numeric_key = eval_debug_numeric_key(key, &key_bytes, values)?;
+            let name = String::from_utf8(key_bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
+            let value = values.array_get(mangled, key)?;
+            Ok((name, numeric_key, eval_debug_owned_value(value, values)?))
+        });
+        let released = values.release(key);
+        let (name, numeric_key, value) = read?;
+        if let Err(status) = released {
+            let _ = values.release(value);
+            return Err(status);
+        }
+        let (kind, name) = match name.strip_prefix('\0').and_then(|rest| rest.split_once('\0')) {
+            Some(("*", name)) => (EvalDebugPropertyVisibilityKind::Protected, name.to_string()),
+            Some((class, name)) => {
+                (EvalDebugPropertyVisibilityKind::Private(class.to_string()), name.to_string())
+            }
+            None => (EvalDebugPropertyVisibilityKind::Public, name),
+        };
+        properties.push(EvalDebugObjectProperty {
+            name,
+            numeric_key,
+            visibility: EvalDebugPropertyVisibility { kind },
+            value,
+            is_reference: false,
+        });
+    }
+    Ok(())
 }
 
 /// Replaces the object's visible properties with `__debugInfo()`'s returned array, as PHP's
-/// `var_dump()` and `print_r()` do. Returns `None` when the object has no such method.
+/// `var_dump()` and `print_r()` do. Returns `false` when the object has no such method.
 fn eval_debug_info_properties(
     object: RuntimeCellHandle,
     class_name: &str,
+    properties: &mut Vec<EvalDebugObjectProperty>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<Option<Vec<EvalDebugObjectProperty>>, EvalStatus> {
+) -> Result<bool, EvalStatus> {
     let declared = context.class_method(class_name, "__debugInfo").is_some()
         || context
             .native_method_signature(class_name, "__debugInfo")
@@ -379,21 +489,52 @@ fn eval_debug_info_properties(
         )?
         .is_some();
     if !declared {
-        return Ok(None);
+        return Ok(false);
     }
     let result = eval_method_call_result(object, "__debugInfo", Vec::new(), context, values)?;
     let tag = values.type_tag(result)?;
     if tag == EVAL_TAG_NULL {
         // PHP 8.5 deprecates `null` but keeps the empty property table it produces.
         values.release(result)?;
-        return Ok(Some(Vec::new()));
+        return Ok(true);
     }
     if tag != EVAL_TAG_ARRAY && tag != EVAL_TAG_ASSOC {
         values.release(result)?;
         return Err(EvalStatus::RuntimeFatal);
     }
+    let mut rows = Vec::new();
+    let collected = eval_debug_info_rows(result, &mut rows, values);
+    let released = values.release(result);
+    let mut dynamic = Vec::new();
+    let collected = collected.and(released).and_then(|()| {
+        if !elephc_builtin_contract::lookup_class(class_name)
+            .is_some_and(|class| class.dump_dynamic_properties_first)
+        {
+            return Ok(());
+        }
+        // GMP's internal debug handler prints the dynamic-property tail first and then its
+        // virtual `num` row, unlike a userland `__debugInfo()` that replaces the table.
+        eval_debug_append_dynamic_public_properties(
+            object,
+            &HashSet::new(),
+            &HashSet::new(),
+            &mut dynamic,
+            values,
+        )
+    });
+    // The rows go to the caller even on failure, so that it releases them.
+    properties.append(&mut dynamic);
+    properties.append(&mut rows);
+    collected.map(|()| true)
+}
+
+/// Appends one public row per entry of the array `__debugInfo()` returned.
+fn eval_debug_info_rows(
+    result: RuntimeCellHandle,
+    properties: &mut Vec<EvalDebugObjectProperty>,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
     let len = values.array_len(result)?;
-    let mut properties = Vec::with_capacity(len);
     for position in 0..len {
         let key = values.array_iter_key(result, position)?;
         let key_bytes = values.string_bytes(key)?;
@@ -401,6 +542,7 @@ fn eval_debug_info_properties(
         values.release(key)?;
         let name = String::from_utf8(key_bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
         let value = values.array_iter_value(result, position)?;
+        let value = eval_debug_owned_value(value, values)?;
         properties.push(EvalDebugObjectProperty {
             name,
             numeric_key,
@@ -411,24 +553,7 @@ fn eval_debug_info_properties(
             is_reference: false,
         });
     }
-    values.release(result)?;
-    if elephc_builtin_contract::lookup_class(class_name)
-        .is_some_and(|class| class.dump_dynamic_properties_first)
-    {
-        // GMP's internal debug handler prints the dynamic-property tail first and then its
-        // virtual `num` row, unlike a userland `__debugInfo()` that replaces the table.
-        let mut properties_with_dynamic = Vec::new();
-        eval_debug_append_dynamic_public_properties(
-            object,
-            &HashSet::new(),
-            &HashSet::new(),
-            &mut properties_with_dynamic,
-            values,
-        )?;
-        properties_with_dynamic.extend(properties);
-        return Ok(Some(properties_with_dynamic));
-    }
-    Ok(Some(properties))
+    Ok(())
 }
 
 /// Collects eval-declared object properties plus public dynamic properties.
@@ -436,10 +561,10 @@ fn eval_debug_dynamic_object_properties(
     object: RuntimeCellHandle,
     identity: u64,
     class_name: &str,
+    properties: &mut Vec<EvalDebugObjectProperty>,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<Vec<EvalDebugObjectProperty>, EvalStatus> {
-    let mut properties = Vec::new();
+) -> Result<(), EvalStatus> {
     let mut storage_keys = HashSet::new();
     let mut emitted_public_names = HashSet::new();
 
@@ -460,6 +585,7 @@ fn eval_debug_dynamic_object_properties(
                 Some(target) => eval_reference_target_value(target, context, values)?,
                 None => values.property_get(object, &storage_name)?,
             };
+            let value = eval_debug_owned_value(value, values)?;
             if property.visibility() == EvalVisibility::Public {
                 emitted_public_names.insert(property.name().to_string());
             }
@@ -477,10 +603,9 @@ fn eval_debug_dynamic_object_properties(
         object,
         &storage_keys,
         &emitted_public_names,
-        &mut properties,
+        properties,
         values,
-    )?;
-    Ok(properties)
+    )
 }
 
 /// Appends dynamic public properties stored directly on an eval object.
@@ -505,6 +630,7 @@ fn eval_debug_append_dynamic_public_properties(
             continue;
         }
         let value = values.property_get(object, &key_name)?;
+        let (value, is_reference) = eval_debug_owned_property(value, values)?;
         properties.push(EvalDebugObjectProperty {
             name: key_name,
             numeric_key,
@@ -512,7 +638,7 @@ fn eval_debug_append_dynamic_public_properties(
                 kind: EvalDebugPropertyVisibilityKind::Public,
             },
             value,
-            is_reference: false,
+            is_reference,
         });
     }
     Ok(())
@@ -521,10 +647,10 @@ fn eval_debug_append_dynamic_public_properties(
 /// Collects public bridge-visible properties for non-eval runtime objects.
 fn eval_debug_public_object_properties(
     object: RuntimeCellHandle,
+    properties: &mut Vec<EvalDebugObjectProperty>,
     values: &mut impl RuntimeValueOps,
-) -> Result<Vec<EvalDebugObjectProperty>, EvalStatus> {
+) -> Result<(), EvalStatus> {
     let property_count = values.object_property_len(object)?;
-    let mut properties = Vec::with_capacity(property_count);
     for position in 0..property_count {
         let key = values.object_property_iter_key(object, position)?;
         let key_bytes = values.string_bytes(key)?;
@@ -532,6 +658,7 @@ fn eval_debug_public_object_properties(
         values.release(key)?;
         let key_name = String::from_utf8(key_bytes).map_err(|_| EvalStatus::RuntimeFatal)?;
         let value = values.property_get(object, &key_name)?;
+        let (value, is_reference) = eval_debug_owned_property(value, values)?;
         properties.push(EvalDebugObjectProperty {
             name: key_name,
             numeric_key,
@@ -539,10 +666,10 @@ fn eval_debug_public_object_properties(
                 kind: EvalDebugPropertyVisibilityKind::Public,
             },
             value,
-            is_reference: false,
+            is_reference,
         });
     }
-    Ok(properties)
+    Ok(())
 }
 
 /// Converts eval visibility metadata into debug-output key metadata.

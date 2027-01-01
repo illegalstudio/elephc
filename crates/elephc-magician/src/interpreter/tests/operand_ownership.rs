@@ -596,7 +596,7 @@ fn named_builtin_defaults_are_released_after_dispatch() {
             assert_eq!(values.string_bytes(result).unwrap(), b"  x");
             values.release(result).unwrap();
         } else {
-            assert_eq!(result, Err(EvalStatus::RuntimeFatal));
+            assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
         }
         let defaults = values.releases.iter().copied()
             .filter(|cell| values.get(*cell) == FakeValue::String(" ".into()))
@@ -621,10 +621,11 @@ fn failed_argument_evaluation_releases_previous_temporaries() {
         &args, &mut context, &mut scope, &mut values,
         |_, _, _, _| panic!("invalid spread must fail before dispatch"),
     );
-    assert_eq!(result, Err(EvalStatus::RuntimeFatal));
-    assert_eq!(values.releases.len(), 2);
-    assert_eq!(values.get(values.releases[0]), FakeValue::Int(9));
-    assert_eq!(values.get(values.releases[1]), FakeValue::Int(7));
+    assert_eq!(result, Err(EvalStatus::UncaughtThrowable));
+    // Creating the TypeError releases its own operands first.
+    let operands: Vec<_> = values.releases.iter().map(|value| values.get(*value))
+        .filter(|value| matches!(value, FakeValue::Int(7 | 9))).collect();
+    assert_eq!(operands, [FakeValue::Int(9), FakeValue::Int(7)]);
 }
 
 /// Native activation cleanup releases defaults while leaving borrowed caller operands intact.
@@ -671,7 +672,7 @@ fn empty_activation_has_no_synthetic_argument_cells() {
     let mut values = FakeOps::default();
     let mut context = ElephcEvalContext::new();
     let binding = bind_evaluated_function_args_with_ref_mode(
-        "f", "f", &[], &[], &[], &[], &[], Vec::new(), EvalByRefBindingMode::RequireTarget,
+        "f".into(), "f", &[], &[], &[], &[], &[], Vec::new(), EvalByRefBindingMode::RequireTarget,
         &mut context, &mut values,
     ).unwrap();
     assert!(binding.params.is_empty());
@@ -689,7 +690,7 @@ fn activation_surplus_snapshot_releases_its_own_lease() {
     let value = values.string("extra").unwrap();
     let result = values.int(42).unwrap();
     let binding = bind_evaluated_function_args_with_ref_mode(
-        "f", "f", &[], &[], &[], &[], &[], positional_args(vec![value.borrowed()]),
+        "f".into(), "f", &[], &[], &[], &[], &[], positional_args(vec![value.borrowed()]),
         EvalByRefBindingMode::RequireTarget, &mut context, &mut values,
     ).unwrap();
     assert!(binding.params.is_empty());
@@ -1020,14 +1021,14 @@ fn dynamic_callable_binding_failure_releases_prepared_defaults() {
     let mut values = FakeOps::default();
     let caller = values.int(7).unwrap();
     let result = bind_evaluated_function_args_with_ref_mode(
-        "ownedDefaultFailure", "ownedDefaultFailure", &["flag".into(), "target".into()],
+        "ownedDefaultFailure".into(), "ownedDefaultFailure", &["flag".into(), "target".into()],
         &[Some(EvalParameterType::new(vec![EvalParameterTypeVariant::Bool], false)),
           Some(EvalParameterType::new(vec![EvalParameterTypeVariant::Class("MissingTarget".into())], true))],
         &[Some(EvalExpr::Const(EvalConst::Bool(false))), Some(EvalExpr::Const(EvalConst::Null))], &[false, false], &[false, false],
         vec![EvaluatedCallArg { evaluation_owner: None, name: Some("target".into()), value: caller.borrowed(), ref_target: None }],
         EvalByRefBindingMode::RequireTarget, &mut context, &mut values,
     );
-    assert!(matches!(result, Err(EvalStatus::RuntimeFatal)));
+    assert!(matches!(result, Err(EvalStatus::UncaughtThrowable)));
     assert_eq!(values.cell_owners.get(&(caller.as_ptr() as usize)), Some(&1));
     let defaults = values.values.iter().filter(|(_, value)| **value == FakeValue::Bool(false))
         .map(|(cell, _)| *cell).collect::<Vec<_>>();

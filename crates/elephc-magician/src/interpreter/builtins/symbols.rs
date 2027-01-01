@@ -63,6 +63,7 @@ pub(in crate::interpreter) use function_exists::{
 };
 pub(in crate::interpreter) use get_class::eval_get_class_result;
 pub(in crate::interpreter) use get_parent_class::eval_get_parent_class_result;
+pub(in crate::interpreter) use get_object_vars::{eval_object_vars_listing, ObjectVarsRead};
 pub(in crate::interpreter) use is_a::{
     dynamic_object_is_a, eval_class_runtime_interface_names, eval_is_a_relation_result,
     eval_runtime_class_interface_names,

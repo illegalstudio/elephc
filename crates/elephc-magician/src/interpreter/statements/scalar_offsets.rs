@@ -38,6 +38,7 @@ pub(super) fn eval_string_offset_write(
     let position = if offset < 0 { (bytes.len() as i64).checked_add(offset) } else { Some(offset) };
     let Some(position) = position.and_then(|position| usize::try_from(position).ok()) else {
         values.warning(&format!("Warning: Illegal string offset {offset}"))?;
+        context.string_offset_written = Some(None);
         return values.retain(current);
     };
     let string_value = eval_string_context_value(value, context, values)?;
@@ -56,6 +57,7 @@ pub(super) fn eval_string_offset_write(
         bytes.resize(len, b' ');
     }
     bytes[position] = byte;
+    context.string_offset_written = Some(Some(byte));
     values.string_bytes_value(&bytes)
 }
 

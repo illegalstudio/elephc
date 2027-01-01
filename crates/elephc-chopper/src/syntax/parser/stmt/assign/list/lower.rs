@@ -8,7 +8,9 @@
 //! Key details:
 //! - Lowering preserves assignment target spans and skips invalid append targets that cannot be represented safely.
 
-use crate::syntax::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
+use crate::syntax::parser::ast::{
+    Expr, ExprKind, RuntimeExpr, RuntimeListEntry, RuntimeListTarget, Stmt, StmtKind,
+};
 use crate::syntax::span::Span;
 
 use super::{ListEntry, ListPattern, ListTarget};
@@ -20,6 +22,12 @@ use super::{ListEntry, ListPattern, ListTarget};
 /// Returns a single `ListUnpack` stmt when the pattern contains only `$var` targets in
 /// positional order; otherwise emits a chain of assignments through synthetic temporaries.
 pub(super) fn lower_list_unpack(pattern: ListPattern, value: Expr, span: Span) -> Stmt {
+    if crate::syntax::parser::runtime_fragment() {
+        let entries = runtime_entries(pattern);
+        let destructure = RuntimeExpr::Destructure { entries, value };
+        let expr = Expr::new(ExprKind::Runtime(Box::new(destructure)), span);
+        return Stmt::new(StmtKind::ExprStmt(expr), span);
+    }
     if let Some(vars) = simple_local_positional_vars(&pattern) {
         return Stmt::new(StmtKind::ListUnpack { vars, value }, span);
     }
@@ -28,6 +36,26 @@ pub(super) fn lower_list_unpack(pattern: ListPattern, value: Expr, span: Span) -
     let source = lowerer.bind_temp(value);
     lowerer.lower_pattern(&pattern, source);
     Stmt::new(StmtKind::Synthetic(lowerer.stmts), span)
+}
+
+/// Carries a pattern into a fragment's syntax tree unchanged.
+fn runtime_entries(pattern: ListPattern) -> Vec<RuntimeListEntry> {
+    pattern
+        .entries
+        .into_iter()
+        .map(|entry| match entry {
+            ListEntry::Skip => RuntimeListEntry { key: None, target: None },
+            ListEntry::Target { key, target } => RuntimeListEntry {
+                key,
+                target: Some(match target {
+                    ListTarget::Expr(target) => RuntimeListTarget::Value(target),
+                    ListTarget::Reference(target) => RuntimeListTarget::Reference(target),
+                    ListTarget::Append(base) => RuntimeListTarget::Append(base),
+                    ListTarget::Nested(nested) => RuntimeListTarget::Nested(runtime_entries(nested)),
+                }),
+            },
+        })
+        .collect()
 }
 
 /// Returns `Some(vars)` if every entry in the pattern is a bare `$variable` with no key and
@@ -116,6 +144,8 @@ impl ListLowerer {
     /// Skips targets that cannot be safely represented, adding nothing to `stmts` in that case.
     fn lower_target(&mut self, target: &ListTarget, value: Expr) {
         match target {
+            // Only fragments parse `&` in a pattern, and they never reach this lowering.
+            ListTarget::Reference(_) => {}
             ListTarget::Nested(pattern) => {
                 let nested_source = self.bind_temp(value);
                 self.lower_pattern(pattern, nested_source);

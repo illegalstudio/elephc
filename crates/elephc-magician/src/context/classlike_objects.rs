@@ -62,7 +62,7 @@ impl ElephcEvalContext {
     }
 
     /// Defines an eval-declared trait, failing if this context already has the name.
-    pub fn define_trait(&mut self, trait_decl: EvalTrait) -> bool {
+    pub fn define_trait(&mut self, mut trait_decl: EvalTrait) -> bool {
         let key = normalize_class_name(trait_decl.name());
         if self.traits.contains_key(&key)
             || self.classes.contains_key(&key)
@@ -72,6 +72,7 @@ impl ElephcEvalContext {
         {
             return false;
         }
+        trait_decl.declared_in(crate::diagnostic_site::current_file());
         self.declared_trait_names
             .push(trait_decl.name().to_string());
         #[cfg(not(test))]
@@ -113,7 +114,7 @@ impl ElephcEvalContext {
     }
 
     /// Defines an eval-declared enum plus class-shaped metadata for dispatch.
-    pub fn define_enum(&mut self, enum_decl: EvalEnum) -> bool {
+    pub fn define_enum(&mut self, mut enum_decl: EvalEnum) -> bool {
         let key = normalize_class_name(enum_decl.name());
         if self.enums.contains_key(&key)
             || self.classes.contains_key(&key)
@@ -123,6 +124,7 @@ impl ElephcEvalContext {
         {
             return false;
         }
+        enum_decl.declared_in(crate::diagnostic_site::current_file());
         self.declared_enum_names
             .push(enum_decl.name().trim_start_matches('\\').to_string());
         self.declared_class_names
@@ -388,8 +390,22 @@ impl ElephcEvalContext {
         storage_property_name: &str,
         target: EvalReferenceTarget,
     ) -> Option<EvalReferenceTarget> {
+        let slot = (identity, storage_property_name.to_string());
+        let order = self.next_alias_order();
+        let previous = self.dynamic_property_aliases.insert(slot.clone(), target);
+        if !super::local_types::same_reference_cell(previous.as_ref(), self.dynamic_property_aliases.get(&slot)) {
+            self.dynamic_property_alias_order.insert(slot, order);
+        }
+        previous
+    }
+
+    /// Returns every eval object property slot that holds the reference cell `wrapper`.
+    pub(crate) fn dynamic_properties_referencing(&self, wrapper: RuntimeCellHandle) -> Vec<(u64, (u64, String))> {
         self.dynamic_property_aliases
-            .insert((identity, storage_property_name.to_string()), target)
+            .iter()
+            .filter(|(_, target)| matches!(target, EvalReferenceTarget::Cell { cell } if *cell == wrapper))
+            .map(|(slot, _)| (self.dynamic_property_alias_order.get(slot).copied().unwrap_or(0), slot.clone()))
+            .collect()
     }
 
     /// Returns the persistent reference target bound to one eval object property slot.

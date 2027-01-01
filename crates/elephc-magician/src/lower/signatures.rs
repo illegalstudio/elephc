@@ -11,7 +11,7 @@ use elephc_chopper::syntax::{names::NameKind, parser::ast::{AttributeGroup, Expr
 
 use crate::eval_ir::{EvalExpr, EvalParameterType, EvalParameterTypeVariant, EvalSourceLocation, EvalStmt};
 
-use super::{attributes::lower_attributes, Scope, lower_branch, lower_expression, ordinary_class_name};
+use super::{attributes::lower_attributes, Scope, lower_expression, ordinary_class_name};
 
 /// Converts a function signature and retains the line range used by reflection.
 pub(super) fn lower_function(
@@ -29,8 +29,7 @@ pub(super) fn lower_function(
     span: Span,
 ) -> Option<EvalStmt> {
     let signature = lower_signature(scope, params, variadic, variadic_by_ref, variadic_type, return_type, false)?;
-    let body = lower_branch(scope, body)?;
-    super::validate_body_jumps(scope, &body)?;
+    let body = scope.function_body(body)?;
     Some(EvalStmt::FunctionDecl {
         name: scope.qualify(&name),
         source_location: Some(EvalSourceLocation::new(i64::from(span.line), i64::from(span.end_line))),
@@ -55,6 +54,11 @@ pub(super) struct LoweredSignature {
     pub(super) by_ref: Vec<bool>,
     pub(super) is_variadic: Vec<bool>,
     pub(super) return_type: Option<EvalParameterType>,
+}
+
+/// Returns the return type of a method; PHP declares `string` for a `__toString()` that names none.
+pub(super) fn method_return_type(name: &str, declared: Option<TypeExpr>) -> Option<TypeExpr> {
+    declared.or_else(|| name.eq_ignore_ascii_case("__toString").then_some(TypeExpr::Str))
 }
 
 /// Converts parameters and their defaults using the interpreter's type metadata.
@@ -104,7 +108,7 @@ pub(super) fn lower_signature(
 /// Converts a parameter default only when Magician supports materializing it.
 fn lower_parameter_default(scope: &Scope<'_>, value: Option<Expr>) -> Option<Option<EvalExpr>> {
     let Some(value) = value else { return Some(None) };
-    let value = lower_expression(scope, value)?;
+    let value = scope.without_lines(|| lower_expression(scope, value))?;
     crate::parser::method_parameter_default_is_supported(&value).then_some(Some(value))
 }
 

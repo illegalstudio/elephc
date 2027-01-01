@@ -181,6 +181,7 @@ impl Function {
             kind,
             ref_cell_owner: None,
             is_reference_argument_owner: false,
+            is_eval_only_ref_cell: false,
         });
         id
     }
@@ -289,6 +290,9 @@ pub struct LocalSlot {
     pub ref_cell_owner: Option<LocalSlotId>,
     /// Pending PHP argument binding transferred to the native parameter on callee entry.
     pub is_reference_argument_owner: bool,
+    /// The slot lives in a reference cell only so eval() can bind it: no compiled alias reads
+    /// that cell, so an `unset()` or overwrite inside a fragment retires its value at once.
+    pub is_eval_only_ref_cell: bool,
 }
 
 /// Role of a local slot in PHP/runtime semantics.

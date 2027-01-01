@@ -30,7 +30,7 @@ return $box->read(name: "A", name: "B");"#,
     let err = execute_program(&program, &mut scope, &mut values)
         .expect_err("duplicate named variadic argument should fail");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
 }
 
 /// Verifies defaults before required eval method parameters raise a catchable argument error.
@@ -108,7 +108,7 @@ return $box->read("not numeric");"#,
     let err = execute_program(&program, &mut scope, &mut values)
         .expect_err("non-numeric string should fail int parameter type");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
 }
 
 /// Verifies eval-declared method class/interface type hints accept matching eval objects.
@@ -177,7 +177,7 @@ return $box->read(missing: "bad");"#,
     let err = execute_program(&program, &mut scope, &mut values)
         .expect_err("unknown named method argument should fail");
 
-    assert_eq!(err, EvalStatus::RuntimeFatal);
+    assert_eq!(err, EvalStatus::UncaughtThrowable);
 }
 
 /// Verifies a fragment's `declare(strict_types=1)` rejects weak scalar coercion for ordinary

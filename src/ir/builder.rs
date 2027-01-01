@@ -186,6 +186,16 @@ impl<'f> Builder<'f> {
         local.php_type = storage_type;
     }
 
+    /// Records whether only eval() can reach the reference cell of a local slot.
+    pub fn set_local_eval_only_ref_cell(&mut self, slot: LocalSlotId, eval_only: bool) {
+        self.func.locals[slot.as_raw() as usize].is_eval_only_ref_cell = eval_only;
+    }
+
+    /// Returns whether only eval() can reach the reference cell of a local slot.
+    pub fn local_is_eval_only_ref_cell(&self, slot: LocalSlotId) -> bool {
+        self.func.locals[slot.as_raw() as usize].is_eval_only_ref_cell
+    }
+
     /// Returns the storage type a slot WOULD have after widening with `php_type`, unchanged.
     ///
     /// The store lowering decides whether a slot needs a release from the widened type but
@@ -584,7 +594,7 @@ impl<'f> Builder<'f> {
             Some(value_id)
         };
 
-        self.func.instructions.push(Instruction::new(
+        let mut instruction = Instruction::new(
             op,
             operands,
             immediate,
@@ -594,7 +604,9 @@ impl<'f> Builder<'f> {
             result_ownership,
             effects,
             span,
-        ));
+        );
+        instruction.strict_types = crate::source::current_strict_types();
+        self.func.instructions.push(instruction);
         self.func.blocks[block_index].instructions.push(inst_id);
         result
     }

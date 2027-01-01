@@ -180,8 +180,15 @@ pub(super) fn lower_generator_intrinsic(
 ) -> Result<()> {
     let param_types = generator_intrinsic_param_types(intrinsic);
     let ref_params = vec![false; param_types.len()];
-    let call_args =
-        materialize_direct_call_args_with_refs(ctx, &inst.operands, &param_types, &ref_params)?;
+    // The helpers borrow their arguments, so a value boxed for this call is released after it.
+    let call_args = materialize_direct_call_args_with_refs_and_options(
+        ctx,
+        &inst.operands,
+        &param_types,
+        &ref_params,
+        true,
+        RefArgCellLifetime::CallOnly,
+    )?;
     let caller_stack_pad_bytes = direct_call_stack_pad_bytes(ctx, call_args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
     let helper = intrinsic.runtime_helper().ok_or_else(|| {
@@ -194,6 +201,7 @@ pub(super) fn lower_generator_intrinsic(
     abi::emit_release_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(ctx.emitter, call_args.overflow_bytes);
     store_call_result(ctx, inst, &generator_intrinsic_return_type(intrinsic))?;
+    emit_call_arg_temp_cleanups(ctx, &call_args, inst.result)?;
     emit_ref_arg_writebacks_guarding_result(ctx, &call_args, inst.result, false)
 }
 

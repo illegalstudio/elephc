@@ -130,6 +130,37 @@ Elephc\Web\Worker::register(new Application($config, $_ENV));
     }
 }
 
+/// An application worker keeps its default timezone across requests although each request
+/// boundary restores the process environment, so local times do not move to the host's zone.
+#[test]
+fn web_application_timezone_survives_the_environment_restore() {
+    let dir = EnvironmentFixture(make_test_dir("web_application_timezone"));
+    let binary = compile_web_with_flags(&dir.0, r#"<?php
+class Application implements Elephc\Web\WorkerApplication {
+    public function handle(Elephc\Web\Request $request): void {
+        echo date_default_timezone_get(), '|', mktime(17, 48, 59, 2, 12, 2023), '|', date('H:i T', 1676224139);
+        if ($request->path === '/set') { date_default_timezone_set('Europe/Paris'); }
+    }
+    public function shutdown(): void {}
+}
+Elephc\Web\Worker::register(new Application());
+"#, "app", &["--web-lifecycle=application"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let _server = Command::new(&binary)
+        .args(["--listen", &addr, "--workers", "1"])
+        .env("TZ", "Asia/Tokyo")
+        .spawn_group()
+        .expect("spawn timezone server");
+    wait_until_ready(&addr);
+    let bodies: Vec<String> = ["/", "/", "/set", "/", "/"]
+        .iter()
+        .map(|path| raw_response_body(&http_get(&addr, path)).to_string())
+        .collect();
+    let utc = "UTC|1676224139|17:48 UTC";
+    let paris = "Europe/Paris|1676220539|18:48 CET";
+    assert_eq!(bodies, [utc, utc, utc, paris, paris]);
+}
+
 /// A SERVER-only bootstrap reader retains its process values while request metadata stays fresh.
 #[test]
 fn web_application_environment_server_only_bootstrap_is_preserved() {

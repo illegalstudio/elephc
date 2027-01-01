@@ -19,6 +19,9 @@ pub(in crate::interpreter) fn eval_binary_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match op {
+        EvalBinOp::Add if super::array_operators::both_arrays(left, right, values)? => {
+            super::array_operators::eval_array_union(left, right, context, values)
+        }
         EvalBinOp::Add => values.add(left, right),
         EvalBinOp::Sub => values.sub(left, right),
         EvalBinOp::Mul => values.mul(left, right),
@@ -32,8 +35,8 @@ pub(in crate::interpreter) fn eval_binary_result(
         | EvalBinOp::ShiftRight => values.bitwise_dispatch(op, left, right),
         EvalBinOp::Concat => eval_concat_result(left, right, context, values),
         EvalBinOp::LogicalXor => {
-            let left_truthy = values.truthy(left)?;
-            let right_truthy = values.truthy(right)?;
+            let left_truthy = eval_truthy(left, context, values)?;
+            let right_truthy = eval_truthy(right, context, values)?;
             values.bool_value(left_truthy ^ right_truthy)
         }
         EvalBinOp::LooseEq
@@ -49,15 +52,27 @@ pub(in crate::interpreter) fn eval_binary_result(
     }
 }
 
-/// Concatenates borrowed operands and releases any separate cells returned by object string hooks.
+/// Returns the operand itself, or a new cell for an object's string hook or for `NAN`.
+fn eval_concat_operand(
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if eval_warned_about_nan(value, "string", context, values)? {
+        return values.string("NAN");
+    }
+    eval_string_context_value(value, context, values)
+}
+
+/// Concatenates borrowed operands and releases any separate cells returned by string conversions.
 fn eval_concat_result(
     left: RuntimeCellHandle,
     right: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let left_string = eval_string_context_value(left, context, values)?;
-    let right_string = match eval_string_context_value(right, context, values) {
+    let left_string = eval_concat_operand(left, context, values)?;
+    let right_string = match eval_concat_operand(right, context, values) {
         Ok(value) => value,
         Err(status) => {
             if left_string != left {
@@ -167,6 +182,7 @@ pub(in crate::interpreter) fn eval_cast_value(
             if let Some(result) = super::super::runtime_ops::object_operators::numeric_cast(values, value, elephc_builtin_contract::ObjectCast::Array)? { return Ok(result); }
             values.cast_array(value)
         }
+        EvalCastType::Object => super::array_operators::eval_object_cast(value, values),
         EvalCastType::Int => {
             if let Some(result) = super::super::runtime_ops::object_operators::numeric_cast(values, value, elephc_builtin_contract::ObjectCast::Int)? { return Ok(result); }
             match eval_object_scalar_adapter(value, "__elephc_to_int", context, values)? {
@@ -183,7 +199,7 @@ pub(in crate::interpreter) fn eval_cast_value(
         }
         EvalCastType::String => {
             let converted = eval_string_context_value(value, context, values)?;
-            let result = values.cast_string(converted);
+            let result = eval_scalar_to_string(converted, context, values);
             if converted != value {
                 finish_synthesized_method_arguments(result, [converted], context, values)
             } else { result }
@@ -195,7 +211,7 @@ pub(in crate::interpreter) fn eval_cast_value(
             values,
         )? {
             Some(value) => Ok(value),
-            None => values.cast_bool(value),
+            None => eval_scalar_to_bool(value, context, values),
         },
     }
 }
@@ -215,8 +231,20 @@ pub(super) fn eval_new_object_result(
     {
         return Ok(object);
     }
+    if let Some(message) = eval_reflection_eval_instantiation_error_message(class_name, context) {
+        return eval_throw_error(&message, context, values);
+    }
     if let Some(class) = context.class(class_name).cloned() {
         return eval_dynamic_class_new_object(&class, args, context, scope, values);
+    }
+    // A Fiber takes a compiled callable, which the injected helper builds around this one.
+    if class_name.eq_ignore_ascii_case("Fiber") {
+        if let Some(object) = eval_new_fiber_object(&args, context, values)? {
+            for arg in args {
+                release_expr_result(arg.value, context, values)?;
+            }
+            return Ok(object);
+        }
     }
     // `CURLFile`/`CURLStringFile` DELIBERATELY FALL THROUGH to the native-class fallback
     // below, and that is the whole point rather than an oversight. They used to be
@@ -229,7 +257,10 @@ pub(super) fn eval_new_object_result(
     // `crate::interpreter::builtins::curl::multipart` consumes exactly such an object when
     // it walks a `CURLOPT_POSTFIELDS` array. The interception existed only because that
     // walk did not, which made a constructible `CURLFile` a value nothing could use.
-    let object = values.new_object(class_name)?;
+    let object = match values.new_object(class_name) {
+        Ok(object) => object,
+        Err(status) => return eval_refuse_instantiation(class_name, status, context, values),
+    };
     let result = eval_native_constructor_with_evaluated_args(
         class_name, object, args.clone(), context, values,
     );
@@ -288,6 +319,23 @@ pub(in crate::interpreter) fn eval_refuse_directory_reflection_new(
     })
 }
 
+/// Explains why the runtime could not allocate a class, or keeps its own failure status.
+fn eval_refuse_instantiation<T>(
+    class_name: &str,
+    status: EvalStatus,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<T, EvalStatus> {
+    match values.reflection_class_flags(class_name)? {
+        Some(flags) => match eval_reflection_non_instantiable_error_message(class_name, flags) {
+            Some(message) => eval_throw_error(&message, context, values),
+            None => Err(status),
+        },
+        None if values.class_exists(class_name)? => Err(status),
+        None => eval_throw_class_not_found_error(class_name, context, values),
+    }
+}
+
 /// Resolves special class names used by `new` while preserving AOT fallback names.
 pub(super) fn eval_new_object_class_name(
     class_name: &str,
@@ -327,6 +375,9 @@ pub(super) fn eval_dynamic_class_name_fetch_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let tag = values.type_tag(class_name)?;
+    if tag == EVAL_TAG_CALLABLE {
+        return values.string("Closure");
+    }
     if tag == EVAL_TAG_OBJECT {
         let class_name = eval_instanceof_object_target_name(class_name, context, values)?;
         return values.string(&class_name);
@@ -435,8 +486,9 @@ fn eval_instanceof_object_target_name(
     values: &mut impl RuntimeValueOps,
 ) -> Result<String, EvalStatus> {
     let identity = values.object_identity(target)?;
-    if let Some(class) = context.dynamic_object_class(identity) {
-        return Ok(class.name().to_string());
+    // Covers eval classes and eval closures, whose cells do not name their class themselves.
+    if let Some(class_name) = context.dynamic_object_class_name(identity) {
+        return Ok(class_name);
     }
     let class_name = values.object_class_name(target)?;
     let bytes = values.string_bytes(class_name);

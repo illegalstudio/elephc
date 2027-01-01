@@ -19,7 +19,7 @@ use super::{
     attributes::lower_attributes,
     classes::{lower_constant, lower_members, lower_method, lower_trait_uses, lower_visibility, source_location},
     lower_expression, ordinary_class_name,
-    signatures::{RelativeTypes, lower_signature, lower_type_in_scope},
+    signatures::{RelativeTypes, lower_signature, lower_type_in_scope, method_return_type},
 };
 
 /// Converts class-like declarations whose type parameters have not been specialized.
@@ -65,7 +65,7 @@ pub(super) fn lower_class_like(scope: &Scope<'_>, stmt: Stmt) -> Option<EvalStmt
             order.sort_by_key(|(ordinal, _)| *ordinal);
             let cases = cases.into_iter().map(|case| {
                 let value = match case.value {
-                    Some(value) => Some(lower_expression(scope, value)?),
+                    Some(value) => Some(scope.without_lines(|| lower_expression(scope, value))?),
                     None => None,
                 };
                 Some(EvalEnumCase::new(case.name, value).with_attributes(lower_attributes(scope, case.attributes)))
@@ -112,7 +112,7 @@ fn lower_interface_method(scope: &Scope<'_>, method: ClassMethod) -> Option<Eval
         return None;
     }
     let signature = lower_signature(scope, method.params, method.variadic, method.variadic_by_ref,
-        method.variadic_type, method.return_type, true)?;
+        method.variadic_type, method_return_type(&method.name, method.return_type), true)?;
     Some(EvalInterfaceMethod::new(method.name, signature.names)
         .with_static(method.is_static)
         .with_source_location(source_location(method.span))

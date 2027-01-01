@@ -86,7 +86,7 @@ mod static_property_helpers;
 mod string_offset_writes;
 
 use statement_basics::*;
-use local_assignments::*;
+pub(super) use local_assignments::lower_assign;
 pub(super) use local_assignments::lower_ref_assign;
 pub(super) use local_assignments::retype_value_for_pointer_local;
 pub(super) use local_assignments::union_local_storage_type;
@@ -186,6 +186,21 @@ fn predeclare_loop_array_pointer_cursors(ctx: &mut LoweringContext<'_, '_>, stmt
     crate::ir_lower::array_pointer_scan::predeclare_loop_cursors(ctx, body);
 }
 
+/// Gives every variable a reference cell before a loop that calls an `eval()` which may bind
+/// references.
+///
+/// The fragment's bindings hold on the next iteration, which runs statements lowered before the
+/// `eval()` itself: those must already read and write through the shared cell.
+fn promote_loop_eval_reference_locals(ctx: &mut LoweringContext<'_, '_>, stmt: &Stmt) {
+    let is_loop = matches!(stmt.kind, StmtKind::While { .. } | StmtKind::DoWhile { .. }
+        | StmtKind::For { .. } | StmtKind::Foreach { .. });
+    if is_loop && !ctx.eval_named_locals.is_empty()
+        && !crate::global_decls::eval_exposed_variables(std::slice::from_ref(stmt)).is_empty()
+    {
+        ctx.promote_eval_reference_locals(stmt.span);
+    }
+}
+
 /// Lowers one statement exactly once against the current local representations.
 ///
 /// The terminated-block guard that used to live here now sits in `lower_stmt`, above the
@@ -193,6 +208,7 @@ fn predeclare_loop_array_pointer_cursors(ctx: &mut LoweringContext<'_, '_>, stmt
 fn lower_stmt_once(ctx: &mut LoweringContext<'_, '_>, stmt: &Stmt) {
     lower_statement_concat_reset(ctx, stmt.span);
     predeclare_loop_array_pointer_cursors(ctx, stmt);
+    promote_loop_eval_reference_locals(ctx, stmt);
     match &stmt.kind {
         StmtKind::Echo(expr) => lower_echo(ctx, expr, stmt.span),
         StmtKind::Assign { name, value } => {

@@ -286,6 +286,7 @@ mod scope_native_snapshot_tests;
 mod sync_inventory;
 mod scope_io;
 mod scope_reload;
+pub(crate) use scope_reload::emit_store_through_global_reference;
 mod scope_reload_checks;
 mod status;
 
@@ -380,7 +381,7 @@ pub(super) use introspection::{
 pub(in crate::codegen::lower_inst) use introspection::lower_callable_parameter_is_by_ref;
 pub(super) use scope_access::{lower_eval_scope_get, lower_eval_scope_set};
 pub(super) use symbol_queries::{
-    has_eval_context, lower_eval_class_constant_fetch, lower_eval_class_exists,
+    emit_eval_constant_exists, has_eval_context, lower_eval_class_constant_fetch, lower_eval_class_exists,
     lower_eval_constant_exists, lower_eval_constant_fetch, lower_eval_constant_fetch_or_global,
     lower_eval_function_exists, lower_eval_static_property_get, lower_eval_static_property_set,
 };

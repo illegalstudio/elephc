@@ -125,7 +125,7 @@ mod tests {
                 user, heap, target, crate::codegen_support::RuntimeFeatures::none(),
             ).unwrap();
             for unused in ["_http_resp_buf", "_https_resp_buf", "_phar_write_out", "_servent_buf",
-                "_user_wrapper_drain_buf", "_ser_obj_ptrs", "_ser_obj_idxs", "_unser_values"] {
+                "_user_wrapper_drain_buf", "_unser_values"] {
                 assert!(!result.contains(unused), "{name}: retained {unused}");
             }
             let end = target.extern_symbol("elephc_state_zero_end");

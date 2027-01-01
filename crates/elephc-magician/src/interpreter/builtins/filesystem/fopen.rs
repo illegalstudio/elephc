@@ -15,6 +15,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use crate::stream_wrappers;
 use super::*;
 
 /// Dispatches direct eval calls for the `fopen` filesystem builtin through the area dispatcher.
@@ -86,6 +87,9 @@ fn eval_fopen_path_result(
     match context.stream_resources_mut().open_path(filename, mode) {
         Some(id) => values.resource(id),
         None => {
+            if stream_wrappers::is_unknown_php_stream(filename) {
+                values.warning("Warning: fopen(): Invalid php:// URL specified\n")?;
+            }
             values.warning("Warning: fopen(): Failed to open stream\n")?;
             values.bool_value(false)
         }

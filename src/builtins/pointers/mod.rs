@@ -14,6 +14,8 @@
 
 pub mod __elephc_ptr;
 pub mod __elephc_ptr_get;
+pub mod __elephc_fiber_hide;
+pub mod __elephc_fiber_yield;
 pub mod __elephc_ptr_is_null;
 pub mod __elephc_ptr_read_string;
 pub mod __elephc_ptr_write_string;

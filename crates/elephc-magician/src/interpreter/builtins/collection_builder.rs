@@ -50,6 +50,15 @@ impl<'a, V: RuntimeValueOps> EvalArrayBuilder<'a, V> {
         self.entry(value, |values, _| values.string(key))
     }
 
+    /// Inserts a freshly materialized value under a key of raw PHP string bytes.
+    pub(in crate::interpreter) fn bytes_key(
+        &mut self,
+        key: &[u8],
+        value: impl FnOnce(&mut V) -> Result<RuntimeCellHandle, EvalStatus>,
+    ) -> Result<(), EvalStatus> {
+        self.entry(value, |values, _| values.string_bytes_value(key))
+    }
+
     /// Inserts a freshly materialized value at an integer position.
     pub(in crate::interpreter) fn index(
         &mut self,
@@ -82,6 +91,15 @@ impl<'a, V: RuntimeValueOps> EvalArrayBuilder<'a, V> {
         self.cell = Some(inserted?);
         key_released?;
         value_released
+    }
+
+    /// Inserts an owned key and value made together, releasing both even when insertion fails.
+    pub(in crate::interpreter) fn entry_with(
+        &mut self,
+        pair: impl FnOnce(&mut V) -> Result<(RuntimeCellHandle, RuntimeCellHandle), EvalStatus>,
+    ) -> Result<(), EvalStatus> {
+        let (key, value) = pair(self.values)?;
+        self.entry(|_| Ok(value), |_, _| Ok(key))
     }
 
     /// Transfers the finished array to the caller without releasing its entries.

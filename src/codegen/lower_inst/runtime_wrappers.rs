@@ -641,6 +641,13 @@ fn wrapper_result_ownership(
     if !Ownership::php_type_needs_lifetime_tracking(return_ty) {
         return Ok(Ownership::NonHeap);
     }
+    // The stream routines eval calls box a new cell or build a new array on every call, and
+    // none of them hands an argument back.
+    if return_ty.codegen_repr() != PhpType::Str
+        && elephc_builtin_contract::eval_host_stream_names().binary_search(&name).is_ok()
+    {
+        return Ok(Ownership::Owned);
+    }
     match contract {
         BuiltinResultOwnership::Fresh => Ok(Ownership::Owned),
         BuiltinResultOwnership::Borrowed | BuiltinResultOwnership::Aliases(_) => {

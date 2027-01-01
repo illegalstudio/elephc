@@ -141,13 +141,26 @@ impl ScopeEntry {
 /// Materialized activation scope passed opaquely across the eval ABI.
 pub struct ElephcEvalScope {
     entries: HashMap<String, ScopeEntry>,
+    /// When each name first entered the scope, which is PHP's variable order.
+    positions: HashMap<String, usize>,
     local_types: HashMap<String, crate::eval_ir::EvalParameterType>,
     native_storage_types: HashMap<String, crate::eval_ir::EvalParameterType>,
+    /// Names that alias a typed compiled property, until the property lets the reference go.
+    native_property_contracts: HashMap<String, crate::context::EvalPropertyBinding>,
     native_detached_names: HashSet<String>,
+    /// Native slots to update when their flushed value is displaced during an eval.
+    native_owners: HashMap<String, EvalNativeOwner>,
+    native_aliases: Vec<(usize, String)>,
+    /// Reference variables bound to a `global` of the same function for one fragment.
+    native_global_links: Vec<String>,
     aot_visible_names: HashSet<String>,
     global_aliases: HashMap<String, String>,
     reference_targets: HashMap<String, EvalReferenceTarget>,
     generation: u64,
+    /// Set in a generator body's scope: what its activation pushed, for `yield` to set aside.
+    generator_depths: Option<crate::context::EvalActivationDepths>,
+    /// Set in a generator body's scope: the `strict_types` mode of whoever resumed it last.
+    generator_resumer_strict_types: Option<bool>,
 }
 
 impl ElephcEvalScope {
@@ -155,14 +168,41 @@ impl ElephcEvalScope {
     pub fn new() -> Self {
         Self {
             entries: HashMap::new(),
+            positions: HashMap::new(),
             local_types: HashMap::new(),
             native_storage_types: HashMap::new(),
+            native_property_contracts: HashMap::new(),
             native_detached_names: HashSet::new(),
+            native_owners: HashMap::new(),
+            native_aliases: Vec::new(),
+            native_global_links: Vec::new(),
             aot_visible_names: HashSet::new(),
             global_aliases: HashMap::new(),
             reference_targets: HashMap::new(),
             generation: 0,
+            generator_depths: None,
+            generator_resumer_strict_types: None,
         }
+    }
+
+    /// Marks this as a generator body's scope.
+    pub(crate) fn set_generator_depths(&mut self, depths: crate::context::EvalActivationDepths) {
+        self.generator_depths = Some(depths);
+    }
+
+    /// Returns what a generator body's activation pushed.
+    pub(crate) fn generator_depths(&self) -> Option<crate::context::EvalActivationDepths> {
+        self.generator_depths
+    }
+
+    /// Records the `strict_types` mode of whoever resumed this generator body.
+    pub(crate) fn set_generator_resumer_strict_types(&mut self, strict: bool) {
+        self.generator_resumer_strict_types = Some(strict);
+    }
+
+    /// Returns the mode of a generator body's last resumer, `None` outside a generator.
+    pub(crate) fn generator_resumer_strict_types(&self) -> Option<bool> {
+        self.generator_resumer_strict_types
     }
 
     /// Pins the contract of one explicitly typed local.
@@ -183,7 +223,33 @@ impl ElephcEvalScope {
     /// Refreshes a native reference contract, which ends when eval unsets the imported name.
     pub(crate) fn set_native_storage_type(&mut self, name: String, ty: Option<crate::eval_ir::EvalParameterType>) {
         self.native_storage_types.remove(&name);
+        self.native_property_contracts.remove(&name);
         if let Some(ty) = ty { self.native_storage_types.insert(name, ty); }
+    }
+
+    /// Records that `name` aliases a typed compiled property until eval unsets it.
+    pub(crate) fn set_native_property_contract(&mut self, name: String, binding: crate::context::EvalPropertyBinding) {
+        self.native_property_contracts.insert(name, binding);
+    }
+
+    /// Records the runtime cell of the contract `name` already carries.
+    pub(crate) fn set_native_property_cell(&mut self, name: &str, cell: usize) {
+        if let Some(binding) = self.native_property_contracts.get_mut(name) {
+            binding.cell = cell;
+        }
+    }
+
+    /// Returns the typed property `name`, or a name sharing its eval reference group, aliases.
+    pub(crate) fn native_property_contract(&self, name: &str) -> Option<crate::context::EvalPropertyBinding> {
+        if let Some(contract) = self.native_property_contracts.get(name) {
+            return Some(contract.clone());
+        }
+        let entry = self.entry(name).filter(|entry| entry.flags().is_visible() && entry.flags().by_ref)?;
+        self.native_property_contracts.iter()
+            .find(|(alias, _)| self.entry(alias).is_some_and(|alias| {
+                alias.flags().is_visible() && alias.flags().by_ref && alias.cell() == entry.cell()
+            }))
+            .map(|(_, contract)| contract.clone())
     }
 
     /// Remembers name detachment independently of a later present-value scope entry.
@@ -218,6 +284,193 @@ impl ElephcEvalScope {
         self.generation
     }
 
+    /// Stores an entry, keeping the position its name took when it first appeared.
+    fn insert_entry(&mut self, name: impl Into<String>, mut entry: ScopeEntry) -> Option<ScopeEntry> {
+        let name = name.into();
+        // A PHP variable holds an ordinary string, so `$a[$k]` normalizes it as PHP does.
+        // Hidden slots keep a collected argument name's mark for the write that follows.
+        if !name.starts_with('\0') {
+            entry.cell = entry.cell.unnamed();
+        }
+        if !self.positions.contains_key(&name) {
+            self.positions.insert(name.clone(), self.positions.len());
+        }
+        if !self.native_owners.is_empty() {
+            let next = entry.flags().is_visible().then_some(entry.cell());
+            self.retire_native_owner(&name, next);
+        }
+        self.entries.insert(name, entry)
+    }
+
+    /// Makes `name` a PHP reference to any earlier name flushed from the same native reference
+    /// cell, so writes inside the fragment reach every alias. Returns the displaced owners.
+    pub(crate) fn bind_native_alias(&mut self, name: String, cell: usize) -> Vec<RuntimeCellHandle> {
+        if self.visible_cell(&name).is_none() {
+            return Vec::new();
+        }
+        let source = self.native_aliases.iter()
+            .find(|(alias_cell, _)| *alias_cell == cell)
+            .map(|(_, source)| source.clone());
+        let shared = source.and_then(|source| Some((self.visible_cell(&source)?, source)));
+        self.native_aliases.push((cell, name.clone()));
+        let Some((current, source)) = shared else { return Vec::new(); };
+        let mut replaced =
+            self.set_reference(name, source, current, ScopeCellOwnership::Borrowed);
+        replaced.extend(self.keep_one_alias_owner(current));
+        replaced
+    }
+
+    /// Leaves one owner among the references to `cell`, preferring a variable only eval() has
+    /// because it outlives the reload, and returns the other leases.
+    fn keep_one_alias_owner(&mut self, cell: RuntimeCellHandle) -> Vec<RuntimeCellHandle> {
+        let mut owners: Vec<String> = self.entries.iter()
+            .filter(|(_, entry)| {
+                entry.flags().is_visible() && entry.flags().by_ref && entry.cell() == cell
+                    && entry.flags().ownership == ScopeCellOwnership::Owned
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        owners.sort_by_key(|name| self.native_aliases.iter().any(|(_, native)| native == name));
+        owners.into_iter().skip(1).map(|name| {
+            let entry = ScopeEntry::reference(cell, ScopeCellOwnership::Borrowed, self.generation);
+            self.entries.insert(name, entry);
+            cell
+        }).collect()
+    }
+
+    /// Moves the ownership of a reference `name` is about to leave to another of its aliases, so
+    /// rebinding one name does not release the value the others still read.
+    pub(crate) fn hand_over_alias_ownership(&mut self, name: &str) {
+        let Some(entry) = self.entries.get(name).copied().filter(|entry| {
+            entry.flags().is_visible() && entry.flags().by_ref
+                && entry.flags().ownership == ScopeCellOwnership::Owned
+        }) else { return; };
+        let cell = entry.cell();
+        let heir = self.entries.iter()
+            .filter(|(other, alias)| other.as_str() != name && alias.flags().is_visible()
+                && alias.flags().by_ref && alias.cell() == cell)
+            .map(|(other, _)| other.clone())
+            .min();
+        let Some(heir) = heir else { return; };
+        self.entries.insert(heir, ScopeEntry::reference(cell, ScopeCellOwnership::Owned, self.generation));
+        self.entries.insert(name.to_string(),
+            ScopeEntry::reference(cell, ScopeCellOwnership::Borrowed, self.generation));
+    }
+
+    /// Drops the borrowed alias entries once generated code has reloaded them: the next flush
+    /// publishes them again, and a borrow must not outlive the entry that owns its cell.
+    pub(crate) fn release_native_aliases(&mut self) {
+        for (_, name) in std::mem::take(&mut self.native_aliases) {
+            let borrowed = self.entries.get(&name).is_some_and(|entry| {
+                entry.flags().is_visible() && entry.flags().by_ref
+                    && entry.flags().ownership == ScopeCellOwnership::Borrowed
+            });
+            if borrowed {
+                self.entries.remove(&name);
+            }
+        }
+    }
+
+    /// Makes the reference variable `name` read and write the global it is bound to. Returns the
+    /// flushed value it no longer holds.
+    pub(crate) fn link_native_global(&mut self, name: String, global: String) -> Option<RuntimeCellHandle> {
+        if self.visible_cell(&name).is_none() {
+            return None;
+        }
+        let previous = self.unset(name.clone());
+        self.native_detached_names.remove(&name);
+        self.mark_global_alias_to(name.clone(), global);
+        self.native_global_links.push(name);
+        previous
+    }
+
+    /// Ends the global links before the reload, publishing each global's value under the
+    /// reference variable's own name. `globals` is the scope that holds the globals.
+    pub(crate) fn unlink_native_globals(&mut self, globals: &[(String, Option<RuntimeCellHandle>)]) {
+        for (name, cell) in globals {
+            self.clear_global_alias(name);
+            if let Some(cell) = cell {
+                self.set(name.clone(), *cell, ScopeCellOwnership::Borrowed);
+            }
+        }
+        self.native_global_links.clear();
+    }
+
+    /// Lists the linked reference variables with the global each one reads.
+    pub(crate) fn native_global_links(&self) -> Vec<(String, String)> {
+        self.native_global_links.iter()
+            .filter_map(|name| Some((name.clone(), self.global_alias_target(name)?.to_string())))
+            .collect()
+    }
+
+    /// Records that a flushed native name left its former cell for another reference.
+    pub(crate) fn detach_native_name(&mut self, name: &str) {
+        // Rebinding a name leaves the value of its former binding where native code holds it.
+        self.native_owners.remove(name);
+        if self.aot_visible_names.contains(name) {
+            self.native_detached_names.insert(name.to_string());
+        }
+    }
+
+    /// Returns the flushed native variables that are now PHP references, in a stable order.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn native_reference_names(&self) -> Vec<String> {
+        // An untouched compiled alias is already a reference native code holds. A fragment that
+        // binds another name to it publishes that name, which promotes the whole group.
+        let native = |name: &String| {
+            !self.native_detached_names.contains(name)
+                && self.native_aliases.iter().any(|(_, alias)| alias == name)
+        };
+        // A variable the fragment made a reference to one of them has no native slot to keep
+        // them together, so that group is published too.
+        let untouched_alias = |name: &String| {
+            native(name) && self.entries.get(name).is_some_and(|alias| {
+                self.entries.iter().all(|(other, entry)| {
+                    !entry.flags().is_visible() || !entry.flags().by_ref
+                        || entry.cell() != alias.cell() || native(other)
+                })
+            })
+        };
+        let mut names = self.aot_visible_names.iter()
+            .filter(|name| !untouched_alias(name))
+            .filter(|name| self.entries.get(*name).is_some_and(|entry| {
+                entry.flags().is_visible() && entry.flags().by_ref
+            }))
+            .cloned()
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    /// Records the native slot that shares the value just flushed under `name`.
+    pub(crate) fn set_native_owner(&mut self, name: String, owner: EvalNativeOwner) {
+        self.native_owners.insert(name, owner);
+    }
+
+    /// Forgets every native slot, before generated code reloads them.
+    pub(crate) fn clear_native_owners(&mut self) {
+        self.native_owners.clear();
+    }
+
+    /// Hands a native slot its variable's new value, or null, when the flushed one is displaced.
+    ///
+    /// A slot that received a new value holds it like the flushed one, so it stays registered
+    /// and a later write or `unset()` releases that value too.
+    fn retire_native_owner(&mut self, name: &str, next: Option<RuntimeCellHandle>) {
+        let Some(held) = self.visible_cell(name) else { return; };
+        if next == Some(held) {
+            return;
+        }
+        if let Some(owner) = self.native_owners.remove(name) {
+            if next.is_some() || !owner.shared {
+                (owner.replace)(owner.slot, next);
+            }
+            if next.is_some() {
+                self.native_owners.insert(name.to_string(), owner);
+            }
+        }
+    }
+
     /// Stores or replaces a named variable with a runtime cell handle.
     pub fn set(
         &mut self,
@@ -226,7 +479,7 @@ impl ElephcEvalScope {
         ownership: ScopeCellOwnership,
     ) -> Option<RuntimeCellHandle> {
         self.bump_generation();
-        let previous = self.entries.insert(
+        let previous = self.insert_entry(
             name.into(),
             ScopeEntry::present(cell, ownership, self.generation),
         );
@@ -242,6 +495,7 @@ impl ElephcEvalScope {
     ) -> Option<RuntimeCellHandle> {
         let name = name.into();
         self.aot_visible_names.insert(name.clone());
+        self.native_owners.remove(&name);
         let previous = self.entries.get(&name).copied().filter(|entry| {
             entry.flags().is_visible() && entry.flags().ownership == ScopeCellOwnership::Owned
         }).map(ScopeEntry::cell);
@@ -268,6 +522,15 @@ impl ElephcEvalScope {
 
         self.bump_generation();
         let old_cell = entry.cell();
+        if !self.native_owners.is_empty() {
+            let aliases: Vec<String> = self.entries.iter()
+                .filter(|(_, alias)| alias.flags().is_visible() && alias.flags().by_ref && alias.cell() == old_cell)
+                .map(|(alias, _)| alias.clone())
+                .collect();
+            for alias in aliases {
+                self.retire_native_owner(&alias, Some(cell));
+            }
+        }
         let mut replaced = Vec::new();
         for (entry_name, entry) in &mut self.entries {
             let flags = entry.flags();
@@ -334,22 +597,34 @@ impl ElephcEvalScope {
                 (entry.cell(), entry.flags().ownership)
             });
         if target == source {
-            let previous = self.entries.insert(
+            let previous = self.insert_entry(
                 source,
                 ScopeEntry::reference(cell, source_ownership, self.generation),
             );
             return owned_cell_except(previous, cell).into_iter().collect();
         }
 
-        let previous_source = self.entries.insert(
+        // One box flushed under both names carries one lease for each, and only one stays.
+        let target_lease = self.entries.get(&target).is_some_and(|entry| {
+            entry.flags().is_visible() && entry.cell() == cell
+                && entry.flags().ownership == ScopeCellOwnership::Owned
+        });
+        let duplicate = target_lease && source_ownership == ScopeCellOwnership::Owned;
+        let source_ownership =
+            if target_lease { ScopeCellOwnership::Owned } else { source_ownership };
+        let previous_source = self.insert_entry(
             source,
             ScopeEntry::reference(cell, source_ownership, self.generation),
         );
-        let previous_target = self.entries.insert(
+        let previous_target = self.insert_entry(
             target,
             ScopeEntry::reference(cell, ScopeCellOwnership::Borrowed, self.generation),
         );
-        owned_cells_except([previous_source, previous_target], cell)
+        let mut replaced = owned_cells_except([previous_source, previous_target], cell);
+        if duplicate {
+            replaced.push(cell);
+        }
+        replaced
     }
 
     /// Records the caller-side storage target for one by-reference local variable.
@@ -367,11 +642,10 @@ impl ElephcEvalScope {
         self.bump_generation();
         let name = name.into();
         self.native_storage_types.remove(&name);
+        self.native_property_contracts.remove(&name);
         if self.aot_visible_names.contains(&name) { self.native_detached_names.insert(name.clone()); }
         self.reference_targets.remove(&name);
-        let previous = self
-            .entries
-            .insert(name, ScopeEntry::unset(self.generation));
+        let previous = self.insert_entry(name, ScopeEntry::unset(self.generation));
         owned_cell(previous)
     }
 
@@ -382,6 +656,7 @@ impl ElephcEvalScope {
     ) -> Option<RuntimeCellHandle> {
         let name = name.into();
         self.native_storage_types.remove(&name);
+        self.native_property_contracts.remove(&name);
         if self.aot_visible_names.contains(&name) { self.native_detached_names.insert(name.clone()); }
         let Some(entry) = self.entries.get(&name).copied() else {
             return self.unset(name);
@@ -410,9 +685,7 @@ impl ElephcEvalScope {
             }
         }
         self.reference_targets.remove(&name);
-        let previous = self
-            .entries
-            .insert(name, ScopeEntry::unset(self.generation));
+        let previous = self.insert_entry(name, ScopeEntry::unset(self.generation));
         if transferred {
             None
         } else {
@@ -467,7 +740,7 @@ impl ElephcEvalScope {
         self.entries.iter().map(|(name, entry)| (name.as_str(), *entry))
     }
 
-    /// Returns visible scope entries in stable variable-name order.
+    /// Returns visible scope entries in the order their names first appeared, as PHP lists them.
     pub(crate) fn visible_entries(&self) -> Vec<(String, RuntimeCellHandle)> {
         let mut entries = self
             .entries
@@ -479,7 +752,7 @@ impl ElephcEvalScope {
                     .then_some((name.clone(), entry.cell()))
             })
             .collect::<Vec<_>>();
-        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        entries.sort_by_key(|(name, _)| self.positions.get(name).copied());
         entries
     }
 
@@ -496,6 +769,19 @@ impl ElephcEvalScope {
         global_name: impl Into<String>,
     ) {
         self.global_aliases.insert(name.into(), global_name.into());
+    }
+
+    /// Returns the flushed native variables bound to a `global` under another name, with targets.
+    ///
+    /// A `global` statement's own name is never flushed, so these are references the fragment made.
+    #[cfg_attr(test, allow(dead_code))]
+    pub(crate) fn native_global_aliases(&self) -> Vec<(String, String)> {
+        let mut aliases = self.global_aliases.iter()
+            .filter(|(name, target)| name != target && self.aot_visible_names.contains(*name))
+            .map(|(name, target)| (name.clone(), target.clone()))
+            .collect::<Vec<_>>();
+        aliases.sort();
+        aliases
     }
 
     /// Removes a variable's global alias marker after local `unset()`.
@@ -546,7 +832,10 @@ impl ElephcEvalScope {
     /// Removes every entry and returns runtime cells owned by the scope.
     pub fn drain_owned_cells(&mut self) -> Vec<RuntimeCellHandle> {
         self.aot_visible_names.clear();
+        self.native_owners.clear();
+        self.native_aliases.clear();
         self.reference_targets.clear();
+        self.positions.clear();
         self.entries
             .drain()
             .filter_map(|(_, entry)| owned_cell(Some(entry)))
@@ -557,6 +846,17 @@ impl ElephcEvalScope {
     fn bump_generation(&mut self) {
         self.generation = self.generation.saturating_add(1);
     }
+}
+
+/// A native local or global slot that still holds the value generated code flushed into a
+/// scope. `replace` drops that hold once the interpreter displaces the value, so PHP's
+/// last reference ends where PHP ends it rather than when native code reloads.
+#[derive(Clone, Copy)]
+pub(crate) struct EvalNativeOwner {
+    pub(crate) slot: usize,
+    /// The slot is a reference cell that other names read, so `unset()` must leave it alone.
+    pub(crate) shared: bool,
+    pub(crate) replace: fn(usize, Option<RuntimeCellHandle>),
 }
 
 /// Returns the owned cell for a visible owned entry, if one exists.

@@ -15,7 +15,7 @@ use super::common::emit_box_null_mixed;
 use super::super::switch::{fiber_initial_entry_offset, fiber_initial_stack_frame_bytes};
 use super::super::{
     FIBER_CALLABLE_OFFSET, FIBER_CALLABLE_WRAPPER_OFFSET, FIBER_CALLER_OFFSET,
-    FIBER_DEFAULT_STACK_SIZE, FIBER_FLOAT_ARGS_MAX, FIBER_FLOAT_ARGS_OFFSET,
+    FIBER_DEFAULT_STACK_SIZE, FIBER_FLOAT_ARGS_MAX, FIBER_FLOAT_ARGS_OFFSET, FIBER_RESUME_POINT_OFFSET,
     FIBER_OBJECT_SIZE, FIBER_OWN_CALL_FRAME_OFFSET, FIBER_OWN_EXC_HEAD_OFFSET,
     FIBER_OWN_MAGIC_SET_GUARD_OFFSET, FIBER_OWN_GC_RELEASE_SUPPRESSED_OFFSET,
     FIBER_PENDING_THROW_OFFSET, FIBER_SAVED_SP_OFFSET,
@@ -269,7 +269,7 @@ pub(super) fn emit_resume(emitter: &mut Emitter) {
     // -- record the resumer as the fiber's caller, then switch in --
     abi::emit_load_symbol_to_reg(emitter, "x9", "_fiber_current", 0);           // x9 = current execution context to remember as the caller
     emitter.instruction(&format!("str x9, [x19, #{}]", FIBER_CALLER_OFFSET));   // fiber->caller = current context (so suspend knows who to yield back to)
-    emitter.instruction("mov x0, x19");                                         // pass fiber* as the switch target
+    super::common::emit_resume_target(emitter, "__rt_fiber_resume");
     emitter.instruction("bl __rt_fiber_switch");                                // cooperative context switch into the fiber
 
     // -- check for an escaped exception parked by the trampoline and re-raise it on the caller's stack --
@@ -302,14 +302,31 @@ pub(super) fn emit_resume(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the harvested value
 }
 
-/// __rt_fiber_suspend: yield control from the running fiber back to its caller.
+/// __rt_fiber_suspend: PHP's `Fiber::suspend()`, which suspends the Fiber enclosing the running
+/// code even when generators run on top of it. Tail-branches into `__rt_coroutine_suspend`.
 /// Input:  x0 = value to deliver to the resumer's `start()` / `resume()` call
 /// Output: x0 = the value the next resumer passes back via `resume($v)`
+///
+/// __rt_coroutine_suspend: switches away from the running stack, suspending the coroutine in x1.
+/// `yield` passes the generator itself; `Fiber::suspend()` passes the enclosing Fiber.
 /// Raises FiberError before mutation when an active `unserialize()` owns global parser state.
 pub(super) fn emit_suspend(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fiber_suspend ---");
     emitter.label_global("__rt_fiber_suspend");
+    super::common::emit_enclosing_fiber(emitter, "__rt_fiber_suspend");
+    emitter.instruction("b __rt_coroutine_suspend");                            // suspend that Fiber from whichever stack is running
+
+    // -- eval() generators suspend their own driving Fiber to hand a yield to the driver --
+    emitter.blank();
+    emitter.comment("--- runtime: fiber_yield ---");
+    emitter.label_global("__rt_fiber_yield");
+    abi::emit_load_symbol_to_reg(emitter, "x1", "_fiber_current", 0);
+    emitter.instruction("b __rt_coroutine_suspend");                            // the running context suspends itself
+
+    emitter.blank();
+    emitter.comment("--- runtime: coroutine_suspend ---");
+    emitter.label_global("__rt_coroutine_suspend");
 
     emitter.instruction("sub sp, sp, #32");                                     // reserve frame plus saved-x19 slot
     emitter.instruction("stp x29, x30, [sp, #16]");                             // save frame pointer and return address
@@ -317,13 +334,15 @@ pub(super) fn emit_suspend(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #16");                                    // anchor the new frame pointer
 
     // -- guard: suspend() must be called from inside a fiber; otherwise raise FiberError --
+    // x19 = the running context (what instrumentation parked), x21 = the coroutine to suspend.
     // Hold the yielded value in x20 across the helper because x0 is its first argument.
     emitter.instruction("stp x20, x21, [sp, #-16]!");                           // preserve caller's x20/x21 — both are callee-saved registers we are about to repurpose
     emitter.instruction("mov x20, x0");                                         // x20 = yielded value, parked across the state check
-    abi::emit_load_symbol_to_reg(emitter, "x19", "_fiber_current", 0);          // x19 = currently running fiber* (NULL means called from main)
-    emitter.instruction("cbnz x19, __rt_fiber_suspend_state_ok");               // proceed when we are actually executing inside a fiber
+    emitter.instruction("mov x21, x1");                                         // x21 = coroutine to suspend (NULL means called from main)
+    abi::emit_load_symbol_to_reg(emitter, "x19", "_fiber_current", 0);          // x19 = currently running context
+    emitter.instruction("cbnz x21, __rt_fiber_suspend_state_ok");               // proceed when we are actually executing inside a fiber
     // Raises without returning, so the suspension site's second hook never runs.
-    // x19 is NULL on this path, which is exactly what the park recorded.
+    // x19 is the running context on this path, which is exactly what the park recorded.
     super::common::emit_instr_unpark_hook(emitter, "__rt_fiber_suspend_outside_no_instr", "x19");
     emitter.instruction("mov x0, x20");                                         // an invalid suspension still consumes its independent input owner
     abi::emit_call_label(emitter, "__rt_decref_mixed");
@@ -343,28 +362,34 @@ pub(super) fn emit_suspend(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_fiber_throw_state_error");                     // raise before publishing a yielded value or Suspended state
     emitter.label("__rt_fiber_suspend_unserialize_ok");
     emitter.instruction("mov x0, x20");                                         // restore the yielded value into x0 for the suspend logic below
-    emitter.instruction("ldp x20, x21, [sp], #16");                             // restore caller's x20/x21 now that the state check is done
-
     // -- store the value being yielded and mark the fiber Suspended --
-    emitter.instruction(&format!("str x0, [x19, #{}]", FIBER_TRANSFER_VALUE_OFFSET)); // fiber->transfer_value.lo = the yielded value
+    emitter.instruction(&format!("str x0, [x21, #{}]", FIBER_TRANSFER_VALUE_OFFSET)); // fiber->transfer_value.lo = the yielded value
     emitter.instruction(&format!("mov x9, #{}", FIBER_STATE_SUSPENDED));        // FIBER_STATE_SUSPENDED constant
-    emitter.instruction(&format!("str x9, [x19, #{}]", FIBER_STATE_OFFSET));    // fiber->state = Suspended
+    emitter.instruction(&format!("str x9, [x21, #{}]", FIBER_STATE_OFFSET));    // fiber->state = Suspended
+    emitter.instruction("cmp x19, x21");                                        // is the suspension crossing generator stacks?
+    emitter.instruction("b.eq __rt_fiber_suspend_own_stack");                   // a coroutine suspending itself needs no resume point
+    emitter.instruction(&format!("str x19, [x21, #{}]", FIBER_RESUME_POINT_OFFSET)); // resume must continue on this generator stack
+    emitter.label("__rt_fiber_suspend_own_stack");
 
     // -- switch back to the caller; control resumes here when someone calls resume() --
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", FIBER_CALLER_OFFSET));   // x0 = fiber->caller (whoever should regain control)
+    emitter.instruction(&format!("ldr x0, [x21, #{}]", FIBER_CALLER_OFFSET));   // x0 = fiber->caller (whoever should regain control)
     emitter.instruction("bl __rt_fiber_switch");                                // hand control back to the caller's resume site
 
     // -- on resume, mark Running again --
     emitter.instruction(&format!("mov x9, #{}", FIBER_STATE_RUNNING));          // FIBER_STATE_RUNNING constant
-    emitter.instruction(&format!("str x9, [x19, #{}]", FIBER_STATE_OFFSET));    // fiber->state = Running (we are executing again)
+    emitter.instruction(&format!("str x9, [x21, #{}]", FIBER_STATE_OFFSET));    // fiber->state = Running (we are executing again)
+    emitter.instruction("cmp x19, x21");                                        // did this suspension record a resume point?
+    emitter.instruction("b.eq __rt_fiber_suspend_no_resume_point");             // a generator keeps its yielded key at that offset
+    emitter.instruction(&format!("str xzr, [x21, #{}]", FIBER_RESUME_POINT_OFFSET)); // the resume point is consumed
+    emitter.label("__rt_fiber_suspend_no_resume_point");
 
     // -- if a Throwable was scheduled by Fiber->throw($e), raise it inside this fiber --
     // Important: hold the Throwable in x10 (caller-saved scratch). Cannot use x9
     // because emit_store_reg_to_symbol uses x9 internally to materialise the
     // symbol address, which would clobber the value we want to write.
-    emitter.instruction(&format!("ldr x10, [x19, #{}]", FIBER_PENDING_THROW_OFFSET)); // x10 = pending Throwable* (NULL if no throw was scheduled)
+    emitter.instruction(&format!("ldr x10, [x21, #{}]", FIBER_PENDING_THROW_OFFSET)); // x10 = pending Throwable* (NULL if no throw was scheduled)
     emitter.instruction("cbz x10, __rt_fiber_suspend_no_throw");                // skip the raise path when no exception is pending
-    emitter.instruction(&format!("str xzr, [x19, #{}]", FIBER_PENDING_THROW_OFFSET)); // clear pending_throw before re-raising so resume() can fire again
+    emitter.instruction(&format!("str xzr, [x21, #{}]", FIBER_PENDING_THROW_OFFSET)); // clear pending_throw before re-raising so resume() can fire again
     abi::emit_store_reg_to_symbol(emitter, "x10", "_exc_value", 0);             // _exc_value = the Throwable to raise; matches normal `throw` runtime contract
     // We are back on this fiber's stack and about to unwind into ITS handlers,
     // so the activation has to be live again first — the resume half of the
@@ -373,11 +398,12 @@ pub(super) fn emit_suspend(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_throw_current");                               // unwind into the active try/catch on the fiber's stack (no return)
 
     emitter.label("__rt_fiber_suspend_no_throw");
-    emitter.instruction(&format!("ldr x0, [x19, #{}]", FIBER_TRANSFER_VALUE_OFFSET)); // x0 = fiber->transfer_value.lo (the value the resumer passed)
-    emitter.instruction(&format!("str xzr, [x19, #{}]", FIBER_TRANSFER_VALUE_OFFSET)); // clear transfer_value.lo because the fiber body now owns the resume value
-    emitter.instruction(&format!("str xzr, [x19, #{}]", FIBER_TRANSFER_VALUE_OFFSET + 8)); // clear transfer_value.hi to leave no stale resume payload
+    emitter.instruction(&format!("ldr x0, [x21, #{}]", FIBER_TRANSFER_VALUE_OFFSET)); // x0 = fiber->transfer_value.lo (the value the resumer passed)
+    emitter.instruction(&format!("str xzr, [x21, #{}]", FIBER_TRANSFER_VALUE_OFFSET)); // clear transfer_value.lo because the fiber body now owns the resume value
+    emitter.instruction(&format!("str xzr, [x21, #{}]", FIBER_TRANSFER_VALUE_OFFSET + 8)); // clear transfer_value.hi to leave no stale resume payload
 
     emitter.label("__rt_fiber_suspend_done");
+    emitter.instruction("ldp x20, x21, [sp], #16");                             // restore caller's x20/x21
     emitter.instruction("ldr x19, [sp]");                                       // restore caller's x19
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the helper frame
@@ -424,7 +450,7 @@ pub(super) fn emit_throw(emitter: &mut Emitter) {
     abi::emit_load_symbol_to_reg(emitter, "x9", "_fiber_current", 0);           // x9 = current execution context
     emitter.instruction(&format!("str x9, [x19, #{}]", FIBER_CALLER_OFFSET));   // fiber->caller = current context
 
-    emitter.instruction("mov x0, x19");                                         // pass fiber* as the switch target
+    super::common::emit_resume_target(emitter, "__rt_fiber_throw");
     emitter.instruction("bl __rt_fiber_switch");                                // cooperative switch into the fiber
 
     // -- check for an escaped exception parked by the trampoline and re-raise it on the caller's stack --
@@ -466,7 +492,7 @@ pub(super) fn emit_get_current(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: fiber_get_current ---");
     emitter.label_global("__rt_fiber_get_current");
-    abi::emit_load_symbol_to_reg(emitter, "x1", "_fiber_current", 0);           // x1 = pointer to the currently running fiber (NULL = main thread)
+    super::common::emit_enclosing_fiber(emitter, "__rt_fiber_get_current");
     emitter.instruction("cbz x1, __rt_fiber_get_current_null");                 // main-thread calls return boxed PHP null
     emitter.instruction("mov x0, #6");                                          // runtime tag 6 = object
     emitter.instruction("mov x2, #0");                                          // object payloads use only the low word

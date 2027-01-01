@@ -1261,7 +1261,7 @@ fn emit_apply_loaded_iterator_object(
 
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     reload_saved_iterator_receiver(ctx);
-    iterators::emit_interface_dispatch_call(ctx, "Iterator", "rewind", None)?;
+    iterators::emit_traversal_rewind(ctx)?;
 
     let loop_start = ctx.next_label("iterator_apply_start");
     let loop_end = ctx.next_label("iterator_apply_end");
@@ -1459,7 +1459,7 @@ fn emit_to_array_loaded_iterator_object(
 ) -> Result<()> {
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     reload_saved_iterator_receiver(ctx);
-    iterators::emit_interface_dispatch_call(ctx, "Iterator", "rewind", None)?;
+    iterators::emit_traversal_rewind(ctx)?;
 
     let loop_start = ctx.next_label("iterator_to_array_start");
     let loop_end = ctx.next_label("iterator_to_array_end");
@@ -1581,7 +1581,7 @@ fn emit_count_loaded_iterator_object(ctx: &mut FunctionContext<'_>, owns_iterato
 
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     reload_saved_iterator_receiver(ctx);
-    iterators::emit_interface_dispatch_call(ctx, "Iterator", "rewind", None)?;
+    iterators::emit_traversal_rewind(ctx)?;
 
     let loop_start = ctx.next_label("iterator_count_start");
     let loop_end = ctx.next_label("iterator_count_end");

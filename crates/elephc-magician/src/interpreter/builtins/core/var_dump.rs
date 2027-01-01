@@ -10,6 +10,7 @@
 
 use super::print_r::{
     eval_debug_object_class_name, eval_debug_object_identity, eval_debug_object_properties,
+    eval_debug_release_properties,
     EvalDebugObjectProperty, EvalDebugPropertyVisibilityKind,
 };
 use super::super::super::*;
@@ -162,7 +163,14 @@ fn eval_var_dump_append_scalar(
     eval_var_dump_append_prefix(depth, is_reference, output);
     output.extend_from_slice(label);
     output.extend_from_slice(b"(");
-    output.extend_from_slice(&values.string_bytes(value)?);
+    // PHP dumps a float without coercing it to a string, so a `NAN` raises no warning.
+    if values.type_tag(value)? == EVAL_TAG_FLOAT
+        && f64::from_bits(values.raw_value_word(value)?).is_nan()
+    {
+        output.extend_from_slice(b"NAN");
+    } else {
+        output.extend_from_slice(&values.string_bytes(value)?);
+    }
     output.extend_from_slice(b")\n");
     Ok(())
 }
@@ -262,16 +270,18 @@ fn eval_var_dump_append_object(
 
     objects_seen.push(object_key);
     let class_name = eval_debug_object_class_name(value, identity, context, values)?;
+    // PHP prints the object's handle, which the recursion guard's identity is not.
+    let handle = values.php_object_handle(value).unwrap_or(object_key as u64);
     let properties = eval_debug_object_properties(value, identity, &class_name, context, values)?;
     eval_var_dump_append_prefix(depth, is_reference, output);
     output.extend_from_slice(b"object(");
     output.extend_from_slice(class_name.as_bytes());
     output.extend_from_slice(b")#");
-    output.extend_from_slice(object_key.to_string().as_bytes());
+    output.extend_from_slice(handle.to_string().as_bytes());
     output.extend_from_slice(b" (");
     output.extend_from_slice(properties.len().to_string().as_bytes());
     output.extend_from_slice(b") {\n");
-    for property in &properties {
+    let rendered = properties.iter().try_for_each(|property| {
         eval_var_dump_append_object_key(property, depth + 1, output);
         eval_var_dump_append_value(
             property.value,
@@ -282,8 +292,10 @@ fn eval_var_dump_append_object(
             arrays_seen,
             objects_seen,
             output,
-        )?;
-    }
+        )
+    });
+    let released = eval_debug_release_properties(properties, context, values);
+    rendered.and(released)?;
     eval_var_dump_append_indent(depth, output);
     output.extend_from_slice(b"}\n");
     objects_seen.pop();
@@ -310,12 +322,13 @@ fn eval_var_dump_append_native_object(
     }
     let class_name = eval_debug_object_class_name(value, identity, context, values)?;
     objects_seen.push(object_key);
+    let handle = values.php_object_handle(value).unwrap_or(object_key as u64);
     let result = super::native_debug::with_guard(value, context, values, |context, values| {
         eval_var_dump_append_prefix(depth, is_reference, output);
         super::native_debug::flush(output, context, values)?;
         super::native_debug::with_projection(value, context, values, |hash, context, values| {
             let len = values.array_len(hash)?;
-            output.extend_from_slice(format!("object({class_name})#{object_key} ({len}) {{\n").as_bytes());
+            output.extend_from_slice(format!("object({class_name})#{handle} ({len}) {{\n").as_bytes());
             for position in 0..len {
                 super::native_debug::with_entry(hash, position, context, values, |key, element, context, values| {
                     eval_var_dump_append_array_key(key, values, depth + 1, output)?;

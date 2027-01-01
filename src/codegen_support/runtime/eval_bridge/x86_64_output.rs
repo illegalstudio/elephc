@@ -277,13 +277,13 @@ pub(super) fn emit_x86_64_output(emitter: &mut Emitter) {
     emitter.instruction("xor eax, eax");                                        // report that no dynamic destructor should run
     emitter.instruction("ret");                                                 // return zero to Rust
 
-    label_c_global(emitter, "__elephc_eval_warning");
+    emitter.label_global("__rt_eval_warning");
     emitter.instruction("jmp __rt_diag_warning");                               // emit or suppress one eval runtime warning
 
-    // `__elephc_eval_warning_at(ptr, len, line)`: the tokenizer prelude reports the line inside
+    // `__rt_eval_warning_at(ptr, len, line)`: the tokenizer prelude reports the line inside
     // the SCANNED source, so this publishes it for the diagnostic and restores the interpreter's
     // line afterwards.
-    label_c_global(emitter, "__elephc_eval_warning_at");
+    emitter.label_global("__rt_eval_warning_at");
     emitter.instruction("sub rsp, 40");                                         // reserve the saved line/file slots and align the nested call
     emitter.instruction("mov QWORD PTR [rsp + 8], rdx");                        // keep the requested warning line
     abi::emit_load_symbol_to_reg(emitter, "r10", "_php_diagnostic_line", 0);
@@ -348,7 +348,7 @@ mod tests {
         emitter.raw(".text");
         emit_x86_64_output(&mut emitter);
         let assembly = emitter.output();
-        let start = assembly.find("__elephc_eval_warning_at:").expect("warning-at wrapper");
+        let start = assembly.find("__rt_eval_warning_at:").expect("warning-at wrapper");
         let end = assembly[start..].find("__elephc_eval_fatal:").expect("fatal wrapper") + start;
         let body = &assembly[start..end];
         assert!(body.contains("call __rt_diag_warning"), "{body}");

@@ -128,7 +128,7 @@ fn emit_runtime_magic_accessors(
         emit_runtime_magic_accessor_args(ctx, receiver_offset, name_offset);
         emit_resolved_method_call(ctx, isset)?;
         if isset.by_ref_return {
-            preserve_and_release_reference_bool(ctx);
+            preserve_and_release_reference_bool(ctx, &isset.return_ty);
         }
         emit_magic_isset_answer(ctx, isset);
         abi::emit_branch_if_int_result_zero(ctx.emitter, &absent);
@@ -213,11 +213,20 @@ fn emit_runtime_magic_accessor_args(
     );
 }
 
-/// Loads a by-reference bool result and retires the transferred reference cell.
-pub(super) fn preserve_and_release_reference_bool(ctx: &mut FunctionContext<'_>) {
+/// Loads a by-reference `__isset` answer as a plain bool and retires the transferred cell.
+///
+/// A cell shared with a boxed typed property holds a `Mixed` pointer, whose truthiness is
+/// taken before the cell is released.
+pub(super) fn preserve_and_release_reference_bool(
+    ctx: &mut FunctionContext<'_>,
+    return_ty: &PhpType,
+) {
     let result = abi::int_result_reg(ctx.emitter);
     abi::emit_push_reg(ctx.emitter, result);
     abi::emit_load_from_address(ctx.emitter, result, result, 0);
+    if return_ty.codegen_repr() == PhpType::Mixed {
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_bool");
+    }
     abi::emit_push_reg(ctx.emitter, result);
     abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
     abi::emit_call_label(ctx.emitter, "__rt_reference_cell_owner");

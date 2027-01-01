@@ -433,7 +433,11 @@ fn lower_foreach_selected(
             if value_needs_null_init {
                 ctx.declare_local(value_var, value_ty.clone());
             }
-            ctx.set_local_type(value_var, value_ty);
+            // A cell eval() can share converts what is stored to its holders' types, so reads of
+            // the variable must not assume the element type.
+            if !(ctx.is_ref_bound_local(value_var) && ctx.eval_named_locals.contains(value_var)) {
+                ctx.set_local_type(value_var, value_ty);
+            }
         }
     }
     let header = ctx.builder.create_named_block("foreach.next", Vec::new());

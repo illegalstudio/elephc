@@ -102,7 +102,7 @@ fn stage_native_descriptor_args(
             Some(parameter_type) => {
                 let parameter_name = (!parameter.name.is_empty()).then_some(parameter.name.as_str());
                 match eval_method_parameter_value_or_throw(
-                    &signature.display_name,
+                    signature.display_name.as_str(),
                     parameter_index.unwrap_or(0) + 1,
                     parameter_name,
                     parameter_type,

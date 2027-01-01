@@ -190,12 +190,7 @@ impl EvalStreamResources {
 
     /// Reads up to `length` bytes from a stream resource.
     pub(crate) fn read(&mut self, id: i64, length: usize) -> Option<Vec<u8>> {
-        let stream = self.streams.get_mut(&id)?;
-        let mut buffer = vec![0_u8; length];
-        let read = stream.file.read(&mut buffer).ok()?;
-        buffer.truncate(read);
-        stream.eof = read == 0 || read < length;
-        Some(buffer)
+        self.streams.get_mut(&id)?.read_up_to(length).ok()
     }
 
     /// Reads the next entry name from a directory resource.
@@ -272,7 +267,7 @@ impl EvalStreamResources {
         while output.len() < length {
             let read = stream.file.read(&mut byte).ok()?;
             if read == 0 {
-                stream.eof = true;
+                stream.set_eof(true);
                 break;
             }
             output.push(byte[0]);
@@ -298,19 +293,11 @@ impl EvalStreamResources {
         let stream = self.streams.get_mut(&id)?;
         match stream.file.write(data) {
             Ok(written) => {
-                stream.eof = false;
+                stream.set_eof(false);
                 Some(Ok(written))
             }
             Err(error) => Some(Err(error.raw_os_error().unwrap_or(libc::EIO))),
         }
-    }
-
-    /// Writes all provided bytes to a stream resource and returns the written byte count.
-    pub(crate) fn write(&mut self, id: i64, data: &[u8]) -> Option<usize> {
-        let stream = self.streams.get_mut(&id)?;
-        let written = stream.file.write(data).ok()?;
-        stream.eof = false;
-        Some(written)
     }
 
     /// Flushes buffered stream data to the host file handle.
@@ -432,7 +419,7 @@ impl EvalStreamResources {
             2 => SeekFrom::End(offset),
             _ => return false,
         };
-        stream.eof = false;
+        stream.set_eof(false);
         stream.file.seek(position).is_ok()
     }
 
@@ -508,22 +495,10 @@ impl EvalStreamResources {
                 let stream = self.streams.get_mut(&id)?;
                 let mut bytes = Vec::new();
                 stream.file.read_to_end(&mut bytes).ok()?;
-                stream.eof = true;
+                stream.set_eof(true);
                 Some(bytes)
             }
         }
-    }
-
-    /// Copies bytes between two streams and returns the copied byte count.
-    pub(crate) fn copy_to_stream(
-        &mut self,
-        from: i64,
-        to: i64,
-        length: Option<usize>,
-        offset: Option<i64>,
-    ) -> Option<usize> {
-        let bytes = self.get_contents(from, length, offset)?;
-        self.write(to, &bytes)
     }
 
     /// Returns metadata fields used by PHP `stream_get_meta_data()`.
@@ -533,6 +508,7 @@ impl EvalStreamResources {
                 eof: stream.eof,
                 mode: stream.mode.clone(),
                 uri: stream.uri.clone(),
+                seekable: stream.is_seekable(),
             });
         }
         let stream = self.user_wrapper_streams.get(&id)?;
@@ -540,6 +516,7 @@ impl EvalStreamResources {
             eof: stream.eof,
             mode: stream.mode.clone(),
             uri: stream.uri.clone(),
+            seekable: true,
         })
     }
 

@@ -35,6 +35,34 @@ pub(super) struct LocalSlotAnalysis {
     ref_cell_payload_types_before_inst: HashMap<(InstId, LocalSlotId), PhpType>,
 }
 
+/// Returns whether a literal `eval()` writes a local that can alias a shared reference cell.
+///
+/// Such a cell may carry a typed property's declaration, which only the interpreter enforces at
+/// the write, so the fragment must not be compiled into the program.
+pub(crate) fn literal_eval_writes_through_reference(
+    function: &Function,
+    writes: &std::collections::BTreeSet<String>,
+) -> bool {
+    if writes.is_empty() {
+        return false;
+    }
+    let initial = initially_ref_cell_slots(function);
+    // Variables bound together with `=&` are separate entries in a compiled fragment's scope;
+    // only the interpreter keeps them one variable.
+    let bound_together = function.instructions.iter().any(|inst| inst.op == Op::AliasLocalRefCell);
+    function.locals.iter().enumerate().any(|(index, local)| {
+        let slot = LocalSlotId::from_raw(index as u32);
+        local.name.as_ref().is_some_and(|name| writes.contains(name))
+            && (bound_together
+                || matches!(local.php_type.codegen_repr(), PhpType::Mixed | PhpType::Union(_)))
+            && (initial.contains(&slot)
+                || function.instructions.iter().any(|inst| {
+                    ref_cell_target_slot(function, inst.op, inst.immediate.as_ref(), &inst.operands)
+                        == Some(slot)
+                }))
+    })
+}
+
 impl LocalSlotAnalysis {
     /// Computes all local-slot facts with one instruction scan plus CFG propagation.
     pub(super) fn new(function: &Function) -> Self {

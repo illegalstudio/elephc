@@ -30,6 +30,7 @@ use crate::codegen::{
     emit_write_current_string_stderr, emit_write_literal_stderr,
 };
 use crate::codegen_support::data_section::DataWord;
+use crate::codegen_support::runtime::{WEB_PHASE_CLEANUP, WEB_PHASE_HANDLED, WEB_PHASE_SESSION, WEB_PHASE_SHUTDOWN};
 use crate::codegen_support::try_handlers::{EXCEPTION_GUARD_SLOT_SIZE, TRY_HANDLER_SLOT_SIZE};
 use crate::ir::{
     Function, GcControlOp, Immediate, LocalKind, LocalSlotId, Module, Op, RuntimeCallTarget,
@@ -276,7 +277,9 @@ pub(super) fn is_compiler_helper(module: &Module, function: &Function) -> bool {
         }
         // A helper that implements a builtin publishes the public name PHP lists in the trace.
         None => {
-            function.source_name.is_none()
+            // The body `eval()` hands its fibers is a closure of a helper, which PHP never lists.
+            function.name.starts_with("__eir_closure___elephc_eval_fiber_")
+                || function.source_name.is_none()
                 && (has_prefix(&function.name, "__elephc_")
                     || (has_prefix(&function.name, "__eir_") && function.name.contains('@')))
         }
@@ -537,6 +540,7 @@ pub(super) fn emit_main_prologue(ctx: &mut FunctionContext<'_>) {
     emit_display_errors_configuration(ctx);
     emit_time_limit_configuration(ctx);
     browscap::emit_browscap_startup(ctx, false);
+    emit_unserialize_depth_configuration(ctx);
     // The assertion directives start at the program's startup values (`--ini`, `elephc.toml`).
     abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
     emit_opcache_configuration(ctx);
@@ -1117,7 +1121,7 @@ fn emit_main_global_epilogue_cleanup(ctx: &mut FunctionContext<'_>) {
         if ctx.module.extern_globals.contains_key(&name) {
             continue;
         }
-        let ty = if ctx.module.web && crate::superglobals::is_superglobal(&name) {
+        let ty = if ctx.module.web && crate::superglobals::is_hash_superglobal(&name) {
             crate::superglobals::superglobal_type().codegen_repr()
         } else {
             PhpType::Mixed
@@ -1196,6 +1200,7 @@ pub(super) fn emit_web_handler_prologue(ctx: &mut FunctionContext<'_>) {
     }
     emit_display_errors_configuration(ctx);
     emit_time_limit_configuration(ctx);
+    emit_unserialize_depth_configuration(ctx);
     abi::emit_call_label(ctx.emitter, "__rt_assert_reset");
     emit_opcache_configuration(ctx);
     emit_opcache_restart_boundary(ctx);
@@ -1238,11 +1243,9 @@ const WEB_SHUTDOWN_LANDING_LABEL: &str = "__web_handler_shutdown_exit_landing";
 /// Landing stub that forgets the pending roots before resuming after the main-local cleanup.
 const WEB_CLEANUP_FORGET_LABEL: &str = "__web_handler_cleanup_forget";
 
-/// `_web_shutdown_phase` value while the registered shutdown functions run.
-const WEB_PHASE_SHUTDOWN: i64 = 1;
-
-/// `_web_shutdown_phase` value while the epilogue releases the main-local variables (destructors).
-const WEB_PHASE_CLEANUP: i64 = 2;
+/// Label the exit landing resumes at once the PHP exception handler answered a throw of a
+/// shutdown function: the session of a registered handler is still to be saved.
+const WEB_SESSION_RESUME_LABEL: &str = "__web_handler_session_resume";
 
 /// Pushes the request-wide exception handler of a `--web` handler onto the handler chain.
 ///
@@ -1309,9 +1312,11 @@ pub(super) fn emit_web_exit_landing(ctx: &mut FunctionContext<'_>) {
     }
 }
 
-/// Emits the landing of an `exit()` raised inside one phase of the epilogue.
+/// Emits the landing of an `exit()` or an uncaught exception raised inside one phase of the
+/// epilogue.
 ///
-/// The exit ends that phase only: it drops the `Error`, tells the bridge the exit was answered,
+/// It ends that phase only: it drops the `Error`, tells the bridge (which keeps the response of an
+/// exit and turns that of an exception into a 500),
 /// re-arms the request-wide handler as the chain's only record (the runner had cleared the chain,
 /// and a destructor's exit left it popped) and resumes the epilogue right after the phase that
 /// was running (`_web_shutdown_phase`): after the shutdown call, after the main-local cleanup (the
@@ -1331,6 +1336,8 @@ fn emit_web_shutdown_exit_landing(ctx: &mut FunctionContext<'_>) {
             abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
             ctx.emitter.instruction(&format!("cmp x10, #{WEB_PHASE_CLEANUP}")); // was the main-local cleanup running?
             ctx.emitter.instruction(&format!("b.eq {WEB_CLEANUP_FORGET_LABEL}")); // yes: forget the pending roots, then resume after it
+            ctx.emitter.instruction(&format!("cmp x10, #{WEB_PHASE_HANDLED}")); // did the PHP exception handler answer a shutdown function?
+            ctx.emitter.instruction(&format!("b.eq {WEB_SESSION_RESUME_LABEL}")); // yes: the remaining functions have run, go on after them
         }
         Arch::X86_64 => {
             abi::emit_symbol_address(ctx.emitter, "r11", "_web_exit_handler");
@@ -1341,6 +1348,8 @@ fn emit_web_shutdown_exit_landing(ctx: &mut FunctionContext<'_>) {
             abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
             ctx.emitter.instruction(&format!("cmp r10, {WEB_PHASE_CLEANUP}"));  // was the main-local cleanup running?
             ctx.emitter.instruction(&format!("je {WEB_CLEANUP_FORGET_LABEL}")); // yes: forget the pending roots, then resume after it
+            ctx.emitter.instruction(&format!("cmp r10, {WEB_PHASE_HANDLED}"));  // did the PHP exception handler answer a shutdown function?
+            ctx.emitter.instruction(&format!("je {WEB_SESSION_RESUME_LABEL}")); // yes: the remaining functions have run, go on after them
         }
     }
     abi::emit_jump(ctx.emitter, WEB_SHUTDOWN_RESUME_LABEL);
@@ -1446,6 +1455,22 @@ fn emit_time_limit_configuration(ctx: &mut FunctionContext<'_>) {
         abi::emit_load_int_immediate(ctx.emitter, argument, seconds);
         abi::emit_call_label(ctx.emitter, "__rt_time_limit_arm");
     }
+}
+
+/// Raises the nesting `unserialize()` accepts in a `--web` program that raises
+/// `max_input_nesting_level`: `request_parse_body()` reads its fields back through it, and
+/// php-src builds them at any depth the input setting allows.
+fn emit_unserialize_depth_configuration(ctx: &mut FunctionContext<'_>) {
+    let Some(limit) = crate::codegen_support::startup_unserialize_depth_limit().filter(|_| ctx.module.web) else {
+        return;
+    };
+    let scratch = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x9",
+        Arch::X86_64 => "r11",
+    };
+    ctx.emitter.comment("let unserialize() nest as deep as the request input can");
+    abi::emit_load_int_immediate(ctx.emitter, scratch, limit);
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_unser_depth_limit", 0);
 }
 
 /// Installs the compiled OPcache configuration before any of the program's code runs.
@@ -1602,6 +1627,15 @@ pub(super) fn module_links_intl_bridge(module: &Module) -> bool {
         .any(|decl| decl.link_libs.iter().any(|lib| lib == "elephc_intl"))
 }
 
+/// Calls the prelude function `name`, which saves the session at one step of the request's end.
+///
+/// The function takes and returns nothing and catches what a user session handler throws.
+fn emit_web_session_step(ctx: &mut FunctionContext<'_>, name: &str) {
+    if ctx.module.functions.iter().any(|function| function.name == name) {
+        abi::emit_call_label(ctx.emitter, &crate::names::function_symbol(name));
+    }
+}
+
 /// Emits the `--web` top-level handler epilogue and returns to the bridge.
 ///
 /// Like `emit_main_epilogue` it runs the per-request main local cleanup (so
@@ -1620,6 +1654,11 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
         // php) while the destructors, the output flush and the worker's next request go on.
         abi::emit_store_imm_to_symbol(ctx.emitter, "_web_shutdown_phase", 0, WEB_PHASE_SHUTDOWN);
         abi::emit_shutdown_functions_call(ctx.emitter, false);
+        if !ctx.web_shutdown_resume_defined {
+            ctx.emitter.label(WEB_SESSION_RESUME_LABEL);
+        }
+        abi::emit_store_imm_to_symbol(ctx.emitter, "_web_shutdown_phase", 0, WEB_PHASE_SESSION);
+        emit_web_session_step(ctx, crate::web_prelude::SESSION_SHUTDOWN_FN);
         abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
         // Every return point emits this epilogue and the cleanup below is the same in each
         // copy, so only the first one defines the label the exit landing resumes at.
@@ -1639,11 +1678,15 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
         // So do the tick functions, after the globals as in the CLI epilogue: what only their
         // arguments or receivers keep alive is destructed into this request's response.
         abi::emit_call_label(ctx.emitter, "__rt_tick_release");
+        // php then calls the destructor of every object still alive, before the session save.
+        abi::emit_call_label(ctx.emitter, super::web::shutdown_destructors::LABEL);
         if !ctx.web_cleanup_resume_defined {
             ctx.web_cleanup_resume_defined = true;
             ctx.emitter.label(WEB_CLEANUP_RESUME_LABEL);
         }
         abi::emit_store_zero_to_symbol(ctx.emitter, "_web_shutdown_phase", 0);
+        // PHP keeps the session open for the shutdown functions and the destructors above.
+        emit_web_session_step(ctx, crate::web_prelude::SESSION_END_FN);
     }
     emit_eval_context_epilogue_cleanup(ctx);
     // php flushes the buffers still open at request shutdown, after the destructors, so
@@ -1653,6 +1696,11 @@ pub(super) fn emit_web_handler_epilogue(ctx: &mut FunctionContext<'_>) {
     // back). A handler that returns to a longer-lived loop must clear it, or the application
     // lifecycle's first request, whose own end-of-request drain follows, would drain nothing.
     abi::emit_store_zero_to_symbol(ctx.emitter, "_ob_flushing", 0);
+    // The constants and the scalar statics outlive the session save and the output handlers
+    // above, which read them.
+    if !ctx.module.web_application {
+        abi::emit_call_label(ctx.emitter, "__rt_web_release_late_roots");
+    }
     // Per-request local teardown may run PHP destructors, so it belongs inside
     // the request's `{main}` frame just like process-exit teardown does.
     if ctx.module.extern_decls.iter().any(|d| d.name == "elephc_pg_ini_boot") {

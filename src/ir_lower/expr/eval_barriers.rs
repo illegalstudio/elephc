@@ -26,6 +26,9 @@ pub(super) fn eval_literal_needs_barrier(ctx: &LoweringContext<'_, '_>, fragment
     if plan.is_fully_static_no_bridge() {
         return false;
     }
+    if plan.writes().iter().any(|name| ctx.is_ref_bound_local(name)) {
+        return true;
+    }
     if plan.uses_scope_read_params()
         && eval_literal_scope_read_params_supported_by_lowering(
             ctx,

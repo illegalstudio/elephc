@@ -22,12 +22,15 @@ pub(in crate::interpreter) fn by_reference(contract: Option<&BuiltinContract>, n
     parameter.is_some_and(|parameter| parameter.by_ref)
 }
 
-/// Promotes a live variable or alias and returns an independent reference-wrapper owner.
+/// Promotes a live variable, alias, property or element and returns an independent reference-wrapper owner.
 pub(super) fn reference(
     expr: &EvalExpr, context: &mut ElephcEvalContext, scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let EvalExpr::LoadVar(name) = expr else { return Err(EvalStatus::UnsupportedConstruct); };
+    let EvalExpr::LoadVar(name) = expr else {
+        // A property or an element becomes a reference, whose cell already follows its type.
+        return eval_reference_of(expr, context, scope, values);
+    };
     let reference = eval_persistent_variable_reference(name, context, scope, values)?
         .ok_or(EvalStatus::UnsupportedConstruct)?;
     values.retain(reference)

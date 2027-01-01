@@ -79,6 +79,7 @@ const PROBED_GROUPS: &[(&str, fn(&[Stmt]) -> bool)] = &[
 const PROBED_FUNCTIONS: &[&[&str]] = &[
     crate::opcache_prelude::PROBED_FUNCTIONS,
     crate::version_prelude::PROBED_FUNCTIONS,
+    crate::response_prelude::PROBED_FUNCTIONS,
 ];
 
 /// What the probe found in the autoload closure.

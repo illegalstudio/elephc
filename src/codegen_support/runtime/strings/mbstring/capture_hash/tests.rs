@@ -51,6 +51,7 @@ fn native_mbstring_capture_hash_store_preserves_aliases_and_pending_cleanup() {
 /// Adapts private runtime conventions to independent C allocation and release operations.
 pub(in crate::codegen_support::runtime::strings::mbstring) fn adapters(emitter: &mut Emitter) {
     let arm = emitter.target.arch == Arch::AArch64;
+    crate::codegen_support::runtime::reference_cells::emit_constraint_store_fixture(emitter);
     emitter.label_global("__rt_heap_kind");
     emitter.instruction(if arm { "ldr x0, [x0, #-8]" } else { "mov rax, QWORD PTR [rax - 8]" }); // read the independently allocated fixture's uniform heap-kind word
     emitter.instruction(if arm { "and x0, x0, #255" } else { "and eax, 255" }); // expose the fixture kind without the production arena range check

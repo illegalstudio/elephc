@@ -108,6 +108,9 @@ pub struct Module {
     /// thread-local while codegen may run on another thread. Kept per module so parallel
     /// compilations never share identities.
     pub source_paths: std::collections::HashMap<u32, String>,
+    /// File and line of each function and method declaration, keyed in lowercase
+    /// (`name` or `class::method`).
+    pub declaration_sites: std::collections::HashMap<String, (String, u32)>,
     /// Optional mbstring startup arguments: effective core encodings followed by raw INI pairs.
     /// These belong to user assembly, never the reusable runtime object.
     pub mbstring_startup: Option<Vec<Vec<u8>>>,
@@ -172,6 +175,8 @@ pub struct Module {
     pub global_constants: HashMap<String, (ExprKind, PhpType)>,
     /// User-declared global constant names, separated from the seeded builtin inventory.
     pub user_defined_constants: Vec<String>,
+    /// Constants that exist only once a compiled `define()` ran, which its flag records.
+    pub runtime_defines: std::collections::BTreeSet<String>,
     pub class_infos: HashMap<String, ClassInfo>,
     pub interface_infos: HashMap<String, InterfaceInfo>,
     pub enum_infos: HashMap<String, EnumInfo>,
@@ -195,6 +200,9 @@ pub struct Module {
     /// mysqli object fetches; `eval()` is tracked by the eval-demand analysis instead); see
     /// `Module::can_hydrate_objects`.
     pub checker_hydrates_objects: bool,
+    /// The checker's fact that user code names a builtin that reports where output started; see
+    /// `Module::observes_output_start`.
+    pub checker_names_output_observer: bool,
     /// Generated `clone()` property-override applicators, sorted by class id then scope id.
     pub clone_override_applicators: Vec<CloneOverrideApplicator>,
 }
@@ -255,6 +263,7 @@ impl Module {
             target,
             source_path: None,
             source_paths: HashMap::new(),
+            declaration_sites: HashMap::new(),
             mbstring_startup: None,
             included_files: Vec::new(),
             program_global_write_names: HashSet::new(),
@@ -294,6 +303,7 @@ impl Module {
             declared_trait_final_constants: HashMap::new(),
             global_constants: HashMap::new(),
             user_defined_constants: Vec::new(),
+            runtime_defines: Default::default(),
             class_infos: HashMap::new(),
             interface_infos: HashMap::new(),
             enum_infos: HashMap::new(),
@@ -305,6 +315,7 @@ impl Module {
             web: false,
             web_application: false,
             checker_hydrates_objects: false,
+            checker_names_output_observer: false,
             clone_override_applicators: Vec::new(),
         }
     }
@@ -401,6 +412,24 @@ impl Module {
             || self
                 .function_bodies()
                 .any(Function::keeps_backtrace_argument_snapshot)
+    }
+
+    /// Returns whether the program can observe where its output started: through `headers_sent()`,
+    /// or through the warning of a header or status edited after the headers were sent.
+    pub(crate) fn observes_output_start(&self) -> bool {
+        use crate::ir::{CoreBuiltinOp, Immediate, RuntimeCallTarget, RuntimeFnId};
+        self.required_runtime_features.eval_bridge
+            || self.checker_names_output_observer
+            || self.function_bodies().flat_map(|function| function.instructions.iter()).any(|inst| match inst.immediate {
+                Some(Immediate::RuntimeCall(RuntimeCallTarget::Function(
+                    RuntimeFnId::Header | RuntimeFnId::HeaderRemove | RuntimeFnId::HttpResponseCode,
+                ))) => true,
+                Some(Immediate::I64(selector)) if inst.op == crate::ir::Op::CoreBuiltin => matches!(
+                    CoreBuiltinOp::from_i64(selector),
+                    Some(CoreBuiltinOp::OutputStartFile | CoreBuiltinOp::OutputStartLine)
+                ),
+                _ => false,
+            })
     }
 
     /// Returns whether a backtrace or generated diagnostic observes the physical PHP call chain.

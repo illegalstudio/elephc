@@ -25,6 +25,9 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     // Preserve host status handling and shared mbstring MIME metadata for header operations.
     io::emit_http_response_code(emitter, features.web);
     io::emit_header(emitter, features.web, mbstring);
+    io::headers_sent::emit_headers_sent_warnings(emitter);
+    io::emit_header_remove(emitter, features.web);
+    io::emit_headers_list(emitter, features.web);
     io::emit_flush(emitter, features.web, mbstring);
     io::emit_cstr(emitter);
     io::emit_disk_space(emitter);
@@ -197,6 +200,8 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     // Output-buffering (ob_*) stack helpers. Always emitted: __rt_stdout_write,
     // __rt_pr_write, and the process-exit paths reference them unconditionally.
     io::emit_var_dump_write(emitter);
+    io::ob_conflict::emit_ob_conflict(emitter);
+    io::ob_conflict::emit_ob_compression_started(emitter);
     io::emit_ob_start(emitter);
     io::emit_ob_handler_fatal(emitter);
     io::emit_ob_append(emitter);
@@ -283,6 +288,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     fibers::emit_fiber_free_stack(emitter);
     fibers::emit_fiber_switch(emitter);
     fibers::emit_fiber_entry(emitter);
+    fibers::emit_fiber_named_start_wrapper(emitter);
     fibers::force_close::emit(emitter);
     fibers::emit_fiber_construct(emitter);
     fibers::emit_fiber_throw_state_error(emitter);

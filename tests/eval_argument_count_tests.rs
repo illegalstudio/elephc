@@ -268,14 +268,14 @@ fn user_callables_missing_an_argument_report_php_messages() {
     assert_stdout(
         &binary,
         &code,
-        "ArgumentCountError: Too few arguments to function f(), 0 passed and exactly 1 expected\n\
-         ArgumentCountError: Too few arguments to function k(), 1 passed and exactly 2 expected\n\
+        "ArgumentCountError: Too few arguments to function f(), 0 passed in MAIN(3) : eval()'d code on line 7 and exactly 1 expected\n\
+         ArgumentCountError: Too few arguments to function k(), 1 passed in MAIN(3) : eval()'d code on line 8 and exactly 2 expected\n\
          ArgumentCountError: f2(): Argument #1 ($a) not passed\n\
-         ArgumentCountError: Too few arguments to function A::m(), 0 passed and at least 1 expected\n\
-         ArgumentCountError: Too few arguments to function A::m(), 0 passed and at least 1 expected\n\
-         ArgumentCountError: Too few arguments to function A::s(), 0 passed and exactly 1 expected\n\
-         ArgumentCountError: Too few arguments to function {closure:MAIN(3) : eval()'d code:6}(), 1 passed and exactly 2 expected\n\
-         ArgumentCountError: Too few arguments to function f(), 0 passed and exactly 1 expected\n\
+         ArgumentCountError: Too few arguments to function A::m(), 0 passed in MAIN(3) : eval()'d code on line 10 and at least 1 expected\n\
+         ArgumentCountError: Too few arguments to function A::m(), 0 passed in MAIN(3) : eval()'d code on line 11 and at least 1 expected\n\
+         ArgumentCountError: Too few arguments to function A::s(), 0 passed in MAIN(3) : eval()'d code on line 12 and exactly 1 expected\n\
+         ArgumentCountError: Too few arguments to function {closure:MAIN(3) : eval()'d code:6}(), 1 passed in MAIN(3) : eval()'d code on line 13 and exactly 2 expected\n\
+         ArgumentCountError: Too few arguments to function f(), 0 passed in MAIN(3) : eval()'d code on line 14 and exactly 1 expected\n\
          ArgumentCountError: Too few arguments to function f2(), 1 passed and exactly 2 expected\n"
             .replace("MAIN", &binary.with_extension("php").to_string_lossy())
             .as_str(),
@@ -294,10 +294,12 @@ fn compiled_functions_called_from_eval_throw_argument_count_errors() {
         &binary,
         &format!("{code}echo nat(1, 1), nat(a: 5), \"\\n\";"),
         "3\n\
-         ArgumentCountError: Too few arguments to function nat(), 0 passed and at least 1 expected\n\
+         ArgumentCountError: Too few arguments to function nat(), 0 passed in MAIN(5) : eval()'d code on line 1 and at least 1 expected\n\
          ArgumentCountError: nat(): Argument #1 ($a) not passed\n\
-         ArgumentCountError: Too few arguments to function nat(), 0 passed and at least 1 expected\n\
-         27\n",
+         ArgumentCountError: Too few arguments to function nat(), 0 passed in MAIN(5) : eval()'d code on line 3 and at least 1 expected\n\
+         27\n"
+            .replace("MAIN", &binary.with_extension("php").to_string_lossy())
+            .as_str(),
     );
 }
 

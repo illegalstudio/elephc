@@ -60,6 +60,14 @@ pub(super) fn eval_property_dimension_unset(
             PreparedPropertyName::Literal(name) => name,
             PreparedPropertyName::Dynamic(name) => finish_name(name, &mut owners, context, scope, values)?,
         };
+        if let Some(current) = super::property_append_fetch::overloaded_value(object, &property, context, values)? {
+            // The removal lands in the getter's copy and is dropped with it.
+            owners.push(current);
+            if let Some(replacement) = unset_value(current, index, context, values)? {
+                owners.push(replacement);
+            }
+            return Ok(());
+        }
         let array = eval_unset_property_get_result(object, &property, context, values)?;
         // A reference-backed property may return a borrowed cell; acquire its own lease.
         with_eval_value_lease(array, context, values, |array, context, values| {
@@ -92,7 +100,7 @@ fn unset_value(
             Ok(None)
         }
         EVAL_TAG_ARRAY | EVAL_TAG_ASSOC => {
-            let normalized = if values.type_tag(index)? == EVAL_TAG_STRING {
+            let normalized = if values.type_tag(index)? == EVAL_TAG_STRING && !index.is_name() {
                 eval_numeric_string_array_key(&values.string_bytes(index)?).map(|key| values.int(key)).transpose()?
             } else { None };
             let index = normalized.unwrap_or(index);

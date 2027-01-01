@@ -2272,6 +2272,8 @@ fn lower_body_into_function(
     };
     ctx.eval_reference_snapshots = crate::ir_lower::body_contains_eval_call(body)
         || eval_scope_reads.is_some() || property_initializers.is_some();
+    ctx.own_scope_calls_eval = crate::global_decls::own_scope_calls_eval(body);
+    ctx.eval_named_locals = crate::global_decls::eval_exposed_variables(body);
     ctx.by_ref_return = function_by_ref_return;
     ctx.return_type_is_declared = return_type_is_declared;
     if let Some((scope_param, read_names, write_names, flush_names)) = eval_scope_reads {
@@ -2954,6 +2956,7 @@ fn closure_signature_from_ast(
 ) -> FunctionSig {
     let mut signature =
         signature_from_ast_with_variadic(params, return_type, variadic, variadic_by_ref);
+    crate::ir_lower::program_eval::widen_ref_params(&mut signature);
     let owner = ctx.current_class.as_deref();
     let parent = owner.and_then(|owner| ctx.classes.get(owner))
         .and_then(|class| class.parent.as_deref());

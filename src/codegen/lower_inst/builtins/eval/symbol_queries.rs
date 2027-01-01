@@ -73,6 +73,26 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_constant_exists(
     inst: &Instruction,
 ) -> Result<()> {
     let constant_name = ctx.global_name_data(expect_data(inst)?)?.to_string();
+    let bare = constant_name.trim_start_matches('\\');
+    let done_label = ctx.next_label("eval_constant_exists_done");
+    if ctx.module.runtime_defines.contains(bare) {
+        // -- a compiled define() records its run in its own flag, which the bridge never sees --
+        let (flag, _) = super::super::define_storage_symbols(ctx, bare);
+        let result_reg = abi::int_result_reg(ctx.emitter);
+        abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, &flag, 0);
+        abi::emit_branch_if_int_result_nonzero(ctx.emitter, &done_label);
+    }
+    emit_eval_constant_exists(ctx, &constant_name)?;
+    ctx.emitter.label(&done_label);
+    box_eval_bool_result_if_mixed(ctx, inst);
+    store_if_result(ctx, inst)
+}
+
+/// Asks the eval bridge whether interpreted code defined `constant_name`, as 0 or 1.
+pub(in crate::codegen::lower_inst::builtins) fn emit_eval_constant_exists(
+    ctx: &mut FunctionContext<'_>,
+    constant_name: &str,
+) -> Result<()> {
     abi::emit_reserve_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
     ensure_eval_context(ctx)?;
     load_eval_context_to_arg(ctx, 0);
@@ -90,8 +110,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_constant_exists(
         .extern_symbol("__elephc_eval_constant_exists");
     abi::emit_call_label(ctx.emitter, &symbol);
     abi::emit_release_temporary_stack(ctx.emitter, EVAL_STACK_BYTES);
-    box_eval_bool_result_if_mixed(ctx, inst);
-    store_if_result(ctx, inst)
+    Ok(())
 }
 
 /// Lowers a post-eval dynamic constant fetch to the eval bridge ABI.
@@ -142,7 +161,7 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_constant_fetch_or_glo
     // cannot rely on that lowering to declare the flag symbol.
     let flag_symbol = ctx
         .data
-        .add_comm(crate::names::define_seen_symbol(&constant_name), 8);
+        .add_comm(crate::names::define_seen_symbol(constant_name.trim_start_matches('\\')), 8);
     let result_reg = abi::int_result_reg(ctx.emitter);
     abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, &flag_symbol, 0);
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &native_label);
@@ -177,6 +196,10 @@ pub(in crate::codegen::lower_inst::builtins) fn lower_eval_constant_fetch_or_glo
     crate::codegen::lower_inst::globals_constants::box_loaded_value_as_mixed(
         ctx, native, &box_ty,
     );
+    if box_ty.codegen_repr() == PhpType::Mixed {
+        // The cell keeps its own reference; the read hands its caller another one, as eval does.
+        abi::emit_incref_if_refcounted(ctx.emitter, &PhpType::Mixed);
+    }
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }

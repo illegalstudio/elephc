@@ -15,6 +15,7 @@ mod strings;
 pub(super) use identifiers::variable_token;
 pub(crate) use identifiers::word_token;
 pub(super) use numbers::number_token;
+pub use strings::strip_heredoc_indentation;
 pub(crate) use strings::{
     decode_backtick_body, decode_double_quoted_body, scan_heredoc, single_quoted_token,
 };

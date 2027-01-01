@@ -95,10 +95,22 @@ pub(in crate::interpreter) fn eval_array_pad_result(
     for position in 0..len {
         let source_key = values.array_iter_key(array, position)?;
         let source_value = values.array_get(array, source_key)?;
-        let target_key = i64::try_from(output_index).map_err(|_| EvalStatus::RuntimeFatal)?;
-        let target_key = values.int(target_key)?;
-        result = values.array_set(result, target_key, source_value)?;
-        output_index += 1;
+        // PHP renumbers integer keys only; string keys, argument names included, survive.
+        if values.type_tag(source_key)? == EVAL_TAG_STRING {
+            result = values.array_set(result, source_key, source_value)?;
+        } else {
+            let target_key = i64::try_from(output_index).map_err(|_| EvalStatus::RuntimeFatal)?;
+            let target_key = values.int(target_key)?;
+            result = values.array_set(result, target_key, source_value)?;
+            values.release(target_key)?;
+            output_index += 1;
+        }
+        // The array takes its own copies, so the cells read from the source end here.
+        for cell in [source_key, source_value] {
+            if !cell.is_borrowed() {
+                values.release(cell)?;
+            }
+        }
     }
 
     if target > 0 {
@@ -121,6 +133,7 @@ pub(in crate::interpreter) fn eval_array_pad_append_repeated(
         let key = i64::try_from(next_index).map_err(|_| EvalStatus::RuntimeFatal)?;
         let key = values.int(key)?;
         array = values.array_set(array, key, value)?;
+        values.release(key)?;
         next_index += 1;
     }
     Ok((array, next_index))

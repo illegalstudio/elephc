@@ -258,6 +258,9 @@ pub mod pcre_prelude;
 /// Conditionally-injected PHP version-surface prelude (`zend_version`, `php_sapi_name`,
 /// `ini_restore`).
 #[doc(hidden)]
+pub mod response_prelude;
+pub mod eval_prelude;
+pub mod throwable_trace_prelude;
 pub mod version_prelude;
 /// Conditionally-injected `--web` request prelude (extern declarations for bridge getters).
 #[doc(hidden)]

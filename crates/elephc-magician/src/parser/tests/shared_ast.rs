@@ -10,7 +10,8 @@
 use crate::eval_ir::{EvalExpr, EvalStmt};
 use crate::lexer::{tokenize, TokenKind};
 use crate::errors::EvalParseError;
-use crate::parser::{parse_fragment, state::FragmentInput};
+use crate::parser::state::FragmentInput;
+use super::support::parse_fragment;
 
 /// Checks that lexical namespaces, aliases, and global fallback use the shared AST path.
 #[test]
@@ -296,7 +297,6 @@ fn chopper_accepts_trailing_commas_in_runtime_lists() {
 #[test]
 fn chopper_rejects_invalid_runtime_fragments() {
     for source in [
-        "while ($a) break 1;",
         "for ($i = 0, $j = 0; $i < 3; $i = $i + 1) {}",
         "try { echo 1; } catch (Exception) echo 2;",
         "function sample($x = f()) {}",
@@ -317,11 +317,19 @@ fn chopper_rejects_invalid_runtime_fragments() {
     ] {
         assert!(parse_fragment(source.as_bytes()).is_err(), "{source}");
     }
-    for source in ["{}", "return 1 +;", "<?php return 1;"] {
+    for source in ["return 1 +;", "<?php return 1;"] {
         assert!(parse_fragment(source.as_bytes()).is_err(), "{source}");
     }
     for source in ["goto missing;", "done: done: return;", "function bad_jump() { goto missing; }"] {
         assert_eq!(parse_fragment(source.as_bytes()), Err(EvalParseError::InvalidJump), "{source}");
+    }
+}
+
+/// A standalone block is an ordinary statement, as in PHP: it opens no scope.
+#[test]
+fn chopper_accepts_standalone_blocks() {
+    for source in ["{}", "{ echo 1; }", "if (true) { { echo 2; } } {}", "{ { $a = 3; } } return $a;"] {
+        assert!(parse_fragment(source.as_bytes()).is_ok(), "{source}");
     }
 }
 
@@ -415,11 +423,9 @@ fn chopper_scans_tagless_eval_with_runtime_token_boundaries() {
         crate::lexer::Token::new(TokenKind::Semicolon, 2),
         crate::lexer::Token::new(TokenKind::Eof, 2),
     ]);
-    // A leading-dot float stays split in the legacy token stream, while a trailing-dot
-    // float is a single number token now that the runtime profile shares the trailing-dot
-    // rule with the compiler profile.
+    // Leading-dot and trailing-dot floats are single number tokens, as in PHP.
     let tokens = tokenize("return .5;").unwrap();
-    assert_eq!(tokens.iter().filter(|token| matches!(token.kind(), TokenKind::Dot)).count(), 1);
+    assert_eq!(tokens.iter().filter(|token| matches!(token.kind(), TokenKind::Dot)).count(), 0);
     for (source, value) in [("return 1.;", 1.0), ("return 1.e3;", 1000.0)] {
         let tokens = tokenize(source).unwrap();
         assert_eq!(tokens.iter().filter(|token| matches!(token.kind(), TokenKind::Dot)).count(), 0);

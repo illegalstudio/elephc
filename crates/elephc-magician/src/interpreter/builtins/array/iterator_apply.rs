@@ -107,7 +107,7 @@ pub(in crate::interpreter) fn eval_iterator_apply_result(
     let aggregate = !eval_foreach_object_is_a(iterator, "Iterator", context, values)?
         && eval_foreach_object_is_a(iterator, "IteratorAggregate", context, values)?;
     let count = if aggregate {
-        let iterator = eval_method_call_result(iterator, "getIterator", Vec::new(), context, values)?;
+        let iterator = eval_aggregate_iterator(iterator, context, values)?;
         let result = eval_iterator_apply_iterator_object(iterator, callback, &callback_args, context, values);
         let released = eval_release_value(context, values, iterator);
         match (result, released) {
@@ -128,13 +128,7 @@ pub(in crate::interpreter) fn eval_iterator_apply_iterator_object(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<i64, EvalStatus> {
-    let result = eval_method_call_result(
-        iterator,
-        "rewind",
-        Vec::new(),
-        context,
-        values,
-    )?;
+    let result = eval_traversal_rewind(iterator, context, values)?;
     eval_release_value(context, values, result)?;
     let mut count = 0_i64;
     loop {

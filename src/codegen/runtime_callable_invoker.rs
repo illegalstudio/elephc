@@ -881,7 +881,7 @@ fn emit_loaded_indexed_array_callback_call(
 
     // -- append hidden capture arguments and dispatch to the callable entry --
     push_descriptor_captures_as_hidden_args(captures, emitter, &mut arg_types);
-    call_target_with_pushed_args(call_reg, &arg_types, sig, emitter, ctx);
+    call_target_with_pushed_args(call_reg, &arg_types, sig, emitter, ctx, data);
     sig.return_type.clone()
 }
 
@@ -1012,7 +1012,7 @@ fn emit_loaded_assoc_array_callback_call(
 
     // -- append hidden capture arguments and dispatch to the callable entry --
     push_descriptor_captures_as_hidden_args(captures, emitter, &mut arg_types);
-    call_target_with_pushed_args(call_reg, &arg_types, sig, emitter, ctx);
+    call_target_with_pushed_args(call_reg, &arg_types, sig, emitter, ctx, data);
     sig.return_type.clone()
 }
 
@@ -3315,6 +3315,7 @@ fn call_target_with_pushed_args(
     sig: &FunctionSig,
     emitter: &mut Emitter,
     ctx: &mut InvokerEmitContext,
+    data: &mut DataSection,
 ) {
     // Every descriptor entry receives one trailing native argument after its complete PHP ABI
     // shape. Ordinary PHP functions ignore the extra register or stack word. The synthetic
@@ -3337,6 +3338,7 @@ fn call_target_with_pushed_args(
             abi::int_result_reg(emitter)
         )),                                                                     // recover the weak/strict scope from its shifted profile word
     }
+    emit_publish_weak_invocation(emitter, ctx, data);
     abi::emit_push_reg(emitter, abi::int_result_reg(emitter));
     let mut abi_arg_types = arg_types.to_vec();
     abi_arg_types.push(PhpType::Int);
@@ -3353,6 +3355,34 @@ fn call_target_with_pushed_args(
         emitter, &return_ty, ctx.owns_string_return, ctx.php_return_status, &owned_label,
     );
     abi::emit_release_temporary_stack(emitter, overflow_bytes);
+}
+
+/// Clears the published `strict_types` state for a weak invocation scope in the result register.
+///
+/// A prelude function cannot read the trailing scope word, so cookie callables read this state.
+/// A callback an internal function such as `array_map()` invokes must not inherit the mode an
+/// earlier strict call site left there. Strict call sites publish their own state.
+fn emit_publish_weak_invocation(
+    emitter: &mut Emitter,
+    ctx: &mut InvokerEmitContext,
+    data: &mut DataSection,
+) {
+    let symbol = data.add_comm("_php_call_strict_types".to_string(), 8);
+    let strict = ctx.next_label("invoker_strict_scope");
+    let scope = abi::int_result_reg(emitter);
+    // -- strict scopes are -2 and below; everything above is a coercive caller --
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cmn {scope}, #2"));                   // is the caller strict?
+            emitter.instruction(&format!("b.le {strict}"));                     // leave its published state
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("cmp {scope}, -2"));                   // is the caller strict?
+            emitter.instruction(&format!("jle {strict}"));                      // leave its published state
+        }
+    }
+    abi::emit_store_zero_to_symbol(emitter, &symbol, 0);
+    emitter.label(&strict);
 }
 
 /// Republishes the real PHP caller activation around the synthetic descriptor target.

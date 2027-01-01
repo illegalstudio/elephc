@@ -223,6 +223,42 @@ pub(super) fn lower_function_declarations(
         fiber_return_sigs, &mut HashSet::new());
 }
 
+/// Lowers the eval helpers of `eval_prelude` when some lowered body runs the interpreter.
+///
+/// The verdict needs the user bodies and the ahead-of-time eval functions already lowered: a
+/// literal `eval()` compiled natively must not reference the bridge through an unused helper.
+pub(super) fn lower_eval_helper_declarations(
+    statements: &[Stmt],
+    module: &mut Module,
+    check_result: &CheckResult,
+    constants: &std::collections::HashMap<String, (ExprKind, PhpType)>,
+    fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
+) {
+    include_lowered_runtime_features(module);
+    if !module.required_runtime_features.eval_bridge {
+        return;
+    }
+    // The prelude prepends its helpers at the top level of the program.
+    for stmt in statements {
+        if let StmtKind::FunctionDecl { name, params, return_type, body, .. } = &stmt.kind {
+            if crate::eval_prelude::is_helper(name) {
+                function::lower_user_function(
+                    name,
+                    stmt.source_mode == crate::source::SourceMode::Internal,
+                    params,
+                    return_type.as_ref(),
+                    &stmt.attributes,
+                    body,
+                    module,
+                    check_result,
+                    constants,
+                    fiber_return_sigs,
+                );
+            }
+        }
+    }
+}
+
 /// Lowers every function declaration reachable in the statement tree.
 fn lower_function_declarations_inner(
     statements: &[Stmt],
@@ -245,6 +281,10 @@ fn lower_function_declarations_inner(
                 body,
                 ..
             } => {
+                // Lowered later, and only for a module that runs the interpreter.
+                if crate::eval_prelude::is_helper(name) {
+                    continue;
+                }
                 if declaration_origin(stmt, name, module).is_some_and(|origin| !seen.insert(origin)) {
                     continue;
                 }

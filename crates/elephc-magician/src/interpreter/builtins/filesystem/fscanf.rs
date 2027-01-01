@@ -15,6 +15,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use super::super::host_streams::eval_read_host_stream_line;
 use super::*;
 
 /// Dispatches direct eval calls for the `fscanf` filesystem builtin through the area dispatcher.
@@ -64,13 +65,18 @@ pub(in crate::interpreter) fn eval_fscanf_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
-    let Some(line) = context
-        .stream_resources_mut()
-        .read_line(id, usize::MAX, None, true, true)
-    else {
+    let id = eval_stream_resource_id(stream, context, values)?;
+    let (line, _charge) = if crate::stream_resources::is_transformed_host_stream(id) {
+        eval_read_host_stream_line(stream, context, values)?
+            .map_or((None, None), |(line, charge)| (Some(line), Some(charge)))
+    } else {
+        (context.stream_resources_mut().read_line(id, usize::MAX, None, true, true), None)
+    };
+    let Some(line) = line else {
         return values.bool_value(false);
     };
     let input = values.string_bytes_value(&line)?;
-    eval_sscanf_result(input, format, values)
+    let result = eval_sscanf_result(input, format, values);
+    let released = values.release(input);
+    result.and_then(|result| released.map(|()| result))
 }

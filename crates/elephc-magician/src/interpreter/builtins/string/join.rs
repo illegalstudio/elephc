@@ -31,6 +31,7 @@ pub(in crate::interpreter) fn eval_builtin_join(
         _ => return Err(EvalStatus::RuntimeFatal),
     };
     with_eval_operands(&operands, context, scope, values, |args, context, _, values| {
+        eval_check_builtin_argument_values("join", args, context, values)?;
         eval_implode_named_result("join", args, context, values)
     })
 }

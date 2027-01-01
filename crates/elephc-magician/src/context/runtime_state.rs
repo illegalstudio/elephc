@@ -14,6 +14,26 @@ use crate::errors::EvalStatus;
 use crate::interpreter::RuntimeValueOps;
 
 impl ElephcEvalContext {
+    /// Asks the next expression evaluated to report no missing variable, key or property.
+    pub(crate) fn request_quiet_read(&mut self) {
+        self.quiet_read = true;
+    }
+
+    /// Consumes the pending request, so it reaches exactly one expression.
+    pub(crate) fn take_quiet_read(&mut self) -> bool {
+        std::mem::take(&mut self.quiet_read)
+    }
+
+    /// Records whether the postfix chain node just evaluated was skipped.
+    pub(crate) fn set_chain_stopped(&mut self, stopped: bool) {
+        self.chain_stopped = stopped;
+    }
+
+    /// Returns whether the last postfix chain node evaluated was skipped.
+    pub(crate) const fn chain_stopped(&self) -> bool {
+        self.chain_stopped
+    }
+
     /// Returns whether an earlier complex fragment requires full scope synchronization.
     pub(crate) const fn eval_scope_sync_requires_full(&self) -> bool {
         self.scope_sync_requires_full
@@ -176,8 +196,48 @@ impl ElephcEvalContext {
         name: &str,
         target: EvalReferenceTarget,
     ) -> Option<EvalReferenceTarget> {
+        let slot = (normalize_class_name(class_name), name.to_string());
+        let order = self.next_alias_order();
+        let previous = self.static_property_aliases.insert(slot.clone(), target);
+        if !super::local_types::same_reference_cell(previous.as_ref(), self.static_property_aliases.get(&slot)) {
+            let written = class_name.trim_start_matches('\\').to_string();
+            self.static_property_alias_order.insert(slot, (order, written));
+        }
+        previous
+    }
+
+    /// Records the shared cell of a compiled typed static, so writes through any reference to it
+    /// are checked against its declared type. Reads keep using the compiled storage.
+    pub(crate) fn record_native_static_reference(
+        &mut self,
+        class_name: &str,
+        name: &str,
+        cell: RuntimeCellHandle,
+    ) {
+        let order = self.next_alias_order();
+        let written = class_name.trim_start_matches('\\').to_string();
+        self.native_static_reference_cells.insert(
+            (normalize_class_name(class_name), name.to_string()),
+            (cell.borrowed(), order, written),
+        );
+    }
+
+    /// Returns every eval static property that holds the reference cell `wrapper`.
+    pub(crate) fn static_properties_referencing(&self, wrapper: RuntimeCellHandle) -> Vec<(u64, String, (String, String))> {
         self.static_property_aliases
-            .insert((normalize_class_name(class_name), name.to_string()), target)
+            .iter()
+            .filter(|(_, target)| matches!(target, EvalReferenceTarget::Cell { cell } if *cell == wrapper))
+            .map(|(slot, _)| {
+                let (order, written) = self.static_property_alias_order.get(slot).cloned()
+                    .unwrap_or_else(|| (0, slot.0.clone()));
+                (order, written, slot.clone())
+            })
+            .chain(self.native_static_reference_cells.iter()
+                .filter(|(slot, (cell, ..))| {
+                    *cell == wrapper && !self.static_property_aliases.contains_key(*slot)
+                })
+                .map(|(slot, (_, order, written))| (*order, written.clone(), slot.clone())))
+            .collect()
     }
 
     /// Returns the persistent reference target bound to one eval static property slot.
@@ -467,7 +527,10 @@ impl ElephcEvalContext {
             .as_ref()
             .and_then(|_| function.rsplit_once("::").map(|(_, method)| method.to_string()))
             .unwrap_or(function);
-        let (file, _, line, _) = self.call_site();
+        let (mut file, line) = self.diagnostic_site();
+        if self.fibers.take_entering() {
+            file.clear();
+        }
         let call_type = class_name
             .as_ref()
             .map(|_| if is_static { "::" } else { "->" });
@@ -480,6 +543,11 @@ impl ElephcEvalContext {
             object,
             call_type,
         ));
+    }
+
+    /// Marks the next callable entry as made by the engine and returns the previous mark.
+    pub(crate) fn set_engine_call(&mut self, engine: bool) -> bool {
+        std::mem::replace(&mut self.engine_call, engine)
     }
 
     /// Pops activation metadata and transfers its retained snapshot cells for release.
@@ -648,6 +716,19 @@ impl ElephcEvalContext {
         });
     }
 
+    /// Keeps the running method's magic constants in the generator body it creates.
+    pub(crate) fn keep_magic_scope(&self, call: &mut EvalGeneratorCall) {
+        let method = self.current_function().is_some_and(|name| name.contains("::"));
+        call.magic = self.magic_stack.last().filter(|_| method).cloned();
+    }
+
+    /// Re-enters the magic constants a generator body was created with.
+    pub(crate) fn push_generator_magic_scope(&mut self, call: &EvalGeneratorCall) {
+        if let Some(magic) = &call.magic {
+            self.magic_stack.push(magic.clone());
+        }
+    }
+
     /// Pops the current PHP-visible eval magic-constant scope.
     pub fn pop_magic_scope(&mut self) {
         self.magic_stack.pop();
@@ -768,20 +849,6 @@ impl ElephcEvalContext {
         self.default_timezone = timezone.into();
     }
 
-    /// Returns the eval-local HTTP response code used by web-facing builtins.
-    pub const fn http_response_code(&self) -> i64 {
-        self.http_response_code
-    }
-
-    /// Applies a new eval-local HTTP response code and returns the previous one.
-    pub fn replace_http_response_code(&mut self, response_code: i64) -> i64 {
-        let previous = self.http_response_code;
-        if response_code > 0 {
-            self.http_response_code = response_code;
-        }
-        previous
-    }
-
     /// Updates the source file, directory, and line for the current eval call site.
     ///
     /// The first nonempty site seeds main once; temporary include sites and their
@@ -802,6 +869,31 @@ impl ElephcEvalContext {
             self.call_line,
             self.file_magic_override.clone(),
         )
+    }
+
+    /// Returns the file and line that a diagnostic raised now reports.
+    ///
+    /// Before any position is published this is the eval call site itself.
+    pub(crate) fn diagnostic_site(&self) -> (String, i64) {
+        let site = crate::diagnostic_site::DiagnosticSite::current();
+        match site.file() {
+            Some(file) => (file, site.line()),
+            None => (self.call_file.clone(), self.call_line),
+        }
+    }
+
+    /// Makes the running code the call site of a nested `eval()` and returns the previous one.
+    pub(crate) fn enter_nested_call_site(&mut self) -> (String, String, i64, Option<String>) {
+        let previous = self.call_site();
+        let (file, line) = self.diagnostic_site();
+        self.set_call_site(file, previous.1.clone(), line);
+        previous
+    }
+
+    /// Restores a call site returned by `call_site()` or `enter_nested_call_site()`.
+    pub(crate) fn restore_call_site(&mut self, site: (String, String, i64, Option<String>)) {
+        self.set_call_site(site.0, site.1, site.2);
+        self.set_file_magic_override(site.3);
     }
 
     /// Overrides `__FILE__` while executing an actual file through eval include.

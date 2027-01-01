@@ -8,6 +8,45 @@
 //! - Preserves EIR ownership, ABI ordering, runtime symbols, and target-aware lowering.
 
 use super::*;
+use crate::codegen_support::emit::Emitter;
+
+/// Returns whether `symbol`'s hash of type `ty` sits inside a boxed superglobal cell.
+pub(in crate::codegen) fn symbol_holds_boxed_hash(module: &Module, symbol: &str, ty: &PhpType) -> bool {
+    module.web
+        && matches!(ty.codegen_repr(), PhpType::AssocArray { .. })
+        && crate::superglobals::SUPERGLOBALS.iter().any(|name| {
+            crate::superglobals::is_boxed_superglobal(name) && ir_global_symbol(name) == symbol
+        })
+}
+
+/// Loads into `register` the address of the container word a global owns: the symbol itself,
+/// or the hash word of the cell a boxed superglobal holds. Calls nothing, so it is only valid
+/// after a typed load of that global in the same function has published a private cell.
+pub(in crate::codegen) fn emit_global_container_address(
+    emitter: &mut Emitter,
+    module: &Module,
+    register: &str,
+    symbol: &str,
+    ty: &PhpType,
+) {
+    if symbol_holds_boxed_hash(module, symbol, ty) {
+        abi::emit_load_symbol_to_reg(emitter, register, symbol, 0);
+        let step = match emitter.target.arch {
+            crate::codegen::platform::Arch::AArch64 => format!("add {register}, {register}, #8"),
+            crate::codegen::platform::Arch::X86_64 => format!("add {register}, 8"),
+        };
+        emitter.instruction(&step);                                             // step over the cell's tag to its hash word
+    } else {
+        abi::emit_symbol_address(emitter, register, symbol);
+    }
+}
+
+/// Leaves in the result register the address of a boxed superglobal's hash word.
+fn emit_superglobal_slot(ctx: &mut FunctionContext<'_>, symbol: &str) {
+    let argument = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    abi::emit_symbol_address(ctx.emitter, argument, symbol);
+    abi::emit_call_label(ctx.emitter, "__rt_superglobal_slot");
+}
 
 /// Borrows a boxed global symbol slot without promoting an uninitialized function local.
 pub(super) fn lower_load_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
@@ -16,7 +55,19 @@ pub(super) fn lower_load_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: &I
     let symbol = ir_global_symbol(&name);
     // The second word is reserved for the same persistent reference wrapper protocol as statics.
     ctx.data.add_comm(symbol.clone(), 16);
-    abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
+    if ctx.module.web && crate::superglobals::is_boxed_superglobal(&name) {
+        // The whole cell binds a boxed parameter; anything else wants the hash word inside it.
+        let cell = inst.result
+            .map(|result| ctx.value_php_type(result))
+            .transpose()?
+            .is_some_and(|ty| matches!(ty, PhpType::Pointer(Some(_))));
+        emit_superglobal_slot(ctx, &symbol);
+        if cell {
+            abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
+        }
+    } else {
+        abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
+    }
     // Binding a reference to the global creates its symbol-table entry even when the value
     // stays null, so `$GLOBALS` must list it and a direct read must not warn.
     emit_global_written_marker(ctx, &name, 1);
@@ -26,14 +77,24 @@ pub(super) fn lower_load_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: &I
 /// Lowers a global storage load into the result register and SSA destination slot.
 pub(super) fn lower_load_global(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let data = expect_global_name(inst)?;
-    let name = ctx.global_name_data(data)?;
-    let symbol = ir_global_symbol(name);
+    let name = ctx.global_name_data(data)?.to_string();
+    let symbol = ir_global_symbol(&name);
     let result = inst
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("load_global missing result value"))?;
     let ty = ctx.value_php_type(result)?;
     let referenced = ty.codegen_repr() == PhpType::Mixed
-        && ctx.shared.global_has_reference(ctx.module, name);
+        && ctx.shared.global_has_reference(ctx.module, &name);
+    if ctx.module.web
+        && crate::superglobals::is_boxed_superglobal(&name)
+        && matches!(ty.codegen_repr(), PhpType::AssocArray { .. })
+    {
+        ctx.data.add_comm(symbol.clone(), 16);
+        emit_superglobal_slot(ctx, &symbol);
+        let reg = abi::int_result_reg(ctx.emitter);
+        abi::emit_load_from_address(ctx.emitter, reg, reg, 0);
+        return store_if_result(ctx, inst);
+    }
     ctx.data.add_comm(
         symbol.clone(),
         if referenced { 16 } else { ty.codegen_repr().stack_size().max(8) },
@@ -54,6 +115,28 @@ pub(super) fn lower_store_global(ctx: &mut FunctionContext<'_>, inst: &Instructi
     let symbol = ir_global_symbol(&name);
     let value = expect_operand(inst, 0)?;
     let ty = ctx.load_value_to_result(value)?;
+    if ctx.module.web
+        && crate::superglobals::is_boxed_superglobal(&name)
+        && matches!(ty.codegen_repr(), PhpType::AssocArray { .. })
+    {
+        ctx.data.add_comm(symbol.clone(), 16);
+        let release_previous = !global_store_publishes_consumed_container(ctx, value);
+        let result = abi::int_result_reg(ctx.emitter);
+        abi::emit_push_reg(ctx.emitter, result);
+        emit_superglobal_slot(ctx, &symbol);
+        let slot = abi::symbol_scratch_reg(ctx.emitter);
+        let previous = abi::secondary_scratch_reg(ctx.emitter);
+        ctx.emitter.instruction(&format!("mov {slot}, {result}"));              // keep the hash word's address
+        abi::emit_pop_reg(ctx.emitter, result);
+        abi::emit_load_from_address(ctx.emitter, previous, slot, 0);
+        abi::emit_store_to_address(ctx.emitter, result, slot, 0);
+        if release_previous {
+            ctx.emitter.instruction(&format!("mov {result}, {previous}"));      // release the replaced hash
+            abi::emit_call_label(ctx.emitter, "__rt_decref_hash");
+        }
+        emit_global_written_marker(ctx, &name, 1);
+        return Ok(());
+    }
     let store_ty = if ctx.module.web && crate::superglobals::is_superglobal(&name) {
         ty.codegen_repr()
     } else {
@@ -80,12 +163,42 @@ pub(super) fn lower_store_global(ctx: &mut FunctionContext<'_>, inst: &Instructi
             ctx.emitter, &symbol, true, None, &prefix,
         );
     } else {
-        abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &store_ty, true);
+        let release_previous = store_ty == PhpType::Mixed
+            || !global_store_publishes_consumed_container(ctx, value);
+        let shared = (ctx.module.required_runtime_features.eval_bridge && store_ty == PhpType::Mixed)
+            .then(|| ctx.next_label("global_store_shared"));
+        if let Some(done) = &shared {
+            super::builtins::eval::emit_store_through_global_reference(ctx, &symbol, done);
+        }
+        abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &store_ty, release_previous);
+        if let Some(done) = &shared {
+            ctx.emitter.label(done);
+        }
     }
     // A store defines the global even when the value is null; `$GLOBALS` and the
     // undefined-global diagnostic key off this marker, not the payload.
     emit_global_written_marker(ctx, &name, 1);
     Ok(())
+}
+
+/// Recognizes the container a write fetch returned after consuming the symbol's own reference.
+///
+/// The fetch grows or separates the hash the symbol holds and hands back the pointer to publish,
+/// often the same one. Only a request superglobal keeps that raw hash in its symbol; any other
+/// global publishes a fresh box and still retires the previous one.
+fn global_store_publishes_consumed_container(ctx: &FunctionContext<'_>, value: ValueId) -> bool {
+    let Some(value_ref) = ctx.function.value(value) else { return false; };
+    let ValueDef::Instruction { inst, .. } = value_ref.def else { return false; };
+    let Some(producer) = ctx.function.instruction(inst) else { return false; };
+    producer.op == Op::RuntimeCall
+        && matches!(
+            producer.immediate,
+            Some(Immediate::RuntimeCall(
+                crate::ir::RuntimeCallTarget::ArrayFetchForWrite
+                    | crate::ir::RuntimeCallTarget::ArrayFetchForWriteAlreadyDiagnosed
+            ))
+        )
+        && matches!(value_ref.php_type.codegen_repr(), PhpType::AssocArray { .. })
 }
 
 /// Recognizes an owned string whose sole payload owner must move into the global box.

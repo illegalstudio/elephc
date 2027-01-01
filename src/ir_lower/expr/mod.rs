@@ -149,6 +149,7 @@ mod bound_reference_calls;
 mod closure_calls;
 mod descriptor_calls;
 mod descriptor_native_selections;
+mod descriptor_property_alias;
 mod object_construction;
 mod property_access;
 mod property_probes;

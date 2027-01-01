@@ -36,6 +36,9 @@ pub mod object_introspection;
 pub mod opcache_status;
 #[cfg(not(test))]
 pub mod reflection_classes;
+#[cfg(not(test))]
+mod reference_constraints;
+pub mod request_reset;
 pub mod scope;
 mod scope_owners;
 #[cfg(not(test))]
@@ -55,6 +58,7 @@ pub use native_catalog::*;
 pub use native_functions::*;
 pub use native_constants::*;
 pub use native_methods::*;
+pub use request_reset::*;
 #[cfg(not(test))]
 pub use object_construction::*;
 #[cfg(not(test))]

@@ -97,6 +97,8 @@ pub(in crate::interpreter) fn release_overridden_control(
         | EvalControl::ReturnVoid
         | EvalControl::Break
         | EvalControl::Continue
+        | EvalControl::BreakOuter(_)
+        | EvalControl::ContinueOuter(_)
         | EvalControl::Goto(_) => Ok(()),
     }
 }

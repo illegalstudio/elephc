@@ -34,13 +34,34 @@ impl LiteralCursor<'_> {
     /// interpolation, otherwise `( <part> . <part> ... )` as a token stream.
     pub(super) fn lex_double_quoted(&mut self, line: i64) -> Result<Vec<Token>, EvalParseError> {
         self.bump_char();
+        self.lex_interpolated(Some('"'), line)
+    }
+
+    /// Reads a backtick command string starting at its opening backtick.
+    pub(super) fn lex_backtick(&mut self, line: i64) -> Result<Vec<Token>, EvalParseError> {
+        self.bump_char();
+        self.lex_interpolated(Some('`'), line)
+    }
+
+    /// Reads a whole heredoc body, already stripped of its closing indentation.
+    pub(super) fn lex_heredoc(&mut self, line: i64) -> Result<Vec<Token>, EvalParseError> {
+        self.lex_interpolated(None, line)
+    }
+
+    /// Reads an interpolating body up to `terminator`, or to the end of a heredoc body when
+    /// there is none. In a heredoc `\"` keeps its backslash, as in PHP.
+    fn lex_interpolated(
+        &mut self,
+        terminator: Option<char>,
+        line: i64,
+    ) -> Result<Vec<Token>, EvalParseError> {
         let mut tokens: Vec<Token> = Vec::new();
         let mut current = String::new();
         let mut has_interpolation = false;
-        let mut terminated = false;
+        let mut terminated = terminator.is_none();
 
         while let Some(ch) = self.peek_char() {
-            if ch == '"' {
+            if Some(ch) == terminator {
                 self.bump_char();
                 terminated = true;
                 break;
@@ -49,9 +70,20 @@ impl LiteralCursor<'_> {
                 '\\' => {
                     self.bump_char();
                     let Some(escaped) = self.peek_char() else {
+                        if terminator.is_none() {
+                            current.push('\\');
+                            break;
+                        }
                         return Err(EvalParseError::UnterminatedString);
                     };
                     self.bump_char();
+                    if escaped == '"' && terminator != Some('"') {
+                        current.push('\\');
+                    }
+                    if escaped == '`' && terminator == Some('`') {
+                        current.push('`');
+                        continue;
+                    }
                     self.push_double_quoted_escape(escaped, &mut current)?;
                 }
                 // Complex interpolation: `{` is only special when a `$` follows it.

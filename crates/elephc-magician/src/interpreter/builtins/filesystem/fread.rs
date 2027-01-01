@@ -61,7 +61,7 @@ pub(in crate::interpreter) fn eval_fread_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let id = eval_stream_resource_id(stream, values)?;
+    let id = eval_stream_resource_id(stream, context, values)?;
     let length = eval_nonnegative_usize(length, values)?;
     if let Some(result) = eval_user_wrapper_fread_result(id, length, context, values)? {
         return Ok(result);

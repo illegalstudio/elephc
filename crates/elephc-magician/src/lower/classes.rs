@@ -18,7 +18,7 @@ use elephc_chopper::syntax::{
 
 use crate::eval_ir::{EvalClass, EvalClassConstant, EvalClassMethod, EvalClassProperty, EvalParameterTypeVariant, EvalSourceLocation, EvalStmt, EvalTraitAdaptation, EvalVisibility};
 
-use super::{Scope, attributes::lower_attributes, lower_branch, lower_expression, ordinary_class_name, signatures::{RelativeTypes, lower_signature, lower_type_in_scope}};
+use super::{Scope, attributes::lower_attributes, lower_expression, ordinary_class_name, signatures::{RelativeTypes, lower_signature, lower_type_in_scope, method_return_type}};
 
 /// Converts a concrete class containing ordinary properties and methods.
 pub(super) fn lower_class(scope: &Scope<'_>, stmt: Stmt) -> Option<EvalClass> {
@@ -83,7 +83,7 @@ pub(super) fn lower_constant(scope: &Scope<'_>, constant: ClassConst) -> Option<
         constant.name,
         lower_visibility(constant.visibility),
         constant.is_final,
-        lower_expression(scope, constant.value)?,
+        scope.without_lines(|| lower_expression(scope, constant.value))?,
     ).with_attributes(lower_attributes(scope, constant.attributes)))
 }
 
@@ -128,6 +128,17 @@ pub(super) fn lower_receiver(scope: &Scope<'_>, receiver: StaticReceiver) -> Opt
     }
 }
 
+/// Returns whether a property's type was written in a PHPDoc annotation. PHP ignores those, so
+/// eval() never refuses a write because of one. `span` points at the property's name, which its
+/// type, if any, immediately precedes.
+fn type_is_annotation(scope: &Scope<'_>, span: Span) -> bool {
+    let name = usize::try_from(span.col).ok().and_then(|col| col.checked_sub(1));
+    name.and_then(|name| name.checked_sub(1))
+        .and_then(|last| scope.source.phpdoc.get(last))
+        .copied()
+        .unwrap_or(false)
+}
+
 /// Converts ordinary property storage and its optional constant initializer.
 fn lower_property(scope: &Scope<'_>, property: ClassProperty) -> Option<EvalClassProperty> {
     if (property.by_ref && !property.is_promoted)
@@ -148,8 +159,9 @@ fn lower_property(scope: &Scope<'_>, property: ClassProperty) -> Option<EvalClas
     if ty.as_ref().is_some_and(|ty| ty.variants().contains(&EvalParameterTypeVariant::Callable)) {
         return None;
     }
+    let annotated = type_is_annotation(scope, property.span);
     let default = match property.default {
-        Some(value) => Some(lower_expression(scope, value)?),
+        Some(value) => Some(scope.without_lines(|| lower_expression(scope, value))?),
         None => None,
     };
     let value = EvalClassProperty::with_visibility_static_final_and_readonly(
@@ -161,6 +173,7 @@ fn lower_property(scope: &Scope<'_>, property: ClassProperty) -> Option<EvalClas
         default,
     )
     .with_type(ty)
+    .with_annotation_type(annotated)
     .with_set_visibility(property.set_visibility.map(lower_visibility))
     .with_attributes(lower_attributes(scope, property.attributes));
     Some(if property.is_abstract {
@@ -269,11 +282,10 @@ fn lower_method_body(scope: &Scope<'_>, method: ClassMethod) -> Option<EvalClass
         method.variadic,
         method.variadic_by_ref,
         method.variadic_type,
-        method.return_type,
+        method_return_type(&method.name, method.return_type),
         true,
     )?;
-    let body = lower_branch(scope, method.body)?;
-    super::validate_body_jumps(scope, &body)?;
+    let body = scope.function_body(method.body)?;
     Some(EvalClassMethod::with_visibility_and_modifiers(
         method.name,
         lower_visibility(method.visibility),

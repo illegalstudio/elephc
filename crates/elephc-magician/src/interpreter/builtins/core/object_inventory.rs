@@ -3,6 +3,7 @@
 //!
 //! Called from:
 //! - `super::runtime_introspection` for direct and callable Core dispatch.
+//! - `print_r`, `var_dump` and `json_encode`, for objects of the compiled program.
 //!
 //! Key details:
 //! - Private ancestor slots remain distinct from same-named child slots.
@@ -32,6 +33,26 @@ impl ObjectPropertyEntry {
             EvalVisibility::Private => format!("\0{}\0{}", self.owner.trim_start_matches('\\'), self.name),
         }
     }
+}
+
+/// Returns the mangled properties of an instance of a user class of the compiled program,
+/// `None` for any other object.
+///
+/// The property iterator of such an object only covers its dynamic properties.
+pub(in crate::interpreter) fn eval_compiled_user_object_vars(
+    object: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let Ok(identity) = values.object_identity(object) else { return Ok(None); };
+    if context.dynamic_object_class(identity).is_some() {
+        return Ok(None);
+    }
+    let class = runtime_object_class_name(object, values)?;
+    if elephc_builtin_contract::lookup_class(&class).is_some() || values.enum_exists(&class)? {
+        return Ok(None);
+    }
+    eval_get_mangled_object_vars(&[object], context, values).map(Some)
 }
 
 /// Returns every initialized stored property, including inaccessible native ancestor slots.
@@ -109,9 +130,11 @@ pub(super) fn eval_get_mangled_object_vars(
         let key = result.values().object_property_iter_key(*object, position)?;
         let bytes = result.values().string_bytes(key);
         result.values().release(key)?;
-        let name = String::from_utf8(bytes?).map_err(|_| EvalStatus::RuntimeFatal)?;
-        if storage_names.insert(name.clone()) {
-            result.string(&name, |values| values.property_get(*object, &name))?;
+        let bytes = bytes?;
+        let fresh = std::str::from_utf8(&bytes)
+            .map_or(true, |name| storage_names.insert(name.to_string()));
+        if fresh {
+            result.bytes_key(&bytes, |values| values.property_get_bytes(*object, &bytes))?;
         }
     }
     Ok(result.finish())

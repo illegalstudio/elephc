@@ -38,7 +38,7 @@ mod eval_tostring_tests;
 mod bcmath;
 mod eval_bridge;
 mod eval_scope;
-mod exceptions;
+pub(crate) mod exceptions;
 pub(crate) use exceptions::deep_cleanup::Scope as CleanupScope;
 mod fibers;
 /// Runtime helpers for generator state management (yield, resume, stack frames).
@@ -54,9 +54,13 @@ mod pointers;
 mod portable;
 mod resource_ids;
 mod resource_inventory;
+pub(crate) use io::headers_sent::{
+    emit_pop_site, emit_push_site, emit_reset as emit_headers_sent_reset, HEADERS_SENT, OUTPUT_START,
+};
 pub(crate) use io::{VARIADIC_BOXED, VARIADIC_NAMED_ONLY, VARIADIC_SENSITIVE};
 pub(crate) use resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
 pub(crate) mod property_ref_cells;
+mod superglobal_slot;
 pub(crate) use strings::PROCESS_RESOURCE_KIND;
 pub(crate) mod reference_cells;
 /// PHP's `round($num, $precision, $mode)` runtime implementation (`__rt_round_mode`).
@@ -111,6 +115,7 @@ pub(crate) fn curl_abi_slots() -> &'static [(&'static str, &'static str)] {
 /// `codegen::lower_inst::exceptions` that report their own synthesized errors without ever
 /// reaching `__rt_report_uncaught_exception`.
 pub(crate) use exceptions::UNCAUGHT_EXIT_STATUS;
+pub(crate) use exceptions::{WEB_PHASE_CLEANUP, WEB_PHASE_HANDLED, WEB_PHASE_SESSION, WEB_PHASE_SHUTDOWN};
 pub(crate) use exceptions::emit_creation_line_load;
 /// Invokes unary cleanup while accumulating destructor exceptions in the caller's frame slot.
 pub(crate) use exceptions::emit_guarded_cleanup_call;
@@ -163,7 +168,7 @@ pub(crate) use system::emit_startup_locale_call;
 pub(crate) use strings::{EscapeStatus, CMD_MAX_LEN_SYMBOL};
 /// Emit full runtime helpers (orchestrates all runtime sections).
 pub(crate) use fibers::{
-    FIBER_CALLABLE_OFFSET, FIBER_PENDING_THROW_OFFSET, FIBER_STACK_BASE_OFFSET,
+    FIBER_CALLABLE_OFFSET, FIBER_HIDDEN_OFFSET, FIBER_PENDING_THROW_OFFSET, FIBER_STACK_BASE_OFFSET,
     FIBER_STACK_SIZE_OFFSET, FIBER_START_ARGS_MAX, FIBER_START_ARGS_OFFSET,
     FIBER_START_ARG_COUNT_OFFSET, FIBER_STATE_NOT_STARTED, FIBER_STATE_RUNNING,
     FIBER_STATE_SUSPENDED, FIBER_STATE_TERMINATED, FIBER_TRANSFER_VALUE_OFFSET,

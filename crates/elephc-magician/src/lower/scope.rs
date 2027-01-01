@@ -8,7 +8,7 @@
 //! - Function and constant aliases are separate from class aliases.
 //! - Only unqualified functions and constants can fall back to the global namespace.
 
-use std::collections::HashMap;
+use std::{cell::Cell, collections::HashMap};
 
 use elephc_chopper::syntax::{
     names::{Name, NameKind},
@@ -26,6 +26,11 @@ pub(super) struct Scope<'ast> {
     pub strict_types: bool,
     pub source: &'ast super::templates::TemplateSource<'ast>,
     type_parameters: Vec<String>,
+    /// Line diagnostics would report at the point being lowered, or 0 when the code carries no
+    /// line markers: a single-line fragment, or a constant expression.
+    line: Cell<i64>,
+    /// Whether the function body being lowered has yielded.
+    yields: Cell<bool>,
 }
 
 impl<'ast> Scope<'ast> {
@@ -38,11 +43,47 @@ impl<'ast> Scope<'ast> {
         }
     }
 
+    /// Records that the function body being lowered is a generator.
+    pub fn note_yield(&self) {
+        self.yields.set(true);
+    }
+
+    /// Reports whether a `yield` was lowered outside every function body.
+    pub fn yields_outside_functions(&self) -> bool {
+        self.yields.get()
+    }
+
+    /// Lowers one function body, wrapping it when it yields.
+    pub fn function_body(&self, body: Vec<Stmt>) -> Option<Vec<EvalStmt>> {
+        let outer = self.yields.replace(false);
+        let lowered = super::lower_branch(self, body).filter(|body| super::validate_body_jumps(self, body).is_some());
+        let generator = self.yields.replace(outer);
+        lowered.map(|body| if generator { vec![EvalStmt::Generator(body)] } else { body })
+    }
+
     /// Adds declaration-local type parameters to the lexical scope.
     pub fn with_type_parameters(&self, params: &[elephc_chopper::syntax::parser::ast::TypeParam]) -> Self {
         let mut scope = self.clone();
         scope.type_parameters.extend(params.iter().map(|param| param.name.clone()));
         scope
+    }
+
+    /// Returns the line reported at this point, or `None` when the code carries no markers.
+    pub fn line(&self) -> Option<i64> {
+        Some(self.line.get()).filter(|line| *line > 0)
+    }
+
+    /// Moves the line reported from here on. Code without markers stays without them.
+    pub fn set_line(&self, line: i64) {
+        if self.line.get() > 0 && line > 0 { self.line.set(line); }
+    }
+
+    /// Lowers a constant expression, which is matched by shape and so carries no line markers.
+    pub fn without_lines<T>(&self, lower: impl FnOnce() -> T) -> T {
+        let line = self.line.replace(0);
+        let lowered = lower();
+        self.line.set(line);
+        lowered
     }
 
     /// Recognizes a type parameter whose spelling resolves in the current declaration.
@@ -113,6 +154,27 @@ impl<'ast> Scope<'ast> {
     }
 }
 
+/// Reports whether a fragment needs line markers: one written on line 1 alone does not.
+fn carries_lines(lines: &[i64]) -> bool {
+    #[cfg(test)]
+    if OMIT_LINES.with(Cell::get) { return false; }
+    lines.last().is_some_and(|line| *line > 1)
+}
+
+#[cfg(test)]
+thread_local! {
+    static OMIT_LINES: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs a parse without line markers, for tests that compare the shape of a program.
+#[cfg(test)]
+pub(crate) fn omitting_lines<T>(parse: impl FnOnce() -> T) -> T {
+    let previous = OMIT_LINES.replace(true);
+    let parsed = parse();
+    OMIT_LINES.set(previous);
+    parsed
+}
+
 /// Separates Chopper's hoisted anonymous classes so lowering can place them at construction sites.
 pub(super) fn lower_program(
     ast: Vec<Stmt>,
@@ -139,6 +201,8 @@ pub(super) fn lower_program(
         strict_types,
         source,
         type_parameters: Vec::new(),
+        line: Cell::new(i64::from(carries_lines(source.lines))),
+        yields: Cell::new(false),
     };
     lower_namespace_items(statements, scope)
 }
@@ -156,6 +220,8 @@ pub(super) fn lower_type(ty: elephc_chopper::syntax::parser::ast::TypeExpr) -> O
         strict_types: false,
         source: &source,
         type_parameters: Vec::new(),
+        line: Cell::new(0),
+        yields: Cell::new(false),
     };
     super::templates::lower_structural_type(&scope, ty)
 }
@@ -186,6 +252,10 @@ fn lower_namespace_items(ast: Vec<Stmt>, mut scope: Scope<'_>) -> Option<Vec<Eva
             }
             _ => super::lower_statements(&scope, std::iter::once(stmt), &mut statements)?,
         }
+    }
+    // PHP refuses `yield` outside a function.
+    if scope.yields_outside_functions() {
+        return None;
     }
     Some(statements)
 }

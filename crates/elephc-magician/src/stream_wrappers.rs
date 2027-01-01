@@ -21,6 +21,17 @@ pub(crate) fn is_php_memory_stream(path: &str) -> bool {
     path == "php://memory" || path == "php://temp" || path.starts_with("php://temp/")
 }
 
+/// Returns true when the path is a `php://` URL whose name PHP does not define.
+pub(crate) fn is_unknown_php_stream(path: &str) -> bool {
+    let Some(scheme) = path.get(..6) else {
+        return false;
+    };
+    let name = path[6..].to_ascii_lowercase();
+    scheme.eq_ignore_ascii_case("php://")
+        && !matches!(name.as_str(), "stdin" | "stdout" | "stderr" | "output" | "input" | "memory" | "temp")
+        && !["fd/", "filter/", "temp/"].iter().any(|prefix| name.starts_with(prefix))
+}
+
 /// Returns true when the path names a `data://` stream.
 pub(crate) fn is_data_stream(path: &str) -> bool {
     path.starts_with("data://")

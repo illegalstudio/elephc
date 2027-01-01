@@ -19,6 +19,8 @@ enum EvalCallableValidationError<'a> {
     CallUserFunc(&'a str),
     ClosureFromCallable,
     PregReplaceCallback,
+    /// Any other builtin: name, one-based position, parameter, and whether `null` is accepted.
+    Builtin(&'a str, usize, &'a str, bool),
 }
 
 /// Validates `preg_replace_callback()`'s callback before the pattern is compiled.
@@ -51,6 +53,42 @@ pub(in crate::interpreter) fn eval_validate_call_user_func_callback(
         context,
         values,
     )
+}
+
+/// Refuses a value PHP does not accept for a builtin's `callable` parameter.
+pub(in crate::interpreter) fn eval_validate_builtin_callback(
+    value: RuntimeCellHandle,
+    name: &str,
+    number: usize,
+    parameter: &str,
+    nullable: bool,
+    lexical_scope: Option<&ElephcEvalScope>,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let error = EvalCallableValidationError::Builtin(name, number, parameter, nullable);
+    let tag = values.type_tag(value)?;
+    let reason = match tag {
+        EVAL_TAG_ARRAY | EVAL_TAG_ASSOC if values.array_len(value)? != 2 => {
+            "array callback must have exactly two members"
+        }
+        EVAL_TAG_STRING | EVAL_TAG_ARRAY | EVAL_TAG_ASSOC | EVAL_TAG_OBJECT | EVAL_TAG_CALLABLE => {
+            match eval_callable_with_optional_scope(value, context, lexical_scope, values) {
+                Ok(callback) => {
+                    let valid = eval_validate_callback(&callback.callable, error, context, values);
+                    let released = callback.release(context, values);
+                    return valid.and(released);
+                }
+                Err(EvalStatus::UncaughtThrowable) => return Err(EvalStatus::UncaughtThrowable),
+                Err(_) if matches!(tag, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) => {
+                    "first array member is not a valid class name or object"
+                }
+                Err(_) => "no array or string given",
+            }
+        }
+        _ => "no array or string given",
+    };
+    eval_invalid_callback_type_error(error, reason, context, values)
 }
 
 /// Validates `Closure::fromCallable()` callback targets before materializing a closure.
@@ -635,6 +673,10 @@ fn eval_invalid_callback_type_error<T>(
             format!(
                 "preg_replace_callback(): Argument #2 ($callback) must be a valid callback, {reason}"
             )
+        }
+        EvalCallableValidationError::Builtin(name, number, parameter, nullable) => {
+            let nullable = if nullable { " or null" } else { "" };
+            format!("{name}(): Argument #{number} (${parameter}) must be a valid callback{nullable}, {reason}")
         }
         EvalCallableValidationError::ClosureFromCallable => {
             format!("Failed to create closure from callable: {reason}")

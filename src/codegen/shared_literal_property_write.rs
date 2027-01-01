@@ -30,6 +30,8 @@ struct WriteKey {
     value_ir: IrType,
     /// The site's owned Mixed box is adopted by the store, so the body owns its operand.
     adopt: bool,
+    /// The site's `strict_types` mode, which the shared body's store applies.
+    strict: bool,
 }
 
 /// Immutable helper inventory for one module emission.
@@ -103,14 +105,15 @@ fn prepare(module: &Module, shared: &mut SharedCodegenState) {
                 .cloned().or_else(|| function.lexical_class.clone());
             let adopt = adopts_owned_box(function, value, InstId::from_raw(index as u32));
             let key = WriteKey { scope, property: property.clone(), dynamic: inst.op == Op::DynamicPropSet,
-                value_type: operand.php_type.clone(), value_ir: operand.ir_type, adopt };
+                value_type: operand.php_type.clone(), value_ir: operand.ir_type, adopt,
+                strict: inst.strict_types };
             counts.entry(key).or_insert((0, data)).0 += 1;
         }
     }
     let mut entries = counts.into_iter().filter_map(|(key, (count, data))|
         (count >= 2).then_some((key, data))).collect::<Vec<_>>();
     entries.sort_by(|(a, _), (b, _)| a.scope.cmp(&b.scope).then_with(|| a.property.cmp(&b.property))
-        .then_with(|| a.dynamic.cmp(&b.dynamic)).then_with(|| a.adopt.cmp(&b.adopt))
+        .then_with(|| a.dynamic.cmp(&b.dynamic)).then_with(|| a.adopt.cmp(&b.adopt)).then_with(|| a.strict.cmp(&b.strict))
         .then_with(|| format!("{:?}/{:?}", a.value_type, a.value_ir)
             .cmp(&format!("{:?}/{:?}", b.value_type, b.value_ir))));
     let helpers = entries.into_iter().enumerate().map(|(index, (key, data))|
@@ -127,7 +130,7 @@ pub(super) fn helper_label(ctx: &mut FunctionContext<'_>, inst: &Instruction,
     let adopt = adopts_owned_box(ctx.function, value, ctx.current_inst()?);
     let key = WriteKey { scope: ctx.lexical_class().map(str::to_string), property: property.into(),
         dynamic: inst.op == Op::DynamicPropSet, value_type: operand.php_type.clone(), value_ir: operand.ir_type,
-        adopt };
+        adopt, strict: inst.strict_types };
     prepare(ctx.module, ctx.shared);
     ctx.shared.literal_property_write_helpers.as_ref()?.labels.get(&key).cloned()
 }
@@ -218,6 +221,9 @@ fn helper_function(key: &WriteKey, data: DataId, label: &str) -> Function {
             IrType::Void, PhpType::Void, Ownership::NonHeap, Op::PropSet.default_effects(), span);
     }
     builder.terminate(Terminator::Return { value: None });
+    for instruction in &mut function.instructions {
+        instruction.strict_types = key.strict;
+    }
     function
 }
 
@@ -248,7 +254,8 @@ mod tests {
         dynamic: bool, php_type: PhpType, ir_type: IrType, count: usize, adopt: bool) {
         let data = module.data.intern_string(property);
         let key = WriteKey { scope: scope.map(str::to_string), property: property.into(),
-            dynamic, value_type: php_type, value_ir: ir_type, adopt };
+            dynamic, value_type: php_type, value_ir: ir_type, adopt,
+            strict: false };
         for _ in 0..count {
             let name = format!("write_site_{}", module.functions.len());
             module.functions.push(helper_function(&key, data, &name));
@@ -327,7 +334,7 @@ mod tests {
                 (PhpType::Array(Box::new(PhpType::Mixed)), IrType::Heap(IrHeapKind::Array), false),
             ] {
                 let key = WriteKey { scope: None, property: "value".into(), dynamic,
-                    value_type: value_type.clone(), value_ir, adopt: false };
+                    value_type: value_type.clone(), value_ir, adopt: false, strict: false };
                 let mut function = helper_function(&key, data, &format!("write_site_{dynamic}"));
                 let opcode = if dynamic { Op::DynamicPropSet } else { Op::PropSet };
                 let index = function.instructions.iter().position(|inst| inst.op == opcode).unwrap();

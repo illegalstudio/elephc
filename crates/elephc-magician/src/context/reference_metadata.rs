@@ -176,7 +176,7 @@ impl EvalFunctionArgsFrame {
 
 /// PHP-visible magic-constant names for the current eval execution frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct EvalMagicScope {
+pub(crate) struct EvalMagicScope {
     pub(super) function_name: String,
     pub(super) method_name: String,
     pub(super) class_name: String,

@@ -10,6 +10,7 @@
 
 mod assignment_targets;
 mod append_writes;
+mod literal_destructure;
 mod arrow_preludes;
 mod calls;
 mod prefix;

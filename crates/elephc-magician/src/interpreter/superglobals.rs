@@ -59,10 +59,9 @@ fn superglobal_was_unset(name: &str) -> bool {
 
 /// Forgets every recorded superglobal unset on the current thread.
 ///
-/// Tests that unset a superglobal call this, so a later test that libtest runs on the same
-/// thread still sees superglobals created.
-#[cfg(test)]
-pub(in crate::interpreter) fn reset_unset_superglobals() {
+/// A web worker calls this between two requests. Tests that unset a superglobal call it too, so
+/// a later test that libtest runs on the same thread still sees superglobals created.
+pub(crate) fn reset_unset_superglobals() {
     UNSET_CLI_SUPERGLOBALS.with(|unset| unset.set(0));
 }
 
@@ -78,6 +77,7 @@ pub(in crate::interpreter) fn seed_named_cli_superglobals(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     for name in program.cli_superglobals() {
+        context.record_named_superglobal(name);
         if visible_scope_cell(context, scope, name).is_some() || superglobal_was_unset(name) {
             continue;
         }

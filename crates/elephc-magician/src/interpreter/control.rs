@@ -21,8 +21,25 @@ pub(super) enum EvalControl {
     Throw(RuntimeCellHandle),
     Break,
     Continue,
+    /// `break N` still to leave this many loops, the current one included.
+    BreakOuter(u32),
+    /// `continue N` still to reach the Nth enclosing loop, the current one included.
+    ContinueOuter(u32),
     /// A `goto` on its way to the statement list that holds its label.
     Goto(String),
+}
+
+impl EvalControl {
+    /// Spends one level of a multi-level `break`/`continue` on the loop it is leaving.
+    pub(super) fn leave_loop(self) -> Self {
+        match self {
+            EvalControl::BreakOuter(2) => EvalControl::Break,
+            EvalControl::BreakOuter(levels) => EvalControl::BreakOuter(levels - 1),
+            EvalControl::ContinueOuter(2) => EvalControl::Continue,
+            EvalControl::ContinueOuter(levels) => EvalControl::ContinueOuter(levels - 1),
+            other => other,
+        }
+    }
 }
 
 /// Final result of executing a parsed eval program.
@@ -151,14 +168,6 @@ pub(super) enum EvaluatedCallable {
     },
 }
 
-/// Bound argument tuple for direct `array_splice()` calls.
-pub(super) type EvalArraySpliceDirectArgs = (
-    RuntimeCellHandle,
-    EvalReferenceTarget,
-    RuntimeCellHandle,
-    Option<RuntimeCellHandle>,
-    Option<RuntimeCellHandle>,
-);
 
 /// Parsed flags for one eval `sprintf()` conversion specifier.
 #[derive(Clone, Copy)]

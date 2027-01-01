@@ -96,6 +96,8 @@ Dynamic regex opt-in is shown in
 [`examples/eval_regex/`](https://github.com/illegalstudio/elephc/tree/main/examples/eval_regex).
 Declarations a fragment uses above the line that declares them are shown in
 [`examples/eval-early-binding/`](https://github.com/illegalstudio/elephc/tree/main/examples/eval-early-binding).
+Catching the errors of evaluated code, and handling its warnings, is shown in
+[`examples/eval-errors/`](https://github.com/illegalstudio/elephc/tree/main/examples/eval-errors).
 The implementation boundary is documented in
 [Eval Runtime Architecture](../internals/eval-runtime.md).
 
@@ -179,6 +181,54 @@ a later function call starts from a fresh copy and does not see writes made
 through another call. Naming the superglobal anywhere in the compiled program
 makes it one shared value everywhere.
 
+## Diagnostics in evaluated code
+
+A warning, notice or deprecation raised by evaluated code names the place PHP names: the
+file and line of the `eval()` call, then `: eval()'d code`, and the line inside the text.
+This holds for interpreted and for ahead-of-time compiled fragments.
+
+```php
+<?php
+// app.php
+eval('$total = 1;
+
+echo $missing;');
+// Warning: Undefined variable $missing in app.php(3) : eval()'d code on line 3
+```
+
+A function, method or closure declared in evaluated code keeps the file and lines of the
+text that declared it, whoever calls it, and a nested `eval()` names both levels:
+`app.php(3) : eval()'d code(7) : eval()'d code`. Error handlers, `error_get_last()`,
+`debug_backtrace()` and `headers_sent()` report the same place.
+
+An exception created in evaluated code has that file and line too, whether the code throws it
+itself or the engine does, and its trace lists the interpreted calls. `__FILE__`, `__LINE__`
+and `__DIR__` follow the same rule. `getTraceAsString()` returns the full trace and
+`getTrace()` lists the same frames with `file`, `line`, `function`, `class` and `type`. The frames
+carry no `args`, as under PHP's `zend.exception_ignore_args` setting, and
+[compiled code](control-structures.md) returns the same frames.
+
+An exception thrown by an error handler can be caught by a `try` in the evaluated code around
+the operation that raised the warning.
+
+### Reads that find nothing
+
+Interpreted code warns as PHP does when it reads something that is not there, and goes on with
+`null`, or with `""` for a string offset:
+
+| Read | Diagnostic |
+|---|---|
+| `$list["key"]` | `Undefined array key "key"` |
+| `$none["key"]` on `null`, a number or a boolean | `Trying to access array offset on null` |
+| `$text[99]` | `Uninitialized string offset 99` |
+| `$text[1.5]`, `$text[true]`, `$text[null]` | `String offset cast occurred` |
+| `$text["1x"]` | `Illegal string offset "1x"` |
+| `$object->missing` | `Undefined property: C::$missing` |
+| `$none->missing` | `Attempt to read property "missing" on null` |
+
+`$text["x"]` throws `TypeError` (`Cannot access offset of type string on string`), and so does an
+array or an object used as an offset. `isset()`, `empty()` and `??` stay silent.
+
 ## Supported statements
 
 | Construct | Support |
@@ -186,8 +236,10 @@ makes it one shared value everywhere.
 | Comments | PHP comments are accepted inside fragments. |
 | Output | `echo` supports comma-separated arguments. `print` is an expression. |
 | Variables | Reads, writes, by-name assignment, by-reference assignment, `unset()` (a trailing comma is allowed), `isset()`, and `empty()` are supported. |
+| Writes as expressions | `++`, `--`, `??=`, compound assignments and chained assignments work on variables, array elements and properties and yield PHP's value. `[...] =` and `list()` destructuring take keys, nesting and `&` targets, and `foreach` accepts patterns and `&$value`. |
+| References and `$GLOBALS` | `&$array[$key]`, `$array[$key] = &$value` and `$r = &$GLOBALS["name"]` bind references. `$GLOBALS` reads, writes, appends and `unset()` reach the global scope. A reference the fragment creates to a variable, property, static property, array element or `global` of the compiled code lasts after `eval()` returns. In a function whose `eval()` may create one (its source is unknown at compile time, or holds a `&`), every variable is kept in a reference cell, which makes access to them slower. A program containing `eval()` also stores the typed static properties of its classes boxed, like typed instance properties, so `&Compiled::$typed` can bind them with their type still checked. |
 | Assignment forms | Simple variable assignment, by-reference variable, eval object-property, eval static-property, and bridge-supported generated/AOT static-property binding, compound assignment for variables, object properties, and static properties (`+=`, `-=`, `*=`, `**=`, `/=`, `%=`, `&=`, `|=`, `^=`, `<<=`, `>>=`, `.=`), simple variable increment/decrement (`++$x`, `$x++`, `--$x`, `$x--`), object property increment/decrement, and static property increment/decrement are supported. |
-| Control flow | Braced and single-statement `if`/`elseif`/`else`, `else if`, `while`, `do/while`, `for`, `foreach`, `switch`, `break`, `continue`, and `goto` with its labels are supported. A fragment is a label scope of its own, as is each function, method, and closure it declares. An invalid jump refuses the whole fragment as a parse error before any of it runs. A declaration bound before the fragment runs (see Declaration binding) stays declared when a jump skips it, and is not declared twice when a jump goes back over it. Any other declaration runs with its statement: a jump that skips it leaves it undeclared, and a jump back over it declares it a second time, which is an error, as in PHP. |
+| Control flow | Braced and single-statement `if`/`elseif`/`else`, `else if`, `while`, `do/while`, `for`, `foreach`, `switch`, `break` and `continue` (including `break 2`), and `goto` with its labels are supported. A fragment is a label scope of its own, as is each function, method, and closure it declares. An invalid jump refuses the whole fragment as a parse error before any of it runs. A declaration bound before the fragment runs (see Declaration binding) stays declared when a jump skips it, and is not declared twice when a jump goes back over it. Any other declaration runs with its statement: a jump that skips it leaves it undeclared, and a jump back over it declares it a second time, which is an error, as in PHP. |
 | Declaration binding | As PHP does when it compiles a file, a fragment or an included file binds some of its top-level declarations before its first statement runs, so code may use them above the line that declares them. These are: every function; a class with no interfaces, no traits and no `__toString` method whose parent, if any, already exists or is bound earlier in the same fragment; an interface with no parents and no `__toString` method; a trait that uses no traits. A function whose name is taken, or a class bound this way that cannot extend its parent, stops the fragment before any statement runs. So does a top-level class or interface whose `__toString` method PHP refuses to compile: a static one, one that takes a parameter other than a variadic one, one whose declared return type is not exactly `string`, or an abstract one in a class that is not abstract. A class, interface or trait whose name is taken is left to its statement, which reports the redeclaration. So is a child class whose overrides can only be checked against its parent with a class that does not exist yet (a return type narrowed to a class declared further down, for example): it is linked when its statement runs. Enums, every other shape, and every declaration inside a block or a function are declared when their statement runs. Binding evaluates no member: a class constant or a property default is evaluated at its first use, so it may read a constant that a later statement defines. |
 | Exceptions | `throw` as a statement and as an expression (`$ok || throw new E()`, `$value ?? throw new E()`, a ternary arm), `try`, `catch`, union catches, class-specific catches, optional catch variables, and `finally` are supported. `finally` runs before a fragment returns or propagates a `Throwable`; a control action from `finally` replaces the pending action from the protected body or catch. |
 | Functions | Eval fragments can declare functions, including by-reference declarations (`function &f()`, `function &() {}`), and parameter and closure `use` lists may end with a trailing comma. Static locals inside eval-declared functions are initialized once per eval context and persist across later calls through that context. Top-level `static` declarations in separate eval fragments are initialized for each eval execution. |
@@ -236,7 +288,8 @@ runtime include-execution history.
 
 | Expression area | Support |
 |---|---|
-| Scalars | `null`, booleans, integers, floats, and strings. |
+| Scalars | `null`, booleans, integers, floats (including `.5`), and strings: quoted, `b`-prefixed, heredoc, nowdoc and backtick command strings. |
+| Operators and casts | Array union with `+`, `(object)` casts, `...` unpacking of arrays and `Traversable` objects inside array literals, and arrow functions (`fn`) capturing by value. A fractional float used as an array key raises PHP's deprecation. |
 | Property update values | Object-property compound assignments and prefix/postfix increments or decrements can appear inside `echo`, arguments, conditions and return values. Computed receivers and dynamic names are evaluated once, and postfix updates return the previous value. SimpleXML properties use the same native update protocol as compiled PHP. |
 | Variables and properties | Variable reads, `$this->property` reads/writes from native methods including public/protected/private scalar including string, nullable scalar, Mixed, array, and object AOT property slots when eval is executing in a PHP-visible native class scope, dynamic `stdClass` properties, eval object property access including `__get()` / `__set()` fallback for missing or inaccessible eval properties, `isset()`, `empty()`, and `unset()` magic property dispatch through `__isset()` / `__unset()`, `instanceof` over static and dynamic class/interface targets, eval-declared static property access, runtime-valued static receivers for `$class::$property` reads/writes, increment/decrement, and `isset()` / `empty()` probes, expression-valued static receivers for `($expr)::$property` reads/writes, array writes/appends, and increment/decrement, dynamic static property names (`ClassName::${expr}` / `$class::${expr}` / `($expr)::${expr}`) for reads/writes, `isset()` / `empty()` probes, array writes/appends, array-element unsets, and increment/decrement, static-property unset attempts including dynamic names as PHP-compatible catchable errors, public/protected/private scalar including string, nullable scalar, Mixed, array, and object AOT static property access from PHP-visible native class scopes, and public/protected/private generated/AOT class-like constant fetches through the bridge. |
 | Arrays | Indexed and associative literals, modern `[...]` and legacy `array(...)`, keyed elements, append writes (`$array[] = value`), numeric-index reads/writes, string-key reads/writes, object-property and static-property array writes/appends/unsets, and eval-declared or generated/AOT `ArrayAccess` object reads, writes, appends, `isset()`, `empty()`, and `unset()` through `offsetGet()`, `offsetSet()`, `offsetExists()`, and `offsetUnset()`. |
@@ -366,6 +419,46 @@ report true for `is_object()`, `get_class($fn)` returns `Closure`,
 binding `$this` to an object when invoking the eval-created closure,
 `Closure::bind()` / `Closure::bindTo()` for persistent receiver binding, and
 `ReflectionFunction`.
+As in PHP, a closure that is not `static` and is written where `$this` exists is
+bound to it, with the class as its scope.
+
+`Fiber` works inside eval fragments: `new Fiber()` takes any callable the
+fragment can call, and `start()`, `resume()`, `throw()`, `suspend()`,
+`getReturn()` and the state methods behave as in compiled code. Traces read
+inside a fiber go on into whoever resumed it. Named arguments of `start()` reach the callable by
+parameter name, whether the fragment or the compiled program created the
+`Fiber`. Fibers run on the compiled program's runtime, so their limits
+apply (`start()` forwards at most seven positional arguments).
+
+Generator functions, methods, closures and arrow functions declared in eval
+fragments return a real `Generator`, which compiled code can iterate too.
+`yield`, `yield from`, `send()`, `throw()` and `getReturn()` behave as in PHP,
+and fragments can consume generators of the compiled program. The generator
+rules come from the compiled runtime: `Fiber::suspend()` inside a generator
+suspends the enclosing fiber, and resuming a running generator or traversing a
+finished one raises PHP's error (see
+[Generators](generators.md#errors-on-running-and-finished-generators)). A
+standalone `{ ... }` block is accepted and, as in PHP, opens no scope.
+`iterator_to_array()`
+and `iterator_count()` accept any `Traversable`.
+
+`foreach` by reference computes the place it walks once and writes through to
+array elements and object properties.
+
+A property that a compiled class declares, typed or not, can be bound by
+reference in both directions (`$r = &$object->name`,
+`$object->name = &$value`). To make that possible, a program that uses `eval()`
+stores these properties in the same shared form as properties that compiled
+code binds by reference. A write to such a property, directly or through a
+reference, follows its declared type as in PHP: a value converts, or a
+`TypeError` is thrown. This includes compiled writes to a variable that a
+fragment bound to the property.
+
+After a fragment has used an object variable, the compiled function's eval scope
+keeps the object until the next fragment that uses the variable, or until the
+function returns. `unset($object)` in compiled code can therefore run
+`__destruct()` later than PHP does, and a reference to one of its typed
+properties stays typed until then.
 
 Inside eval fragments, two-element object-method callable arrays such as
 `[$this, "method"]` can be invoked through `$cb(...)`, `call_user_func($cb,
@@ -1131,7 +1224,7 @@ where listed below unless a note says otherwise.
 
 | Area | Builtins |
 |---|---|
-| System, time, and environment | `time()`, `microtime()`, `hrtime()`, `date()`, `gmdate()`, `mktime()`, `gmmktime()`, `checkdate()`, `getdate()`, `localtime()`, `strtotime()`, `date_default_timezone_get()`, `date_default_timezone_set()`, `http_response_code()`, `header()`, `phpversion()`, `php_uname()`, `sleep()`, `usleep()`, `getcwd()`, `sys_get_temp_dir()`, `getenv()`, `putenv()` |
+| System, time, and environment | `time()`, `microtime()`, `hrtime()`, `date()`, `gmdate()`, `mktime()`, `gmmktime()`, `checkdate()`, `getdate()`, `localtime()`, `strtotime()`, `date_default_timezone_get()`, `date_default_timezone_set()`, `http_response_code()`, `header()`, `header_remove()`, `headers_list()`, `headers_sent()`, `request_parse_body()`, `setcookie()`, `setrawcookie()`, `phpversion()`, `php_uname()`, `sleep()`, `usleep()`, `getcwd()`, `sys_get_temp_dir()`, `getenv()`, `putenv()` |
 | Process execution | `exec()`, `shell_exec()`, `system()`, `passthru()`, `popen()`, `pclose()`, `die()`, `exit()` |
 | Readline | `readline()`, `readline_info()`, `readline_add_history()`, `readline_clear_history()`, `readline_list_history()`, `readline_read_history()`, `readline_write_history()`, `readline_completion_function()`, `readline_callback_handler_install()`, `readline_callback_read_char()`, `readline_callback_handler_remove()`, `readline_redisplay()`, `readline_on_new_line()`: forwarded to the compiled functions when the program links the readline bridge (see [Readline](readline.md#inside-eval)); without it only `readline()` exists and reads a plain line |
 | Filesystem and paths | `file()`, `file_get_contents()`, `file_put_contents()`, `readfile()`, `file_exists()`, `is_file()`, `is_dir()`, `is_readable()`, `is_writable()`, `is_writeable()`, `filesize()`, `filemtime()`, `fileatime()`, `filectime()`, `fileperms()`, `fileowner()`, `filegroup()`, `fileinode()`, `filetype()`, `disk_free_space()`, `disk_total_space()`, `stat()`, `lstat()`, `is_executable()`, `is_link()`, `unlink()`, `copy()`, `rename()`, `mkdir()`, `rmdir()`, `chdir()`, `chmod()`, `chgrp()`, `chown()`, `lchgrp()`, `lchown()`, `touch()`, `symlink()`, `link()`, `readlink()`, `linkinfo()`, `clearstatcache()`, `scandir()`, `glob()`, `tempnam()`, `tmpfile()`, `umask()`, `basename()`, `dirname()`, `pathinfo()`, `fnmatch()`, `realpath()`, `realpath_cache_get()`, `realpath_cache_size()` |
@@ -1176,10 +1269,23 @@ count PHP accepts but an eval handler does not implement yet, such as
 `array_keys()` with a filter value, is still an eval runtime fatal. Eval-declared
 functions, methods, and closures, and compiled functions called from eval, throw
 `ArgumentCountError` when a required argument is missing (`Too few arguments to
-function f(), 0 passed and exactly 1 expected`). PHP's positional message also
-names the calling file and line (`0 passed in ... on line 1 and ...`); eval does
-not track the line of a running statement, so that clause is omitted. A compiled
-function is named by its lowercase registered name.
+function f(), 0 passed in app.php(3) : eval()'d code on line 1 and exactly 1
+expected`). A compiled function is named by its lowercase registered name.
+
+An argument of the wrong type throws a catchable `TypeError` with PHP's message:
+`strlen(): Argument #1 ($string) must be of type string, array given` for a builtin,
+and `f(): Argument #1 ($i) must be of type int, string given, called in ... on line 4`
+for a function of the program. Scalars are converted first under PHP's coercive
+rules, with the same deprecations (`null` for a builtin's scalar parameter, a float
+that loses its fraction). A value a builtin cannot accept throws `ValueError`, such as
+`str_repeat(): Argument #2 ($times) must be greater than or equal to 0`. Functions
+Elephc provides as PHP source, such as `setcookie()`, are worded like the internal
+functions they stand for. An error in a compiled function's arguments names the line
+of the call, where PHP names the line of the declaration.
+
+`...` unpacks arrays and `Traversable` objects in calls, and their string keys become
+named arguments. Any other operand throws `TypeError` (`Only arrays and Traversables can
+be unpacked`).
 
 Eval `settype()` mutates direct variables, array elements, object properties
 including dynamic property names, and static properties including dynamic
@@ -1266,6 +1372,16 @@ implemented stream-wrapper paths, including `file://`, `php://memory`,
 Eval also supports complete `fstat()` arrays and portable ownership/group
 metadata calls where the host platform exposes them. TLS-backed `https://`
 URLs remain outside magician's implemented wrapper paths.
+
+`STDIN`, `STDOUT`, `STDERR` and the `php://stdin`, `php://stdout`, `php://stderr`,
+`php://output` and `php://fd/N` names are the streams of the process. A stream the
+compiled program opened with `fopen()` can be read, written and closed in evaluated
+code, with one shared position. A compiled `opendir()` handle and a stream that carries a
+filter or a TLS session can be used too: evaluated code runs the compiled routine on them for
+`fread()`, `fgets()`, `fgetc()`, `fgetcsv()`, `fwrite()`, `fputs()`, `fputcsv()`, `fprintf()`,
+`stream_get_contents()`, `stream_get_line()`, `fpassthru()`, `fseek()`, `ftell()`, `rewind()`,
+`ftruncate()`, `fstat()`, `fflush()`, `feof()`, `fclose()`, `stream_get_meta_data()`,
+`readdir()`, `rewinddir()` and `closedir()`.
 
 Eval `print_r()` supports the normal echoing form and `print_r($value, true)`.
 Scalars print through the same output path as `echo`, boolean false and null

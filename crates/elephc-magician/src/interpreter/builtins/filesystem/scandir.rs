@@ -84,5 +84,10 @@ pub(in crate::interpreter) fn eval_array_set_indexed_bytes(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
     let value = values.string_bytes_value(value)?;
-    values.array_set(array, key, value)
+    // Both cells are released whether or not the insertion takes them.
+    let inserted = values.array_set(array, key, value);
+    let released = values.release(key).and(values.release(value));
+    let inserted = inserted?;
+    released?;
+    Ok(inserted)
 }

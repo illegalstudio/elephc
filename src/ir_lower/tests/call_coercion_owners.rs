@@ -323,9 +323,9 @@ fn assert_echo_string_read_owners_for_target(target: &str) {
     use crate::types::PhpType;
     let source = r#"<?php
 class EchoStringName {}
-$source = 'return new EchoStringName(); // ' . $argc;
 for ($i = 0; $i < 2; $i++) {
-    $object = eval($source);
+    $object = eval('static $keep = 1; return new EchoStringName();');
+    eval('static $keep = 1; $name = $keep;');
     $name = get_class($object);
     echo $name;
     unset($name, $object);

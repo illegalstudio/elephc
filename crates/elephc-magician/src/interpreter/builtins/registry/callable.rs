@@ -106,7 +106,7 @@ pub(in crate::interpreter) fn eval_call_user_func_array_values_as(
     let callback = forward_static_call::eval_forward_called_class(function_name, callback, context, values)?;
     callback.with_values(context, values, |callback, context, values| {
         if !values.is_array_like(arg_array)? {
-            return Err(EvalStatus::RuntimeFatal);
+            return eval_throw_call_array_type_error(function_name, arg_array, context, values);
         }
         with_eval_array_call_arguments(arg_array, context, values, |evaluated_args, context, values| {
             if let EvaluatedCallable::Named { name, .. } = &callback {
@@ -133,10 +133,24 @@ pub(in crate::interpreter) fn eval_call_user_func_array_values_as(
                 }
             }
             forward_static_call::eval_in_forwarding_frame(function_name, context, |context| {
-                eval_evaluated_callable_with_call_array_args(&callback, evaluated_args, context, values)
+                let strict = strict_user_callback(&callback, context);
+                let callback = strict.as_ref().unwrap_or(&callback);
+                eval_evaluated_callable_with_call_array_args(callback, evaluated_args, context, values)
             })
         })
     })
+}
+
+/// Refuses an `$args` value that is not an array, as `function_name`'s own parameter check does.
+pub(in crate::interpreter) fn eval_throw_call_array_type_error<T>(
+    function_name: &str,
+    arguments: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<T, EvalStatus> {
+    let given = eval_given_type_name(arguments, context, values)?;
+    let message = format!("{function_name}(): Argument #2 ($args) must be of type array, {given} given");
+    eval_throw_type_error(&message, context, values)
 }
 
 /// Dispatches `call_user_func` with optional lexical scope for special class receivers.
@@ -181,8 +195,9 @@ pub(in crate::interpreter) fn eval_call_user_func_values_as(
             }
         }
         forward_static_call::eval_in_forwarding_frame(function_name, context, |context| {
+            let strict = strict_user_callback(&callback, context);
             eval_evaluated_callable_with_call_user_func_values(
-                &callback,
+                strict.as_ref().unwrap_or(&callback),
                 callback_args.to_vec(),
                 context,
                 values,

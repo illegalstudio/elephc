@@ -255,6 +255,46 @@ try {
 // Prints: 1 caught: boom
 ```
 
+## Errors on running and finished generators
+
+elephc raises the same errors as PHP:
+
+| Operation | Error |
+|---|---|
+| `next()`, `send()` or `throw()` on the generator that is running | `Error`: Cannot resume an already running generator |
+| `yield from` the generator that is running | `Error`: Impossible to yield from the Generator being currently run |
+| `foreach` or `iterator_to_array()` over a finished generator | `Exception`: Cannot traverse an already closed generator |
+| `rewind()` or `foreach` after the generator was advanced | `Exception`: Cannot rewind a generator that was already run |
+| `getReturn()` before the body returned | `Exception`: Cannot get return value of a generator that hasn't returned |
+| `yield from` a generator that stopped without returning | `Error`: Generator passed to yield from was aborted without proper return and is unable to continue |
+
+`throw()` on a finished generator throws the given exception in the caller.
+While a generator runs, `current()`, `key()` and `valid()` still answer for its
+last yield.
+
+## Fiber::suspend() inside a generator
+
+A generator body running inside a [Fiber](fibers.md) can call
+`Fiber::suspend()`. The whole fiber is suspended, and `resume()` continues
+inside the generator:
+
+```php
+<?php
+function steps() {
+    $answer = Fiber::suspend("question");
+    yield $answer;
+}
+
+$fiber = new Fiber(function () {
+    foreach (steps() as $value) echo $value, "\n";
+});
+echo $fiber->start(), "\n"; // question
+$fiber->resume("answer");   // answer
+```
+
+A generator that is being destroyed cannot switch its fiber away: PHP's
+`FiberError` is raised inside its `finally` block.
+
 ## Locals and control flow inside generator bodies
 
 Generator bodies in elephc can contain ordinary local variables,

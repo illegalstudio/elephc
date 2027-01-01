@@ -214,16 +214,121 @@ impl Checker {
         ) {
             return Ok(false);
         }
+        if *expected_ty == PhpType::Mixed {
+            self.promote_unknown_receiver_argument(arg, env)?;
+        }
         let property_ty = self.infer_type(arg, env)?;
         let compatible = crate::types::param_binding::by_ref_property_storage_compatible(expected_ty, &property_ty);
-        if compatible && *expected_ty == PhpType::Mixed && property_ty == PhpType::Mixed {
-            self.promote_live_mixed_property_argument(arg, env)?;
+        if compatible && *expected_ty == property_ty {
+            self.promote_live_property_argument(arg, expected_ty, env, false)?;
+        } else if compatible && *expected_ty == PhpType::Mixed
+            && matches!(arg.kind, ExprKind::StaticPropertyAccess { .. })
+        {
+            // A `mixed` parameter writes the static property itself, stored boxed. Instance
+            // properties are promoted by `property_ref_argument_supported`.
+            self.promote_live_property_argument(arg, &property_ty, env, true)?;
         }
         Ok(compatible)
     }
 
-    /// Gives plain Mixed property arguments stable cell storage before EIR call lowering.
-    fn promote_live_mixed_property_argument(&mut self, arg: &Expr, env: &TypeEnv) -> Result<(), CompileError> {
+    /// Boxes and shares the property of every user class that declares it, when a `mixed`
+    /// by-reference parameter receives it from a receiver of no single known class.
+    fn promote_unknown_receiver_argument(
+        &mut self, arg: &Expr, env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        let ExprKind::PropertyAccess { object, property } = &arg.kind else { return Ok(()); };
+        if self.ref_property_slot_addressability(object, property, env)?.is_some() {
+            return Ok(());
+        }
+        let owners = self.classes.iter()
+            .filter(|(_, info)| !info.is_internal
+                && !info.readonly_properties.contains(property)
+                && info.property_hooks.get(property).is_none_or(|hooks| !hooks.any()))
+            .filter_map(|(name, info)| {
+                let (_, (_, ty)) = info.visible_property(property)?;
+                if matches!(ty, PhpType::Pointer(_) | PhpType::Buffer(_) | PhpType::Packed(_)) {
+                    return None;
+                }
+                let declared = info.visible_property_is_declared(property);
+                Some((name.clone(), declared, *ty == PhpType::Mixed))
+            })
+            .collect::<Vec<_>>();
+        for (class, declared, mixed) in owners {
+            let key = (class, property.clone());
+            if !declared {
+                self.reference_property_storage_widenings.insert(key.clone());
+            } else if !mixed {
+                self.boxed_object_property_promotions.insert(key.clone());
+            }
+            self.reference_property_promotions.insert(key);
+        }
+        Ok(())
+    }
+
+    /// Boxes and shares a property passed to a callable whose signature is only known at run
+    /// time, so a by-reference target can write it.
+    pub(crate) fn promote_runtime_callable_property_argument(
+        &mut self, arg: &Expr, env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        let place = match &arg.kind {
+            ExprKind::NamedArg { value, .. } => value.as_ref(),
+            _ => arg,
+        };
+        let ExprKind::PropertyAccess { object, property } = &place.kind else { return Ok(()); };
+        // A nullable receiver has one class too; binding through `null` throws PHP's `Error`.
+        let class = match self.infer_type(object, env)? {
+            PhpType::Object(class) => class,
+            PhpType::Union(members) => {
+                let mut classes = members.into_iter().filter(|ty| *ty != PhpType::Void);
+                match (classes.next(), classes.next()) {
+                    (Some(PhpType::Object(class)), None) => class,
+                    _ => return Ok(()),
+                }
+            }
+            _ => return Ok(()),
+        };
+        let class = class.trim_start_matches('\\').to_string();
+        let Some(info) = self.classes.get(&class) else { return Ok(()); };
+        let Some((_, (_, ty))) = info.visible_property(property) else { return Ok(()); };
+        if info.is_internal
+            || info.readonly_properties.contains(property)
+            || info.property_set_visibilities.contains_key(property)
+            || info.property_hooks.get(property).is_some_and(|hooks| hooks.any())
+            || matches!(ty, PhpType::Pointer(_) | PhpType::Buffer(_) | PhpType::Packed(_))
+        {
+            return Ok(());
+        }
+        let ty = ty.clone();
+        if !info.visible_property_is_declared(property) {
+            self.reference_property_storage_widenings.insert((class.clone(), property.clone()));
+            self.reference_property_promotions.insert((class, property.clone()));
+        } else if ty == PhpType::Mixed {
+            self.reference_property_promotions.insert((class, property.clone()));
+        } else {
+            self.promote_live_property_argument(place, &ty, env, true)?;
+        }
+        Ok(())
+    }
+
+    /// Gives a property argument whose declared storage is the parameter's own type a stable
+    /// reference cell before EIR call lowering, so the callee writes the property itself.
+    fn promote_live_property_argument(
+        &mut self, arg: &Expr, expected_ty: &PhpType, env: &TypeEnv, boxed: bool,
+    ) -> Result<(), CompileError> {
+        if let ExprKind::StaticPropertyAccess { receiver, property } = &arg.kind {
+            let class_name = self.resolve_static_property_receiver(receiver, arg)?;
+            if let Some(info) = self.classes.get(&class_name) {
+                let declaring = info.static_property_declaring_classes.get(property)
+                    .cloned().unwrap_or(class_name);
+                let key = (declaring, property.clone());
+                if boxed || matches!(expected_ty, PhpType::Object(class) if !class.is_empty()) {
+                    self.boxed_static_properties.insert(key);
+                } else {
+                    self.raw_bound_static_properties.insert(key);
+                }
+            }
+            return Ok(());
+        }
         let ExprKind::PropertyAccess { object, property } = &arg.kind else { return Ok(()); };
         let Some((class_name, true)) = self.ref_property_slot_addressability(object, property, env)? else {
             return Ok(());
@@ -239,7 +344,7 @@ impl Checker {
             _ => return Ok(()),
         };
         let info = &self.classes[&access_class];
-        if info.properties.get(index).is_none_or(|(_, ty)| *ty != PhpType::Mixed)
+        if info.properties.get(index).is_none_or(|(_, ty)| ty != expected_ty)
             || info.is_internal || info.readonly_properties.contains(property)
             || info.property_hooks.get(property).is_some_and(|hooks| hooks.any())
         { return Ok(()); }
@@ -250,9 +355,12 @@ impl Checker {
             let Some(parent) = self.classes.get(&owner).and_then(|info| info.parent.clone()) else { break; };
             let Some(info) = self.classes.get(&parent) else { break; };
             if info.visible_property_index(property) != Some(index)
-                || info.properties.get(index).is_none_or(|(_, ty)| *ty != PhpType::Mixed) { break; }
+                || info.properties.get(index).is_none_or(|(_, ty)| ty != expected_ty) { break; }
             if info.is_internal { return Ok(()); }
             owner = parent;
+        }
+        if boxed || matches!(expected_ty, PhpType::Object(class) if !class.is_empty()) {
+            self.boxed_object_property_promotions.insert((owner.clone(), property.clone()));
         }
         self.reference_property_promotions.insert((owner, property.clone()));
         Ok(())
@@ -269,6 +377,7 @@ impl Checker {
         arg: &Expr,
         param_ty: &PhpType,
         env: &TypeEnv,
+        regular: bool,
     ) -> Result<bool, CompileError> {
         let arg = unwrap_ref_argument(arg);
         let property_arg = match &arg.kind {
@@ -301,12 +410,29 @@ impl Checker {
         else {
             return Ok(false);
         };
-        let Some(info) = self.classes.get(class_name.as_str()) else {
-            return Ok(false);
-        };
         if !addressable {
             return Ok(false);
         }
+        // The parameter takes the property's own storage, so the call binds its live cell. A
+        // `mixed` parameter takes any property's cell, stored boxed.
+        if matches!(arg.kind, ExprKind::PropertyAccess { .. }) {
+            let declared_ty = self.classes.get(class_name.as_str())
+                .and_then(|info| info.visible_property(property))
+                .map(|(_, (_, ty))| ty.clone());
+            match declared_ty {
+                Some(ty) if ty == *param_ty => {
+                    self.promote_live_property_argument(arg, param_ty, env, false)?;
+                }
+                // A variadic tail collects boxed copies that are written back.
+                Some(ty) if *param_ty == PhpType::Mixed && regular => {
+                    self.promote_live_property_argument(arg, &ty, env, true)?;
+                }
+                _ => {}
+            }
+        }
+        let Some(info) = self.classes.get(class_name.as_str()) else {
+            return Ok(false);
+        };
         let declared = info.visible_property_is_declared(property);
         let Some(property_ty) = info
             .visible_property(property)
@@ -992,6 +1118,22 @@ impl Checker {
         }
     }
 
+    /// Validates a call through a local whose signature is known, like a direct call: a
+    /// by-reference argument may also be a property place.
+    pub(crate) fn check_callable_variable_call(
+        &mut self,
+        sig: &FunctionSig,
+        args: &[Expr],
+        span: crate::span::Span,
+        caller_env: &TypeEnv,
+        callee_desc: &str,
+    ) -> Result<PhpType, CompileError> {
+        self.check_known_callable_call_with_options(
+            sig, args, span, caller_env, callee_desc, false, CalleeParamBinding::Strict,
+            false, true, false,
+        )
+    }
+
     /// Validates and type-checks a call to a known callable (user function or builtin with
     /// a known signature): arity constraints, named/spread arguments, ref-param requirements,
     /// and argument-type compatibility. Returns the signature's return type on success.
@@ -1424,7 +1566,7 @@ impl Checker {
                     }
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
-                    self.record_reference_alias_root(arg);
+                    self.record_reference_argument_root(arg);
                     let lvalue = self.is_by_ref_argument_lvalue(arg, caller_env)?;
                     let reference_expected_ty = if sig.params.get(param_idx).is_some()
                         && sig
@@ -1453,6 +1595,7 @@ impl Checker {
                                     arg,
                                     expected_ty,
                                     caller_env,
+                                    true,
                                 )?)
                                     || self.by_ref_property_place(arg, expected_ty, caller_env)?
                             }
