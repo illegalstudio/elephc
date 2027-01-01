@@ -10,6 +10,26 @@
 use super::super::*;
 use super::support::*;
 
+/// Exercises direct and callable Magician dispatch for the real group id independently of AOT.
+#[test]
+fn execute_program_dispatches_posix_getgid() {
+    let program = parse_fragment(
+        br#"echo posix_getgid(); echo ':';
+echo \PoSiX_GeTgId(); echo ':';
+echo call_user_func('posix_getgid');
+return function_exists('posix_getgid');"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    let gid = unsafe { libc::getgid() };
+    assert_eq!(values.output, format!("{gid}:{gid}:{gid}"));
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
 /// Exercises the interpreter binding independently of compiler-folded `eval()` calls.
 #[test]
 fn execute_program_dispatches_posix_getpid() {

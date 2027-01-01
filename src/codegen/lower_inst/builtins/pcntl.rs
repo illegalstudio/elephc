@@ -61,6 +61,9 @@ pub(crate) fn lower(
         PcntlRuntime::PosixGetEuid => {
             lower_zero_arg_int_bridge(ctx, inst, "posix_geteuid", "elephc_posix_geteuid")
         }
+        PcntlRuntime::PosixGetGid => {
+            lower_zero_arg_int_bridge(ctx, inst, "posix_getgid", "elephc_posix_getgid")
+        }
         PcntlRuntime::PosixGetLastError => lower_zero_arg_int_bridge(
             ctx,
             inst,
