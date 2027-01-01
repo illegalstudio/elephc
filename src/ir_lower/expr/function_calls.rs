@@ -11,6 +11,12 @@ use super::*;
 
 /// Lowers a direct function, builtin, or extern call.
 pub(super) fn lower_function_call(ctx: &mut LoweringContext<'_, '_>, name: &Name, args: &[Expr], expr: &Expr) -> LoweredValue {
+    // A `call_user_func*()` call with named arguments is made positional first, so the adapter
+    // below finds the argument array in its positional slot.
+    let positional = super::forward_static_calls::positional_call_user_func_args_in_order(name.as_str(), args, expr.span);
+    let positional_name = positional.as_ref().map(|(equivalent, _)| Name::from(*equivalent));
+    let name = positional_name.as_ref().unwrap_or(name);
+    let args = positional.as_ref().map_or(args, |(_, positional)| positional.as_slice());
     // An int-keyed hash read positionally (`...$a`, `vsprintf($f, $a)`) passes its values.
     let rewritten = super::int_keyed_hash_adapters::rewrite_function_call_args(ctx, name.as_str(), args);
     let args = rewritten.as_deref().unwrap_or(args);
@@ -81,6 +87,17 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
         super::forward_static_calls::ForwardStaticCall::AsCallUserFunc(equivalent, positional) => {
             forwarded_args = positional;
             (equivalent, forwarded_args.as_slice())
+        }
+        super::forward_static_calls::ForwardStaticCall::NotForwarding => (canonical, args),
+    };
+    // `call_user_func*()` with a named `callback:` or `args:` becomes positional first, so each
+    // callback lowering below sees the callback and the argument array where it expects them.
+    let named_args;
+    let (canonical, args) = match super::forward_static_calls::positional_call_user_func(ctx, canonical, args, expr) {
+        super::forward_static_calls::ForwardStaticCall::Lowered(value) => return value,
+        super::forward_static_calls::ForwardStaticCall::AsCallUserFunc(equivalent, positional) => {
+            named_args = positional;
+            (equivalent, named_args.as_slice())
         }
         super::forward_static_calls::ForwardStaticCall::NotForwarding => (canonical, args),
     };

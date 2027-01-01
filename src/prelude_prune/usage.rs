@@ -139,6 +139,13 @@ pub(crate) struct Usage {
     /// Function names written as string literals where a user `callable` parameter or return
     /// keeps them (`apply("gmp_abs")`); a prelude whose wrapper they need treats them as calls.
     pub(crate) callable_slot_literals: HashSet<String>,
+    /// Free-function names written as string literals in a builtin callback slot
+    /// (`call_user_func('gmp_add', ...)`) of compiled code; unlike `functions`, never a probe's
+    /// subject, and never a literal `eval()` fragment's callback.
+    pub(crate) callback_literals: HashSet<String>,
+    /// The `literals` written in compiled code, outside any literal `eval()` fragment: a name
+    /// only a fragment spells runs in the interpreter, never through a compiled wrapper.
+    pub(crate) compiled_literals: HashSet<String>,
     /// The program's own `callable` parameter table, built once per collection.
     user_callable_slots: Option<std::rc::Rc<super::callable_slots::UserCallableSlots>>,
     /// Walk state: the import aliases in scope, scoped like the name resolver's imports.
@@ -152,6 +159,19 @@ impl Usage {
     /// Returns true when a PHP function is referenced case-insensitively.
     pub(crate) fn references(&self, name: &str) -> bool {
         self.functions.contains(&php_symbol_key(name))
+    }
+
+    /// Returns whether one of `candidates` may run through a name: written as a literal in a
+    /// builtin callback slot or a user `callable` slot, or, only when the program also makes a
+    /// call whose target this walk cannot name (`$f(...)`), as any string literal of compiled
+    /// code (issue #2389). Literal `eval()` fragments count for none of these.
+    /// `functions` is not consulted: it also holds `function_exists()`/`is_callable()` probe
+    /// subjects and pre-resolution names, and a probe alone runs nothing.
+    pub(crate) fn may_call_by_name(&self, candidates: &[&str]) -> bool {
+        let named = |name: &String| candidates.iter().any(|candidate| name.eq_ignore_ascii_case(candidate));
+        self.callback_literals.iter().any(named)
+            || self.callable_slot_literals.iter().any(named)
+            || (self.dynamic_function_call && self.compiled_literals.iter().any(named))
     }
 }
 
@@ -321,6 +341,11 @@ fn record_literal_callable(usage: &mut Usage, expr: &Expr) -> bool {
                 false
             } else {
                 record_name(usage, &text);
+                // A literal `eval()` fragment's callbacks run in the interpreter, which reports
+                // a bridge the host never linked as an undefined function: they link nothing.
+                if !usage.scanning_eval_fragment {
+                    usage.callback_literals.insert(text.trim_start_matches('\\').to_string());
+                }
                 true
             }
         }
@@ -1305,6 +1330,9 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
             if *op == BinOp::Concat {
                 if let Some(folded) = folded_concat_literal(expr) {
                     usage.literals.insert(php_symbol_key(folded.trim_start_matches('\\')));
+                    if !usage.scanning_eval_fragment {
+                        usage.compiled_literals.insert(php_symbol_key(folded.trim_start_matches('\\')));
+                    }
                 }
             }
         }
@@ -1572,6 +1600,9 @@ fn scan_expr(expr: &Expr, usage: &mut Usage) {
         ExprKind::StringLiteral(text) => {
             if let Some(text) = crate::names::literal_symbol_name(text) {
                 usage.literals.insert(php_symbol_key(text.trim_start_matches('\\')));
+                if !usage.scanning_eval_fragment {
+                    usage.compiled_literals.insert(php_symbol_key(text.trim_start_matches('\\')));
+                }
             }
         }
         ExprKind::ClassConstant { receiver, .. }

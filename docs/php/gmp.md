@@ -37,6 +37,15 @@ A missing package fails closed with the `elephc native add gmp` recovery; there
 is no system `-lgmp` fallback. The iOS targets link the same static archive and
 need no extra system framework.
 
+## Reached through a callable
+
+A GMP function named only as a callback injects the prelude and links the
+bridge like a direct call does: a literal callback such as
+`call_user_func('gmp_add', 1, 2)`, and a string literal such as
+`$f = 'gmp_add'` in a program that calls through a variable (`$f(1, 2)`). A
+string the program merely holds, with no dynamic call, links nothing. A name
+built at run time needs `--with-gmp`.
+
 ## Inside `eval()`
 
 The same compiled GMP prelude backs `eval()` fragments. Because the fragment

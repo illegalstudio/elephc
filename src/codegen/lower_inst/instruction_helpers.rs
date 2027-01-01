@@ -153,6 +153,17 @@ pub(in crate::codegen) fn instruction_strict_php_profile(inst: &Instruction) -> 
     }
 }
 
+/// Returns the PHP surface a `CallableDescriptorInvoke` was lowered from; any other
+/// instruction is a direct dynamic call.
+pub(in crate::codegen) fn instruction_callable_invoke_host(inst: &Instruction) -> crate::ir::CallableInvokeHost {
+    match inst.immediate {
+        Some(Immediate::I64(profile)) if inst.op == crate::ir::Op::CallableDescriptorInvoke => {
+            crate::ir::CallableInvokeHost::from_profile(profile)
+        }
+        _ => crate::ir::CallableInvokeHost::Direct,
+    }
+}
+
 /// Returns the data-pool immediate attached to a data-backed instruction.
 pub(super) fn expect_data(inst: &Instruction) -> Result<crate::ir::DataId> {
     match inst.immediate {

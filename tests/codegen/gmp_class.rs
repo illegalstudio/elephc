@@ -155,3 +155,20 @@ var_dump($g->num);
     );
     assert!(out.stdout.contains("NULL"), "{}", out.stdout);
 }
+
+/// Verifies a GMP builtin reached only through a callable links its prelude and helpers
+/// (issue #2389): a literal `call_user_func()` callback and a name held in a variable.
+#[test]
+fn test_gmp_builtin_reached_only_through_a_callable() {
+    if crate::support::skip_without_gmp_native("test_gmp_builtin_reached_only_through_a_callable") {
+        return;
+    }
+    let out = compile_and_run_capture(
+        r#"<?php
+echo call_user_func('gmp_add', 1, 2), "\n";
+$f = 'gmp_mul'; echo $f(6, 7), "\n";
+"#,
+    );
+    assert!(out.success, "stderr: {}", out.stderr);
+    assert_eq!(out.stdout, "3\n42\n");
+}

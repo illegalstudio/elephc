@@ -69,7 +69,7 @@ pub(super) struct Rewriter {
     /// True inside a class-like member body, where `forward_static_call()` has a class scope:
     /// a method, or a closure created in one. A function declared in a method body has none.
     class_scope: bool,
-    /// Keys of the user functions named `forward_static_call*` the program declares in a
+    /// Keys of the user functions named `forward_static_call*` or `call_user_func*` the program declares in a
     /// namespace, which a call spelled like the builtin resolves to.
     declared_forwarders: HashSet<String>,
 }
@@ -89,7 +89,7 @@ impl Rewriter {
         }
     }
 
-    /// Records the user functions named `forward_static_call*` the program declares.
+    /// Records the user functions named `forward_static_call*` or `call_user_func*` the program declares.
     pub(super) fn with_declared_forwarders(mut self, declared_forwarders: HashSet<String>) -> Self {
         self.declared_forwarders = declared_forwarders;
         self
@@ -664,9 +664,9 @@ impl Rewriter {
         }
     }
 
-    /// Returns the diagnostic for a `forward_static_call*()` call whose callback is the literal
-    /// name of `func_get_args()`, `func_get_arg()` or `func_num_args()`, `None` for any other
-    /// call.
+    /// Returns the diagnostic for a `forward_static_call*()` call, or a `call_user_func*()` call
+    /// with a named argument, whose callback is the literal name of `func_get_args()`,
+    /// `func_get_arg()` or `func_num_args()`, `None` for any other call.
     ///
     /// php-src compiles only the literal `call_user_func*()` forms into direct calls, so this
     /// callback is a dynamic call that always throws once the arguments are evaluated: an
@@ -679,23 +679,34 @@ impl Rewriter {
     /// scope `Error` the lowering throws) are left to the later passes.
     fn forward_static_call_introspection_refusal(&self, name: &Name, args: &[Expr]) -> Option<String> {
         let function = name.last_segment()?;
-        let array_form = if function.eq_ignore_ascii_case("forward_static_call") {
-            false
+        // `call_user_func*()` with a named argument is not compiled into a direct call either
+        // (php-src's special compilation refuses named arguments), so it is the same dynamic call.
+        let (array_form, user_func) = if function.eq_ignore_ascii_case("forward_static_call") {
+            (false, false)
         } else if function.eq_ignore_ascii_case("forward_static_call_array") {
-            true
+            (true, false)
+        } else if function.eq_ignore_ascii_case("call_user_func") {
+            (false, true)
+        } else if function.eq_ignore_ascii_case("call_user_func_array") {
+            (true, true)
         } else {
             return None;
         };
+        if user_func && !args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. })) {
+            return None;
+        }
         if self
             .declared_forwarders
             .contains(&php_symbol_key(name.as_str().trim_start_matches('\\')))
-            || (!array_form && !self.class_scope)
+            || (!array_form && !user_func && !self.class_scope)
         {
             return None;
         }
         let (callback, forwarded) = if array_form {
             let (callback, list) = forward_static_call_array_operands(args)?;
             (callback, forwarded_list(list))
+        } else if user_func {
+            call_user_func_operands(args)?
         } else {
             forward_static_call_operands(args)?
         };
@@ -842,6 +853,32 @@ fn forward_static_call_operands(args: &[Expr]) -> Option<(&Expr, Forwarded)> {
             Some((first, forwarded))
         }
     }
+}
+
+/// Returns the callback of a `call_user_func()` call written with a named argument, positional
+/// or the `callback:` named anywhere, with the arguments it forwards: their number when all are
+/// positional, otherwise known only once php-src binds the named ones; `None` for a call the
+/// wrapper refuses itself (no callback, a repeated one, or a spread).
+fn call_user_func_operands(args: &[Expr]) -> Option<(&Expr, Forwarded)> {
+    if args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_))) {
+        return None;
+    }
+    let mut callback = None;
+    let mut positional_rest = true;
+    for (index, arg) in args.iter().enumerate() {
+        match &arg.kind {
+            ExprKind::NamedArg { name, value } if name == "callback" => {
+                if callback.replace(value.as_ref()).is_some() {
+                    return None;
+                }
+            }
+            ExprKind::NamedArg { .. } => positional_rest = false,
+            _ if index == 0 => callback = Some(arg),
+            _ => {}
+        }
+    }
+    let forwarded = if positional_rest { Forwarded::Count(args.len() - 1) } else { Forwarded::AtRunTime };
+    Some((callback?, forwarded))
 }
 
 /// Returns the callback and the argument list of a `forward_static_call_array()` call php-src
