@@ -97,7 +97,42 @@ pub(in crate::interpreter) fn visible_scope_cell(
         .map(RuntimeCellHandle::borrowed)
 }
 
+/// Converts a value written to `$name` for the typed properties sharing its reference, then
+/// checks the contracts of a typed local. Returns the cell to store and who owns it.
+///
+/// Consumes an owned `cell` that is converted or refused.
+fn accept_scope_value(
+    context: &mut ElephcEvalContext, scope: &ElephcEvalScope, name: &str, cell: RuntimeCellHandle,
+    ownership: ScopeCellOwnership, values: &mut impl RuntimeValueOps,
+) -> Result<(RuntimeCellHandle, ScopeCellOwnership), EvalStatus> {
+    let converted = scope_property_sources(context, scope, name, values)
+        .and_then(|sources| coerce_reference_sources(&sources, cell, context, values));
+    let (accepted, accepted_ownership) = match &converted {
+        Ok(Some(converted)) => (*converted, ScopeCellOwnership::Owned),
+        _ => (cell, ownership),
+    };
+    let checked = converted.and_then(|converted| {
+        let released = if converted.is_some() && ownership == ScopeCellOwnership::Owned {
+            eval_release_value(context, values, cell)
+        } else {
+            Ok(())
+        };
+        released.and_then(|()| {
+            generic_local_contracts(scope, name, context).iter()
+                .try_for_each(|declared| validate_generic_local(declared, name, accepted, context, values))
+        })
+    });
+    if let Err(status) = checked {
+        if accepted_ownership == ScopeCellOwnership::Owned {
+            let _ = eval_release_value(context, values, accepted);
+        }
+        return Err(status);
+    }
+    Ok((accepted, accepted_ownership))
+}
+
 /// Validates a variable write and consumes owned input on rejection, following global aliases.
+/// A value written through a reference to a typed property converts to that type.
 pub(in crate::interpreter) fn set_scope_cell(
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
@@ -107,10 +142,7 @@ pub(in crate::interpreter) fn set_scope_cell(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<RuntimeCellHandle>, EvalStatus> {
     let name = name.into();
-    if let Err(status) = validate_generic_local_contracts(scope, &name, cell, context, values) {
-        if ownership == ScopeCellOwnership::Owned { let _ = eval_release_value(context, values, cell); }
-        return Err(status);
-    }
+    let (cell, ownership) = accept_scope_value(context, scope, &name, cell, ownership, values)?;
     let result = set_scope_cell_unchecked(context, scope, name, cell, ownership, values);
     if result.is_err() && ownership == ScopeCellOwnership::Owned { let _ = eval_release_value(context, values, cell); }
     result
@@ -163,7 +195,7 @@ fn set_scope_cell_unchecked(
 /// Stores a fresh owner through an assignment (`$x = ...`, `$x++`): a declared scalar local
 /// first converts the value like a parameter of its type (`coerce_declared_scalar_local`), as
 /// AOT code does for the same store. Other scope writes (`foreach`, reference write-back) only
-/// validate, matching AOT, which does not convert them either. Consumes `cell` on failure.
+/// validate a typed local, matching AOT, which does not convert them either. Consumes `cell` on failure.
 pub(in crate::interpreter) fn assign_owned_scope_cell(
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
@@ -189,10 +221,9 @@ pub(in crate::interpreter) fn set_owned_scope_cell(
     cell: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<RuntimeCellHandle>, EvalStatus> {
-    if let Err(status) = validate_generic_local_contracts(scope, &name, cell, context, values) {
-        let _ = eval_release_value(context, values, cell);
-        return Err(status);
-    }
+    let (cell, _) = accept_scope_value(
+        context, scope, &name, cell, ScopeCellOwnership::Owned, values,
+    )?;
     let result = (|| {
         if let Some(reference) = visible_scope_cell(context, scope, &name) {
             if values.is_reference(reference)? {

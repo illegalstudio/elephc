@@ -75,7 +75,28 @@ pub(in crate::interpreter) fn eval_native_property_reference_for_access(
     if validate_eval_member_access(&owner, visibility, context).is_err() {
         return eval_throw_property_access_error(&owner, property, visibility, context, values);
     }
-    eval_with_native_bridge_scope(&owner, context, values, |values| values.property_reference(object, property, &owner))
+    let cell = eval_with_native_bridge_scope(&owner, context, values, |values| {
+        values.property_reference(object, property, &owner)
+    })?;
+    if let Some(cell) = cell {
+        record_native_property_reference(object, &owner, property, cell, context, values)?;
+    }
+    Ok(cell)
+}
+
+/// Remembers that the declared native property holds the reference `cell`, so every later write
+/// through the reference follows the property's type.
+fn record_native_property_reference(
+    object: RuntimeCellHandle, owner: &str, property: &str, cell: RuntimeCellHandle,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let Some(ty) = context.native_property_type(owner, property) else { return Ok(()); };
+    let address = eval_with_native_bridge_scope(owner, context, values, |values| {
+        values.property_reference_cell(object, property, owner)
+    })?;
+    let property = format!("{}::${property}", owner.trim_start_matches('\\'));
+    context.bind_reference_property(cell, EvalPropertyBinding { cell: address, property, ty, order: 0 });
+    Ok(())
 }
 
 /// Returns the reference cell of a declared native property for `&$object->name`.
@@ -121,13 +142,7 @@ pub(super) fn eval_native_property_reference_of(
     })?;
     match cell {
         Some(Some(cell)) => {
-            if let Some(ty) = context.native_property_type(&owner, property) {
-                let address = eval_with_native_bridge_scope(&owner, context, values, |values| {
-                    values.property_reference_cell(object, property, &owner)
-                })?;
-                let binding = EvalPropertyBinding { cell: address, property: format!("{class}::${property}"), ty, order: 0 };
-                context.bind_reference_property(cell, binding);
-            }
+            record_native_property_reference(object, &owner, property, cell, context, values)?;
             Ok(Some(cell))
         }
         Some(None) => Err(EvalStatus::UnsupportedConstruct),
@@ -181,7 +196,7 @@ pub(super) fn eval_native_property_reference_bind(
     }
     require_reference_write_access(&owner, property, write_visibility, context, values)?;
     // The variable joins the property's type: its value converts first, as PHP does.
-    let mut bound = None;
+    let mut bound = false;
     if let Some(ty) = context.native_property_type(&owner, property) {
         let name = format!("{}::${property}", owner.trim_start_matches('\\'));
         let held = live_reference_sources(context, cell, values)?;
@@ -191,17 +206,14 @@ pub(super) fn eval_native_property_reference_bind(
             eval_release_value(context, values, previous)?;
             eval_release_value(context, values, converted)?;
         }
-        bound = Some((name, ty));
+        bound = true;
     }
     let previous = eval_with_native_bridge_scope(&owner, context, values, |values| {
         values.property_rebind_declared(object, property, &owner, cell)
     })?;
     // The cell exists only once the slot took the reference.
-    if let (Some((name, ty)), Some(_)) = (bound, &previous) {
-        let address = eval_with_native_bridge_scope(&owner, context, values, |values| {
-            values.property_reference_cell(object, property, &owner)
-        })?;
-        context.bind_reference_property(cell, EvalPropertyBinding { cell: address, property: name, ty, order: 0 });
+    if bound && previous.is_some() {
+        record_native_property_reference(object, &owner, property, cell, context, values)?;
     }
     match previous {
         None => Err(EvalStatus::RuntimeFatal),
@@ -279,7 +291,10 @@ pub(in crate::interpreter) fn eval_native_property_set_authorized(
             let name = format!("{}::${property}", declaring_class.trim_start_matches('\\'));
             coerce_typed_property_value(&name, false, &ty, value, context, values)?
         }
-        None => None,
+        // An untyped property may still share the reference a typed one holds.
+        None => super::instance_property_access::coerce_held_property_reference(
+            object, Some(declaring_class), property, value, context, values,
+        )?,
     };
     let stored = eval_with_native_bridge_scope(declaring_class, context, values, |values| {
         values.property_set(object, property, converted.unwrap_or(value))

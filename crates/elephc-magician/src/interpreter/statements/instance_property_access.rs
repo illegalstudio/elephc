@@ -391,7 +391,9 @@ pub(crate) fn eval_property_set_result(
                 values,
             )?;
         }
-        return values.property_set(object, property_name, value);
+        return eval_write_public_dynamic_property(
+            object, identity, &class_name, property_name, value, context, values,
+        );
     };
     let object_class_name = class.name().to_string();
     if context.has_enum(&object_class_name) {
@@ -713,11 +715,54 @@ pub(super) fn eval_write_public_dynamic_property(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
-    eval_with_native_property_storage_scope(class_name, property_name, context, values, |values| {
-        values.property_set(object, property_name, value)
-    })?;
+    let converted = coerce_held_property_reference(
+        object, None, property_name, value, context, values,
+    )?;
+    let stored = eval_with_native_property_storage_scope(class_name, property_name, context, values, |values| {
+        values.property_set(object, property_name, converted.unwrap_or(value))
+    });
+    if let Some(converted) = converted {
+        eval_release_value(context, values, converted)?;
+    }
+    stored?;
     context.mark_dynamic_property_initialized(identity, property_name);
     Ok(())
+}
+
+/// Converts `value` for the typed properties sharing the reference that an existing property
+/// without a type of its own holds, as `$object->name = $value` writes through it.
+///
+/// `declaring_class` names the compiled class declaring the property, `None` a dynamic one.
+/// Returns `None` when nothing constrains the write, otherwise a new owned cell.
+pub(super) fn coerce_held_property_reference(
+    object: RuntimeCellHandle, declaring_class: Option<&str>, property: &str, value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    if !values.supports_persistent_references() || !context.references_are_constrained()
+        || values.is_reference(value)?
+    {
+        return Ok(None);
+    }
+    let held = match declaring_class {
+        Some(class) => eval_with_native_bridge_scope(class, context, values, |values| {
+            // The ordinary getter reads through the reference; this one returns it.
+            values.property_reference(object, property, class)
+        })?,
+        None if values.object_dynamic_property_exists(object, property)? => {
+            Some(values.property_get(object, property)?)
+        }
+        None => None,
+    };
+    let Some(held) = held else { return Ok(None); };
+    let converted = (|| {
+        if !values.is_reference(held)? { return Ok(None); }
+        let sources = live_reference_sources(context, held, values)?;
+        coerce_reference_sources(&sources, value, context, values)
+    })();
+    let released = if held.is_borrowed() { Ok(()) } else { eval_release_value(context, values, held) };
+    let converted = converted?;
+    released?;
+    Ok(converted)
 }
 
 /// Binds one eval object property to a by-reference source parameter.

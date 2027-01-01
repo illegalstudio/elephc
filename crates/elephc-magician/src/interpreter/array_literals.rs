@@ -376,6 +376,13 @@ fn eval_reference_array_element_value(
         if let Some(reference) = eval_persistent_variable_reference(local, context, scope, values)? {
             return Ok((values.retain(reference)?, Some(EvalReferenceTarget::Cell { cell: reference })));
         }
+    } else if values.supports_persistent_references() {
+        // The property or element joins the new one in a shared cell, which keeps its type.
+        match eval_reference_of(value, context, scope, values) {
+            Ok(cell) => return Ok((cell, Some(EvalReferenceTarget::Cell { cell: cell.borrowed() }))),
+            Err(EvalStatus::UnsupportedConstruct) => {}
+            Err(status) => return Err(status),
+        }
     }
     let (value, target) = eval_call_arg_value(value, context, scope, values)?;
     let Some(target) = target else {

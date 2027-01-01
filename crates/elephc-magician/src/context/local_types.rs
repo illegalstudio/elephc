@@ -105,6 +105,15 @@ impl ElephcEvalContext {
         });
     }
 
+    /// Returns whether any typed property may currently hold a shared reference.
+    ///
+    /// Element writes test this first, so a program that binds no typed property pays nothing.
+    pub(crate) fn references_are_constrained(&self) -> bool {
+        !self.native_static_reference_cells.is_empty() || !self.static_property_aliases.is_empty()
+            || !self.dynamic_property_aliases.is_empty()
+            || REFERENCE_PROPERTIES.with(|registry| !registry.borrow().entries.is_empty())
+    }
+
     /// Returns the next position in the order properties were bound to references.
     pub(crate) fn next_alias_order(&mut self) -> u64 {
         REFERENCE_PROPERTIES.with(|registry| {

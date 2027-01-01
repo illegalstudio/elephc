@@ -407,6 +407,41 @@ pub(super) fn eval_array_without_key_result(
     Ok(rebuilt)
 }
 
+/// Converts `value` for the typed properties holding the reference stored at `array[index]`.
+///
+/// Returns `None` when the element is no reference or the value is stored as is, otherwise a new
+/// owned cell. A refused value throws PHP's `TypeError` before anything is written.
+pub(super) fn coerce_referenced_element_value(
+    array: RuntimeCellHandle, index: RuntimeCellHandle, value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    if !values.supports_persistent_references()
+        || !matches!(values.type_tag(array)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC)
+        || !context.references_are_constrained()
+    {
+        return Ok(None);
+    }
+    let exists = values.array_key_exists(index, array)?;
+    let present = values.truthy(exists);
+    values.release(exists)?;
+    if !present? { return Ok(None); }
+    let element = values.array_get_preserving_references(array, index)?;
+    let converted = (|| {
+        if !values.is_reference(element)? { return Ok(None); }
+        let sources = live_reference_sources(context, element, values)?;
+        coerce_reference_sources(&sources, value, context, values)
+    })();
+    let released = if element.is_borrowed() { Ok(()) } else { eval_release_value(context, values, element) };
+    match (converted, released) {
+        (Ok(Some(converted)), Err(status)) => {
+            let _ = eval_release_value(context, values, converted);
+            Err(status)
+        }
+        (Err(status), _) | (_, Err(status)) => Err(status),
+        (converted, Ok(())) => converted,
+    }
+}
+
 /// Propagates an array-element reference write without borrowing the array's value owner.
 pub(super) fn eval_array_element_reference_write(
     array: RuntimeCellHandle,

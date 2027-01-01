@@ -350,6 +350,12 @@ fn write_value_in_storage(
     for declared in context.local_reference_types(current) {
         validate_generic_local_element(Some(&declared), array, index, value, context, values)?;
     }
+    let value = if append || binding { value } else {
+        match coerce_referenced_element_value(array, index, value, context, values)? {
+            Some(converted) => { operands.push(converted); converted }
+            None => value,
+        }
+    };
     // A binding replaces the element's reference; an attached SPL array cannot be rebuilt.
     let rebound = if binding && !append && !attached {
         super::super::array_literals::detach_replaced_entry(array, index, context, values)?

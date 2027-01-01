@@ -585,7 +585,15 @@ pub(super) fn write_back_method_array_element_ref_target(
     } else {
         eval_new_array_for_index(index, values)?
     };
-    let array = values.array_set(array, index, value)?;
+    let converted = match coerce_referenced_element_value(array, index, value, context, values) {
+        Ok(converted) => converted,
+        Err(status) => {
+            eval_release_value(context, values, array)?;
+            return Err(status);
+        }
+    };
+    let array = values.array_set(array, index, converted.unwrap_or(value))?;
+    if let Some(converted) = converted { eval_release_value(context, values, converted)?; }
     for replaced in set_scope_cell(context, scope, array_name.to_string(), array, ownership, values)? {
         values.release(replaced)?;
     }
@@ -611,7 +619,9 @@ pub(super) fn write_back_method_nested_array_element_ref_target(
             eval_new_array_for_index(index, values)?
         };
         with_eval_value_lease(array, context, values, |array, context, values| {
-            let array = values.array_set(array, index, value)?;
+            let converted = coerce_referenced_element_value(array, index, value, context, values)?;
+            let array = values.array_set(array, index, converted.unwrap_or(value))?;
+            if let Some(converted) = converted { eval_release_value(context, values, converted)?; }
             write_back_method_ref_target(array_target, array, context, values)
         })
     })
@@ -646,8 +656,8 @@ pub(super) fn write_back_method_object_property_ref_target(
     result
 }
 
-/// Converts a by-reference result for a typed property of an eval class, so a refused value
-/// raises the `TypeError` PHP words for a write through a reference.
+/// Converts a by-reference result for a typed property, so a refused value raises the `TypeError`
+/// PHP words for a write through a reference. `None` leaves the value to the plain write.
 fn coerce_referenced_property_value(
     object: RuntimeCellHandle,
     property: &str,
@@ -656,17 +666,68 @@ fn coerce_referenced_property_value(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     let Ok(identity) = values.object_identity(object) else { return Ok(None); };
-    let Some(class) = context.dynamic_object_class(identity).map(|class| class.name().to_string())
-    else { return Ok(None); };
-    let Some((declaring_class, property)) =
-        eval_dynamic_property_for_access(&class, property, context)
-    else { return Ok(None); };
-    if property.has_get_hook() || property.has_set_hook() {
-        return Ok(None);
+    let class = context.dynamic_object_class(identity).map(|class| class.name().to_string());
+    if let Some(class) = &class {
+        if let Some((declaring_class, property)) =
+            eval_dynamic_property_for_access(class, property, context)
+        {
+            if property.has_get_hook() || property.has_set_hook() { return Ok(None); }
+            let contract = typed_property_contract(&declaring_class, &property);
+            return coerce_by_reference_contract(contract, value, context, values);
+        }
     }
-    let Some((name, ty)) = typed_property_contract(&declaring_class, &property) else {
-        return Ok(None);
+    let metadata = match &class {
+        Some(class) => eval_dynamic_class_native_property_metadata(class, property, context, values)?,
+        None => {
+            let class = eval_runtime_object_class_name(object, values)?;
+            eval_native_instance_property_metadata_for_access(&class, &class, property, context, values)?
+        }
     };
+    let Some((owner, _, _, false)) = metadata else { return Ok(None); };
+    // A hooked property is written through its setter, which has the plain assignment wording.
+    for method in [property_hook_get_method(property), property_hook_set_method(property)] {
+        if values.reflection_method_flags(&owner, &method)?
+            .is_some_and(|flags| flags & EVAL_REFLECTION_METHOD_FLAG_PROPERTY_HOOK != 0)
+        {
+            return Ok(None);
+        }
+    }
+    coerce_by_reference_contract(native_property_contract(&owner, property, context), value, context, values)
+}
+
+/// Returns the label and declared type of a typed property of a compiled class.
+fn native_property_contract(
+    owner: &str, property: &str, context: &ElephcEvalContext,
+) -> Option<(String, EvalParameterType)> {
+    let ty = context.native_property_type(owner, property)?;
+    Some((format!("{}::${property}", owner.trim_start_matches('\\')), ty))
+}
+
+/// Converts a by-reference result for the static property a call was given, like
+/// `coerce_referenced_property_value`.
+fn coerce_referenced_static_value(
+    class_name: &str, property: &str, value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let class_name = resolve_eval_static_member_class_name(class_name, context)?;
+    let contract = if let Some((declaring, property)) = context.class_property(&class_name, property) {
+        typed_property_contract(&declaring, &property)
+    } else {
+        let parent = context.class_native_parent_name(&class_name).unwrap_or(class_name);
+        match eval_reflection_aot_static_property_access_metadata(&parent, property, context, values)? {
+            Some((owner, _, _, true)) => native_property_contract(&owner, property, context),
+            _ => None,
+        }
+    };
+    coerce_by_reference_contract(contract, value, context, values)
+}
+
+/// Applies a property's declared type to a value written through a reference to it.
+fn coerce_by_reference_contract(
+    contract: Option<(String, EvalParameterType)>, value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext, values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let Some((name, ty)) = contract else { return Ok(None); };
     in_property_scope(&name, context, |context| {
         coerce_typed_property_value(&name, true, &ty, value, context, values)
     })
@@ -682,7 +743,14 @@ pub(super) fn write_back_method_static_property_ref_target(
     values: &mut impl RuntimeValueOps,
 ) -> Result<(), EvalStatus> {
     let previous_scope = context.replace_execution_scope(access_scope);
-    let result = eval_static_property_set_result(class_name, property, value, context, values);
+    let result = coerce_referenced_static_value(class_name, property, value, context, values)
+        .and_then(|converted| {
+            let written = eval_static_property_set_result(
+                class_name, property, converted.map_or(value, RuntimeCellHandle::borrowed), context, values,
+            );
+            let released = converted.map_or(Ok(()), |converted| eval_release_value(context, values, converted));
+            written.and(released)
+        });
     context.replace_execution_scope(previous_scope);
     result
 }

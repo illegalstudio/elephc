@@ -111,7 +111,14 @@ fn eval_local_offset_write(
                 operands.push(replacement);
                 context.clone_array_element_aliases(array, replacement, None);
             }
-            let rebound = if index_expr.is_some() && matches!(value_expr, EvalExpr::ReferenceOf(_)) {
+            let binding = index_expr.is_some() && matches!(value_expr, EvalExpr::ReferenceOf(_));
+            let value = if binding { value } else {
+                match coerce_referenced_element_value(replacement, index, value, context, values)? {
+                    Some(converted) => { operands.push(converted); converted }
+                    None => value,
+                }
+            };
+            let rebound = if binding {
                 detach_replaced_entry(replacement, index, context, values)?
             } else {
                 eval_array_element_reference_write(replacement, index, value, context, values)?;
