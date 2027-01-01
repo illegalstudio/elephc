@@ -384,6 +384,9 @@ pub(in crate::codegen) fn lower_runtime_object_method_call(
     class_name: &str,
     method_name: &str,
 ) -> Result<()> {
+    // Publish the subscript's file/line so a prelude body's `new Error(...)` reports the user
+    // access site, not line 0 (#3209).
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
     let target = resolve_method_call_target(ctx, class_name, method_name, inst.operands.len())?;
     let mut param_types = Vec::with_capacity(target.params.len() + 1);
     param_types.push(PhpType::Object(class_name.to_string()));

@@ -88,6 +88,9 @@ fn lower_native_method_call(
     object: ValueId,
     method_name: String,
 ) -> Result<()> {
+    // Publish the call's file/line so a prelude body's `new Error(...)` (whose synthetic span
+    // reads `_php_diagnostic_line`) reports the user call site, not line 0 (#3209).
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
     if let Some((class_name, true)) = objects::nullable_object_receiver_class(ctx, object)? {
         if !class_name.is_empty() {
             if !static_receiver_declares_method(ctx, &class_name, &method_name) {

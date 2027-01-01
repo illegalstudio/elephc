@@ -455,3 +455,25 @@ unset($orphanCopy, $map, $key);
     assert_eq!(out.stdout, "2:2;2:3", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// The `Error` thrown for a missing WeakMap key reports the line of the access, not line 0,
+/// both for a subscript read and for a direct `offsetGet()` call (#3209).
+#[test]
+fn test_core_weak_map_missing_key_error_reports_the_call_line() {
+    let out = compile_and_run(
+        r#"<?php
+$m = new WeakMap();
+try {
+    $m[new stdClass()];
+} catch (Error $e) {
+    echo "subscript @", $e->getLine(), "\n";
+}
+try {
+    $m->offsetGet(new stdClass());
+} catch (Error $e) {
+    echo "method @", $e->getLine(), "\n";
+}
+"#,
+    );
+    assert_eq!(out, "subscript @4\nmethod @9\n");
+}

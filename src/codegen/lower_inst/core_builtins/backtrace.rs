@@ -74,7 +74,7 @@ pub(super) fn lower_diagnostic_caller_line(ctx: &mut FunctionContext<'_>) {
 
 /// Publishes the source file/line read by a warning emitted on this instruction's cold path.
 pub(super) fn publish_diagnostic_site(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
-    if inst.span.is_some_and(|span| !span.is_from_source()) {
+    if inst.span.map_or(true, |span| !span.is_from_source()) {
         return;
     }
     publish_span_site(ctx, inst.span);
@@ -156,8 +156,9 @@ fn publish_call_site(
         );
     // Injected prelude code is an internal function's body: php-src reports its notices at
     // the user's call site, so publishing the prelude's synthetic span here would overwrite
-    // the location the entering call just published.
-    let compiler_generated = inst.span.is_some_and(|span| !span.is_from_source());
+    // the location the entering call just published. A missing span is compiler-generated
+    // too — publishing it would stamp line 0 over the call site (#3209).
+    let compiler_generated = inst.span.map_or(true, |span| !span.is_from_source());
     if instruction_may_enter_php_frame(ctx, inst) || warns_at_call_site {
         // The callee (or the warning handler) publishes its own sites over this one.
         ctx.alloc_site_line = None;
