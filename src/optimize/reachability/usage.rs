@@ -31,7 +31,8 @@ pub struct Usage {
     pub externs: HashSet<String>,
     pub hazards: Hazards,
     /// Free-function names spelled outside a direct call (string literals, literal callable
-    /// arguments, first-class callables), as PHP case-folded keys.
+    /// arguments, first-class callables), as PHP case-folded keys. Static methods spelled
+    /// `C::m` in a string are included.
     pub indirect_functions: HashSet<String>,
     pub(crate) scoped_methods: HashSet<(String, String, bool)>,
     pub(crate) wildcard_methods: HashSet<(String, bool)>,

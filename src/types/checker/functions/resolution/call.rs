@@ -848,7 +848,15 @@ impl Checker {
                     decl.span,
                     &format!("Variadic parameter ${}", vp),
                 )?;
-                param_types.push((vp.clone(), PhpType::Array(Box::new(elem_ty))));
+                // A source whose keys are only known at run time may fill it with a hash.
+                let container = if self.unpacks_unknown_keys(&plan.source_args, caller_env)
+                    && self.admits_unpacked_names(name)
+                {
+                    crate::types::signatures::descriptor_variadic_container()
+                } else {
+                    PhpType::Array(Box::new(elem_ty))
+                };
+                param_types.push((vp.clone(), container));
             } else {
                 // Every collected argument decides the storage, not only the first: a body
                 // compiled for the first one's type reads the others as raw words of it. A call
