@@ -252,6 +252,10 @@ mod typed_reference_storage;
 mod missing_float_elements;
 #[path = "runtime_gc/closure_element_returns.rs"]
 mod closure_element_returns;
+#[path = "runtime_gc/keyed_array_storage.rs"]
+mod keyed_array_storage;
+#[path = "runtime_gc/lexical_scope_closures.rs"]
+mod lexical_scope_closures;
 #[path = "runtime_gc/null_by_ref_captures.rs"]
 mod null_by_ref_captures;
 #[path = "runtime_gc/step_literal_elements.rs"]

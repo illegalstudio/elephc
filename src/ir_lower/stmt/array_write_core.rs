@@ -626,6 +626,9 @@ pub(super) fn finish_array_local_set(
     };
     if op == Op::ArraySet
         && ctx.is_promotable_array_local(array)
+        // The checker retypes the local to a hash at a string key, so that write converts the
+        // storage below (from either kind) instead of leaving a hash typed `array<int>`.
+        && index_value.ir_type != IrType::Str
         && matches!(ctx.builder.value_php_type(array_value.value).codegen_repr(),
             PhpType::Array(element) if element.codegen_repr() == PhpType::Int)
     {

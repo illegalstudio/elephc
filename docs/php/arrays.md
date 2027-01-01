@@ -113,6 +113,21 @@ Known incompatibilities:
 - A missing `int` or `string` element that is one branch of a returned `?:` gives `int(0)` or `""`,
   also with the `@`: `return $n > 3 ? 1 : @$ints[7]`. Return the read on its own instead.
 
+### Integer overflow in a keyed write
+
+Integer arithmetic written by key into an existing list of integers stays an `int` and wraps on
+overflow, so that loops such as `$a[$i] = $a[$i] + 1` keep unboxed slots:
+
+```php
+<?php
+$k = PHP_INT_MAX;
+$a = [1];
+$a[0] = $k + 1;   // int(-9223372036854775808), PHP stores float(9.2233720368547758E+18)
+$a[] = $k + 1;    // float(9.2233720368547758E+18), as in PHP
+```
+
+`$a[] =`, array literals, and lists that already hold mixed values promote to `float` as PHP does.
+
 ## String arrays
 ```php
 <?php
@@ -611,7 +626,7 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `sort()` | `sort($arr): bool` | Sort ascending (in-place). Elements may be `int`, `string`, `float`, or heterogeneous (`mixed`); a hash-backed array whose values are `float` is still refused. Reference cells survive the reorder and the keys are renumbered from zero |
 | `rsort()` | `rsort($arr): bool` | Sort descending. Same element types and reference-cell behavior as `sort()` |
 
-`sort()` and `rsort()` of integer and string arrays, and `usort()` of integer, string and object arrays, are stable merge sorts that make at most `n * ceil(log2 n)` comparisons whatever the input order, so a 300,000-element array sorts in milliseconds instead of the tens of seconds the former insertion sort needed. Strings compare like PHP's default `SORT_REGULAR` (numeric strings numerically: `"9" < "10"`). A comparator that throws leaves the array in its original order, and one that answers inconsistently (always `1`, or `<=>` against `NAN`) still terminates and keeps every element, though the resulting order may differ from PHP's, whose quicksort schedule is not reproduced for such comparators. The float and mixed sorts follow Zend's hybrid insertion/quick sort exactly, including its quadratic worst case.
+`sort()` and `rsort()` of integer and string arrays, and `usort()` of integer, string, object and nested arrays, are stable merge sorts that make at most `n * ceil(log2 n)` comparisons whatever the input order, so a 300,000-element array sorts in milliseconds instead of the tens of seconds the former insertion sort needed. Strings compare like PHP's default `SORT_REGULAR` (numeric strings numerically: `"9" < "10"`). A comparator that throws leaves the array in its original order, and one that answers inconsistently (always `1`, or `<=>` against `NAN`) still terminates and keeps every element, though the resulting order may differ from PHP's, whose quicksort schedule is not reproduced for such comparators. The float and mixed sorts follow Zend's hybrid insertion/quick sort exactly, including its quadratic worst case.
 | `asort()` | `asort($arr): bool` | Sort by value, maintain keys |
 | `arsort()` | `arsort($arr): bool` | Sort by value desc, maintain keys |
 | `ksort()` | `ksort($arr, $flags = SORT_REGULAR): bool` | Sort by key ascending, comparing keys under `$flags`. On an indexed array this is a no-op, because its keys are already the ascending slot positions `0..n-1` |
@@ -831,7 +846,7 @@ and on an int-keyed hash alike. On a concrete local array, a callback that assig
 first parameter (`function (&$value, $key)`) still does not write the value back into the array;
 a boxed PHP array (an `array` parameter, for example) does.
 
-`usort()` and `uasort()` sort arrays of **objects** as well as scalars. The comparator receives each element as its object handle, so an unannotated comparator's parameters are typed from the array element automatically — `usort($items, fn($a, $b) => $a->weight <=> $b->weight)` works without writing `($a, $b)` type hints, and `usort($dates, fn($a, $b) => $a <=> $b)` over `DateTime`/`DateTimeImmutable` compares by instant. Explicit hints (`function (Item $a, Item $b)`) are equally accepted. `usort()` also sorts arrays of **strings**: `usort($words, fn($a, $b) => strlen($a) <=> strlen($b))` reorders the string array in place, keeps elements the comparator reports equal in their original relative order, and renumbers the keys from zero like PHP. `uasort()` and `uksort()` over a string array still report a clear unsupported-feature error, because they must preserve the original key association.
+`usort()` and `uasort()` sort arrays of **objects** as well as scalars. The comparator receives each element as its object handle, so an unannotated comparator's parameters are typed from the array element automatically — `usort($items, fn($a, $b) => $a->weight <=> $b->weight)` works without writing `($a, $b)` type hints, and `usort($dates, fn($a, $b) => $a <=> $b)` over `DateTime`/`DateTimeImmutable` compares by instant. Explicit hints (`function (Item $a, Item $b)`) are equally accepted. `usort()` also sorts arrays of **strings**: `usort($words, fn($a, $b) => strlen($a) <=> strlen($b))` reorders the string array in place, keeps elements the comparator reports equal in their original relative order, and renumbers the keys from zero like PHP. Arrays of **rows** sort the same way: `usort($rows, fn($a, $b) => $a["id"] <=> $b["id"])`. `uasort()` and `uksort()` over a list of strings or of arrays still report a clear unsupported-feature error, because they must preserve the original key association.
 
 Array builtins that take their first argument **by reference** — `sort()`, `rsort()`, `asort()`, `arsort()`, `ksort()`, `krsort()`, `natsort()`, `natcasesort()`, `shuffle()`, `usort()`, `uasort()`, `uksort()`, `array_push()`, `array_pop()`, `array_shift()`, `array_unshift()`, `array_splice()` and `array_walk()` — mutate the caller's storage whether that storage is a local variable, an object property (`sort($obj->items)`, `sort($this->items)`, `sort($outer->inner->items)`), a static property (`sort(Foo::$items)`, `sort(self::$items)`), or a container element (`sort($rows[0])`, `sort($map["k"])`). PHP's copy-on-write applies as usual: a copy taken before the call keeps the original element order.
 

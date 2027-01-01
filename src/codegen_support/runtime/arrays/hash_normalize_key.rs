@@ -7,9 +7,12 @@
 //!
 //! Key details:
 //! - Hash helpers must normalize PHP keys and preserve bucket layout, ownership, and iteration conventions.
+//! - A missing string element arrives as the null sentinel with length 0. It is the empty-string
+//!   key, and the sentinel must not reach a bucket, where releasing the key would dereference it.
 
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
+use crate::codegen_support::sentinels::NULL_SENTINEL;
 
 /// Emits the `__rt_hash_normalize_key` runtime helper.
 ///
@@ -99,7 +102,13 @@ pub fn emit_hash_normalize_key(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the normalized integer key
 
     emitter.label("__rt_hash_normalize_key_string");
+    emitter.instruction("cbz x2, __rt_hash_normalize_key_empty");               // a missing string element has length 0 and no storage
     emitter.instruction("ret");                                                 // leave x1/x2 unchanged for string keys
+    emitter.label("__rt_hash_normalize_key_empty");
+    crate::codegen_support::abi::emit_load_int_immediate(emitter, "x9", NULL_SENTINEL);
+    emitter.instruction("cmp x1, x9");                                          // is this PHP null from a missing string element?
+    emitter.instruction("csel x1, xzr, x1, eq");                                // null is the empty-string key, never the sentinel address
+    emitter.instruction("ret");                                                 // return the empty string key
 }
 
 /// Emits the x86_64 Linux variant of `__rt_hash_normalize_key`.
@@ -190,5 +199,13 @@ fn emit_hash_normalize_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the normalized integer key
 
     emitter.label("__rt_hash_normalize_key_string");
+    emitter.instruction("test rdx, rdx");                                       // a missing string element has length 0 and no storage
+    emitter.instruction("jz __rt_hash_normalize_key_empty");                    // check an empty key for the null sentinel
     emitter.instruction("ret");                                                 // leave rax/rdx unchanged for string keys
+    emitter.label("__rt_hash_normalize_key_empty");
+    crate::codegen_support::abi::emit_load_int_immediate(emitter, "rdi", NULL_SENTINEL);
+    emitter.instruction("xor esi, esi");                                        // prepare the address-free empty string payload
+    emitter.instruction("cmp rax, rdi");                                        // is this PHP null from a missing string element?
+    emitter.instruction("cmove rax, rsi");                                      // null is the empty-string key, never the sentinel address
+    emitter.instruction("ret");                                                 // return the empty string key
 }
