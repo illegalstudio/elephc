@@ -92,7 +92,7 @@ pub(super) const R2_TABLE: &str = "_ini_yyr2";
 pub(super) const NAME_TABLE: &str = "_ini_symbol_names";
 
 /// The fixed texts of the diagnostics, with their data symbols.
-pub(super) const TEXTS: [(&str, &str); 11] = [
+pub(super) const TEXTS: [(&str, &str); 12] = [
     ("_ini_text_syntax", "syntax error"),
     ("_ini_text_unexpected", ", unexpected "),
     ("_ini_text_expecting", ", expecting "),
@@ -104,6 +104,7 @@ pub(super) const TEXTS: [(&str, &str); 11] = [
     ("_ini_text_scanner_mode", "Invalid scanner mode"),
     ("_ini_text_one", "1"),
     ("_ini_text_array", "Array"),
+    ("_ini_text_startup", "PHP:  "),
 ];
 
 /// Returns the byte length of the diagnostic text `symbol`.

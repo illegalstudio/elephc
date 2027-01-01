@@ -6670,6 +6670,7 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::StripTags
                         | crate::ir::RuntimeFnId::SetTimeLimit
                         | crate::ir::RuntimeFnId::Getrusage
+                        | crate::ir::RuntimeFnId::NlLanginfo
                         | crate::ir::RuntimeFnId::TimeNanosleep
                         | crate::ir::RuntimeFnId::TimeSleepUntil
                         | crate::ir::RuntimeFnId::Chroot
@@ -6683,6 +6684,7 @@ impl crate::builtins::semantics::BuiltinLoweringContext for LoweringContext<'_, 
                         | crate::ir::RuntimeFnId::HighlightFile
                         | crate::ir::RuntimeFnId::ShowSource
                         | crate::ir::RuntimeFnId::PhpStripWhitespace
+                        | crate::ir::RuntimeFnId::GetBrowser
                         | crate::ir::RuntimeFnId::Assert
                         | crate::ir::RuntimeFnId::AssertOptions
                         | crate::ir::RuntimeFnId::Implode

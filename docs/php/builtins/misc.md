@@ -36,6 +36,7 @@ sidebar:
 | [`gc_enabled()`](./misc/gc_enabled.md) | `(): bool` | `bool` | ✓ | ✓ |
 | [`gc_mem_caches()`](./misc/gc_mem_caches.md) | `(): int` | `int` | ✓ | ✓ |
 | [`gc_status()`](./misc/gc_status.md) | `(): mixed` | `mixed` | ✓ | ✓ |
+| [`get_browser()`](./misc/get_browser.md) | `(?string $user_agent = null, bool $return_array = false): object|array|false` | `object|array|false` | ✓ | ✓ |
 | [`get_current_user()`](./misc/get_current_user.md) | `(): string` | `string` | ✓ | ✓ |
 | [`get_defined_constants()`](./misc/get_defined_constants.md) | `(bool $categorize = false): array` | `array` | ✓ | ✓ |
 | [`get_defined_functions()`](./misc/get_defined_functions.md) | `(bool $exclude_disabled = true): array` | `array` | ✓ | ✓ |

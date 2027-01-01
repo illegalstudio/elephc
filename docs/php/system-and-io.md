@@ -53,6 +53,7 @@ sidebar:
 | `highlight_file()` | `highlight_file(string $filename, bool $return = false): string\|bool` | `highlight_string()` for a file opened as PHP's `include` opens it, past a leading `#!` line; `false` and a `Failed opening '…' for highlighting` warning when it cannot be opened |
 | `show_source()` | `show_source(string $filename, bool $return = false): string\|bool` | Alias of `highlight_file()`, whose diagnostics name `show_source()` |
 | `php_strip_whitespace()` | `php_strip_whitespace(string $filename): string` | The file's source without comments, each run of whitespace folded into one space, as PHP's `zend_strip()` writes it; `""` when the file cannot be opened |
+| `get_browser()` | `get_browser(?string $user_agent = null, bool $return_array = false): object\|array\|false` | The capabilities of a user agent from the browscap file the `browscap` directive names, loaded when the program starts; see [`get_browser()`](#get_browser) |
 | `get_include_path()` | `get_include_path(): string\|false` | The `include_path` directive: `.` unless `--ini include_path=…` set another startup value |
 | `set_include_path()` | `set_include_path(string $include_path): string\|false` | Set `include_path` and return the previous value; `false` for an empty path, and a `ValueError` for a NUL byte. `include` and `require` still resolve paths at compile time, and the stream functions' `$use_include_path` is not consulted, so the directive changes only where `parse_ini_file()`, `highlight_file()`, `show_source()` and `php_strip_whitespace()` look for a file |
 | `set_time_limit()` | `set_time_limit(int $seconds): bool` | Set `max_execution_time` to `$seconds` and restart the CPU-time limit from zero; `0` (or a negative value) lifts it. Always `true`; a value PHP's `int` parameter refuses (`"abc"`, an array, an object, and under `declare(strict_types=1)` anything but an int) throws `TypeError` and leaves the limit as it was. A coercive `null` sets 0 after PHP's "Passing null" deprecation. See `max_execution_time` below |
@@ -261,6 +262,17 @@ echo $argv[$rest];               // input.txt
   with the `Array to string conversion` warning, an object goes through `__toString()`, and
   an object without one throws PHP's `Error`. The name ends at its first NUL byte, as in
   php-src.
+- `$rest_index` is set to 1 before the long options are converted, so an error handler or
+  a `__toString()` run by a conversion sees 1. A conversion that throws does not stop the
+  call: the later conversions run no PHP code (an object becomes an empty name without its
+  `__toString()`, an array becomes `Array` without calling the error handler), the
+  arguments are parsed to the end, `$rest_index` gets its final value, and only then is the
+  first exception thrown. A `$long_options` that is not an array throws its `TypeError`
+  before `$rest_index` is touched.
+- Like PHP's by-value parameter, the call's own reference to `$long_options` is released
+  after `$rest_index` gets its final value: a destructor it runs sees that value, and if
+  it throws, its exception is thrown instead, with a waiting conversion exception as its
+  previous one.
 
 It reads the arguments the program was started with, as the PHP CLI does: assigning
 `$argv` or `$_SERVER['argv']` does not change what it parses. Under
@@ -442,6 +454,53 @@ is written, charged against `memory_limit` together with the scanner's own list 
 built (up to 64 bytes per token at the peak). PHP writes each token as it scans it, so a source
 of many short tokens can stop with the `Allowed memory size` fatal under a limit PHP stays
 within.
+
+### `get_browser()`
+
+`get_browser()` describes a user agent from a [browscap](https://browscap.org/) file. As in
+PHP, the file is named by the `browscap` directive and read once, when the program starts,
+before any script code runs; it is set at compile time with `--ini` or `elephc.toml`:
+
+```bash
+elephc build --ini browscap=/etc/php/browscap.ini app.php
+```
+
+```php
+<?php
+$browser = get_browser("Mozilla/5.0 (X11; Linux x86_64; rv:120.0) Gecko/20100101 Firefox/120.0", true);
+echo $browser["browser"], " on ", $browser["platform"], "\n";
+```
+
+- The file is opened relative to the working directory of the running program, as PHP opens
+  it relative to the working directory of the process. A `--web` server reads it once in its
+  master process, before the workers start. A library (`--emit cdylib` or `staticlib`) reads it
+  in `elephc_init()`, or at its first export call when the host skips `elephc_init()`. A PHP
+  extension (`--emit phpext`) rejects an export that reaches `get_browser()`, like the other
+  builtins outside its audited set.
+- The file is parsed outside the program's heap, as PHP's persistent startup parse is:
+  `--heap-size` and `memory_limit` do not bound its size, and loading it does not count in
+  `memory_get_usage()` or `memory_get_peak_usage()`.
+- The lookup is PHP's: a section named exactly like the lowercased agent, else the first one
+  equal to it case aside, else the wildcard section (`*` and `?`) with the most literal bytes,
+  else `Default Browser Capability Settings`, else `false`. The answer holds
+  `browser_name_regex`, `browser_name_pattern`, `parent` and the lowercased keys of the section
+  and its parents, as a `stdClass` or, with `$return_array`, an array.
+- Without an agent, `get_browser()` reads `$_SERVER['HTTP_USER_AGENT']` as it was when the
+  program started (the environment variable, when `variables_order` registers `$_SERVER`).
+  Under `--web` it reads the current request's `User-Agent` header, in any spelling `$_SERVER`
+  files as `HTTP_USER_AGENT` (`user_agent` too), the last one when several do.
+- An unset or empty directive makes every call warn `browscap ini directive not set` and answer
+  `false`. `ini_get('browscap')` reports the startup value and `ini_set()` refuses it, as PHP
+  does for a `PHP_INI_SYSTEM` directive.
+- The startup messages are PHP's: a file that cannot be opened, or a section that names itself as
+  its parent, ends the program with status 254; a section name longer than 65535 bytes is
+  skipped with a warning. They follow `display_errors` and `display_startup_errors`. A library
+  prints the same messages but does not end its host: `elephc_init()` and every export then
+  answer `ELEPHC_STATUS_RUNTIME_FAILURE`.
+
+**Known incompatibilities:** under `--web` the agent comes only from the request's headers;
+a server whose environment holds `HTTP_USER_AGENT` does not fall back to it for a request
+without the header, as `php -S` would.
 
 ## PHP version surface
 
@@ -627,21 +686,34 @@ The differences from php-src:
   released when `ini_set()` stores its own value; php-src overwrites it without releasing it,
   so its destructor runs only at shutdown. An exception that destructor throws leaves
   `ini_set()` with the handler's exception, if any, as its previous;
-- a description given to `assert()` through `call_user_func()`, a variable function or
-  `eval()` is evaluated even while `zend.assertions` is 0, and binds coercively under
-  `strict_types` (php binds those calls by the calling file); an object of a class declared in
-  `eval()` is converted instead of refused when it has no `__toString()`;
-- the callback is resolved once, when it is installed, not where `assert()` runs. A direct
-  `assert_options()` call resolves it in its own scope, so a private method it installs inside
-  its class as an array callable stays callable (a `'Class::method'` string naming one is
-  refused, #2504). `ini_set()`, `ini_alter()` and `ini_restore()` resolve it in the
-  global scope, whether they are called directly, through `call_user_func()`,
-  `forward_static_call()`, a variable function or `eval()`, so a private or protected method
-  is refused there (#2824). The startup callback is resolved when `{main}` starts. A callback
-  `assert_options()` stores through `call_user_func()`, `forward_static_call()`, a variable
-  function or `eval()` is called only after a later direct `assert_options()` call or an
-  `ini_set()`, `ini_alter()` or `ini_restore()` of `zend.assertions` or an `assert.*`
-  directive (#2875).
+- a description given to `assert()` in `eval()` is evaluated even while `zend.assertions` is 0,
+  and one given to an `assert()` named only at run time or reached through
+  `call_user_func_array()` with a run-time array (#3156) binds coercively under `strict_types`
+  (php binds it by the calling file); an object of a class declared in `eval()` is converted
+  instead of refused when it has no `__toString()`. `call_user_func('assert', ...)` with
+  positional arguments, `call_user_func_array('assert', [...])` with a literal array and
+  `$f = 'assert'; $f(...)` are compiled as direct calls and bind like php;
+- a direct `assert()` resolves the callback when it fails, in the scope of the code that called
+  it, as php-src does: a private method installed as an array callable is called from inside its
+  class and refused outside (a `'Class::method'` or `'self::method'` string naming one is refused
+  inside the class too, #2504). The forms the compiler binds to `assert()` itself
+  (`call_user_func('assert', ...)` with positional arguments, `call_user_func_array('assert',
+  [...])` with a literal array, a variable holding `'assert'`) are direct too. An `assert()`
+  named only at run time, called from `eval()`, or reached through `call_user_func()` with named
+  arguments or a spread or through `call_user_func_array()` with a run-time array (#3156) uses
+  the callback as the code that installed it resolved it instead, where php resolves it in the
+  caller's scope as well: a direct `assert_options()` call in its own scope, `ini_set()`,
+  `ini_alter()` and `ini_restore()` in the global scope (#2824), the startup callback when
+  `{main}` starts, and a callback stored by a call named only at run time or by `eval()` in the
+  global scope;
+- the `Invalid callback` text of a method that exists but cannot be accessed reads
+  `class C does not have a method "m"`, and that of `self::`, `parent::` or `static::` outside a
+  class `class "self" not found` (#3151);
+- a callback object that replaces itself while it runs is released once its call returns, so its
+  destructor runs then; php-src releases it inside the `assert_options()` or `ini_set()` call
+  that replaces it;
+- under `--web`, a callback object that calls `exit()` while `assert()` calls it is not destroyed
+  when the request ends; php-src destroys it then (#3155);
 - `error_get_last()` does not see that `Warning: Uncaught ...` report, as for every uncaught
   exception report (#2785).
 
