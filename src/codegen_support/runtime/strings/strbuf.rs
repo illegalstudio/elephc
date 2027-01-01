@@ -126,11 +126,12 @@ fn emit_strbuf_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
     emitter.instruction("add x29, sp, #32");                                    // establish the grow frame
     emitter.instruction("str x0, [sp, #0]");                                    // keep the descriptor across the allocator
+    // The symbol load borrows x9, so it comes before the buffer start goes there.
+    abi::emit_load_symbol_to_reg(emitter, "x12", "_heap_max", 0);
     emitter.instruction(&format!("ldr x9, [x0, #{}]", STRBUF_START));           // load the current buffer start
     emitter.instruction("sub x10, x11, x9");                                    // bytes already written
     emitter.instruction("str x10, [sp, #8]");                                   // keep the used byte count
     emitter.instruction("add x2, x10, x1");                                     // the capacity this write needs
-    abi::emit_load_symbol_to_reg(emitter, "x12", "_heap_max", 0);
     emitter.instruction("cmp x2, x12");                                         // can the configured heap hold the result at all?
     emitter.instruction("b.hi __rt_strbuf_ensure_too_large");                   // no: PHP's fatal string-capacity error, exit 255
     emitter.instruction("lsl x2, x2, #1");                                      // double it so a long output grows a logarithmic number of times
@@ -506,6 +507,23 @@ mod tests {
             let commit = append.find(committed).unwrap();
             let grow = append.find("__rt_strbuf_ensure").unwrap();
             assert!(in_place < commit && commit < grow, "{:?}", target.arch);
+        }
+    }
+
+    /// On AArch64 the load of `_heap_max` borrows x9, so it precedes the load of the buffer start
+    /// into that register: the other way round, growth copied the first bytes from `_heap_max`.
+    #[test]
+    fn strbuf_growth_keeps_the_buffer_start_across_the_heap_limit_load() {
+        for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64"] {
+            let mut emitter = Emitter::new(Target::parse(name).unwrap());
+            emit_strbuf(&mut emitter);
+            let asm = emitter.output();
+            let grow = asm.split("__rt_strbuf_ensure_grow:").nth(1).unwrap();
+            let limit = grow.find("_heap_max").unwrap();
+            let start = grow.find("ldr x9, [x0").unwrap();
+            let used = grow.find("bl __rt_concat_grow").or_else(|| grow.find("bl ___rt_concat_grow")).unwrap();
+            assert!(limit < start && start < used, "{name}");
+            assert!(!grow[start..used].contains("_heap_max"), "{name}");
         }
     }
 

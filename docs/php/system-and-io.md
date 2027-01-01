@@ -39,6 +39,7 @@ sidebar:
 | `openlog()` | `openlog(string $prefix, int $flags, int $facility): true` | Open the connection to the system logger: `$prefix` starts every entry, `$flags` combines the `LOG_*` options (`LOG_PID`, `LOG_PERROR`, `LOG_NDELAY`, ...), and `$facility` is a `LOG_*` facility (`LOG_USER`, `LOG_LOCAL0`, ...). The C library reads the prefix up to a NUL byte; with `--php-version 8.6` a NUL byte throws `ValueError` |
 | `syslog()` | `syslog(int $priority, string $message): true` | Send `$message` to the system logger at a `LOG_*` priority (`LOG_ERR`, `LOG_WARNING`, ...). Each line of the message is one entry, and the other control bytes are written as `\xNN`, as PHP's default `syslog.filter=no-ctrl` does. When no `openlog()` opened the log, the first `syslog()` opens it with the prefix `php` and the facility `LOG_USER`, as PHP 8.5.13 and later do; with `--php-version` 8.1 to 8.3 the C library opens it under the name of the program, with the options and facility of the last `openlog()`, and with 8.0 the message ends at a NUL byte, as in those versions |
 | `closelog()` | `closelog(): true` | Close the connection to the system logger; the next `syslog()` opens it again as described above. A program, or a `--web` request, that opened the log closes it when it ends; with `--php-version 8.0` the log stays open for the next request of the worker, as in that version |
+| `mail()` | `mail(string $to, string $subject, string $message, array\|string $additional_headers = [], string $additional_params = ""): bool` | Send a message by piping it to the `sendmail_path` command. Headers are a string, or an array of names to a value or a list of values. Returns `true` when the command takes the message (exit status 0, or 75 for "queued"), and warns and returns `false` otherwise. A compile error on iOS, whose sandbox forbids spawning a process. See [Sending mail](#sending-mail) |
 | `phpcredits()` | `phpcredits(int $flags = CREDITS_ALL): bool` | Print PHP 8.5's credits as the PHP CLI does, and return `true`. The `CREDITS_*` flags select the sections (bit 128 selects the websites team, which has no constant), and `CREDITS_FULLPAGE` adds nothing in text form. The text form is printed under `--web` too, as `phpinfo()` prints its table. Not available inside `eval()` |
 | `phpversion()` | `phpversion(?string $extension = null): string\|false` | Get the targeted PHP language version, or one extension's version (`false` if it is not loaded) |
 | `zend_version()` | `zend_version(): string` | Get the Zend Engine version for the compile target |
@@ -130,6 +131,60 @@ syslog(LOG_WARNING, "invoice 42 is overdue");
 syslog(LOG_INFO, "retrying\nattempt 2\tof 3");
 closelog();
 ```
+
+## Sending mail
+
+`mail()` works as on a Unix PHP: it writes the headers and the message to the standard input
+of the `sendmail_path` command, which `/bin/sh` runs.
+
+```php
+<?php
+$sent = mail(
+    "ada@example.com",
+    "Report ready",
+    "The nightly report is ready.\r\n",
+    ["From" => "reports@example.com", "X-Tag" => ["nightly", "report"]],
+    "-freports@example.com",
+);
+echo $sent ? "queued" : "not sent", "\n";
+```
+
+- A control character in `$to` or `$subject` becomes a space, except in a folded header
+  (`\r\n` followed by a space or a tab), and trailing white space is dropped.
+- An array of headers is checked before anything runs: `To` and `Subject` are refused, a name
+  must be printable ASCII without a colon, and a value may hold line breaks only as folds.
+  A header RFC 2822 allows once (`From`, `Cc`, `Reply-To`, ...) takes a string only.
+- A header string that starts with anything but a header name, or holds an empty line, warns
+  and sends nothing.
+- `$additional_params` goes through `escapeshellcmd()` and is appended to the command.
+
+The directives come from [`--ini` or `elephc.toml`](../compiling/cli-reference.md#mail). They
+are fixed at compile time, as they are for a running PHP script:
+
+| Directive | Default | Meaning |
+|---|---|---|
+| `sendmail_path` | `/usr/sbin/sendmail -t -i` | The command that receives the message |
+| `mail.force_extra_parameters` | none | Replaces `$additional_params` in every call |
+| `mail.log` | none | Logs every call to a file, or to the system logger with the value `syslog` |
+| `mail.add_x_header` | `0` | Adds `X-PHP-Originating-Script` with the script owner's user ID and the file name |
+| `mail.cr_lf_mode` | `crlf` | The line separator: `crlf`, `lf` (which also converts the message), `mixed`, `os` or empty (all `\n`, message unchanged) |
+| `mail.mixed_lf_and_crlf` | `0` | Separates lines with `\n` in `crlf` mode |
+
+`SMTP`, `smtp_port` and `sendmail_from` are readable with `ini_get()` and have no effect, as in
+PHP outside Windows.
+
+An empty `sendmail_path` or `mail.force_extra_parameters` counts as unset with
+`--php-version 8.6`: `mail()` then returns `false` without a warning, or keeps the call's
+`$additional_params`. Up to 8.5 PHP runs the empty command and drops the parameters.
+
+Older profiles keep their own rules. Before 8.5, `mail.cr_lf_mode` has no effect, only exit
+status 0 of the command counts as sent (75 does not), and any other end returns `false` without
+a warning. Before 8.2, `mail.mixed_lf_and_crlf` has no effect, and a header value may hold a
+`\n` on its own.
+`ini_get()` still reports both directives in those profiles, where PHP answers `false`.
+
+When a list of header values holds several refused elements, PHP throws the last refusal and
+chains the earlier ones as `getPrevious()`; elephc throws the last one alone.
 
 ## The environment and the CLI superglobals
 

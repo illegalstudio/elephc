@@ -1285,6 +1285,39 @@ fn web_syslog_between_requests_before_php_8_4() {
     }
 }
 
+/// Verifies `mail()` in a request pipes the message through the bridge's `popen()`, and a second
+/// request sends its own.
+#[test]
+fn web_mail_sends_through_the_command() {
+    let dir = make_test_dir("web_mail");
+    let src = r#"<?php
+$uri = $_SERVER["REQUEST_URI"] ?? "";
+var_dump(mail("a@b", "of " . $uri, "m", ["X-Uri" => $uri]));
+"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &["--ini", "sendmail_path=cat >> sent.txt"]);
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let mut child = Command::new(&bin)
+        .args(["--listen", &addr, "--workers", "1"])
+        .current_dir(&dir)
+        .spawn_group()
+        .expect("spawn mail server");
+    wait_until_ready(&addr);
+    let before = fs::read_to_string(dir.join("sent.txt")).unwrap_or_default().len();
+    let responses = [http_get(&addr, "/one"), http_get(&addr, "/two")];
+    let _ = Command::new("kill").args(["-TERM", &child.id().to_string()]).status();
+    let _ = child.wait();
+    for response in &responses {
+        assert!(response.ends_with("bool(true)\n"), "{response:?}");
+    }
+    let sent = fs::read_to_string(dir.join("sent.txt")).expect("read the sent messages");
+    assert_eq!(
+        &sent[before..],
+        "To: a@b\r\nSubject: of /one\r\nX-Uri: /one\r\n\r\nm\r\n\
+         To: a@b\r\nSubject: of /two\r\nX-Uri: /two\r\n\r\nm\r\n"
+    );
+}
+
 /// Verifies the application lifecycle closes the system logger at the end of each request too:
 /// the retained application survives, but the log its first request opened with `LOG_PERROR`
 /// does not, so the second request's entry never reaches the worker's stderr.

@@ -964,7 +964,9 @@ pub(crate) fn all_result(legacy: Expr, details: bool) -> Vec<Stmt> {
         vec![],
         None,
     ));
-    body.push(s_expr(e_call("ksort", vec![e_var(&result)])));
+    // php's `ini_key_compare()` ignores case: `SMTP` sorts between `short_open_tag` and `smtp_port`.
+    body.push(s_expr(e_call("ksort", vec![e_var(&result),
+        e_binop(e_const("SORT_STRING"), BinOp::BitOr, e_const("SORT_FLAG_CASE"))])));
     body.push(s_return(e_var(&result)));
     // PHP's Core module number is zero, so its explicit name also disables per-module filtering.
     vec![s_if(e_binop(e_binop(e_var("extension"), BinOp::StrictEq, e_null()), BinOp::Or,

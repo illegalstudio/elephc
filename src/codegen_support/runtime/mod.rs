@@ -79,6 +79,8 @@ mod system;
 pub(crate) use system::{
     getopt_settle_input_regs, GETOPT_DEFERRED_THROW, GETOPT_LONG_OPTIONS, GETOPT_REST_INDEX,
 };
+/// The layouts and statuses `mail()`'s helpers share with its lowering.
+pub(crate) use system::mail;
 /// The selectors `__rt_script_identity` takes for `getmyuid()`, `getmygid()`, `getmyinode()`
 /// and `getlastmod()`.
 pub(crate) use system::{SCRIPT_GID, SCRIPT_INODE, SCRIPT_MTIME, SCRIPT_UID};

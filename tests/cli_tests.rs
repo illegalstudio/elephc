@@ -1169,3 +1169,33 @@ fn help_and_information_flags_win_in_any_position() {
     let report = success(&["--print-capabilities"]);
     assert_eq!(success(&["build", "--print-capabilities", "app.php"]), report);
 }
+
+/// An unknown `mail.cr_lf_mode` prints php's startup error on stderr and the command still
+/// succeeds; the four accepted modes and an empty one print nothing.
+#[test]
+fn an_unknown_mail_line_mode_prints_the_startup_error() {
+    let source = std::env::temp_dir().join(format!("elephc-cli-mail-mode-{}.php", std::process::id()));
+    std::fs::write(&source, "<?php echo ini_get(\"mail.cr_lf_mode\");").expect("write the source");
+    let check = |mode: &str| {
+        elephc()
+            .args(["check", "--ini", &format!("mail.cr_lf_mode={mode}")])
+            .arg(&source)
+            .output()
+            .expect("spawn elephc")
+    };
+    let refused = check("dos");
+    let accepted: Vec<Output> = ["crlf", "lf", "mixed", "os", ""].into_iter().map(check).collect();
+    let _ = std::fs::remove_file(&source);
+    assert!(refused.status.success(), "{}", stderr(&refused));
+    assert!(
+        stderr(&refused).contains(
+            "Fatal error: PHP Startup: Invalid value \"dos\" for mail.cr_lf_mode. \
+             Must be one of: \"crlf\", \"lf\", \"mixed\", \"os\""
+        ),
+        "{}",
+        stderr(&refused)
+    );
+    for output in accepted {
+        assert!(output.status.success() && !stderr(&output).contains("mail.cr_lf_mode"), "{}", stderr(&output));
+    }
+}

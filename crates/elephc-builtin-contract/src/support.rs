@@ -385,6 +385,7 @@ const EVAL_RUNTIME_BRIDGE: &[&str] = &[
     "ini_parse_quantity",
     "levenshtein",
     "localeconv",
+    "mail",
     "metaphone",
     "nl_langinfo",
     "openlog",

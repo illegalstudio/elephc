@@ -43,7 +43,7 @@ pub(crate) const SCRIPT_INODE: i64 = 2;
 pub(crate) const SCRIPT_MTIME: i64 = 3;
 
 /// The four words of the executable's identity, in selector order: uid, gid, inode, mtime.
-const IDENTITY: &str = "_rt_script_identity";
+pub(super) const IDENTITY: &str = "_rt_script_identity";
 /// 0 before the executable was stat'd, 1 after a successful stat, 2 after a failed one.
 const STATE: &str = "_rt_script_stat_state";
 /// The procfs link to the running executable, NUL-terminated for `readlink()`.

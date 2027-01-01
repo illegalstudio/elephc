@@ -13,7 +13,7 @@ mod offset_warning;
 mod concat;
 mod str_append;
 pub(crate) mod concat_scratch;
-mod strbuf;
+pub(super) mod strbuf;
 mod ftoa;
 mod php_num_scan;
 mod str_eq;
