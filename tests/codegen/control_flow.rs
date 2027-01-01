@@ -39,6 +39,8 @@ mod branch_join_locals;
 mod declared_branch_types;
 #[path = "control_flow/switch_initialization.rs"]
 mod switch_initialization;
+#[path = "control_flow/reentry_storage.rs"]
+mod reentry_storage;
 
 
 /// Discarded `static function`/`static fn` statements are valid PHP no-ops.
