@@ -159,6 +159,8 @@ struct RuntimeCallableInvokerCacheEntry {
     scalar_guarded: u8,
     /// The static callee name a closure invoker's scalar-parameter `TypeError` uses, if any.
     guard_callee: Option<String>,
+    /// Whether the body refuses surplus arguments, as a builtin callee's invoker does.
+    reject_surplus_args: bool,
     /// The RESOLVED defaults the body materializes. Two signatures can be identical as ABI and
     /// still fold `self::`/`parent::` defaults differently in different class scopes, so the
     /// resolved values are part of the key rather than the declaring class name.
@@ -499,6 +501,7 @@ impl SharedCodegenState {
         defaults: &[Option<crate::codegen::runtime_callable_invoker::InvokerDefaultValue>],
         scalar_guarded: u8,
         guard_callee: Option<&str>,
+        reject_surplus_args: bool,
     ) -> Option<String> {
         self.runtime_callable_invokers
             .iter()
@@ -510,6 +513,7 @@ impl SharedCodegenState {
                     && entry.defaults == defaults
                     && entry.scalar_guarded == scalar_guarded
                     && entry.guard_callee.as_deref() == guard_callee
+                    && entry.reject_surplus_args == reject_surplus_args
             })
             .map(|entry| entry.label.clone())
     }
@@ -524,6 +528,7 @@ impl SharedCodegenState {
         defaults: &[Option<crate::codegen::runtime_callable_invoker::InvokerDefaultValue>],
         scalar_guarded: u8,
         guard_callee: Option<&str>,
+        reject_surplus_args: bool,
         label: &str,
     ) {
         self.runtime_callable_invokers
@@ -534,6 +539,7 @@ impl SharedCodegenState {
                 php_return_status,
                 scalar_guarded,
                 guard_callee: guard_callee.map(str::to_string),
+                reject_surplus_args,
                 defaults: defaults.to_vec(),
                 label: label.to_string(),
             });

@@ -172,3 +172,21 @@ unset($loaded, $file, $constructed, $url, $bare, $root, $children, $attributes, 
         out.stdout
     });
 }
+
+/// A SimpleXML loader reached only through a callable injects the xml prelude (issue #2389):
+/// a literal `call_user_func()` callback and a name held in a variable.
+#[test]
+fn test_simplexml_loader_reached_only_through_a_callable() {
+    if skip_without_xml_native("test_simplexml_loader_reached_only_through_a_callable") { return; }
+    let out = compile_and_run_capture(
+        r#"<?php
+$x = call_user_func('simplexml_load_string', '<a><b>hi</b></a>');
+echo get_class($x), " ", $x->b, "\n";
+$f = 'simplexml_load_string';
+$y = $f('<a><b>yo</b></a>');
+echo get_class($y), " ", $y->b, "\n";
+"#,
+    );
+    assert!(out.success, "stderr: {}", out.stderr);
+    assert_eq!(out.stdout, "SimpleXMLElement hi\nSimpleXMLElement yo\n");
+}
