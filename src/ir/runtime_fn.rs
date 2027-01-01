@@ -3809,8 +3809,6 @@ impl RuntimeFnId {
                 | RuntimeFnId::MemoryGetUsage
                 | RuntimeFnId::MemoryResetPeakUsage
                 | RuntimeFnId::IntvalBase
-                // File writes return a bare byte count, never either input string.
-                | RuntimeFnId::FilePutContents
                 // The first byte is a scalar integer, independent of its source string.
                 | RuntimeFnId::Ord
                 // Raw-memory writes return only the byte count, never the borrowed input string.
@@ -4186,6 +4184,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::ElephcProcResource
                 | RuntimeFnId::StreamGetContents
                 // Writes box a fresh count or false and only borrow the input bytes.
+                | RuntimeFnId::FilePutContents
                 | RuntimeFnId::Fwrite
                 | RuntimeFnId::Fputcsv
                 // Filter attachment boxes a fresh resource or false; names are only compared.
@@ -5369,7 +5368,6 @@ mod tests {
     /// Pins the contracts used by argument cleanup and synthetic callable wrappers.
     #[test]
     fn runtime_result_ownership_distinguishes_fresh_boxes_from_concat_storage() {
-        assert_eq!(RuntimeFnId::FilePutContents.result_ownership(), BuiltinResultOwnership::NonHeap);
         for target in [
             RuntimeFnId::Getdate,
             RuntimeFnId::Localtime,
@@ -5377,6 +5375,7 @@ mod tests {
             RuntimeFnId::Hrtime,
             RuntimeFnId::GraphemeStrrev,
             RuntimeFnId::StripTags,
+            RuntimeFnId::FilePutContents,
             RuntimeFnId::Fwrite,
             RuntimeFnId::Fputcsv,
             RuntimeFnId::StreamFilterAppend,

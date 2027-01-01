@@ -6,7 +6,7 @@
 //!
 //! Key details:
 //! - Narrowed Mixed parameters and fresh string expressions exercise both input leases.
-//! - Raw byte-count results cannot share their storage with either string.
+//! - The boxed byte count or false owns neither input string.
 
 use crate::support::*;
 
@@ -25,12 +25,13 @@ for ($index = 0; $index < 3; $index++) { writeNarrowedFileOwners(null, null); }
 $repeat = (int)($argc > 0);
 echo file_put_contents(str_repeat(__DIR__ . '/file-write-owner-fresh', $repeat), str_repeat('y', $argc + 3)), ':';
 echo file_put_contents(str_repeat(__DIR__ . '/file-write-owner-fresh', $repeat), str_repeat('z', $argc + 2), FILE_APPEND), ':';
+echo @file_put_contents(__DIR__ . '/missing/write', str_repeat('w', $argc)) === false ? 'failed:' : 'bad:';
 echo file_get_contents(__DIR__ . '/file-write-owner-fresh');
 unlink(__DIR__ . '/file-write-owner-narrowed');
 unlink(__DIR__ . '/file-write-owner-fresh');
 "#);
     assert!(out.success, "stdout={:?}\n{}", out.stdout, out.stderr);
-    assert_eq!(out.stdout, "9:9:9:4:3:yyyyzzz", "{}", out.stderr);
+    assert_eq!(out.stdout, "9:9:9:4:3:failed:yyyyzzz", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 

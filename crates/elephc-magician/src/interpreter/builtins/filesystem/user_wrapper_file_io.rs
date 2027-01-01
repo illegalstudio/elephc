@@ -10,6 +10,7 @@
 //!   write through stream methods, and close the wrapper resource before returning.
 
 use super::super::super::*;
+use super::user_wrapper_streams::{close_user_wrapper_stream, eval_user_wrapper_write_bytes};
 
 /// Reads a full userspace-wrapper path into a PHP string cell.
 pub(in crate::interpreter) fn eval_user_wrapper_file_get_contents_result(
@@ -61,7 +62,7 @@ pub(in crate::interpreter) fn eval_user_wrapper_readfile_result(
         .map(Some)
 }
 
-/// Writes bytes to one userspace-wrapper path and returns the wrapper byte count.
+/// A one-shot write succeeds only if the wrapper accepts the entire payload.
 pub(in crate::interpreter) fn eval_user_wrapper_file_put_contents_result(
     path: &str,
     data: &[u8],
@@ -74,12 +75,39 @@ pub(in crate::interpreter) fn eval_user_wrapper_file_put_contents_result(
     if values.type_tag(opened)? != EVAL_TAG_RESOURCE {
         return Ok(Some(opened));
     }
-    let result = match eval_user_wrapper_fwrite_result(id, data, context, values)? {
-        Some(result) => result,
-        None => values.bool_value(false)?,
-    };
-    eval_user_wrapper_close_one_shot(id, context, values)?;
-    Ok(Some(result))
+    let written = write_wrapper_contents(id, data, context, values);
+    // PHP skips stream_close when stream_write throws. Keep the original exception pending.
+    let closed = close_user_wrapper_stream(id, written.is_ok(), context, values);
+    let released = values.release(opened);
+    let complete = written?;
+    closed?;
+    released?;
+    if complete {
+        values.int(i64::try_from(data.len()).map_err(|_| EvalStatus::RuntimeFatal)?).map(Some)
+    } else {
+        values.bool_value(false).map(Some)
+    }
+}
+
+/// Returns whether the wrapper accepted all bytes before it stopped making progress.
+fn write_wrapper_contents(
+    id: i64,
+    mut remaining: &[u8],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<bool, EvalStatus> {
+    while !remaining.is_empty() {
+        // PHP streams hand a wrapper up to 8 KiB at a time and retry a partial write.
+        let chunk = &remaining[..remaining.len().min(8192)];
+        let Some(written) = eval_user_wrapper_write_bytes(id, chunk, context, values)? else {
+            break;
+        };
+        if written <= 0 {
+            break;
+        }
+        remaining = &remaining[(written as usize).min(chunk.len())..];
+    }
+    Ok(remaining.is_empty())
 }
 
 /// Opens one userspace-wrapper file path and returns its resource id and cell.
