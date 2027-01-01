@@ -255,7 +255,7 @@ fn eval_add_declared_object_vars<V: RuntimeValueOps>(
             }
             let storage_property_name = eval_instance_property_storage_name(class.name(), property);
             if !property.is_virtual()
-                && !context.dynamic_property_is_initialized(identity, &storage_property_name)
+                && !eval_property_has_value(object, identity, &storage_property_name, context, result.values())?
             {
                 continue;
             }

@@ -294,7 +294,11 @@ fn emit_stdclass_get_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_hash_get");                                    // x0=found, x1=value_lo, x2=value_hi, x3=value_tag
 
     emitter.instruction("cbz x0, __rt_stdclass_get_null");                      // not found → Mixed(null)
-    emitter.instruction("mov x0, x1");                                          // hit: stored value is the boxed Mixed pointer
+    emitter.instruction("cmp x3, #11");                                         // is the property a member of a PHP reference set?
+    emitter.instruction("b.ne __rt_stdclass_get_boxed");                        // an ordinary entry stores its boxed value directly
+    emitter.instruction("ldr x1, [x1]");                                        // read the boxed value the reference cell currently holds
+    emitter.label("__rt_stdclass_get_boxed");
+    emitter.instruction("mov x0, x1");                                          // hit: the value is the boxed Mixed pointer
     emitter.instruction("bl __rt_incref");                                      // retain the stored property cell so the caller owns the result
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // release the local frame
@@ -607,6 +611,10 @@ fn emit_stdclass_get_x86_64(emitter: &mut Emitter) {
     emitter.instruction("test rax, rax");                                       // hit?
     emitter.instruction("je __rt_stdclass_get_null");                           // not found → Mixed(null)
 
+    emitter.instruction("cmp rcx, 11");                                         // is the property a member of a PHP reference set?
+    emitter.instruction("jne __rt_stdclass_get_boxed");                         // an ordinary entry stores its boxed value directly
+    emitter.instruction("mov rdi, QWORD PTR [rdi]");                            // read the boxed value the reference cell holds now
+    emitter.label("__rt_stdclass_get_boxed");
     emitter.instruction("mov rax, rdi");                                        // return value = boxed Mixed pointer
     abi::emit_push_reg(emitter, "rax");
     emitter.instruction("call __rt_incref");                                    // retain the stored property cell so the caller owns the result

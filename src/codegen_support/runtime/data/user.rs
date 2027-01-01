@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::codegen_support::data_section::comm_directive;
 use crate::codegen_support::platform::Target;
-use crate::codegen_support::sentinels::{CANONICAL_SCALAR_PROPERTY_FLAG, JSON_DECLARED_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, NULL_ONLY_PROPERTY_TAG, TAGGED_SCALAR_PROPERTY_TAG};
+use crate::codegen_support::sentinels::{CANONICAL_SCALAR_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, NULL_ONLY_PROPERTY_TAG, TAGGED_SCALAR_PROPERTY_TAG};
 use crate::codegen_support::source_method_adapters::{self, MethodAbiPlan, MethodKind};
 use crate::names::{
     enum_case_symbol, function_variant_active_symbol, interface_method_wrapper_symbol, mangle_fqn,
@@ -166,6 +166,78 @@ const EVAL_REFLECTION_METHOD_SOURCE_START_SHIFT: u64 = 16;
 const EVAL_REFLECTION_METHOD_SOURCE_END_SHIFT: u64 = 40;
 
 /// Emit the user-dependent data section — globals, statics, class metadata.
+/// Emits the declared types that writes through a reference to a static property must satisfy.
+///
+/// A static symbol has no heap header to carry them, so `__rt_property_reference_store_guard`
+/// finds them here by address. A row is laid out like a typed-property reference cell: the
+/// storage address, a padding word, the diagnostic suffix pointer and length, the type code.
+fn emit_static_reference_guards(
+    out: &mut String,
+    classes: &HashMap<String, ClassInfo>,
+    interfaces: &HashMap<String, InterfaceInfo>,
+    allowed_class_names: Option<&HashSet<String>>,
+) {
+    let mut rows = std::collections::BTreeMap::new();
+    for (class_name, class_info) in classes {
+        if allowed_class_names.is_some_and(|allowed| !allowed.contains(class_name)) {
+            continue;
+        }
+        for (property, php_type) in &class_info.static_properties {
+            let code = crate::types::param_binding::property_cell_code(php_type, |name| {
+                classes.get(name).map(|info| (info.class_id, false)).or_else(|| {
+                    interfaces.get(name).map(|info| (info.interface_id, true))
+                })
+            });
+            let Some(type_code) = code else {
+                continue;
+            };
+            if !class_info.declared_static_properties.contains(property) {
+                continue;
+            }
+            let declaring = class_info
+                .static_property_declaring_classes
+                .get(property)
+                .unwrap_or(class_name);
+            let suffix = format!(
+                " to reference held by property {}::${} of type {}",
+                declaring.trim_start_matches('\\'),
+                property,
+                crate::types::diagnostic_names::php_type_name(php_type),
+            );
+            let coercer = crate::types::param_binding::property_cell_coerces(php_type)
+                .then(|| union_coercer_symbol(classes, declaring, property))
+                .flatten()
+                .unwrap_or_else(|| "0".to_string());
+            rows.insert(static_property_symbol(declaring, property), (suffix, type_code, coercer));
+        }
+    }
+    for (index, (suffix, _, _)) in rows.values().enumerate() {
+        out.push_str(&format!(".globl _static_ref_guard_suffix_{index}\n_static_ref_guard_suffix_{index}:\n    .ascii "));
+        out.push_str(&format!("\"{}\"\n", escaped_ascii(suffix)));
+    }
+    out.push_str(".p2align 3\n.globl _static_ref_guard_count\n_static_ref_guard_count:\n");
+    out.push_str(&format!("    .quad {}\n", rows.len()));
+    out.push_str(".globl _static_ref_guard_rows\n_static_ref_guard_rows:\n");
+    for (index, (symbol, (suffix, type_code, coercer))) in rows.iter().enumerate() {
+        out.push_str(&format!(
+            "    .quad {symbol}\n    .quad 0\n    .quad _static_ref_guard_suffix_{index}\n    .quad {}\n    .quad {type_code}\n    .quad {coercer}\n",
+            suffix.len(),
+        ));
+    }
+}
+
+/// Returns the coercion callback symbol of a union static property, numbered like the
+/// declaring class's own slot.
+fn union_coercer_symbol(
+    classes: &HashMap<String, ClassInfo>, declaring: &str, property: &str,
+) -> Option<String> {
+    let info = classes.get(declaring)?;
+    let slot = info.static_properties.iter().position(|(name, _)| name == property)?;
+    Some(crate::names::function_symbol(&crate::ir_lower::union_reference_coercer_name(
+        info.class_id, slot as u32, true,
+    )))
+}
+
 /// This changes per program and cannot be cached.
 pub(crate) fn emit_runtime_data_user(
     global_var_names: &HashSet<String>,
@@ -222,11 +294,20 @@ pub(crate) fn emit_runtime_data_user(
             static_property_symbols.insert(static_property_symbol(declaring_class, property_name));
         }
     }
+    emit_static_reference_guards(&mut out, classes, interfaces, allowed_class_names);
     let mut static_property_symbols: Vec<String> = static_property_symbols.into_iter().collect();
     static_property_symbols.sort();
-    for symbol in static_property_symbols {
-        out.push_str(&comm_directive(&symbol,
+    for symbol in &static_property_symbols {
+        out.push_str(&comm_directive(symbol,
             crate::codegen_support::runtime::reference_cells::STATIC_BINDING_BYTES, target));
+    }
+    // A returned reference to one of these slots needs no cell owner: the storage is permanent.
+    out.push_str(&format!(
+        ".p2align 3\n_static_property_storage_table:\n    .quad {}\n",
+        static_property_symbols.len()
+    ));
+    for symbol in &static_property_symbols {
+        out.push_str(&format!("    .quad {}\n", symbol));
     }
 
     let mut sorted_enum_names: Vec<&String> = enums.keys().collect();
@@ -725,6 +806,21 @@ pub(crate) fn emit_runtime_data_user(
                 None => "0".to_string(),
             };
             out.push_str(&format!("    .quad {}\n", entry));
+        }
+    }
+
+    // Marks the classes whose `__destruct` elephc declares itself. They stand for php-src
+    // internal classes, so the request-end walk of `--web` leaves their objects alone.
+    out.push_str(".globl _class_destruct_internal\n_class_destruct_internal:\n");
+    if let Some(max_class_id) = max_class_id {
+        let destruct_key = php_symbol_key("__destruct");
+        for class_id in 0..=max_class_id {
+            let internal = class_info_by_id
+                .get(&class_id)
+                .and_then(|info| info.method_impl_classes.get(&destruct_key))
+                .and_then(|declaring| classes.get(declaring))
+                .is_some_and(|declaring| declaring.is_internal);
+            out.push_str(&format!("    .quad {}\n", u8::from(internal)));
         }
     }
 
@@ -1659,9 +1755,6 @@ pub(crate) fn emit_runtime_data_user(
             let tag = tag | if class_info.property_slot_is_reference(*prop_index, prop_name) {
                 JSON_REFERENCE_PROPERTY_FLAG
             } else { 0 };
-            let tag = tag | if class_info.property_slot_is_declared(*prop_index, prop_name) {
-                JSON_DECLARED_PROPERTY_FLAG
-            } else { 0 };
             let tag = tag | canonical_scalar_property_flag(class_info, *prop_index, prop_ty);
             out.push_str(&format!(
                 "    .quad _class_json_pname_{}_{}\n",
@@ -1863,7 +1956,18 @@ pub(crate) fn emit_runtime_data_user(
                 } else {
                     untyped_slot_accepted_mask(prop_ty)
                 };
-                let widen = u64::from(declared && serprop_widens_int_to_float(prop_ty));
+                // Bit 0 widens an int into a float; the bits above name the one class or
+                // interface a boxed union admits (`((id + 1) << 2) | (interface << 1)`).
+                let mut widen = u64::from(declared && serprop_widens_int_to_float(prop_ty));
+                if declared {
+                    if let Some(name) = serprop_boxed_class(prop_ty) {
+                        if let Some(info) = interfaces.get(name) {
+                            widen |= ((info.interface_id + 1) << 2) | 2;
+                        } else if let Some(id) = all_class_id_by_name.get(name) {
+                            widen |= (id + 1) << 2;
+                        }
+                    }
+                }
                 (suffix, mask, widen)
             })
             .collect();
@@ -4486,7 +4590,7 @@ fn var_dump_descriptor_rows(
                         .copied()
                         .unwrap_or(8 + layout_index * 16),
                     tag: prop_value_tag(metadata, &prop_name, prop_ty, layout_index),
-                    type_name: var_dump_property_type_name(prop_ty),
+                    type_name: serprop_type_name(prop_ty),
                 })
             })
             .collect();
@@ -4514,6 +4618,9 @@ fn var_dump_descriptor_rows(
             if is_reflection_backing_slot(metadata, owner_name, prop_name) {
                 return None;
             }
+            // An empty type name marks an untyped property: once unset() removes it,
+            // var_dump() drops its row instead of printing `uninitialized(...)`.
+            let declared = metadata.property_slot_is_declared(layout_index, prop_name);
             Some(VarDumpRow {
                 key: var_dump_property_key(metadata, owner_name, prop_name),
                 print_r_key: print_r_property_key(metadata, owner_name, prop_name),
@@ -4524,7 +4631,7 @@ fn var_dump_descriptor_rows(
                     .copied()
                     .unwrap_or(8 + layout_index * 16),
                 tag: prop_value_tag(metadata, prop_name, prop_ty, layout_index),
-                type_name: var_dump_property_type_name(prop_ty),
+                type_name: if declared { serprop_type_name(prop_ty) } else { String::new() },
             })
         })
         .collect()
@@ -4780,36 +4887,11 @@ fn print_r_property_key(class_info: &ClassInfo, class_name: &str, prop_name: &st
     }
 }
 
-/// Renders the declared type name PHP prints inside `uninitialized(...)` for a
-/// typed property read before its first write.
-///
-/// PHP echoes the SOURCE type text; `ClassInfo` only retains the resolved
-/// `PhpType`, so this reconstructs the canonical spelling for the shapes a
-/// property declaration can actually take. Unions and intersections collapse to
-/// `mixed` — a property can only be uninitialized when it is typed and
-/// default-less, and the walker's `uninitialized(...)` line is the only consumer.
-fn var_dump_property_type_name(prop_ty: &PhpType) -> String {
-    match prop_ty {
-        PhpType::Int => "int".to_string(),
-        PhpType::Float => "float".to_string(),
-        PhpType::Str => "string".to_string(),
-        PhpType::Bool => "bool".to_string(),
-        PhpType::False => "false".to_string(),
-        PhpType::Array(_) | PhpType::AssocArray { .. } => "array".to_string(),
-        PhpType::Iterable => "iterable".to_string(),
-        PhpType::Callable | PhpType::DeclaredCallable => "callable".to_string(),
-        PhpType::Object(class_name) if !class_name.is_empty() => class_name.clone(),
-        PhpType::Object(_) => "object".to_string(),
-        _ => "mixed".to_string(),
-    }
-}
-
 /// Renders the declared property type text PHP prints in a hydration `TypeError`
-/// (`Cannot assign <value> to property C::$p of type <T>`).
+/// (`Cannot assign <value> to property C::$p of type <T>`) and inside `uninitialized(<T>)`.
 ///
-/// Unlike `var_dump_property_type_name`, which collapses unions to `mixed`, this keeps
-/// the nullable scalar spelling PHP uses (`?int`) and joins wider unions with `|`, so the
-/// message matches reference PHP for the shapes a typed property can declare.
+/// The nullable scalar spelling is PHP's (`?int`) and wider unions are joined with `|`, so
+/// the text matches reference PHP for the shapes a typed property can declare.
 fn serprop_type_name(prop_ty: &PhpType) -> String {
     match prop_ty {
         PhpType::Union(members) => {
@@ -4961,6 +5043,20 @@ fn untyped_slot_accepted_mask(prop_ty: &PhpType) -> u64 {
         // Mixed, boxed unions, the inline `?int` pair and every internal shape.
         _ => u64::MAX,
     }
+}
+
+/// Returns the class or interface a boxed union property requires of an object, when it names
+/// exactly one. A plain object slot is not a union and is left to its own storage rules.
+fn serprop_boxed_class(prop_ty: &PhpType) -> Option<&str> {
+    let PhpType::Union(members) = prop_ty else {
+        return None;
+    };
+    let mut names = members.iter().filter_map(|member| match member {
+        PhpType::Object(name) => Some(name.trim_start_matches('\\')),
+        _ => None,
+    });
+    let name = names.next().filter(|name| !name.is_empty())?;
+    (names.next().is_none() && !members.contains(&PhpType::Iterable)).then_some(name)
 }
 
 /// Returns whether a hydrated `int` for this declared type must become a PHP `float`.

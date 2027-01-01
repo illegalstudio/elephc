@@ -78,6 +78,9 @@ $c = "5";
 if ($c >= '0' && $c <= '9') { echo "digit\n"; }   // the character-range idiom
 ```
 
+An object whose class declares `__toString()` compares with a string as the string it converts
+to, with `==`, `!=` and every ordering operator, as in PHP.
+
 `<`, `<=`, `>`, `>=` and `<=>` also accept a string beside a `mixed` value, in either operand
 position. They use PHP's runtime comparison rules for the mixed value's actual type. A single
 `is_string($left)` guard therefore allows `$left <=> $right` while `$right` remains `mixed`.

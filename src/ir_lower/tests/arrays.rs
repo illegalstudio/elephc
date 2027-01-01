@@ -808,12 +808,12 @@ echo count(mergeDescriptor($callback, [$argc], ["key" => $argc]));
                 target: RuntimeFnId::ArrayMerge, ..
             }))
         )).collect::<Vec<_>>();
-        assert_eq!(merges.len(), 1, "{name}");
+        // The two-array fast path, then the merge of every other count.
+        assert_eq!(merges.len(), 2, "{name}");
         assert_eq!(merges[0].operands.len(), 2, "{name}");
         assert_eq!(merges[0].result_php_type.codegen_repr(), crate::types::PhpType::Mixed, "{name}");
         let assembly = crate::codegen::generate_user_asm_from_ir(&module, false, false).unwrap();
         assert!(assembly.contains("__rt_array_merge_boxed"), "{name}");
-        assert!(assembly.contains("array_merge() takes exactly 2 arguments"), "{name}");
     }
 }
 

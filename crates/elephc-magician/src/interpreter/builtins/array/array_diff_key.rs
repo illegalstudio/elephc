@@ -65,6 +65,7 @@ pub(in crate::interpreter) fn eval_array_key_set_result(
         let value = values.array_get(left, key)?;
         let exists = values.array_key_exists(key, right)?;
         let found = values.truthy(exists)?;
+        values.release(exists)?;
         let keep = match name {
             "array_diff_key" => !found,
             "array_intersect_key" => found,
@@ -73,6 +74,8 @@ pub(in crate::interpreter) fn eval_array_key_set_result(
         if keep {
             result = values.array_set(result, key, value)?;
         }
+        values.release(value)?;
+        values.release(key)?;
     }
     Ok(result)
 }

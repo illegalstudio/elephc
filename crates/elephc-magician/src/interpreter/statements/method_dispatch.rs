@@ -35,6 +35,23 @@ pub(in crate::interpreter) fn eval_method_call_result_with_evaluated_args(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let Ok(identity) = values.object_identity(object) else {
+        if values.type_tag(object)? == EVAL_TAG_CALLABLE {
+            if let Some(signature) = values.native_callable_signature(object)? {
+                let target = EvalClosureObjectTarget::NativeDescriptor {
+                    callback: object,
+                    display_name: signature.display_name,
+                };
+                if let Some(result) = eval_closure_object_method_result(
+                    target,
+                    method_name,
+                    evaluated_args.clone(),
+                    context,
+                    values,
+                )? {
+                    return Ok(result);
+                }
+            }
+        }
         let evaluated_args = positional_evaluated_arg_values(evaluated_args)?;
         return values.method_call(object, method_name, evaluated_args);
     };
@@ -650,11 +667,24 @@ pub(super) fn eval_closure_object_method_result(
                 values,
             )
         }
-        EvalClosureObjectTarget::NativeDescriptor { .. } => eval_closure_call_warning_null(
-            "Cannot rebind scope of closure created from function",
-            values,
-        )
-        .map(Some),
+        EvalClosureObjectTarget::NativeDescriptor { callback, display_name } => {
+            let Some(bound) = eval_bind_native_closure(callback, bound_this, values)? else {
+                return eval_closure_call_warning_null(
+                    "Cannot rebind scope of closure created from function",
+                    values,
+                )
+                .map(Some);
+            };
+            let callable = EvaluatedCallable::NativeDescriptor {
+                callback: bound,
+                display_name,
+            };
+            let result = eval_evaluated_callable_with_by_value_call_args(
+                &callable, call_args, context, values,
+            );
+            eval_release_value(context, values, bound)?;
+            result.map(Some)
+        }
         EvalClosureObjectTarget::Named(name) => {
             if context.closure(&name).is_some() {
                 let callable = EvaluatedCallable::BoundClosure {

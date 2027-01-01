@@ -17,6 +17,7 @@ pub(super) use callables::callback_args_have_opaque_placeholder;
 pub(crate) mod catalog;
 pub(crate) mod io;
 mod language_constructs;
+pub(crate) use language_constructs::erased_object_view;
 pub(crate) mod spl;
 
 pub(crate) use arg_type_checks::{
@@ -127,6 +128,44 @@ impl Checker {
         }
     }
 
+    /// Returns `env` with every alias of a boxed superglobal that `name` takes by reference
+    /// seen with the superglobal's type, or `None` when the call takes none. Lowering runs
+    /// such a call on the array and stores it back through the alias.
+    fn superglobal_alias_argument_env(
+        &self,
+        name: &str,
+        args: &[Expr],
+        env: &TypeEnv,
+    ) -> Option<TypeEnv> {
+        if self.boxed_superglobal_ref_aliased_locals.is_empty() {
+            return None;
+        }
+        let key = crate::names::php_symbol_key(name.trim_start_matches('\\'));
+        let sig = crate::builtins::registry::function_sig(&key)?;
+        let aliases = args
+            .iter()
+            .enumerate()
+            .filter(|(position, _)| sig.ref_params.get(*position) == Some(&true))
+            .filter_map(|(_, arg)| match &arg.kind {
+                ExprKind::Variable(alias)
+                    if self.boxed_superglobal_ref_aliased_locals.contains(alias)
+                        && env.get(alias) == Some(&PhpType::Mixed) =>
+                {
+                    Some(alias)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if aliases.is_empty() {
+            return None;
+        }
+        let mut env = env.clone();
+        for alias in aliases {
+            env.insert(alias.clone(), crate::superglobals::superglobal_type());
+        }
+        Some(env)
+    }
+
     /// Type-checks a PHP builtin function call, returning the inferred return type or `None` if unhandled.
     pub fn check_builtin(
         &mut self,
@@ -135,6 +174,8 @@ impl Checker {
         span: crate::span::Span,
         env: &TypeEnv,
     ) -> Result<Option<PhpType>, CompileError> {
+        let aliased = self.superglobal_alias_argument_env(name, args, env);
+        let env = aliased.as_ref().unwrap_or(env);
         // `isset`/`unset` are lazy language constructs: their operands may be an
         // undeclared property routed to `__isset`/`__unset`, which must not be
         // eagerly inferred by argument normalization. Their handlers inspect the
@@ -457,7 +498,12 @@ impl Checker {
                 // once against the unhinted parameter fallback and reject valid PHP.
                 let contextual = contextual_callback_arg_positions(name);
                 for (idx, arg) in args.iter().enumerate() {
-                    if contextual.contains(&idx) {
+                    // `array_merge()` iterates each unpacked source, which may be any
+                    // Traversable, so only its hook reads it.
+                    if contextual.contains(&idx)
+                        || (def.name == "array_merge"
+                            && matches!(arg.kind, ExprKind::Spread(_)))
+                    {
                         continue;
                     }
                     self.infer_type(arg, env)?;

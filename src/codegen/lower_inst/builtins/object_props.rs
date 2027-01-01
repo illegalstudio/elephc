@@ -45,9 +45,8 @@ pub(crate) fn lower_object_is_enum(
     let done_label = ctx.next_label("obj_is_enum_done");
     emit_branch_if_result_zero(ctx, &skip_label);
     emit_object_argument(ctx);
-    abi::emit_call_label(ctx.emitter, "__rt_obj_enum_kind");
-    // The kind is 0 for a plain class and 1/2/3 for a pure / int-backed /
-    // string-backed enum, so PHP's boolean is "kind is non-zero".
+    abi::emit_call_label(ctx.emitter, "__rt_obj_is_enum");
+    // Native enums report their kind and eval() enum cases report 1; both are true.
     emit_normalize_result_to_bool(ctx);
     abi::emit_jump(ctx.emitter, &done_label);
     ctx.emitter.label(&skip_label);

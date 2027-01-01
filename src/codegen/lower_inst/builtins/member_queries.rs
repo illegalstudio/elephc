@@ -324,6 +324,14 @@ pub(in crate::codegen::lower_inst) fn lower_member_exists(
     if has_eval_context(ctx) {
         return lower_eval_member_exists(ctx, inst, target, member, name);
     }
+    if name == "property_exists" {
+        if let PhpType::Object(class_name) = ctx.value_php_type(target)?.codegen_repr() {
+            if crate::types::checker::builtin_stdclass::is_stdclass(&class_name) {
+                emit_stdclass_property_exists(ctx, target, member)?;
+                return store_if_result(ctx, inst);
+            }
+        }
+    }
     let member_name = const_string_operand(ctx, member)?;
     let exists = match ctx.value_php_type(target)?.codegen_repr() {
         PhpType::Object(class_name) => {
@@ -355,6 +363,40 @@ pub(in crate::codegen::lower_inst) fn lower_member_exists(
     };
     emit_static_bool(ctx, exists);
     store_if_result(ctx, inst)
+}
+
+/// Looks a property name up in a stdClass's dynamic-property table, whose entries all exist
+/// whatever value they hold.
+fn emit_stdclass_property_exists(
+    ctx: &mut FunctionContext<'_>,
+    target: ValueId,
+    member: ValueId,
+) -> Result<()> {
+    let platform = ctx.emitter.target;
+    let done = ctx.next_label("stdclass_property_exists_done");
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_reg(target, result_reg)?;
+    match platform.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("ldr x0, [x0, #8]");                        // load the dynamic-property hash
+            ctx.emitter.instruction(&format!("cbz x0, {done}"));                // an object with no table has no property
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rax, QWORD PTR [rax + 8]");            // load the dynamic-property hash
+            ctx.emitter.instruction("test rax, rax");                           // does the object have a table at all?
+            ctx.emitter.instruction(&format!("jz {done}"));                     // an object with no table has no property
+        }
+    }
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    ctx.load_string_value_to_regs(
+        member,
+        abi::int_arg_reg_name(platform, 1),
+        abi::int_arg_reg_name(platform, 2),
+    )?;
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(platform, 0));
+    abi::emit_call_label(ctx.emitter, "__rt_hash_get");
+    ctx.emitter.label(&done);
+    Ok(())
 }
 
 /// Checks one static class-like target for `method_exists()` or `property_exists()`.

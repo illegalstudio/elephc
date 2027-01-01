@@ -244,3 +244,68 @@ echo "done\n";
     assert_eq!(out.stdout, "kept|scope|".repeat(5) + "done\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// `call()` moves the scope to the receiver's class, so a top-level closure reaches private
+/// members of whichever object it is given, known statically or only at runtime.
+#[test]
+fn test_closure_call_uses_the_receiver_class_scope() {
+    let out = compile_and_run(
+        r#"<?php
+class A { private $p = "a"; protected $q = "q"; private function m() { return "m"; } }
+class B extends A { private $p = "b"; }
+$read = function() { return isset($this->p) ? $this->p : "none"; };
+echo $read->call(new A()), $read->call(new B()), ";";
+function pick($o) { return $o; }
+echo $read->call(pick(new B())), ";";
+$use = function($x) { return $this->m() . $this->q . $x; };
+echo $use->call(new A(), "!"), ";";
+$other = new stdClass();
+$other->p = "std";
+echo $read->call($other);
+"#,
+    );
+    assert_eq!(out, "ab;b;mq!;std");
+}
+
+/// `Closure::bind(...)()` applies the scope it names to the body it calls directly.
+#[test]
+fn test_immediately_invoked_bound_closure_applies_its_scope() {
+    let out = compile_and_run(
+        r#"<?php
+class A { private $p = "a"; }
+echo Closure::bind(function() { return $this->p; }, new A(), A::class)();
+$o = new A();
+echo Closure::bind(fn() => $this->p, $o, $o)();
+"#,
+    );
+    assert_eq!(out, "aa");
+}
+
+/// `call()`, `bind()` and `bindTo()` accept closures with `use` variables, with or without
+/// `$this`, and the rebound closure owns its own captures.
+#[test]
+fn test_binding_closures_with_use_variables_keeps_their_captures() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Holder { private $p = "priv"; }
+function run() {
+    $n = 5;
+    $s = str_repeat("s", 3);
+    $count = 0;
+    $sum = function($x) use ($n, $s, &$count) { $count++; return $s . ($n + $x); };
+    echo $sum->call(new Holder(), 1), " ";
+    $none = function() { return "nothis"; };
+    echo $none->call(new Holder()), " ";
+    $read = Closure::bind(function() use ($n) { return $this->p . $n; }, new Holder(), Holder::class);
+    echo $read(), " ";
+    $bound = $sum->bindTo(new Holder());
+    unset($sum);
+    echo $bound(2), " ", $count, "\n";
+}
+run();
+"#,
+    );
+    assert!(out.success, "{}\n{}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "sss6 nothis priv5 sss7 2\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

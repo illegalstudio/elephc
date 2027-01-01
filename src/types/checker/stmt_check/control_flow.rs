@@ -431,17 +431,23 @@ impl Checker {
                     // An instantiation inferred THIS round is not in the class table yet; the
                     // next monomorphization round checks the loop against the spliced class.
                     let pending = self.awaits_generic_instantiation(class_name);
-                    if !pending && !self.object_type_implements_iterable(class_name) {
+                    // A plain object iterates the properties visible from here. By reference
+                    // that would need a reference cell per property, which is not available.
+                    let plain = !pending && !self.object_type_implements_iterable(class_name);
+                    if plain && *value_by_ref {
                         return Err(CompileError::new(
                             stmt.span,
                             &format!(
-                                "foreach over object requires {} to implement Iterator or IteratorAggregate",
+                                "foreach by reference over object requires {} to implement Iterator or IteratorAggregate",
                                 class_name
                             ),
                         ));
                     }
-                    let (key_ty, value_ty) =
-                        self.foreach_object_key_value_types(class_name, array);
+                    let (key_ty, value_ty) = if plain {
+                        (PhpType::Mixed, PhpType::Mixed)
+                    } else {
+                        self.foreach_object_key_value_types(class_name, array)
+                    };
                     self.bind_foreach_iteration(array, value_var, value_ty,
                         key_var.as_deref().map(|name| (name, key_ty)), retired_value, env);
                     self.clear_foreach_callable_metadata(value_var);

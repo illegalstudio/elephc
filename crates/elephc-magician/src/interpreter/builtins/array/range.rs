@@ -59,7 +59,11 @@ pub(in crate::interpreter) fn eval_builtin_range(
         Some(step) => Some(eval_expr(step, context, scope, values)?),
         None => None,
     };
-    eval_range_result(start, end, step, values)
+    let result = eval_range_result(start, end, step, values);
+    for argument in [Some(start), Some(end), step].into_iter().flatten() {
+        release_expr_result(argument, context, values)?;
+    }
+    result
 }
 
 /// Builds an inclusive ascending or descending integer `range()` result.
@@ -107,6 +111,8 @@ pub(in crate::interpreter) fn eval_range_result(
         let key = values.int(key)?;
         let value = values.int(current)?;
         result = values.array_set(result, key, value)?;
+        values.release(key)?;
+        values.release(value)?;
         if index + 1 < count {
             current = current.checked_add(step).ok_or(EvalStatus::RuntimeFatal)?;
         }

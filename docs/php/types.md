@@ -205,7 +205,9 @@ array's keys rendered as strings (so `(object)['x', 'y']` has the properties
 `0` and `1`, reachable as `->{'0'}`), `null` to an empty `stdClass`, and every
 other non-object value to a `stdClass` carrying it in a single `scalar`
 property. An object source is returned **unchanged** — `(object)$obj === $obj`
-— rather than copied.
+— rather than copied. An element that is part of a reference set stays one in
+the new object: after `$o = (object)['p' => &$v]`, writing `$v` or `$o->p`
+changes both.
 
 `(array)` returns an array **unchanged**, turns `null` into an empty array,
 and wraps any scalar (`int`, `float`, `bool`, `string`) as a one-element list
@@ -450,7 +452,7 @@ echo takesFloat("1e3");  // 1000
 
 Add the explicit cast the call site means — `takesInt((int) $f)`, `takesFloat((float) $s)` — or `intval()`/`floatval()`.
 
-**Not covered.** Coercive binding applies to by-value declared parameters of user-declared functions, methods, static methods and constructors:
+**Not covered.** Coercive binding applies to by-value declared parameters of user-declared functions, methods, static methods, constructors, closures and callable values:
 
 - **Pass-by-reference parameters** (`function f(string &$s)`) stay strict. PHP converts the caller's variable in place and writes the converted value back; elephc would have to pass a converted temporary, silently dropping the callee's writes, so the call is rejected instead.
 - **Builtin functions** keep their own per-builtin argument rules.
@@ -525,6 +527,10 @@ A method of a class the compiler provides (`Exception`, SPL, reflection) accepts
 
 A file whose leading `declare` sequence enables `strict_types=1` gets PHP's strict parameter binding: a declared scalar parameter accepts only an argument of exactly that type, plus the single widening of `int` into a declared `float`. Every conversion in the tables above becomes a compile error naming the `TypeError` PHP would throw at run time.
 
+A callback that an array builtin invokes (`array_map()`, `array_reduce()`, `usort()` and the others) is always bound in coercive mode, as PHP does, even from a strict file: its scalar parameters receive the converted element, and a value PHP cannot convert throws `TypeError` at the call. `call_user_func()` and calls through a callable variable keep the file's mode, and convert the same statically known scalars as a direct call does; a conversion elephc refuses there is refused here too.
+
+`array_walk()` with a by-reference scalar parameter converts each element where it is stored, as PHP does.
+
 The directive may follow earlier top-level `declare` statements, including a bare
 single-statement body such as `declare(ticks=1) echo 0;`. An ordinary statement
 between declarations, or a strict directive nested inside a body, is rejected.
@@ -574,7 +580,7 @@ echo coerceHere(true);      // compile error — this call lives in a strict fil
 
 - **Callbacks invoked by other internal functions** (`array_map`, `usort`, `array_walk`, `preg_replace_callback`, `forward_static_call`, `forward_static_call_array`, …) keep coercive binding, matching PHP: the engine calls them from its own frame, which never carries the directive. `array_map('g', [true])` still passes `1` to `g(int $i)` in a strict file, and so does `forward_static_call('g', true)`; the arguments themselves are still evaluated in the file's own mode.
 - **Builtin function arguments** keep their own per-builtin rules; the directive does not tighten them. PHP throws `TypeError` for `strlen(42)` under `strict_types=1` while elephc still applies each builtin's own argument checking.
-- **Typed property assignments and typed constants** are unaffected; PHP also applies `strict_types` to those. Declared scalar return types follow it for runtime-typed values (see [Runtime-typed return values](#runtime-typed-return-values)).
+- **Typed property assignments** follow the writing file's `strict_types` in compiled code, for direct, static, runtime-name and by-reference writes. `eval()` fragments do not check property types. **Typed constants** are unaffected; PHP also applies `strict_types` to those. Declared scalar return types follow it for runtime-typed values (see [Runtime-typed return values](#runtime-typed-return-values)).
 - **Variadic parameters of an inline closure literal** (`function (int ...$xs) {}`) are not checked against the declared parameter type, in strict or coercive mode.
 - **Values whose type is only known at run time** (`mixed` and merged-union values) are checked when the call runs, not at compile time. Bound to a declared non-nullable `int`, `float`, `string` or `bool` parameter, the value must hold the exact scalar (or an `int` for `float`), otherwise the call throws PHP's `f(): Argument #N ($name) must be of type T, U given, called in … on line …`; see [Runtime-typed arguments](#runtime-typed-arguments). An **object union** in the exact shape `Class|false` or `Class|null` passed to a `Class` parameter of a user-declared method or constructor is accepted with a runtime `instanceof` guard that throws `TypeError` for the other alternative. A `mixed` or `object|null` value at a class-typed parameter is checked the same way; see [Class-typed boundaries](#class-typed-boundaries). A `mixed` value at an `array` parameter is checked at run time too; see [Array-typed parameters](#array-typed-parameters).
 
@@ -686,7 +692,7 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
 - Reference aliases to array elements (`$b =& $a[0]`) are limited to **indexed arrays with integer indices**; associative arrays (`$b =& $a['key']`) are rejected at compile time. Referencing an out-of-range index binds the alias to a null cell instead of creating the element (PHP autovivifies it as `null`), and the alias points into the array's storage, so it is only valid while the array is alive and not reallocated by growth.
 - Reference *elements* inside array literals (`$r = [&$a, &$b];`, `['k' => &$a]`, `array(&$a)`) share a managed reference cell with the source variable, so `$r[0] = 9` writes through to `$a`; see [Arrays](./arrays.md#reference-elements-in-array-literals). Only variables can be referenced. A typed by-reference variable cannot back an entry because a caller may pass a borrowed raw frame word, so the compiler reports `A typed by-reference variable cannot back an array reference element`; use an untyped (`mixed`) reference for that element. A bare reference after a spread is rejected until its runtime key can be promoted.
 
-- Reference assignment to a plain local array element (`$array[$key] = &$value`) replaces that entry's storage with the source variable's reference cell; an entry that already held a reference is detached without writing through it. A declared object property (`$object->value = &$value`) is supported and replaces an existing reference binding; the source must be a plain local. A static property (`Class::$property = &$value`) is supported only while that property has no prior reference alias; a later rebinding is refused instead of writing through the old cell. `$GLOBALS` elements, property array elements, nested array elements, temporary array bases, and appends (`$GLOBALS["k"] = &$value;`, `$array[0][0] = &$value;`, `$arr[] = &$v;`) are rejected at compile time; use the source direction (`$value =& $object->property`) or bind the source to a local variable first.
+- Reference assignment to a plain local array element (`$array[$key] = &$value`) replaces that entry's storage with the source variable's reference cell; an entry that already held a reference is detached without writing through it. A declared object property (`$object->value = &$value`) is supported and replaces an existing reference binding; the source must be a plain local. An element can also take a property as its source (`$array[$key] = &$object->value`, `[&$object->value]`), and a property's array element can be the target (`$object->items[$key] = &$value`). A static property (`Class::$property = &$value`) is supported only while that property has no prior reference alias; a later rebinding is refused instead of writing through the old cell. `$GLOBALS` elements, nested array elements, temporary array bases, and appends (`$GLOBALS["k"] = &$value;`, `$array[0][0] = &$value;`, `$arr[] = &$v;`) are rejected at compile time; use the source direction (`$value =& $object->property`) or bind the source to a local variable first.
 - A property reference through a receiver whose class is only known at run time (`function g($o) { $x = &$o->n; }`, a `mixed` value, or a closure's rebound `$this`) shares the property's own storage. Untyped properties accept it, whatever class declares them. A property whose declared type is stored differently from the reference raises a catchable `Error` and keeps its value; this happens when the classes that declare the property disagree about its type. The same `Error` is raised when an untyped parameter is called directly with objects of several unrelated classes, because the first call's class types the parameter; declare it `mixed` to accept them all.
 - `parse_str()` replaces an ordinary local with the parsed array, including an initialized scalar, string, object, `null`, or unset variable. A concrete scalar cell shared with a closure capture (`use (&$out)`) or a `=&` alias is rejected at compile time because those aliases keep the original typed read; initialize the shared variable as an array or `mixed` instead.
 - Sorting a hash that mixes an object without a comparison adapter and a scalar orders the object last and omits PHP's `Object of class … could not be converted to int` notice.

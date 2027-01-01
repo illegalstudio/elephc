@@ -91,10 +91,16 @@ pub(in crate::interpreter) fn eval_array_search_result(
         let key = values.array_iter_key(array, position)?;
         let value = values.array_get(array, key)?;
         let equal = values.compare(comparison, needle, value)?;
-        if values.truthy(equal)? {
+        let matched = values.truthy(equal)?;
+        values.release(equal)?;
+        values.release(value)?;
+        if matched && name == "array_search" {
+            return Ok(key);
+        }
+        values.release(key)?;
+        if matched {
             return match name {
                 "in_array" => values.bool_value(true),
-                "array_search" => Ok(key),
                 _ => Err(EvalStatus::UnsupportedConstruct),
             };
         }

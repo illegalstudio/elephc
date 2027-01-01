@@ -50,6 +50,12 @@ fn emit_entry_points(emitter: &mut Emitter) {
     );
     super::emit_user_sort_entry(
         emitter,
+        "__rt_hash_uasort_boxed",
+        super::MODE_USER_VALUE_BOXED,
+        "sort a hash of mixed values by a user comparator over boxed values",
+    );
+    super::emit_user_sort_entry(
+        emitter,
         "__rt_hash_uksort",
         super::MODE_USER_KEY,
         "sort a hash by a user key comparator",
@@ -410,10 +416,10 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("mov rax, 1");                                          // the right decimal spelling sorts first
     emitter.instruction("jmp __rt_hsort_cmp_done");                             // return that result
     emitter.label("__rt_hsort_cmp_user");
+    emitter.instruction("test rdx, 16");                                        // bit 4 hands the comparator boxed operands
+    emitter.instruction("jnz __rt_hsort_cmp_user_boxed");                       // box both operands before calling the comparator
     emitter.instruction("test rdx, 2");                                         // bit 1 selects entry values; otherwise the comparator sees keys
     emitter.instruction("jnz __rt_hsort_cmp_user_value");                       // load value payload words for uasort
-    emitter.instruction("test rdx, 16");                                        // bit 4 hands a mixed-key comparator boxed keys
-    emitter.instruction("jnz __rt_hsort_cmp_user_boxed");                       // box both keys before calling the comparator
     emitter.instruction("mov rax, QWORD PTR [rdi + 8]");                        // load the left integer key
     emitter.instruction("mov rsi, QWORD PTR [rsi + 8]");                        // load the right integer key
     emitter.instruction("jmp __rt_hsort_cmp_user_call");                        // call the comparator with the two keys
@@ -430,12 +436,12 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_hsort_cmp_done");                             // restore the comparison frame and return that result
     emitter.label("__rt_hsort_cmp_user_boxed");
     emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // keep the entry's box slots in this frame: no register survives the comparator
-    emit_box_entry_key_x86_64(emitter);
+    emit_box_entry_operand_x86_64(emitter, "left");
     emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // save the boxed left key
     emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // reload the entry's box slots
     emitter.instruction("mov QWORD PTR [r10], rax");                            // record the left box in the sort entry's frame
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the right entry address
-    emit_box_entry_key_x86_64(emitter);
+    emit_box_entry_operand_x86_64(emitter, "right");
     emitter.instruction("mov QWORD PTR [rbp - 40], rax");                       // save the boxed right key
     emitter.instruction("mov r10, QWORD PTR [rbp - 56]");                       // reload the entry's box slots
     emitter.instruction("mov QWORD PTR [r10 + 8], rax");                        // record the right box in the sort entry's frame
@@ -462,18 +468,31 @@ fn emit_compare_entries(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the signed comparison result in rax
 }
 
-/// Boxes the key of the hash entry at `rdi` into a new Mixed cell returned in `rax`.
+/// Boxes the operand of the hash entry at `rdi` into a new Mixed cell returned in `rax`.
 ///
-/// An integer key (high word `-1`) boxes with tag 0; any other key is a string whose low word
-/// is its pointer and high word its length, boxed with tag 1 (copied into the cell).
-fn emit_box_entry_key_x86_64(emitter: &mut Emitter) {
+/// Mode bit 1 (saved at `[rbp - 16]`) selects the entry's value, otherwise its key. An integer
+/// key (high word `-1`) boxes with tag 0; any other key is a string whose low word is its pointer
+/// and high word its length, boxed with tag 1 (copied into the cell). A value boxes its own tag
+/// and payload, looking through a reference cell or an already boxed entry. `side` keeps the
+/// labels of the two inline copies apart.
+fn emit_box_entry_operand_x86_64(emitter: &mut Emitter, side: &str) {
+    let value = format!("__rt_hsort_box_{side}_value");
+    let boxing = format!("__rt_hsort_box_{side}");
+    emitter.instruction("test QWORD PTR [rbp - 16], 2");                        // does this sort compare entry values?
+    emitter.instruction(&format!("jnz {value}"));                               // a user value sort boxes the entry value
     emitter.instruction("mov rsi, QWORD PTR [rdi + 16]");                       // load the key length or the integer-key sentinel
     emitter.instruction("mov rdi, QWORD PTR [rdi + 8]");                        // load the key's low word (integer or string pointer)
     emitter.instruction("mov eax, 1");                                          // runtime tag 1 = string key
     emitter.instruction("xor r10d, r10d");                                      // runtime tag 0 = integer key
     emitter.instruction("cmp rsi, -1");                                         // is this the integer-key sentinel?
     emitter.instruction("cmove rax, r10");                                      // select the integer tag for integer keys
-    emitter.instruction("call __rt_mixed_from_value");                          // box the key into an owned Mixed cell
+    emitter.instruction(&format!("jmp {boxing}"));                              // box the key
+    emitter.label(&value);
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // pass the mode to the operand reader
+    emitter.instruction("call __rt_hash_sort_triple");                          // rax/rdi/rdx = the value's tag and payload words
+    emitter.instruction("mov rsi, rdx");                                        // pass the value's high payload word
+    emitter.label(&boxing);
+    emitter.instruction("call __rt_mixed_from_value");                          // box the operand into an owned Mixed cell
 }
 
 /// Emits the operand reader that maps an entry key or value to a PHP comparison triple.

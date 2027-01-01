@@ -154,7 +154,7 @@ fn eval_dynamic_settype_call(
     let Some(target) = var.ref_target.as_ref() else {
         return Ok(None);
     };
-    let Some(converted) = eval_settype_cast_value(var.value, type_name.value, values)? else {
+    let Some(converted) = eval_settype_cast_value(var.value, type_name.value, Some(context), values)? else {
         return values.bool_value(false).map(Some);
     };
     eval_write_direct_ref_target(

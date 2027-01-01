@@ -20,7 +20,8 @@ use crate::builtins::semantics::{
     runtime_fn_semantics, BuiltinResultType, BuiltinSemantics,
 };
 use crate::errors::CompileError;
-use crate::parser::ast::ExprKind;
+use crate::names::php_symbol_key;
+use crate::parser::ast::{CallableTarget, ExprKind, TypeExpr};
 use crate::types::PhpType;
 
 builtin! {
@@ -110,6 +111,27 @@ fn callback_reaches_eir_as_string(cx: &mut BuiltinCheckCtx) -> Result<bool, Comp
     }
 }
 
+/// Returns whether a callback naming a user function takes a scalar PHP can only convert the
+/// element to after looking at its value.
+fn named_callback_needs_checked_conversion(cx: &BuiltinCheckCtx, element_ty: &PhpType) -> bool {
+    let name = match &cx.args[0].kind {
+        ExprKind::StringLiteral(name) => name.as_str(),
+        ExprKind::FirstClassCallable(CallableTarget::Function(name)) => name.as_str(),
+        _ => return false,
+    };
+    let key = php_symbol_key(name.trim_start_matches('\\'));
+    let param = cx
+        .checker
+        .fn_decls
+        .iter()
+        .find(|(function, _)| php_symbol_key(function.trim_start_matches('\\')) == key)
+        .and_then(|(_, decl)| decl.param_types.first().cloned().flatten());
+    matches!(
+        (element_ty.codegen_repr(), param),
+        (PhpType::Str, Some(TypeExpr::Int | TypeExpr::Float)) | (PhpType::Float, Some(TypeExpr::Int))
+    )
+}
+
 /// Returns the mapped array type for an `array_map()` call.
 ///
 /// Validates that the second argument is an array — indexed OR associative — checks the
@@ -137,10 +159,24 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         return Ok(PhpType::php_array());
     }
     let callback_is_string = callback_reaches_eir_as_string(cx)?;
+    // A string handed to an `int`/`float` parameter, or a float to `int`, converts only after
+    // PHP looks at the value, so such a call maps boxed values (the lowering boxes the source).
+    let element_ty = match &arr_ty {
+        PhpType::Array(element) => Some(element.as_ref().clone()),
+        PhpType::AssocArray { value, .. } => Some(value.as_ref().clone()),
+        _ => None,
+    };
+    if let Some(element_ty) = element_ty {
+        if named_callback_needs_checked_conversion(cx, &element_ty) {
+            check_map_callback(cx, &element_ty)?;
+            return Ok(PhpType::php_array());
+        }
+    }
     match arr_ty {
         PhpType::Array(elem_ty) => {
-            // A list of objects maps through the boxed-array path too (the lowering boxes it).
-            if matches!(elem_ty.as_ref(), PhpType::Object(_)) {
+            // Lists of objects and of floats map through the boxed-array path too (the lowering
+            // boxes them): the typed map helper has no argument ABI for either.
+            if matches!(elem_ty.as_ref(), PhpType::Object(_) | PhpType::Float) {
                 check_map_callback(cx, elem_ty.as_ref())?;
                 return Ok(PhpType::php_array());
             }

@@ -71,11 +71,22 @@ pub(in crate::interpreter) fn eval_user_sort_replacement_from_scope(
     let callback = eval_callable_with_optional_scope(callback, context, lexical_scope, values)?;
     callback.with_values(context, values, |callback, context, values| {
         let mut entries = eval_user_sort_entries(array, values)?;
-        eval_user_sort_entries_in_place(name, &callback, &mut entries, context, values)?;
-        if name == "usort" {
-            return eval_user_sort_reindex_result(entries, values);
+        let sorted =
+            eval_user_sort_entries_in_place(name, &callback, &mut entries, context, values);
+        let result = sorted.and_then(|()| {
+            if name == "usort" {
+                eval_user_sort_reindex_result(&entries, values)
+            } else {
+                eval_user_sort_preserve_key_result(&entries, values)
+            }
+        });
+        // The result retained what it stores, so the collected keys and values are released,
+        // including when the comparator throws.
+        for entry in entries {
+            eval_release_value(context, values, entry.value)?;
+            values.release(entry.source_key)?;
         }
-        eval_user_sort_preserve_key_result(entries, values)
+        result
     })
 }
 
@@ -136,25 +147,28 @@ pub(in crate::interpreter) fn eval_user_sort_compare(
         vec![left.value, right.value]
     };
     let result = eval_evaluated_callable_with_values(callback, args, context, values)?;
-    eval_int_value(result, values)
+    let comparison = eval_int_value(result, values);
+    eval_release_value(context, values, result)?;
+    comparison
 }
 
 /// Builds the reindexed result for `usort()`.
 pub(in crate::interpreter) fn eval_user_sort_reindex_result(
-    entries: Vec<EvalUserSortEntry>,
+    entries: &[EvalUserSortEntry],
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let mut result = values.array_new(entries.len())?;
-    for (index, entry) in entries.into_iter().enumerate() {
+    for (index, entry) in entries.iter().enumerate() {
         let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
         result = values.array_set(result, key, entry.value)?;
+        values.release(key)?;
     }
     Ok(result)
 }
 
 /// Builds the key-preserving result for `uksort()` and `uasort()`.
 pub(in crate::interpreter) fn eval_user_sort_preserve_key_result(
-    entries: Vec<EvalUserSortEntry>,
+    entries: &[EvalUserSortEntry],
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let mut result = values.assoc_new(entries.len())?;
@@ -181,7 +195,10 @@ pub(in crate::interpreter) fn eval_user_sort_declared_call(
         Some(scope),
         context,
         values,
-    )?;
+    );
+    // The callback expression is owned here, including when the comparator throws.
+    release_expr_result(callback, context, values)?;
+    let replacement = replacement?;
     let result = values.bool_value(true)?;
     eval_write_direct_ref_target(&target, replacement, context, values, None)?;
     Ok(result)
@@ -232,7 +249,7 @@ pub(in crate::interpreter) fn eval_user_sort_direct_args(
                 if callback.is_some() {
                     return Err(EvalStatus::RuntimeFatal);
                 }
-                callback = Some(eval_expr(arg.value(), context, scope, values)?);
+                callback = Some(eval_located_arg(arg, context, scope, values)?);
             }
             _ => return Err(EvalStatus::RuntimeFatal),
         }

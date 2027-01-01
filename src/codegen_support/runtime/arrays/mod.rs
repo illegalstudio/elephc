@@ -191,6 +191,7 @@ mod hash_insert_owned;
 mod hash_reindex_dense;
 mod hash_map;
 mod hash_iter;
+mod hash_keep_one_value;
 mod hash_new;
 mod hash_set;
 mod hash_key_compare;
@@ -237,6 +238,7 @@ mod mixed_cast_float;
 mod mixed_cast_int;
 mod mixed_intval_base;
 mod mixed_cast_string;
+mod mixed_box_raw;
 mod mixed_from_value;
 mod mixed_instanceof;
 mod mixed_free_deep;
@@ -549,6 +551,7 @@ pub use hash_ensure_unique::emit_hash_ensure_unique;
 pub use hash_insert_owned::emit_hash_insert_owned;
 /// Emit owned hash insert helper.
 pub use hash_iter::emit_hash_iter;
+pub use hash_keep_one_value::emit_hash_keep_one_value;
 /// Emit hash iterator helper.
 pub use hash_new::emit_hash_new;
 /// Emit new hash helper.
@@ -617,6 +620,8 @@ pub use mixed_min_max::emit_mixed_min_max;
 /// Emit the in-place integer boxing helper for a uniquely owned Mixed local cell.
 pub use mixed_reuse_int_cell::emit_mixed_reuse_int_cell;
 pub use mixed_reference::emit_mixed_reference;
+/// Emit the boxing helper that adopts an owned payload.
+pub(crate) use mixed_box_raw::emit_mixed_box_raw;
 /// Emit Mixed from value conversion helper.
 pub use mixed_from_value::{emit_mixed_from_owned_string, emit_mixed_from_value};
 /// Emit Mixed instanceof check helper.

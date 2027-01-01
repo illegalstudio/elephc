@@ -21,6 +21,7 @@ pub(crate) mod dynamic_destructors;
 mod dynamic_properties;
 pub(crate) mod ob_handlers;
 pub mod execute;
+pub(crate) mod global_bridge;
 #[cfg(not(test))]
 pub mod function_calls;
 pub mod native_catalog;
@@ -33,9 +34,12 @@ pub mod object_construction;
 mod method_lookup;
 #[cfg(not(test))]
 pub mod object_introspection;
+#[cfg(not(test))]
+pub mod object_view;
 pub mod opcache_status;
 #[cfg(not(test))]
 pub mod reflection_classes;
+pub mod request_reset;
 pub mod scope;
 mod scope_owners;
 #[cfg(not(test))]
@@ -55,6 +59,7 @@ pub use native_catalog::*;
 pub use native_functions::*;
 pub use native_constants::*;
 pub use native_methods::*;
+pub use request_reset::*;
 #[cfg(not(test))]
 pub use object_construction::*;
 #[cfg(not(test))]

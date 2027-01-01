@@ -180,8 +180,11 @@ pub(super) fn emit_aarch64_casts(emitter: &mut Emitter) {
     emitter.instruction("mov x29, sp");                                         // establish a stable object-handle wrapper frame
     emitter.instruction("bl __rt_mixed_unbox");                                 // unwrap nested Mixed cells to tag and object payload
     emitter.instruction("cmp x0, #6");                                          // runtime tag 6 means PHP object
-    emitter.instruction("b.ne __elephc_eval_value_object_handle_zero");         // non-object values carry no PHP handle
-    emitter.instruction("mov x0, x1");                                          // pass the unboxed object payload to the handle pool
+    emitter.instruction("b.eq __elephc_eval_value_object_handle_payload");      // objects resolve through their payload
+    emitter.instruction("cmp x0, #10");                                         // runtime tag 10 means compiled callable descriptor
+    emitter.instruction("b.ne __elephc_eval_value_object_handle_zero");         // other values carry no PHP handle
+    emitter.label("__elephc_eval_value_object_handle_payload");
+    emitter.instruction("mov x0, x1");                                          // pass the object or Closure descriptor to the handle pool
     emitter.instruction("bl __rt_object_handle_of");                            // x0 = this object's PHP handle
     emitter.instruction("b __elephc_eval_value_object_handle_done");            // return the resolved handle
     emitter.label("__elephc_eval_value_object_handle_zero");

@@ -204,6 +204,7 @@ unsafe fn execute_parsed_eval(
     } else {
         context.sync_global_eval_classes();
     }
+    let _active = super::global_bridge::ActiveEval::enter(context as *const ElephcEvalContext);
     let outcome = program.and_then(|program| {
         context.push_eval_backtrace_boundary();
         let outcome = interpreter::execute_program_outcome_with_context(context, program, scope, &mut values);

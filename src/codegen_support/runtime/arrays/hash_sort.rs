@@ -13,7 +13,8 @@
 //! - A user comparator can throw mid-pass. Its entry allocates the order buffer each pass is
 //!   staged in, installs an exception boundary around the engine, and frees the buffer on both
 //!   the normal and the exceptional exit before rethrowing.
-//! - `uksort()` over `mixed` keys boxes both keys per comparison. The boxes are recorded in two
+//! - `uksort()` over `mixed` keys and `uasort()` over `mixed` values box both operands per
+//!   comparison. The boxes are recorded in two
 //!   slots of the entry's own frame so the exception boundary can release them when the
 //!   comparator throws. AArch64 reaches the slots through the callee-saved `x21`. On x86_64,
 //!   compiled frames restore `rbx` and `r12`, but compiled code and runtime helpers can clobber
@@ -82,16 +83,20 @@ pub(super) const MODE_USER_KEY: i64 = 4;
 /// Mode word for `uasort()`: user comparator over entry values, ascending as the callback reports.
 pub(super) const MODE_USER_VALUE: i64 = 6;
 
-/// Mode bit asking a user key comparator for boxed keys instead of raw key words.
+/// Mode bit asking a user comparator for boxed operands instead of raw payload words.
 ///
 /// A hash whose keys are statically `mixed` holds integer and string keys side by side, so its
 /// comparator takes `mixed` parameters. Each comparison boxes both keys with
 /// `__rt_mixed_from_value` (an integer key as an int, a string key as a copied string), passes
 /// the boxes borrowed, and releases them once the comparator returns.
-pub(super) const MODE_USER_BOXED_KEYS: i64 = 16;
+pub(super) const MODE_USER_BOXED: i64 = 16;
 
 /// Mode word for `uksort()` over a hash with `mixed` keys.
-pub(super) const MODE_USER_KEY_BOXED: i64 = MODE_USER_KEY | MODE_USER_BOXED_KEYS;
+pub(super) const MODE_USER_KEY_BOXED: i64 = MODE_USER_KEY | MODE_USER_BOXED;
+
+/// Mode word for `uasort()` over a hash with `mixed` values: an entry holds its value inline or
+/// boxed, so each comparison boxes both values for the comparator's `mixed` parameters.
+pub(super) const MODE_USER_VALUE_BOXED: i64 = MODE_USER_VALUE | MODE_USER_BOXED;
 
 /// The case-folded selectors sit directly above their base. That is what lets the key-sort
 /// entry stub add `SORT_FLAG_CASE` into the selector instead of branching on it.
@@ -191,7 +196,7 @@ pub(super) fn emit_user_sort_entry(emitter: &mut Emitter, label: &str, mode: i64
     abi::store_at_offset(emitter, callback_reg, USER_SAVED_CALLBACK);
     abi::store_at_offset(emitter, environment_reg, USER_SAVED_ENVIRONMENT);
     abi::store_at_offset(emitter, table, USER_TABLE);
-    let boxed = mode & MODE_USER_BOXED_KEYS != 0;
+    let boxed = mode & MODE_USER_BOXED != 0;
     if boxed {
         // The comparison records its in-flight key boxes in this frame, through the box register.
         if let Some(box_reg) = box_reg {
@@ -356,7 +361,7 @@ mod tests {
             let engine = section(&asm, "__rt_hash_sort_links:\n");
             assert!(!engine.contains(&call_free.as_str()), "{name}: the engine must not free");
             assert!(!engine.contains(&call_malloc.as_str()), "{name}: the engine must not allocate");
-            for label in ["__rt_hash_uasort", "__rt_hash_uksort", "__rt_hash_uksort_boxed"] {
+            for label in ["__rt_hash_uasort", "__rt_hash_uasort_boxed", "__rt_hash_uksort", "__rt_hash_uksort_boxed"] {
                 let what = format!("{name} {label}");
                 let entry = section(&asm, &format!("{label}:\n"));
                 let caught_label = format!("{label}_caught:");

@@ -18,6 +18,54 @@ macro_rules! impl_reflection_ops {
         })
     }
 
+    /// Rebinds a compiled closure through the runtime binder, after checking that its captures
+    /// are the only shape the binder accepts: `$this`, optionally with the called-class id.
+    fn native_closure_bind(
+        &mut self,
+        callback: RuntimeCellHandle,
+        new_this: RuntimeCellHandle,
+    ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+        const DESCRIPTOR_ENVIRONMENT_WORD: usize = 5;
+        const ENVIRONMENT_BINDINGS_WORD: usize = 2;
+        const BINDING_WORDS: usize = 4;
+
+        let descriptor = self.raw_value_word(callback)? as *const u64;
+        if descriptor.is_null() || (descriptor as usize) % std::mem::align_of::<u64>() != 0 {
+            return Err(EvalStatus::RuntimeFatal);
+        }
+        // Each capture binding record starts with its name pointer and length.
+        let names = unsafe {
+            let environment = *descriptor.add(DESCRIPTOR_ENVIRONMENT_WORD) as *const u64;
+            let count = if environment.is_null() { 0 } else { *environment as usize };
+            let bindings = if count == 0 {
+                std::ptr::null()
+            } else {
+                *environment.add(ENVIRONMENT_BINDINGS_WORD) as *const u64
+            };
+            if count != 0 && bindings.is_null() {
+                return Ok(None);
+            }
+            (0..count)
+                .map(|index| {
+                    let record = bindings.add(index * BINDING_WORDS);
+                    std::slice::from_raw_parts(*record as *const u8, *record.add(1) as usize)
+                })
+                .collect::<Vec<_>>()
+        };
+        match names.as_slice() {
+            // A closure that never reads `$this` behaves the same with any receiver.
+            names if !names.contains(&b"this".as_slice()) => self.retain(callback).map(Some),
+            [b"this"] | [b"this", _] => {
+                let object = self.object_identity(new_this)?;
+                Self::handle(unsafe {
+                    __elephc_eval_value_closure_bind(descriptor as usize, object as usize)
+                })
+                .map(Some)
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Decodes trusted static descriptor metadata without exposing compiler-internal parameters.
     fn native_callable_signature(
         &mut self,

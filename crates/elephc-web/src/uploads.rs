@@ -35,6 +35,8 @@ use std::os::fd::FromRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use elephc_memory_contract::Charge;
+
 use crate::files_tree::{Table, Value};
 use crate::multipart;
 
@@ -43,6 +45,8 @@ pub(crate) const DEFAULT_MAX_FILE_UPLOADS: usize = 20;
 
 /// `UPLOAD_ERR_OK`.
 const UPLOAD_ERR_OK: u8 = 0;
+/// `UPLOAD_ERR_INI_SIZE`: the part exceeded `upload_max_filesize`.
+const UPLOAD_ERR_INI_SIZE: u8 = 1;
 /// `UPLOAD_ERR_FORM_SIZE`: the part exceeded the form's `MAX_FILE_SIZE`.
 const UPLOAD_ERR_FORM_SIZE: u8 = 2;
 /// `UPLOAD_ERR_NO_FILE`: the file input was submitted empty.
@@ -82,63 +86,112 @@ pub(crate) struct Processed {
     pub field_query: CString,
     /// How many non-file fields `field_query` holds.
     pub field_count: usize,
-    /// The whole `$_FILES` array as a JSON object (empty text when no file was registered), for
-    /// the prelude's `json_decode`. It is built here, not through the `parse_str` engine,
+    /// The `$_FILES` array.
+    pub files: Table,
+    /// The whole `$_FILES` array in the format `unserialize()` reads (empty when no file was
+    /// registered), for the prelude. It is built here, not through the `parse_str` engine,
     /// because php does not count the attributes it generates for an upload against
-    /// `max_input_vars`.
-    pub files_json: CString,
-    /// How many objects deep `files_json` nests (0 when it is empty): the `depth` the prelude's
-    /// `json_decode` needs, since the default of 512 is lower than `max_input_nesting_level`
-    /// may allow.
-    pub files_depth: i64,
+    /// `max_input_vars`. Names keep their bytes.
+    pub files_wire: CString,
+    /// What `field_query` and `files_wire` count against `memory_limit` for as long as this
+    /// value holds them.
+    pub charges: Vec<Charge>,
     /// Every temporary file created for this request, for [`remove_files`].
     pub spooled: Vec<CString>,
-    /// Startup warnings php would log for this body.
+    /// The messages php emits for this body, in order.
     pub warnings: Vec<String>,
+}
+
+/// The bounds one multipart body is read with.
+pub(crate) struct Limits {
+    /// Non-empty files to accept; a negative value drops every file without a message.
+    pub uploads: i64,
+    /// Parts to look at.
+    pub parts: usize,
+    /// Form fields to accept, for a caller that has no other bound on them; php warns about the
+    /// one after the last. `None` leaves the count to the `parse_str` engine.
+    pub fields: Option<i64>,
+    /// `upload_max_filesize` in bytes, zero or less for none.
+    pub file_size: i64,
+}
+
+impl Limits {
+    /// The bounds of the body php reads into `$_POST` and `$_FILES`. The server's own cap on the
+    /// request body already bounds the size of a file.
+    pub(crate) fn for_post(max_uploads: usize) -> Self {
+        Self {
+            uploads: i64::try_from(max_uploads).unwrap_or(i64::MAX),
+            parts: max_body_parts(max_uploads),
+            fields: None,
+            file_size: 0,
+        }
+    }
 }
 
 /// Interprets one multipart body. `spool` stores an accepted file's bytes and returns its
 /// path, or the `UPLOAD_ERR_*` code explaining why it could not.
+///
+/// The messages of `warnings` come in the order php emits them. Like php, a file it refuses for
+/// its name or its rank makes it skip every later file, and a part without any name ends the scan.
 pub(crate) fn process(
     body: &[u8],
     content_type: &str,
-    max_uploads: usize,
+    limits: &Limits,
     spool: &mut dyn FnMut(&[u8]) -> Result<CString, u8>,
 ) -> Processed {
-    let max_parts = max_body_parts(max_uploads);
-    let scan = multipart::parse(body, content_type, max_parts);
+    let scan = multipart::parse(body, content_type, limits.parts);
     let mut out = Processed::default();
-    let mut files = Table::default();
+    out.warnings.extend(scan.error.map(str::to_string));
     let max_nesting = crate::input::max_nesting();
     let mut field_query: Vec<u8> = Vec::new();
-    let mut remaining = max_uploads;
+    // Held while the query is built; its readers charge what they make of it.
+    let mut building = Charge::new(0);
+    let mut remaining = limits.uploads;
     let mut max_file_size: i64 = 0;
-    let mut limit_warned = false;
+    let mut skip_files = false;
+    let mut anonymous = 0usize;
+    let mut garbled = false;
     for part in &scan.parts {
-        let Some(raw_filename) = part.filename.as_deref() else {
-            if part.name.eq_ignore_ascii_case("MAX_FILE_SIZE") {
-                max_file_size = parse_long(&part.content);
+        if let (Some(name), None) = (&part.name, &part.filename) {
+            if name.eq_ignore_ascii_case(b"MAX_FILE_SIZE") {
+                max_file_size = parse_long(part.content);
             }
             out.field_count += 1;
+            if let Some(limit) = limits.fields {
+                let count = i64::try_from(out.field_count).unwrap_or(i64::MAX);
+                if count > limit {
+                    if count - 1 == limit {
+                        out.warnings.push(crate::input::exceeded_message(&limit));
+                    }
+                    continue;
+                }
+            }
             // A NUL in a field name ends it, as in every php C string.
-            crate::input::push_field(
-                &mut field_query,
-                cut_at_nul(&part.name).as_bytes(),
-                part.content,
-            );
-            continue;
-        };
-        if !is_registrable_file_name(&part.name) {
+            // Percent-encoding triples a byte at most.
+            let cost = name.len().saturating_add(part.content.len()).saturating_mul(3).saturating_add(2);
+            if building.as_mut().is_some_and(|charge| charge.grow(cost)) {
+                crate::input::push_field(&mut field_query, cut_at_nul(name), part.content);
+            }
             continue;
         }
-        if remaining == 0 {
-            if !limit_warned {
-                limit_warned = true;
-                out.warnings.push(
-                    "PHP Request Startup: Maximum number of allowable file uploads has been exceeded"
-                        .to_string(),
-                );
+        if remaining <= 0 {
+            skip_files = true;
+            if remaining == 0 {
+                remaining = -1;
+                out.warnings.push("Maximum number of allowable file uploads has been exceeded".to_string());
             }
+        }
+        let Some(raw_filename) = part.filename.as_deref() else {
+            out.warnings.push("File Upload Mime headers garbled".to_string());
+            garbled = true;
+            break;
+        };
+        let form_name = part.name.clone().unwrap_or_else(|| {
+            anonymous += 1;
+            (anonymous - 1).to_string().into_bytes()
+        });
+        skip_files = skip_files || !is_registrable_file_name(&form_name);
+        if skip_files {
             continue;
         }
         let full_path = cut_at_nul(raw_filename);
@@ -146,12 +199,13 @@ pub(crate) fn process(
         let mut error = UPLOAD_ERR_NO_FILE;
         let mut tmp_name = CString::default();
         let mut size = 0usize;
-        let mut content_type_value = "";
-        let (name, full_path) = if full_path.is_empty() {
-            ("", "")
-        } else {
+        let mut content_type_value: &[u8] = b"";
+        if !full_path.is_empty() {
             remaining -= 1;
-            if max_file_size != 0 && (part.content.len() as i64) > max_file_size {
+            let length = i64::try_from(part.content.len()).unwrap_or(i64::MAX);
+            if limits.file_size > 0 && length > limits.file_size {
+                error = UPLOAD_ERR_INI_SIZE;
+            } else if max_file_size != 0 && length > max_file_size {
                 error = UPLOAD_ERR_FORM_SIZE;
             } else {
                 match spool(part.content) {
@@ -162,53 +216,68 @@ pub(crate) fn process(
                         error = UPLOAD_ERR_OK;
                         content_type_value = content_type_essence(&part.content_type);
                     }
-                    Err(code) => error = code,
+                    Err(code) => {
+                        if code == UPLOAD_ERR_NO_TMP_DIR {
+                            out.warnings.push("File upload error - unable to create a temporary file".to_string());
+                        }
+                        error = code;
+                    }
                 }
             }
-            (name, full_path)
-        };
-        let tmp_text = String::from_utf8_lossy(tmp_name.as_bytes()).into_owned();
+        }
         let size = i64::try_from(size).unwrap_or(i64::MAX);
         for (attribute, value) in [
-            ("name", Value::Str(name.to_string())),
-            ("full_path", Value::Str(full_path.to_string())),
-            ("type", Value::Str(content_type_value.to_string())),
-            ("tmp_name", Value::Str(tmp_text.clone())),
+            ("name", Value::Str(name.to_vec())),
+            ("full_path", Value::Str(full_path.to_vec())),
+            ("type", Value::Str(content_type_value.to_vec())),
+            ("tmp_name", Value::Str(tmp_name.as_bytes().to_vec())),
             ("error", Value::Int(i64::from(error))),
             ("size", Value::Int(size)),
         ] {
-            files.register(&files_key(&part.name, attribute), max_nesting, value);
+            out.files.register(&files_key(&form_name, attribute), max_nesting, value);
         }
     }
-    if scan.truncated {
+    if scan.truncated && !garbled {
         out.warnings.push(format!(
-            "PHP Request Startup: Multipart body parts limit exceeded {max_parts}. To increase the limit change max_multipart_body_parts in php.ini."
+            "Multipart body parts limit exceeded {}. To increase the limit change max_multipart_body_parts in php.ini.",
+            limits.parts
         ));
     }
-    out.field_query = CString::new(field_query).unwrap_or_default();
-    out.files_depth = if files.is_empty() { 0 } else { files.depth() };
-    out.files_json = if files.is_empty() {
-        CString::default()
-    } else {
-        CString::new(files.to_json()).unwrap_or_default()
-    };
+    // The worst-case estimate gives way to what the kept query holds.
+    field_query.shrink_to_fit();
+    drop(building);
+    if !field_query.is_empty() {
+        if let Some(charge) = Charge::new(field_query.len() + 1) {
+            out.field_query = CString::new(field_query).unwrap_or_default();
+            out.charges.push(charge);
+        }
+    }
+    if !out.files.is_empty() {
+        let len = out.files.serialized_len();
+        if let Some(charge) = Charge::new(len + 1) {
+            let mut wire = Vec::with_capacity(len + 1);
+            out.files.serialize(&mut wire);
+            out.files_wire = CString::new(wire).unwrap_or_default();
+            out.charges.push(charge);
+        }
+    }
     out
 }
 
 /// Returns the part of `name` before its first NUL byte, as php's C strings do.
-fn cut_at_nul(name: &str) -> &str {
-    name.split('\0').next().unwrap_or("")
+fn cut_at_nul(name: &[u8]) -> &[u8] {
+    name.split(|&byte| byte == 0).next().unwrap_or_default()
 }
 
 /// Returns php's upload `name`: what follows the last `/` or `\` of the client path.
-pub(crate) fn php_basename(path: &str) -> &str {
-    path.rsplit(['/', '\\']).next().unwrap_or(path)
+pub(crate) fn php_basename(path: &[u8]) -> &[u8] {
+    path.rsplit(|&byte| byte == b'/' || byte == b'\\').next().unwrap_or(path)
 }
 
 /// Returns a part's `Content-Type` as php stores it in `$_FILES[..]['type']`: the text up
 /// to the first `;`, trimmed.
-fn content_type_essence(content_type: &str) -> &str {
-    content_type.split(';').next().unwrap_or("").trim()
+fn content_type_essence(content_type: &[u8]) -> &[u8] {
+    cut_at_nul(content_type).split(|&byte| byte == b';').next().unwrap_or_default().trim_ascii()
 }
 
 /// Reads a leading integer the way C's `atol` does (php's `MAX_FILE_SIZE` parsing): optional
@@ -247,33 +316,34 @@ fn parse_long(bytes: &[u8]) -> i64 {
 /// Returns whether php registers a file input under this form name. A plain name must hold
 /// no bracket; an array name is a non-empty base followed by balanced `[key]` groups and
 /// nothing else. php silently drops every other shape (`e[f`, `[g]`, `h[i]j`, `u]v`).
-pub(crate) fn is_registrable_file_name(name: &str) -> bool {
-    let Some(open) = name.find('[') else {
-        return !name.is_empty() && !name.contains(']');
+pub(crate) fn is_registrable_file_name(name: &[u8]) -> bool {
+    let Some(open) = name.iter().position(|&byte| byte == b'[') else {
+        return !name.is_empty() && !name.contains(&b']');
     };
-    if open == 0 || !name.ends_with(']') {
+    if open == 0 || !name.ends_with(b"]") {
         return false;
     }
     let mut rest = &name[open..];
     while !rest.is_empty() {
-        let Some(close) = rest.strip_prefix('[').and_then(|inner| inner.find(']')) else {
+        let Some(inner) = rest.strip_prefix(b"[") else {
             return false;
         };
-        if rest[1..1 + close].contains('[') {
+        let Some(close) = inner.iter().position(|&byte| byte == b']') else {
+            return false;
+        };
+        if inner[..close].contains(&b'[') {
             return false;
         }
-        rest = &rest[close + 2..];
+        rest = &inner[close + 1..];
     }
     true
 }
 
 /// Returns the registration key of one `$_FILES` attribute: php inserts `[attribute]`
 /// right after the base variable name, so `f[a][b]` becomes `f[name][a][b]`.
-pub(crate) fn files_key(form_name: &str, attribute: &str) -> String {
-    match form_name.find('[') {
-        Some(open) => format!("{}[{}]{}", &form_name[..open], attribute, &form_name[open..]),
-        None => format!("{form_name}[{attribute}]"),
-    }
+pub(crate) fn files_key(form_name: &[u8], attribute: &str) -> Vec<u8> {
+    let open = form_name.iter().position(|&byte| byte == b'[').unwrap_or(form_name.len());
+    [&form_name[..open], b"[", attribute.as_bytes(), b"]", &form_name[open..]].concat()
 }
 
 /// Writes `content` to a fresh `0600` file in the system temporary directory and returns
@@ -320,15 +390,18 @@ mod tests {
         }
     }
 
-    /// The `$_FILES` JSON of a processed body.
-    fn files(processed: &Processed) -> &str {
-        processed.files_json.to_str().unwrap()
+    /// The `$_FILES` array of a processed body, rendered as JSON (empty without a file).
+    fn files(processed: &Processed) -> String {
+        if processed.files.is_empty() {
+            return String::new();
+        }
+        processed.files.to_json()
     }
 
     /// Entries keep php's shape: attribute arrays in php's order, `[]` and `[x]` keys inside,
     /// base variables in order of first appearance, `error` and `size` as integers.
     #[test]
-    fn files_json_follows_php_shape_and_order() {
+    fn files_follow_php_shape_and_order() {
         let (processed, _) = run(
             &[
                 part("a[]", Some("1.txt"), Some("text/plain"), "1"),
@@ -355,6 +428,19 @@ mod tests {
         assert_eq!(files(&processed).matches(".txt").count(), 10, "five names and five full paths");
     }
 
+    /// The two buffers a processed body keeps stay charged to `memory_limit` until the body is
+    /// dropped, after the `$_FILES` tree and its own charge are gone.
+    #[test]
+    fn kept_buffers_stay_charged() {
+        elephc_memory_contract::fake::reset();
+        let (mut processed, _) = run(&[part("a", None, None, "1"), part("f", Some("1.txt"), None, "x")], 20);
+        processed.files = Default::default();
+        let kept = processed.field_query.as_bytes_with_nul().len() + processed.files_wire.as_bytes_with_nul().len();
+        assert_eq!(elephc_memory_contract::fake::live(), kept as u64);
+        drop(processed);
+        assert_eq!(elephc_memory_contract::fake::live(), 0);
+    }
+
     /// Builds one multipart part for the fixtures.
     fn part(name: &str, filename: Option<&str>, content_type: Option<&str>, data: &str) -> String {
         let mut head = format!("Content-Disposition: form-data; name=\"{name}\"");
@@ -374,7 +460,7 @@ mod tests {
         let processed = process(
             body.as_bytes(),
             "multipart/form-data; boundary=B",
-            limit,
+            &Limits::for_post(limit),
             &mut fake_spool(&mut store),
         );
         (processed, store)
@@ -384,13 +470,13 @@ mod tests {
     /// name keeps php's value.
     #[test]
     fn basename_splits_on_both_separators() {
-        assert_eq!(php_basename("../../../../tmp/evil.php"), "evil.php");
-        assert_eq!(php_basename("C:\\dir\\x.txt"), "x.txt");
-        assert_eq!(php_basename("a/b\\c.txt"), "c.txt");
-        assert_eq!(php_basename(".."), "..");
-        assert_eq!(php_basename("dir/"), "");
-        assert_eq!(php_basename("/"), "");
-        assert_eq!(php_basename("plain.txt"), "plain.txt");
+        assert_eq!(php_basename(b"../../../../tmp/evil.php"), b"evil.php");
+        assert_eq!(php_basename(b"C:\\dir\\x.txt"), b"x.txt");
+        assert_eq!(php_basename(b"a/b\\c.txt"), b"c.txt");
+        assert_eq!(php_basename(b".."), b"..");
+        assert_eq!(php_basename(b"dir/"), b"");
+        assert_eq!(php_basename(b"/"), b"");
+        assert_eq!(php_basename(b"plain.txt"), b"plain.txt");
     }
 
     /// The query carries php's `name`, `full_path` and `type` values for a traversal name.
@@ -410,19 +496,19 @@ mod tests {
     #[test]
     fn registrable_names_follow_php() {
         for good in ["f", "f[]", "f[a][b]", "m[n]", "y[a.b]", "w[a][]", " k", "a.b", "z[ ]"] {
-            assert!(is_registrable_file_name(good), "{good} must be accepted");
+            assert!(is_registrable_file_name(good.as_bytes()), "{good} must be accepted");
         }
         for bad in ["", "e[f", "[g]", "h[i]j", "u]v", "f[a]]", "f[a[b]]"] {
-            assert!(!is_registrable_file_name(bad), "{bad} must be dropped");
+            assert!(!is_registrable_file_name(bad.as_bytes()), "{bad} must be dropped");
         }
     }
 
     /// `[attribute]` goes right after the base name, before any array keys.
     #[test]
     fn files_key_splices_the_attribute_after_the_base() {
-        assert_eq!(files_key("f", "name"), "f[name]");
-        assert_eq!(files_key("f[]", "name"), "f[name][]");
-        assert_eq!(files_key("f[a][b]", "tmp_name"), "f[tmp_name][a][b]");
+        assert_eq!(files_key(b"f", "name"), b"f[name]");
+        assert_eq!(files_key(b"f[]", "name"), b"f[name][]");
+        assert_eq!(files_key(b"f[a][b]", "tmp_name"), b"f[tmp_name][a][b]");
     }
 
     /// An empty file name is error 4 and does not use up an upload slot.
@@ -458,7 +544,7 @@ mod tests {
     fn zero_limit_refuses_every_file() {
         let (processed, store) = run(&[part("f", Some("a.txt"), None, "x")], 0);
         assert!(store.is_empty());
-        assert!(processed.files_json.as_bytes().is_empty());
+        assert!(processed.files_wire.as_bytes().is_empty());
         assert_eq!(processed.warnings.len(), 1);
     }
 
@@ -505,17 +591,33 @@ mod tests {
         let processed = process(
             body.as_bytes(),
             "multipart/form-data; boundary=B",
-            20,
+            &Limits::for_post(20),
             &mut |_| Err(UPLOAD_ERR_NO_TMP_DIR),
         );
         assert!(processed.spooled.is_empty());
         assert!(files(&processed).contains("\"error\":6"), "{}", files(&processed));
     }
 
+    /// A file without a field name is registered under a number, a name php cannot register makes
+    /// it skip every later file, and a part with neither name ends the scan.
+    #[test]
+    fn unnamed_and_garbled_parts_follow_php() {
+        let head = |disposition: &str| format!("--B\r\nContent-Disposition: form-data; {disposition}\r\n\r\nx\r\n");
+        let (processed, _) = run(&[head("filename=a"), head("filename=b"), head("name=c")], 20);
+        assert!(files(&processed).starts_with(r#"{"0":{"name":"a""#), "{}", files(&processed));
+        assert!(files(&processed).contains(r#""1":{"name":"b""#), "{}", files(&processed));
+        assert_eq!(processed.field_count, 1);
+        let (processed, _) = run(&[part("f[", Some("a"), None, "x"), part("g", Some("b"), None, "x")], 20);
+        assert!(processed.files.is_empty());
+        let (processed, _) = run(&[part("a", None, None, "x"), head(""), part("b", None, None, "x")], 20);
+        assert_eq!(processed.warnings, ["File Upload Mime headers garbled"]);
+        assert_eq!(processed.field_count, 1);
+    }
+
     /// A NUL in a file name ends it, as in php's C strings.
     #[test]
     fn nul_ends_the_file_name() {
-        assert_eq!(cut_at_nul("x\0y.txt"), "x");
+        assert_eq!(cut_at_nul(b"x\0y.txt"), b"x");
     }
 
     /// Real spooling creates a private file that `remove_files` deletes, and a path the

@@ -58,8 +58,7 @@ fn lower_reference_property_bind(
     // lowering cannot express safely, so refuse instead of writing a raw scalar through a
     // property reader that expects a boxed Mixed value.
     if ctx.is_ref_bound_local(source) {
-        let receiver = crate::ir_lower::expr::lower_property_write_receiver(ctx, object);
-        let receiver = crate::ir_lower::expr::refine_member_receiver_at_span(ctx, receiver, span);
+        let receiver = crate::ir_lower::expr::lower_refined_property_write_receiver(ctx, object, span);
         let property_ty = object_property_type(ctx, receiver.value, property)
             .unwrap_or(PhpType::Mixed)
             .codegen_repr();
@@ -97,9 +96,38 @@ fn lower_reference_property_bind(
     // Plain source: detach the old cell, let the ordinary typed property write coerce the
     // value, then bind the local to the fresh property cell.
     crate::ir_lower::expr::lower_unset_property_access(ctx, object, property, &target);
+    widen_source_for_boxed_property(ctx, object, property, source, span);
     let source_expr = Expr::new(ExprKind::Variable(source.to_string()), span);
     lower_property_assign(ctx, object, property, &source_expr, span);
     crate::ir_lower::expr::lower_ref_assign_property(ctx, source, &target, span);
+}
+
+/// Boxes a concrete local before it is bound to a boxed property.
+///
+/// The bind turns the local's slot into `Mixed` storage, and the frame applies that final shape to
+/// every earlier access. A concrete load of it for the property write would then detach an owned
+/// copy that nothing releases, so the slot is widened first and the write reads the box.
+fn widen_source_for_boxed_property(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: &Expr,
+    property: &str,
+    source: &str,
+    span: Span,
+) {
+    let boxed_property = crate::ir_lower::expr::property_access_expr_type_for_ir(ctx, object, property)
+        .is_some_and(|ty| ty.codegen_repr() == PhpType::Mixed);
+    if !boxed_property || ctx.local_type(source).codegen_repr() == PhpType::Mixed {
+        return;
+    }
+    let value = ctx.load_local(source, Some(span));
+    let borrowed = !ctx.value_is_owning_temporary(value);
+    let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
+    if borrowed {
+        // Final `Mixed` storage makes this narrower load an owned unbox; ownership
+        // finalization prunes the release if the load stays borrowed.
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+    }
+    ctx.store_local_representation(source, boxed, PhpType::Mixed, Some(span));
 }
 
 /// Lowers an object property write.
@@ -175,8 +203,7 @@ pub(super) fn lower_property_assign(
         let receiver = crate::ir_lower::expr::lower_static_property_write_chain(ctx, object, rhs, span);
         (receiver, rhs, owner)
     } else {
-        let object = crate::ir_lower::expr::lower_property_write_receiver(ctx, object);
-        let object = crate::ir_lower::expr::refine_member_receiver_at_span(ctx, object, span);
+        let object = crate::ir_lower::expr::lower_refined_property_write_receiver(ctx, object, span);
         let receiver = property_write_receiver::PropertyWriteReceiver::new(ctx, object, span);
         let rhs = match object_property_type(ctx, object.value, property) {
             Some(property_ty) => {

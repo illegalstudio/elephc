@@ -251,7 +251,15 @@ impl ReceiverPlace {
         let slot = match self {
             Self::Local(slot) | Self::RefCell(slot) => *slot,
             Self::Global { symbol, php_type } => {
-                abi::emit_load_symbol_to_result(ctx.emitter, symbol, php_type);
+                if super::globals_constants::symbol_holds_boxed_hash(ctx.module, symbol, php_type) {
+                    let result = abi::int_result_reg(ctx.emitter);
+                    super::globals_constants::emit_global_container_address(
+                        ctx.emitter, ctx.module, result, symbol, php_type,
+                    );
+                    abi::emit_load_from_address(ctx.emitter, result, result, 0);
+                } else {
+                    abi::emit_load_symbol_to_result(ctx.emitter, symbol, php_type);
+                }
                 return ctx.store_result_value(value);
             }
             Self::Opaque | Self::Property { .. } => return Ok(()),
@@ -544,8 +552,12 @@ fn emit_global_receiver_store_back(
     let result_reg = abi::int_result_reg(ctx.emitter);
     let old_reg = abi::secondary_scratch_reg(ctx.emitter);
     let new_reg = abi::tertiary_scratch_reg(ctx.emitter);
+    let slot_reg = abi::symbol_scratch_reg(ctx.emitter);
     ctx.load_value_to_reg(value, new_reg)?;
-    abi::emit_load_symbol_to_reg(ctx.emitter, old_reg, symbol, 0);
+    super::globals_constants::emit_global_container_address(
+        ctx.emitter, ctx.module, slot_reg, symbol, php_type,
+    );
+    abi::emit_load_from_address(ctx.emitter, old_reg, slot_reg, 0);
     match ctx.emitter.target.arch {
         crate::codegen::platform::Arch::AArch64 => {
             ctx.emitter.instruction(&format!("cmp {new_reg}, {old_reg}"));      // did the helper hand back the cell the symbol already owns?
@@ -556,7 +568,7 @@ fn emit_global_receiver_store_back(
             ctx.emitter.instruction(&format!("je {unchanged}"));                // same cell: nothing to republish or retire
         }
     }
-    abi::emit_store_reg_to_symbol(ctx.emitter, new_reg, symbol, 0);
+    abi::emit_store_to_address(ctx.emitter, new_reg, slot_reg, 0);
     if previous == crate::codegen::lower_inst::local_stores::RefCellStorePrevious::Retire {
         abi::emit_reg_move(ctx.emitter, result_reg, old_reg);
         abi::emit_decref_if_refcounted(ctx.emitter, &php_type.codegen_repr());

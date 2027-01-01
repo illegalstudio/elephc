@@ -98,6 +98,9 @@ pub(in crate::interpreter) fn eval_array_pad_result(
         let target_key = i64::try_from(output_index).map_err(|_| EvalStatus::RuntimeFatal)?;
         let target_key = values.int(target_key)?;
         result = values.array_set(result, target_key, source_value)?;
+        values.release(target_key)?;
+        values.release(source_value)?;
+        values.release(source_key)?;
         output_index += 1;
     }
 
@@ -121,6 +124,7 @@ pub(in crate::interpreter) fn eval_array_pad_append_repeated(
         let key = i64::try_from(next_index).map_err(|_| EvalStatus::RuntimeFatal)?;
         let key = values.int(key)?;
         array = values.array_set(array, key, value)?;
+        values.release(key)?;
         next_index += 1;
     }
     Ok((array, next_index))

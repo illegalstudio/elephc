@@ -547,6 +547,13 @@ pub(super) fn unset_dynamic_property_access_has_direct_lowering(
 
 /// Predicts unset receiver/member results while preserving narrow builtin name hints.
 fn unset_operand_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> PhpType {
+    let ty = declared_unset_operand_type(ctx, expr);
+    // A bare `object` or interface names no slot layout, so the runtime class decides as for mixed.
+    if crate::ir_lower::expr::property_access::is_opaque_property_object(ctx, &ty) { PhpType::Mixed } else { ty }
+}
+
+/// Returns the type an unset operand is declared or inferred to have.
+fn declared_unset_operand_type(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> PhpType {
     match &expr.kind {
         ExprKind::Variable(name) => ctx.local_types.get(name).cloned()
             .unwrap_or_else(|| infer_expr_type_syntactic(expr)),
@@ -576,6 +583,7 @@ pub(super) fn lower_unset_dynamic_property_access(
     let property = crate::ir_lower::expr::property_access::coerce_runtime_property_name(
         ctx, property, expr.span,
     );
+    let object = crate::ir_lower::expr::property_access::box_opaque_property_receiver(ctx, object, expr.span);
     let ty = ctx.builder.value_php_type(object.value);
     if ctx.classes.contains_key("SimpleXMLElement")
         && (matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))

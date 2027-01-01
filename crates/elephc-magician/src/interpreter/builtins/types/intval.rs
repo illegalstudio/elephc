@@ -51,11 +51,14 @@ pub(in crate::interpreter) fn eval_intval_result(
     base: Option<RuntimeCellHandle>,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let Some(base) = base else {
-        return values.cast_int(value);
+    let base = match base {
+        Some(base) => eval_int_value(base, values)?,
+        None => 10,
     };
-    let base = eval_int_value(base, values)?;
     if base == 10 || values.type_tag(value)? != EVAL_TAG_STRING {
+        if eval_object_number_warning(value, "int", None, values)? {
+            return values.int(1);
+        }
         return values.cast_int(value);
     }
     let bytes = values.string_bytes(value)?;

@@ -29,7 +29,7 @@
 use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
-use crate::codegen_support::sentinels::{emit_throwable_creation_line_unknown, x86_64_heap_kind_word};
+use crate::codegen_support::sentinels::{emit_throwable_creation_line_from_call_site, x86_64_heap_kind_word};
 
 /// `SplFixedArray` offset rules: canonical integer strings only, null is a type error.
 pub(crate) const SPL_OFFSET_MODE_FIXED: i64 = 0;
@@ -309,7 +309,7 @@ fn emit_throw_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x10, [x0, #8]");                                   // message pointer
     emitter.instruction("str x11, [x0, #16]");                                  // message byte length
     emitter.instruction("str xzr, [x0, #24]");                                  // code = 0
-    emit_throwable_creation_line_unknown(emitter, "x0");
+    emit_throwable_creation_line_from_call_site(emitter, "x0");
     emitter.instruction("str xzr, [x0, #40]");                                  // previous = null
     // -- publish the error and unwind after retiring the construction frame --
     abi::emit_store_reg_to_symbol(emitter, "x0", "_exc_value", 0);              // publish the Throwable for the unwinder
@@ -546,7 +546,7 @@ fn emit_throw_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rax + 8], r10");                        // message pointer
     emitter.instruction("mov QWORD PTR [rax + 16], r11");                       // message byte length
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // code = 0
-    emit_throwable_creation_line_unknown(emitter, "rax");
+    emit_throwable_creation_line_from_call_site(emitter, "rax");
     emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous = null
     // -- publish the error and unwind after retiring the construction frame --
     abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);             // publish the Throwable for the unwinder

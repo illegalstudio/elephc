@@ -24,6 +24,10 @@ unsafe extern "C" {
 
     /// Boxes a borrowed persistent native descriptor for a lazy Reflection default factory.
     pub(super) fn __elephc_eval_value_callable_from_raw(descriptor: usize) -> *mut RuntimeCell;
+    pub(super) fn __elephc_eval_value_closure_bind(
+        descriptor: usize,
+        object: usize,
+    ) -> *mut RuntimeCell;
     /// Contains a three-argument descriptor invocation and transfers only a successful owned result.
     pub(super) fn __elephc_eval_invoke_native_callable_v2(
         callback: *mut RuntimeCell,

@@ -2954,6 +2954,7 @@ fn closure_signature_from_ast(
 ) -> FunctionSig {
     let mut signature =
         signature_from_ast_with_variadic(params, return_type, variadic, variadic_by_ref);
+    crate::ir_lower::program_eval::widen_ref_params(&mut signature);
     let owner = ctx.current_class.as_deref();
     let parent = owner.and_then(|owner| ctx.classes.get(owner))
         .and_then(|class| class.parent.as_deref());

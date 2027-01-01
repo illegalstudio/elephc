@@ -371,7 +371,13 @@ fn lower_invoker_ref_arg_marker_at(
     storage: RefArgStorage,
     span: Span,
 ) -> LoweredValue {
-    if storage == RefArgStorage::WidenedToMixed {
+    // A global's value lives in its symbol, so the marker names a cell sharing that storage
+    // instead of the frame slot declared under the same name.
+    let staged = (!crate::superglobals::is_superglobal(var_name))
+        .then(|| ctx.stage_global_reference_alias(var_name, Some(span)))
+        .flatten();
+    let var_name = staged.as_deref().unwrap_or(var_name);
+    if staged.is_none() && storage == RefArgStorage::WidenedToMixed {
         ctx.promote_local_mixed_ref_cell(var_name, Some(span));
     }
     let php_type = ctx.local_type(var_name);

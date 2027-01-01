@@ -318,7 +318,7 @@ function g() { static $n = 0; $o = new O; $n = &$o->p; $n .= "!"; return $o->p; 
             "The global variable $w cannot be bound by reference to the static variable $n",
         ),
         (
-            r#"<?php function inc(int &$x) { $x++; } function g() { static $n = 0; inc($n); return $n; } echo g(), g();"#,
+            r#"<?php function inc(int &$x) { $x++; } function g() { static $n = 0; $a = [&$n]; inc($n); return $a[0]; } echo g(), g();"#,
             "Function 'inc' parameter $x cannot bind typed by-reference storage",
         ),
     ] {

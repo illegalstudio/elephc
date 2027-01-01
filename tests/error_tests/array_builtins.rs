@@ -208,12 +208,12 @@ fn test_error_array_slice_preserve_keys_boxed_source() {
     );
 }
 
-/// Verifies that error array merge wrong args.
+/// Verifies that a non-array operand is refused at any position of `array_merge()`.
 #[test]
 fn test_error_array_merge_wrong_args() {
     expect_error(
-        "<?php $a = [1]; array_merge($a);",
-        "array_merge() takes exactly 2 arguments",
+        "<?php $a = [1]; array_merge($a, $a, 7);",
+        "array_merge() argument 3 must be array",
     );
 }
 
@@ -839,8 +839,8 @@ fn test_array_map_accepts_object_elements() {
 #[test]
 fn test_error_array_callback_rejects_known_element_mismatch() {
     expect_error(
-        "<?php array_map(static fn(string $value): string => $value, [1, 2]);",
-        "array_map() callback parameter $value expects string, got int",
+        "<?php array_map(static fn(string $value): string => $value, [[1], [2]]);",
+        "array_map() callback parameter $value expects string, got array",
     );
 }
 

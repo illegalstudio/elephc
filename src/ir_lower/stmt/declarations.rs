@@ -11,6 +11,13 @@ use super::*;
 
 /// Lowers a global constant declaration.
 pub(super) fn lower_const_decl(ctx: &mut LoweringContext<'_, '_>, name: &str, value: &Expr, span: Span) {
+    if crate::ir_lower::program_eval::is_runtime_define(name) {
+        // Its value is only known once this statement runs: store it as `define()` does.
+        let args = vec![Expr::new(ExprKind::StringLiteral(name.to_string()), span), value.clone()];
+        let call = ExprKind::FunctionCall { name: crate::names::Name::unqualified("define"), args };
+        lower_expr(ctx, &Expr::new(call, span));
+        return;
+    }
     let value = lower_expr(ctx, value);
     let data = ctx.intern_global_name(name);
     ctx.emit_void(
@@ -51,6 +58,13 @@ pub(super) fn lower_list_unpack(ctx: &mut LoweringContext<'_, '_>, vars: &[Strin
             get_op.default_effects(),
             Some(span),
         );
+        // A superglobal is raw hash storage, as `contextualize_local_assignment` says.
+        if ctx.stores_superglobal_hash(var) {
+            let storage = crate::superglobals::superglobal_type();
+            let item = coerce_typed_assign_value(ctx, item, &storage, span);
+            ctx.store_local(var, item, storage, Some(span));
+            continue;
+        }
         ctx.store_local(var, item, item_type.clone(), Some(span));
     }
     crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));
@@ -162,8 +176,10 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
             &initialized_type,
             PhpType::Array(element) if matches!(**element, PhpType::Never)
         );
-        let value = if empty_array { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
-        let storage_type = if initialized_type == PhpType::Void || empty_array {
+        // So is a scalar the body later replaces with another type.
+        let boxed = empty_array || ctx.retyped_static_locals.contains(name);
+        let value = if boxed { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
+        let storage_type = if initialized_type == PhpType::Void || boxed {
             PhpType::Mixed
         } else {
             initialized_type

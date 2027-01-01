@@ -218,6 +218,10 @@ impl Checker {
             StmtKind::FunctionDecl { .. } => Ok(()),
             StmtKind::Return(expr) => {
                 if let Some(e) = expr {
+                    // Widened before the read is typed, so nested elements read from `mixed`.
+                    if self.current_by_ref_return && matches!(e.kind, ExprKind::ArrayAccess { .. }) {
+                        self.promote_referenced_element_root(e, stmt.span, env)?;
+                    }
                     self.prepare_promotable_return(e, env);
                     let returned = self.infer_type_with_assignment_effects(e, env)?;
                     self.confirm_promotable_return(e, env);
@@ -241,44 +245,14 @@ impl Checker {
                         (stmt.span, returned),
                     );
                     // `function &f() { return $obj->prop; }` returns a reference to the
-                    // property, so promote it to a reference property program-wide.
+                    // property, so promote it to a reference property program-wide. A returned
+                    // element is held by reference too.
                     if self.current_by_ref_return {
-                        if let ExprKind::PropertyAccess { object, property } = &e.kind {
-                            let object_ty = self.infer_type(object, env)?;
-                            // A CLOSURE's `$this` is never settled by the scope it was written
-                            // in: `Closure::bind`/`bindTo` can hand it any receiver, and the
-                            // enclosing class is only the default. Inferring it as that class
-                            // and promoting only there left a bound receiver of another class
-                            // with an ordinary (non-cell) slot, which the runtime class dispatch
-                            // then could not match at all.
-                            let rebindable_this =
-                                self.closure_depth > 0 && matches!(object.kind, ExprKind::This);
-                            let declared_class = if rebindable_this {
-                                None
-                            } else {
-                                crate::types::checker::single_object_class_name(&object_ty)
-                            };
-                            if let Some(class) = declared_class {
-                                self.reference_property_promotions
-                                    .insert((class, property.clone()));
-                            } else {
-                                // A by-reference closure returning `$this->prop` has a receiver
-                                // that is only known at run time, so the class is unknown here.
-                                // Promote the property on every class that declares it so the
-                                // reference resolves at runtime through class-id dispatch.
-                                let owners: Vec<String> = self
-                                    .classes
-                                    .iter()
-                                    .filter(|(_, info)| {
-                                        info.properties.iter().any(|(n, _)| n == property)
-                                    })
-                                    .map(|(name, _)| name.clone())
-                                    .collect();
-                                for owner in owners {
-                                    self.reference_property_promotions
-                                        .insert((owner, property.clone()));
-                                }
+                        match &e.kind {
+                            ExprKind::PropertyAccess { object, property } => {
+                                self.promote_referenced_property(object, property, env)?;
                             }
+                            _ => {}
                         }
                     }
                 }

@@ -58,7 +58,18 @@ pub(super) fn lower_object_echo_value(
                 super::conversions::MixedStringContextMode::Stdout,
             );
         }
+        // An eval() class extending this one may add __toString() while keeping its class id.
+        let done = ctx.next_label("echo_object_without_tostring_done");
+        let receiver = abi::nested_call_reg(ctx.emitter);
+        ctx.load_value_to_reg(value, receiver)?;
+        super::conversions::emit_eval_declared_object_string(
+            ctx,
+            receiver,
+            &super::conversions::MixedStringContextMode::Stdout,
+            &done,
+        )?;
         emit_missing_tostring_fatal(ctx, normalized);
+        ctx.emitter.label(&done);
         return Ok(());
     }
     let eval_label = super::conversions::emit_eval_declared_value_string(
@@ -94,6 +105,7 @@ pub(super) fn emit_object_tostring_call(
     class_name: &str,
 ) -> Result<PhpType> {
     let target = resolve_method_call_target(ctx, class_name, "__toString", 1)?;
+    let site = super::core_builtins::push_output_site(ctx);
     let args = [value];
     let param_types = [PhpType::Object(class_name.to_string())];
     let ref_params = [false];
@@ -104,6 +116,7 @@ pub(super) fn emit_object_tostring_call(
     abi::emit_release_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(ctx.emitter, call_args.overflow_bytes);
     emit_ref_arg_writebacks(ctx, &call_args)?;
+    super::core_builtins::pop_output_site(ctx, site);
     Ok(target.return_ty)
 }
 

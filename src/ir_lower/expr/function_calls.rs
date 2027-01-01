@@ -64,12 +64,18 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
         .get(&(ctx.loop_storage_scope.clone(), expr.span))
         .cloned();
     let canonical = instantiated.as_deref().unwrap_or_else(|| name.as_str());
-    // Filter functions keep mixed parameters so weak-mode coercion can stay at runtime. A file
-    // that declared strict_types gets the wrapper that validates the PHP signature before the
-    // weak implementation runs. The wrapper itself is internal source, so its own call back into
+    // Filter and cookie functions bind their arguments at runtime, so weak-mode coercion can
+    // stay there. A file that declared strict_types gets the wrapper that validates the PHP
+    // signature first. The wrapper itself is internal source, so its own call back into
     // the public function is not rewritten again.
     let canonical = if crate::source::current_strict_types() {
-        crate::filter_prelude::strict::wrapper_name(canonical).unwrap_or(canonical)
+        crate::filter_prelude::strict::wrapper_name(canonical)
+            .or_else(|| {
+                // A program that declares its own `setcookie()` carries no wrapper.
+                crate::response_prelude::strict_wrapper_name(canonical)
+                    .filter(|wrapper| ctx.functions.contains_key(*wrapper))
+            })
+            .unwrap_or(canonical)
     } else {
         canonical
     };
@@ -117,7 +123,21 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     if let Some(value) = lower_unregister_tick_function(ctx, canonical, args, expr) {
         return value;
     }
+    if php_symbol_key(canonical.trim_start_matches('\\')) == "usort" && !ctx.functions.contains_key(canonical) {
+        if let Some(arg) = args.first() {
+            let arg = match &arg.kind {
+                ExprKind::NamedArg { value, .. } => value.as_ref(),
+                _ => arg,
+            };
+            if let ExprKind::Variable(name) = &arg.kind {
+                super::call_arg_coercion::box_unslotted_sort_array_local(ctx, name, arg.span);
+            }
+        }
+    }
     if let Some(value) = boxed_user_sort::lower_boxed_usort(ctx, canonical, args, expr) {
+        return value;
+    }
+    if let Some(value) = variadic_array_merge::lower_variadic_array_merge(ctx, canonical, args, expr) {
         return value;
     }
     if let Some(value) = exact_array_builtins::lower_in_place_call(ctx, canonical, args, expr) {
@@ -283,7 +303,7 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
                 _ => arg,
             };
             if let ExprKind::Variable(name) = &arg.kind {
-                super::call_arg_coercion::box_heap_element_array_local(ctx, name, arg.span);
+                super::call_arg_coercion::box_heap_element_array_local(ctx, name, args.get(1), arg.span);
             }
         }
     }

@@ -20,6 +20,7 @@
 mod array_loose_eq;
 mod mixed_loose_eq;
 mod obj_loose_eq;
+mod object_string;
 mod php_compare;
 pub(in crate::codegen_support::runtime) mod stack_error;
 

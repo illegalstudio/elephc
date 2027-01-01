@@ -25,18 +25,14 @@ pub(in crate::interpreter) fn eval_builtin_settype_call(
     let modes = CallArgumentModes::for_builtin("settype");
     with_eval_call_arguments_with_modes(args, &modes, context, scope, values, |args, context, _, values| {
         let (value, target, type_name) = bind_settype_arguments(args)?;
-        let Some(converted) = eval_settype_cast_value(value, type_name, values)? else {
+        let Some(converted) = eval_settype_cast_value(value, type_name, Some(context), values)? else {
             return values.bool_value(false);
         };
-        if matches!(&target, EvalReferenceTarget::Variable { .. }) {
-            // Variable assignment consumes the converted owner on success and rejection.
-            eval_write_direct_ref_target(&target, converted, context, values, Some(ScopeCellOwnership::Owned))?;
-            values.bool_value(true)
-        } else {
-            let result = eval_write_direct_ref_target(&target, converted, context, values, None)
-                .and_then(|()| values.bool_value(true));
-            finish_synthesized_method_arguments(result, vec![converted], context, values)
-        }
+        // The writer consumes the converted owner for every target, on success and rejection.
+        let ownership = matches!(&target, EvalReferenceTarget::Variable { .. })
+            .then_some(ScopeCellOwnership::Owned);
+        eval_write_direct_ref_target(&target, converted, context, values, ownership)?;
+        values.bool_value(true)
     })
 }
 
@@ -77,21 +73,34 @@ pub(in crate::interpreter) fn eval_settype_values_result(
 }
 
 /// Applies the eval-supported `settype()` scalar target conversion.
+///
+/// The writable paths pass their `context` so an object converts exactly as a cast does: through
+/// `__toString()` or an `Error` for `string`, and with a warning for a number.
 pub(in crate::interpreter) fn eval_settype_cast_value(
     value: RuntimeCellHandle,
     type_name: RuntimeCellHandle,
+    context: Option<&mut ElephcEvalContext>,
     values: &mut impl RuntimeValueOps,
 ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
     let type_name = values.string_bytes(type_name)?;
     let type_name = String::from_utf8_lossy(&type_name).to_ascii_lowercase();
-    let converted = match type_name.as_str() {
-        "bool" | "boolean" => Some(values.cast_bool(value)?),
-        "float" | "double" => Some(values.cast_float(value)?),
-        "int" | "integer" => Some(values.cast_int(value)?),
-        "string" => Some(values.cast_string(value)?),
-        _ => None,
+    let target = match type_name.as_str() {
+        "bool" | "boolean" => EvalCastType::Bool,
+        "float" | "double" => EvalCastType::Float,
+        "int" | "integer" => EvalCastType::Int,
+        "string" => EvalCastType::String,
+        _ => return Ok(None),
     };
-    Ok(converted)
+    let converted = match context {
+        Some(context) => eval_cast_value(&target, value, context, values)?,
+        None => match target {
+            EvalCastType::Bool => values.cast_bool(value)?,
+            EvalCastType::Float => values.cast_float(value)?,
+            EvalCastType::String => values.cast_string(value)?,
+            _ => values.cast_int(value)?,
+        },
+    };
+    Ok(Some(converted))
 }
 
 /// Evaluates by-value `settype()` callable dispatch without mutating the source argument.
@@ -101,7 +110,7 @@ pub(in crate::interpreter) fn eval_settype_value_result(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     values.warning("settype(): Argument #1 ($var) must be passed by reference, value given")?;
-    if let Some(converted) = eval_settype_cast_value(value, type_name, values)? {
+    if let Some(converted) = eval_settype_cast_value(value, type_name, None, values)? {
         values.release(converted)?;
         return values.bool_value(true);
     }

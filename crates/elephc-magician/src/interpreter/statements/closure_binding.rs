@@ -142,6 +142,20 @@ pub(super) fn eval_closure_object_from_target(
     eval_closure_object_expr(target, context, values)
 }
 
+/// Rebinds `$this` of a compiled Closure. Returns `None` for a descriptor that is not a Closure
+/// (a function name or method array) or whose captures cannot be rebound.
+pub(super) fn eval_bind_native_closure(
+    callback: RuntimeCellHandle,
+    bound_this: RuntimeCellHandle,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    // Only a real Closure carries an object handle.
+    if values.php_object_handle(callback).is_err() {
+        return Ok(None);
+    }
+    values.native_closure_bind(callback, bound_this)
+}
+
 /// Materializes `Closure::bind()` from a closure object and a persistent receiver.
 pub(super) fn eval_closure_bind_static(
     evaluated_args: Vec<EvaluatedCallArg>,
@@ -262,6 +276,15 @@ pub(super) fn eval_closure_target_arg(
     context: &ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<EvalClosureObjectTarget, EvalStatus> {
+    // A compiled closure arrives as a callable descriptor rather than as an eval object.
+    if values.type_tag(closure)? == EVAL_TAG_CALLABLE {
+        if let Some(signature) = values.native_callable_signature(closure)? {
+            return Ok(EvalClosureObjectTarget::NativeDescriptor {
+                callback: closure,
+                display_name: signature.display_name,
+            });
+        }
+    }
     let identity = values.object_identity(closure)?;
     context
         .closure_object_target(identity)
@@ -369,10 +392,22 @@ pub(super) fn eval_closure_bind_target(
             )?;
             register_foreign_closure_result(object, owner, owner_context, context, values)
         }
-        EvalClosureObjectTarget::NativeDescriptor { .. } => eval_closure_call_warning_null(
-            "Cannot bind an instance to a closure created from a function",
-            values,
-        ),
+        EvalClosureObjectTarget::NativeDescriptor { callback, display_name } => {
+            let Some(bound) = eval_bind_native_closure(callback, bound_this, values)? else {
+                return eval_closure_call_warning_null(
+                    "Cannot bind an instance to a closure created from a function",
+                    values,
+                );
+            };
+            // The new Closure object retains the descriptor, so this owner is released.
+            let object = eval_closure_object_from_target(
+                EvalClosureObjectTarget::NativeDescriptor { callback: bound, display_name },
+                context,
+                values,
+            );
+            eval_release_value(context, values, bound)?;
+            object
+        }
         EvalClosureObjectTarget::Named(name) | EvalClosureObjectTarget::BoundNamed { name, .. } => {
             let Some(closure) = context.closure(&name) else {
                 if eval_function_probe_exists(context, &name) {

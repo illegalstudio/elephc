@@ -19,25 +19,64 @@ use crate::codegen_support::sentinels::{
     x86_64_heap_kind_word, REFERENCE_CELL_HEAP_KIND,
 };
 use crate::types::param_binding::{
-    PROPERTY_REF_TYPE_ARRAY, PROPERTY_REF_TYPE_BOOL, PROPERTY_REF_TYPE_FALSE,
-    PROPERTY_REF_TYPE_FLOAT, PROPERTY_REF_TYPE_INT, PROPERTY_REF_TYPE_STRING,
+    PROPERTY_REF_INTERFACE, PROPERTY_REF_NULLABLE, PROPERTY_REF_TYPE_ARRAY,
+    PROPERTY_REF_TYPE_BOOL, PROPERTY_REF_TYPE_FALSE, PROPERTY_REF_TYPE_OBJECT,
+    PROPERTY_REF_TYPE_UNION, PROPERTY_REF_TYPE_FLOAT, PROPERTY_REF_TYPE_INT, PROPERTY_REF_TYPE_STRING,
 };
 
 /// Header flag distinguishing a typed-property reference cell from an ordinary owned cell.
 ///
-/// The bit sits above the payload tag and the collector pin, so every existing cell kind and
-/// ownership dispatcher keeps reading the same low bytes. Only this module and the store guard
-/// inspect it.
-pub(crate) const PROPERTY_REFERENCE_CELL_FLAG: i64 = 1 << 19;
+/// The bit sits just above the seven-bit payload tag, inside the low half word both collectors
+/// preserve: bits 16 to 30 are their transient marks and incoming-edge counts. Containers use the
+/// same bit for copy-on-write, which never applies to a reference cell.
+pub(crate) const PROPERTY_REFERENCE_CELL_FLAG: i64 = 1 << 15;
 
-/// Byte size of a typed-property reference cell: two payload words plus four metadata words.
-const PROPERTY_REFERENCE_CELL_BYTES: i64 = 48;
+/// Byte size of a typed-property reference cell: two payload words, four metadata words and the
+/// head of the list naming the properties that hold the cell.
+const PROPERTY_REFERENCE_CELL_BYTES: i64 = 56;
+/// Offset of the source-list head in a typed-property reference cell (static rows have none).
+pub(crate) const PROPERTY_REFERENCE_SOURCES: usize = 48;
 /// Offset of the static diagnostic suffix pointer in a typed-property reference cell.
 const PROPERTY_REFERENCE_SUFFIX_PTR: usize = 16;
 /// Offset of the static diagnostic suffix length.
 const PROPERTY_REFERENCE_SUFFIX_LEN: usize = 24;
 /// Offset of the runtime acceptance code selected from the property's declared type.
 const PROPERTY_REFERENCE_TYPE_CODE: usize = 32;
+
+/// Allocates the cell for a cloned property, carrying over a typed property's write guard.
+///
+/// Expects the payload tag already in the first argument register and the source cell pointer
+/// stored at `source_offset` in the current frame.
+pub(super) fn emit_cell_allocation_like(emitter: &mut Emitter, source_offset: usize, prefix: &str) {
+    let plain = format!("{prefix}_plain_cell");
+    let done = format!("{prefix}_cell_allocated");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            abi::load_at_offset(emitter, "x9", source_offset);
+            emitter.instruction("ldr x10, [x9, #-8]");                          // inspect the source cell header
+            emitter.instruction(&format!("tst x10, #{PROPERTY_REFERENCE_CELL_FLAG}")); // does the source guard a typed property?
+            emitter.instruction(&format!("b.eq {plain}"));                      // ordinary cells clone without metadata
+            emitter.instruction(&format!("ldr x1, [x9, #{PROPERTY_REFERENCE_SUFFIX_PTR}]")); // carry over the diagnostic suffix
+            emitter.instruction(&format!("ldr x2, [x9, #{PROPERTY_REFERENCE_SUFFIX_LEN}]")); // carry over the suffix length
+            emitter.instruction(&format!("ldr x3, [x9, #{PROPERTY_REFERENCE_TYPE_CODE}]")); // carry over the acceptance code
+            emitter.instruction("ldr x4, [x9, #40]");                           // carry over the union coercion callback
+        }
+        Arch::X86_64 => {
+            abi::load_at_offset(emitter, "r11", source_offset);
+            emitter.instruction(&format!("test QWORD PTR [r11 - 8], {PROPERTY_REFERENCE_CELL_FLAG}")); // does the source guard a typed property?
+            emitter.instruction(&format!("jz {plain}"));                        // ordinary cells clone without metadata
+            emitter.instruction(&format!("mov rsi, QWORD PTR [r11 + {PROPERTY_REFERENCE_SUFFIX_PTR}]")); // carry over the diagnostic suffix
+            emitter.instruction(&format!("mov rdx, QWORD PTR [r11 + {PROPERTY_REFERENCE_SUFFIX_LEN}]")); // carry over the suffix length
+            emitter.instruction(&format!("mov rcx, QWORD PTR [r11 + {PROPERTY_REFERENCE_TYPE_CODE}]")); // carry over the acceptance code
+            emitter.instruction("mov r8, QWORD PTR [r11 + 40]");                // carry over the union coercion callback
+        }
+    }
+    abi::emit_call_label(emitter, "__rt_property_reference_cell_new");
+    abi::emit_jump(emitter, &done);
+    emitter.label(&plain);
+    abi::emit_call_label(emitter, "__rt_reference_cell_new");
+    emitter.label(&done);
+}
 
 /// Prefix php-src uses for every typed-reference assignment diagnostic.
 const PROPERTY_REFERENCE_ERROR_PREFIX: &str = "Cannot assign ";
@@ -55,12 +94,13 @@ fn emit_property_new(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             // -- preserve the descriptor and diagnostics, then allocate the owned cell --
-            emitter.instruction("sub sp, sp, #48");                             // reserve metadata and linkage slots
-            emitter.instruction("stp x29, x30, [sp, #32]");                     // preserve the caller frame and return address
-            emitter.instruction("add x29, sp, #32");                            // establish the allocator frame
+            emitter.instruction("sub sp, sp, #64");                             // reserve metadata and linkage slots
+            emitter.instruction("stp x29, x30, [sp, #48]");                     // preserve the caller frame and return address
+            emitter.instruction("add x29, sp, #48");                            // establish the allocator frame
             emitter.instruction("stp x1, x2, [sp, #0]");                        // keep the static suffix pointer and length
             emitter.instruction("str x3, [sp, #16]");                           // keep the acceptance code
             emitter.instruction("str x0, [sp, #24]");                           // keep the payload descriptor tag
+            emitter.instruction("str x4, [sp, #32]");                           // keep the union coercion callback
             abi::emit_load_int_immediate(emitter, "x0", PROPERTY_REFERENCE_CELL_BYTES); // request payload plus metadata words
             abi::emit_call_label(emitter, "__rt_heap_alloc");                   // allocate the owned cell
             // -- publish the cell header, diagnostic metadata, and zeroed payload --
@@ -77,12 +117,14 @@ fn emit_property_new(emitter: &mut Emitter) {
             emitter.instruction(&format!("str x11, [x0, #{PROPERTY_REFERENCE_SUFFIX_LEN}]")); // publish the diagnostic suffix length
             emitter.instruction("ldr x10, [sp, #16]");                          // reload the property acceptance code
             emitter.instruction(&format!("str x10, [x0, #{PROPERTY_REFERENCE_TYPE_CODE}]")); // publish the guard selector
-            emitter.instruction(&format!("str xzr, [x0, #{}]", PROPERTY_REFERENCE_TYPE_CODE + 8)); // leave the metadata tail zeroed
+            emitter.instruction("ldr x10, [sp, #32]");                          // reload the union coercion callback
+            emitter.instruction(&format!("str x10, [x0, #{}]", PROPERTY_REFERENCE_TYPE_CODE + 8)); // publish it, zero for other declarations
             emitter.instruction("str xzr, [x0, #0]");                           // initialize the low payload word
             emitter.instruction("str xzr, [x0, #8]");                           // initialize the high payload word
+            emitter.instruction(&format!("str xzr, [x0, #{PROPERTY_REFERENCE_SOURCES}]")); // no property is recorded yet
             // -- restore the allocator frame --
-            emitter.instruction("ldp x29, x30, [sp, #32]");                     // restore the caller frame and return address
-            emitter.instruction("add sp, sp, #48");                             // release the allocator frame
+            emitter.instruction("ldp x29, x30, [sp, #48]");                     // restore the caller frame and return address
+            emitter.instruction("add sp, sp, #64");                             // release the allocator frame
             abi::emit_return(emitter);
         }
         Arch::X86_64 => {
@@ -94,6 +136,7 @@ fn emit_property_new(emitter: &mut Emitter) {
             emitter.instruction("mov QWORD PTR [rbp - 16], rsi");               // keep the static suffix pointer
             emitter.instruction("mov QWORD PTR [rbp - 24], rdx");               // keep the static suffix length
             emitter.instruction("mov QWORD PTR [rbp - 32], rcx");               // keep the property acceptance code
+            emitter.instruction("mov QWORD PTR [rbp - 40], r8");                // keep the union coercion callback
             abi::emit_load_int_immediate(emitter, "rax", PROPERTY_REFERENCE_CELL_BYTES); // request payload plus metadata words
             abi::emit_call_label(emitter, "__rt_heap_alloc");                   // allocate the owned cell
             // -- publish the cell header, diagnostic metadata, and zeroed payload --
@@ -110,9 +153,11 @@ fn emit_property_new(emitter: &mut Emitter) {
             emitter.instruction(&format!("mov QWORD PTR [rax + {PROPERTY_REFERENCE_SUFFIX_LEN}], r11")); // publish the diagnostic suffix length
             emitter.instruction("mov r10, QWORD PTR [rbp - 32]");               // reload the property acceptance code
             emitter.instruction(&format!("mov QWORD PTR [rax + {PROPERTY_REFERENCE_TYPE_CODE}], r10")); // publish the guard selector
-            emitter.instruction(&format!("mov QWORD PTR [rax + {}], 0", PROPERTY_REFERENCE_TYPE_CODE + 8)); // leave the metadata tail zeroed
+            emitter.instruction("mov r10, QWORD PTR [rbp - 40]");               // reload the union coercion callback
+            emitter.instruction(&format!("mov QWORD PTR [rax + {}], r10", PROPERTY_REFERENCE_TYPE_CODE + 8)); // publish it, zero for other declarations
             emitter.instruction("mov QWORD PTR [rax], 0");                      // initialize the low payload word
             emitter.instruction("mov QWORD PTR [rax + 8], 0");                  // initialize the high payload word
+            emitter.instruction(&format!("mov QWORD PTR [rax + {PROPERTY_REFERENCE_SOURCES}], 0")); // no property is recorded yet
             // -- restore the allocator frame --
             emitter.instruction("mov rsp, rbp");                                // release the allocator frame
             emitter.instruction("pop rbp");                                     // restore the caller frame pointer
@@ -135,6 +180,147 @@ fn emit_property_store_guard(emitter: &mut Emitter) {
     }
 }
 
+/// Emits the lookup of a coercing declaration's callback for a store target.
+///
+/// Input: the cell or static symbol address. Returns the address of the word holding the
+/// callback, which is a validator descriptor, or zero when the target is not a reference to a
+/// scalar or union-typed property.
+///
+/// `__rt_property_reference_constrained` enters the same lookup and returns 1 when any typed
+/// property constrains the target, whatever its declaration, else 0.
+fn emit_union_coercer_lookup(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.label_global("__rt_property_reference_union_coercer");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            // -- find the typed cell or static row behind the address and read its callback --
+            emitter.instruction("sub sp, sp, #32");                             // reserve the target and linkage slots
+            emitter.instruction("stp x29, x30, [sp, #16]");                     // preserve the caller frame and return address
+            emitter.instruction("add x29, sp, #16");                            // establish the lookup frame
+            emitter.instruction("str x0, [sp, #0]");                            // keep the store target
+            emitter.instruction("str xzr, [sp, #8]");                           // answer with the union callback
+            emitter.label_shared("__rt_property_union_coercer_lookup");
+            abi::emit_call_label(emitter, "__rt_gc_candidate_live");
+            emitter.instruction("cbz x0, __rt_property_union_coercer_static");  // a symbol may be a typed static property
+            emitter.instruction("ldr x0, [sp, #0]");                            // reload the live cell
+            emitter.instruction("ldrb w10, [x0, #-8]");                         // inspect the live allocation kind
+            emitter.instruction(&format!("cmp w10, #{REFERENCE_CELL_HEAP_KIND}")); // is this an owned reference cell?
+            emitter.instruction("b.ne __rt_property_union_coercer_none");       // ordinary allocations carry no declaration
+            emitter.instruction("ldr x10, [x0, #-8]");                          // load the full cell header
+            abi::emit_load_int_immediate(emitter, "x11", PROPERTY_REFERENCE_CELL_FLAG);
+            emitter.instruction("tst x10, x11");                                // does this cell carry a typed-property guard?
+            emitter.instruction("b.eq __rt_property_union_coercer_none");       // ordinary local references carry none
+            emitter.instruction("bl __rt_reference_sources_resolve");           // agree with the properties that still hold it
+            emitter.instruction("ldr x10, [x0, #-8]");                          // reload the header
+            abi::emit_load_int_immediate(emitter, "x11", PROPERTY_REFERENCE_CELL_FLAG);
+            emitter.instruction("tst x10, x11");                                // does any property still constrain it?
+            emitter.instruction("b.eq __rt_property_union_coercer_none");       // the last source is gone
+            emitter.label("__rt_property_union_coercer_found");
+            emitter.instruction("ldr x10, [sp, #8]");                           // reload the question
+            emitter.instruction("cbz x10, __rt_property_union_coercer_union");  // the callback lookup reads the declaration
+            emitter.instruction("mov x0, #1");                                  // a typed property constrains the target
+            emitter.instruction("b __rt_property_union_coercer_done");          // leave with the answer
+            emitter.label("__rt_property_union_coercer_union");
+            emitter.instruction(&format!("ldr x10, [x0, #{PROPERTY_REFERENCE_TYPE_CODE}]")); // load the acceptance code
+            emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_UNION}")); // is the declaration a union of several types?
+            emitter.instruction("b.ne __rt_property_union_coercer_none");       // single types are checked by the store guard
+            emitter.instruction(&format!("add x0, x0, #{}", PROPERTY_REFERENCE_TYPE_CODE + 8)); // return the callback word as a descriptor
+            emitter.instruction("b __rt_property_union_coercer_done");          // leave with the callback
+            emitter.label("__rt_property_union_coercer_static");
+            abi::emit_symbol_address(emitter, "x9", "_static_ref_guard_count");
+            emitter.instruction("ldr x10, [x9]");                               // load the number of typed static properties
+            abi::emit_symbol_address(emitter, "x9", "_static_ref_guard_rows");
+            emitter.instruction("ldr x11, [sp, #0]");                           // reload the store target
+            emitter.label("__rt_property_union_coercer_loop");
+            emitter.instruction("cbz x10, __rt_property_union_coercer_none");   // no row names this address
+            emitter.instruction("ldr x12, [x9]");                               // load this row's storage address
+            emitter.instruction("cmp x12, x11");                                // is this the target?
+            emitter.instruction("mov x0, x9");                                  // a row lays out its metadata like a property cell
+            emitter.instruction("b.eq __rt_property_union_coercer_found");      // read its declaration
+            emitter.instruction("add x9, x9, #48");                             // advance to the next row
+            emitter.instruction("sub x10, x10, #1");                            // count the row
+            emitter.instruction("b __rt_property_union_coercer_loop");          // keep looking
+            emitter.label("__rt_property_union_coercer_none");
+            emitter.instruction("mov x0, #0");                                  // no coercion applies
+            emitter.label("__rt_property_union_coercer_done");
+            emitter.instruction("ldp x29, x30, [sp, #16]");                     // restore the caller frame and return address
+            emitter.instruction("add sp, sp, #32");                             // release the lookup frame
+            abi::emit_return(emitter);
+            // -- the second entry asks only whether any property constrains the target --
+            emitter.label_global("__rt_property_reference_constrained");
+            emitter.instruction("sub sp, sp, #32");                             // reserve the same lookup frame
+            emitter.instruction("stp x29, x30, [sp, #16]");                     // preserve the caller frame and return address
+            emitter.instruction("add x29, sp, #16");                            // establish the lookup frame
+            emitter.instruction("str x0, [sp, #0]");                            // keep the store target
+            emitter.instruction("mov x10, #1");                                 // answer only whether a property constrains it
+            emitter.instruction("str x10, [sp, #8]");                           // record the question
+            emitter.instruction("b __rt_property_union_coercer_lookup");        // share the cell and static lookup
+        }
+        Arch::X86_64 => {
+            // -- find the typed cell or static row behind the address and read its callback --
+            emitter.instruction("push rbp");                                    // preserve the caller frame pointer
+            emitter.instruction("mov rbp, rsp");                                // establish the lookup frame
+            emitter.instruction("sub rsp, 16");                                 // reserve the target slot
+            emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // keep the store target
+            emitter.instruction("mov QWORD PTR [rbp - 16], 0");                 // answer with the union callback
+            emitter.label_shared("__rt_property_union_coercer_lookup_x");
+            emitter.instruction("mov rax, rdi");                                // validate the candidate cell address
+            abi::emit_call_label(emitter, "__rt_gc_candidate_live");
+            emitter.instruction("test rax, rax");                               // did the address name a live allocation?
+            emitter.instruction("je __rt_property_union_coercer_static_x");     // a symbol may be a typed static property
+            emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                // reload the live cell
+            emitter.instruction(&format!("cmp BYTE PTR [rax - 8], {REFERENCE_CELL_HEAP_KIND}")); // is this an owned reference cell?
+            emitter.instruction("jne __rt_property_union_coercer_none_x");      // ordinary allocations carry no declaration
+            abi::emit_load_int_immediate(emitter, "r10", PROPERTY_REFERENCE_CELL_FLAG);
+            emitter.instruction("test QWORD PTR [rax - 8], r10");               // does this cell carry a typed-property guard?
+            emitter.instruction("jz __rt_property_union_coercer_none_x");       // ordinary local references carry none
+            emitter.instruction("mov rdi, rax");                                // pass the cell
+            abi::emit_call_label(emitter, "__rt_reference_sources_resolve");    // agree with the properties that still hold it
+            abi::emit_load_int_immediate(emitter, "r10", PROPERTY_REFERENCE_CELL_FLAG);
+            emitter.instruction("test QWORD PTR [rax - 8], r10");               // does any property still constrain it?
+            emitter.instruction("jz __rt_property_union_coercer_none_x");       // the last source is gone
+            emitter.label("__rt_property_union_coercer_found_x");
+            emitter.instruction("cmp QWORD PTR [rbp - 16], 0");                 // which question was asked?
+            emitter.instruction("je __rt_property_union_coercer_union_x");      // the callback lookup reads the declaration
+            emitter.instruction("mov eax, 1");                                  // a typed property constrains the target
+            emitter.instruction("jmp __rt_property_union_coercer_done_x");      // leave with the answer
+            emitter.label("__rt_property_union_coercer_union_x");
+            emitter.instruction(&format!("cmp QWORD PTR [rax + {PROPERTY_REFERENCE_TYPE_CODE}], {PROPERTY_REF_TYPE_UNION}")); // is the declaration a union of several types?
+            emitter.instruction("jne __rt_property_union_coercer_none_x");      // single types are checked by the store guard
+            emitter.instruction(&format!("add rax, {}", PROPERTY_REFERENCE_TYPE_CODE + 8)); // return the callback word as a descriptor
+            emitter.instruction("jmp __rt_property_union_coercer_done_x");      // leave with the callback
+            emitter.label("__rt_property_union_coercer_static_x");
+            abi::emit_symbol_address(emitter, "r9", "_static_ref_guard_count");
+            emitter.instruction("mov r10, QWORD PTR [r9]");                     // load the number of typed static properties
+            abi::emit_symbol_address(emitter, "r9", "_static_ref_guard_rows");
+            emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                // reload the store target
+            emitter.label("__rt_property_union_coercer_loop_x");
+            emitter.instruction("test r10, r10");                               // any row left?
+            emitter.instruction("jz __rt_property_union_coercer_none_x");       // no row names this address
+            emitter.instruction("mov rax, r9");                                 // a row lays out its metadata like a property cell
+            emitter.instruction("cmp QWORD PTR [r9], r11");                     // is this the target?
+            emitter.instruction("je __rt_property_union_coercer_found_x");      // read its declaration
+            emitter.instruction("add r9, 48");                                  // advance to the next row
+            emitter.instruction("sub r10, 1");                                  // count the row
+            emitter.instruction("jmp __rt_property_union_coercer_loop_x");      // keep looking
+            emitter.label("__rt_property_union_coercer_none_x");
+            emitter.instruction("xor eax, eax");                                // no coercion applies
+            emitter.label("__rt_property_union_coercer_done_x");
+            emitter.instruction("mov rsp, rbp");                                // release the lookup frame
+            emitter.instruction("pop rbp");                                     // restore the caller frame pointer
+            abi::emit_return(emitter);
+            // -- the second entry asks only whether any property constrains the target --
+            emitter.label_global("__rt_property_reference_constrained");
+            emitter.instruction("push rbp");                                    // preserve the caller frame pointer
+            emitter.instruction("mov rbp, rsp");                                // establish the same lookup frame
+            emitter.instruction("sub rsp, 16");                                 // reserve the target and question slots
+            emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // keep the store target
+            emitter.instruction("mov QWORD PTR [rbp - 16], 1");                 // answer only whether a property constrains it
+            emitter.instruction("jmp __rt_property_union_coercer_lookup_x");    // share the cell and static lookup
+        }
+    }
+}
+
 /// Emits the reference-assignment type guard for AArch64.
 fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     // -- validate that the reference target is a live typed-property cell --
@@ -143,7 +329,7 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #80");                                    // establish the guard frame
     emitter.instruction("stp x0, x1, [sp, #0]");                                // keep the cell address and boxed source
     abi::emit_call_label(emitter, "__rt_gc_candidate_live");                   // validate allocator-owned cell identity
-    emitter.instruction("cbz x0, __rt_property_reference_store_guard_done");    // stack-backed references need no property guard
+    emitter.instruction("cbz x0, __rt_property_reference_guard_static");        // a symbol or stack address may be a typed static property
     emitter.instruction("ldrb w10, [x0, #-8]");                                 // inspect the live allocation kind
     emitter.instruction(&format!("cmp w10, #{REFERENCE_CELL_HEAP_KIND}"));      // is this an owned reference cell?
     emitter.instruction("b.ne __rt_property_reference_store_guard_done");       // ordinary heap allocations have no typed-property metadata
@@ -151,7 +337,13 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     abi::emit_load_int_immediate(emitter, "x11", PROPERTY_REFERENCE_CELL_FLAG); // materialize the property marker
     emitter.instruction("tst x10, x11");                                        // does this cell carry a typed-property guard?
     emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // ordinary local references keep their fast path
+    emitter.instruction("bl __rt_reference_sources_resolve");                   // agree with the properties that still hold it
+    emitter.instruction("ldr x10, [x0, #-8]");                                  // reload the header
+    abi::emit_load_int_immediate(emitter, "x11", PROPERTY_REFERENCE_CELL_FLAG);
+    emitter.instruction("tst x10, x11");                                        // does any property still constrain it?
+    emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // the last source is gone
     emitter.instruction("str x0, [sp, #16]");                                   // keep the validated property cell
+    emitter.label("__rt_property_reference_guard_source");
     // -- unbox the source value into a runtime tag and payload words --
     emitter.instruction("ldr x0, [sp, #8]");                                    // load the boxed source value
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                         // expose the source runtime tag and payload
@@ -160,6 +352,16 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     // -- dispatch on the property's declared type --
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the property cell
     emitter.instruction(&format!("ldr x10, [x9, #{PROPERTY_REFERENCE_TYPE_CODE}]")); // load the declared-type acceptance code
+    emitter.instruction(&format!("tst x10, #{PROPERTY_REF_NULLABLE}"));         // does the declared type admit null?
+    emitter.instruction("b.eq __rt_property_reference_guard_typed");            // no: check the declared type
+    emitter.instruction("ldr x11, [sp, #24]");                                  // reload the source tag
+    emitter.instruction("cmp x11, #8");                                         // is the source null?
+    emitter.instruction("b.eq __rt_property_reference_store_guard_done");       // a nullable property takes null
+    emitter.label("__rt_property_reference_guard_typed");
+    emitter.instruction("and x11, x10, #0xff");                                 // isolate the acceptance class
+    emitter.instruction(&format!("cmp x11, #{PROPERTY_REF_TYPE_OBJECT}"));      // is the property declared with a class or interface?
+    emitter.instruction("b.eq __rt_property_reference_guard_object");           // check the source object's class
+    emitter.instruction("and x10, x10, #0xff");                                 // drop the flags for the scalar dispatch
     emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_INT}"));         // is the property declared int?
     emitter.instruction("b.eq __rt_property_reference_guard_int");              // apply weak int assignment rules
     emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_STRING}"));      // is the property declared string?
@@ -173,6 +375,15 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp x10, #{PROPERTY_REF_TYPE_ARRAY}"));       // is the property declared array?
     emitter.instruction("b.eq __rt_property_reference_guard_array");            // accept array payloads
     emitter.instruction("b __rt_property_reference_store_guard_done");          // unknown selector keeps prior semantics
+
+    emitter.label("__rt_property_reference_guard_object");
+    emitter.instruction("ldr x0, [sp, #8]");                                    // pass the boxed source
+    emitter.instruction("lsr x1, x10, #16");                                    // pass the declared class or interface id
+    emitter.instruction(&format!("tst x10, #{PROPERTY_REF_INTERFACE}"));        // is the target an interface?
+    emitter.instruction("cset x2, ne");                                         // pass the target kind
+    abi::emit_call_label(emitter, "__rt_mixed_instanceof");
+    emitter.instruction("cbz x0, __rt_property_reference_guard_reject");        // anything but an instance is a TypeError
+    emitter.instruction("b __rt_property_reference_store_guard_done");          // accept the instance
 
     emitter.label("__rt_property_reference_guard_int");
     // -- int properties accept ints, bools, and numeric strings --
@@ -268,6 +479,12 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     // -- render the rejected source's PHP type name and raise the reference TypeError --
     emit_property_reference_name_row_aarch64(emitter);
     emitter.label("__rt_property_reference_guard_throw");
+    abi::emit_load_symbol_to_reg(emitter, "x9", "_reference_guard_release", 0);
+    emitter.instruction("cbz x9, __rt_property_reference_guard_message");       // the caller keeps its own source
+    abi::emit_store_zero_to_symbol(emitter, "_reference_guard_release", 0);
+    emitter.instruction("ldr x0, [sp, #8]");                                    // the refused box handed to the guard
+    abi::emit_call_label(emitter, "__rt_decref_mixed");                         // nothing below reads it again
+    emitter.label("__rt_property_reference_guard_message");
     emitter.instruction("ldr x9, [sp, #16]");                                   // reload the property cell
     emitter.instruction(&format!("ldr x3, [x9, #{PROPERTY_REFERENCE_SUFFIX_PTR}]")); // load the static diagnostic suffix pointer
     emitter.instruction(&format!("ldr x4, [x9, #{PROPERTY_REFERENCE_SUFFIX_LEN}]")); // load the static diagnostic suffix length
@@ -280,6 +497,24 @@ fn emit_property_store_guard_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore the caller frame and return address
     emitter.instruction("add sp, sp, #96");                                     // release the guard frame
     abi::emit_return(emitter);
+
+    emitter.label("__rt_property_reference_guard_static");
+    // -- look the address up in the program's typed static properties --
+    abi::emit_symbol_address(emitter, "x9", "_static_ref_guard_count");
+    emitter.instruction("ldr x10, [x9]");                                       // load the number of typed static properties
+    abi::emit_symbol_address(emitter, "x9", "_static_ref_guard_rows");
+    emitter.instruction("ldr x11, [sp, #0]");                                   // reload the store target
+    emitter.label("__rt_property_reference_guard_static_loop");
+    emitter.instruction("cbz x10, __rt_property_reference_store_guard_done");   // ordinary references need no property guard
+    emitter.instruction("ldr x12, [x9]");                                       // load this row's storage address
+    emitter.instruction("cmp x12, x11");                                        // is this the target?
+    emitter.instruction("b.eq __rt_property_reference_guard_static_found");     // guard the write with this row
+    emitter.instruction("add x9, x9, #48");                                     // advance to the next row
+    emitter.instruction("sub x10, x10, #1");                                    // count the row
+    emitter.instruction("b __rt_property_reference_guard_static_loop");         // keep looking
+    emitter.label("__rt_property_reference_guard_static_found");
+    emitter.instruction("str x9, [sp, #16]");                                   // the row lays out its metadata like a property cell
+    emitter.instruction("b __rt_property_reference_guard_source");              // apply the shared checks
 }
 
 /// Materializes the rejected source's PHP type name row for the AArch64 guard.
@@ -324,7 +559,7 @@ fn emit_property_reference_name_row_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_property_reference_guard_name_true");
     emit_name_row_aarch64(emitter, "__rt_property_reference_guard_name_true_row", "_unser_type_true", 4);
     emit_name_row_aarch64(emitter, array, "_unser_type_array", 5);
-    emit_name_row_aarch64(emitter, object, "_unser_type_object", 6);
+    emit_object_name_row_aarch64(emitter, object);
     emit_name_row_aarch64(emitter, null, "_unser_type_null", 4);
     emit_name_row_aarch64(emitter, resource, "_unser_type_resource", 8);
     emit_name_row_aarch64(emitter, closure, "_sprintf_closure_class_name", 7);
@@ -340,6 +575,46 @@ fn emit_name_row_aarch64(emitter: &mut Emitter, label: &str, symbol: &str, len: 
     emitter.instruction("b __rt_property_reference_guard_throw");               // share the TypeError construction tail
 }
 
+/// Names a rejected AArch64 object by its class, as PHP's message does, or `object` without one.
+fn emit_object_name_row_aarch64(emitter: &mut Emitter, label: &str) {
+    let generic = "__rt_property_reference_guard_name_object_generic";
+    emitter.label(label);
+    emitter.instruction("ldr x9, [sp, #32]");                                   // load the object payload
+    emitter.instruction("ldr x10, [x9]");                                       // its class id
+    abi::emit_load_symbol_to_reg(emitter, "x11", "_class_name_count", 0);
+    emitter.instruction("cmp x10, x11");                                        // is the id inside the name table?
+    emitter.instruction(&format!("b.hs {generic}"));                            // synthetic ids have no row
+    abi::emit_symbol_address(emitter, "x11", "_class_name_entries");
+    emitter.instruction("add x11, x11, x10, lsl #4");                           // select the {name, length} row
+    emitter.instruction("ldp x1, x2, [x11]");                                   // the class name
+    emitter.instruction(&format!("cbz x2, {generic}"));                         // an empty row falls back to object
+    emitter.instruction("stp x1, x2, [sp, #48]");                               // publish the row on the guard frame
+    emitter.instruction("b __rt_property_reference_guard_throw");               // share the TypeError construction tail
+    emit_name_row_aarch64(emitter, generic, "_unser_type_object", 6);
+}
+
+/// The x86_64 counterpart of [`emit_object_name_row_aarch64`].
+fn emit_object_name_row_x86_64(emitter: &mut Emitter, label: &str) {
+    let generic = "__rt_property_reference_guard_name_object_generic_x";
+    emitter.label(label);
+    emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // load the object payload
+    emitter.instruction("mov r9, QWORD PTR [r9]");                              // its class id
+    abi::emit_load_symbol_to_reg(emitter, "r10", "_class_name_count", 0);
+    emitter.instruction("cmp r9, r10");                                         // is the id inside the name table?
+    emitter.instruction(&format!("jae {generic}"));                             // synthetic ids have no row
+    abi::emit_symbol_address(emitter, "r10", "_class_name_entries");
+    emitter.instruction("shl r9, 4");                                           // one {name, length} row per id
+    emitter.instruction("add r10, r9");                                         // select it
+    emitter.instruction("cmp QWORD PTR [r10 + 8], 0");                          // is the row empty?
+    emitter.instruction(&format!("je {generic}"));                              // fall back to object
+    emitter.instruction("mov r9, QWORD PTR [r10]");                             // class-name pointer
+    emitter.instruction("mov QWORD PTR [rbp - 80], r9");                        // publish it in the row
+    emitter.instruction("mov r9, QWORD PTR [r10 + 8]");                         // class-name length
+    emitter.instruction("mov QWORD PTR [rbp - 72], r9");                        // publish it in the row
+    emitter.instruction("jmp __rt_property_reference_guard_throw_x");           // share the TypeError construction tail
+    emit_name_row_x86_64(emitter, generic, "_unser_type_object", 6);
+}
+
 /// Emits the reference-assignment type guard for x86_64.
 fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     // -- validate that the reference target is a live typed-property cell --
@@ -351,13 +626,19 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, rdi");                                        // validate the candidate cell address
     abi::emit_call_label(emitter, "__rt_gc_candidate_live");                   // require exact allocator-owned identity
     emitter.instruction("test rax, rax");                                       // did the address name a live allocation?
-    emitter.instruction("je __rt_property_reference_store_guard_done_x");       // stack-backed references need no property guard
+    emitter.instruction("je __rt_property_reference_guard_static_x");           // a symbol or stack address may be a typed static property
     emitter.instruction(&format!("cmp BYTE PTR [rax - 8], {REFERENCE_CELL_HEAP_KIND}")); // is this an owned reference cell?
     emitter.instruction("jne __rt_property_reference_store_guard_done_x");      // ordinary allocations have no typed-property metadata
     abi::emit_load_int_immediate(emitter, "r10", PROPERTY_REFERENCE_CELL_FLAG); // materialize the property marker
     emitter.instruction("test QWORD PTR [rax - 8], r10");                       // does this cell carry a typed-property guard?
     emitter.instruction("je __rt_property_reference_store_guard_done_x");       // ordinary local references keep their fast path
+    emitter.instruction("mov rdi, rax");                                        // pass the cell
+    abi::emit_call_label(emitter, "__rt_reference_sources_resolve");            // agree with the properties that still hold it
+    abi::emit_load_int_immediate(emitter, "r10", PROPERTY_REFERENCE_CELL_FLAG);
+    emitter.instruction("test QWORD PTR [rax - 8], r10");                       // does any property still constrain it?
+    emitter.instruction("je __rt_property_reference_store_guard_done_x");       // the last source is gone
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // keep the validated property cell
+    emitter.label("__rt_property_reference_guard_source_x");
     // -- unbox the source value into a runtime tag and payload words --
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // load the boxed source value
     abi::emit_call_label(emitter, "__rt_mixed_unbox");                         // expose the source runtime tag and payload
@@ -367,6 +648,16 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     // -- dispatch on the property's declared type --
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the property cell
     emitter.instruction(&format!("mov r10, QWORD PTR [r9 + {PROPERTY_REFERENCE_TYPE_CODE}]")); // load the declared-type acceptance code
+    emitter.instruction(&format!("test r10, {PROPERTY_REF_NULLABLE}"));         // does the declared type admit null?
+    emitter.instruction("jz __rt_property_reference_guard_typed_x");            // no: check the declared type
+    emitter.instruction("cmp QWORD PTR [rbp - 32], 8");                         // is the source null?
+    emitter.instruction("je __rt_property_reference_store_guard_done_x");       // a nullable property takes null
+    emitter.label("__rt_property_reference_guard_typed_x");
+    emitter.instruction("mov r11, r10");                                        // keep the whole acceptance word
+    emitter.instruction("and r11d, 0xff");                                      // isolate the acceptance class
+    emitter.instruction(&format!("cmp r11d, {PROPERTY_REF_TYPE_OBJECT}"));      // is the property declared with a class or interface?
+    emitter.instruction("je __rt_property_reference_guard_object_x");           // check the source object's class
+    emitter.instruction("and r10d, 0xff");                                      // drop the flags for the scalar dispatch
     emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_INT}"));          // is the property declared int?
     emitter.instruction("je __rt_property_reference_guard_int_x");              // apply weak int assignment rules
     emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_STRING}"));       // is the property declared string?
@@ -380,6 +671,18 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("cmp r10, {PROPERTY_REF_TYPE_ARRAY}"));        // is the property declared array?
     emitter.instruction("je __rt_property_reference_guard_array_x");            // accept array payloads
     emitter.instruction("jmp __rt_property_reference_store_guard_done_x");      // unknown selector keeps prior semantics
+
+    emitter.label("__rt_property_reference_guard_object_x");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // pass the boxed source
+    emitter.instruction("mov rsi, r10");                                        // start from the acceptance word
+    emitter.instruction("shr rsi, 16");                                         // pass the declared class or interface id
+    emitter.instruction("xor edx, edx");                                        // assume a class target
+    emitter.instruction(&format!("test r10, {PROPERTY_REF_INTERFACE}"));        // is the target an interface?
+    emitter.instruction("setnz dl");                                            // pass the target kind
+    abi::emit_call_label(emitter, "__rt_mixed_instanceof");
+    emitter.instruction("test rax, rax");                                       // is the source an instance?
+    emitter.instruction("jz __rt_property_reference_guard_reject_x");           // anything but an instance is a TypeError
+    emitter.instruction("jmp __rt_property_reference_store_guard_done_x");      // accept the instance
 
     emitter.label("__rt_property_reference_guard_int_x");
     // -- int properties accept ints, bools, and numeric strings --
@@ -478,6 +781,13 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     // -- render the rejected source's PHP type name and raise the reference TypeError --
     emit_property_reference_name_row_x86_64(emitter);
     emitter.label("__rt_property_reference_guard_throw_x");
+    abi::emit_load_symbol_to_reg(emitter, "r9", "_reference_guard_release", 0);
+    emitter.instruction("test r9, r9");                                         // was the source handed to the guard?
+    emitter.instruction("jz __rt_property_reference_guard_message_x");          // the caller keeps its own source
+    abi::emit_store_zero_to_symbol(emitter, "_reference_guard_release", 0);
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // the refused box handed to the guard
+    abi::emit_call_label(emitter, "__rt_decref_mixed");                         // nothing below reads it again
+    emitter.label("__rt_property_reference_guard_message_x");
     emitter.instruction("mov r9, QWORD PTR [rbp - 24]");                        // reload the property cell
     emitter.instruction(&format!("mov rcx, QWORD PTR [r9 + {PROPERTY_REFERENCE_SUFFIX_PTR}]")); // load the static diagnostic suffix pointer
     emitter.instruction(&format!("mov r8, QWORD PTR [r9 + {PROPERTY_REFERENCE_SUFFIX_LEN}]")); // load the static diagnostic suffix length
@@ -490,6 +800,24 @@ fn emit_property_store_guard_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsp, rbp");                                        // release the guard frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     abi::emit_return(emitter);
+
+    emitter.label("__rt_property_reference_guard_static_x");
+    // -- look the address up in the program's typed static properties --
+    abi::emit_symbol_address(emitter, "r9", "_static_ref_guard_count");
+    emitter.instruction("mov r10, QWORD PTR [r9]");                             // load the number of typed static properties
+    abi::emit_symbol_address(emitter, "r9", "_static_ref_guard_rows");
+    emitter.label("__rt_property_reference_guard_static_loop_x");
+    emitter.instruction("test r10, r10");                                       // any row left?
+    emitter.instruction("jz __rt_property_reference_store_guard_done_x");       // ordinary references need no property guard
+    emitter.instruction("mov rax, QWORD PTR [r9]");                             // load this row's storage address
+    emitter.instruction("cmp rax, QWORD PTR [rbp - 8]");                        // is this the target?
+    emitter.instruction("je __rt_property_reference_guard_static_found_x");     // guard the write with this row
+    emitter.instruction("add r9, 48");                                          // advance to the next row
+    emitter.instruction("dec r10");                                             // count the row
+    emitter.instruction("jmp __rt_property_reference_guard_static_loop_x");     // keep looking
+    emitter.label("__rt_property_reference_guard_static_found_x");
+    emitter.instruction("mov QWORD PTR [rbp - 24], r9");                        // the row lays out its metadata like a property cell
+    emitter.instruction("jmp __rt_property_reference_guard_source_x");          // apply the shared checks
 }
 
 /// Materializes the rejected source's PHP type name row for the x86_64 guard.
@@ -526,7 +854,7 @@ fn emit_property_reference_name_row_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_property_reference_guard_name_true_x");
     emit_name_row_x86_64(emitter, "__rt_property_reference_guard_name_true_row_x", "_unser_type_true", 4);
     emit_name_row_x86_64(emitter, "__rt_property_reference_guard_name_array_x", "_unser_type_array", 5);
-    emit_name_row_x86_64(emitter, "__rt_property_reference_guard_name_object_x", "_unser_type_object", 6);
+    emit_object_name_row_x86_64(emitter, "__rt_property_reference_guard_name_object_x");
     emit_name_row_x86_64(emitter, "__rt_property_reference_guard_name_null_x", "_unser_type_null", 4);
     emit_name_row_x86_64(emitter, "__rt_property_reference_guard_name_resource_x", "_unser_type_resource", 8);
     emit_name_row_x86_64(emitter, "__rt_property_reference_guard_name_closure_x", "_sprintf_closure_class_name", 7);
@@ -926,6 +1254,7 @@ fn emit_property_numeric_x86_64(emitter: &mut Emitter) {
 pub(super) fn emit(emitter: &mut Emitter) {
     emit_property_new(emitter);
     emit_property_store_guard(emitter);
+    emit_union_coercer_lookup(emitter);
     emit_property_numeric(emitter);
 }
 

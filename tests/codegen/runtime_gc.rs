@@ -25,6 +25,8 @@ mod print_r_capture;
 mod owned_tostring;
 #[path = "runtime_gc/invoker_stringable_arguments.rs"]
 mod invoker_stringable_arguments;
+#[path = "runtime_gc/live_reference_arguments.rs"]
+mod live_reference_arguments;
 #[path = "runtime_gc/borrowed_string_reads.rs"]
 mod borrowed_string_reads;
 mod shared_property_reads;
@@ -193,6 +195,8 @@ mod fiber_transfer_owners;
 mod foreach_iterator_aggregate_owner;
 #[path = "runtime_gc/nested_property_defaults.rs"]
 mod nested_property_defaults;
+#[path = "runtime_gc/iterator_unwind.rs"]
+mod iterator_unwind;
 #[path = "runtime_gc/spread_promotion.rs"]
 mod spread_promotion;
 #[path = "runtime_gc/stack_args.rs"]

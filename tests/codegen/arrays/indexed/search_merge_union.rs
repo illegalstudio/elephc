@@ -239,3 +239,89 @@ echo run();
     assert_eq!(out.stdout, "1'y'truefalse", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Verifies `array_merge()` of lists whose element layouts differ (strings and ints, floats and
+/// strings, objects of two classes, `mixed` and ints) builds one list and leaves both inputs alone.
+#[test]
+fn test_array_merge_lists_of_different_element_types() {
+    let out = compile_and_run(
+        r#"<?php
+function m(): mixed { return "m"; }
+class A { public function n() { return "A"; } }
+class B { public function n() { return "B"; } }
+$s = ["a"];
+$i = [1];
+echo json_encode(array_merge($s, $i)), json_encode($s), json_encode($i), "\n";
+echo json_encode(array_merge([1.5], ["s"])), json_encode(array_merge([m()], [1])), "\n";
+echo json_encode(array_merge([1], [m()])), json_encode(array_merge([true], [1])), "\n";
+foreach (array_merge([new A], [new B]) as $o) { echo $o->n(); }
+echo "\n";
+$acc = [];
+for ($k = 0; $k < 3; $k++) {
+    $acc = array_merge($acc, [$k]);
+    $acc = array_merge($acc, ["s$k"]);
+}
+echo json_encode($acc), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "[\"a\",1][\"a\"][1]\n[1.5,\"s\"][\"m\",1]\n[1,\"m\"][true,1]\nAB\n[0,\"s0\",1,\"s1\",2,\"s2\"]\n"
+    );
+}
+
+/// `array_merge()` takes any number of arrays, unpacked ones included, like PHP.
+#[test]
+fn test_array_merge_any_number_of_arrays() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function show(array $a) { echo json_encode($a), ";"; }
+$a = [1, 2]; $b = ["x" => 3, 5 => 4]; $c = ["s"];
+$x = [$a, $b];
+show(array_merge());
+show(array_merge($b));
+show(array_merge($a, $b, $c));
+show(array_merge(...$x));
+show(array_merge($c, ...$x, ...[$c]));
+show(array_merge(...array_map(fn($i) => [str_repeat("z", $i)], [1, 2])));
+$f = array_merge(...);
+show($f(...$x));
+show($f($a, $c, $a));
+show(call_user_func_array('array_merge', [[1], [2], [3]]));
+$bad = [$a, 1];
+try { array_merge(...$bad); } catch (TypeError $e) { echo "refused"; }
+"#,
+    );
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"[];{"x":3,"0":4};{"0":1,"1":2,"x":3,"2":4,"3":"s"};{"0":1,"1":2,"x":3,"2":4};{"0":"s","1":1,"2":2,"x":3,"3":4,"4":"s"};["z","zz"];{"0":1,"1":2,"x":3,"2":4};[1,2,"s",1,2];[1,2,3];refused"#
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An array literal that unpacks an inline builtin result keeps every element.
+#[test]
+fn test_array_literal_unpacks_inline_builtin_results() {
+    let out = compile_and_run(
+        r#"<?php
+echo json_encode([...array_values([1, 2, 3])]);
+echo json_encode([...array_map(fn($i) => [$i], [1, 2])]);
+echo json_encode([0, ...explode(",", "a,b")]);
+"#,
+    );
+    assert_eq!(out, r#"[1,2,3][[1],[2]][0,"a","b"]"#);
+}
+
+/// `eval()` merges any number of arrays too.
+#[test]
+fn test_eval_array_merge_any_number_of_arrays() {
+    let out = compile_and_run(
+        r#"<?php
+$code = $argc > 0 ? 'echo json_encode([array_merge(), array_merge([5 => 1]), array_merge([1], [2], [3])]);
+$f = "array_merge"; echo json_encode($f(...[[1], [2], [3]]));' : '';
+eval($code);
+"#,
+    );
+    assert_eq!(out, "[[],[1],[1,2,3]][1,2,3]");
+}

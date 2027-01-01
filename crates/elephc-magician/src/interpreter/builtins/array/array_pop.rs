@@ -55,7 +55,9 @@ pub(in crate::interpreter) fn eval_array_pop_shift_value_result(
         _ => return Err(EvalStatus::UnsupportedConstruct),
     };
     let key = values.array_iter_key(array, position)?;
-    values.array_get(array, key)
+    let value = values.array_get(array, key);
+    values.release(key)?;
+    value
 }
 
 /// Builds the return value plus replacement array for direct pop/shift write-back.
@@ -82,6 +84,7 @@ pub(in crate::interpreter) fn eval_array_pop_shift_replacement(
     };
     let removed_key = values.array_iter_key(array, removed_position)?;
     let removed_value = values.array_get(array, removed_key)?;
+    values.release(removed_key)?;
     let replacement = match tag {
         EVAL_TAG_ARRAY => {
             eval_array_pop_shift_indexed_replacement(array, removed_position, len, values)?
@@ -111,7 +114,11 @@ pub(in crate::interpreter) fn eval_array_pop_shift_indexed_replacement(
         let value = values.array_get(array, source_key)?;
         let target_key = values.int(target)?;
         target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+        // `array_set` borrows its operands, so every temporary is released after it.
         result = values.array_set(result, target_key, value)?;
+        for temporary in [target_key, value, source_key] {
+            values.release(temporary)?;
+        }
     }
     Ok(result)
 }
@@ -137,17 +144,19 @@ pub(in crate::interpreter) fn eval_array_pop_shift_assoc_replacement(
             continue;
         }
         let source_key = values.array_iter_key(array, position)?;
-        let target_key = if name == "array_shift" && values.type_tag(source_key)? == EVAL_TAG_INT {
+        let value = values.array_get(array, source_key)?;
+        if name == "array_shift" && values.type_tag(source_key)? == EVAL_TAG_INT {
             let key = values.int(next_int_key)?;
             next_int_key = next_int_key
                 .checked_add(1)
                 .ok_or(EvalStatus::RuntimeFatal)?;
-            key
+            result = values.array_set(result, key, value)?;
+            values.release(key)?;
         } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+            result = values.array_set(result, source_key, value)?;
+        }
+        values.release(value)?;
+        values.release(source_key)?;
     }
     Ok(result)
 }
@@ -164,7 +173,9 @@ pub(in crate::interpreter) fn eval_array_remaining_keys_are_int(
             continue;
         }
         let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
+        let tag = values.type_tag(key);
+        values.release(key)?;
+        if tag? != EVAL_TAG_INT {
             return Ok(false);
         }
     }

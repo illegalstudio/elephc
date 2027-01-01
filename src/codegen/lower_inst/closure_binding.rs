@@ -9,6 +9,8 @@
 //! - The existing runtime helper owns capture retention; only the immutable header is replaced.
 //! - Scope variants keep capture layout identical and provide their own uniform invoker metadata.
 
+use crate::codegen_support::platform::Arch;
+
 use super::*;
 
 /// Binds the selected descriptor to a receiver, preserving or replacing its visibility scope.
@@ -16,11 +18,15 @@ pub(super) fn lower_closure_bind(ctx: &mut FunctionContext<'_>, inst: &Instructi
     let descriptor = expect_operand(inst, 0)?;
     let new_this = expect_operand(inst, 1)?;
     if let Some(Immediate::ClosureBindScope(scope)) = inst.immediate {
-        return lower_scoped_bind(ctx, inst, descriptor, new_this, scope, None);
+        return lower_scoped_bind(ctx, inst, descriptor, new_this, scope, None, false);
     }
     if let Some(Immediate::ClosureBindObjectScope(_)) = inst.immediate {
         let object_scope = expect_operand(inst, 2)?;
-        return lower_scoped_bind(ctx, inst, descriptor, new_this, None, Some(object_scope));
+        return lower_scoped_bind(ctx, inst, descriptor, new_this, None, Some(object_scope), false);
+    }
+    if let Some(Immediate::ClosureCallScope(_)) = inst.immediate {
+        let object_scope = expect_operand(inst, 2)?;
+        return lower_scoped_bind(ctx, inst, descriptor, new_this, None, Some(object_scope), true);
     }
     if ctx.value_php_type(new_this)?.codegen_repr() == PhpType::Mixed {
         abi::emit_reserve_temporary_stack(ctx.emitter, 32);
@@ -42,6 +48,8 @@ pub(super) fn lower_closure_bind(ctx: &mut FunctionContext<'_>, inst: &Instructi
 }
 
 /// Selects a compatible scoped entry before the runtime binder allocates the result owner.
+/// `keep_unmatched` is `Closure::call()`'s rule: a callable or class without a scoped entry
+/// (no `$this` capture, an internal class, a method closure) runs with the scope it has.
 fn lower_scoped_bind(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -49,6 +57,7 @@ fn lower_scoped_bind(
     new_this: ValueId,
     scope: Option<u32>,
     object_scope: Option<ValueId>,
+    keep_unmatched: bool,
 ) -> Result<()> {
     let variants = ctx.module.closure_scope_variants.iter()
         .filter(|variant| object_scope.is_some() || variant.scope_class_id == scope)
@@ -102,9 +111,15 @@ fn lower_scoped_bind(
         }
         ctx.emitter.label(&next_scope);
     }
-    // -- an incompatible capture layout must not silently keep the wrong lexical scope --
-    abi::emit_release_temporary_stack(ctx.emitter, 64);
-    exceptions::emit_error(ctx, "Native closure binding cannot apply the requested scope to this callable");
+    if keep_unmatched {
+        // -- a zero header keeps the descriptor's own entry metadata --
+        abi::emit_load_int_immediate(ctx.emitter, result, 0);
+        abi::emit_jump(ctx.emitter, &selected);
+    } else {
+        // -- an incompatible capture layout must not silently keep the wrong lexical scope --
+        abi::emit_release_temporary_stack(ctx.emitter, 64);
+        exceptions::emit_error(ctx, "Native closure binding cannot apply the requested scope to this callable");
+    }
     for (_, _, header, matched) in &headers {
         ctx.emitter.label(matched);
         abi::emit_symbol_address(ctx.emitter, result, header);
@@ -117,10 +132,23 @@ fn lower_scoped_bind(
     abi::emit_call_label(ctx.emitter, "__rt_closure_bind");
     // -- retain the runtime helper's capture owners and replace only immutable entry metadata --
     abi::emit_load_temporary_stack_slot(ctx.emitter, candidate, 32);
+    let keep = ctx.next_label("closure_scope_keep");
+    if keep_unmatched {
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("cbz {candidate}, {keep}"));   // no scoped entry: keep the bound descriptor's own header
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction(&format!("test {candidate}, {candidate}"));// was a scoped entry selected?
+                ctx.emitter.instruction(&format!("jz {keep}"));                 // no: keep the bound descriptor's own header
+            }
+        }
+    }
     for offset in (0..callable_descriptor::CALLABLE_DESC_STATIC_SIZE).step_by(8) {
         abi::emit_load_from_address(ctx.emitter, entry, candidate, offset);
         abi::emit_store_to_address(ctx.emitter, entry, result, offset);
     }
+    ctx.emitter.label(&keep);
     abi::emit_release_temporary_stack(ctx.emitter, 64);
     store_if_result(ctx, inst)
 }

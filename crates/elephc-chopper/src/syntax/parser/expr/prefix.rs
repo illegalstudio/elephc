@@ -946,13 +946,20 @@ fn take_reference_marker(tokens: &[SpannedToken], pos: &mut usize) -> Option<Spa
 
 /// Wraps a parsed element in `ExprKind::Reference` when the `&` marker preceded it.
 ///
-/// Only a variable is materialized today: lowering makes the new hash entry a managed reference
-/// cell and rebinds that local to it, which cannot express an arbitrary lvalue without a
-/// dedicated storage-replacement primitive.
+/// A variable, or a property of a variable or of `$this`, is materialized: lowering makes the new
+/// hash entry share that place's managed reference cell. Other lvalues have no such cell.
 fn wrap_reference_element(span: Option<Span>, expr: Expr) -> Result<Expr, CompileError> {
     let Some(marker) = span else {
         return Ok(expr);
     };
+    if let ExprKind::PropertyAccess { object, .. } = &expr.kind {
+        if matches!(object.kind, ExprKind::Variable(_) | ExprKind::This) {
+            return Ok(Expr::new(
+                ExprKind::Reference(Box::new(expr.clone())),
+                marker.merge(expr.span),
+            ));
+        }
+    }
     let ExprKind::Variable(name) = &expr.kind else {
         return Err(CompileError::new(
             expr.span,

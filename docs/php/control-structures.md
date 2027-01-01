@@ -295,6 +295,9 @@ value binding are supported. If the runtime value is an `Iterator` or
 Traversable objects is rejected. Non-iterable runtime values produce a fatal
 diagnostic.
 
+A plain object, including one held in a `mixed` value, iterates its visible properties. A
+property removed with `unset()` is not visited.
+
 `foreach` also accepts any object that implements the built-in `Iterator`
 interface (`current`, `key`, `next`, `valid`, `rewind`) or the
 `IteratorAggregate` interface (`getIterator(): Traversable`):

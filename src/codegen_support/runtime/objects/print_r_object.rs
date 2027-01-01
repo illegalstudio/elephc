@@ -432,6 +432,20 @@ fn emit_print_r_object_header(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("str x0, [sp, #0]");                            // preserve the receiver through header writes
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
+    emitter.instruction("mov x1, #8");                                          // view 8 is the whole header line
+    emitter.instruction("mov x2, #-1");                                         // the view needs no scope
+    emitter.instruction("bl __rt_eval_object_view");                            // an eval() class writes its own header
+    emitter.instruction("cbz x0, __rt_pr_obj_compiled_name");                   // compiled classes use the name table
+    emitter.instruction("str x0, [sp, #8]");                                    // keep the boxed name while writing it
+    emitter.instruction("ldr x1, [x0, #8]");                                    // load the name pointer
+    emitter.instruction("ldr x2, [x0, #16]");                                   // load the name length
+    emitter.instruction("bl __rt_pr_write");                                    // write the class name
+    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the boxed name
+    emitter.instruction("bl __rt_decref_mixed");                                // release it
+    emitter.instruction("b __rt_pr_obj_headed");                                // the header is written
+    emitter.label("__rt_pr_obj_compiled_name");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
     // -- header: the class name from the shared class-id → (ptr, len) table --
     emitter.instruction("ldr x9, [x0]");                                        // load the runtime class id from the object header
     emitter.instruction("cmn x9, #2");                                          // class id -2 marks an incomplete object
@@ -480,10 +494,25 @@ fn emit_print_r_object_header(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #13");                                         // len(" Enum:string\n") = 13
     emitter.label("__rt_pr_obj_sfx_write");
     emitter.instruction("bl __rt_pr_write");                                    // write the header suffix
+    emitter.label("__rt_pr_obj_headed");
 
         }
         Arch::X86_64 => {
             emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                // preserve the receiver through header writes
+    emitter.instruction("mov rsi, 8");                                          // view 8 is the whole header line
+    emitter.instruction("mov rdx, -1");                                         // the view needs no scope
+    emitter.instruction("call __rt_eval_object_view");                          // an eval() class writes its own header
+    emitter.instruction("test rax, rax");                                       // did an eval class answer?
+    emitter.instruction("jz __rt_pr_obj_compiled_name_x86");                    // compiled classes use the name table
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // keep the boxed name while writing it
+    emitter.instruction("mov rsi, QWORD PTR [rax + 8]");                        // load the name pointer
+    emitter.instruction("mov rdx, QWORD PTR [rax + 16]");                       // load the name length
+    emitter.instruction("call __rt_pr_write");                                  // write the class name
+    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // reload the boxed name
+    emitter.instruction("call __rt_decref_mixed");                              // release it
+    emitter.instruction("jmp __rt_pr_obj_headed_x86");                          // the header is written
+    emitter.label("__rt_pr_obj_compiled_name_x86");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
     emitter.instruction("mov r9, QWORD PTR [rdi]");                             // load the runtime class id from the object header
     emitter.instruction("cmp r9, -2");                                          // class id -2 marks an incomplete object
     emitter.instruction("je __rt_pr_obj_incomplete_name_x86");                  // render the synthetic internal class name
@@ -531,6 +560,7 @@ fn emit_print_r_object_header(emitter: &mut Emitter) {
     emitter.instruction("mov edx, 13");                                         // len(" Enum:string\n") = 13
     emitter.label("__rt_pr_obj_sfx_write_x86");
     emitter.instruction("call __rt_pr_write");                                  // write the header suffix
+    emitter.label("__rt_pr_obj_headed_x86");
 
         }
     }

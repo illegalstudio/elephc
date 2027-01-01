@@ -67,12 +67,12 @@ against the measured stack floor on entry; when it is exhausted the program
 writes
 
 ```
-Fatal error: Maximum call stack size reached. Infinite recursion?
+Fatal error: Uncaught Error: Maximum call stack size of 8339456 bytes (zend.max_allowed_stack_size - zend.reserved_stack_size) reached. Infinite recursion? in app.php:3
 ```
 
-to stderr and exits with status 255 — the same class of controlled diagnostic
-PHP 8.3+ produces for runaway recursion, and the same exit status PHP uses for
-an uncaught fatal error.
+with its stack trace, where `display_errors` sends fatal errors, and exits with
+status 255. The text and the status are those of PHP 8.3+. PHP throws that `Error`,
+so a program can catch it; elephc ends the program after the shutdown functions.
 
 The floor comes from `getrlimit(RLIMIT_STACK)` minus a small reserve, so the
 usable depth follows the process stack limit: roughly 50 000 frames of a small
@@ -249,6 +249,10 @@ single step, returning its result:
 $add = $a->reader();              // reusing Box from above (returns $this->value)
 echo $add->call($b);              // 99 — bound to $b for this one call
 ```
+
+`call()`, `bind()` and `bindTo()` accept closures with `use (...)` variables and closures that
+never mention `$this`; the rebound copy owns its own captures. A `static` closure bound to an
+object is copied, where PHP warns and returns `null`.
 
 A closure defined outside any class may also reference `$this` and be bound
 later — the canonical "scope-stealing" accessor:
@@ -463,10 +467,12 @@ function visits() {
 echo visits(), visits(), visits(); // 123
 ```
 
-A static that its function uses as a reference is stored as a boxed `mixed` value. These uses
-are rejected at compile time:
+A static that its function uses as a reference is stored as a boxed `mixed` value. Passing a
+static to a function's `int &$x`, `float &$x`, `string &$x` or `bool &$x` parameter does not by
+itself make it one: the callee writes the static in place. These uses are rejected at compile time:
 
-- passing it to a by-reference parameter with a raw scalar type such as `int &$x` or `?int &$x`
+- passing a static that is stored boxed to a by-reference parameter with a raw scalar type, and
+  any static to a `?int &$x` parameter
   (see [Pass by reference](#pass-by-reference));
 - rebinding its name to raw typed storage (`$n = &$object->typedProperty`, or to a typed
   by-reference parameter); use another name for that reference;
@@ -532,29 +538,43 @@ $box = new Box(new Value(1));
 echo $box->value->number; // 9
 ```
 
-elephc lowers the call as `$temporary = $box->value; replace($temporary); $box->value = $temporary;`
-through a hidden reference cell, so the callee's replacement is visible on the property
-exactly as PHP's shared reference is. The same rewrite accepts scalar, string, array,
-`mixed`, union, and nullable properties, static properties, static methods, and free
-functions.
+When the property and the parameter declare the same type, or the parameter is `mixed` or
+untyped, the parameter is bound to the property's own storage, as in PHP: the callee's writes show
+on the property while the call is still running. This covers functions, methods, constructors and
+closures; `mixed`, `int`, `float`, `string`, `bool` and `array` properties, their nullable forms,
+object properties bound to their own class or interface, unions of several types, and static
+properties. A write through a typed property's reference is converted or refused as PHP does,
+following the writing file's `strict_types`, and the `TypeError` is raised at the write itself:
 
-A property reference whose declared type has a single raw storage shape (`int`, `float`,
-`bool`, `false`, `string`, or `array<T>`) also carries the property's declared type into the
-callee's hidden cell. When the callee writes a wider runtime value that the property cannot
-accept — for example `function w(int &$x, mixed $v) { $x = $v; }` called with an arbitrary
-string — the write raises PHP's reference-form `TypeError` before coercion
-(`Cannot assign string to reference held by property C::$n of type int`). Valid weak property
-writes (numeric strings, bools, and in-range floats) still convert normally. The write-back
-itself remains copy-in/copy-out for object, `mixed`, union (including bare `array`), and
-nullable properties.
+```php
+<?php
+class Counter { public int $n = 0; }
+function fill(mixed &$value): void {
+    try { $value = "nope"; } catch (TypeError $e) { echo "refused\n"; }
+    $value = "41";
+}
+
+$c = new Counter();
+fill($c->n);
+var_dump($c->n); // int(41)
+```
+
+A typed property bound to a `mixed` parameter is stored boxed, which makes reading and writing it
+slower. Where the same property is also passed to an `int &` (or other typed) parameter or
+returned by reference, those parameters and returns take the boxed shape too.
+
+In the remaining cases (a parameter typed differently from the property) elephc lowers the call as
+`$temporary = $box->value; replace($temporary); $box->value = $temporary;` through a hidden
+reference cell. The property gets the callee's value when the call returns, but reading it
+during the call still gives the value from before.
 
 The same property places also bind to by-reference **variadics**, including array
 properties: the variadic collector transports the boxed container, and the write-back
 repacks the mutated payload into the declared property slot. Properties whose declared type
 needs a runtime type dispatch the rewrite does not implement (`iterable`, pointers, buffers)
 still report `must be passed a variable`. The write-back runs after the call
-returns; if the callee throws after mutating the reference, the property keeps its previous
-value (PHP would already have applied the mutation).
+returns; with a copy, a callee that throws after mutating the reference leaves the property
+with its previous value (PHP would already have applied the mutation).
 
 A local passed to a **nullable typed** by-reference parameter (`?array &$items`,
 `?Item &$item`, `?float &$f`) takes the parameter's boxed storage, like PHP: the callee may
@@ -584,10 +604,11 @@ local bound to a by-reference union of `null`, arrays and objects is checked aga
 union when the callee starts, after every argument was evaluated, and anything else raises
 `TypeError` like PHP.
 
+A `global` variable passed from a function to an `array`, `mixed`, union or class-typed
+by-reference parameter is bound to the global itself, as in PHP.
+
 Known gaps against PHP for these nullable by-reference parameters:
 
-- A `global` variable passed by reference to an `array`, `mixed` or nullable parameter does
-  not receive the callee's write: the variable keeps its previous value.
 - A `?Item` property passed to `?Item &$item` is rejected at compile time with the same
   message. An `array`-typed property given `null` raises PHP's `TypeError`, as in PHP.
 - Passing the same property twice to two by-reference parameters (`f($box->n, $box->n)`)

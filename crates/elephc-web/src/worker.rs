@@ -557,6 +557,10 @@ fn serve_inner<const APPLICATION: bool>(source: ListenSource, handler: extern "C
                     // separate captures.
                     let status = request_state::take_status();
                     probe_route::profile_request_end(status);
+                    // This worker's heap cannot be reused: answer, then recycle.
+                    if request_state::memory_exhausted() {
+                        let _ = request_recycle.send(true);
+                    }
                     // Recorded while the route is still stamped, so the probe
                     // charges it without a lookup. The wall time runs from the
                     // request head to the handler's return: what this server
@@ -739,7 +743,9 @@ fn run_handler(handler: extern "C" fn()) -> Vec<u8> {
     if secs > 0 {
         unsafe { libc::alarm(secs); }
     }
+    crate::request_env::capture();
     handler();
+    crate::request_env::restore();
     if secs > 0 {
         unsafe { libc::alarm(0); }
     }

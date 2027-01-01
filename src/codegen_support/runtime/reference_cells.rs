@@ -24,6 +24,14 @@ mod property_payload;
 mod canonical;
 mod parameter_bindings;
 mod argument_pins;
+mod constraint_store;
+mod type_sources;
+pub(crate) use type_sources::{
+    REFERENCE_SOURCE_AND, REFERENCE_SOURCE_CONFLICT, REFERENCE_WIDEN_AGAINST, REFERENCE_WIDEN_HELD,
+    REFERENCE_WIDEN_PREFIX,
+};
+#[cfg(test)]
+pub(crate) use constraint_store::emit_passthrough_fixture as emit_constraint_store_fixture;
 mod validation_pins;
 mod validation_coercion;
 mod validation_ops;
@@ -73,6 +81,8 @@ pub(super) fn emit_reference_cells(emitter: &mut Emitter, native_validation: boo
     validation_pins::emit(emitter);
     argument_pins::emit(emitter);
     validation_coercion::emit(emitter);
+    constraint_store::emit(emitter);
+    type_sources::emit(emitter);
     validation_ops::emit(emitter);
     property_unset::emit_property_unset(emitter, native_validation);
     emit_owner_lookup(emitter);
@@ -204,6 +214,7 @@ fn emit_clone(emitter: &mut Emitter) {
     emitter.blank();
     emitter.label_global("__rt_reference_cell_clone");
     abi::emit_branch_if_int_result_zero(emitter, "__rt_reference_cell_clone_done");
+    emit_share_symbol_cell_branch(emitter);
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("ldr w9, [x0, #-12]");                          // distinguish a physical singleton cell from a live PHP reference
@@ -239,7 +250,7 @@ fn emit_clone(emitter: &mut Emitter) {
         }
     }
     abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), 24);
-    abi::emit_call_label(emitter, "__rt_reference_cell_new");
+    super::property_ref_cells::emit_cell_allocation_like(emitter, 8, "__rt_reference_cell_clone");
     abi::store_at_offset(emitter, result, 16);
     abi::load_at_offset(emitter, scratch, 8);
     let word = abi::tertiary_scratch_reg(emitter);
@@ -247,6 +258,31 @@ fn emit_clone(emitter: &mut Emitter) {
         abi::emit_load_from_address(emitter, word, scratch, offset);
         abi::emit_store_to_address(emitter, word, result, offset);
     }
+    // A separated boxed typed cell is a new value no property holds yet, as in PHP: it keeps the
+    // typed layout with no type, and an object clone records its own property.
+    let listed = "__rt_reference_cell_clone_words_copied";
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x11, [x10, #-8]");                         // header of the source cell
+            emitter.instruction(&format!("tst x11, #{}", super::property_ref_cells::PROPERTY_REFERENCE_CELL_FLAG)); // is it typed?
+            emitter.instruction(&format!("b.eq {listed}"));                     // other cells have no type to drop
+            emitter.instruction("ubfx x11, x11, #8, #7");                       // payload tag
+            emitter.instruction("cmp x11, #7");                                 // boxed payload?
+            emitter.instruction(&format!("b.ne {listed}"));                     // raw typed cells keep their guard
+            emitter.instruction("str xzr, [x0, #32]");                          // no declared type constrains the copy
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov r11, QWORD PTR [r10 - 8]");                // header of the source cell
+            emitter.instruction(&format!("test r11, {}", super::property_ref_cells::PROPERTY_REFERENCE_CELL_FLAG)); // is it typed?
+            emitter.instruction(&format!("jz {listed}"));                       // other cells have no type to drop
+            emitter.instruction("shr r11, 8");                                  // position the payload tag
+            emitter.instruction("and r11d, 127");                               // isolate it
+            emitter.instruction("cmp r11d, 7");                                 // boxed payload?
+            emitter.instruction(&format!("jne {listed}"));                      // raw typed cells keep their guard
+            emitter.instruction("mov QWORD PTR [rax + 32], 0");                 // no declared type constrains the copy
+        }
+    }
+    emitter.label(listed);
     abi::emit_load_from_address(emitter, result, result, 0);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_reference_cell_clone_finish");
     abi::emit_load_int_immediate(emitter, scratch, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
@@ -286,6 +322,47 @@ fn emit_clone(emitter: &mut Emitter) {
     abi::emit_return(emitter);
     emitter.label("__rt_reference_cell_clone_shared");
     abi::emit_jump(emitter, "__rt_incref");
+}
+
+/// Shares a cell that lives outside the heap. A boxed global or static symbol has no owner
+/// count, so it always stays the reference every copy of the container points at.
+fn emit_share_symbol_cell_branch(emitter: &mut Emitter) {
+    let (cell, scratch) = match emitter.target.arch {
+        Arch::AArch64 => ("x0", ["x9", "x10"]),
+        Arch::X86_64 => ("rax", ["r10", "r11"]),
+    };
+    emit_branch_if_symbol_cell(emitter, cell, scratch, "__rt_reference_cell_clone_shared");
+}
+
+/// Branches to `label` when the reference cell in `cell` lies outside the managed heap, where no
+/// owner count precedes it. `scratch` names two registers the check may clobber.
+pub(crate) fn emit_branch_if_symbol_cell(
+    emitter: &mut Emitter,
+    cell: &str,
+    scratch: [&str; 2],
+    label: &str,
+) {
+    let [start, end] = scratch;
+    abi::emit_symbol_address(emitter, start, "_heap_buf");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("cmp {cell}, {start}"));               // is the cell below the managed heap?
+            emitter.instruction(&format!("b.lo {label}"));                      // symbol storage has no owner count
+            abi::emit_symbol_address(emitter, end, "_heap_off");
+            emitter.instruction(&format!("ldr {end}, [{end}]"));                // load the used heap size
+            emitter.instruction(&format!("add {end}, {start}, {end}"));         // compute the end of the managed heap
+            emitter.instruction(&format!("cmp {cell}, {end}"));                 // is the cell past the managed heap?
+            emitter.instruction(&format!("b.hs {label}"));                      // symbol storage has no owner count
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("cmp {cell}, {start}"));               // is the cell below the managed heap?
+            emitter.instruction(&format!("jb {label}"));                        // symbol storage has no owner count
+            abi::emit_symbol_address(emitter, end, "_heap_off");
+            emitter.instruction(&format!("add {start}, QWORD PTR [{end}]"));    // compute the end of the managed heap
+            emitter.instruction(&format!("cmp {cell}, {start}"));               // is the cell past the managed heap?
+            emitter.instruction(&format!("jae {label}"));                       // symbol storage has no owner count
+        }
+    }
 }
 
 /// Separates ordinary Mixed zvals while preserving an independently shared PHP reference wrapper.

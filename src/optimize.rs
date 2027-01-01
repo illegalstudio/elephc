@@ -37,6 +37,7 @@ pub mod reachability;
 
 use binding_decisions::{with_local_binding_decision_spans, with_mixed_storage_locals};
 use control::*;
+pub(crate) use control::expr_has_side_effects;
 use effect_analysis::{
     collect_instance_dispatch_metadata, compute_program_callable_effects, method_effect_key,
     FunctionEffectLookup,
@@ -332,6 +333,19 @@ fn same_array_literal_fact(left: &Expr, right: &Expr) -> bool {
 /// Maps local names to propagated facts during constant propagation.
 type ConstantEnv = HashMap<String, PropagatedValue>;
 
+/// Returns whether a user class binds a typed property through a boxed cell, the layout the
+/// checker selects when an `R:` can share it with an array entry.
+fn has_boxed_reference_property(classes: &HashMap<String, crate::types::ClassInfo>) -> bool {
+    classes.values().filter(|class| !class.is_internal).any(|class| {
+        class.reference_properties.iter().any(|property| {
+            class.visible_property(property).is_some_and(|(_, (_, ty))| {
+                matches!(ty, crate::types::PhpType::Union(members) if members.len() == 1
+                    || members[1..].contains(&crate::types::PhpType::Void))
+            })
+        })
+    })
+}
+
 /// Owns one conservative whole-program callable-effect analysis for all
 /// post-typecheck AST passes. Reusing the summary is sound because these
 /// passes only remove or simplify behavior, so the pre-pass effect summary is
@@ -344,6 +358,8 @@ pub struct PostTypecheckOptimizer {
     /// call that can reject a `mixed` argument stays `may_throw`. `None` (the AST-only
     /// constructor) keeps whatever set the caller installed.
     scalar_guard_arg_sites: Option<HashSet<Span>>,
+    /// An array entry can alias a typed property's boxed cell (`R:` in `unserialize()` data).
+    typed_shared_cells: bool,
 }
 
 impl PostTypecheckOptimizer {
@@ -397,6 +413,8 @@ impl PostTypecheckOptimizer {
                     by_ref_signatures: collect_by_ref_signatures(program),
                     exception_flow,
                     scalar_guard_arg_sites: scalar_guard_arg_sites.clone(),
+                    typed_shared_cells: type_metadata
+                        .is_some_and(|(_, classes, _)| has_boxed_reference_property(classes)),
                 }
             })
         })
@@ -441,6 +459,7 @@ impl PostTypecheckOptimizer {
         buffer_read_sites: HashSet<Span>,
     ) -> Program {
         reset_reference_volatile();
+        set_typed_shared_cells(self.typed_shared_cells);
         // Request superglobals are writable from any scope under `--web`, so they
         // can never carry propagated facts.
         for name in crate::superglobals::SUPERGLOBALS {

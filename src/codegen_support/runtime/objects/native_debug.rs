@@ -89,8 +89,9 @@ pub(crate) fn emit_native_debug(emitter: &mut Emitter) {
     abi::load_at_offset(emitter, result, MODE);
     abi::emit_branch_if_int_result_nonzero(emitter, "__rt_native_debug_print_r");
 
-    load_argument(emitter, 0, HASH);
-    abi::emit_call_label(emitter, "__rt_hash_count");
+    load_argument(emitter, 0, PROJECTION);
+    load_argument(emitter, 1, HASH);
+    abi::emit_call_label(emitter, "__rt_vd_view_begin");
     abi::emit_reg_move(emitter, abi::int_arg_reg_name(emitter.target, 1), result);
     load_argument(emitter, 0, RECEIVER);
     abi::emit_store_zero_to_symbol(emitter, "_vd_indent", 0);
@@ -165,6 +166,8 @@ fn emit_lookup_hook(emitter: &mut Emitter) {
     let object = abi::int_arg_reg_name(emitter.target, 0);
     let class = abi::secondary_scratch_reg(emitter);
     let result = abi::int_result_reg(emitter);
+    emit_eval_lookup(emitter);
+    load_argument(emitter, 0, RECEIVER);
     abi::emit_load_from_address(emitter, class, object, 0);
     abi::emit_load_symbol_to_reg(emitter, result, "_class_gc_desc_count", 0);
     match emitter.target.arch {
@@ -196,6 +199,28 @@ fn emit_lookup_hook(emitter: &mut Emitter) {
     emitter.label("__rt_native_debug_lookup_miss");
     abi::emit_load_int_immediate(emitter, result, 0);
     emitter.label("__rt_native_debug_lookup_done");
+}
+
+/// Routes an object of an `eval()` class to Magician's debug rows through the same guarded
+/// hook and projection pair. The name probe runs no PHP code.
+fn emit_eval_lookup(emitter: &mut Emitter) {
+    let result = abi::int_result_reg(emitter);
+    load_argument(emitter, 0, RECEIVER);
+    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 1), 0);
+    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 2), -1);
+    abi::emit_call_label(emitter, "__rt_eval_object_view");
+    abi::emit_branch_if_int_result_zero(emitter, "__rt_native_debug_lookup_compiled");
+    abi::emit_call_label(emitter, "__rt_decref_mixed");
+    abi::emit_symbol_address(emitter, result, "__rt_eval_debug_projection");
+    abi::store_at_offset(emitter, result, PROJECTION);
+    abi::load_at_offset(emitter, result, MODE);
+    abi::emit_branch_if_int_result_nonzero(emitter, "__rt_native_debug_lookup_eval_print_r");
+    abi::emit_symbol_address(emitter, result, "__rt_eval_var_dump_hook");
+    abi::emit_jump(emitter, "__rt_native_debug_lookup_done");
+    emitter.label("__rt_native_debug_lookup_eval_print_r");
+    abi::emit_symbol_address(emitter, result, "__rt_eval_print_r_hook");
+    abi::emit_jump(emitter, "__rt_native_debug_lookup_done");
+    emitter.label("__rt_native_debug_lookup_compiled");
 }
 
 /// Reloads a saved value directly into one target ABI argument register.

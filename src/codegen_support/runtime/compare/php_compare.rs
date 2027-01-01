@@ -43,7 +43,8 @@ use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 /// `rcx`/`r8`/`r9` — and the result is `-1`, `0` or `1` in `x0`/`rax`.
 /// `x1`/`rdx` returns 1 when the comparison encountered unordered NaN and 0 otherwise.
 /// String payloads stay borrowed: the helper never releases or persists them.
-pub fn emit_php_compare(emitter: &mut Emitter) {
+pub fn emit_php_compare(emitter: &mut Emitter, eval_bridge: bool) {
+    super::object_string::emit_object_string_compare(emitter, eval_bridge);
     if emitter.target.arch == Arch::X86_64 {
         emit_php_truthy_x86_64(emitter);
         emit_php_compare_x86_64(emitter);
@@ -115,6 +116,21 @@ fn emit_php_compare_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: php_compare ---");
     emitter.label_global("__rt_php_compare");
+    emitter.instruction("cmp x0, #6");                                          // is the left operand an object?
+    emitter.instruction("b.ne __rt_pcmp_entry_right");                          // check for an object on the right
+    emitter.instruction("cmp x3, #1");                                          // is the other operand a string?
+    emitter.instruction("b.eq __rt_pcmp_entry_object_string");                  // a Stringable object may compare as a string
+    emitter.label("__rt_pcmp_entry_right");
+    emitter.instruction("cmp x3, #6");                                          // is the right operand an object?
+    emitter.instruction("b.ne __rt_pcmp_entry_values");                         // no object-to-string pair
+    emitter.instruction("cmp x0, #1");                                          // is the other operand a string?
+    emitter.instruction("b.ne __rt_pcmp_entry_values");                         // no object-to-string pair
+    emitter.label("__rt_pcmp_entry_object_string");
+    // Mach-O only branches conditionally to assembler-local labels.
+    emitter.instruction("b __rt_pcmp_object_string");                           // order the object and the string
+    emitter.label("__rt_pcmp_entry_values");
+    emitter.instruction("b __rt_php_compare_values");                           // compare the operands the ordinary way
+    emitter.label_global("__rt_php_compare_values");
 
     emitter.instruction("sub sp, sp, #128");                                    // allocate the ordering-comparison frame
     emitter.instruction("stp x29, x30, [sp, #112]");                            // save frame pointer and return address
@@ -452,6 +468,16 @@ fn emit_php_compare_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: php_compare ---");
     emitter.label_global("__rt_php_compare");
+    emitter.instruction("cmp rdi, 6");                                          // is the left operand an object?
+    emitter.instruction("jne __rt_pcmp_entry_right");                           // check for an object on the right
+    emitter.instruction("cmp rcx, 1");                                          // is the other operand a string?
+    emitter.instruction("je __rt_pcmp_object_string");                          // a Stringable object may compare as a string
+    emitter.label("__rt_pcmp_entry_right");
+    emitter.instruction("cmp rcx, 6");                                          // is the right operand an object?
+    emitter.instruction("jne __rt_php_compare_values");                         // no object-to-string pair
+    emitter.instruction("cmp rdi, 1");                                          // is the other operand a string?
+    emitter.instruction("je __rt_pcmp_object_string");                          // a Stringable object may compare as a string
+    emitter.label_global("__rt_php_compare_values");
 
     emitter.instruction("push rbp");                                            // save the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the comparison frame pointer
@@ -749,14 +775,14 @@ mod tests {
     #[test]
     fn php_compare_returns_unordered_flag_on_both_targets() {
         let mut aarch64 = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
-        emit_php_compare(&mut aarch64);
+        emit_php_compare(&mut aarch64, false);
         let aarch64 = aarch64.output();
         assert!(aarch64.contains("str xzr, [sp, #104]"), "{aarch64}");
         assert!(aarch64.contains("b.vs __rt_pcmp_unordered"), "{aarch64}");
         assert!(aarch64.contains("ldr x1, [sp, #104]"), "{aarch64}");
 
         let mut x86_64 = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
-        emit_php_compare(&mut x86_64);
+        emit_php_compare(&mut x86_64, false);
         let x86_64 = x86_64.output();
         assert!(x86_64.contains("mov QWORD PTR [rbp - 112], 0"), "{x86_64}");
         assert!(x86_64.contains("jp __rt_pcmp_unordered"), "{x86_64}");
@@ -767,7 +793,7 @@ mod tests {
     #[test]
     fn php_compare_number_string_unordered_is_always_positive_on_both_targets() {
         let mut aarch64 = Emitter::new(Target::new(Platform::MacOS, Arch::AArch64));
-        emit_php_compare(&mut aarch64);
+        emit_php_compare(&mut aarch64, false);
         let aarch64 = aarch64.output();
         assert!(
             aarch64.contains(
@@ -783,7 +809,7 @@ mod tests {
         );
 
         let mut x86_64 = Emitter::new(Target::new(Platform::Linux, Arch::X86_64));
-        emit_php_compare(&mut x86_64);
+        emit_php_compare(&mut x86_64, false);
         let x86_64 = x86_64.output();
         assert!(
             x86_64.contains(

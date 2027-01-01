@@ -180,7 +180,7 @@ pub(in crate::syntax::parser::stmt) fn try_parse_postfix_assignment(
         (hoisted.stabilize_array_base(lhs_expr), rhs)
     } else {
         let rhs = if matches!(op, AssignmentOperator::Compound(_))
-            && compound_rhs_can_disturb_index(&lhs_expr, &rhs)
+            && compound_rhs_must_settle_first(&lhs_expr, &rhs)
         {
             hoisted.stabilize_unconditionally(rhs)
         } else {
@@ -261,27 +261,20 @@ pub(in crate::syntax::parser::stmt) fn try_parse_postfix_assignment(
     Ok(Some(hoisted.finish_if_used(stmt, span)))
 }
 
-/// True when `target` writes an element at a plain-VARIABLE index and `rhs` can reassign
-/// that variable before the write lands.
+/// True when a compound write to a property or an element must evaluate `rhs` before the read.
 ///
-/// A replay-safe right-hand side has no effects at all, so it can disturb nothing — which is
-/// what keeps `$counts[$k]++` and `$sums[$k] += $n` on the existing path, emitting no temporary.
-/// Every other right-hand side is settled first.
-///
-/// The gate used to also require the right-hand side to MENTION the index by name, which was
-/// unsound: `$c[$k] += (function() use (&$k) { $k = 1; return 1; })();` answered `10,11` where
-/// PHP answers `10,21`, because the mention sits in a closure the call expression does not scan.
-/// Widening it costs a temporary on shapes like `$sums[$k] += f()` and costs no correctness:
-/// PHP evaluates a compound assignment's right-hand side BEFORE reading the element, so settling
-/// it early is what the language does anyway.
-fn compound_rhs_can_disturb_index(target: &Expr, rhs: &Expr) -> bool {
-    let ExprKind::ArrayAccess { index, .. } = &target.kind else {
-        return false;
-    };
-    if !matches!(index.kind, ExprKind::Variable(_)) {
-        return false;
-    }
-    !can_replay_assignment_target(rhs)
+/// The desugar embeds the read inside the stored value, left of `rhs`, but PHP runs a compound
+/// assignment's right-hand side BEFORE reading the target. A right-hand side with effects can
+/// rewrite the target (`$this->log .= $this->f()` keeps what `f()` appended) or a plain-variable
+/// index (`$c[$k] += ($k = 1)`), so it is settled into a temporary first. A replay-safe one has
+/// no effect to order, which keeps `$counts[$k]++` and `$sums[$k] += $n` without a temporary.
+fn compound_rhs_must_settle_first(target: &Expr, rhs: &Expr) -> bool {
+    matches!(
+        target.kind,
+        ExprKind::ArrayAccess { .. }
+            | ExprKind::PropertyAccess { .. }
+            | ExprKind::DynamicPropertyAccess { .. }
+    ) && !can_replay_assignment_target(rhs)
 }
 
 /// Lowers an append through a nested array target (`$a[0][] = $value`) into a
@@ -610,7 +603,7 @@ pub(in crate::syntax::parser::stmt) fn try_parse_scoped_property_assignment(
     let mut hoisted = EffectfulTargetLowerer::new(span);
     let (lhs_expr, rhs) = if matches!(op, AssignmentOperator::Compound(_)) {
         let rhs = if matches!(lhs_expr.kind, ExprKind::StaticPropertyAccess { .. })
-            || compound_rhs_can_disturb_index(&lhs_expr, &rhs)
+            || compound_rhs_must_settle_first(&lhs_expr, &rhs)
         {
             // Bare static reads also follow the RHS, including hooks and exceptions.
             hoisted.stabilize_unconditionally(rhs)
@@ -1046,6 +1039,31 @@ fn lower_postfix_reference_assignment(
             ));
         }
     }
+    // `$object->property[$key] = &$value` writes the entry through a hidden alias of the
+    // property, which the ordinary array-element rewrite below can then handle.
+    if let ExprKind::ArrayAccess { array, index } = &target.kind {
+        if let ExprKind::PropertyAccess { object, .. } = &array.kind {
+            if reference_target_object_is_stable(object) {
+                let temp = crate::syntax::names::generated_local_name(&format!(
+                    "__elephc_ref_container_{}_{}",
+                    span.line, span.col
+                ));
+                let bind = Stmt::new(
+                    StmtKind::RefAssign { target: temp.clone(), source: array.as_ref().clone() },
+                    span,
+                );
+                let element = Expr::new(
+                    ExprKind::ArrayAccess {
+                        array: Box::new(Expr::new(ExprKind::Variable(temp), array.span)),
+                        index: index.clone(),
+                    },
+                    target.span,
+                );
+                let store = lower_postfix_reference_assignment(element, source, span)?;
+                return Ok(Stmt::new(StmtKind::Synthetic(vec![bind, store]), span));
+            }
+        }
+    }
     if let Some(message) = unsupported_reference_assignment_target(&target) {
         return Err(CompileError::new(span, message));
     }
@@ -1063,12 +1081,28 @@ fn lower_postfix_reference_assignment(
             ));
         }
     }
-    if !matches!(source.kind, ExprKind::Variable(_)) {
+    // `$array[$key] = &$object->property` binds a hidden local to the property first, so the
+    // entry below shares the property's cell.
+    let property_source = match &source.kind {
+        ExprKind::PropertyAccess { object, .. } => reference_target_object_is_stable(object),
+        _ => false,
+    };
+    if !property_source && !matches!(source.kind, ExprKind::Variable(_)) {
         return Err(CompileError::new(
             source.span,
             "Reference assignment source must be a variable",
         ));
     }
+    let (bind, source) = if property_source {
+        let temp = crate::syntax::names::generated_local_name(&format!(
+            "__elephc_ref_element_{}_{}",
+            span.line, span.col
+        ));
+        let bind = Stmt::new(StmtKind::RefAssign { target: temp.clone(), source: source.clone() }, span);
+        (Some(bind), Expr::new(ExprKind::Variable(temp), source.span))
+    } else {
+        (None, source)
+    };
     // `unsupported_reference_assignment_target` accepts exactly this shape; keep the
     // fallback for a future target variant instead of panicking.
     let ExprKind::ArrayAccess { array, index } = target.kind else {
@@ -1092,7 +1126,11 @@ fn lower_postfix_reference_assignment(
         index: *index,
         value: reference,
     };
-    Ok(Stmt::new(store, span))
+    let store = Stmt::new(store, span);
+    Ok(match bind {
+        Some(bind) => Stmt::new(StmtKind::Synthetic(vec![bind, store]), span),
+        None => store,
+    })
 }
 
 /// Returns whether a property-reference target's receiver names storage that outlives the
@@ -1269,7 +1307,7 @@ fn lower_computed_property_element_update(
     lowerer.scoped = true;
     let target = lowerer.stabilize_array_base(target);
     let rhs = if matches!(op, AssignmentOperator::Compound(_))
-        && compound_rhs_can_disturb_index(&target, &rhs)
+        && compound_rhs_must_settle_first(&target, &rhs)
     { lowerer.stabilize_unconditionally(rhs) } else { rhs };
     // This writer lowers one shared key after receiver handoff. A user variable must
     // remain live until then, since a temporary parent's destructor can change it.

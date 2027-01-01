@@ -232,9 +232,8 @@ impl Checker {
                 for entry in entries {
                     let next = match entry {
                         ArrayEntry::Spread(source) => {
-                            // The entry contains an ExprKind::Spread node. Its inference already
-                            // returns the source's element type, including nested array elements.
-                            self.infer_type(source, env)?
+                            // The entry contains an ExprKind::Spread node.
+                            self.infer_literal_spread_element_type(source, env)?
                         }
                         ArrayEntry::Keyed(key, value) => {
                             self.infer_type(key, env)?;
@@ -323,7 +322,7 @@ impl Checker {
                     has_hash_spread = matches!(
                         source_ty.as_ref().map(|ty| ty.codegen_repr()),
                         Ok(PhpType::AssocArray { .. } | PhpType::Mixed)
-                    );
+                    ) || matches!(&source_ty, Ok(ty) if self.spread_source_is_traversable(ty));
                     scanned_sources.push(source_ty);
                     if has_hash_spread {
                         break;

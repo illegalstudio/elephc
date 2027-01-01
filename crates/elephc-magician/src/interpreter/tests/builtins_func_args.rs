@@ -79,15 +79,19 @@ return 1;"#,
     assert_eq!(values.get(result), FakeValue::Int(1));
 }
 
-/// Verifies eval permits literal `call_user_func*` forms but rejects truly dynamic callbacks.
+/// Verifies eval permits literal `call_user_func*` forms, on one line or several, but rejects
+/// truly dynamic callbacks.
 #[test]
 fn execute_program_func_args_match_literal_and_dynamic_callback_rules() {
     let program = parse_fragment(
         br#"function probe_dynamic_args() {
-    echo call_user_func("func_num_args") . "|";
+    echo call_user_func(
+        "func_num_args") . "|";
     echo implode(",", call_user_func("func_get_args")) . "|";
     echo call_user_func("func_get_arg", 0) . "|";
-    echo call_user_func_array("FUNC_NUM_ARGS", []) . "|";
+    echo call_user_func_array(
+        "FUNC_NUM_ARGS",
+        []) . "|";
     echo call_user_func_array("func_get_arg", ["position" => 0]) . "|";
     try {
         $callback = func_num_args(...);

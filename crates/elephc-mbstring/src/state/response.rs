@@ -9,12 +9,21 @@
 //! - Header validation precedes metadata changes; the first nonempty terminal write commits headers.
 //! - Default MIME and charset preserve empty values and reject NUL or line breaks.
 
+use elephc_builtin_contract::mbstring_abi::ini::core::response_default_is_valid;
+
+use super::IniString;
+
+/// PHP's refusal of a header edited after the headers were sent.
+pub(crate) const HEADERS_SENT: &str = "Cannot modify header information - headers already sent";
+
 /// Request-local response metadata, independent of output converter activation and decoder state.
 #[derive(Clone)]
 pub struct Response {
     pub(crate) mimetype: Option<Vec<u8>>,
-    pub(crate) default_mimetype: Vec<u8>,
-    default_charset: Vec<u8>,
+    /// The two defaults share the text of the INI settings they follow, so a PHP-sized value
+    /// is never held twice.
+    pub(crate) default_mimetype: IniString,
+    default_charset: IniString,
     pub(crate) send_default_content_type: bool,
     sent: bool,
 }
@@ -22,7 +31,8 @@ pub struct Response {
 impl Default for Response {
     /// Creates PHP's initial response before any explicit header or terminal output.
     fn default() -> Self {
-        Self { mimetype: None, default_mimetype: b"text/html".to_vec(), default_charset: b"UTF-8".to_vec(),
+        Self { mimetype: None, default_mimetype: IniString::interned(b"text/html"),
+            default_charset: IniString::interned(b"UTF-8"),
             send_default_content_type: true, sent: false }
     }
 }
@@ -33,13 +43,19 @@ impl Response {
         Self { default_mimetype: self.default_mimetype.clone(), default_charset: self.default_charset.clone(), ..Self::default() }
     }
 
+    /// Follows a runtime change of the two header defaults, which PHP reads when it sends the head.
+    pub(crate) fn set_defaults(&mut self, [mimetype, charset]: [&IniString; 2]) {
+        self.default_mimetype = mimetype.clone();
+        self.default_charset = charset.clone();
+    }
+
     /// Applies the last raw startup override for each Core header default, preserving rejected defaults.
     pub fn with_overrides(overrides: &[(Vec<u8>, Vec<u8>)]) -> Self {
         let mut response = Self::default();
         for (name, destination) in [(b"default_mimetype".as_slice(), &mut response.default_mimetype),
             (b"default_charset".as_slice(), &mut response.default_charset)] {
             if let Some((_, value)) = overrides.iter().rev().find(|(key, _)| key == name) {
-                if !value.iter().any(|byte| matches!(byte, 0 | b'\r' | b'\n')) { *destination = value.clone(); }
+                if response_default_is_valid(value) { *destination = IniString::interned(value); }
             }
         }
         response
@@ -48,7 +64,7 @@ impl Response {
     /// Validates a header and returns its accepted wire spelling, or a nonthrowing PHP warning.
     /// None is ordinary rejection of an empty input line; callers still own header-list/status work.
     pub fn header(&mut self, line: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
-        if self.sent { return Err("Cannot modify header information - headers already sent"); }
+        if self.sent { return Err(HEADERS_SENT); }
         if line.is_empty() { return Ok(None); }
         let line = line.trim_ascii_end();
         for byte in line {
@@ -80,7 +96,7 @@ impl Response {
     pub fn commit(&mut self, length: u64) {
         if length == 0 || self.sent { return; }
         if self.send_default_content_type {
-            let mut mime = self.default_mimetype.clone();
+            let mut mime = self.default_mimetype.to_vec();
             if mime.len() >= 5 && mime[..5].eq_ignore_ascii_case(b"text/") && !self.default_charset.is_empty() {
                 mime.extend_from_slice(b"; charset=");
                 mime.extend_from_slice(&self.default_charset);
@@ -115,7 +131,7 @@ mod tests {
         assert_eq!(state.response.mimetype(), None);
         assert!(!state.response.headers_sent());
         assert!(state.response.send_default_content_type);
-        assert_eq!(state.response.default_mimetype, b"application/custom");
+        assert_eq!(&*state.response.default_mimetype, b"application/custom");
         assert_eq!(state.response.header(b"Content-Type: text/plain").unwrap(), Some(b"Content-type: text/plain;charset=ASCII".to_vec()));
     }
 }

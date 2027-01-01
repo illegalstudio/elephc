@@ -17,7 +17,7 @@ mod write_dimensions;
 pub(crate) use write_dimensions::{lower_native_dimension_write_select, may_have_native_xml_dimensions};
 pub(crate) use write_dimensions::lower_native_dimension_incdec_select_from_values;
 pub(super) mod write_select;
-pub(crate) use write_select::lower_property_write_receiver;
+pub(crate) use write_select::{lower_property_write_receiver, lower_refined_property_write_receiver};
 pub(crate) use write_select::lower_property_reference_receiver;
 pub(crate) use write_select::defer_native_property_write_receiver;
 pub(super) use write_select::lower_property_write_prelude;
@@ -59,7 +59,7 @@ pub(super) fn is_opaque_property_object(ctx: &LoweringContext<'_, '_>, ty: &PhpT
 }
 
 /// Uses the existing Mixed property ladders for bare-object and interface storage.
-fn box_opaque_property_receiver(ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, span: Span) -> LoweredValue {
+pub(super) fn box_opaque_property_receiver(ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, span: Span) -> LoweredValue {
     let ty = ctx.builder.value_php_type(object.value);
     if is_opaque_property_object(ctx, &ty) { ctx.box_value_as_mixed(object, PhpType::Mixed, Some(span)) }
     else { object }
@@ -285,6 +285,15 @@ fn bind_property_reference_cell(
     property: &str, source: &Expr, span: Span, stable_object: Option<&Expr>,
     this_payload: Option<PhpType>,
 ) {
+    // A bare `object` or interface receiver is boxed into a frame local, which keeps the box
+    // alive as long as the alias borrows from the object.
+    let ty = ctx.builder.value_php_type(object.value);
+    let object = if is_opaque_property_object(ctx, &ty) {
+        let boxed = ctx.box_value_as_mixed(object, PhpType::Mixed, Some(span));
+        let holder = ctx.declare_synthetic_php_local(PhpType::Mixed);
+        ctx.store_local(&holder, boxed, PhpType::Mixed, Some(span));
+        ctx.load_local(&holder, Some(span))
+    } else { object };
     let boxed_receiver = matches!(
         ctx.builder.value_php_type(object.value).codegen_repr(),
         PhpType::Mixed | PhpType::Union(_)
@@ -294,11 +303,20 @@ fn bind_property_reference_cell(
             .unwrap_or_else(|| boxed_receiver_property_payload(ctx, object.value, property));
         (Op::LoadPropRefCellChecked, payload.clone(), payload)
     } else {
-        (
-            Op::LoadPropRefCell,
-            PhpType::Pointer(None),
-            property_get_result_type(ctx, object.value, property, Op::PropGet, source),
-        )
+        // A receiver fetched from an array may be null, which types an `int` read as nullable.
+        // The cell is not, so that alias takes the type the class lays out.
+        let mut read = property_get_result_type(ctx, object.value, property, Op::PropGet, source);
+        if read.codegen_repr() == PhpType::TaggedScalar {
+            if let PhpType::Object(class) = ctx.builder.value_php_type(object.value).codegen_repr() {
+                let slot = scoped_property_index(ctx, &class, property).and_then(|index| {
+                    let info = ctx.classes.get(class.trim_start_matches('\\'))?;
+                    info.property_slot_is_reference(index, property)
+                        .then(|| normalize_value_php_type(info.properties[index].1.codegen_repr()))
+                });
+                read = slot.unwrap_or(read);
+            }
+        }
+        (Op::LoadPropRefCell, PhpType::Pointer(None), read)
     };
     let owns_cell = match ctx.builder.value_php_type(object.value).codegen_repr() {
         PhpType::Object(class) => {

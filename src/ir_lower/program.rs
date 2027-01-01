@@ -120,13 +120,43 @@ fn lower_on_compiler_stack(
     // A program that runs dynamic `eval()` code can define constants after schema creation.
     // Declared initializers must ask the eval runtime for those names instead of reading native
     // global storage, which never receives them.
+    let mut constants = crate::codegen::collect_constants(program, target);
+    let builtin_constants = crate::codegen::collect_constants(&Vec::new(), target);
+    let mut declared_constants = HashMap::new();
+    crate::types::checker::collect_global_constants(program, &mut declared_constants);
+    let runtime_defines: HashSet<String> = check_result
+        .native_defined_constants
+        .iter()
+        .filter(|name| {
+            // A `const` built from a run-time `define()` value has a cell of its own.
+            (!declared_constants.contains_key(*name)
+                || check_result.define_storage.contains_key(*name))
+                && !builtin_constants.contains_key(*name)
+        })
+        .cloned()
+        .collect();
+    // `define()` evaluates its value once: only a literal value may be evaluated again by a read.
+    let inline_defines: HashSet<String> = check_result
+        .define_storage
+        .iter()
+        .filter(|(_, storage)| {
+            **storage == crate::types::define_storage::DefineStorage::Inline
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    constants.retain(|name, _| !runtime_defines.contains(name) || inline_defines.contains(name));
     let _program_eval = crate::ir_lower::program_eval::install(
         check_result.program_contains_eval || crate::ir_lower::body_contains_eval_call(program),
         &check_result.native_defined_constants,
+        runtime_defines.clone(),
+        inline_defines,
+        &check_result.define_types,
     );
+    crate::ir_lower::program_eval::set_widened_ref_param_types(&check_result.widened_ref_param_types);
     let mut module = Module::new(target);
     module.program_global_write_names = crate::global_decls::collect_global_write_names(program);
     module.checker_hydrates_objects = check_result.program_names_unserialize;
+    module.checker_names_output_observer = check_result.program_names_output_observer;
     module.source_path = source_path.map(crate::source::canonical_source_path);
     // Codegen may run on another thread than parsing, so freeze the span-to-file table here.
     // Paths are canonicalized exactly like `_script_source_file` and `__FILE__`: the CLI may
@@ -136,14 +166,14 @@ fn lower_on_compiler_stack(
         .map(|(id, path)| (id, crate::source::canonical_source_path(Path::new(&path))))
         .collect();
     module.web = web;
-    let constants = crate::codegen::collect_constants(program, target);
-    let builtin_constants = crate::codegen::collect_constants(&Vec::new(), target);
+    // A `define()`d constant exists once its call ran, so the inventories read its flag instead.
     module.user_defined_constants = constants
         .keys()
-        .filter(|name| !builtin_constants.contains_key(*name))
+        .filter(|name| !builtin_constants.contains_key(*name) && !runtime_defines.contains(*name))
         .cloned()
         .collect();
     module.user_defined_constants.sort();
+    module.runtime_defines = runtime_defines.into_iter().collect();
     module.global_constants = constants.clone();
     let fiber_return_sigs = crate::ir_lower::fibers::collect_fiber_return_sigs(program);
     populate_metadata(&mut module, program, check_result);
@@ -265,6 +295,13 @@ fn lower_on_compiler_stack(
         return Err(LoweringError::Unsupported(error));
     }
     module.erase_declared_callable_types();
+    super::reference_property_validators::add_union_reference_coercers(&mut module);
     validate_module(&module).map_err(|error| super::validation_context::describe(&module, error))?;
+    // `[&$p->n]` and `unserialize()` both share a typed property's cell with an array entry, so
+    // any strict file needs the writing instruction's mode published.
+    let has_strict_code = module
+        .function_bodies()
+        .any(|function| function.instructions.iter().any(|inst| inst.strict_types));
+    module.publishes_strict_array_stores = has_strict_code;
     Ok(module)
 }

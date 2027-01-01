@@ -83,10 +83,112 @@ pub(crate) const PROPERTY_REF_TYPE_BOOL: u8 = 4;
 pub(crate) const PROPERTY_REF_TYPE_FALSE: u8 = 5;
 pub(crate) const PROPERTY_REF_TYPE_ARRAY: u8 = 6;
 
+/// Acceptance class of an object-typed property cell; the class id sits above bit 16.
+pub(crate) const PROPERTY_REF_TYPE_OBJECT: u8 = 7;
+/// Acceptance flag of a nullable property: a `null` source is always accepted.
+pub(crate) const PROPERTY_REF_NULLABLE: i64 = 1 << 8;
+/// Acceptance flag of an object property whose declared type is an interface.
+pub(crate) const PROPERTY_REF_INTERFACE: i64 = 1 << 9;
+
+/// Acceptance class of a cell whose writes are converted by the declaration's coercion callback
+/// instead of being checked by the store guard.
+pub(crate) const PROPERTY_REF_TYPE_UNION: u8 = 8;
+
+/// Class of a declared `mixed` property's cell. It accepts every write by itself, and is recorded
+/// as a type source so that another property sharing the reference cannot convert what it holds.
+pub(crate) const PROPERTY_REF_TYPE_MIXED: u8 = 9;
+
+/// Returns true for a declaration whose reference cell converts writes as PHP does: a scalar,
+/// nullable or not, or a union of several types.
+pub(crate) fn property_cell_coerces(ty: &PhpType) -> bool {
+    match property_cell_base(ty) {
+        Some((base, _)) if matches!(
+            base,
+            PhpType::Int | PhpType::Str | PhpType::Float | PhpType::Bool | PhpType::False
+        ) => true,
+        // A boxed object or array slot converts too, so a refused write releases its source.
+        _ => matches!(ty, PhpType::Union(_)) && ty.codegen_repr() == PhpType::Mixed
+            && has_coercion_plan(ty),
+    }
+}
+
+/// Returns true when every member of a declaration has a property coercion plan.
+fn has_coercion_plan(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Str
+        | PhpType::Void | PhpType::Never | PhpType::Object(_) | PhpType::Array(_)
+        | PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Mixed => true,
+        PhpType::Union(members) => members.iter().all(has_coercion_plan),
+        _ => false,
+    }
+}
+
+/// Splits a declared property type into the single type a reference cell checks and whether it
+/// also admits `null`. A bare `array` is one type although it lists both array layouts.
+fn property_cell_base(ty: &PhpType) -> Option<(&PhpType, bool)> {
+    let PhpType::Union(members) = ty else {
+        return Some((ty, false));
+    };
+    let nullable = members.iter().any(|member| matches!(member, PhpType::Void));
+    let mut others = members.iter().filter(|member| !matches!(member, PhpType::Void));
+    let first = others.next()?;
+    let arrays = |member: &PhpType| matches!(member, PhpType::Array(_) | PhpType::AssocArray { .. });
+    others
+        .all(|other| arrays(first) && arrays(other))
+        .then_some((first, nullable))
+}
+
+/// Returns true when a property's reference cell can check every write of its declared type,
+/// which is what lets a by-reference argument bind the property live.
+pub(crate) fn property_cell_can_check(ty: &PhpType) -> bool {
+    if property_cell_coerces(ty) {
+        return true;
+    }
+    match property_cell_base(ty) {
+        // A by-reference object parameter always takes a boxed cell. Only a nullable slot is
+        // boxed too; a plain object slot holds the bare handle and keeps the copy.
+        Some((PhpType::Object(class), nullable)) => {
+            (nullable || matches!(ty, PhpType::Union(_))) && !class.is_empty()
+        }
+        Some((base, _)) => property_ref_type_code(base).is_some(),
+        None => false,
+    }
+}
+
+/// Returns the acceptance word stored in a property's reference cell.
+///
+/// `class_target` resolves a class or interface name to its runtime id and whether it names an
+/// interface.
+pub(crate) fn property_cell_code(
+    ty: &PhpType,
+    class_target: impl Fn(&str) -> Option<(u64, bool)>,
+) -> Option<i64> {
+    if property_cell_coerces(ty) {
+        return Some(i64::from(PROPERTY_REF_TYPE_UNION));
+    }
+    let (base, nullable) = property_cell_base(ty)?;
+    let code = match base {
+        PhpType::Object(class) => {
+            let (id, interface) = class_target(class.trim_start_matches('\\'))?;
+            i64::from(PROPERTY_REF_TYPE_OBJECT)
+                | if interface { PROPERTY_REF_INTERFACE } else { 0 }
+                | ((id as i64) << 16)
+        }
+        _ => i64::from(property_ref_type_code(base)?),
+    };
+    Some(code | if nullable { PROPERTY_REF_NULLABLE } else { 0 })
+}
+
 /// Returns the runtime acceptance class for a property that supports typed-reference writes.
 pub(crate) fn property_ref_type_code(ty: &PhpType) -> Option<u8> {
     if matches!(ty, PhpType::False) {
         return Some(PROPERTY_REF_TYPE_FALSE);
+    }
+    // A bare `array` declaration is the union of both array layouts.
+    if matches!(ty, PhpType::Union(members) if !members.is_empty()
+        && members.iter().all(|member| matches!(member, PhpType::Array(_) | PhpType::AssocArray { .. })))
+    {
+        return Some(PROPERTY_REF_TYPE_ARRAY);
     }
     Some(match ty.codegen_repr() {
         PhpType::Int | PhpType::Narrow(_) => PROPERTY_REF_TYPE_INT,
@@ -96,6 +198,26 @@ pub(crate) fn property_ref_type_code(ty: &PhpType) -> Option<u8> {
         PhpType::Array(_) | PhpType::AssocArray { .. } => PROPERTY_REF_TYPE_ARRAY,
         _ => return None,
     })
+}
+
+/// Returns the scalar a descriptor invoker checks parameter `index` against: what
+/// [`runtime_scalar_guard_param`] accepts, plus a by-reference `int`, `float`, `string` or `bool`,
+/// whose boxed argument PHP also converts, or refuses, before binding it.
+pub(crate) fn invoker_scalar_guard_param(
+    sig: &crate::types::FunctionSig,
+    index: usize,
+) -> Option<&PhpType> {
+    if let Some(declared) = runtime_scalar_guard_param(sig, index) {
+        return Some(declared);
+    }
+    if !sig.ref_params.get(index).copied().unwrap_or(false)
+        || !sig.declared_params.get(index).copied().unwrap_or(false)
+    {
+        return None;
+    }
+    let (_, declared) = sig.params.get(index)?;
+    matches!(declared, PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool)
+        .then_some(declared)
 }
 
 /// Returns the declared scalar that a runtime-typed argument bound to parameter `index` is

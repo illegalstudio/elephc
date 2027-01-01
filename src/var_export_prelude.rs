@@ -36,9 +36,9 @@
 
 use crate::parser::ast::{BinOp, CastType, Program, Stmt, TypeExpr};
 use crate::synthetic_class::{
-    e_array, e_binop, e_bool, e_call, e_cast, e_float, e_index, e_int, e_method_call, e_neg, e_null,
-    e_post_inc, e_str, e_ternary, e_var, function, internal_declarations, s_array_push, s_assign, s_break,
-    s_continue, s_echo, s_expr, s_for, s_foreach, s_if, s_return, t_mixed,
+    e_array, e_binop, e_bool, e_call, e_cast, e_float, e_index, e_int, e_method_call, e_neg, e_not, e_null,
+    e_null_coalesce, e_post_inc, e_str, e_ternary, e_var, function, internal_declarations, s_array_assign, s_array_push, s_assign, s_break,
+    s_continue, s_echo, s_expr, s_for, s_foreach, s_if, s_return, s_static, s_try, t_mixed,
 };
 
 mod detect;
@@ -59,7 +59,8 @@ fn decl_fn_elephc_var_export_escape() -> Stmt {
         .param("s", TypeExpr::Str)
         .returns(TypeExpr::Str)
         .body(vec![
-            s_return(e_call("str_replace", vec![e_str("'"), e_str("\\'"), e_call("str_replace", vec![e_str("\\"), e_str("\\\\"), e_var("s")])])),
+            // PHP splices NUL bytes out of the single-quoted literal as `' . "\0" . '`.
+            s_return(e_call("str_replace", vec![e_str("\0"), e_str("' . \"\\0\" . '"), e_call("str_replace", vec![e_str("'"), e_str("\\'"), e_call("str_replace", vec![e_str("\\"), e_str("\\\\"), e_var("s")])])])),
         ])
         .build()
 }
@@ -189,6 +190,42 @@ fn decl_fn_elephc_var_export_float() -> Stmt {
         .build()
 }
 
+/// `__elephc_var_export_active` keeps the ids of the objects being exported: `$op` 1 enters
+/// one, 2 leaves it and 0 only asks. Returns whether the object is being exported.
+fn decl_fn_elephc_var_export_active() -> Stmt {
+    function("__elephc_var_export_active")
+        .param("id", TypeExpr::Int)
+        .param("op", TypeExpr::Int)
+        .returns(TypeExpr::Bool)
+        .body(vec![
+            s_static("active", e_array(vec![])),
+            s_if(
+                e_binop(e_var("op"), BinOp::StrictNotEq, e_int(0)),
+                vec![s_array_assign("active", e_var("id"), e_binop(e_var("op"), BinOp::StrictEq, e_int(1)))],
+                vec![],
+                None,
+            ),
+            s_return(e_cast(CastType::Bool, e_null_coalesce(e_index(e_var("active"), e_var("id")), e_bool(false)))),
+        ])
+        .build()
+}
+
+/// Builds the test for whether the object whose id is in `$id` is already being exported.
+fn is_active(id: &str) -> crate::parser::ast::Expr {
+    e_call("__elephc_var_export_active", vec![e_var(id), e_int(0)])
+}
+
+/// Builds the test for a value that starts on its own line: an array, or an object that is not
+/// already being exported.
+fn is_walkable(name: &str) -> crate::parser::ast::Expr {
+    let fresh = e_not(e_call("__elephc_var_export_active", vec![e_call("spl_object_id", vec![e_var(name)]), e_int(0)]));
+    e_binop(
+        e_call("is_array", vec![e_var(name)]),
+        BinOp::Or,
+        e_binop(e_call("is_object", vec![e_var(name)]), BinOp::And, fresh),
+    )
+}
+
 /// `__elephc_var_export_prop` — transcribed from the PHP form.
 fn decl_fn_elephc_var_export_prop() -> Stmt {
     function("__elephc_var_export_prop")
@@ -200,7 +237,7 @@ fn decl_fn_elephc_var_export_prop() -> Stmt {
         .body(vec![
             s_assign("pv", e_call("__elephc_object_prop_value", vec![e_var("owner"), e_var("index")])),
             s_if(
-                e_binop(e_call("is_array", vec![e_var("pv")]), BinOp::Or, e_call("is_object", vec![e_var("pv")])),
+                is_walkable("pv"),
                 vec![
                     s_return(e_binop(e_binop(e_binop(e_str("\n"), BinOp::Concat, e_var("pad")), BinOp::Concat, e_str("  ")), BinOp::Concat, e_call("__elephc_var_export_str", vec![e_var("pv"), e_binop(e_var("indent"), BinOp::Add, e_int(2))]))),
                 ],
@@ -292,7 +329,7 @@ fn decl_fn_elephc_var_export_str() -> Stmt {
                         ),
                         s_assign("head", e_binop(e_binop(e_binop(e_var("pad"), BinOp::Concat, e_str("  ")), BinOp::Concat, e_var("key")), BinOp::Concat, e_str(" => "))),
                         s_if(
-                            e_binop(e_call("is_array", vec![e_var("v")]), BinOp::Or, e_call("is_object", vec![e_var("v")])),
+                            is_walkable("v"),
                             vec![
                                 s_array_push("parts", e_binop(e_binop(e_binop(e_binop(e_binop(e_var("head"), BinOp::Concat, e_str("\n")), BinOp::Concat, e_var("pad")), BinOp::Concat, e_str("  ")), BinOp::Concat, e_call("__elephc_var_export_str", vec![e_var("v"), e_binop(e_var("indent"), BinOp::Add, e_int(2))])), BinOp::Concat, e_str(",\n"))),
                             ],
@@ -346,7 +383,21 @@ fn decl_fn_elephc_var_export_str() -> Stmt {
                     ]),
                     ),
                     native_xml_export(),
+                    // PHP reports an object that contains itself and writes NULL in its place.
+                    s_assign("id", e_call("spl_object_id", vec![e_var("value")])),
+                    s_if(
+                        is_active("id"),
+                        vec![
+                            s_expr(e_call("__elephc_builtin_warning", vec![e_str("var_export does not handle circular references")])),
+                            s_return(e_str("NULL")),
+                        ],
+                        vec![],
+                        None,
+                    ),
+                    s_expr(e_call("__elephc_var_export_active", vec![e_var("id"), e_int(1)])),
                     s_assign("count", e_call("__elephc_object_prop_count", vec![e_var("value")])),
+                    // A warning handler may throw from a nested object: the mark must not stay.
+                    s_try(vec![
                     s_for(Some(s_assign("i", e_int(0))), Some(e_binop(e_var("i"), BinOp::Lt, e_var("count"))), Some(s_expr(e_post_inc("i"))), vec![
                         s_assign("name", e_call("__elephc_object_prop_name", vec![e_var("value"), e_var("i")])),
                         s_if(
@@ -359,7 +410,10 @@ fn decl_fn_elephc_var_export_str() -> Stmt {
                         ),
                         s_assign("out", e_binop(e_binop(e_binop(e_binop(e_binop(e_var("out"), BinOp::Concat, e_var("pad")), BinOp::Concat, e_str("   ")), BinOp::Concat, e_str("'")), BinOp::Concat, e_call("__elephc_var_export_escape", vec![e_var("name")])), BinOp::Concat, e_str("' => "))),
                         s_assign("out", e_binop(e_binop(e_var("out"), BinOp::Concat, e_call("__elephc_var_export_prop", vec![e_var("value"), e_var("i"), e_var("indent"), e_var("pad")])), BinOp::Concat, e_str(",\n"))),
-                    ]),
+                    ])
+                    ], vec![], Some(vec![
+                        s_expr(e_call("__elephc_var_export_active", vec![e_var("id"), e_int(2)])),
+                    ])),
                     s_return(e_binop(e_binop(e_var("out"), BinOp::Concat, e_var("pad")), BinOp::Concat, e_var("close"))),
                 ],
                 vec![],
@@ -542,6 +596,7 @@ pub(crate) fn var_export_declarations() -> Program {
         vec![
             decl_fn_elephc_var_export_escape(),
             decl_fn_elephc_var_export_float(),
+            decl_fn_elephc_var_export_active(),
             decl_fn_elephc_var_export_prop(),
             decl_fn_elephc_var_export_str(),
             decl_fn_elephc_var_export_echo(),
@@ -622,7 +677,7 @@ mod tests {
     use super::*;
     use crate::parser::ast::StmtKind;
 
-    /// The surface is fixed: three helpers, the echo helper, then the entry point. The two
+    /// The surface is fixed: the helpers, the echo helper, then the entry point. The two
     /// helper NAMES are load-bearing — `name_resolver` retargets a literal-flag
     /// `var_export($v, true)` at `RENDER_HELPER` and `var_export($v)` at `ECHO_HELPER`, and
     /// `RENDER_HELPER`'s presence doubles as the "the prelude owns var_export" marker.
@@ -640,6 +695,8 @@ mod tests {
             vec![
                 "__elephc_var_export_escape",
                 "__elephc_var_export_float",
+                // Tracks the objects being exported, so a cycle stops.
+                "__elephc_var_export_active",
                 // Renders ONE object property. Its own function rather than a loop body so the
                 // boxed property value stays a short-lived local instead of a loop-carried one.
                 "__elephc_var_export_prop",

@@ -27,7 +27,8 @@ pub(super) fn lower_static_array_map(
     if matches!(args[0].kind, ExprKind::Variable(_)) {
         return None;
     }
-    let callback = static_call_user_func_callback(ctx, &args[0])?;
+    // Resolved in the internal caller's mode, so a strict file does not bind a strict wrapper.
+    let callback = with_internal_caller_strictness(|| static_call_user_func_callback(ctx, &args[0]))?;
     let ExprKind::ArrayLiteral(items) = &args[1].kind else {
         return None;
     };
@@ -40,6 +41,21 @@ pub(super) fn lower_static_array_map(
     // Decide directly-callable-ness before emitting anything: a refusal discovered between two
     // elements would abandon a half-built result the caller's fallback cannot see.
     if !static_callable_call_lowers_directly(ctx, &callback) {
+        return None;
+    }
+    // A call written here passes each element as it stands. An element whose literal type is not
+    // the parameter's needs PHP's weak conversion, which the runtime map path performs.
+    if super::array_builtin_args::named_callback_scalar_param(ctx, &args[0]).is_some_and(|param| {
+        !items.iter().all(|item| {
+            matches!(
+                (&item.kind, &param),
+                (ExprKind::IntLiteral(_), PhpType::Int)
+                    | (ExprKind::StringLiteral(_), PhpType::Str)
+                    | (ExprKind::FloatLiteral(_), PhpType::Float)
+                    | (ExprKind::BoolLiteral(_), PhpType::Bool)
+            )
+        })
+    }) {
         return None;
     }
     let elem_type = static_callable_return_type(ctx, &callback);
@@ -108,7 +124,7 @@ pub(super) fn lower_static_array_walk(
     if !items.iter().all(static_callback_array_item_can_inline) {
         return None;
     }
-    let callback = static_call_user_func_callback(ctx, &args[1])?;
+    let callback = with_internal_caller_strictness(|| static_call_user_func_callback(ctx, &args[1]))?;
     // A receiver-bound callable has no value-operand call form. Refuse it before the first
     // element is lowered, rather than abandoning emitted instructions partway through.
     if matches!(callback, StaticCallableBinding::InstanceMethod { .. }) {

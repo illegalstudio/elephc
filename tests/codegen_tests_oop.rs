@@ -37,6 +37,7 @@ mod codegen {
     mod case_insensitive_symbols;
     mod symbol_catalog;
     mod core_classes;
+    mod plain_object_properties;
     mod objects;
     mod oop;
     mod static_class_features;

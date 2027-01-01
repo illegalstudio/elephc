@@ -335,6 +335,20 @@ impl PhpType {
         }
     }
 
+    /// Returns the same declared type in a form whose storage is one boxed `Mixed` cell, which
+    /// is what a property needs to share a reference with an array entry.
+    pub(crate) fn boxed_property_type(&self) -> PhpType {
+        match self {
+            PhpType::Union(members) if self.codegen_repr() == PhpType::TaggedScalar => {
+                let mut members = members.clone();
+                members.push(PhpType::Void);
+                PhpType::Union(members)
+            }
+            PhpType::Union(_) | PhpType::Mixed => self.clone(),
+            _ => PhpType::Union(vec![self.clone()]),
+        }
+    }
+
     /// Returns whether a reference cell can be read with either payload representation.
     ///
     /// Object class names do not change pointer storage; semantic return compatibility is
@@ -374,7 +388,8 @@ impl PhpType {
 
     }
 
-    /// Returns true if this is an indexed array of a scalar (int/float/bool) element type.
+    /// Returns true if this is an indexed array of a scalar (int/float/bool) element type, or the
+    /// empty literal `[]`, whose element type is `Never`.
     ///
     /// The hash-based builtins accept such indexed inputs by converting them to integer-keyed
     /// hashes; scalar elements are copied by value, so the converted temporaries are safe to
@@ -384,7 +399,7 @@ impl PhpType {
         matches!(
             self,
             PhpType::Array(elem)
-                if matches!(**elem, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False)
+                if matches!(**elem, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::False | PhpType::Never)
         )
     }
 
@@ -641,6 +656,10 @@ pub(crate) fn eir_value_php_type(php_type: &PhpType) -> PhpType {
 
 /// Returns true for an `int|null` union that can use the inline tagged-scalar representation.
 fn nullable_int_union_members(members: &[PhpType]) -> bool {
+    // A repeated `null` arm asks for boxed storage (`PhpType::boxed_property_type`).
+    if members.iter().filter(|member| matches!(member, PhpType::Void)).count() > 1 {
+        return false;
+    }
     let mut has_int = false;
     let mut has_null = false;
     for member in members {

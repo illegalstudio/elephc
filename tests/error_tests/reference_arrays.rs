@@ -91,15 +91,6 @@ fn nested_array_element_reference_assignment_is_rejected() {
     );
 }
 
-/// A property array element cannot expose its entry's storage to the reference writer.
-#[test]
-fn property_array_element_reference_assignment_is_rejected() {
-    expect_error(
-        "<?php class Box { public array $items = [1]; } $box = new Box(); $value = 1; $box->items[0] = &$value;",
-        "Reference assignment to a property array element is not supported",
-    );
-}
-
 /// A temporary array base has no variable storage for the reference writer to replace.
 #[test]
 fn temporary_array_reference_assignment_is_rejected() {

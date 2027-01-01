@@ -10,7 +10,7 @@
 
 use crate::errors::CompileError;
 use crate::names::{php_symbol_key, property_hook_get_method, property_hook_set_method};
-use crate::parser::ast::{is_compound_property_assignment_self_read, Expr};
+use crate::parser::ast::{ExprKind, is_compound_property_assignment_self_read, Expr};
 use crate::span::Span;
 use crate::types::{
     array_key_contiguity_is_unproven, merge_array_key_types, normalized_array_key_type,
@@ -285,6 +285,28 @@ fn refuse_scope_dynamic_element_write(
             class_name, property
         ),
     ))
+}
+
+/// Widens an untyped array property written two or more dimensions deep, as in `$o->p[0][1] = 2`,
+/// so the inner arrays the write creates have somewhere to be stored.
+pub(super) fn promote_property_nested_write_root(
+    checker: &mut Checker, target: &Expr, span: Span, env: &TypeEnv,
+) -> Result<(), CompileError> {
+    let mut root = target;
+    while let ExprKind::ArrayAccess { array, .. } = &root.kind { root = array; }
+    let ExprKind::PropertyAccess { object, property } = &root.kind else { return Ok(()); };
+    let PhpType::Object(class_name) = checker.infer_type(object, env)? else { return Ok(()); };
+    if !checker.classes.contains_key(&class_name) {
+        return Ok(());
+    }
+    let Ok((prop_ty, declared)) = resolve_object_array_property(checker, &class_name, property, span)
+    else {
+        return Ok(());
+    };
+    if !declared && matches!(prop_ty, PhpType::Array(_) | PhpType::AssocArray { .. }) {
+        update_object_property_type(checker, &class_name, property, declared, PhpType::php_array());
+    }
+    Ok(())
 }
 
 /// Type-checks an indexed property array assignment (`$obj->prop[$index] = value`).

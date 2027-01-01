@@ -32,3 +32,40 @@ unset($stored, $object);
     assert_eq!(out.stdout, "ssss");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A `__toString()` that throws while an object is compared with a string releases the box built
+/// for the conversion and the boxed operands.
+#[test]
+fn test_throwing_tostring_comparisons_heap_balance() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ThrowingText { public function __toString(): string { throw new Exception("ts"); } }
+function compareThrowing(): void {
+    try { var_dump(new ThrowingText() == "a"); } catch (Exception $e) { echo $e->getMessage(); }
+    try { var_dump(new ThrowingText() < "a"); } catch (Exception $e) { echo $e->getMessage(); }
+    try { $o = new ThrowingText(); var_dump($o <=> "a"); } catch (Exception $e) { echo $e->getMessage(); }
+}
+for ($i = 0; $i < 3 + $argc; $i++) { compareThrowing(); }
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "ts".repeat(12));
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A right operand evaluated before a late variable read is released when converting the left
+/// object to a string throws, for concatenation and comparisons alike.
+#[test]
+fn test_throwing_tostring_releases_the_already_evaluated_right_operand() {
+    let output = compile_and_run_with_heap_debug(r#"<?php
+class Bad { function __toString(): string { throw new Exception("boom;"); } }
+function make(): string { echo ""; return str_repeat("x", 100); }
+$b = new Bad;
+for ($i = 0; $i < 3; $i++) {
+    try { echo $b . make(); } catch (Exception $e) { echo $e->getMessage(); }
+    try { var_dump($b == make()); } catch (Exception $e) { echo $e->getMessage(); }
+    try { var_dump($b <=> make()); } catch (Exception $e) { echo $e->getMessage(); }
+}
+"#);
+    assert!(output.success, "stdout: {}\nstderr: {}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, "boom;".repeat(9));
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}

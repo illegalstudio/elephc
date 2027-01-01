@@ -267,7 +267,12 @@ impl Checker {
             }
             ExprKind::ArrayLiteral(elems) => {
                 for elem in elems {
-                    self.infer_type_with_assignment_effects(elem, env)?;
+                    // The literal itself decides what a `...` source may be.
+                    let operand = match &elem.kind {
+                        ExprKind::Spread(inner) => inner,
+                        _ => elem,
+                    };
+                    self.infer_type_with_assignment_effects(operand, env)?;
                 }
                 self.infer_type(expr, env)
             }
@@ -281,6 +286,10 @@ impl Checker {
             ExprKind::ArrayLiteralMixed(entries) => {
                 for entry in entries {
                     for inner in entry.exprs() {
+                        let inner = match &inner.kind {
+                            ExprKind::Spread(operand) => operand,
+                            _ => inner,
+                        };
                         self.infer_type_with_assignment_effects(inner, env)?;
                     }
                 }
@@ -450,14 +459,15 @@ impl Checker {
                             effects?;
                             continue;
                         }
-                        let runtime_iterated_spread = idx > 0
-                            && matches!(arg.kind, ExprKind::Spread(_))
-                            && matches!(
-                                crate::builtins::call_user_func_equivalent(
-                                    &php_symbol_key(builtin_name)
-                                ),
-                                "array_push" | "call_user_func"
-                            );
+                        // `array_merge()` is lowered to a loop over each unpacked source, which may
+                        // be any Traversable.
+                        let runtime_iterated_spread = matches!(arg.kind, ExprKind::Spread(_))
+                            && match crate::builtins::call_user_func_equivalent(
+                                &php_symbol_key(builtin_name),
+                            ) {
+                                "array_push" | "call_user_func" => idx > 0,
+                                name => name == "array_merge",
+                            };
                         if runtime_iterated_spread {
                             self.infer_spread_source_assignment_effects(arg, env)?;
                         } else if !Self::is_undefined_variable_argument(arg, env) {

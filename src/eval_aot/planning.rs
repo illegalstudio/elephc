@@ -71,6 +71,17 @@ pub(crate) fn eir_scope_function_name(fragment: &str, strict_php: bool) -> Strin
     )
 }
 
+/// Completes a fragment's function name with the place of its `eval()` call.
+///
+/// The same text evaluated on two lines needs two functions: diagnostics inside it name the line
+/// of the call.
+pub(crate) fn name_at_call_site(name: &str, call: Option<crate::span::Span>) -> String {
+    match call.filter(|span| span.is_from_source()) {
+        Some(span) => format!("{name}_{}_{}", span.source_id(), span.line),
+        None => name.to_owned(),
+    }
+}
+
 /// Builds the shared literal eval AOT plan for scan, lowering, and codegen decisions.
 pub(crate) fn plan_literal_fragment_with_static_calls<F>(
     fragment: &str,

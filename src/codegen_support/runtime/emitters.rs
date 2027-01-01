@@ -221,6 +221,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     callables::emit_throw_unknown_named_parameter(emitter);
     callables::emit_throw_positional_after_named(emitter);
     callables::emit_closure_bind(emitter);
+    callables::emit_callable_param_by_ref(emitter);
     callables::emit_callable_closure_copy(emitter);
     callables::emit_callable_closure_from_owned(emitter);
 
@@ -239,6 +240,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_getenv_all(emitter);
     system::emit_shell_exec(emitter, features.web);
     system::emit_startup_locale(emitter);
+    system::emit_request_locale_reset(emitter);
     system::emit_date(emitter);
     system::emit_date_default_timezone(emitter);
     system::emit_checkdate(emitter);
@@ -303,7 +305,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     }
     system::emit_match_unhandled(emitter);
     system::emit_stack_limit_init(emitter);
-    system::emit_stack_overflow(emitter);
+    exceptions::emit_stack_overflow(emitter);
     system::emit_ignore_sigpipe(emitter);
 
     // Exception runtime functions
@@ -314,7 +316,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     exceptions::emit_location(emitter);
     exceptions::emit_report_uncaught_exception(emitter, features.eval_bridge);
     exceptions::emit_throwable_trace(emitter);
-    exceptions::emit_memory_fatal_report(emitter);
+    exceptions::emit_memory_fatal_report(emitter, features.web);
     exceptions::emit_fatal_site_trace(emitter);
     exceptions::emit_fatal_route(emitter);
     exceptions::emit_throw_current_for(emitter, features.web);

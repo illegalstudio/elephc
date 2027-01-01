@@ -147,6 +147,19 @@ pub fn emit_obj_prop_name(emitter: &mut Emitter) {
             emitter.instruction("cbz x0, __rt_obj_prop_name_none");             // no such dynamic property → empty string
             emitter.instruction("cmn x2, #1");                                  // an integer key has no string spelling here
             emitter.instruction("b.eq __rt_obj_prop_name_none");                // skip it rather than print a bogus name
+            // -- an eval() private property is stored under its mangled key --
+            emitter.instruction("cbz x2, __rt_obj_prop_name_bare");             // an empty name has no prefix
+            emitter.instruction("ldrb w9, [x1]");                               // mangled keys start with NUL
+            emitter.instruction("cbnz w9, __rt_obj_prop_name_bare");            // ordinary names are returned as they are
+            emitter.instruction("mov x10, x2");                                 // scan back from the end of the key
+            emitter.label("__rt_obj_prop_name_demangle");
+            emitter.instruction("sub x10, x10, #1");                            // move to the previous byte
+            emitter.instruction("ldrb w9, [x1, x10]");                          // load it
+            emitter.instruction("cbnz w9, __rt_obj_prop_name_demangle");        // the last NUL ends the owner
+            emitter.instruction("add x10, x10, #1");                            // the name starts after it
+            emitter.instruction("add x1, x1, x10");                             // advance to the name
+            emitter.instruction("sub x2, x2, x10");                             // shorten by the prefix
+            emitter.label("__rt_obj_prop_name_bare");
             emitter.instruction("ret");                                         // return the borrowed dynamic-property name
             emitter.label("__rt_obj_prop_name_none");
             abi::emit_symbol_address(emitter, "x1", "_class_name_missing");     // reuse the shared empty-name slot as the buffer
@@ -194,6 +207,20 @@ pub fn emit_obj_prop_name(emitter: &mut Emitter) {
             emitter.instruction("jz __rt_obj_prop_name_none_x86");              // no such dynamic property → empty string
             emitter.instruction("cmp rdx, -1");                                 // an integer key has no string spelling here
             emitter.instruction("je __rt_obj_prop_name_none_x86");              // skip it rather than print a bogus name
+            // -- an eval() private property is stored under its mangled key --
+            emitter.instruction("test rdx, rdx");                               // an empty name has no prefix
+            emitter.instruction("jz __rt_obj_prop_name_bare_x86");              // nothing to strip
+            emitter.instruction("cmp BYTE PTR [rdi], 0");                       // mangled keys start with NUL
+            emitter.instruction("jne __rt_obj_prop_name_bare_x86");             // ordinary names are returned as they are
+            emitter.instruction("mov r10, rdx");                                // scan back from the end of the key
+            emitter.label("__rt_obj_prop_name_demangle_x86");
+            emitter.instruction("dec r10");                                     // move to the previous byte
+            emitter.instruction("cmp BYTE PTR [rdi + r10], 0");                 // is this the NUL that ends the owner?
+            emitter.instruction("jne __rt_obj_prop_name_demangle_x86");         // keep scanning
+            emitter.instruction("inc r10");                                     // the name starts after it
+            emitter.instruction("add rdi, r10");                                // advance to the name
+            emitter.instruction("sub rdx, r10");                                // shorten by the prefix
+            emitter.label("__rt_obj_prop_name_bare_x86");
             emitter.instruction("mov rax, rdi");                                // return the borrowed dynamic-property name
             emitter.instruction("ret");                                         // return to caller
             emitter.label("__rt_obj_prop_name_none_x86");

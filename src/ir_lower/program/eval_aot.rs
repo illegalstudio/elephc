@@ -17,10 +17,18 @@ pub(super) fn lower_literal_eval_aot_functions(
     fiber_return_sigs: &std::collections::HashMap<String, crate::types::FunctionSig>,
 ) {
     let candidates = collect_literal_eval_aot_function_candidates(module);
+    for (_, site, candidate) in &candidates {
+        let (EvalAotFunctionCandidate::NoScope { body } | EvalAotFunctionCandidate::Scope { body, .. }) = candidate;
+        // Every span of a fragment has the fragment's own source identity, which gives its
+        // diagnostics PHP's name for evaluated code.
+        if let (Some(site), Some(first)) = (site, body.first()) {
+            module.source_paths.insert(first.span.source_id(), site.clone());
+        }
+    }
     let mut lowered_names = all_lowered_functions(module)
         .map(|function| function.name.clone())
         .collect::<HashSet<_>>();
-    for (name, body) in candidates {
+    for (name, _, body) in candidates {
         match body {
             EvalAotFunctionCandidate::NoScope { body } => {
                 if !lowered_names.insert(name.clone()) {
@@ -73,10 +81,19 @@ pub(super) enum EvalAotFunctionCandidate {
     },
 }
 
-/// Collects unique literal eval fragments that can be emitted as internal EIR functions.
+/// Returns the file PHP names for the code an `eval()` instruction runs:
+/// `<file>(<line>) : eval()'d code`.
+fn evaluated_file(module: &Module, inst: &crate::ir::Instruction) -> Option<String> {
+    let span = inst.span.filter(|span| span.is_from_source())?;
+    let file = module.source_paths.get(&span.source_id()).or(module.source_path.as_ref())?;
+    Some(format!("{file}({}) : eval()'d code", span.line))
+}
+
+/// Collects unique literal eval fragments that can be emitted as internal EIR functions, each
+/// with its name and the file its diagnostics report.
 pub(super) fn collect_literal_eval_aot_function_candidates(
     module: &Module,
-) -> Vec<(String, EvalAotFunctionCandidate)> {
+) -> Vec<(String, Option<String>, EvalAotFunctionCandidate)> {
     let mut candidates = Vec::new();
     let mut seen = HashSet::new();
     for function in all_lowered_functions(module) {
@@ -98,19 +115,22 @@ pub(super) fn collect_literal_eval_aot_function_candidates(
                         )
                     },
                 );
+            let site = evaluated_file(module, inst);
             if let Some(name) = plan.take_function_name() {
+                let name = crate::eval_aot::name_at_call_site(&name, inst.span);
                 if !seen.insert(name.clone()) {
                     continue;
                 }
                 let Some(program) = plan.take_eir_program() else {
                     continue;
                 };
-                candidates.push((name, EvalAotFunctionCandidate::NoScope { body: program }));
+                candidates.push((name, site, EvalAotFunctionCandidate::NoScope { body: program }));
                 continue;
             }
             let Some(name) = plan.take_scope_function_name() else {
                 continue;
             };
+            let name = crate::eval_aot::name_at_call_site(&name, inst.span);
             if !seen.insert(name.clone()) {
                 continue;
             };
@@ -122,6 +142,7 @@ pub(super) fn collect_literal_eval_aot_function_candidates(
             };
             candidates.push((
                 name,
+                site,
                 EvalAotFunctionCandidate::Scope {
                     body: program,
                     reads,

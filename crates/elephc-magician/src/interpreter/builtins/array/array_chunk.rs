@@ -108,18 +108,22 @@ pub(in crate::interpreter) fn eval_array_chunk_result(
         for source_position in start..end {
             let key = values.array_iter_key(array, source_position)?;
             let value = values.array_get(array, key)?;
-            let target_key = if preserve_keys {
-                key
+            if preserve_keys {
+                chunk = values.array_set(chunk, key, value)?;
             } else {
                 let target_key = values.int(next_key)?;
                 next_key += 1;
-                target_key
-            };
-            chunk = values.array_set(chunk, target_key, value)?;
+                chunk = values.array_set(chunk, target_key, value)?;
+                values.release(target_key)?;
+            }
+            values.release(value)?;
+            values.release(key)?;
         }
         let result_key = i64::try_from(chunk_index).map_err(|_| EvalStatus::RuntimeFatal)?;
         let result_key = values.int(result_key)?;
         result = values.array_set(result, result_key, chunk)?;
+        values.release(result_key)?;
+        values.release(chunk)?;
     }
 
     Ok(result)

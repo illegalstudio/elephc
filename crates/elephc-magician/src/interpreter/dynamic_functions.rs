@@ -22,6 +22,7 @@ use super::*;
 
 pub(in crate::interpreter) use argument_owners::eval_owned_call_arg_values;
 use argument_owners::eval_call_argument_receiver;
+pub(in crate::interpreter) use argument_owners::capture_abandoned_reference_owners;
 pub(in crate::interpreter) use argument_modes::*;
 pub(in crate::interpreter) use closure_execution::*;
 pub(in crate::interpreter) use function_binding::*;
@@ -65,6 +66,7 @@ fn evaluate_call_arguments(
     let mut saw_named = false;
 
     for arg in args {
+        let _site = argument_site(arg);
         if arg.is_spread() {
             if saw_named {
                 return Err(EvalStatus::RuntimeFatal);
@@ -161,6 +163,11 @@ fn eval_call_arg_value_with_mode(
 ) -> Result<(RuntimeCellHandle, Option<EvalReferenceTarget>), EvalStatus> {
     eval_call_arg_value_with_selection(expr,
         by_reference.then_some(elephc_builtin_contract::ObjectProperty::ReferenceSelect), context, caller_scope, values)
+}
+
+/// Reports diagnostics at an argument's own line until the returned guard is dropped.
+pub(in crate::interpreter) fn argument_site(arg: &EvalCallArg) -> Option<SiteGuard> {
+    arg.line().map(|line| SiteGuard::enter(None, line))
 }
 
 /// Keeps intermediate write receivers cached while the final reference view has one owner.
@@ -363,7 +370,7 @@ fn eval_nested_array_element_call_arg_value(
     })();
     let mut owners = vec![array];
     owners.extend(index_owner);
-    argument_owners::capture_abandoned_reference_owners(array_target.as_mut(), &mut owners);
+    capture_abandoned_reference_owners(array_target.as_mut(), &mut owners);
     argument_owners::finish_argument_reference_owners(result, owners, context, values)
 }
 

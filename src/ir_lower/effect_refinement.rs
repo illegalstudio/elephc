@@ -657,6 +657,7 @@ mod tests {
             effects: Op::DynamicPropGet.default_effects(),
             span: None,
             origin: None,
+            strict_types: false,
         }
     }
 

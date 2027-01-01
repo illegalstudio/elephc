@@ -254,6 +254,15 @@ pub(super) fn lower_static_callable_call(
     match target {
         StaticCallableBinding::UserFunction(function_name) => {
             let sig = ctx.user_function_call_signature(&function_name);
+            // A callable string binds a by-reference property or global as a direct call does.
+            if let Some(rewrite) = sig.as_ref().and_then(|signature| {
+                ref_place_args::rewrite_direct_function_property_ref_args(ctx, signature, callback_args)
+            }) {
+                let target = StaticCallableBinding::UserFunction(function_name);
+                let result = lower_static_callable_call(ctx, target, &rewrite.args, expr);
+                ref_place_args::finish_ref_place_rewrite(ctx, rewrite, expr.span);
+                return result;
+            }
             // Only the Intl synthetic surface needs this early type guard: its prelude wrappers
             // cross the bridge without a PHP entry guard. Ordinary user functions already carry
             // their own entry guard, which emits PHP's standard "Argument #N ($x) must be of
@@ -532,6 +541,11 @@ pub(super) fn lower_static_callable_call(
             {
                 return Some(value);
             }
+            if let Some(value) = variadic_array_merge::lower_variadic_array_merge(
+                ctx, &function_name, callback_args, expr,
+            ) {
+                return Some(value);
+            }
             if let Some(value) =
                 exact_array_builtins::lower_in_place_call(ctx, &function_name, callback_args, expr)
             {
@@ -620,6 +634,9 @@ pub(super) fn lower_static_callable_call(
             // A callable value's method selection is not tracked here.
             let previous_dispatch = ctx.call_guard_dispatch.take();
             let previous_call_site = ctx.call_site_span.replace(expr.span);
+            ctx.call_argument_evaluation_scopes.last_mut()
+                .expect("call evaluation scope was just opened")
+                .live_property_reference_arguments = !callback_args.iter().any(is_spread_arg);
             let mut arg_values = lower_callable_value_args(ctx, Some(&signature), callback_args);
             ctx.call_description = previous_description;
             ctx.call_guard_dispatch = previous_dispatch;
@@ -731,9 +748,22 @@ pub(super) fn resolve_static_string_callable(
         return Some(StaticCallableBinding::Builtin(function_name));
     }
     if let Some(function_name) = lookup_folded_name(ctx.functions.keys(), callback) {
+        let function_name = strict_cookie_wrapper(ctx, &function_name).unwrap_or(function_name);
         return Some(StaticCallableBinding::UserFunction(function_name));
     }
     None
+}
+
+/// Returns the wrapper a `strict_types` file calls in place of `setcookie()` or `setrawcookie()`,
+/// for a callable created there as for a direct call. A program that declares its own function of
+/// that name carries no wrapper.
+pub(super) fn strict_cookie_wrapper(ctx: &LoweringContext<'_, '_>, function: &str) -> Option<String> {
+    if !crate::source::current_strict_types() {
+        return None;
+    }
+    crate::response_prelude::strict_wrapper_name(&function.to_ascii_lowercase())
+        .filter(|wrapper| ctx.functions.contains_key(*wrapper))
+        .map(str::to_string)
 }
 
 /// Appends captured closure values after caller-visible operands for hidden ABI params.
@@ -934,6 +964,37 @@ pub(super) fn prepublish_static_callable_call_result(
     prepublish_call_result(ctx, &result_type, span)
 }
 
+/// Returns whether the bound body reads a non-public property. A public one is reachable from
+/// any scope, so the direct call keeps the literal's own compiled function.
+fn bound_property_needs_a_scope(
+    ctx: &LoweringContext<'_, '_>,
+    closure_lit: &Expr,
+    new_this: &Expr,
+) -> bool {
+    let ExprKind::Closure { body, .. } = &closure_lit.kind else {
+        return false;
+    };
+    let Some(StmtKind::Return(Some(ret))) = body.first().map(|stmt| &stmt.kind) else {
+        return false;
+    };
+    let ExprKind::PropertyAccess { property, .. } = &ret.kind else {
+        return false;
+    };
+    instance_callable_object_class(ctx, new_this)
+        .and_then(|class| ctx.classes.get(class.trim_start_matches('\\')))
+        .and_then(|info| info.property_visibilities.get(property))
+        .is_some_and(|visibility| *visibility != Visibility::Public)
+}
+
+/// Returns the user class a `Closure::bind` scope argument names: a class name, `Class::class`,
+/// or the declared class of an object.
+fn bound_call_scope_class(ctx: &LoweringContext<'_, '_>, scope: &Expr) -> Option<String> {
+    let requested = static_callable_class_name(ctx, scope)
+        .or_else(|| instance_callable_object_class(ctx, scope))?;
+    let scope = lookup_class_name(ctx, requested.trim_start_matches('\\'))?;
+    (!ctx.classes.get(&scope)?.is_internal).then_some(scope)
+}
+
 /// Builds the static-callable binding for `Closure::bind(fn &() => $this->prop, $newThis, scope)`.
 ///
 /// Lowers the closure literal ONCE, with the bound receiver's property type supplied as the
@@ -1028,6 +1089,14 @@ pub(super) fn build_bound_closure_binding(
         .iter()
         .map(|capture| capture.value)
         .collect();
+    // The direct call runs the body without going through `ClosureBind`, so the scope the bind
+    // names has to be compiled into the entry it calls.
+    let name = bind_args
+        .get(2)
+        .filter(|_| bound_property_needs_a_scope(ctx, closure_lit, &new_this))
+        .and_then(|scope| bound_call_scope_class(ctx, scope))
+        .and_then(|scope| super::closure_binding::clone_closure_into_scope(ctx, &name, scope))
+        .unwrap_or(name);
     let data = ctx.intern_string(&name);
     let bound_descriptor = ctx.emit_value(
         Op::ClosureNew,

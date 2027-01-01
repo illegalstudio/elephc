@@ -66,6 +66,8 @@ mod ob_implicit_flush;
 mod ob_list_handlers;
 mod ob_start;
 mod object_inventory;
+#[cfg(not(test))]
+mod object_view;
 mod print_r;
 mod native_debug;
 mod restore_error_handler;
@@ -88,6 +90,8 @@ pub(in crate::interpreter) use constant::*;
 pub(in crate::interpreter) use define::*;
 pub(in crate::interpreter) use defined::*;
 pub(in crate::interpreter) use runtime_introspection::*;
+#[cfg(not(test))]
+pub(crate) use object_view::{eval_object_view, EvalObjectView};
 pub(in crate::interpreter) use die::*;
 pub(in crate::interpreter) use exit::*;
 pub(in crate::interpreter) use flush::*;

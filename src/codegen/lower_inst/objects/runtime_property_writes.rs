@@ -36,6 +36,8 @@ pub(in crate::codegen::lower_inst) fn lower_prop_set(ctx: &mut FunctionContext<'
     let object = expect_operand(inst, 0)?;
     let value = expect_operand(inst, 1)?;
     if let Some(Immediate::ReflectionPropertyRef { class, property }) = inst.immediate {
+        // `ReflectionProperty::setValue()` writes from an internal frame, which is never strict.
+        ctx.strict_store = false;
         let slot = resolve_physical_property_slot(ctx, object, class, property, inst)?;
         let value_ty = ctx.value_php_type(value)?;
         ensure_property_value_supported(ctx, &slot, value, &value_ty, inst)?;
@@ -2368,7 +2370,14 @@ fn lower_runtime_mixed_prop_unset(
     inst: &Instruction,
 ) -> Result<()> {
     ensure_runtime_dynamic_property_name(ctx, property_value, inst)?;
-    let candidates = declared_mixed_property_unset_candidates(ctx, inst)?;
+    let mut candidates = declared_mixed_property_unset_candidates(ctx, inst)?;
+    // A literal name can only match its own declarations, so another property's slot never
+    // adds an arm, or a refusal, to this removal.
+    if let Some(literal) = const_string_operand(ctx, property_value)? {
+        candidates.retain(|candidate| {
+            candidate.property.as_deref().is_none_or(|property| property == literal)
+        });
+    }
     let done_label = ctx.next_label("mixed_dyn_prop_unset_done");
     let miss_label = ctx.next_label("mixed_dyn_prop_unset_miss");
     let stdclass_label = ctx.next_label("mixed_dyn_prop_unset_stdclass");

@@ -254,7 +254,41 @@ pub(super) fn emit_mixed_property_type_guard(
 ) -> Result<Option<String>> {    let Some(actions) = plan_tag_actions(ctx, slot)? else {
         return Ok(None);
     };
+    // A declared `mixed` slot accepts everything in both modes.
+    let actions = if ctx.strict_store && slot.php_type != PhpType::Mixed {
+        // Strict mode only narrows what is accepted: an accepted value keeps the arm that
+        // materializes it in this slot's own storage.
+        reference_coercion::strict_actions(&slot.php_type, &actions)
+            .into_iter()
+            .zip(actions)
+            .map(|(strict, weak)| match strict {
+                // Both false-only arms store `false` alike; only the strict one refuses `true`.
+                TagAction::Reject | TagAction::ObjectClasses(_) | TagAction::FalseOrScalar(None) => strict,
+                _ => weak,
+            })
+            .collect()
+    } else {
+        actions
+    };
     emit_guard_for_actions(ctx, value, slot, &actions)
+}
+
+/// Guards a boxed value written to a declared static property, as the instance store does.
+///
+/// Returns the label the caller must emit after materializing the accepted value.
+pub(in crate::codegen::lower_inst) fn emit_static_property_type_guard(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    declaring_class: &str,
+    property: &str,
+    php_type: &PhpType,
+) -> Result<Option<String>> {
+    let slot = PropertySlot {
+        class_name: declaring_class.to_string(), property: property.to_string(),
+        php_type: php_type.clone(), offset: 0, is_declared: true, is_packed: false, width: None,
+        is_reference: false, abstract_setter_type_error_prefix: None, reference_declaration: None,
+    };
+    emit_mixed_property_type_guard(ctx, value, &slot)
 }
 
 /// Emits a declaration plan independently of its caller's final storage materialization.
@@ -720,6 +754,9 @@ pub(in crate::codegen) fn emit_string_into_int_diagnostics(
     abi::emit_reserve_temporary_stack(ctx.emitter, STRING_TO_INT_FRAME_BYTES);
     abi::emit_store_to_sp(ctx.emitter, string_ptr_reg, STRING_TO_INT_PTR_OFFSET);
     abi::emit_store_to_sp(ctx.emitter, string_len_reg, STRING_TO_INT_LEN_OFFSET);
+    emit_exact_integer_string_shortcut(ctx, string_ptr_reg, string_len_reg, &accept_label);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, string_ptr_reg, STRING_TO_INT_PTR_OFFSET);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, string_len_reg, STRING_TO_INT_LEN_OFFSET);
     abi::emit_call_label(ctx.emitter, "__rt_str_to_number");
     let flag_reg = abi::int_result_reg(ctx.emitter);
     match ctx.emitter.target.arch {
@@ -764,6 +801,39 @@ pub(in crate::codegen) fn emit_string_into_int_diagnostics(
     abi::emit_release_temporary_stack(ctx.emitter, STRING_TO_INT_FRAME_BYTES);
     abi::emit_jump(ctx.emitter, caller_refuse_label);
     ctx.emitter.label(&accept_label);
+}
+
+/// Accepts a string spelling an integer that fits without going through a float, which would
+/// round `"9223372036854775807"` out of range. Any other string continues after the sequence
+/// with the diagnostic frame still reserved.
+fn emit_exact_integer_string_shortcut(
+    ctx: &mut FunctionContext<'_>,
+    string_ptr_reg: &str,
+    string_len_reg: &str,
+    accept_label: &str,
+) {
+    let other = ctx.next_label("typed_prop_string_not_integer");
+    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0), string_ptr_reg);
+    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 1), string_len_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_str_numeric_value");
+    // -- tag 0 with whole-string status 0 carries the exact integer in the low payload word --
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cbnz x2, {other}"));              // only a whole-string numeric spelling qualifies
+            ctx.emitter.instruction(&format!("cbnz x0, {other}"));              // a float spelling keeps the float conversion
+            ctx.emitter.instruction("mov x0, x1");                              // publish the exact integer as the result
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rdx, rdx");                           // only a whole-string numeric spelling qualifies
+            ctx.emitter.instruction(&format!("jnz {other}"));                   // other strings take the general path
+            ctx.emitter.instruction("test rax, rax");                           // a float spelling keeps the float conversion
+            ctx.emitter.instruction(&format!("jnz {other}"));                   // take the general path for it
+            ctx.emitter.instruction("mov rax, rdi");                            // publish the exact integer as the result
+        }
+    }
+    abi::emit_release_temporary_stack(ctx.emitter, STRING_TO_INT_FRAME_BYTES);
+    abi::emit_jump(ctx.emitter, accept_label);
+    ctx.emitter.label(&other);
 }
 
 /// Jumps to `exact_label` when truncating the float result to the saved integer lost nothing.

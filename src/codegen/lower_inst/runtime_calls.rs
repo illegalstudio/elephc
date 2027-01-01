@@ -9,6 +9,7 @@
 //! - PHP builtin names never participate in dispatch.
 //! - Every typed call validates its EIR signature before emitting a helper call.
 
+use crate::codegen_support::platform::Arch;
 use crate::codegen::abi;
 use crate::codegen::context::FunctionContext;
 use crate::codegen::{CodegenIrError, Result};
@@ -32,6 +33,19 @@ pub(super) fn lower(
         }
         RuntimeCallTarget::CallableParameterIsByRef =>
             super::builtins::eval::lower_callable_parameter_is_by_ref(ctx, inst),
+        RuntimeCallTarget::NativeCallableParameterIsByRef => {
+            let callback = expect_operand(inst, 0)?;
+            let name = expect_operand(inst, 1)?;
+            let position = expect_operand(inst, 2)?;
+            let target = ctx.emitter.target;
+            let name_pointer = abi::int_arg_reg_name(target, 1);
+            let name_length = abi::int_arg_reg_name(target, 2);
+            ctx.load_value_to_reg(position, abi::int_arg_reg_name(target, 3))?;
+            ctx.load_string_value_to_regs(name, name_pointer, name_length)?;
+            ctx.load_value_to_reg(callback, abi::int_arg_reg_name(target, 0))?;
+            abi::emit_call_label(ctx.emitter, "__rt_callable_param_by_ref");
+            store_if_result(ctx, inst)
+        }
         RuntimeCallTarget::SplStorageHasAttachedWriteFetch => super::spl_storage_write_fetch::lower(ctx, inst),
         RuntimeCallTarget::PhpextObjectRelease => {
             ctx.load_value_to_result(expect_operand(inst, 0)?)?;
@@ -107,6 +121,13 @@ pub(super) fn lower(
         RuntimeCallTarget::AutoVivifyArray => lower_auto_vivify_array(ctx, inst, false),
         RuntimeCallTarget::AutoVivifyHash => lower_auto_vivify_array(ctx, inst, true),
         RuntimeCallTarget::HashEntryBindReference => lower_hash_entry_bind_reference(ctx, inst),
+        RuntimeCallTarget::StdClassAdoptReferences => lower_stdclass_adopt_references(ctx, inst),
+        RuntimeCallTarget::EvalGlobalRefresh => {
+            lower_eval_global_sync(ctx, inst, "__elephc_eval_global_refresh")
+        }
+        RuntimeCallTarget::EvalGlobalPublish => {
+            lower_eval_global_sync(ctx, inst, "__elephc_eval_global_publish")
+        }
         RuntimeCallTarget::ReferenceCellShareStorage => lower_reference_cell_share_storage(ctx, inst),
         RuntimeCallTarget::HashEntrySetReference => {
             super::hashes::lower_hash_reference_set(ctx, inst)
@@ -695,6 +716,91 @@ fn lower_hash_entry_bind_reference(
     }
     ctx.emitter.label(&done);
     Ok(())
+}
+
+/// Calls a Magician global bridge with a global's name and symbol address. Programs that never
+/// link the interpreter have no running `eval()` to keep in step with.
+fn lower_eval_global_sync(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    helper: &str,
+) -> Result<()> {
+    if !ctx.module.required_runtime_features.eval_bridge {
+        return Ok(());
+    }
+    let name = expect_operand(inst, 0)?;
+    let cell = expect_operand(inst, 1)?;
+    let target = ctx.emitter.target;
+    ctx.load_value_to_reg(cell, abi::int_arg_reg_name(target, 2))?;
+    ctx.load_string_value_to_regs(
+        name,
+        abi::int_arg_reg_name(target, 0),
+        abi::int_arg_reg_name(target, 1),
+    )?;
+    let symbol = target.extern_symbol(helper);
+    abi::emit_call_label(ctx.emitter, &symbol);
+    Ok(())
+}
+
+/// Binds the properties of an `(object)` cast to the references its source array holds.
+///
+/// The first operand is the cast's result and the second its source. Either may be a boxed
+/// Mixed cell, in which case anything but a stdClass built from an associative array is left
+/// alone; a source that is not a hash cannot hold references at all.
+fn lower_stdclass_adopt_references(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    let object = expect_operand(inst, 0)?;
+    let source = expect_operand(inst, 1)?;
+    let target = ctx.emitter.target;
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    let done = ctx.next_label("adopt_references_done");
+    let source_boxed = matches!(ctx.value_php_type(source)?.codegen_repr(), PhpType::Mixed | PhpType::Union(_));
+    let object_boxed = matches!(ctx.value_php_type(object)?.codegen_repr(), PhpType::Mixed | PhpType::Union(_));
+    ctx.load_value_to_reg(source, result_reg)?;
+    if source_boxed {
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+        branch_unless_tag(ctx, 5, &done);
+        let payload = match target.arch {
+            Arch::AArch64 => "x1",
+            Arch::X86_64 => "rdi",
+        };
+        abi::emit_reg_move(ctx.emitter, result_reg, payload);
+    }
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_heap_kind");
+    let no_hash = ctx.next_label("adopt_references_not_a_hash");
+    branch_unless_tag(ctx, 3, &no_hash);
+    ctx.load_value_to_reg(object, result_reg)?;
+    if object_boxed {
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+        branch_unless_tag(ctx, 6, &no_hash);
+        let payload = match target.arch {
+            Arch::AArch64 => "x1",
+            Arch::X86_64 => "rdi",
+        };
+        abi::emit_reg_move(ctx.emitter, result_reg, payload);
+    }
+    abi::emit_reg_move(ctx.emitter, abi::int_arg_reg_name(target, 0), result_reg);
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 1));
+    abi::emit_call_label(ctx.emitter, "__rt_stdclass_adopt_references");
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&no_hash);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// Branches to `label` when the integer result register does not hold `tag`.
+fn branch_unless_tag(ctx: &mut FunctionContext<'_>, tag: i64, label: &str) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp x0, #{tag}"));                // is this the runtime shape the binding applies to?
+            ctx.emitter.instruction(&format!("b.ne {label}"));                  // anything else holds no reference to adopt
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp rax, {tag}"));                // is this the runtime shape the binding applies to?
+            ctx.emitter.instruction(&format!("jne {label}"));                   // anything else holds no reference to adopt
+        }
+    }
 }
 
 /// Returns the operand pointer unchanged, or allocates an empty indexed array when it is zero.

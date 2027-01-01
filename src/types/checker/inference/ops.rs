@@ -168,7 +168,7 @@ impl Checker {
                 // `__rt_php_compare`'s two-string leg already implements. Rejecting them
                 // made the ordinary character-range idiom (`$c >= '0' && $c <= '9'`) a
                 // compile error and pushed callers onto `ord()` (issue #507).
-                let strings_ok = orders_as_strings(&lt, &rt);
+                let strings_ok = self.orders_as_strings_or_stringable(&lt, &rt);
                 let object_null = crate::types::object_operators::null_comparison_allowed(&lt, &rt);
                 if !numeric_ok && !datetime_ok && !strings_ok && !object_null {
                     return Err(CompileError::new(
@@ -208,7 +208,7 @@ impl Checker {
                 // `<=>` is the same ordering as `<` and `>`, only reported as -1/0/1, so it
                 // accepts the same two-string pair rather than leaving `"a" <=> "b"` a
                 // compile error while `"a" < "b"` works (issue #507).
-                let strings_ok = orders_as_strings(&lt, &rt);
+                let strings_ok = self.orders_as_strings_or_stringable(&lt, &rt);
                 let object_null = crate::types::object_operators::null_comparison_allowed(&lt, &rt);
                 if !numeric_ok && !datetime_ok && !strings_ok && !object_null {
                     return Err(CompileError::new(
@@ -697,8 +697,9 @@ impl Checker {
                 self.require_valid_unresolved_call_argument_order(args, &format!("callable ${}", var))?;
                 self.record_unresolved_callee_argument_aliases(args);
                 for arg in args {
-                    self.infer_descriptor_call_arg_type(arg, env)?;
+                    self.infer_runtime_callable_arg_type(arg, env)?;
                 }
+                self.declare_unresolved_callee_outputs(args, expr.span, env);
                 // The callee is resolved at runtime, so `clone` is reachable through this
                 // variable and the destination object is not knowable here. An override that
                 // this call can carry has to find runtime-shaped property storage waiting
@@ -768,7 +769,7 @@ impl Checker {
                         &format!("callable ${}", var),
                     );
                 }
-                return self.check_known_callable_call(
+                return self.check_callable_variable_call(
                     validation_sig,
                     args,
                     expr.span,
@@ -795,7 +796,7 @@ impl Checker {
                     &format!("callable ${}", var),
                 );
             }
-            return self.check_known_callable_call(
+            return self.check_callable_variable_call(
                 &specialized_sig,
                 args,
                 expr.span,
@@ -808,13 +809,29 @@ impl Checker {
         self.require_valid_unresolved_call_argument_order(args, &format!("callable ${}", var))?;
         self.record_unresolved_callee_argument_aliases(args);
         for arg in args {
-            self.infer_descriptor_call_arg_type(arg, env)?;
+            self.infer_runtime_callable_arg_type(arg, env)?;
         }
         Ok(self
             .closure_return_types
             .get(var)
             .cloned()
             .unwrap_or(PhpType::Mixed))
+    }
+
+    /// A callee known only at runtime may take any argument by reference, which creates a
+    /// variable the caller never assigned, so each one is declared as `mixed` after the call.
+    fn declare_unresolved_callee_outputs(&mut self, args: &[Expr], call_span: Span, env: &TypeEnv) {
+        for arg in args {
+            let mut value = arg;
+            while let ExprKind::NamedArg { value: inner, .. }
+            | ExprKind::ErrorSuppress(inner) = &value.kind
+            {
+                value = inner;
+            }
+            if matches!(&value.kind, ExprKind::Variable(name) if !env.contains_key(name)) {
+                self.record_undefined_by_ref_argument(value, &PhpType::Mixed, call_span);
+            }
+        }
     }
 
     /// Mirrors closure-call lowering when an instance FCC spread needs descriptor binding.
@@ -901,8 +918,9 @@ impl Checker {
             self.require_valid_unresolved_call_argument_order(args, &callee_desc)?;
             self.record_unresolved_callee_argument_aliases(args);
             for arg in args {
-                self.infer_descriptor_call_arg_type(arg, env)?;
+                self.infer_runtime_callable_arg_type(arg, env)?;
             }
+            self.declare_unresolved_callee_outputs(args, expr.span, env);
             return Ok(PhpType::Mixed);
         }
         if is_two_slot_runtime_callable_array_literal(callee)
@@ -1085,7 +1103,7 @@ impl Checker {
         self.require_valid_unresolved_call_argument_order(args, "callable expression")?;
         self.record_unresolved_callee_argument_aliases(args);
         for arg in args {
-            self.infer_descriptor_call_arg_type(arg, env)?;
+            self.infer_runtime_callable_arg_type(arg, env)?;
         }
         // Try to determine return type from closure signature
         match &callee.kind {
@@ -1122,7 +1140,7 @@ impl Checker {
         self.require_valid_unresolved_call_argument_order(args, "callable array")?;
         self.record_unresolved_callee_argument_aliases(args);
         for arg in args {
-            self.infer_descriptor_call_arg_type(arg, env)?;
+            self.infer_runtime_callable_arg_type(arg, env)?;
         }
         Ok(PhpType::Mixed)
     }
@@ -1748,6 +1766,21 @@ fn is_numeric_operand_type(checker: &Checker, ty: &PhpType) -> bool {
             | PhpType::Void
             | PhpType::Mixed
     ) || checker.is_union_with_mixed_numeric_dispatch(ty)
+}
+
+impl Checker {
+    /// Returns `true` for the string ordering pairs, and for a Stringable object beside a string
+    /// or a `mixed` value, which PHP orders as the string the object converts to.
+    fn orders_as_strings_or_stringable(&self, lt: &PhpType, rt: &PhpType) -> bool {
+        let stringable = |object: &PhpType, other: &PhpType| {
+            matches!(other, PhpType::Str | PhpType::Mixed)
+                && matches!(object, PhpType::Object(name)
+                    if self.classes.get(name).is_some_and(|info| info
+                        .method_visibilities
+                        .contains_key(&crate::names::php_symbol_key("__toString"))))
+        };
+        orders_as_strings(lt, rt) || stringable(lt, rt) || stringable(rt, lt)
+    }
 }
 
 /// Returns `true` when an ordering comparison (`<`, `<=`, `>`, `>=`, `<=>`) of `lt` and `rt`

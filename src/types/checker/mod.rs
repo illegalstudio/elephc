@@ -30,6 +30,7 @@ pub(crate) mod clone_override_storage;
 pub(crate) mod scope_dynamic_storage;
 mod driver;
 mod element_values;
+pub(crate) mod shared_cells;
 mod integer_locals;
 mod typed_scalar_locals;
 mod extern_decl;
@@ -81,6 +82,7 @@ pub(crate) use loop_flow::type_may_be_null;
 pub(crate) use loop_storage::{loop_assigned_local_names, loop_null_assigned_local_names};
 pub(crate) use inference::closure_body_uses_this;
 pub(crate) use builtin_types::InterfaceDeclInfo;
+pub(crate) use schema::collect_global_constants;
 pub(crate) use schema::normalize_signature_default_receivers;
 pub(crate) use schema::{deferred_default_error, normalize_lexical_callable_default};
 pub(crate) use builtin_types::REFLECTION_CLASS_NAMES;
@@ -202,6 +204,9 @@ pub(crate) struct Checker {
     /// These expressions describe engine-provided values, not caller-owned lvalues, so they
     /// must not publish reference aliases or boxed write-back metadata.
     pub internal_callback_binding: bool,
+    /// Set while an array builtin's callback is checked against its element type: PHP converts
+    /// scalars there in coercive mode, whatever the calling file declares.
+    pub coerces_array_callback_scalars: bool,
     /// Tracks which undeclared function parameters have already had their type
     /// adopted from a real call site, keyed by (function_name, param_index). The
     /// first such call adopts the actual argument type; later disagreeing calls
@@ -571,6 +576,16 @@ pub(crate) struct Checker {
     /// checking bodies and applied to `classes` after checking so every access lowers
     /// through the property's ref-cell. See `apply_reference_property_promotions`.
     pub reference_property_promotions: HashSet<(String, String)>,
+    /// Promoted non-nullable object properties passed to a by-reference parameter of their own
+    /// class: their slot is stored boxed, as that parameter's cell is.
+    pub boxed_object_property_promotions: HashSet<(String, String)>,
+    /// Whether the program binds an array element by reference (`$a[$k] = &$x`). The element
+    /// holds a boxed cell, so every typed property bound by reference is then stored boxed.
+    pub binds_element_references: bool,
+    /// The same for static properties, keyed by declaring class.
+    pub boxed_static_properties: HashSet<(String, String)>,
+    /// Typed static properties passed to a by-reference parameter of their own type.
+    pub raw_bound_static_properties: HashSet<(String, String)>,
     /// Parent links for classes whose `ClassInfo` is still being built.
     ///
     /// Override validation runs while the child class is not yet registered in `classes`, so a
@@ -818,6 +833,11 @@ pub(crate) struct Checker {
     /// Current local bindings that alias a managed container entry whose physical cell payload
     /// is canonical boxed `Mixed`, even when the checker's logical value type is narrower.
     pub boxed_ref_aliased_locals: HashSet<String>,
+    /// Locals bound by reference to a superglobal, which keep its declared type when assigned.
+    pub superglobal_ref_aliased_locals: HashSet<String>,
+    /// Locals bound to the whole cell of a boxed superglobal, which array builtins taking a
+    /// reference see with the superglobal's type.
+    pub boxed_superglobal_ref_aliased_locals: HashSet<String>,
     /// Per-conditional-group bindings whose entry provenance was invalidated on any path.
     pub conditional_boxed_ref_invalidations: Vec<HashSet<String>>,
     /// Names declared `static` in the current body. Their storage outlives the call, so the
@@ -827,6 +847,8 @@ pub(crate) struct Checker {
     /// (`types::static_local_references`). A write through another name can store any value in
     /// them for a later call, so `check_static_var` widens their types.
     pub referenced_static_locals: HashSet<String>,
+    /// The body's statics that start as a scalar and are assigned a value of unknown type.
+    pub retyped_static_locals: HashSet<String>,
     /// Every parameter name of the current body (empty at top level). The storage-only numeric
     /// re-bind skips these: backtrace frames read a parameter's argument value from the FIRST
     /// slot of that name, so splitting a parameter's binding would report a stale argument.
@@ -946,6 +968,9 @@ pub(crate) struct Checker {
     /// Whether any checked body contains eval. Runtime fragments can write missing names on AOT
     /// objects even when no equivalent property mutation is visible in the source AST.
     pub program_contains_eval: bool,
+    /// Variables some array element binds by reference (`&$name`). A property aliased by one is
+    /// stored boxed, so the element can share its cell.
+    pub(crate) array_referenced_names: HashSet<String>,
     /// Whether the program can build objects of its own classes from data it does not write
     /// itself (`unserialize()`, session decoding, `eval()`): see
     /// `schema::property_default_selectors::program_can_hydrate_objects`. Every untyped instance
@@ -957,6 +982,9 @@ pub(crate) struct Checker {
     /// lowering and codegen use to keep every declared class and the SPL hooks. Evaluated code
     /// has its own demand tracking.
     pub program_names_unserialize: bool,
+    /// Whether user code names `headers_sent()`, `header()`, `header_remove()` or
+    /// `http_response_code()` by any spelling: output then publishes where it started.
+    pub program_names_output_observer: bool,
     /// Untyped constructor-promoted properties (declaring class, name) that a `new` site has
     /// already typed from its arguments or from a parameter default. A later site with another
     /// type widens the slot to `Mixed` instead of overwriting it.
@@ -971,6 +999,10 @@ pub(crate) struct Checker {
     /// A compiled `define()` writes native global storage, so EIR lowering must keep that lookup
     /// for these names even when an unrelated `eval()` makes the program eval-aware.
     pub native_defined_constants: HashSet<String>,
+    /// Where the reads of each of those constants take its value from.
+    pub(crate) define_storage: HashMap<String, crate::types::define_storage::DefineStorage>,
+    /// Type a read of each cell-backed constant unboxes to, recorded when `define()` is checked.
+    pub define_types: HashMap<String, PhpType>,
     /// Names of the CURRENT body's locals that the syntactic pre-scan marked as whole-frame boxed
     /// `Mixed` storage, because they are assigned incompatible types across a branch.
     ///
@@ -1080,6 +1112,8 @@ pub(crate) struct SavedLocalBindingScope {
     reference_elements: HashSet<String>,
     array_push_capture_sites: HashMap<String, HashSet<Span>>,
     boxed_ref_aliased: HashSet<String>,
+    superglobal_ref_aliased: HashSet<String>,
+    boxed_superglobal_ref_aliased: HashSet<String>,
     boxed_ref_invalidations: Vec<HashSet<String>>,
     statics: HashSet<String>,
     parameters: HashSet<String>,
@@ -1087,6 +1121,7 @@ pub(crate) struct SavedLocalBindingScope {
     typed: HashMap<String, PhpType>,
     mixed_storage: HashSet<String>,
     referenced_statics: HashSet<String>,
+    retyped_statics: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,
@@ -1310,6 +1345,10 @@ impl Checker {
             reference_elements: std::mem::take(&mut self.reference_element_locals),
             array_push_capture_sites: std::mem::take(&mut self.array_push_capture_sites),
             boxed_ref_aliased: std::mem::take(&mut self.boxed_ref_aliased_locals),
+            superglobal_ref_aliased: std::mem::take(&mut self.superglobal_ref_aliased_locals),
+            boxed_superglobal_ref_aliased: std::mem::take(
+                &mut self.boxed_superglobal_ref_aliased_locals,
+            ),
             boxed_ref_invalidations: std::mem::take(
                 &mut self.conditional_boxed_ref_invalidations,
             ),
@@ -1322,6 +1361,7 @@ impl Checker {
             // box a callee local the pre-scan never marked.
             mixed_storage: std::mem::take(&mut self.mixed_storage_locals),
             referenced_statics: std::mem::take(&mut self.referenced_static_locals),
+            retyped_statics: std::mem::take(&mut self.retyped_static_locals),
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
             contains_eval: self.body_contains_eval,
@@ -1364,6 +1404,8 @@ impl Checker {
         self.reference_element_locals = saved.reference_elements;
         self.array_push_capture_sites = saved.array_push_capture_sites;
         self.boxed_ref_aliased_locals = saved.boxed_ref_aliased;
+        self.superglobal_ref_aliased_locals = saved.superglobal_ref_aliased;
+        self.boxed_superglobal_ref_aliased_locals = saved.boxed_superglobal_ref_aliased;
         self.conditional_boxed_ref_invalidations = saved.boxed_ref_invalidations;
         self.static_local_names = saved.statics;
         self.local_parameter_names = saved.parameters;
@@ -1371,6 +1413,7 @@ impl Checker {
         self.typed_local_names = saved.typed;
         self.mixed_storage_locals = saved.mixed_storage;
         self.referenced_static_locals = saved.referenced_statics;
+        self.retyped_static_locals = saved.retyped_statics;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
         self.body_contains_eval = saved.contains_eval;
@@ -1574,6 +1617,8 @@ impl Checker {
 
     /// Ends the current binding's managed-cell provenance and records conditional uncertainty.
     pub(crate) fn invalidate_boxed_ref_alias_binding(&mut self, name: &str) {
+        self.superglobal_ref_aliased_locals.remove(name);
+        self.boxed_superglobal_ref_aliased_locals.remove(name);
         self.boxed_ref_aliased_locals.remove(name);
         for invalidations in &mut self.conditional_boxed_ref_invalidations {
             invalidations.insert(name.to_string());
@@ -1604,6 +1649,21 @@ impl Checker {
     /// through while the other stops at is exactly how the checker and the pre-scan drift apart.
     pub(crate) fn record_reference_alias_root(&mut self, expr: &Expr) {
         self.record_reference_alias_root_with_origin(expr, true);
+    }
+
+    /// Records the local behind a by-reference call argument. A property of an object held
+    /// in a local aliases the property's cell, never the local's own storage.
+    pub(crate) fn record_reference_argument_root(&mut self, arg: &Expr) {
+        let mut place = arg;
+        while let ExprKind::NamedArg { value, .. } = &place.kind {
+            place = value;
+        }
+        if matches!(&place.kind, ExprKind::PropertyAccess { object, .. }
+            if matches!(object.kind, ExprKind::Variable(_) | ExprKind::This))
+        {
+            return;
+        }
+        self.record_reference_alias_root(arg);
     }
 
     /// Records the local a reference element of an array literal is taken from.
@@ -1906,7 +1966,11 @@ fn check_types_on_compiler_stack(
     checker.verify_class_type_argument_bounds(&generics.class_type_argument_bounds)?;
 
     propagate_abstract_return_types(&mut checker);
-    apply_reference_property_promotions(&mut checker);
+    let widened_ref_param_types = apply_reference_property_promotions(&mut checker);
+    shared_cells::widen_declared_signatures(
+        &mut checker.functions, &mut checker.classes, &mut checker.interfaces,
+        &widened_ref_param_types,
+    );
     clone_override_storage::widen_clone_override_property_storage(&mut checker);
     clone_override_storage::widen_property_unset_storage(&mut checker);
     scope_dynamic_storage::reserve_scope_dynamic_property_storage(&mut checker);
@@ -1969,7 +2033,11 @@ fn check_types_on_compiler_stack(
         program_contains_eval: checker.program_contains_eval,
         program_can_hydrate_objects: checker.program_can_hydrate_objects,
         program_names_unserialize: checker.program_names_unserialize,
+        program_names_output_observer: checker.program_names_output_observer,
+        widened_ref_param_types,
         native_defined_constants: checker.native_defined_constants,
+        define_storage: checker.define_storage,
+        define_types: checker.define_types,
         global_env,
         functions: checker.functions,
         function_attribute_names,
@@ -2064,6 +2132,38 @@ pub(crate) fn single_object_class_name(ty: &PhpType) -> Option<String> {
     }
 }
 
+/// Stores boxed every static property that a by-reference parameter reads in the boxed shape,
+/// together with the redeclarations `static::` can name below it.
+fn box_static_properties(checker: &mut Checker) {
+    for (declaring, property) in std::mem::take(&mut checker.boxed_static_properties) {
+        let Some(declared) = checker.classes.get(&declaring).and_then(|info| {
+            info.static_properties.iter().find(|(name, _)| name == &property).map(|(_, ty)| ty.clone())
+        }) else { continue; };
+        let subtree = checker.classes.keys().filter(|name| {
+            let mut current = Some(name.as_str());
+            let mut seen = HashSet::new();
+            while let Some(name) = current {
+                if name == declaring { return true; }
+                if !seen.insert(name) { break; }
+                current = checker.classes.get(name).and_then(|info| info.parent.as_deref());
+            }
+            false
+        }).cloned().collect::<Vec<_>>();
+        // A union or `mixed` slot is already stored boxed.
+        if declared.codegen_repr() == PhpType::Mixed {
+            continue;
+        }
+        for name in subtree {
+            let info = checker.classes.get_mut(&name).unwrap();
+            for (name, ty) in info.static_properties.iter_mut() {
+                if name == &property && *ty == declared {
+                    *ty = PhpType::Union(vec![declared.clone()]);
+                }
+            }
+        }
+    }
+}
+
 /// Applies recorded reference-property promotions to the class table after body checking.
 ///
 /// A regular property that had a reference taken (`$x = &$obj->prop`, or returned by
@@ -2073,16 +2173,20 @@ pub(crate) fn single_object_class_name(ty: &PhpType) -> Option<String> {
 /// hierarchy. Exact Mixed constructor-promoted references also acquire an object owner;
 /// other constructor-promoted payloads retain their existing representation. Owned cells are recorded
 /// in `owned_reference_properties` so the object allocates and frees them.
-fn apply_reference_property_promotions(checker: &mut Checker) {
+fn apply_reference_property_promotions(checker: &mut Checker) -> Vec<PhpType> {
     {
+        // `eval()` can bind any property by reference, and so can an `R:` in the data that
+        // `unserialize()` reads.
         let contains_eval = checker.program_contains_eval;
+        let names_unserialize = checker.program_names_unserialize;
         let classes = &checker.classes;
         let candidates = classes.iter().flat_map(|(name, info)| {
             info.properties.iter().enumerate().filter_map(move |(index, (property, ty))| {
                 let declaring = info.property_declaring_classes.get(property).unwrap_or(name);
                 (ty == &PhpType::Mixed && info.visible_property_index(property) == Some(index)
-                    && info.property_slot_is_declared(index, property)
-                    && ((!info.reference_properties.contains(property) && contains_eval)
+                    && (info.property_slot_is_declared(index, property) || names_unserialize)
+                    && ((!info.reference_properties.contains(property)
+                            && (contains_eval || names_unserialize))
                         || (info.reference_properties.contains(property)
                             && info.promoted_properties.contains(property)))
                     && !info.readonly_properties.contains(property)
@@ -2178,7 +2282,10 @@ fn apply_reference_property_promotions(checker: &mut Checker) {
             info.properties[slot].1 = PhpType::Mixed;
         }
     }
+    let widened = shared_cells::box_shared_typed_properties(checker);
     let promotions = std::mem::take(&mut checker.reference_property_promotions);
+    let boxed_objects = std::mem::take(&mut checker.boxed_object_property_promotions);
+    box_static_properties(checker);
     for (access_class, prop) in promotions {
         let declaring = checker
             .classes
@@ -2207,6 +2314,14 @@ fn apply_reference_property_promotions(checker: &mut Checker) {
             if info.property_slot_is_reference(slot, &prop)
                 && !info.property_slot_owns_reference(slot)
                 && !owned_constructor_reference { continue; }
+            // A one-member union keeps the declared class and stores the object boxed, which
+            // is the shape a by-reference object parameter reads and writes.
+            if boxed_objects.contains(&(access_class.clone(), prop.clone())) {
+                // A union or `mixed` slot is already stored boxed.
+                if info.properties[slot].1.codegen_repr() != PhpType::Mixed {
+                    info.properties[slot].1 = info.properties[slot].1.boxed_property_type();
+                }
+            }
             info.property_reference_slots.resize(info.properties.len(), false);
             info.property_reference_slots[slot] = true;
             info.owned_reference_property_slots.insert(slot);
@@ -2216,6 +2331,7 @@ fn apply_reference_property_promotions(checker: &mut Checker) {
             }
         }
     }
+    widened
 }
 
 #[cfg(test)]

@@ -1232,6 +1232,9 @@ pub fn emit_var_dump_value(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_var_dump_emit_enum_line");                     // emit `<indent>enum(E::C)\n`
     emitter.instruction("b __rt_vd_val_done");                                  // value rendered
     emitter.label("__rt_vd_val_obj_plain");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
+    emitter.instruction("bl __rt_eval_var_dump_enum");                          // an eval() enum case is a stdClass carrier
+    emitter.instruction("cbnz x0, __rt_vd_val_done");                           // its line is written
     emitter.instruction("ldr x0, [sp, #0]");                                    // borrow the native object receiver
     emitter.instruction("mov x1, #0");                                          // var_dump obtains its indentation from the shared walk state
     emitter.instruction("mov x2, #0");                                          // select native var_dump formatting
@@ -1409,6 +1412,10 @@ fn emit_var_dump_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_var_dump_emit_enum_line");                   // emit `<indent>enum(E::C)\n`
     emitter.instruction("jmp __rt_vd_val_done_x86");                            // value rendered
     emitter.label("__rt_vd_val_obj_plain_x86");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    emitter.instruction("call __rt_eval_var_dump_enum");                        // an eval() enum case is a stdClass carrier
+    emitter.instruction("test rax, rax");                                       // was its line written?
+    emitter.instruction("jnz __rt_vd_val_done_x86");                            // the value is rendered
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // borrow the native object receiver
     emitter.instruction("xor rsi, rsi");                                        // var_dump obtains its indentation from the shared walk state
     emitter.instruction("xor rdx, rdx");                                        // select native var_dump formatting
@@ -1776,6 +1783,7 @@ fn emit_var_dump_emit_string_key_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save key len
 
     emitter.instruction("call __rt_vd_pad");                                    // write `_vd_indent` spaces before the key
+
     abi::emit_symbol_address(emitter, "rsi", "_vd_str_key_open");               // load runtime data address
     emitter.instruction("mov edx, 2");                                          // len("[\"") = 2
     emitter.instruction("call __rt_vd_write");                                  // write rsi/rdx through the ob/web-aware stdout sink (register-preserving)
@@ -1813,10 +1821,14 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
     // Frame (96 bytes): [0]=hash ptr, [8]=cursor, [16]=count, [24]=items,
     //   [32]=key_ptr, [40]=key_len, [48]=val_lo, [56]=val_hi, [64]=val_tag,
     //   [80]=x29, [88]=x30.
-    emitter.instruction("sub sp, sp, #96");                                     // allocate the hash-walk frame
-    emitter.instruction("stp x29, x30, [sp, #80]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #80");                                    // establish runtime frame pointer
+    emitter.instruction("sub sp, sp, #112");                                    // allocate the hash-walk frame
+    emitter.instruction("stp x29, x30, [sp, #96]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #96");                                    // establish runtime frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the hash table pointer
+    // -- an eval() view marks its rows; nested arrays start unmarked --
+    abi::emit_load_symbol_to_reg(emitter, "x9", "_vd_view_rows", 0);
+    emitter.instruction("str x9, [sp, #80]");                                   // remember whether this table is an eval() view
+    abi::emit_store_zero_to_symbol(emitter, "_vd_view_rows", 0);
     emitter.instruction("bl __rt_hash_count");                                  // x0 = number of entries
     emitter.instruction("str x0, [sp, #16]");                                   // save the entry count
     emitter.instruction("str xzr, [sp, #8]");                                   // iterator cursor = 0
@@ -1847,6 +1859,28 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
     emitter.instruction("str x4, [sp, #56]");                                   // save value high payload word
     emitter.instruction("str x5, [sp, #64]");                                   // save value runtime tag
 
+    // -- eval() view rows print their own label: `\0\x01` with a value, `\0\x02` without one --
+    emitter.instruction("str xzr, [sp, #88]");                                  // assume the row holds a value
+    emitter.instruction("ldr x9, [sp, #80]");                                   // is this an eval() view?
+    emitter.instruction("cbz x9, __rt_vd_hash_key");                            // ordinary tables print their keys as they are
+    emitter.instruction("ldr x2, [sp, #40]");                                   // reload key len
+    emitter.instruction("cmp x2, #2");                                          // a marked label needs the two marker bytes
+    emitter.instruction("b.lt __rt_vd_hash_key");                               // integer keys and short keys are unmarked
+    emitter.instruction("ldr x1, [sp, #32]");                                   // reload key pointer
+    emitter.instruction("ldrh w9, [x1]");                                       // load the first two key bytes
+    emitter.instruction("cmp w9, #256");                                        // NUL then 0x01 marks a labelled value
+    emitter.instruction("b.eq __rt_vd_hash_view_key");                          // print the label
+    emitter.instruction("cmp w9, #512");                                        // NUL then 0x02 marks a property without a value
+    emitter.instruction("b.ne __rt_vd_hash_key");                               // other keys are unmarked
+    emitter.instruction("mov x9, #1");                                          // the value slot holds the declared type
+    emitter.instruction("str x9, [sp, #88]");                                   // remember the row kind
+    emitter.label("__rt_vd_hash_view_key");
+    emitter.instruction("add x1, x1, #2");                                      // skip the marker
+    emitter.instruction("sub x2, x2, #2");                                      // and its length
+    emitter.instruction("bl __rt_vd_view_key");                                 // write the bracketed label
+    emitter.instruction("b __rt_vd_hash_after_key");                            // continue to the value line
+    emitter.label("__rt_vd_hash_key");
+
     // -- emit the key prefix --
     emitter.instruction("ldr x2, [sp, #40]");                                   // reload key len
     emitter.instruction("cmn x2, #1");                                          // integer key? (len == -1)
@@ -1872,6 +1906,19 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
     emitter.label("__rt_vd_hash_after_key");
     // -- render the value line; __rt_var_dump_value unboxes Mixed cells (tag 7)
     //    and recurses into nested arrays/hashes (tags 4/5) on its own --
+    emitter.instruction("ldr x9, [sp, #88]");                                   // is this a property without a value?
+    emitter.instruction("cbz x9, __rt_vd_hash_value");                          // ordinary rows render their value
+    emitter.instruction("ldr x0, [sp, #64]");                                   // load the value tag
+    emitter.instruction("ldr x1, [sp, #48]");                                   // load the type name pointer
+    emitter.instruction("ldr x2, [sp, #56]");                                   // load the type name length
+    emitter.instruction("cmp x0, #7");                                          // is the type name boxed?
+    emitter.instruction("b.ne __rt_vd_hash_uninit");                            // a raw string is ready
+    emitter.instruction("mov x0, x1");                                          // pass the box
+    emitter.instruction("bl __rt_mixed_unbox");                                 // x1 = type pointer, x2 = length
+    emitter.label("__rt_vd_hash_uninit");
+    emitter.instruction("bl __rt_var_dump_emit_uninit_line");                   // emit `uninitialized(T)`
+    emitter.instruction("b __rt_vd_hash_next");                                 // the row is complete
+    emitter.label("__rt_vd_hash_value");
     emitter.instruction("ldr x0, [sp, #72]");                                   // reload the reference cell's owner count
     emitter.instruction("cbz x0, __rt_vd_hash_no_reference_marker");            // ordinary values print no marker
     emitter.instruction("bl __rt_vd_mark_reference");                           // `&` for var_dump(), the wrapper for debug_zval_dump()
@@ -1888,8 +1935,8 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
     emitter.instruction("b __rt_vd_hash_loop");                                 // continue with the next entry
 
     emitter.label("__rt_vd_hash_done");
-    emitter.instruction("ldp x29, x30, [sp, #80]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #96");                                     // release the hash-walk frame
+    emitter.instruction("ldp x29, x30, [sp, #96]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #112");                                    // release the hash-walk frame
     emitter.instruction("ret");                                                 // return to the var_dump caller
 }
 
@@ -1905,6 +1952,10 @@ fn emit_var_dump_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish runtime frame pointer
     emitter.instruction("sub rsp, 96");                                         // allocate the hash-walk frame
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the hash table pointer
+    // -- an eval() view marks its rows; nested arrays start unmarked --
+    abi::emit_load_symbol_to_reg(emitter, "rax", "_vd_view_rows", 0);
+    emitter.instruction("mov QWORD PTR [rbp - 88], rax");                       // remember whether this table is an eval() view
+    abi::emit_store_zero_to_symbol(emitter, "_vd_view_rows", 0);
     emitter.instruction("call __rt_hash_count");                                // rax = number of entries (hash ptr already in rdi)
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the entry count
     emitter.instruction("mov QWORD PTR [rbp - 16], 0");                         // iterator cursor = 0
@@ -1935,6 +1986,25 @@ fn emit_var_dump_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 64], r8");                        // save value high payload word
     emitter.instruction("mov QWORD PTR [rbp - 72], r9");                        // save value runtime tag
 
+    // -- eval() view rows print their own label: `\0\x01` with a value, `\0\x02` without one --
+    emitter.instruction("mov QWORD PTR [rbp - 96], 0");                         // assume the row holds a value
+    emitter.instruction("cmp QWORD PTR [rbp - 88], 0");                         // is this an eval() view?
+    emitter.instruction("je __rt_vd_hash_key_x86");                             // ordinary tables print their keys as they are
+    emitter.instruction("cmp QWORD PTR [rbp - 48], 2");                         // a marked label needs the two marker bytes
+    emitter.instruction("jl __rt_vd_hash_key_x86");                             // integer keys and short keys are unmarked
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // reload key pointer
+    emitter.instruction("cmp WORD PTR [rdi], 256");                             // NUL then 0x01 marks a labelled value
+    emitter.instruction("je __rt_vd_hash_view_key_x86");                        // print the label
+    emitter.instruction("cmp WORD PTR [rdi], 512");                             // NUL then 0x02 marks a property without a value
+    emitter.instruction("jne __rt_vd_hash_key_x86");                            // other keys are unmarked
+    emitter.instruction("mov QWORD PTR [rbp - 96], 1");                         // the value slot holds the declared type
+    emitter.label("__rt_vd_hash_view_key_x86");
+    emitter.instruction("add rdi, 2");                                          // skip the marker
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 48]");                       // reload key length
+    emitter.instruction("sub rsi, 2");                                          // drop the marker length
+    emitter.instruction("call __rt_vd_view_key");                               // write the bracketed label
+    emitter.instruction("jmp __rt_vd_hash_after_key_x86");                      // continue to the value line
+    emitter.label("__rt_vd_hash_key_x86");
     emitter.instruction("mov rdx, QWORD PTR [rbp - 48]");                       // reload key len
     emitter.instruction("cmp rdx, -1");                                         // integer key?
     emitter.instruction("je __rt_vd_hash_int_key_x86");                         // format integer keys as [N]
@@ -1959,6 +2029,20 @@ fn emit_var_dump_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_vd_hash_after_key_x86");
     // -- render the value line; __rt_var_dump_value unboxes Mixed cells (tag 7)
     //    and recurses into nested arrays/hashes (tags 4/5) on its own --
+    emitter.instruction("cmp QWORD PTR [rbp - 96], 0");                         // is this a property without a value?
+    emitter.instruction("je __rt_vd_hash_value_x86");                           // ordinary rows render their value
+    emitter.instruction("mov rax, QWORD PTR [rbp - 72]");                       // load the value tag
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 56]");                       // load the type name pointer
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 64]");                       // load the type name length
+    emitter.instruction("cmp rax, 7");                                          // is the type name boxed?
+    emitter.instruction("jne __rt_vd_hash_uninit_x86");                         // a raw string is ready
+    emitter.instruction("mov rax, rdi");                                        // pass the box
+    emitter.instruction("call __rt_mixed_unbox");                               // rdi = type pointer, rdx = length
+    emitter.label("__rt_vd_hash_uninit_x86");
+    emitter.instruction("mov rsi, rdx");                                        // pass the type name length
+    emitter.instruction("call __rt_var_dump_emit_uninit_line");                 // emit `uninitialized(T)`
+    emitter.instruction("jmp __rt_vd_hash_next_x86");                           // the row is complete
+    emitter.label("__rt_vd_hash_value_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // reload the reference cell's owner count
     emitter.instruction("test rdi, rdi");                                       // does this value sit in a reference cell?
     emitter.instruction("je __rt_vd_hash_no_reference_marker_x86");             // ordinary values print no marker

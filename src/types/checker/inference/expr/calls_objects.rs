@@ -525,6 +525,18 @@ impl Checker {
         self.infer_runtime_iterated_call_arg_type(expr, env)
     }
 
+    /// Infers an argument of a callable whose signature is only known at run time. The target may
+    /// take it by reference, so a property passed this way is stored as a shared boxed cell.
+    pub(crate) fn infer_runtime_callable_arg_type(
+        &mut self,
+        expr: &Expr,
+        env: &TypeEnv,
+    ) -> Result<PhpType, CompileError> {
+        let ty = self.infer_descriptor_call_arg_type(expr, env)?;
+        self.promote_runtime_callable_property_argument(expr, env)?;
+        Ok(ty)
+    }
+
     /// Infers one argument for a call surface that owns runtime array or Traversable iteration.
     ///
     /// Besides descriptor invokers, `array_push` uses this for its associative receiver
@@ -571,6 +583,44 @@ impl Checker {
     ) -> Result<PhpType, CompileError> {
         let ty = self.infer_type(inner, env)?;
         self.spread_source_element_type(ty, span, allow_traversable)
+    }
+
+    /// Returns the element type of a `...$source` entry of a mixed array literal, which may
+    /// unpack a `Traversable`.
+    pub(super) fn infer_literal_spread_element_type(
+        &mut self,
+        spread: &Expr,
+        env: &TypeEnv,
+    ) -> Result<PhpType, CompileError> {
+        let ExprKind::Spread(inner) = &spread.kind else {
+            return self.infer_type(spread, env);
+        };
+        let ty = self.infer_type(inner, env)?;
+        if self.spread_source_is_traversable(&ty) {
+            return Ok(PhpType::Mixed);
+        }
+        self.spread_source_element_type(ty, spread.span, false)
+    }
+
+    /// Returns whether an array literal can unpack `ty` by iterating it: `iterable`, a class or
+    /// interface that is `Traversable`, or a union of those with arrays.
+    pub(super) fn spread_source_is_traversable(&self, ty: &PhpType) -> bool {
+        match ty {
+            PhpType::Iterable => true,
+            PhpType::Object(name) => {
+                let name = name.trim_start_matches('\\');
+                name == "Traversable"
+                    || name == "Generator"
+                    || self.object_type_implements_iterable(name)
+            }
+            PhpType::Union(members) => {
+                members.iter().any(|member| self.spread_source_is_traversable(member))
+                    && members.iter().all(|member| {
+                        member.is_php_array() || self.spread_source_is_traversable(member)
+                    })
+            }
+            _ => false,
+        }
     }
 
     /// Returns the element type a spread source of the already inferred type `ty` supplies, or

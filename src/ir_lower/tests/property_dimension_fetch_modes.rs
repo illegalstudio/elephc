@@ -170,9 +170,10 @@ $result = (computedObjectFetchRoot()->rows[0][1] += 2);
     }
 }
 
-/// Concrete inferred array slots retain a loud refusal instead of entering a boxed runtime ABI.
+/// An inferred array property written two dimensions deep is widened to a boxed array, so it
+/// lowers through the boxed runtime ABI instead of writing into a concrete slot.
 #[test]
-fn concrete_inferred_property_nested_update_stays_refused() {
+fn concrete_inferred_property_nested_update_widens_the_property() {
     let source = "<?php class InferredFetchRoot { public $grid = [[0]]; } \
         $box = new InferredFetchRoot(); $box->grid[0][0] += 1;";
     for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
@@ -180,10 +181,8 @@ fn concrete_inferred_property_nested_update_stays_refused() {
             source, std::path::Path::new("main.php"), std::path::Path::new("."),
             crate::codegen::platform::Target::parse(target).unwrap(),
         );
-        let error = crate::codegen::generate_user_asm_from_ir(&module, false, false)
-            .expect_err("concrete property arrays need an explicit storeback protocol");
-        assert!(format!("{error:?}").contains("runtime_call array set with receiver PHP type Array"),
-            "{target}: {error:?}");
+        crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{target}: {error:?}"));
     }
 }
 

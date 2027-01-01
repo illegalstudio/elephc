@@ -79,10 +79,40 @@ fn eval_bound_builtin_call_from_scope(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     for argument in &mut arguments { argument.value = argument.value.borrowed(); }
+    refuse_unknown_variadic_names(name, &arguments, context, values)?;
     let bound = bind_evaluated_builtin_args(name, arguments, values)?;
     let result = eval_builtin_with_values_from_scope(name, &bound, lexical_scope, context, values)
         .and_then(|result| result.ok_or(EvalStatus::UnsupportedConstruct));
     finish_eval_argument_values(result, bound, context, values)
+}
+
+/// Throws PHP's `ArgumentCountError` when a variadic builtin receives a name none of its fixed
+/// parameters has: internal variadics collect positional arguments only.
+pub(super) fn refuse_unknown_variadic_names(
+    name: &str,
+    arguments: &[EvaluatedCallArg],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    // These two forward unknown names to the callable they invoke.
+    if matches!(name, "call_user_func" | "forward_static_call") {
+        return Ok(());
+    }
+    let variadic = elephc_builtin_contract::lookup(name)
+        .is_some_and(|contract| contract.variadic.is_some());
+    let unknown = |argument: &EvaluatedCallArg| {
+        argument.name.as_deref().is_some_and(|given| {
+            !eval_builtin_param_names(name).is_some_and(|params| params.contains(&given))
+        })
+    };
+    if variadic && arguments.iter().any(unknown) {
+        return crate::interpreter::throwables::eval_throw_argument_count_error(
+            &format!("{name}() does not accept unknown named parameters"),
+            context,
+            values,
+        );
+    }
+    Ok(())
 }
 
 /// Binds evaluated builtin arguments to PHP parameter order when names are used.

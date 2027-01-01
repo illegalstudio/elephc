@@ -35,7 +35,16 @@ pub(in crate::interpreter) fn eval_builtin_array_walk_call(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let (array, array_target, callback) =
         eval_array_walk_direct_args(args, context, scope, values)?;
-    eval_array_walk_ref_result_from_scope(array, array_target, callback, Some(scope), context, values)
+    let result = eval_array_walk_ref_result_from_scope(
+        array,
+        array_target,
+        callback,
+        Some(scope),
+        context,
+        values,
+    );
+    release_expr_result(callback, context, values)?;
+    result
 }
 
 /// Evaluates and binds direct `array_walk()` arguments in PHP source order.
@@ -81,7 +90,7 @@ fn eval_array_walk_direct_args(
                 if callback.is_some() {
                     return Err(EvalStatus::RuntimeFatal);
                 }
-                callback = Some(eval_expr(arg.value(), context, scope, values)?);
+                callback = Some(eval_located_arg(arg, context, scope, values)?);
             }
             _ => return Err(EvalStatus::RuntimeFatal),
         }
@@ -119,6 +128,15 @@ fn eval_array_walk_ref_result_from_scope(
             let current_array = eval_reference_target_value(&array_target, context, values)?;
             let key = values.array_iter_key(current_array, position)?;
             let value = values.array_get(current_array, key)?;
+            // An element or property view is read into its own cell; a variable lends its slot.
+            if matches!(
+                array_target,
+                EvalReferenceTarget::ArrayElement { .. }
+                    | EvalReferenceTarget::NestedArrayElement { .. }
+                    | EvalReferenceTarget::ObjectProperty { .. }
+            ) {
+                release_expr_result(current_array, context, values)?;
+            }
             let ref_target = EvalReferenceTarget::NestedArrayElement {
                 array_target: Box::new(array_target.clone()),
                 index: key,
@@ -137,7 +155,13 @@ fn eval_array_walk_ref_result_from_scope(
                     ref_target: None,
                 },
             ];
-            let _ = eval_evaluated_callable_with_call_array_args(&callback, args, context, values)?;
+            let returned =
+                eval_evaluated_callable_with_call_array_args(&callback, args, context, values);
+            // The callee binds its own copies, so the element, the key and the ignored
+            // return value are released here, including when the callback throws.
+            eval_release_value(context, values, value)?;
+            values.release(key)?;
+            eval_release_value(context, values, returned?)?;
         }
         values.bool_value(true)
     })
@@ -167,7 +191,11 @@ fn eval_array_walk_result_from_scope(
         for position in 0..len {
             let key = values.array_iter_key(array, position)?;
             let value = values.array_get(array, key)?;
-            let _ = eval_evaluated_callable_with_values(&callback, vec![value, key], context, values)?;
+            let returned =
+                eval_evaluated_callable_with_values(&callback, vec![value, key], context, values);
+            eval_release_value(context, values, value)?;
+            values.release(key)?;
+            eval_release_value(context, values, returned?)?;
         }
         values.bool_value(true)
     })

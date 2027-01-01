@@ -106,7 +106,7 @@ pub(in crate::codegen::lower_inst) fn lower_object_new(ctx: &mut FunctionContext
             None
         };
         let marker_offsets = uninitialized_property_marker_offsets(class_info);
-        let owned_ref_offsets = owned_reference_property_offsets(class_info);
+        let owned_ref_offsets = owned_reference_property_offsets(ctx.module, class_info);
         let borrowed_reference_params = class_info
             .constructor_param_to_prop
             .iter()

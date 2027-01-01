@@ -76,6 +76,8 @@ fn lower_if_chain(
     // was lowered last as the answer for both.
     let split_borrowed_refs = ctx.borrowed_element_ref_locals_snapshot();
     let split_reference_marker_arrays = ctx.reference_marker_array_locals_snapshot();
+    // An `unset()` of a reference in one arm must leave the other arm writing through its own.
+    let split_ref_bindings = ctx.ref_bindings_snapshot();
 
     ctx.builder.position_at_end(then_block);
     ctx.restore_initialized_slots(split_initialized.clone());
@@ -93,6 +95,8 @@ fn lower_if_chain(
 
     let then_borrowed_refs = ctx.borrowed_element_ref_locals_snapshot();
     let then_reference_marker_arrays = ctx.reference_marker_array_locals_snapshot();
+    let then_ref_bindings = ctx.ref_bindings_snapshot();
+    ctx.restore_ref_bindings(split_ref_bindings.clone());
     ctx.builder.position_at_end(else_block);
     ctx.restore_initialized_slots(split_initialized.clone());
     ctx.restore_local_types(split_types);
@@ -138,6 +142,15 @@ fn lower_if_chain(
         ctx.merge_borrowed_element_ref_locals(&then_borrowed_refs);
         ctx.merge_reference_marker_array_locals(&then_reference_marker_arrays);
     }
+    // An arm that never reaches the merge contributes no binding change.
+    let mut ends = Vec::new();
+    if then_reachable {
+        ends.push(then_ref_bindings);
+    }
+    if else_reachable {
+        ends.push(ctx.ref_bindings_snapshot());
+    }
+    ctx.join_ref_bindings(split_ref_bindings, ends);
     let else_initialized = ctx.initialized_slots_snapshot();
     ctx.restore_initialized_slots(merge_initialized_slots(
         &split_initialized,

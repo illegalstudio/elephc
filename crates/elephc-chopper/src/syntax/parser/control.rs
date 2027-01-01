@@ -377,6 +377,11 @@ pub fn parse_foreach(
         Some(unpack) => prepend_stmt(unpack, body),
         None => body,
     };
+    let (key_var, body) = if value_by_ref {
+        bind_referenced_foreach_value(&array, key_var, &value_var, body, span)
+    } else {
+        (key_var, body)
+    };
 
     Ok(Stmt::new(
         StmtKind::Foreach {
@@ -412,6 +417,87 @@ fn parse_foreach_pattern_target(
     let source = Expr::new(ExprKind::Variable(value_var.clone()), pattern_span);
     let unpack = parse_destructuring_pattern_unpack(tokens, pos, pattern_span, source)?;
     Ok((value_var, unpack))
+}
+
+/// Gives a by-reference loop value its own reference cell when the body stores it by reference.
+///
+/// `$t[$k] = &$v` shares the source element with `$t`, which needs that element to be a
+/// reference itself. A body that does so starts with `$v = &$array[$key]`, naming a hidden key
+/// when the loop has none. Only a plain variable source can be addressed again this way.
+fn bind_referenced_foreach_value(
+    array: &Expr,
+    key_var: Option<String>,
+    value_var: &str,
+    body: Vec<Stmt>,
+    span: Span,
+) -> (Option<String>, Vec<Stmt>) {
+    if !matches!(array.kind, ExprKind::Variable(_)) || !stores_element_reference(&body, value_var)
+    {
+        return (key_var, body);
+    }
+    let key_var = key_var.unwrap_or_else(|| {
+        crate::syntax::names::generated_local_name(&format!(
+            "__elephc_foreach_key_{}_{}",
+            span.line, span.col
+        ))
+    });
+    let element = Expr::new(
+        ExprKind::ArrayAccess {
+            array: Box::new(array.clone()),
+            index: Box::new(Expr::new(ExprKind::Variable(key_var.clone()), span)),
+        },
+        span,
+    );
+    let bind = Stmt::new(
+        StmtKind::RefAssign {
+            target: value_var.to_string(),
+            source: element,
+        },
+        span,
+    );
+    (Some(key_var), prepend_stmt(bind, body))
+}
+
+/// Returns whether any statement in `body` writes `&$name` into an array element.
+fn stores_element_reference(body: &[Stmt], name: &str) -> bool {
+    let is_reference = |value: &Expr| {
+        matches!(&value.kind, ExprKind::Reference(inner)
+            if matches!(&inner.kind, ExprKind::Variable(source) if source == name))
+    };
+    let any = |body: &[Stmt]| stores_element_reference(body, name);
+    body.iter().any(|stmt| match &stmt.kind {
+        StmtKind::ArrayAssign { value, .. } | StmtKind::NestedArrayAssign { value, .. } => {
+            is_reference(value)
+        }
+        StmtKind::If {
+            then_body,
+            elseif_clauses,
+            else_body,
+            ..
+        } => {
+            any(then_body)
+                || elseif_clauses.iter().any(|(_, body)| any(body))
+                || else_body.as_deref().is_some_and(any)
+        }
+        StmtKind::While { body, .. }
+        | StmtKind::DoWhile { body, .. }
+        | StmtKind::For { body, .. }
+        | StmtKind::Foreach { body, .. }
+        | StmtKind::Synthetic(body) => any(body),
+        StmtKind::Switch { cases, default, .. } => {
+            cases.iter().any(|(_, body)| any(body)) || default.as_deref().is_some_and(any)
+        }
+        StmtKind::Try {
+            try_body,
+            catches,
+            finally_body,
+        } => {
+            any(try_body)
+                || catches.iter().any(|clause| any(&clause.body))
+                || finally_body.as_deref().is_some_and(any)
+        }
+        _ => false,
+    })
 }
 
 /// Returns `body` with `first` inserted as its first statement.

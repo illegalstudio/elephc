@@ -415,7 +415,7 @@ pub(in crate::codegen) fn emit_mixed_string_dispatch_from_result(
 /// An eval class that extends a compiled one keeps the parent's class id, so this must run
 /// before any dispatch on that id. `receiver` must survive a C call. Emits nothing when the
 /// program does not link the bridge.
-fn emit_eval_declared_object_string(
+pub(super) fn emit_eval_declared_object_string(
     ctx: &mut FunctionContext<'_>,
     receiver: &str,
     mode: &MixedStringContextMode,
@@ -542,6 +542,7 @@ fn emit_mixed_tostring_candidate_call(
     let mut ref_params = Vec::with_capacity(candidate.target.ref_params.len() + 1);
     ref_params.push(false);
     ref_params.extend(candidate.target.ref_params.iter().copied());
+    let site = super::core_builtins::push_output_site(ctx);
     let operands = [value];
     let call_args = materialize_method_call_args_with_receiver_reg_and_refs(
         ctx,
@@ -557,6 +558,7 @@ fn emit_mixed_tostring_candidate_call(
     emit_resolved_method_call(ctx, &candidate.target)?;
     abi::emit_release_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(ctx.emitter, call_args.overflow_bytes);
+    super::core_builtins::pop_output_site(ctx, site);
     Ok(candidate.target.return_ty.clone())
 }
 

@@ -461,7 +461,9 @@ unsafe fn run_pool_child(
         if !complete {
             libc::_exit(3);
         }
-        let retiring = max_handler_requests > 0 && served >= max_handler_requests;
+        // A child whose request exhausted its memory is replaced, whatever its quota.
+        let retiring = crate::request_state::memory_exhausted()
+            || (max_handler_requests > 0 && served >= max_handler_requests);
         if let Err(error) = control::send_status(status_fd, dispatch.id, retiring) {
             eprintln!("elephc-web: pool handler could not report completion: {error}");
             libc::_exit(2);

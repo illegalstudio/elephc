@@ -33,7 +33,11 @@ mod codegen {
     mod eval_constructors;
     mod eval_reflection_invocation;
     mod eval_global_scope;
+    mod eval_array_leaks;
+    mod eval_global_sync;
+    mod eval_object_casts;
     mod eval_escape_guard;
+    mod eval_escaped_objects;
     mod eval_emission_size;
     mod eval_fragment_constructs;
     mod eval_scope_access_mask;
@@ -46,4 +50,5 @@ mod codegen {
     mod eval_runtime_bridge;
     mod eval_static_targets;
     mod eval_nul_byte_paths;
+    mod eval_diagnostic_sites;
 }

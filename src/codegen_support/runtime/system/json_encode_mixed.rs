@@ -9,7 +9,6 @@
 //! - JSON encoders are emitted formatter state machines; escaping, type tags, and buffer growth are observable PHP behavior.
 //! - Nested wrappers and invoker markers borrow caller values without consuming their ownership.
 
-use crate::codegen_support::abi;
 use crate::codegen_support::emit::Emitter;
 use crate::codegen_support::platform::Arch;
 use crate::codegen_support::sentinels::emit_branch_if_null_container;
@@ -28,7 +27,7 @@ use crate::codegen_support::sentinels::emit_branch_if_null_container;
 /// - `3` → bool payload → `__rt_json_encode_bool`
 /// - `4` → indexed array payload → `__rt_json_encode_array_dynamic`
 /// - `5` → associative array payload → `__rt_json_encode_assoc`
-/// - `6` → object payload → `__rt_json_encode_object` (or `__rt_json_encode_stdclass` for stdClass)
+/// - `6` → object payload → `__rt_json_encode_object`, which handles stdClass too
 /// - `7` → nested Mixed or persistent reference wrapper → borrowed concrete cell
 /// - `8` → explicit null payload → `__rt_json_encode_null`
 /// - `11` → invoker marker → borrowed current caller value
@@ -124,18 +123,7 @@ pub(crate) fn emit_json_encode_mixed(emitter: &mut Emitter) {
     emitter.label("__rt_json_encode_mixed_object");
     emitter.instruction("ldr x0, [x0, #8]");                                    // load the boxed object pointer
     emit_branch_if_null_container(emitter, "x0", "x9", "__rt_json_encode_mixed_null");
-    // stdClass instances do not have static property descriptors; encode them
-    // through the assoc-array path using the dynamic-property hash at obj+8.
-    emitter.instruction("ldr x9, [x0]");                                        // load class_id from the object header
-    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_stdclass_class_id");
-    emitter.instruction("ldr x10, [x10]");                                      // load the compile-time stdClass class_id sentinel
-    emitter.instruction("cmp x9, x10");                                         // is the receiver a stdClass instance?
-    emitter.instruction("b.ne __rt_json_encode_mixed_object_regular");          // no → fall through to the standard property-walking encoder
-    emitter.instruction("ldr x0, [x0, #8]");                                    // yes → load the dynamic-property hash from obj+8
-    emitter.instruction("b __rt_json_encode_stdclass");                         // tail-call to the stdClass-aware encoder so empty hashes render as `{}`
-
-    emitter.label("__rt_json_encode_mixed_object_regular");
-    emitter.instruction("b __rt_json_encode_object");                           // tail-call to the object JSON encoder for declared classes
+    emitter.instruction("b __rt_json_encode_object");                           // tail-call to the guarded object encoder
 
     emitter.label("__rt_json_encode_mixed_null");
     emitter.instruction("b __rt_json_encode_null");                             // tail-call to JSON null encoding
@@ -154,7 +142,7 @@ pub(crate) fn emit_json_encode_mixed(emitter: &mut Emitter) {
 /// - `3` → bool → `__rt_json_encode_bool`
 /// - `4` → indexed array → `__rt_json_encode_array_dynamic`
 /// - `5` → associative array → `__rt_json_encode_assoc`
-/// - `6` → object → `__rt_json_encode_object` or `__rt_json_encode_stdclass`
+/// - `6` → object → `__rt_json_encode_object`
 /// - `7` → nested Mixed or persistent reference wrapper → borrowed concrete cell
 /// - `8` → explicit null → `__rt_json_encode_null`
 /// - `11` → invoker marker → borrowed current caller value
@@ -244,17 +232,7 @@ fn emit_json_encode_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_json_encode_mixed_object");
     emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // load the boxed object pointer from the mixed cell payload
     emit_branch_if_null_container(emitter, "rax", "r10", "__rt_json_encode_mixed_null");
-    // stdClass instances do not have static property descriptors; encode them
-    // through the assoc-array path using the dynamic-property hash at obj+8.
-    emitter.instruction("mov r10, QWORD PTR [rax]");                            // load class_id from the object header
-    abi::emit_load_symbol_to_reg(emitter, "r11", "_stdclass_class_id", 0);      // load the compile-time stdClass class_id sentinel
-    emitter.instruction("cmp r10, r11");                                        // is the receiver a stdClass instance?
-    emitter.instruction("jne __rt_json_encode_mixed_object_regular");           // no → fall through to the standard property-walking encoder
-    emitter.instruction("mov rax, QWORD PTR [rax + 8]");                        // yes → load the dynamic-property hash from obj+8
-    emitter.instruction("jmp __rt_json_encode_stdclass");                       // tail-call to the stdClass-aware encoder so empty hashes render as `{}`
-
-    emitter.label("__rt_json_encode_mixed_object_regular");
-    emitter.instruction("jmp __rt_json_encode_object");                         // tail-call to the object JSON encoder for declared classes
+    emitter.instruction("jmp __rt_json_encode_object");                         // tail-call to the guarded object encoder
 
     emitter.label("__rt_json_encode_mixed_null");
     emitter.instruction("jmp __rt_json_encode_null");                           // tail-call to the shared JSON null encoder

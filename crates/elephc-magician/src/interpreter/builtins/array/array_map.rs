@@ -87,12 +87,24 @@ fn eval_array_map_result_from_scope(
         for position in 0..len {
             let key = values.array_iter_key(*array, position)?;
             let value = values.array_get(*array, key)?;
-            let mapped = if let Some(callback) = callback.as_ref() {
-                eval_evaluated_callable_with_values(callback, vec![value], context, values)?
-            } else {
-                value
+            // `array_set` borrows, so the key, the element and the callback result are all
+            // released here, including when the callback throws.
+            let stored = match callback.as_ref() {
+                Some(callback) => {
+                    eval_evaluated_callable_with_values(callback, vec![value], context, values)
+                        .and_then(|mapped| {
+                            result = values.array_set(result, key, mapped)?;
+                            eval_release_value(context, values, mapped)
+                        })
+                }
+                None => values.array_set(result, key, value).map(|stored| result = stored),
             };
-            result = values.array_set(result, key, mapped)?;
+            eval_release_value(context, values, value)?;
+            values.release(key)?;
+            if let Err(status) = stored {
+                eval_release_value(context, values, result)?;
+                return Err(status);
+            }
         }
         Ok(result)
     })
@@ -134,19 +146,38 @@ fn eval_array_map_variadic_result_from_scope(
             for (array, len) in arrays.iter().zip(lengths.iter()) {
                 let value = if position < *len {
                     let key = values.array_iter_key(*array, position)?;
-                    values.array_get(*array, key)?
+                    let value = values.array_get(*array, key);
+                    values.release(key)?;
+                    value?
                 } else {
                     values.null()?
                 };
                 callback_args.push(value);
             }
             let mapped = if let Some(callback) = callback.as_ref() {
-                eval_evaluated_callable_with_values(callback, callback_args, context, values)?
+                let mapped = eval_evaluated_callable_with_values(
+                    callback,
+                    callback_args.clone(),
+                    context,
+                    values,
+                );
+                for argument in callback_args {
+                    eval_release_value(context, values, argument)?;
+                }
+                match mapped {
+                    Ok(mapped) => mapped,
+                    Err(status) => {
+                        eval_release_value(context, values, result)?;
+                        return Err(status);
+                    }
+                }
             } else {
                 eval_array_map_zipped_row(callback_args, values)?
             };
             let key = values.int(i64::try_from(position).map_err(|_| EvalStatus::RuntimeFatal)?)?;
             result = values.array_set(result, key, mapped)?;
+            values.release(key)?;
+            eval_release_value(context, values, mapped)?;
         }
         Ok(result)
     })
@@ -161,6 +192,8 @@ pub(in crate::interpreter) fn eval_array_map_zipped_row(
     for (index, value) in values_row.into_iter().enumerate() {
         let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
         row = values.array_set(row, key, value)?;
+        values.release(key)?;
+        values.release(value)?;
     }
     Ok(row)
 }

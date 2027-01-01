@@ -100,6 +100,8 @@ pub enum RuntimeCallTarget {
     SplStorageHasAttachedWriteFetch,
     /// Snapshots whether a selected callable parameter binds by reference before argument effects.
     CallableParameterIsByRef,
+    /// The same query answered from the callable descriptor, for programs without `eval()`.
+    NativeCallableParameterIsByRef,
     /// Initializes a builtin Throwable constructor without assuming a compact receiver layout.
     ThrowableInitialize,
     /// Renders a borrowed builtin Throwable and its previous chain as PHP's
@@ -134,6 +136,12 @@ pub enum RuntimeCallTarget {
     /// runtime promotes it to a reference cell and then replaces that cell with the
     /// caller's cell, so repeated `[&$x]` elements share one storage.
     HashEntryBindReference,
+    /// Copies a running `eval()`'s write of a global into its symbol before compiled code reads it.
+    EvalGlobalRefresh,
+    /// Shows a compiled write of a global to the running `eval()`.
+    EvalGlobalPublish,
+    /// Makes the properties of an `(object)` cast share the references of its source array.
+    StdClassAdoptReferences,
     /// Returns an owned managed cell that shares the PHP reference held by a boxed storage
     /// address, turning that storage into a reference first when it still holds a plain value.
     ReferenceCellShareStorage,
@@ -241,6 +249,10 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Heap(IrHeapKind::Mixed), IrType::Str, IrType::I64],
                 result: IrType::I64,
             }),
+            RuntimeCallTarget::NativeCallableParameterIsByRef => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::I64, IrType::Str, IrType::I64],
+                result: IrType::I64,
+            }),
             RuntimeCallTarget::SplStorageHasAttachedWriteFetch => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Object)], result: IrType::I64,
         }),
@@ -318,6 +330,12 @@ impl RuntimeCallTarget {
                 parameters: &[IrType::Heap(IrHeapKind::Hash)],
                 result: IrType::Heap(IrHeapKind::Hash),
             }),
+            RuntimeCallTarget::EvalGlobalRefresh | RuntimeCallTarget::EvalGlobalPublish => {
+                Some(RuntimeCallSignature::Polymorphic { min_operands: 2, max_operands: Some(2) })
+            }
+            RuntimeCallTarget::StdClassAdoptReferences => {
+                Some(RuntimeCallSignature::Polymorphic { min_operands: 2, max_operands: Some(2) })
+            }
             RuntimeCallTarget::ReferenceCellShareStorage => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::I64],
                 result: IrType::I64,
@@ -421,6 +439,7 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::ReferenceCellMutationLayout => "reference.mutation_layout",
             RuntimeCallTarget::ReferencePropertyCoerce { .. } => "reference.property_coerce",
             RuntimeCallTarget::CallableParameterIsByRef => "callable.parameter_is_by_ref",
+            RuntimeCallTarget::NativeCallableParameterIsByRef => "callable.native_parameter_is_by_ref",
             RuntimeCallTarget::SplStorageHasAttachedWriteFetch => "object.spl_has_attached_write_fetch",
             RuntimeCallTarget::PhpextObjectRelease => "phpext.object_release",
             RuntimeCallTarget::PhpextPublishObjectRoots => "phpext.publish_object_roots",
@@ -454,6 +473,9 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::AutoVivifyArray => "array.auto_vivify",
             RuntimeCallTarget::AutoVivifyHash => "hash.auto_vivify",
             RuntimeCallTarget::HashEntryBindReference => "array.hash_entry_bind_reference",
+            RuntimeCallTarget::EvalGlobalRefresh => "eval.global_refresh",
+            RuntimeCallTarget::EvalGlobalPublish => "eval.global_publish",
+            RuntimeCallTarget::StdClassAdoptReferences => "object.adopt_references",
             RuntimeCallTarget::ReferenceCellShareStorage => "reference.cell_share_storage",
             RuntimeCallTarget::HashEntrySetReference => "array.hash_entry_set_reference",
             RuntimeCallTarget::StringWriteOffset => "string.write_offset",

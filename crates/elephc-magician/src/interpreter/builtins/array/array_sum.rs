@@ -67,12 +67,20 @@ pub(in crate::interpreter) fn eval_array_aggregate_result(
         let value = values.array_get(array, key)?;
         // php-src's numeric aggregate uses `_IS_NUMBER` on internal value objects: GMP
         // contributes `int` when it fits and `float` otherwise, not a GMP arithmetic result.
-        let value = values.number_value(value)?;
-        result = match name {
-            "array_sum" => values.add(result, value)?,
-            "array_product" => values.mul(result, value)?,
+        let number = values.number_value(value)?;
+        let next = match name {
+            "array_sum" => values.add(result, number)?,
+            "array_product" => values.mul(result, number)?,
             _ => return Err(EvalStatus::UnsupportedConstruct),
         };
+        // `number_value` hands back `value` itself unless a value object needed converting.
+        if number != value {
+            values.release(number)?;
+        }
+        for temporary in [result, value, key] {
+            values.release(temporary)?;
+        }
+        result = next;
     }
     Ok(result)
 }

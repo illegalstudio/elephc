@@ -117,14 +117,16 @@ pub(in crate::interpreter) fn eval_array_slice_result(
     let mut next_numeric_key = 0_i64;
     for key in keys {
         let source_value = values.array_get(array, key)?;
-        let target_key = if preserve_keys || values.type_tag(key)? == EVAL_TAG_STRING {
-            key
+        if preserve_keys || values.type_tag(key)? == EVAL_TAG_STRING {
+            result = values.array_set(result, key, source_value)?;
         } else {
             let target_key = values.int(next_numeric_key)?;
             next_numeric_key += 1;
-            target_key
-        };
-        result = values.array_set(result, target_key, source_value)?;
+            result = values.array_set(result, target_key, source_value)?;
+            values.release(target_key)?;
+        }
+        values.release(source_value)?;
+        values.release(key)?;
     }
     Ok(result)
 }

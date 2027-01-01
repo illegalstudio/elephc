@@ -27,6 +27,21 @@ foreach ($r as $k => $v) { echo "$k=$v;"; }
     assert_eq!(out, "a=1;b=9;c=3;");
 }
 
+/// The hash builtins accept the empty literal `[]` as an operand, on either side.
+#[test]
+fn test_array_set_builtins_accept_an_empty_literal() {
+    let out = compile_and_run(
+        r#"<?php
+$r = array_replace([], [5 => "five"]);
+foreach ($r as $k => $v) { echo "$k=$v;"; }
+echo count(array_replace(["a" => 1], [])), count(array_replace([], []));
+echo count(array_replace_recursive([], ["p" => [1]])), count(array_merge_recursive([], ["p" => "s"]));
+echo count(array_diff_assoc([], ["a" => 1])), count(array_intersect_assoc(["a" => 1], []));
+"#,
+    );
+    assert_eq!(out, "5=five;101100");
+}
+
 /// Verifies array_replace() does not mutate the source array (copy-on-write).
 /// Fixture: base {x:1} replaced by {x:5}; base["x"] stays 1, result["x"] is 5.
 #[test]

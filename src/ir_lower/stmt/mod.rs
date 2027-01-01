@@ -39,6 +39,7 @@ use crate::parser::ast::{
 use crate::span::Span;
 use crate::types::{PhpType, ThrowAccessKind};
 
+mod reference_getter;
 mod statement_basics;
 mod local_assignments;
 mod string_append;
@@ -86,7 +87,7 @@ mod static_property_helpers;
 mod string_offset_writes;
 
 use statement_basics::*;
-use local_assignments::*;
+pub(super) use local_assignments::lower_assign;
 pub(super) use local_assignments::lower_ref_assign;
 pub(super) use local_assignments::retype_value_for_pointer_local;
 pub(super) use local_assignments::union_local_storage_type;
@@ -193,8 +194,25 @@ fn predeclare_loop_array_pointer_cursors(ctx: &mut LoweringContext<'_, '_>, stmt
 fn lower_stmt_once(ctx: &mut LoweringContext<'_, '_>, stmt: &Stmt) {
     lower_statement_concat_reset(ctx, stmt.span);
     predeclare_loop_array_pointer_cursors(ctx, stmt);
+    if reference_getter::lower(ctx, stmt) {
+        return;
+    }
     match &stmt.kind {
         StmtKind::Echo(expr) => lower_echo(ctx, expr, stmt.span),
+        // A nested append below a second dimension reads its bucket in write context: a missing
+        // parent is created, so the read is silent.
+        StmtKind::Assign { name, value }
+            if name.starts_with(crate::parser::ast::NESTED_APPEND_TEMP_PREFIX)
+                && matches!(&value.kind, ExprKind::ArrayAccess { array, .. }
+                    if matches!(array.kind, ExprKind::ArrayAccess { .. })) =>
+        {
+            let read = Expr::new(ExprKind::NullCoalesce {
+                value: Box::new(value.clone()),
+                default: Box::new(Expr::new(ExprKind::Null, value.span)),
+            }, value.span);
+            lower_assign(ctx, name, &read, stmt.span);
+            super::scoped_writes::register_store(ctx, name, stmt.span);
+        }
         StmtKind::Assign { name, value } => {
             lower_assign(ctx, name, value, stmt.span);
             super::scoped_writes::register_store(ctx, name, stmt.span);

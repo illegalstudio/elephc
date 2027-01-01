@@ -443,12 +443,12 @@ mod tokenizer;
 
 // --- Iterator-related errors ---
 
-/// Verifies the error diagnostic for foreach over object not implementing iterator.
+/// Verifies the error diagnostic for by-reference foreach over object not implementing iterator.
 #[test]
 fn test_error_foreach_over_object_not_implementing_iterator() {
     expect_error(
-        "<?php class Plain { public int $x = 1; } foreach (new Plain() as $v) { echo $v; }",
-        "foreach over object requires Plain to implement Iterator",
+        "<?php class Plain { public int $x = 1; } foreach (new Plain() as &$v) { echo $v; }",
+        "foreach by reference over object requires Plain to implement Iterator",
     );
 }
 

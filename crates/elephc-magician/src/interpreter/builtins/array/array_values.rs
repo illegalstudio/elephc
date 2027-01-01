@@ -42,7 +42,11 @@ pub(in crate::interpreter) fn eval_array_values_result(
         let source_key = values.array_iter_key(array, position)?;
         let value = values.array_get(array, source_key)?;
         let index = values.int(position as i64)?;
+        // `array_set` borrows its operands, so every temporary is released after it.
         result = values.array_set(result, index, value)?;
+        values.release(index)?;
+        values.release(value)?;
+        values.release(source_key)?;
     }
     Ok(result)
 }

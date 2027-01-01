@@ -62,6 +62,8 @@ pub(in crate::interpreter) fn eval_array_fill_keys_result(
         let source_key = values.array_iter_key(keys, position)?;
         let target_key = values.array_get(keys, source_key)?;
         result = values.array_set(result, target_key, value)?;
+        values.release(target_key)?;
+        values.release(source_key)?;
     }
     Ok(result)
 }

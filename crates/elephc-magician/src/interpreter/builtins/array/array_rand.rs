@@ -104,6 +104,8 @@ pub(in crate::interpreter) fn eval_array_rand_result(
                     let value = values.array_iter_key(array, position)?;
                     let key = values.int(output)?;
                     result = values.array_set(result, key, value)?;
+                    values.release(key)?;
+                    values.release(value)?;
                     output += 1;
                 }
             }

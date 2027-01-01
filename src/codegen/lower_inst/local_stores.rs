@@ -12,6 +12,7 @@ use crate::ir::RuntimeCallTarget;
 
 mod owned_output;
 mod native_reference_store;
+mod union_reference;
 #[cfg(test)]
 mod tests;
 pub(super) use native_reference_store::emit_static_if_managed;
@@ -412,6 +413,42 @@ pub(super) fn lower_bind_ref_cell_ptr(ctx: &mut FunctionContext<'_>, inst: &Inst
     Ok(())
 }
 
+/// Branches to `found` when the address in the integer result register is the storage of a static
+/// property or `static` local, which lives as long as the program and so needs no cell owner.
+fn branch_if_static_storage(ctx: &mut FunctionContext<'_>, found: &str) {
+    let locals = ctx.data.request_static_storage_table();
+    for table in [locals, "_static_property_storage_table"] {
+        let scan = ctx.next_label("reference_return_static_scan");
+        let done = ctx.next_label("reference_return_static_done");
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                abi::emit_symbol_address(ctx.emitter, "x9", table);
+                ctx.emitter.instruction("ldr x10, [x9], #8");                   // read the number of static slots in this unit
+                ctx.emitter.label(&scan);
+                ctx.emitter.instruction(&format!("cbz x10, {}", done));         // stop when every static slot was compared
+                ctx.emitter.instruction("ldr x11, [x9], #8");                   // load the next static slot address
+                ctx.emitter.instruction("sub x10, x10, #1");                    // count the slot as compared
+                ctx.emitter.instruction("cmp x0, x11");                         // is the returned reference this static slot?
+                ctx.emitter.instruction(&format!("b.eq {}", found));            // permanent storage may be returned without a lease
+                ctx.emitter.instruction(&format!("b {}", scan));                // continue with the remaining slots
+            }
+            Arch::X86_64 => {
+                abi::emit_symbol_address(ctx.emitter, "r10", table);
+                ctx.emitter.instruction("mov r11, QWORD PTR [r10]");            // read the number of static slots in this unit
+                ctx.emitter.label(&scan);
+                ctx.emitter.instruction("test r11, r11");                       // stop when every static slot was compared
+                ctx.emitter.instruction(&format!("jz {}", done));               // the address is not static storage
+                ctx.emitter.instruction("add r10, 8");                          // advance to the next static slot address
+                ctx.emitter.instruction("dec r11");                             // count the slot as compared
+                ctx.emitter.instruction("cmp rax, QWORD PTR [r10]");            // is the returned reference this static slot?
+                ctx.emitter.instruction(&format!("je {}", found));              // permanent storage may be returned without a lease
+                ctx.emitter.instruction(&format!("jmp {}", scan));              // continue with the remaining slots
+            }
+        }
+        ctx.emitter.label(&done);
+    }
+}
+
 /// Snapshots the returned cell address and replaces only this return site's previous managed lease.
 ///
 /// The instruction produces TWO distinct things, and keeping them apart is the whole point:
@@ -453,6 +490,8 @@ pub(super) fn lower_acquire_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instr
     ctx.load_value_to_reg(captured, abi::int_result_reg(ctx.emitter))?;
     abi::emit_call_label(ctx.emitter, "__rt_reference_cell_is_unmanaged_borrow");
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &borrowed);
+    ctx.load_value_to_reg(captured, abi::int_result_reg(ctx.emitter))?;
+    branch_if_static_storage(ctx, &borrowed);
     abi::emit_call_label(ctx.emitter, "__rt_borrowed_reference_return_error");
     ctx.emitter.label(&borrowed);
     // An active element borrow owns no cell, so this frame leases nothing for it.
@@ -903,6 +942,7 @@ fn store_value_to_raw_ref_cell_as(
     guard_property_reference_store(ctx, slot, value, &source_ty)?;
     let target_ty = target_ty.codegen_repr();
     reject_multiword_ref_param_local(&target_ty, "store")?;
+    let union_done = union_reference::emit_if_union_cell(ctx, slot, value, &source_ty, &target_ty, previous)?;
     if target_ty == PhpType::Mixed
         && source_ty.codegen_repr() != PhpType::Mixed
         && ctx.value_can_own_mixed_box_source(value)?
@@ -921,7 +961,11 @@ fn store_value_to_raw_ref_cell_as(
     } else {
         previous
     };
-    publish_current_ref_cell_value(ctx, slot, &target_ty, previous)
+    publish_current_ref_cell_value(ctx, slot, &target_ty, previous)?;
+    if let Some(label) = union_done {
+        ctx.emitter.label(&label);
+    }
+    Ok(())
 }
 
 /// Publishes an already owned ABI result through a reference before retiring its previous value.
@@ -1029,7 +1073,13 @@ pub(in crate::codegen) fn publish_current_ref_cell_value(
         if target_ty == PhpType::Str {
             abi::emit_call_label(ctx.emitter, "__rt_heap_free_safe");
         } else {
-            abi::emit_decref_preserving_exception(ctx.emitter, &target_ty);
+            // The occupant may still have the other container layout: a by-reference foreach
+            // rebuilds a list as a hash before publishing it, so release by heap kind.
+            let release_ty = match target_ty {
+                PhpType::Array(_) | PhpType::AssocArray { .. } => PhpType::Iterable,
+                _ => target_ty.clone(),
+            };
+            abi::emit_decref_preserving_exception(ctx.emitter, &release_ty);
             abi::emit_branch_if_int_result_nonzero(ctx.emitter, "__rt_throw_current");
         }
         if let Some(published) = published { ctx.emitter.label(&published); }
@@ -1068,6 +1118,10 @@ pub(super) fn coerce_ref_cell_store_value(
     if target_ty == PhpType::Mixed && source_ty != PhpType::Mixed {
         // The declared type, so a `?ptr<T>` boxes address 0 as PHP null.
         emit_box_current_value_as_mixed(ctx.emitter, declared_source_ty);
+        return Ok(());
+    }
+    if target_ty == PhpType::TaggedScalar && source_ty == PhpType::Mixed {
+        coerce_mixed_ref_cell_value_to_nullable_int(ctx);
         return Ok(());
     }
     if target_ty == PhpType::TaggedScalar {
@@ -1173,7 +1227,21 @@ pub(super) fn coerce_ref_cell_store_value(
                 abi::emit_push_reg(ctx.emitter, result);
                 move_int_result_to_first_arg(ctx);
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
-                // The cast owns its persisted string, while this store still owns the source box.
+                // A number, bool or array renders into borrowed scratch or fixed data, which the
+                // reference must not keep.
+                let owned = ctx.next_label("ref_cell_string_owned");
+                match ctx.emitter.target.arch {
+                    Arch::AArch64 => {
+                        ctx.emitter.instruction(&format!("cbnz x15, {owned}")); // the cast already returned an owned string
+                    }
+                    Arch::X86_64 => {
+                        ctx.emitter.instruction("test r11, r11");               // did the cast return an owned string?
+                        ctx.emitter.instruction(&format!("jnz {owned}"));       // keep the string it already owns
+                    }
+                }
+                abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+                ctx.emitter.label(&owned);
+                // The store now owns the string, and it still owns the source box.
                 abi::emit_push_result_value(ctx.emitter, &PhpType::Str);
                 abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
                 abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
@@ -1186,6 +1254,41 @@ pub(super) fn coerce_ref_cell_store_value(
         }
     }
     Ok(())
+}
+
+/// Converts the owned boxed value held in the result register into the inline `?int` pair a
+/// reference cell stores, keeping `null` and casting everything else to int, then releases the box.
+fn coerce_mixed_ref_cell_value_to_nullable_int(ctx: &mut FunctionContext<'_>) {
+    let result = abi::int_result_reg(ctx.emitter);
+    let null = ctx.next_label("ref_cell_nullable_int_null");
+    let join = ctx.next_label("ref_cell_nullable_int_done");
+    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #8");                              // does the box hold null?
+            ctx.emitter.instruction(&format!("b.eq {null}"));                   // null stays null
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 8");                              // does the box hold null?
+            ctx.emitter.instruction(&format!("je {null}"));                     // null stays null
+        }
+    }
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
+    crate::codegen::sentinels::emit_tagged_scalar_from_int_result(ctx.emitter);
+    abi::emit_jump(ctx.emitter, &join);
+    ctx.emitter.label(&null);
+    crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
+    ctx.emitter.label(&join);
+    let tag = crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_push_reg(ctx.emitter, tag);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 32);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    abi::emit_pop_reg(ctx.emitter, tag);
+    abi::emit_pop_reg(ctx.emitter, result);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
 }
 
 /// Rejects by-reference parameter locals whose frame representation spans multiple words.

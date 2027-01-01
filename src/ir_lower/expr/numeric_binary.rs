@@ -100,6 +100,9 @@ pub(super) fn lower_binary(
     right: &Expr,
     expr: &Expr,
 ) -> LoweredValue {
+    if let Some(result) = super::operand_order::lower_with_late_variable_read(ctx, left, op, right, expr) {
+        return result;
+    }
     match op {
         BinOp::Concat => lower_concat(ctx, left, right, expr),
         BinOp::Eq | BinOp::NotEq | BinOp::StrictEq | BinOp::StrictNotEq

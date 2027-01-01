@@ -1518,8 +1518,9 @@ pub(super) fn parse_new_object(
     let name_start = *pos;
     let class_name = parse_name(tokens, pos, span, "Expected class name after 'new'")?;
     crate::syntax::parser::runtime_templates::record_reference(&class_name, tokens[name_start].1.span);
-    let (class_name, type_args) = if crate::syntax::parser::runtime_fragment()
-        && crate::syntax::parser::stmt::type_arguments_end(tokens, *pos).is_none()
+    let (class_name, type_args) = if (crate::syntax::parser::runtime_fragment()
+        && crate::syntax::parser::stmt::type_arguments_end(tokens, *pos).is_none())
+        || compares_parenthesis_free_new(tokens, *pos)
     {
         (class_name, Vec::new())
     } else {
@@ -1549,6 +1550,20 @@ pub(super) fn parse_new_object(
     let args = parse_args(tokens, pos, span)?;
     let span = crate::syntax::parser::expr::span_through_prev_token(tokens, *pos, span);
     Ok(Expr::new(new_object_kind(class_name, type_args, args), span))
+}
+
+/// Returns true when the `<` or `<>` after `new Name` is a comparison of the new object.
+///
+/// `new S < $x` is PHP, so a `<` only opens type arguments when a whole argument list follows it.
+/// `<>` is PHP's `!=`; `new Box<>(...)` stays the empty argument list the type grammar reports.
+fn compares_parenthesis_free_new(tokens: &[SpannedToken], pos: usize) -> bool {
+    match tokens.get(pos).map(|(token, _)| token) {
+        Some(Token::Less) => crate::syntax::parser::stmt::type_arguments_end(tokens, pos).is_none(),
+        Some(Token::LessGreater) => {
+            !matches!(tokens.get(pos + 1).map(|(token, _)| token), Some(Token::LParen))
+        }
+        _ => false,
+    }
 }
 
 /// Builds a static receiver, generic or not.

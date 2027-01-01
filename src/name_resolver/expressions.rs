@@ -251,6 +251,20 @@ pub(super) fn resolve_expr(
             .into_iter()
             .map(|arg| resolve_expr(&arg, current_namespace, imports, symbols))
             .collect();
+            let resolved_args = super::define_arguments::positional_define_arguments(
+                &function_name.as_canonical(),
+                &resolved_args,
+            )
+            .unwrap_or(resolved_args);
+            if symbols.declares_function(crate::web_prelude::SID_FUNCTION) {
+                if let Some(read) = super::session_sid::rewrite_sid_lookup(
+                    &function_name.as_canonical(),
+                    &resolved_args,
+                    expr,
+                ) {
+                    return read;
+                }
+            }
             // php accepts a seventh/eighth positional argument and reports php's own
             // "Too many arguments" from the entry point. The synthetic declaration has six
             // parameters, so route the overflow through the prelude helper that evaluates the
@@ -437,6 +451,19 @@ pub(super) fn resolve_expr(
                 imports,
                 symbols,
             ));
+            // A web request decides `SID` when its session starts.
+            if resolved.as_str() == "SID"
+                && !in_constant_expression()
+                && symbols.declares_function(crate::web_prelude::SID_FUNCTION)
+            {
+                return Expr {
+                    kind: ExprKind::FunctionCall {
+                        name: resolved_name(crate::web_prelude::SID_FUNCTION.to_string()),
+                        args: Vec::new(),
+                    },
+                    span: expr.span,
+                };
+            }
             let deprecated_read = (!in_constant_expression())
                 .then(|| global_constant_read_deprecation(&resolved))
                 .flatten()

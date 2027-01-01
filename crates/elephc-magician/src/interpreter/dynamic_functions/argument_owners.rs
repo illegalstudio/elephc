@@ -24,6 +24,7 @@ pub(in crate::interpreter) fn eval_owned_call_arg_values(
 
     let evaluated = (|| {
         for arg in args {
+            let _site = argument_site(arg);
             if arg.is_spread() {
                 if saw_named {
                     return Err(EvalStatus::RuntimeFatal);
@@ -150,7 +151,7 @@ pub(super) fn capture_argument_receiver_owners(
 }
 
 /// Retires keys as well as receivers when reference metadata will never reach a consumer.
-pub(super) fn capture_abandoned_reference_owners(
+pub(in crate::interpreter) fn capture_abandoned_reference_owners(
     target: Option<&mut EvalReferenceTarget>, owners: &mut Vec<RuntimeCellHandle>,
 ) {
     match target {

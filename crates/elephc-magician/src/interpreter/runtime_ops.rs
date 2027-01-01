@@ -71,6 +71,16 @@ pub trait RuntimeValueOps {
         Ok(None)
     }
 
+    /// Returns an owned copy of a compiled closure whose `$this` is `new_this`, or `None` when
+    /// its capture layout cannot be rebound.
+    fn native_closure_bind(
+        &mut self,
+        _callback: RuntimeCellHandle,
+        _new_this: RuntimeCellHandle,
+    ) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+        Ok(None)
+    }
+
     /// Invokes a borrowed native callable and supplied argument box under an explicit native scope.
     /// Implementors return an owned result and contain native exceptions below the Rust boundary.
     fn invoke_native_callable(

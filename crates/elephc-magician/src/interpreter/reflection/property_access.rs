@@ -253,7 +253,7 @@ pub(super) fn eval_reflection_instance_property_is_initialized(
     }
     let identity = values.object_identity(object)?;
     let storage_property_name = eval_instance_property_storage_name(declaring_class, &property);
-    Ok(context.dynamic_property_is_initialized(identity, &storage_property_name))
+    eval_property_has_value(object, identity, &storage_property_name, context, values)
 }
 
 /// Reads one eval instance property through ReflectionProperty raw-storage semantics.

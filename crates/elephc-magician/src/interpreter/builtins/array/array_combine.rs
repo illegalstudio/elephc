@@ -74,10 +74,13 @@ pub(in crate::interpreter) fn eval_array_combine_result(
     for position in 0..len {
         let source_key = values.array_iter_key(keys, position)?;
         let target_key = values.array_get(keys, source_key)?;
-        let target_key = values.cast_string(target_key)?;
+        let string_key = values.cast_string(target_key)?;
         let value_key = values.array_iter_key(values_array, position)?;
         let value = values.array_get(values_array, value_key)?;
-        result = values.array_set(result, target_key, value)?;
+        result = values.array_set(result, string_key, value)?;
+        for temporary in [value, value_key, string_key, target_key, source_key] {
+            values.release(temporary)?;
+        }
     }
     Ok(result)
 }

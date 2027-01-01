@@ -29,8 +29,14 @@ pub(super) fn lower_concat(ctx: &mut LoweringContext<'_, '_>, left: &Expr, right
 pub(super) fn lower_concat_from_values(
     ctx: &mut LoweringContext<'_, '_>, lhs: LoweredValue, rhs: LoweredValue, expr: &Expr,
 ) -> LoweredValue {
-    let lhs = coerce_to_string(ctx, lhs, expr);
-    let lhs = crate::ir_lower::ownership::persist_string_byte_view(ctx, lhs, Some(expr.span));
+    // The right operand may already be evaluated: the left conversion can still throw.
+    let mut early = [rhs];
+    let (lhs, pins) = lower_with_pending_owners(ctx, &mut early, expr.span, |ctx| {
+        let lhs = coerce_to_string(ctx, lhs, expr);
+        crate::ir_lower::ownership::persist_string_byte_view(ctx, lhs, Some(expr.span))
+    });
+    unpin_in_flight_owners(ctx, pins, expr.span);
+    let rhs = early[0];
     let mut pending = [lhs];
     let (rhs, pins) = lower_with_pending_owners(ctx, &mut pending, expr.span, |ctx|
         coerce_to_string(ctx, rhs, expr));

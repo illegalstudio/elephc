@@ -15,8 +15,8 @@ pub fn arguments(overrides: &[(String, String)]) -> Vec<Vec<u8>> {
     let directive = |name: &str| {
         use elephc_builtin_contract::mbstring_abi::ini::{catalog, core};
         catalog::lookup(name.as_bytes()).is_some() || core::lookup(name.as_bytes()).is_some()
-            || matches!(name, "default_mimetype" | "default_charset" | "sendmail_path"
-                | "mail.force_extra_parameters" | "mail.mixed_lf_and_crlf")
+            || matches!(name, "sendmail_path" | "mail.force_extra_parameters"
+                | "mail.mixed_lf_and_crlf")
     };
     let core = ["default_charset", "internal_encoding", "input_encoding", "output_encoding"];
     let effective = |name: &str| overrides.iter().rev().find(|(key, _)| key == name)
@@ -44,7 +44,8 @@ mod tests {
             ("input_encoding", ""), ("internal_encoding", "8bit\0ignored"),
             ("mbstring.language", "Japanese"), ("mbstring.language", "neutral"),
             ("opcache.enable_cli", "1")].map(|(key, value)| (key.into(), value.into()));
-        let expected: Vec<_> = ["8bit", "SJIS", "SJIS", "default_charset", "SJIS", "mbstring.language", "Japanese",
+        let expected: Vec<_> = ["8bit", "SJIS", "SJIS", "default_charset", "SJIS", "input_encoding", "ASCII",
+            "input_encoding", "", "internal_encoding", "8bit\0ignored", "mbstring.language", "Japanese",
             "mbstring.language", "neutral"].map(|value| value.as_bytes().to_vec()).into();
         assert_eq!(arguments(&settings), expected);
     }

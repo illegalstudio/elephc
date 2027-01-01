@@ -1,5 +1,5 @@
 //! Purpose:
-//! Omits uninitialized typed properties before the JSON encoder writes their keys.
+//! Omits uninitialized and unset() properties before the JSON encoder writes their keys.
 //!
 //! Called from:
 //! - The native JSON object property walker on AArch64 and x86_64.
@@ -11,12 +11,14 @@
 use super::*;
 use crate::codegen_support::sentinels::UNINITIALIZED_TYPED_PROPERTY_SENTINEL;
 
-/// Branches over one absent declared property while retaining the walker frame layout.
+/// Branches over one absent property while retaining the walker frame layout.
+///
+/// A reference cell is checked even when untyped: after `unset()` it holds the marker where its
+/// box pointer was.
 pub(super) fn emit_skip_uninitialized(emitter: &mut Emitter) {
     match emitter.target.arch {
         Arch::AArch64 => {
             emitter.instruction("ldr x17, [sp, #56]");                          // inspect the descriptor before writing a key
-            emitter.instruction(&format!("tbz x17, #{}, __rt_json_obj_property_present", JSON_DECLARED_PROPERTY_FLAG.trailing_zeros())); // untyped slots retain their ordinary value representation
             emitter.instruction("ldr x9, [sp]");                                // recover the object whose property is being encoded
             emitter.instruction("ldr x10, [sp, #48]");                          // recover the physical property slot index
             emitter.instruction("add x9, x9, x10, lsl #4");                     // advance over the preceding two-word property slots
@@ -35,8 +37,6 @@ pub(super) fn emit_skip_uninitialized(emitter: &mut Emitter) {
         }
         Arch::X86_64 => {
             emitter.instruction("mov r9, QWORD PTR [rbp - 64]");                // inspect the descriptor before writing a key
-            emitter.instruction(&format!("test r9, {JSON_DECLARED_PROPERTY_FLAG}")); // untyped slots retain their ordinary value representation
-            emitter.instruction("jz __rt_json_obj_property_present_x");         // only declared slots carry a typed initialization marker
             emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                // recover the object whose property is being encoded
             emitter.instruction("mov r11, QWORD PTR [rbp - 56]");               // recover the physical property slot index
             emitter.instruction("shl r11, 4");                                  // advance over the preceding two-word property slots

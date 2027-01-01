@@ -29,6 +29,7 @@
 //!   `session` can reach them directly; nothing outside `session` may touch
 //!   them.
 
+use elephc_memory_contract::Charge;
 use std::ffi::{c_char, CString};
 use std::sync::OnceLock;
 
@@ -265,7 +266,36 @@ pub(super) static mut DATA_BUFFER: Vec<u8> = Vec::new();
 /// Request-scoped owners for byte payloads already returned to generated PHP.
 /// Pointer strings are borrowed by the compiler, so a later bridge call must
 /// not invalidate an earlier result while session decoding still uses it.
-static mut PUBLISHED_BUFFERS: Vec<Box<[u8]>> = Vec::new();
+static mut PUBLISHED_BUFFERS: Vec<(Box<[u8]>, Charge)> = Vec::new();
+
+/// What `DATA_BUFFER` and `STAGING_BUFFER` have charged to `memory_limit`.
+static mut DATA_CHARGE: Option<Charge> = None;
+static mut STAGING_CHARGE: Option<Charge> = None;
+
+/// What each `Option<CString>` slot holding script text has charged to `memory_limit`, keyed by
+/// the slot's address.
+static mut SLOT_CHARGES: Vec<(usize, Charge)> = Vec::new();
+
+/// Charges the growth of a reused buffer to `len` bytes before reserving it.
+/// Returns false when the host refuses the memory.
+fn reserve_charged(buffer: &mut Vec<u8>, charge: &mut Option<Charge>, len: usize) -> bool {
+    let charged = charge.as_ref().map_or(0, Charge::bytes);
+    if len > charged {
+        match charge {
+            Some(charge) => {
+                if !charge.grow(len - charged) {
+                    return false;
+                }
+            }
+            None => *charge = Charge::new(len),
+        }
+        if charge.is_none() {
+            return false;
+        }
+    }
+    buffer.reserve_exact(len.saturating_sub(buffer.len()));
+    true
+}
 
 /// Writable inbound staging storage used by generated PHP before calling a
 /// byte-oriented session bridge function. This must remain distinct from
@@ -278,13 +308,25 @@ static mut STAGING_BUFFER: Vec<u8> = Vec::new();
 pub(super) unsafe fn publish_bytes(bytes: &[u8]) -> i64 {
     let buffer = &mut *core::ptr::addr_of_mut!(DATA_BUFFER);
     buffer.clear();
+    let charge = &mut *core::ptr::addr_of_mut!(DATA_CHARGE);
+    if !reserve_charged(buffer, charge, bytes.len()) {
+        return 0;
+    }
     buffer.extend_from_slice(bytes);
     if buffer.is_empty() {
         0
     } else {
+        // The payload, and any slots the list of published ones has to grow by.
         let published = &mut *core::ptr::addr_of_mut!(PUBLISHED_BUFFERS);
-        published.push(buffer.clone().into_boxed_slice());
-        published.last().expect("published payload was just pushed").as_ptr() as i64
+        let capacity = published.capacity();
+        let slots = if published.len() == capacity { capacity.max(4) } else { 0 };
+        let slot = std::mem::size_of::<(Box<[u8]>, Charge)>();
+        let Some(charge) = Charge::new(bytes.len().saturating_add(slots.saturating_mul(slot))) else {
+            return 0;
+        };
+        published.reserve_exact(slots);
+        published.push((buffer.clone().into_boxed_slice(), charge));
+        published.last().expect("published payload was just pushed").0.as_ptr() as i64
     }
 }
 
@@ -309,20 +351,26 @@ pub(super) unsafe fn opt_ptr(slot: *const Option<CString>) -> *const c_char {
     }
 }
 
-/// Replaces an `Option<CString>` static and drops the previous allocation.
+/// Replaces an `Option<CString>` static, dropping the previous allocation and its charge.
 ///
 /// `core::ptr::write` would overwrite the old `CString` without running its
 /// destructor, leaking one allocation per replacement; every request that
 /// touches session config replaces these slots during reset.
 pub(super) unsafe fn reset_cstr(slot: *mut Option<CString>, value: Option<CString>) {
     drop(core::ptr::replace(slot, value));
+    (*core::ptr::addr_of_mut!(SLOT_CHARGES)).retain(|(address, _)| *address != slot as usize);
 }
 
 /// Stores a Rust string into a `Option<CString>` static via raw pointer, replacing
-/// any prior value. Interior NULs are stripped (CString cannot hold them).
+/// any prior value. Interior NULs are stripped (CString cannot hold them). The copy is charged
+/// to `memory_limit` before it is made; when the host refuses, the slot keeps its value.
 pub(super) unsafe fn set_cstr(slot: *mut Option<CString>, s: &str) {
+    let Some(charge) = Charge::new(s.len() + 1) else {
+        return;
+    };
     let cstr = CString::new(s.replace('\0', "")).unwrap_or_default();
     reset_cstr(slot, Some(cstr));
+    (*core::ptr::addr_of_mut!(SLOT_CHARGES)).push((slot as usize, charge));
 }
 
 /// Converts a NUL-terminated C string pointer into an owned Rust string.
@@ -423,7 +471,12 @@ pub unsafe extern "C" fn elephc_web_session_set_save_path(ptr: *const c_char) {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_session_data_stage(len: i64) -> i64 {
     let buffer = &mut *core::ptr::addr_of_mut!(STAGING_BUFFER);
-    buffer.resize(len.max(0) as usize, 0);
+    let len = len.max(0) as usize;
+    buffer.clear();
+    if !reserve_charged(buffer, &mut *core::ptr::addr_of_mut!(STAGING_CHARGE), len) {
+        return 0;
+    }
+    buffer.resize(len, 0);
     if buffer.is_empty() {
         0
     } else {
@@ -590,6 +643,7 @@ pub unsafe extern "C" fn elephc_web_session_get_strict_mode() -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_session_set_strict_mode(v: i64) {
     core::ptr::write(core::ptr::addr_of_mut!(STRICT_MODE), v);
+    clear_bool_text("session.use_strict_mode");
 }
 
 /// Returns the serialize handler name as a NUL-terminated C string
@@ -723,6 +777,7 @@ pub unsafe extern "C" fn elephc_web_session_get_use_only_cookies() -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_session_set_use_only_cookies(v: i64) {
     core::ptr::write(core::ptr::addr_of_mut!(USE_ONLY_COOKIES), v);
+    clear_bool_text("session.use_only_cookies");
 }
 
 /// Returns the `session.use_cookies` flag (default: 1).
@@ -735,6 +790,7 @@ pub unsafe extern "C" fn elephc_web_session_get_use_cookies() -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_session_set_use_cookies(v: i64) {
     core::ptr::write(core::ptr::addr_of_mut!(USE_COOKIES), v);
+    clear_bool_text("session.use_cookies");
 }
 
 /// Returns the `session.lazy_write` flag (default: 1).
@@ -747,6 +803,7 @@ pub unsafe extern "C" fn elephc_web_session_get_lazy_write() -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_session_set_lazy_write(v: i64) {
     core::ptr::write(core::ptr::addr_of_mut!(LAZY_WRITE), v);
+    clear_bool_text("session.lazy_write");
 }
 
 /// Returns the `session.use_trans_sid` flag (default: 0).
@@ -760,6 +817,7 @@ pub unsafe extern "C" fn elephc_web_session_get_use_trans_sid() -> i64 {
 #[no_mangle]
 pub unsafe extern "C" fn elephc_web_session_set_use_trans_sid(v: i64) {
     core::ptr::write(core::ptr::addr_of_mut!(USE_TRANS_SID), v);
+    clear_bool_text("session.use_trans_sid");
 }
 
 /// Returns the `session.trans_sid_tags` string (default:
@@ -926,6 +984,50 @@ pub unsafe extern "C" fn elephc_web_session_set_auto_start(v: i64) {
     core::ptr::write(core::ptr::addr_of_mut!(SESSION_AUTO_START), v);
 }
 
+/// The text a script gave `ini_set()` for a boolean `session.*` directive this request, keyed by
+/// directive name. php stores the string (`ini_set('session.use_strict_mode', false)` reads back
+/// `""`, `"off"` stays `"off"`) and derives the flag from it, while the bridge keeps only the
+/// flag; `ini_get()` answers the stored text for as long as it still parses to the current flag.
+/// Cleared by every request reset and by any flag setter that changes the directive another way.
+pub(super) static mut BOOL_TEXTS: Vec<(String, CString, Charge)> = Vec::new();
+
+/// Forgets the text stored for one boolean directive.
+unsafe fn clear_bool_text(option: &str) {
+    (*core::ptr::addr_of_mut!(BOOL_TEXTS)).retain(|(name, _, _)| name != option);
+}
+
+/// Stores the text `ini_set()` was given for a boolean `session.*` directive.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_session_bool_text_set(option: *const c_char, value: *const c_char) {
+    let option = cstr_to_string(option);
+    let value = cstr_to_string(value);
+    let texts = &mut *core::ptr::addr_of_mut!(BOOL_TEXTS);
+    texts.retain(|(name, _, _)| *name != option);
+    let Some(charge) = Charge::new(value.len() + 1) else {
+        return;
+    };
+    let text = CString::new(value.replace('\0', "")).unwrap_or_default();
+    texts.push((option, text, charge));
+}
+
+/// Returns 1 when a text is stored for the boolean directive, else 0.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_session_bool_text_has(option: *const c_char) -> i64 {
+    let option = cstr_to_string(option);
+    i64::from((*core::ptr::addr_of!(BOOL_TEXTS)).iter().any(|(name, _, _)| *name == option))
+}
+
+/// Returns the stored text of the boolean directive (empty when none), valid until the next call.
+#[no_mangle]
+pub unsafe extern "C" fn elephc_web_session_bool_text_get(option: *const c_char) -> *const c_char {
+    static EMPTY: [c_char; 1] = [0];
+    let option = cstr_to_string(option);
+    match (*core::ptr::addr_of!(BOOL_TEXTS)).iter().find(|(name, _, _)| *name == option) {
+        Some((_, text, _)) => text.as_ptr(),
+        None => EMPTY.as_ptr(),
+    }
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Per-request state reset
 // ═══════════════════════════════════════════════════════════════════════════
@@ -952,6 +1054,10 @@ pub unsafe extern "C" fn elephc_web_session_reset() {
     // Reset all state to PHP defaults plus the deployment-level overrides.
     reset_cstr(core::ptr::addr_of_mut!(SESSION_NAME), configured_name);
     reset_cstr(core::ptr::addr_of_mut!(SESSION_ID), None);
+    // The last string returned to PHP was copied by then; its charge must not outlive the
+    // counters this reset returns it to.
+    reset_cstr(core::ptr::addr_of_mut!(RET_STRING), None);
+    super::published_id::reset();
     core::ptr::write(core::ptr::addr_of_mut!(SESSION_STATUS), 1);
     reset_cstr(
         core::ptr::addr_of_mut!(SESSION_SAVE_PATH),
@@ -967,9 +1073,12 @@ pub unsafe extern "C" fn elephc_web_session_reset() {
     core::ptr::write(core::ptr::addr_of_mut!(COOKIE_HTTPONLY), false);
     reset_cstr(core::ptr::addr_of_mut!(COOKIE_SAMESITE), None);
     (*core::ptr::addr_of_mut!(SESSION_SNAPSHOT)).clear();
-    (*core::ptr::addr_of_mut!(DATA_BUFFER)).clear();
-    (*core::ptr::addr_of_mut!(PUBLISHED_BUFFERS)).clear();
-    (*core::ptr::addr_of_mut!(STAGING_BUFFER)).clear();
+    // Dropped, not cleared, so the charges returned here match the memory freed.
+    core::ptr::replace(core::ptr::addr_of_mut!(DATA_BUFFER), Vec::new());
+    core::ptr::replace(core::ptr::addr_of_mut!(PUBLISHED_BUFFERS), Vec::new());
+    core::ptr::replace(core::ptr::addr_of_mut!(STAGING_BUFFER), Vec::new());
+    core::ptr::replace(core::ptr::addr_of_mut!(DATA_CHARGE), None);
+    core::ptr::replace(core::ptr::addr_of_mut!(STAGING_CHARGE), None);
     core::ptr::write(core::ptr::addr_of_mut!(SESSION_FD), -1);
     core::ptr::write(core::ptr::addr_of_mut!(STRICT_MODE), 0);
     reset_cstr(
@@ -983,6 +1092,7 @@ pub unsafe extern "C" fn elephc_web_session_reset() {
     core::ptr::write(core::ptr::addr_of_mut!(SID_BITS_PER_CHARACTER), 4);
     // v4 ini config layer: strings reset to None (getters re-init to defaults),
     // ints reset to their PHP defaults.
+    (*core::ptr::addr_of_mut!(BOOL_TEXTS)).clear();
     reset_cstr(core::ptr::addr_of_mut!(SESSION_REFERER_CHECK), None);
     core::ptr::write(core::ptr::addr_of_mut!(USE_COOKIES), 1);
     core::ptr::write(
@@ -1036,6 +1146,26 @@ mod tests {
     use super::test_lock as lock;
     use super::*;
 
+    /// A request reset gives back every byte the previous request charged, the last returned
+    /// string included, before the program zeroes its bridge counter.
+    #[test]
+    fn reset_releases_every_charge() {
+        use elephc_memory_contract::fake;
+        let _g = lock();
+        unsafe {
+            elephc_web_session_reset();
+            fake::reset();
+            set_cstr(core::ptr::addr_of_mut!(RET_STRING), "a returned session id");
+            set_cstr(core::ptr::addr_of_mut!(SESSION_ID), "id");
+            let _published = publish_bytes(b"hits|i:1;");
+            assert!(fake::live() > 0);
+            elephc_web_session_reset();
+            assert_eq!(fake::live(), 0);
+            assert!((*core::ptr::addr_of!(RET_STRING)).is_none());
+        }
+        fake::reset();
+    }
+
     /// Verifies later publication and staging cannot overwrite a borrowed payload.
     #[test]
     fn staging_buffer_is_distinct_from_published_data() {
@@ -1052,6 +1182,49 @@ mod tests {
             assert_eq!(&*core::ptr::addr_of!(DATA_BUFFER), b"hits");
             assert_eq!(&*core::ptr::addr_of!(STAGING_BUFFER), payload);
         }
+    }
+
+    /// Verifies that copies of script-supplied settings count toward `memory_limit` for as long
+    /// as they are held.
+    #[test]
+    fn session_string_settings_are_charged_while_held() {
+        use elephc_memory_contract::fake;
+        let _g = lock();
+        unsafe {
+            elephc_web_session_reset();
+            let large = CString::new("x".repeat(4096)).unwrap();
+            let option = c"session.use_strict_mode";
+            let before = fake::live();
+            elephc_web_session_bool_text_set(option.as_ptr(), large.as_ptr());
+            assert_eq!(fake::live(), before + 4097);
+            elephc_web_session_bool_text_set(option.as_ptr(), c"1".as_ptr());
+            assert_eq!(fake::live(), before + 2);
+            elephc_web_session_set_save_path(large.as_ptr());
+            assert!(fake::live() > before + 4096);
+            elephc_web_session_reset();
+            assert!(fake::live() <= before);
+        }
+    }
+
+    /// The list that keeps published payloads alive is charged with the payloads, spare slots
+    /// included.
+    #[test]
+    fn published_payload_slots_are_charged() {
+        use elephc_memory_contract::fake;
+        let _g = lock();
+        unsafe {
+            elephc_web_session_reset();
+            fake::reset();
+            for _ in 0..100 {
+                let _payload = publish_bytes(b"k");
+            }
+            let published = &*core::ptr::addr_of!(PUBLISHED_BUFFERS);
+            let slots = published.capacity() * std::mem::size_of::<(Box<[u8]>, Charge)>();
+            assert!(fake::live() >= slots as u64, "{} {slots}", fake::live());
+            elephc_web_session_reset();
+            assert_eq!(fake::live(), 0);
+        }
+        fake::reset();
     }
 
     /// Verifies the session state defaults after a reset.

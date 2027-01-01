@@ -34,11 +34,13 @@ pub(super) fn eval_nested_eval(
     let released = eval_release_value(context, values, source);
     let code = code.and_then(|code| released.map(|()| code))?;
     let program = parse_fragment_cached(&code).map_err(EvalParseError::status)?;
+    let previous = context.enter_nested_call_site();
     context.push_eval_backtrace_boundary();
     let outcome = with_executable_cache_key(&code, || {
         execute_program_with_context(context, program.as_ref(), scope, values)
     });
     context.pop_eval_backtrace_boundary();
+    context.restore_call_site(previous);
     outcome
 }
 
@@ -62,8 +64,11 @@ pub(super) fn eval_include_expr(
         Ok(segments) => segments,
         Err(_) => return eval_include_missing_file(&path, required, values),
     };
+    // PHP names an included file by its resolved path, so `__FILE__` and diagnostics do not
+    // depend on how the include spelled it, and each file's name is interned only once.
+    let file_path = std::path::PathBuf::from(&include_key);
     context.mark_included_file(include_key);
-    eval_replay_include_segments(&segments, &resolved_path, context, scope, values)
+    eval_replay_include_segments(&segments, &file_path, context, scope, values)
 }
 
 /// Returns the include/require result for a file that cannot be opened.
@@ -167,9 +172,10 @@ fn eval_execute_include_program(
     // then the includer's mode is restored.
     let previous_strict_types = context.strict_types();
     context.set_strict_types(program.strict_types());
+    let site = SiteGuard::enter(diagnostic_site::intern(&context.eval_file_magic()), 1);
     let result = execute_program_statements(program, context, scope, values);
+    drop(site);
     context.set_strict_types(previous_strict_types);
-    context.set_call_site(previous.0, previous.1, previous.2);
-    context.set_file_magic_override(previous.3);
+    context.restore_call_site(previous);
     result
 }

@@ -448,6 +448,17 @@ fn call_shared_runtime_builtin(
             }
         }
     }
+    // The shared numeric adapters read an object as `0`; PHP warns and reads `1`.
+    let number = match id {
+        elephc_builtin_contract::RuntimeBuiltinId::Intval => Some("int"),
+        elephc_builtin_contract::RuntimeBuiltinId::Floatval => Some("float"),
+        _ => None,
+    };
+    if let (Some(target), [value]) = (number, args) {
+        if eval_object_number_warning(*value, target, Some(context), values)? {
+            return if target == "int" { values.int(1) } else { values.float(1.0) }.map(Some);
+        }
+    }
     if id.is_mbstring() {
         let contract = elephc_builtin_contract::lookup_id(id.builtin_id()).expect("shared mbstring contract");
         for (parameter, value) in contract.params.iter().zip(args) {
@@ -456,7 +467,13 @@ fn call_shared_runtime_builtin(
             }
         }
     }
-    match values.runtime_builtin_call(id, args) {
+    // The response adapters cast whatever they receive, so PHP's parameter types apply here.
+    let checked = eval_response_arguments(id, args, context, values)?;
+    let result = values.runtime_builtin_call(id, checked.as_ref().map_or(args, |checked| &checked.args));
+    for cell in checked.into_iter().flat_map(|checked| checked.owned) {
+        values.release(cell)?;
+    }
+    match result {
         Err(EvalStatus::UncaughtThrowable) => {
             if let Some(thrown) = values.take_pending_runtime_throwable()? {
                 context.set_pending_throw(thrown);

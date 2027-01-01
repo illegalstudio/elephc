@@ -127,14 +127,30 @@ fn eval_array_filter_result_from_scope(
             let key = values.array_iter_key(array, position)?;
             let value = values.array_get(array, key)?;
             let keep = if let Some(callback) = callback.as_ref() {
-                let args = eval_array_filter_callback_args(mode, key, value)?;
-                let result = eval_evaluated_callable_with_values(callback, args, context, values)?;
-                values.truthy(result)?
+                eval_array_filter_callback_args(mode, key, value)
+                    .and_then(|args| {
+                        eval_evaluated_callable_with_values(callback, args, context, values)
+                    })
+                    .and_then(|verdict| {
+                        let keep = values.truthy(verdict);
+                        eval_release_value(context, values, verdict)?;
+                        keep
+                    })
             } else {
-                values.truthy(value)?
+                values.truthy(value)
             };
-            if keep {
-                result = values.array_set(result, key, value)?;
+            // The entry's temporaries are released even when the callback throws.
+            let stored = keep.and_then(|keep| {
+                if keep {
+                    result = values.array_set(result, key, value)?;
+                }
+                Ok(())
+            });
+            eval_release_value(context, values, value)?;
+            values.release(key)?;
+            if let Err(status) = stored {
+                eval_release_value(context, values, result)?;
+                return Err(status);
             }
         }
         Ok(result)

@@ -18,7 +18,8 @@ pub(in crate::interpreter) fn eval_builtin_array_mutating_declared_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match name {
+    let mark = context.mutation_owners.len();
+    let result = match name {
         "settype" => eval_builtin_settype_call(args, context, scope, values),
         "array_pop" | "array_shift" => {
             super::array_pop::eval_array_pop_shift_declared_call(name, args, context, scope, values)
@@ -41,5 +42,12 @@ pub(in crate::interpreter) fn eval_builtin_array_mutating_declared_call(
             super::usort::eval_user_sort_declared_call(name, args, context, scope, values)
         }
         _ => Err(EvalStatus::RuntimeFatal),
+    };
+    let mut released = Ok(());
+    while context.mutation_owners.len() > mark {
+        let Some(owner) = context.mutation_owners.pop() else { break; };
+        let next = release_expr_result(owner, context, values);
+        released = released.and(next);
     }
+    result.and_then(|result| released.map(|()| result))
 }

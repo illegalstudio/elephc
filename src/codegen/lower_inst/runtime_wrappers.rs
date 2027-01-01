@@ -197,7 +197,7 @@ fn invoker_scalar_guards(
         return None;
     }
     let guarded = (0..sig.params.len())
-        .filter_map(|index| crate::types::param_binding::runtime_scalar_guard_param(sig, index))
+        .filter_map(|index| crate::types::param_binding::invoker_scalar_guard_param(sig, index))
         .collect::<Vec<_>>();
     if guarded.is_empty() {
         return None;

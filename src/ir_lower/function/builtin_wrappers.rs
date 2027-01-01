@@ -65,7 +65,8 @@ pub(crate) fn lower_boxed_usort_callable(
     )
 }
 
-/// Expands the callable argument pack into the two operands supported by the merge backend.
+/// Merges the callable's argument pack: two arrays go straight to the two-operand merge, and any
+/// other pack is unpacked into `array_merge()`, which refuses names and non-arrays.
 pub(crate) fn lower_array_merge_callable(
     module: &mut Module,
     label: &str,
@@ -76,33 +77,47 @@ pub(crate) fn lower_array_merge_callable(
     let arguments = Expr::new(ExprKind::Variable(
         signature.variadic.clone().expect("array_merge callable has a variadic pack"),
     ), span);
+    let merge = |args| Stmt::new(StmtKind::Return(Some(Expr::new(ExprKind::FunctionCall {
+        name: Name::unqualified("array_merge"), args,
+    }, span))), span);
     let count = Expr::new(ExprKind::FunctionCall {
         name: Name::unqualified("count"), args: vec![arguments.clone()],
     }, span);
-    let guard = Stmt::new(StmtKind::If {
-        condition: Expr::new(ExprKind::BinaryOp {
-            left: Box::new(count), op: BinOp::NotEq,
+    let pair = (0..2).map(|index| Expr::new(ExprKind::ArrayAccess {
+        array: Box::new(arguments.clone()),
+        index: Box::new(Expr::new(ExprKind::IntLiteral(index), span)),
+    }, span)).collect();
+    let both_arrays = (0..2).fold(
+        Expr::new(ExprKind::BinaryOp {
+            left: Box::new(count), op: BinOp::StrictEq,
             right: Box::new(Expr::new(ExprKind::IntLiteral(2), span)),
         }, span),
-        then_body: vec![Stmt::new(StmtKind::Throw(Expr::new(ExprKind::NewObject {
-            class_name: Name::unqualified("ArgumentCountError"),
-            args: vec![Expr::new(ExprKind::StringLiteral(
-                "array_merge() takes exactly 2 arguments".to_string(),
-            ), span)],
-        }, span)), span)],
+        |condition, index| {
+            let element = Expr::new(ExprKind::NullCoalesce {
+                value: Box::new(Expr::new(ExprKind::ArrayAccess {
+                    array: Box::new(arguments.clone()),
+                    index: Box::new(Expr::new(ExprKind::IntLiteral(index), span)),
+                }, span)),
+                default: Box::new(Expr::new(ExprKind::Null, span)),
+            }, span);
+            let is_array = Expr::new(ExprKind::FunctionCall {
+                name: Name::unqualified("is_array"), args: vec![element],
+            }, span);
+            Expr::new(ExprKind::BinaryOp {
+                left: Box::new(condition), op: BinOp::And, right: Box::new(is_array),
+            }, span)
+        },
+    );
+    let branch = Stmt::new(StmtKind::If {
+        condition: both_arrays,
+        then_body: vec![merge(pair)],
         elseif_clauses: Vec::new(),
         else_body: None,
     }, span);
-    let merge = Expr::new(ExprKind::FunctionCall {
-        name: Name::unqualified("array_merge"),
-        args: (0..2).map(|index| Expr::new(ExprKind::ArrayAccess {
-            array: Box::new(arguments.clone()),
-            index: Box::new(Expr::new(ExprKind::IntLiteral(index), span)),
-        }, span)).collect(),
-    }, span);
+    let unpacked = vec![Expr::new(ExprKind::Spread(Box::new(arguments)), span)];
     lower_builtin_callable_body(
         module, label, signature, strict_php,
-        vec![guard, Stmt::new(StmtKind::Return(Some(merge)), span)],
+        vec![branch, merge(unpacked)],
     )
 }
 

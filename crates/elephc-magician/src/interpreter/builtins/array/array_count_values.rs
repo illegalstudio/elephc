@@ -66,18 +66,24 @@ pub(in crate::interpreter) fn eval_array_count_values_result(
     for position in 0..len {
         let key = values.array_iter_key(array, position)?;
         let value = values.array_get(array, key)?;
-        if !matches!(values.type_tag(value)?, EVAL_TAG_INT | EVAL_TAG_STRING) {
-            continue;
+        values.release(key)?;
+        if matches!(values.type_tag(value)?, EVAL_TAG_INT | EVAL_TAG_STRING) {
+            let one = values.int(1)?;
+            let present = values.array_key_exists(value, result)?;
+            let counted = values.truthy(present)?;
+            values.release(present)?;
+            if counted {
+                let existing = values.array_get(result, value)?;
+                let next = values.add(existing, one)?;
+                result = values.array_set(result, value, next)?;
+                values.release(next)?;
+                values.release(existing)?;
+            } else {
+                result = values.array_set(result, value, one)?;
+            }
+            values.release(one)?;
         }
-        let one = values.int(1)?;
-        let present = values.array_key_exists(value, result)?;
-        let next = if values.truthy(present)? {
-            let existing = values.array_get(result, value)?;
-            values.add(existing, one)?
-        } else {
-            one
-        };
-        result = values.array_set(result, value, next)?;
+        values.release(value)?;
     }
     Ok(result)
 }
