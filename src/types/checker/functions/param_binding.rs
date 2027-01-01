@@ -1001,6 +1001,10 @@ impl Checker {
     /// helper (`array_rand`, XML, GMP), is not recorded: its requirement would change what the program links (or fail to build the
     /// wrapper) for a name that may never be called. Such a builtin bound only this way stops
     /// with the runtime-only builtin error, like a name selected at run time.
+    ///
+    /// `file()` and `readfile()` are the exception (`possible_callable_links_conservatively`):
+    /// their requirements only serve the stream URLs the shared path dispatch can read, so they
+    /// stay recorded and link those libraries as a run-time path would.
     fn record_possible_callable_literal_name(&mut self, value: &Expr) {
         let crate::parser::ast::ExprKind::StringLiteral(name) = &value.kind else {
             return;
@@ -1011,11 +1015,16 @@ impl Checker {
             return;
         };
         let key = crate::names::php_symbol_key(function.as_str().trim_start_matches('\\'));
-        if crate::builtins::registry::lookup(&key).is_some_and(|def| {
-            !crate::builtins::registry::builtin_requirements_are_empty(def)
-                || !crate::builtins::registry::callable_wrapper_prelude_helpers(&key).is_empty()
-        }) {
-            return;
+        if let Some(def) = crate::builtins::registry::lookup(&key) {
+            if !crate::builtins::registry::callable_wrapper_prelude_helpers(&key).is_empty() {
+                return;
+            }
+            if !crate::builtins::registry::builtin_requirements_are_empty(def) {
+                if !crate::builtins::semantics::possible_callable_links_conservatively(&key) {
+                    return;
+                }
+                self.require_first_class_callable_builtin_libraries(&key);
+            }
         }
         self.declared_callable_names.insert(function.as_str().to_string());
     }
@@ -1231,5 +1240,21 @@ echo apply($argc > 0 ? ($m = "addslashes") : "trim"), apply($argc > 0 ? ($s[0] =
         for name in ["ucfirst", "bin2hex", "sha1"] {
             assert!(!names.contains(name), "unexpected {name} in {names:?}");
         }
+    }
+
+    /// Verifies `file` and `readfile` named by a spread stay possible callables although their
+    /// requirements (the path dispatch's optional readers) are not empty, while a builtin with a
+    /// requirement of its own (`hash_file`, the crypto bridge) is still left out.
+    #[test]
+    fn records_path_reader_literals_behind_spreads() {
+        let names = recorded_names(
+            r#"<?php
+function apply(callable $f, string $p): int { return 0; }
+echo apply(...['file', 'a.txt']), apply(...['readfile', 'a.txt']), apply(...['hash_file', 'a.txt']);
+"#,
+        );
+        assert!(names.contains("file"), "missing file in {names:?}");
+        assert!(names.contains("readfile"), "missing readfile in {names:?}");
+        assert!(!names.contains("hash_file"), "unexpected hash_file in {names:?}");
     }
 }

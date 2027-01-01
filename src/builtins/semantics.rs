@@ -23,8 +23,10 @@ use crate::span::Span;
 use crate::types::PhpType;
 
 pub use crate::builtins::requirements::{
-    file_get_contents_requirements, file_put_contents_requirements, fopen_requirements,
-    fsockopen_requirements, parse_ini_file_requirements, stream_filter_requirements, unlink_requirements, BuiltinRequirement,
+    file_get_contents_requirements, file_put_contents_requirements, file_reader_requirements,
+    fopen_requirements, fsockopen_requirements, hash_file_requirements, parse_ini_file_requirements,
+    possible_callable_links_conservatively, stream_filter_requirements, unlink_requirements,
+    BuiltinRequirement,
     BuiltinRequirementInput, BuiltinRequirements, RequirementsFn,
 };
 

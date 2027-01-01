@@ -64,16 +64,66 @@ fn first_path_kind<'a>(input: &BuiltinRequirementInput<'a>) -> Option<&'a ExprKi
 }
 
 /// Resolves libraries needed by `file_get_contents()` from its filename expression.
+///
+/// `file()` and `readfile()` read their path through the same run-time dispatch, so their
+/// resolver (`file_reader_requirements`) reaches the same libraries.
 pub fn file_get_contents_requirements(
     input: &BuiltinRequirementInput<'_>,
 ) -> Vec<BuiltinRequirement> {
-    match first_path_kind(input) {
-        Some(ExprKind::StringLiteral(url))
-            if url.starts_with("https://") || url.starts_with("ftps://") =>
-        {
-            vec![BuiltinRequirement::Bridge("elephc_tls")]
+    path_reader_requirements(first_path_kind(input))
+}
+
+/// Resolves libraries needed by `hash_file()`: the crypto bridge its digest runs through, plus
+/// the path-reader libraries for its filename, the second argument.
+pub fn hash_file_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
+    let path = input
+        .args
+        .get(1)
+        .map(|arg| &arg.kind)
+        .filter(|kind| !matches!(kind, ExprKind::StringLiteral(text) if text.contains('\0')));
+    let mut requirements = crate::ir::RuntimeFnId::HashFile.requirements().to_vec();
+    requirements.extend(compiler_path_reader_requirements(path));
+    requirements
+}
+
+/// Resolves libraries needed by `file()` and `readfile()` from their filename expression.
+pub fn file_reader_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinRequirement> {
+    compiler_path_reader_requirements(first_path_kind(input))
+}
+
+/// The path-reader requirements of `file()`, `readfile()` and `hash_file()`, except that a path
+/// known only at run time in compiler-injected code (`SourceMode::Internal`, such as the
+/// `elephc test` runner reading its own temporary result file) links nothing: that code reads
+/// only the plain files it names itself, and its lowering takes the plain read
+/// (`prepare_path_reader`). `file_get_contents()` keeps the full set, because the preludes pass
+/// user paths to it (`md5_file()`).
+fn compiler_path_reader_requirements(path: Option<&ExprKind>) -> Vec<BuiltinRequirement> {
+    let dynamic = !matches!(path, Some(ExprKind::StringLiteral(_)));
+    if dynamic && crate::strict_php::current_source_mode() == crate::source::SourceMode::Internal {
+        return Vec::new();
+    }
+    path_reader_requirements(path)
+}
+
+/// Reports whether a builtin named only by a possible callable literal (a string in a spread or
+/// projection that may be ordinary text) still gets its wrapper, linking its requirements as a
+/// path known only at run time does.
+///
+/// `file()` and `readfile()` link nothing for themselves: their requirements are the optional
+/// readers of the shared path dispatch (TLS, phar, zlib, bzip2), and their wrappers were
+/// recorded this way before those readers existed.
+pub fn possible_callable_links_conservatively(key: &str) -> bool {
+    matches!(key, "file" | "readfile")
+}
+
+/// Resolves the libraries a path read through `__rt_path_read_contents` may need: a literal
+/// `https://`/`ftps://` URL links TLS, a literal stream URL the decoders it reaches, and a path
+/// known only at run time every bridge the run-time dispatch can read through.
+fn path_reader_requirements(path: Option<&ExprKind>) -> Vec<BuiltinRequirement> {
+    match path {
+        Some(ExprKind::StringLiteral(url)) => {
+            needs_requirements(crate::builtins::stream_urls::path_reader_url_needs(url))
         }
-        Some(ExprKind::StringLiteral(url)) => stream_decoder_requirements(url),
         _ => vec![
             BuiltinRequirement::Bridge("elephc_tls"),
             BuiltinRequirement::Bridge("elephc_phar"),
@@ -130,10 +180,15 @@ pub fn file_put_contents_requirements(
     input: &BuiltinRequirementInput<'_>,
 ) -> Vec<BuiltinRequirement> {
     match first_path_kind(input) {
-        Some(ExprKind::StringLiteral(url)) if url.starts_with("phar://") => vec![
-            BuiltinRequirement::Bridge("elephc_phar"),
-            BuiltinRequirement::Bridge("elephc_crypto"),
-        ],
+        // Any letter case: php finds the phar wrapper without regard to case.
+        Some(ExprKind::StringLiteral(url))
+            if crate::builtins::stream_urls::has_scheme(url, "phar://") =>
+        {
+            vec![
+                BuiltinRequirement::Bridge("elephc_phar"),
+                BuiltinRequirement::Bridge("elephc_crypto"),
+            ]
+        }
         Some(ExprKind::StringLiteral(_)) => Vec::new(),
         _ => vec![BuiltinRequirement::Bridge("elephc_phar")],
     }
@@ -178,7 +233,10 @@ pub fn fopen_requirements(input: &BuiltinRequirementInput<'_>) -> Vec<BuiltinReq
         Some(ExprKind::StringLiteral(mode))
             if matches!(mode.as_bytes().first(), Some(b'w') | Some(b'a') | Some(b'c') | Some(b'x'))
     );
-    if filename.starts_with("phar://") && write_mode {
+    // A phar:// literal spelled in another case opens through the run-time dispatch, which
+    // may write whatever mode the call passes, so it links the write bridge whatever the mode.
+    let runtime_phar = crate::builtins::stream_urls::runtime_spelled_scheme(filename, "phar://");
+    if (filename.starts_with("phar://") && write_mode) || runtime_phar {
         requirements.push(BuiltinRequirement::Bridge("elephc_phar"));
         requirements.push(BuiltinRequirement::Bridge("elephc_crypto"));
     }

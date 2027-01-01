@@ -594,3 +594,177 @@ fn test_anonymous_class_in_file_required_under_two_path_spellings() {
     );
     assert_eq!(out, "[included][main]");
 }
+
+/// Writes the gzip and bzip2 fixtures the stream-URL include tests read, in a fresh directory
+/// outside the compiled project, and returns that directory.
+fn compressed_include_fixtures(test: &str) -> std::path::PathBuf {
+    use std::io::Write;
+    let dir = std::env::temp_dir().join(format!("elephc_url_includes_{}_{}", std::process::id(), test));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(b"<?php echo \"gzip \", basename(__FILE__), \" \", basename(__DIR__), \"\\n\"; return 7;\n")
+        .unwrap();
+    std::fs::write(dir.join("gz.php.gz"), gz.finish().unwrap()).unwrap();
+    // `bzip2 -c` of: <?php echo "bzip2 ", basename(__FILE__), "\n"; return "bz";
+    let bz = "425a6839314159265359ecc3944700000adf8000105064100c83240004ba63de102000545026984c4c00681146479431a9a6d4327a131114e8cfb52fc5994fb83f6cc1e6832416824a1e9881ab6d65e91745dea000ce251cfc5d177245385090ecc39447";
+    let bytes: Vec<u8> = (0..bz.len()).step_by(2).map(|i| u8::from_str_radix(&bz[i..i + 2], 16).unwrap()).collect();
+    std::fs::write(dir.join("bz.php.bz2"), bytes).unwrap();
+    std::fs::write(dir.join("plain.php"), "<?php echo \"plain\\n\";\n").unwrap();
+    dir
+}
+
+/// `include` of `compress.zlib://`, `compress.bzip2://` and `file://` URLs over a local file
+/// inlines that file, with its own `__FILE__` / `__DIR__` and `include_once` key, as PHP does;
+/// scheme names match without regard to case (#2905). A missing file yields `false` without
+/// PHP's warnings, as a missing plain include already does in elephc.
+#[test]
+fn test_include_of_local_stream_urls_reads_the_inner_file() {
+    let dir = compressed_include_fixtures("local");
+    let d = dir.display();
+    let main = format!(
+        r#"<?php
+$x = include "compress.zlib://{d}/gz.php.gz";
+var_dump($x);
+include_once "COMPRESS.ZLIB://{d}/gz.php.gz";
+$y = require "compress.bzip2://{d}/bz.php.bz2";
+var_dump($y);
+include "compress.zlib://{d}/plain.php";
+include_once "{d}/plain.php";
+include_once "file://{d}/plain.php";
+require "File://localhost{d}/plain.php";
+$z = include "compress.zlib://{d}/missing.gz";
+var_dump($z);
+"#
+    );
+    let out = compile_and_run_files(&[("main.php", main.as_str())], "main.php");
+    std::fs::remove_dir_all(&dir).ok();
+    let dir_name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    assert_eq!(
+        out,
+        format!("gzip gz.php.gz {dir_name}\nint(7)\nbzip2 bz.php.bz2\nstring(2) \"bz\"\nplain\nplain\nbool(false)\n")
+    );
+}
+
+/// `include` of a URL PHP refuses under `allow_url_include=0` (`data:`, `http(s)://`,
+/// `ftp(s)://`, `file://` on another host, multibyte host names included) warns PHP's three warnings when it runs and yields
+/// `false`, instead of being skipped in silence (#2905).
+#[test]
+fn test_include_of_refused_urls_warns_like_php() {
+    let out = compile_and_run_files(
+        &[(
+            "main.php",
+            r#"<?php
+set_error_handler(function (int $l, string $m): bool {
+    echo "[$l] ", str_replace("include_path='" . get_include_path() . "'", "include_path=IP", $m), "\n";
+    return true;
+});
+$z = include "data://text/plain;base64,PD9waHAgZWNobyAiZGF0YVxuIjs=";
+var_dump($z);
+include "data:text/plain,abc";
+include "HTTPS://127.0.0.1:1/x.php";
+include_once "file://otherhost/x.php";
+include "compress.zlib://data:text/plain,abc";
+include_once "file://aéééééé/x.php";
+echo "end\n";
+"#,
+        )],
+        "main.php",
+    );
+    assert_eq!(
+        out,
+        r#"[2] include(): data:// wrapper is disabled in the server configuration by allow_url_include=0
+[2] include(): Failed to open stream: no suitable wrapper could be found
+[2] include(): Failed opening 'data://text/plain;base64,PD9waHAgZWNobyAiZGF0YVxuIjs=' for inclusion (include_path=IP)
+bool(false)
+[2] include(): data:// wrapper is disabled in the server configuration by allow_url_include=0
+[2] include(): Failed to open stream: no suitable wrapper could be found
+[2] include(): Failed opening 'data:text/plain,abc' for inclusion (include_path=IP)
+[2] include(): HTTPS:// wrapper is disabled in the server configuration by allow_url_include=0
+[2] include(): Failed to open stream: no suitable wrapper could be found
+[2] include(): Failed opening 'HTTPS://127.0.0.1:1/x.php' for inclusion (include_path=IP)
+[2] include_once(): Remote host file access not supported, file://otherhost/x.php
+[2] include_once(): Failed to open stream: no suitable wrapper could be found
+[2] include_once(): Failed opening 'file://otherhost/x.php' for inclusion (include_path=IP)
+[2] include(): Failed to open stream: operation failed
+[2] include(): Failed opening 'compress.zlib://data:text/plain,abc' for inclusion (include_path=IP)
+[2] include_once(): Remote host file access not supported, file://aéééééé/x.php
+[2] include_once(): Failed to open stream: no suitable wrapper could be found
+[2] include_once(): Failed opening 'file://aéééééé/x.php' for inclusion (include_path=IP)
+end
+"#
+    );
+}
+
+/// A compress wrapper whose decoder fails before its first byte fails the include as PHP's
+/// open does: bzip2 over plain, empty, truncated or corrupt input, and zlib over a gzip data
+/// error, warn "Failed opening" and yield `false`; input without a gzip header still includes
+/// its raw bytes. The streams that decode to an empty body (a valid empty bzip2 stream, a lone
+/// gzip header) are covered by the resolver's unit test: elephc refuses an included file
+/// without `<?php`, empty or not.
+#[test]
+fn test_include_of_compressed_stream_that_fails_to_decode_warns_like_php() {
+    let dir = compressed_include_fixtures("undecodable");
+    let bz = std::fs::read(dir.join("bz.php.bz2")).unwrap();
+    std::fs::write(dir.join("empty.bz2"), b"").unwrap();
+    std::fs::write(dir.join("trunc.bz2"), &bz[..20]).unwrap();
+    std::fs::write(dir.join("bad.gz"), [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3, 0xff, 0xff, 0xff, 0xff]).unwrap();
+    let d = dir.display();
+    let main = format!(
+        r#"<?php
+set_error_handler(function (int $l, string $m): bool {{
+    echo "[$l] ", str_replace("include_path='" . get_include_path() . "'", "IP", str_replace("{d}/", "", $m)), "\n";
+    return true;
+}});
+$r = include "compress.bzip2://{d}/plain.php";
+var_dump($r);
+$r = include "compress.bzip2://{d}/empty.bz2";
+var_dump($r);
+$r = include "compress.bzip2://{d}/trunc.bz2";
+var_dump($r);
+$r = include "compress.zlib://{d}/bad.gz";
+var_dump($r);
+$r = include "compress.zlib://{d}/plain.php";
+var_dump($r);
+"#
+    );
+    let out = compile_and_run_files(&[("main.php", main.as_str())], "main.php");
+    let error = compile_files_error_message(
+        &[("main.php", format!("<?php\nrequire 'compress.bzip2://{d}/trunc.bz2';\n").as_str())],
+        "main.php",
+    );
+    std::fs::remove_dir_all(&dir).ok();
+    assert_eq!(
+        out,
+        r#"[2] include(): Failed opening 'compress.bzip2://plain.php' for inclusion (IP)
+bool(false)
+[2] include(): Failed opening 'compress.bzip2://empty.bz2' for inclusion (IP)
+bool(false)
+[2] include(): Failed opening 'compress.bzip2://trunc.bz2' for inclusion (IP)
+bool(false)
+[2] include(): Failed opening 'compress.zlib://bad.gz' for inclusion (IP)
+bool(false)
+plain
+int(1)
+"#
+    );
+    let error = error.expect("require of an undecodable bzip2 stream must not compile");
+    assert!(error.contains("require(): Failed opening required 'compress.bzip2://"), "{error}");
+}
+
+/// `require` of a refused URL, and any include of a wrapper that cannot be read at compile time
+/// (`php://filter`, `phar://`), is a compile error rather than a silent skip (#2905).
+#[test]
+fn test_include_of_unreadable_stream_urls_is_a_compile_error() {
+    let cases = [
+        ("<?php\nrequire 'http://example.com/a.php';\n", "require(): http:// wrapper is disabled"),
+        ("<?php\nrequire_once 'data:text/plain,x';\n", "Failed opening required 'data:text/plain,x'"),
+        ("<?php\ninclude 'php://filter/read=string.toupper/resource=a.php';\n", "is not supported"),
+        ("<?php\ninclude 'PHAR:///tmp/a.phar/b.php';\n", "is not supported"),
+        ("<?php\nrequire 'compress.zlib://http://example.com/a.gz';\n", "operation failed; Failed opening required"),
+    ];
+    for (source, expected) in cases {
+        let error = compile_files_error_message(&[("main.php", source)], "main.php")
+            .unwrap_or_else(|| panic!("expected a compile error for {source:?}"));
+        assert!(error.contains(expected), "{source:?}: {error}");
+    }
+}

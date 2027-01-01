@@ -28,5 +28,12 @@ while (($line = fgets($handle)) !== false) {
 }
 fclose($handle);
 
+// The other path readers open the same URLs, and scheme names ignore ASCII case.
+$url = strtoupper($scheme) . "://wrappers-example.gz";
+echo "file(): ", count(file($url)), " lines\n";
+echo "hash_file(): ", hash_file("crc32b", $url) === hash("crc32b", $text) ? "matches" : "differs", "\n";
+echo "readfile(): ";
+readfile("php://filter/read=string.toupper/resource=" . $url);
+
 unlink("wrappers-example.txt");
 unlink("wrappers-example.gz");

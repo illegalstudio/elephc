@@ -114,6 +114,23 @@ including file.
 
 Both `include 'f';` and `include('f');` syntax supported.
 
+### Stream URLs
+
+Because includes are resolved when the program is built, an include path that names a
+stream URL is supported only when it names a local file. Scheme names match without
+regard to ASCII case, as in PHP.
+
+| Path | Behavior |
+|---|---|
+| `file:///abs/f.php`, `file://localhost/abs/f.php` | Includes the local file. |
+| `compress.zlib://f.php.gz`, `compress.bzip2://f.php.bz2` | Decodes the local file and includes the result. `__FILE__`, `__DIR__` and the `include_once` key are the inner file's, as in PHP. When the decoder fails before its first byte (bzip2 over plain, empty or truncated input, a gzip data error), the open fails as in PHP: `include` warns "Failed opening" and yields `false`, `require` is a compile error. |
+| `http://`, `https://`, `ftp://`, `ftps://`, `data:`, `file://` on another host | Refused, as PHP refuses them under its default `allow_url_include=0`. `include` raises PHP's warnings when it runs and yields `false`; `require` is a compile error. |
+| `php://`, `phar://`, a compress URL over another stream | Compile error: these cannot be read at build time. |
+
+A URL whose scheme is not a built-in wrapper is treated as a plain path, as before.
+Unlike PHP, a missing file under a compress URL is skipped without a warning, like a
+missing plain include.
+
 `include`/`require` can also be used in expression position as the value of a
 `return` or a plain assignment. The expression evaluates to the included file's
 own top-level `return` value, exactly like PHP — the pattern config files and

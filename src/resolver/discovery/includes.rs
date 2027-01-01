@@ -18,7 +18,8 @@ use super::output::{DiscoveryOutput, FunctionVariantRegistry};
 use super::stmts::discover_stmts;
 use super::super::declarations::extract_discoverable_declarations;
 use super::super::engine::resolve_stmts;
-use super::super::files::{parse_file, resolve_path};
+use super::super::files::parse_file;
+use super::super::include_urls::{include_target, read_include_source, IncludeCodec, IncludeTarget};
 use super::super::include_path::fold_include_path;
 use super::super::state::ResolveState;
 
@@ -61,7 +62,14 @@ pub(super) fn discover_include(
         ));
     }
     let path_str = fold_include_path(path, state).map_err(|msg| CompileError::new(span, &msg))?;
-    let resolved = resolve_path(&path_str, base_dir);
+    // A refused or unsupported URL declares nothing; the engine pass reports it.
+    let IncludeTarget::File(resolved, codec) = include_target(&path_str, base_dir) else {
+        return Ok(());
+    };
+    // A compressed stream that fails to open declares nothing either.
+    if codec != IncludeCodec::Plain && matches!(read_include_source(&resolved, codec), Ok(None)) {
+        return Ok(());
+    }
     let canonical = resolved.canonicalize().unwrap_or_else(|_| resolved.clone());
 
     if !resolved.exists() {
@@ -88,7 +96,7 @@ pub(super) fn discover_include(
         ));
     }
 
-    let included_stmts = parse_file(&resolved, span, &state.conditional_defines)?;
+    let included_stmts = parse_file(&resolved, codec, span, &state.conditional_defines)?;
 
     let included_dir = resolved.parent().unwrap_or(base_dir);
     let mut declaration_state = state.clone();

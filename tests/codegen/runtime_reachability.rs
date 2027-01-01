@@ -59,7 +59,8 @@ fn test_constant_local_path_omits_the_url_reader() {
         "a constant local path should enter the read at the phar level"
     );
     assert!(
-        !user_asm.contains("__rt_file_get_contents_maybe_url"),
+        !user_asm.contains("__rt_file_get_contents_maybe_url")
+            && !user_asm.contains("__rt_path_read_contents"),
         "a constant local path must not reach the URL multiplexer"
     );
 }
@@ -69,6 +70,11 @@ fn test_constant_local_path_omits_the_url_reader() {
 /// The specialisation must be narrow. A dynamic path can name any wrapper at run time, so
 /// removing the multiplexer there would break `file_get_contents($url)` — the pair of tests is
 /// what distinguishes "narrowed correctly" from "removed".
+///
+/// The call site enters through `__rt_path_read_contents`, the path readers' shared entry, which
+/// names the calling function for the stream layer's diagnostics and then calls the multiplexer
+/// `__rt_file_get_contents_maybe_url`; the runtime keeps that edge, so the user code is checked
+/// for the shared entry.
 #[test]
 fn test_dynamic_path_keeps_the_url_reader() {
     let dir = make_cli_test_dir("elephc_dynamic_path_reachability");
@@ -81,7 +87,7 @@ fn test_dynamic_path_keeps_the_url_reader() {
     );
 
     assert!(
-        user_asm.contains("__rt_file_get_contents_maybe_url"),
+        user_asm.contains("__rt_path_read_contents"),
         "a dynamic path must still reach the URL multiplexer"
     );
 }

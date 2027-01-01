@@ -8,7 +8,7 @@
 //! Key details:
 //! - I/O helpers bridge PHP strings, resources, descriptors, and libc calls while returning runtime arrays or pointer/length strings.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
 /// Emits the `__rt_file` runtime helper: reads a file and splits it into an array of lines.
 ///
@@ -32,7 +32,10 @@ use crate::codegen_support::{emit::Emitter, platform::Arch};
 /// - sp+#40..#47: scratch
 /// - sp+#48..#63: saved x29/x30
 ///
-/// Input: x0 = `$flags`, x1 = filename pointer, x2 = filename length.
+/// Input: x0 = `$flags`, x1 = filename pointer, x2 = filename length, x5 = 1 when the filename
+/// may be a stream URL: it is then read through `__rt_path_read_contents`, the dispatch every
+/// path reader shares (`compress.zlib://`, `php://memory`, `phar://`, user wrappers, ...), and 0
+/// for a literal plain path, read directly.
 ///
 /// On x86_64 Linux, delegates to `emit_file_linux_x86_64` which follows the System V AMD64 ABI.
 pub fn emit_file(emitter: &mut Emitter) {
@@ -51,8 +54,15 @@ pub fn emit_file(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #48");                                    // establish new frame pointer
     emitter.instruction("str x0, [sp, #32]");                                   // save the PHP $flags bitmask across every helper call
 
-    // -- read entire file contents --
+    // -- read entire file contents: a plain path directly, any other through the stream layer --
+    emitter.instruction("cbnz x5, __rt_file_read_stream");                      // may the path be a stream URL?
     emitter.instruction("bl __rt_file_get_contents");                           // read file, x1=ptr, x2=len
+    emitter.instruction("b __rt_file_read_done");                               // split the bytes read
+    emitter.label("__rt_file_read_stream");
+    abi::emit_symbol_address(emitter, "x3", "_stream_fn_file");
+    emitter.instruction("mov x4, #4");                                          // strlen("file"), named in the stream layer's warnings
+    emitter.instruction("bl __rt_path_read_contents");                          // read through the shared path dispatch, x1=ptr, x2=len
+    emitter.label("__rt_file_read_done");
     emitter.instruction("stp x1, x2, [sp, #0]");                                // save file data ptr and len on stack
     emitter.instruction("cbz x1, __rt_file_failed");                            // a null payload is a FAILED read, which PHP reports as false
 
@@ -172,7 +182,8 @@ fn emit_file_line_flags_aarch64(emitter: &mut Emitter, site: &str) {
 /// - rbp-40:  the `$flags` bitmask (preserved across every call)
 /// Caller-saved registers r8–r11 and rcx hold the scan state.
 ///
-/// Input: rdi = `$flags`, plus the filename in the shared x86_64 elephc string registers.
+/// Input: rdi = `$flags`, plus the filename in the shared x86_64 elephc string registers, and
+/// rcx = the stream-URL selector of the AArch64 `x5`.
 fn emit_file_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: file ---");
@@ -183,7 +194,15 @@ fn emit_file_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub rsp, 64");                                         // reserve aligned spill slots for the file payload, line scan cursors, and result array pointer
     emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                       // save the PHP $flags bitmask across every helper call
 
+    emitter.instruction("test rcx, rcx");                                       // may the path be a stream URL?
+    emitter.instruction("jnz __rt_file_read_stream");                           // yes: read it through the shared path dispatch
     emitter.instruction("call __rt_file_get_contents");                         // read the full file payload into an owned elephc string before splitting it into lines
+    emitter.instruction("jmp __rt_file_read_done");                             // split the bytes read
+    emitter.label("__rt_file_read_stream");
+    abi::emit_symbol_address(emitter, "rdi", "_stream_fn_file");
+    emitter.instruction("mov esi, 4");                                          // strlen("file"), named in the stream layer's warnings
+    emitter.instruction("call __rt_path_read_contents");                        // read through the shared path dispatch into an owned elephc string
+    emitter.label("__rt_file_read_done");
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the owned file payload pointer across the later array allocation and line pushes
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // preserve the owned file payload length across the later array allocation and scan loop
     emitter.instruction("test rax, rax");                                       // a null payload is a FAILED read, which PHP reports as false

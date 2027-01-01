@@ -43,7 +43,12 @@ pub(crate) fn lower_file_put_contents(
             return lower_literal_phar_file_put_contents(ctx, inst, path_literal, data);
         }
     }
-    let helper = match (path_literal.is_none(), flags.is_some()) {
+    // A `phar://` literal in another letter case writes through the run-time phar gate, like a
+    // path known only at run time.
+    let runtime_path = path_literal.as_deref().is_none_or(|literal| {
+        crate::builtins::stream_urls::runtime_spelled_scheme(literal, "phar://")
+    });
+    let helper = match (runtime_path, flags.is_some()) {
         (true, true) => {
             publish_dynamic_phar_write_function_pointer(ctx);
             "__rt_file_put_contents_maybe_phar_flagged"
