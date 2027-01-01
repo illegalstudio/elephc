@@ -792,7 +792,8 @@ fn try_compile_source_to_asm_with_defines_repr_inner(
 
 /// Mirrors `pipeline::backend`'s seed of the stream readers a fixture links, before its code
 /// generation: a dynamic-name stream site (a callable wrapper of `parse_ini_file()` included)
-/// publishes only the phar, zlib and bzip2 entry points the link resolves.
+/// publishes only the phar, zlib and bzip2 entry points the link resolves, and a callable
+/// wrapper of `crypt()` names the crypto bridge only when it, or Magician, is linked.
 pub(crate) fn seed_fixture_stream_readers(
     required_libraries: &[String],
     runtime_features: elephc::codegen::RuntimeFeatures,
@@ -807,11 +808,22 @@ pub(crate) fn seed_fixture_stream_readers(
                 elephc::codegen::LinkRequirement::NativePackage(_) => false,
             })
     };
+    let provides = |bridge: &str| {
+        required_libraries.iter().any(|library| elephc::link_plan::library_provides_bridge(library, bridge))
+            || runtime_link_requirements.iter().any(|requirement| match requirement {
+                elephc::codegen::LinkRequirement::Bridge(library) => {
+                    elephc::link_plan::library_provides_bridge(library, bridge)
+                }
+                elephc::codegen::LinkRequirement::SystemLibrary(_)
+                | elephc::codegen::LinkRequirement::NativePackage(_) => false,
+            })
+    };
     elephc::codegen::set_linked_stream_readers(elephc::codegen::LinkedStreamReaders {
         phar: links("elephc_phar"),
         zlib: links("z"),
         bz2: links("bz2"),
         tokenizer: links("elephc_tokenizer"),
+        crypto: provides("elephc_crypto"),
     });
 }
 

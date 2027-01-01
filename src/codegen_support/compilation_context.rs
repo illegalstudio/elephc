@@ -15,9 +15,10 @@ thread_local! {
     static AUTOLOAD_RULE_COUNT: Cell<usize> = const { Cell::new(0) };
     /// Canonical PHP extension names supplied by linked bridge static libraries.
     static LINKED_EXTENSIONS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    /// Which stream readers the current compilation links: the phar bridge, zlib and bz2.
+    /// Which stream readers and bridges the current compilation links: the phar bridge, zlib,
+    /// bz2, and the tokenizer and crypto bridges.
     static LINKED_STREAM_READERS: Cell<LinkedStreamReaders> =
-        const { Cell::new(LinkedStreamReaders { phar: false, zlib: false, bz2: false, tokenizer: false }) };
+        const { Cell::new(LinkedStreamReaders { phar: false, zlib: false, bz2: false, tokenizer: false, crypto: false }) };
     /// Selected PHP language profile and whether the current compilation uses web SAPI.
     static COMPILE_PROFILE: Cell<(crate::web_prelude::PhpVersion, bool)> =
         const { Cell::new((crate::web_prelude::PhpVersion::Php85, false)) };
@@ -185,6 +186,9 @@ pub struct LinkedStreamReaders {
     /// The `elephc_tokenizer` bridge, whose highlight scan `highlight_string()`,
     /// `highlight_file()`, `show_source()` and `php_strip_whitespace()` read.
     pub tokenizer: bool,
+    /// The `elephc_crypto` bridge, on its own or embedded in Magician, whose
+    /// `elephc_crypto_crypt` `crypt()` calls.
+    pub crypto: bool,
 }
 
 /// Records the stream readers the current compilation links. The pipeline seeds it before

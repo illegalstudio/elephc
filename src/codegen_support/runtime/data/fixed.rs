@@ -1589,6 +1589,10 @@ pub(crate) fn emit_runtime_data_fixed(
     // shared runtime can release unfinalized HashContext handles without naming
     // elephc-crypto directly.
     out.push_str(&comm_directive("_elephc_crypto_free_fn", 8, target));
+    // _elephc_crypto_crypt_fn: indirect pointer to elephc_crypto_crypt, published only at
+    // a crypt() call site so the shared runtime __rt_crypt can call through it without
+    // naming elephc-crypto. Programs that never call crypt() leave it null.
+    out.push_str(&comm_directive("_elephc_crypto_crypt_fn", 8, target));
     // ext/curl bridge slots, published together by every curl call site
     // (`codegen_support::curl::publish_elephc_curl_function_pointers`) and read by the
     // `__rt_curl_*` helpers. A curl-free program leaves all of them null and therefore

@@ -370,6 +370,7 @@ routing and web transport verification remain open.
 | `md5()` | `md5($str, $binary = false): string` | MD5 hash — 32-char lowercase hex by default, or the raw 16 digest bytes when `$binary` is `true` |
 | `sha1()` | `sha1($str, $binary = false): string` | SHA1 hash — 40-char lowercase hex by default, or the raw 20 digest bytes when `$binary` is `true` |
 | `crc32()` | `crc32($str): int` | CRC-32 checksum (standard zlib/PHP polynomial), returned as a non-negative 32-bit integer |
+| `crypt()` | `crypt($string, $salt): string` | One-way hash of `$string` with the algorithm `$salt` names: standard or extended DES, MD5, bcrypt, SHA-256 or SHA-512. Returns `"*0"` (or `"*1"` when the salt starts with `*0`) when the salt names no algorithm. See [`crypt`](#crypt) below. |
 | `hash()` | `hash($algo, $data, $binary = false, $options = []): string` | Hash `$data` with the named algorithm (md5, sha1, sha2 family, sha3 family, ripemd, crc32/crc32b, and more). Algorithm names are case-insensitive. Returns lowercase hex by default, or the raw digest bytes when `$binary` is `true`. `$options` takes the `seed` of MurmurHash3 and xxHash and the `secret` of xxh3/xxh128. An unknown algorithm throws `\ValueError`. |
 | `hash_hmac()` | `hash_hmac($algo, $data, $key, $binary = false): string` | Keyed-hash message authentication code of `$data` under `$key` using the named cryptographic algorithm. Returns lowercase hex by default, or the raw digest bytes when `$binary` is `true`. An unknown algorithm, or a non-cryptographic checksum (crc32/adler/fnv/joaat), throws `\ValueError`. |
 | `hash_file()` | `hash_file($algo, $filename, $binary = false, $options = []): string\|false` | Hash a file's contents with the named algorithm; returns the digest (hex, or raw bytes when `$binary`), or `false` if the file cannot be read. `$options` is the same as for `hash()`. |
@@ -690,6 +691,40 @@ PHP, every `mhash*()` call reports a deprecation naming the function called (for
 example `Function mhash_count() is deprecated since 8.1`) and, from PHP 8.5, every
 read of a `MHASH_*` constant reports its own deprecation. Use
 `hash()` and `hash_hmac()` with `$binary = true` instead.
+
+#### `crypt`
+
+`crypt()` computes the hashes of php-src's own implementation, which PHP uses on every
+platform, so a compiled program prints the same hash on every target whatever the C
+library's `crypt(3)` supports. The salt chooses the algorithm:
+
+| Salt | Algorithm |
+|---|---|
+| two characters of `./0-9A-Za-z` | standard DES (only the first 8 password bytes count) |
+| `_` + 4 count + 4 salt characters | extended DES |
+| `$1$` + up to 8 characters | MD5 |
+| `$2a$`, `$2b$`, `$2x$` or `$2y$` + 2-digit cost (04 to 31) + `$` + 22 characters | bcrypt (only the first 72 password bytes count) |
+| `$5$` or `$6$`, optional `rounds=N$` (1000 to 999999999), up to 16 characters | SHA-256 or SHA-512 |
+
+As in PHP:
+
+- Both strings end at their first NUL byte, and the salt is cut to `CRYPT_SALT_LENGTH`
+  (123) bytes.
+- A salt that names no algorithm, or names one with an invalid setting (a bcrypt cost
+  outside 04 to 31, SHA rounds outside their range), returns `"*0"`, or `"*1"` when the
+  salt itself starts with `*0`, so the failure string never equals the salt. No warning
+  is raised.
+- The `CRYPT_*` constants are `1` (every algorithm is available) and
+  `CRYPT_SALT_LENGTH` is `123`.
+
+To verify a password, hash it with the stored hash as the salt and compare with
+`hash_equals()`. New code should prefer `password_hash()` and `password_verify()`.
+
+```php
+<?php
+$hash = crypt("secret", '$6$rounds=5000$somesalt$');
+echo hash_equals($hash, crypt("secret", $hash)) ? "ok" : "denied";
+```
 
 ### Symmetric encryption (OpenSSL-compatible)
 

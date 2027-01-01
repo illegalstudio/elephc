@@ -44,6 +44,8 @@ mod ctype;
 mod setlocale;
 #[path = "strings/locale_info.rs"]
 mod locale_info;
+#[path = "strings/crypt.rs"]
+mod crypt;
 #[path = "strings/escapeshell.rs"]
 mod escapeshell;
 #[path = "strings/inet.rs"]

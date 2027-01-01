@@ -239,6 +239,38 @@ return function_exists("hash_equals");"#,
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
 
+/// Verifies eval `crypt()` answers as PHP 8.5 for each hash family and the failure strings,
+/// directly and through callable dispatch, and that it truncates at a NUL byte.
+#[test]
+fn execute_program_dispatches_crypt_builtin() {
+    let program = parse_fragment(
+        br#"echo crypt("rasmuslerdorf", "rl");
+echo ":"; echo crypt("rasmuslerdorf", "_J9..rasm");
+echo ":"; echo crypt("rasmuslerdorf", '$1$rasmusle$');
+echo ":"; echo CRYPT("rasmuslerdorf", '$2y$04$usesomesillystringforsalt$');
+echo ":"; echo crypt("rasmuslerdorf", '$5$rounds=5000$usesomesillystringforsalt$');
+echo ":"; echo call_user_func("crypt", "rasmuslerdorf", '$6$saltstring');
+echo ":"; echo crypt("password", "*0") . crypt("password", "*1") . crypt("password", '$3$');
+echo ":"; echo crypt("ab\0cd", "xy") === crypt("ab", "xy") ? "nul" : "bad";
+return function_exists("crypt");"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(
+        values.output,
+        "rl.3StKT.4T8M:_J9..rasmBYk8r9AiWNc:$1$rasmusle$rISCgZzpwk3UhDidwXvin0\
+:$2y$04$usesomesillystringforeSZ3saLXGnQtLrpxgqydzBYMhY/4iDpG\
+:$5$rounds=5000$usesomesillystri$KqJWpanXZHKq2BOB43TSaYhEWsQ1Lr5QNyPCDH/Tp.6\
+:$6$saltstring$jRRe28CuYa4mk/iQwLNsE.29duEG6zP5eGsoozlYu/Qi9y6utgXWQQxeFF48eVCDq9b1ysyTDbTk7pLr4P6Kd.\
+:*1*0*0:nul"
+    );
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
 /// Verifies bounded string comparison rejects a negative length with catchable `ValueError`.
 #[test]
 fn execute_program_catches_string_ncompare_negative_length() {

@@ -509,6 +509,7 @@ Each routine follows the same pattern — inputs in registers, output in standar
 | `__rt_hex2bin` | Hex → binary | `x1`/`x2` | `x1`/`x2` |
 | `__rt_md5` | MD5 hash | `x1`/`x2` | `x1`/`x2` |
 | `__rt_sha1` | SHA1 hash | `x1`/`x2` | `x1`/`x2` |
+| `__rt_crypt` | `crypt()`: reserves a 122-byte result in concat storage and calls the crypto bridge through `_elephc_crypto_crypt_fn`, which writes php-src's hash or its `*0`/`*1` failure string. The call site publishes the slot when the program links the bridge or Magician, which embeds it; a null slot (a program that links neither, reached through an open-name callable selector) answers the failure string | `x1`/`x2` = password, `x3`/`x4` = salt | `x1`/`x2` |
 | `__rt_sprintf` | Format string, including deferred static/Mixed coercion and eval-aware object stringification. An unadorned `%d` formats decimal digits directly with `__rt_itoa_into` after proving no flag, width, or precision needs libc field rules | format + tagged args on stack + optional eval context | `x1`/`x2` |
 | `__rt_sprintf_pack_mixed` | Pack a boxed scalar or preserve a boxed non-scalar for deferred formatting | boxed `Mixed` in `x0` | record payload/tag in `x0`/`x1` |
 | `__rt_sprintf_mixed_to_int` | Apply PHP numeric formatting rules and warnings to a boxed or raw-tagged array, object, callable, iterable, or resource | record tag/payload + conversion kind + optional eval context in `x0`-`x3` | `x0` |
