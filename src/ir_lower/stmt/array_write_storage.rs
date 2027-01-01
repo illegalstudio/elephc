@@ -171,12 +171,13 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
     let value = lower_expr(ctx, value);
     // PHP selects the current append target after RHS effects, including reference writes.
     // Loading here also gives the ordinary parent guards the RHS-updated storage type.
-    // Append's final-storage normalization mutates a bound box directly. Other indexed
-    // writers still require the detached cell published by load_array_local_for_write.
+    // Append's final-storage normalization mutates a bound box directly, except for the array
+    // cell of a `=&` group: a value copy (`[$x]`, a by-value capture) can share that box, so the
+    // append detaches it first, as the other indexed writers do.
     let array_value = if let Some(ty) = auto_vivified_array_type(ctx, array) {
         let empty = empty_auto_vivified_container(ctx, array, &ty, span);
         publish_auto_vivified_container(ctx, array, empty, ty, span)
-    } else if ctx.is_ref_bound_local(array) {
+    } else if ctx.is_ref_bound_local(array) && !ctx.local_type(array).is_php_array() {
         ctx.load_local_for_mutation(array, Some(span))
     } else {
         load_array_local_for_write(ctx, array, span)

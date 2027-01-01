@@ -451,6 +451,9 @@ pub(super) fn check_ref_assign(
     // `=&` always replaces the target binding. Preserve provenance only when the new source is
     // itself the same managed Mixed cell, never from a prior binding of this name.
     checker.invalidate_boxed_ref_alias_binding(target);
+    let source_was_aliased = matches!(&source.kind, ExprKind::Variable(name)
+        if checker.non_builtin_ref_aliased_locals.contains(name)
+            || checker.boxed_ref_aliased_locals.contains(name));
     // Both sides of `$target =& <source>` share one cell from here on, so neither binding can
     // be killed or re-bound independently. Recorded before the per-shape checks so an aliasing
     // that fails a later validation is still treated as an alias.
@@ -461,8 +464,14 @@ pub(super) fn check_ref_assign(
     checker.ref_assign_aliased_locals.insert(target.to_string());
     checker.record_reference_alias_root(source);
     checker.record_ref_assign_alias_root(source);
+    checker.rebind_reference_array(target, source);
     let result = match &source.kind {
         ExprKind::Variable(source_name) => {
+            if target != source_name {
+                checker.bind_reference_array(
+                    target, source_name, source.span, source_was_aliased, env,
+                );
+            }
             check_ref_assign_variable(checker, target, source_name, span, env)
         }
         ExprKind::PropertyAccess { object, property } => {
@@ -499,6 +508,7 @@ pub(super) fn check_ref_assign(
                 promote_unknown_receiver_reference_property(checker, property);
             }
             env.insert(target.to_string(), target_ty);
+            checker.bind_reference_property_array(target, env);
             checker.active_ref_params.insert(target.to_string());
             checker
                 .property_ref_aliased_locals
@@ -513,6 +523,7 @@ pub(super) fn check_ref_assign(
             let target_ty = checker.infer_type(source, env)?;
             target_has_boxed_ref_provenance = target_ty.codegen_repr() == PhpType::Mixed;
             env.insert(target.to_string(), target_ty);
+            checker.bind_reference_property_array(target, env);
             checker.active_ref_params.insert(target.to_string());
             clear_callable_metadata(checker, target);
             Ok(())
@@ -1411,6 +1422,8 @@ fn merge_local_assignment_type(
             Some(if always_null { PhpType::Void } else { PhpType::Mixed })
         } else if *ty == PhpType::Void && matches!(existing, PhpType::Object(_)) {
             Some(checker.normalize_union_type(vec![existing.clone(), PhpType::Void]))
+        } else if let Some(boxed) = checker.boxed_element_rebinding(name, existing, ty, span)? {
+            Some(boxed)
         } else {
             checker.merged_assignment_type(existing, ty).or_else(|| {
             // An inferred boolean flag can widen into a scalar union that already contains

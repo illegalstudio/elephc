@@ -630,6 +630,7 @@ impl Checker {
                     .map(|(name, _, _, _)| name.clone()));
                 checker.ref_assign_aliased_locals.extend(ref_assign_captures);
                 checker.seed_parameter_value_proofs(&closure_sig.env);
+                checker.seed_by_ref_variadic_array(variadic.as_ref(), variadic_by_ref);
                 for stmt in body {
                     checker.check_stmt(stmt, &mut closure_sig.env)?;
                 }
@@ -644,6 +645,7 @@ impl Checker {
         self.current_return_declares_callable = prev_return_declares_callable;
         self.closure_depth -= 1;
         body_result?;
+        self.check_captured_reference_arrays(expr.span, capture_refs, env, &closure_sig.env)?;
         // A `use (&$cap)` capture is aliased, so a body write is observable outside. Record
         // every capture whose type the body widened so the enclosing scope can adopt it —
         // including for an INLINE closure argument (passed straight to a call, never bound

@@ -210,6 +210,8 @@ impl Checker {
             property_ref_aliased_locals: HashSet::new(),
             non_builtin_ref_aliased_locals: HashSet::new(),
             ref_assign_aliased_locals: HashSet::new(),
+            reference_array_groups: Default::default(),
+            reference_array_boxing: Default::default(),
             by_ref_captured_locals: HashSet::new(),
             reference_element_locals: HashSet::new(),
             array_push_capture_sites: HashMap::new(),
