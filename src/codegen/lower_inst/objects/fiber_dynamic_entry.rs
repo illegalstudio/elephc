@@ -253,23 +253,34 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_mixed(
     // answered with a half-built object. TWO questions are settled here — too FEW arguments, and
     // an argument the variadic collector cannot TAKE — and each raises its own throwable.
     //
-    // NOT UNDER EVAL. The eval bridge resolves the class itself and raises its own diagnostic, and
-    // these arms sit before the fallback that reaches it, so they would preempt a path measured
-    // to work. NOT UNDER A RUNTIME ARG CONTAINER either, where the site's arity is not a constant.
+    // Under eval, keep the eval bridge's own diagnostics for source-declared classes: those arms
+    // sit before the fallback that reaches the bridge. Internal/prelude classes (for example
+    // MessageFormatter) are not declared by eval, so the fallback cannot resolve them; keep their
+    // native refusal arms so a surplus call throws its arity error instead of class-not-found.
+    // NOT UNDER A RUNTIME ARG CONTAINER either, where the site's arity is not a constant.
     let matched = candidates
         .iter()
         .map(|candidate| candidate.class_name.clone())
         .collect::<Vec<_>>();
+    let refusals = dynamic_new_mixed_refusals(
+        ctx,
+        (!uses_runtime_arg_container).then_some(constructor_args.len()),
+        inst.span.map_or(0, |span| span.reported_line()),
+        &matched,
+        reflection_construction,
+    );
     let refusals = if builtins::has_eval_context(ctx) {
-        Vec::new()
+        refusals
+            .into_iter()
+            .filter(|refusal| {
+                ctx.module
+                    .class_infos
+                    .get(&refusal.class_name)
+                    .is_some_and(|class_info| class_info.is_internal)
+            })
+            .collect()
     } else {
-        dynamic_new_mixed_refusals(
-            ctx,
-            (!uses_runtime_arg_container).then_some(constructor_args.len()),
-            inst.span.map_or(0, |span| span.reported_line()),
-            &matched,
-            reflection_construction,
-        )
+        refusals
     };
     let refusal_labels = refusals
         .iter()
