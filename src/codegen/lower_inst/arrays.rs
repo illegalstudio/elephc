@@ -1031,6 +1031,15 @@ fn lower_load_mixed_array_elem_ref_cell_aarch64(
     ctx.emitter.instruction(&format!("b.eq {indexed_label}"));                  // promote indexed children before exposing an element reference
     ctx.emitter.instruction("cmp x0, #5");                                      // runtime tag 5 identifies an associative child container
     ctx.emitter.instruction(&format!("b.eq {hash_label}"));                     // normalize existing hashes to Mixed entry storage
+    if create_missing {
+        // -- PHP turns a null element into an array when a reference is taken below it --
+        ctx.emitter.instruction("cmp x0, #8");                                  // runtime tag 8 identifies a boxed null
+        ctx.emitter.instruction(&format!("b.ne {null_label}"));                 // other scalar payloads have no addressable element
+        ctx.emitter.instruction("ldr x0, [sp]");                                // pass the null Mixed box to receive a fresh array
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_cell_autovivify_array");
+        ctx.emitter.instruction("mov x1, x0");                                  // promote the installed array like any indexed child
+        ctx.emitter.instruction(&format!("b {indexed_label}"));                 // continue with the new container
+    }
     ctx.emitter.instruction(&format!("b {null_label}"));                        // non-array Mixed payloads have no addressable element
 
     ctx.emitter.label(&indexed_label);
@@ -1118,6 +1127,15 @@ fn lower_load_mixed_array_elem_ref_cell_x86_64(
     ctx.emitter.instruction(&format!("je {indexed_label}"));                    // promote indexed children before exposing an element reference
     ctx.emitter.instruction("cmp rax, 5");                                      // runtime tag 5 identifies an associative child container
     ctx.emitter.instruction(&format!("je {hash_label}"));                       // normalize existing hashes to Mixed entry storage
+    if create_missing {
+        // -- PHP turns a null element into an array when a reference is taken below it --
+        ctx.emitter.instruction("cmp rax, 8");                                  // runtime tag 8 identifies a boxed null
+        ctx.emitter.instruction(&format!("jne {null_label}"));                  // other scalar payloads have no addressable element
+        ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                    // pass the null Mixed box to receive a fresh array
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_cell_autovivify_array");
+        ctx.emitter.instruction("mov rdi, rax");                                // promote the installed array like any indexed child
+        ctx.emitter.instruction(&format!("jmp {indexed_label}"));               // continue with the new container
+    }
     ctx.emitter.instruction(&format!("jmp {null_label}"));                      // non-array Mixed payloads have no addressable element
 
     ctx.emitter.label(&indexed_label);

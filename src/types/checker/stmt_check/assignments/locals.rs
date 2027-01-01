@@ -548,6 +548,7 @@ pub(super) fn check_ref_assign(
             Ok(())
         }
         ExprKind::ArrayAccess { array, index } => {
+            checker.promote_referenced_element_root(source, span, env)?;
             let array_ty = checker.infer_type_with_assignment_effects(array, env)?;
             target_has_boxed_ref_provenance = match array_ty.codegen_repr() {
                 PhpType::AssocArray { .. } | PhpType::Mixed => true,

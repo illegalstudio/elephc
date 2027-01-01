@@ -117,6 +117,65 @@ pub(super) fn lower_return(ctx: &mut LoweringContext<'_, '_>, value_expr: Option
     terminate_return(ctx, Some(value.value));
 }
 
+/// Returns the reference cell of a local from a by-reference function, promoting an ordinary
+/// local to a managed cell first, or refuses the local this lowering cannot transfer.
+fn return_local_by_reference(ctx: &mut LoweringContext<'_, '_>, name: &str, span: Span) {
+    if ctx.is_borrowed_element_ref_local(name) {
+        refuse_reference_return(
+            ctx,
+            span,
+            "Unsupported by-reference return: this compiler cannot transfer an alias \
+             of an array element out of its frame, because that address lies inside the \
+             array's payload and owns no reference cell of its own. PHP supports the \
+             return; this lowering has no cell to hand the caller",
+        );
+        return;
+    }
+    if !ctx.is_ref_bound_local(name) {
+        if protected_reference_coercion_is_unsupported(ctx, name) {
+            refuse_reference_return(ctx, span,
+                "Unsupported by-reference return: coercing this local to a different \
+                 payload representation inside try/finally requires handler recovery");
+            return;
+        }
+        if !ctx.local_is_promotable_to_ref_cell(name) {
+            refuse_reference_return(
+                ctx,
+                span,
+                "Unsupported by-reference return: this compiler can transfer only a \
+                 local it can promote to a managed reference cell in place, which a \
+                 global, a static local, an extern global and an eval-scope name are \
+                 not",
+            );
+            return;
+        }
+        promote_local_to_reference_return_payload(ctx, name, span);
+    }
+    if !reference_return_payload_matches(ctx, name) {
+        refuse_reference_return(
+            ctx,
+            span,
+            "Unsupported by-reference return: this variable's reference cell stores a \
+             different payload representation than the declared by-reference result, so \
+             the caller would read the aliased storage with the wrong shape",
+        );
+        return;
+    }
+    let value = ctx.load_local(name, Some(span));
+    if ctx.builder.value_defining_op(value.value) != Some(Op::LoadRefCell) {
+        refuse_reference_return(
+            ctx,
+            span,
+            "Unsupported by-reference return: this variable is not backed by a managed \
+             reference cell on every path reaching the return",
+        );
+        return;
+    }
+    crate::ir_lower::object_boundaries::guard_return(ctx, value, Some(span));
+    super::return_coercions::guard_declared_callable_return_value(ctx, value, span);
+    acquire_and_return_reference_cell(ctx, value, span);
+}
+
 /// Lowers the value of a by-reference `return`, which must transport a managed cell.
 ///
 /// The reference-return ABI always places a raw cell pointer in the integer result register, so
@@ -136,9 +195,9 @@ pub(super) fn lower_return(ctx: &mut LoweringContext<'_, '_>, value_expr: Option
 ///
 /// Everything else is refused with a compile diagnostic rather than lowered as a value, because
 /// a value-shaped return would put a payload word where the caller expects an address. These are
-/// SUBSET limits, not PHP semantics: PHP happily returns a reference to an array element or to
-/// the result of another reference-returning call, and this compiler simply has no way yet to
-/// transfer an owning cell for those places.
+/// SUBSET limits, not PHP semantics: PHP happily returns a reference to the result of another
+/// reference-returning call, and this compiler simply has no way yet to transfer an owning cell
+/// for that place. An array element is bound to a hidden local first.
 ///
 /// The refusals here are early diagnostics for provenance this frame can see. Provenance it
 /// cannot see, such as an alias relayed in through a by-reference parameter, is caught by
@@ -163,61 +222,15 @@ fn lower_reference_return(
         _ => None,
     };
     match value_expr.map(|expr| &expr.kind) {
-        Some(ExprKind::Variable(name)) => {
-            if ctx.is_borrowed_element_ref_local(name) {
-                refuse_reference_return(
-                    ctx,
-                    span,
-                    "Unsupported by-reference return: this compiler cannot transfer an alias \
-                     of an array element out of its frame, because that address lies inside the \
-                     array's payload and owns no reference cell of its own. PHP supports the \
-                     return; this lowering has no cell to hand the caller",
-                );
-                return;
+        Some(ExprKind::Variable(name)) => return_local_by_reference(ctx, name, span),
+        // `return $this->d[$n];` binds a hidden local to the element, as `$r = &...` does (a
+        // missing entry is created), and returns that local's reference cell.
+        Some(ExprKind::ArrayAccess { .. }) => {
+            let alias = ctx.declare_synthetic_php_local(PhpType::Mixed);
+            if let Some(value_expr) = value_expr {
+                super::lower_ref_assign(ctx, &alias, value_expr, span);
             }
-            if !ctx.is_ref_bound_local(name) {
-                if protected_reference_coercion_is_unsupported(ctx, name) {
-                    refuse_reference_return(ctx, span,
-                        "Unsupported by-reference return: coercing this local to a different \
-                         payload representation inside try/finally requires handler recovery");
-                    return;
-                }
-                if !ctx.local_is_promotable_to_ref_cell(name) {
-                    refuse_reference_return(
-                        ctx,
-                        span,
-                        "Unsupported by-reference return: this compiler can transfer only a \
-                         local it can promote to a managed reference cell in place, which a \
-                         global, a static local, an extern global and an eval-scope name are \
-                         not",
-                    );
-                    return;
-                }
-                promote_local_to_reference_return_payload(ctx, name, span);
-            }
-            if !reference_return_payload_matches(ctx, name) {
-                refuse_reference_return(
-                    ctx,
-                    span,
-                    "Unsupported by-reference return: this variable's reference cell stores a \
-                     different payload representation than the declared by-reference result, so \
-                     the caller would read the aliased storage with the wrong shape",
-                );
-                return;
-            }
-            let value = ctx.load_local(name, Some(span));
-            if ctx.builder.value_defining_op(value.value) != Some(Op::LoadRefCell) {
-                refuse_reference_return(
-                    ctx,
-                    span,
-                    "Unsupported by-reference return: this variable is not backed by a managed \
-                     reference cell on every path reaching the return",
-                );
-                return;
-            }
-            crate::ir_lower::object_boundaries::guard_return(ctx, value, Some(span));
-            super::return_coercions::guard_declared_callable_return_value(ctx, value, span);
-            acquire_and_return_reference_cell(ctx, value, span);
+            return_local_by_reference(ctx, &alias, span);
         }
         Some(ExprKind::PropertyAccess { object, property }) => {
             let statically_incompatible = !property_reference_return_payload_matches(ctx, object, property);

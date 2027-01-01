@@ -19,11 +19,62 @@ pub(in crate::types::checker) use arrays::expr_is_string_offset_target;
 
 use crate::errors::CompileError;
 use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind, NESTED_APPEND_TEMP_PREFIX};
+use crate::span::Span;
 use crate::types::{normalized_array_key_type, PhpType, TypeEnv};
 
 use super::super::Checker;
 
 impl Checker {
+    /// Prepares the property or static property array behind a by-reference element: an untyped
+    /// one is widened, so the element can live in a reference cell of its own, and a property is
+    /// bound by reference so the cell stays in it.
+    pub(super) fn promote_referenced_element_root(
+        &mut self, element: &Expr, span: Span, env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        static_properties::promote_static_nested_write_root(self, element, span)?;
+        properties::promote_property_nested_write_root(self, element, span, env)?;
+        let mut root = element;
+        while let ExprKind::ArrayAccess { array, .. } = &root.kind {
+            root = array;
+        }
+        if let ExprKind::PropertyAccess { object, property } = &root.kind {
+            self.promote_referenced_property(object, property, env)?;
+        }
+        Ok(())
+    }
+
+    /// Records that a property is bound by reference program-wide.
+    pub(super) fn promote_referenced_property(
+        &mut self, object: &Expr, property: &str, env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        let object_ty = self.infer_type(object, env)?;
+        // A CLOSURE's `$this` is never settled by the scope it was written in: `Closure::bind`
+        // can hand it any receiver, and the enclosing class is only the default. Promoting only
+        // there would leave a bound receiver of another class with an ordinary (non-cell) slot.
+        let rebindable_this = self.closure_depth > 0 && matches!(object.kind, ExprKind::This);
+        let declared_class = if rebindable_this {
+            None
+        } else {
+            crate::types::checker::single_object_class_name(&object_ty)
+        };
+        if let Some(class) = declared_class {
+            self.reference_property_promotions.insert((class, property.to_string()));
+        } else {
+            // The receiver is only known at run time, so promote the property on every class
+            // that declares it and let class-id dispatch resolve the reference.
+            let owners: Vec<String> = self
+                .classes
+                .iter()
+                .filter(|(_, info)| info.properties.iter().any(|(n, _)| n == property))
+                .map(|(name, _)| name.clone())
+                .collect();
+            for owner in owners {
+                self.reference_property_promotions.insert((owner, property.to_string()));
+            }
+        }
+        Ok(())
+    }
+
     /// Type-checks the parser-generated `$array[$index][] = $value` sequence when
     /// an empty indexed base needs its element type auto-vivified to an array.
     ///
