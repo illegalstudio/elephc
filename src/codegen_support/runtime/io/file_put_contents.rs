@@ -92,7 +92,7 @@ pub fn emit_file_put_contents(emitter: &mut Emitter) {
     emitter.instruction("csel x1, x11, x1, ne");                                // defer the truncation until the lock is held
     emitter.label("__rt_fpc_open");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload null-terminated path
-    emitter.instruction("mov x2, #0x1A4");                                      // file mode 0644 (octal)
+    emitter.instruction("mov x2, #0x1B6");                                      // file mode 0666 (octal), narrowed by the umask as PHP does
     emitter.syscall(5);
     // -- a failed open is a failed write, never a write to the errno-numbered descriptor --
     // macOS reports a failed syscall with the carry flag and a POSITIVE errno in x0, so a
@@ -235,7 +235,7 @@ fn emit_file_put_contents_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_fpc_open_linux_x86_64");                       // no lock: the truncating flags stand
     emitter.instruction(&format!("mov rsi, 0x{:X}", emitter.platform.o_wronly_creat())); // O_WRONLY|O_CREAT, php-src's 'c' mode
     emitter.label("__rt_fpc_open_linux_x86_64");
-    emitter.instruction("mov rdx, 0x1A4");                                      // pass mode 0644 for newly created files
+    emitter.instruction("mov rdx, 0x1B6");                                      // pass mode 0666 for new files, narrowed by the umask as PHP does
     emitter.instruction("call open");                                           // open the destination file through libc open()
     emitter.instruction("movsxd rax, eax");                                     // libc returns a signed 32-bit descriptor, including -1 in eax
     emitter.instruction("test rax, rax");                                       // libc reports an unsuccessful open with a negative descriptor
@@ -303,9 +303,9 @@ mod tests {
             emit_file_put_contents(&mut emitter);
             let asm = emitter.output();
             let after_open = asm
-                .split("mov x2, #0x1A4")
+                .split("mov x2, #0x1B6")
                 .nth(1)
-                .expect("the open sets the 0644 mode");
+                .expect("the open sets the 0666 mode");
             assert!(
                 after_open.contains(open_check),
                 "{platform:?}: a failed open must not fall through to the write"

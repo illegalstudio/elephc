@@ -1313,7 +1313,7 @@ fn decl_fn_elephc_curl_check_stream_option() -> Stmt {
                         None,
                     ),
                     s_if(
-                        e_binop(e_binop(e_binop(e_var("mode"), BinOp::StrictNotEq, e_str("")), BinOp::And, e_not(e_call("str_contains", vec![e_var("mode"), e_str("+")]))), BinOp::And, e_binop(e_call("substr", vec![e_var("mode"), e_int(0), e_int(1)]), BinOp::StrictEq, e_str("r"))),
+                        e_binop(e_binop(e_binop(e_var("mode"), BinOp::StrictNotEq, e_str("")), BinOp::And, e_binop(e_call("substr", vec![e_var("mode"), e_int(0), e_int(1)]), BinOp::StrictEq, e_str("r"))), BinOp::And, e_binop(e_call("substr", vec![e_var("mode"), e_int(1), e_int(1)]), BinOp::StrictNotEq, e_str("+"))),
                         vec![
                             s_throw(e_new_fq("ValueError", vec![e_str("curl_setopt(): The provided file handle must be writable")])),
                         ],

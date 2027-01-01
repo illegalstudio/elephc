@@ -35,10 +35,19 @@ pub(crate) fn lower_sys_get_temp_dir(
     store_if_result(ctx, inst)
 }
 
+/// Records the fixed mode PHP reports for a stream whose descriptor is in the int result register.
+pub(crate) fn emit_record_fixed_stream_mode(ctx: &mut FunctionContext<'_>, mode: &str) {
+    let fd = abi::int_result_reg(ctx.emitter);
+    let dest = abi::secondary_scratch_reg(ctx.emitter);
+    let scratch = abi::tertiary_scratch_reg(ctx.emitter);
+    crate::codegen_support::fd_tables::emit_record_fd_mode_literal(ctx.emitter, mode, fd, dest, scratch);
+}
+
 /// Lowers `tmpfile()` and boxes the anonymous stream descriptor or PHP false.
 pub(crate) fn lower_tmpfile(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::super::ensure_arg_count(inst, "tmpfile", 0)?;
     abi::emit_call_label(ctx.emitter, "__rt_tmpfile");
+    emit_record_fixed_stream_mode(ctx, "r+b");
     box_stream_fd_or_false_result(ctx, "tmpfile");
     store_if_result(ctx, inst)
 }

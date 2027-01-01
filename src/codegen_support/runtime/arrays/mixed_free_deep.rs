@@ -190,6 +190,13 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
     // -- forget a php://memory / php://temp origin before the fd number can be reused --
     crate::codegen_support::fd_tables::emit_fd_slot_address(emitter, crate::codegen_support::fd_tables::FdTable::StreamOrigin, "x0", "x9", "x10");
     emitter.instruction("strb wzr, [x9]");                                      // clear the php:// origin stamp for this descriptor
+    crate::codegen_support::fd_tables::emit_clear_fd_slots(
+        emitter,
+        &crate::codegen_support::fd_tables::CLOSE_RETIRED_TABLES,
+        "x0",
+        "x9",
+        "x10",
+    );
     emitter.instruction("bl __rt_ra_retire_fd");                                // drop read-ahead bytes and filter state before the fd number is recycled
     emitter.instruction("ldr x9, [sp, #8]");                                    // did onClose throw?
     emitter.instruction("cbnz x9, __rt_mixed_free_deep_box");                   // its unwind guard already closed the fd
@@ -443,6 +450,13 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
     // -- forget a php://memory / php://temp origin before the fd number can be reused --
     crate::codegen_support::fd_tables::emit_fd_slot_address(emitter, crate::codegen_support::fd_tables::FdTable::StreamOrigin, "rdi", "r9", "r10");
     emitter.instruction("mov BYTE PTR [r9], 0");                                // clear the php:// origin stamp for this descriptor
+    crate::codegen_support::fd_tables::emit_clear_fd_slots(
+        emitter,
+        &crate::codegen_support::fd_tables::CLOSE_RETIRED_TABLES,
+        "rdi",
+        "r9",
+        "r10",
+    );
     emitter.instruction("call __rt_ra_retire_fd");                              // drop read-ahead bytes and filter state before the fd number is recycled
     emitter.instruction("cmp QWORD PTR [rbp - 16], 0");                         // did onClose throw?
     emitter.instruction("jne __rt_mixed_free_deep_box");                        // its unwind guard already closed the fd
