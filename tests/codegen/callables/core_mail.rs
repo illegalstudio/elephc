@@ -776,22 +776,29 @@ var_dump(mail("a", "first", "m"), closelog(), mail("a", "second", "m"));
 }
 
 /// Verifies what an empty `sendmail_path` means: up to php 8.5 the shell runs the empty command,
-/// which succeeds, and 8.6 answers `false` without a warning, after the check of the headers.
+/// and 8.6 answers `false` without a warning, after the check of the headers. The command reads
+/// nothing, so a message larger than the pipe breaks it in every run: glibc's `pclose()` reports
+/// that, as in `php -n` 8.5.10, and another C library may report the command's status 0 instead.
+/// A short message would depend on which process is faster.
 #[test]
 fn test_core_mail_empty_command_by_version() {
     let source = r###"<?php
 set_error_handler(function (int $no, string $msg): bool { echo "[$no] $msg\n"; return true; });
-var_dump(ini_get("sendmail_path"), mail("a", "s", "m"), mail("a", "s", "m", "X: 1\n\nY"));
+$sent = mail("a", "s", str_repeat("m", 1 << 20));
+var_dump(ini_get("sendmail_path"), $sent, mail("a", "s", "m", "X: 1\n\nY"));
 "###;
-    let warning = "[2] mail(): Multiple or malformed newlines found in additional_header\n";
+    let headers = "[2] mail(): Multiple or malformed newlines found in additional_header\n";
+    let broken = format!("[2] mail(): Sendmail pclose failed 32 (Broken pipe)\n{headers}string(0) \"\"\nbool(false)\nbool(false)\n");
+    let ran = format!("{headers}string(0) \"\"\nbool(true)\nbool(false)\n");
     for value in ["", "Off"] {
-        for (version, sent) in [(PhpVersion::Php85, true), (PhpVersion::Php86, false)] {
-            assert_eq!(
-                run_merged(source, &[("sendmail_path", value)], version),
-                format!("{warning}string(0) \"\"\nbool({sent})\nbool(false)\n"),
-                "{value:?} {version:?}"
-            );
-        }
+        let ini = [("sendmail_path", value)];
+        let out = run_merged(source, &ini, PhpVersion::Php85);
+        assert!(out == broken || (!cfg!(target_os = "linux") && out == ran), "{value:?}: {out}");
+        assert_eq!(
+            run_merged(source, &ini, PhpVersion::Php86),
+            format!("{headers}string(0) \"\"\nbool(false)\nbool(false)\n"),
+            "{value:?}"
+        );
     }
 }
 
