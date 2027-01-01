@@ -212,6 +212,8 @@ pub(crate) fn lower_getservbyport(
 pub(crate) fn lower_opendir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::super::ensure_arg_count(inst, "opendir", 1)?;
     let path = expect_operand(inst, 0)?;
+    // Publish the call's file/line so a failed open's warning reports this call site (#3200).
+    crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
     load_string_to_result(ctx, path, "opendir path")?;
     abi::emit_call_label(ctx.emitter, "__rt_opendir");
     box_stream_fd_or_false_result_kind(ctx, "opendir", OPENDIR_CLEANUP_KIND);

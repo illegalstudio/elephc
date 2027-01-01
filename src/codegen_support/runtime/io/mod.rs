@@ -278,7 +278,7 @@ pub(crate) use stream_socket_accept::emit_stream_socket_accept;
 pub(crate) use stream_socket_client::emit_stream_socket_client;
 pub(crate) use pclose::emit_pclose;
 pub(crate) use popen::emit_popen;
-pub(crate) use opendir::emit_opendir;
+pub(crate) use opendir::{emit_opendir, emit_opendir_warn};
 pub(crate) use directory_object::{emit_directory_object, emit_directory_object_data};
 pub(crate) use readdir::emit_readdir;
 pub(crate) use closedir::emit_closedir;
