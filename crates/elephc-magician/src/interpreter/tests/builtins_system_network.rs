@@ -10,6 +10,22 @@
 use super::super::*;
 use super::support::*;
 
+/// Exercises the direct Magician binding and verifies it copies the native path bytes.
+#[test]
+fn execute_program_dispatches_posix_getcwd() {
+    let program = parse_fragment(
+        br#"echo posix_getcwd(); echo ":"; return posix_getcwd() === getcwd();"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(values.output, format!("{}:", std::env::current_dir().unwrap().display()));
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
 /// Exercises the interpreter binding independently of compiler-folded `eval()` calls.
 #[test]
 fn execute_program_dispatches_posix_getpid() {

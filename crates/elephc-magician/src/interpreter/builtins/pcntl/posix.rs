@@ -28,6 +28,17 @@ pub(super) fn eval_posix_result(
             eval_posix_no_args(args)?;
             values.int(elephc_pcntl::elephc_posix_get_last_error())?
         }
+        "posix_getcwd" => {
+            eval_posix_no_args(args)?;
+            let mut length = 0;
+            let pointer = unsafe { elephc_pcntl::elephc_posix_getcwd(&mut length) };
+            if pointer.is_null() {
+                values.bool_value(false)?
+            } else {
+                let bytes = unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec();
+                values.string_bytes_value(&bytes)?
+            }
+        }
         "posix_geteuid" => {
             eval_posix_no_args(args)?;
             values.int(elephc_pcntl::elephc_posix_geteuid())?
