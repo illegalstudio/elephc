@@ -40,3 +40,8 @@ pub mod value;
 pub use interpreter::builtin_metadata;
 pub use ffi::*;
 pub use regex_provider::__elephc_eval_register_regex_provider;
+
+// The interpreter's key derivations charge `memory_limit` through `elephc-crypto`; this
+// crate's own test binary links no compiled runtime, so it defines the host symbols.
+#[cfg(test)]
+elephc_memory_contract::test_host!();

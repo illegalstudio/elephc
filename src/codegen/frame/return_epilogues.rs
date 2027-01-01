@@ -43,6 +43,7 @@ pub(super) fn emit(
     let label = ctx.next_label("shared_return_cleanup");
     ctx.return_epilogues.insert(key, label.clone());
     ctx.emitter.label(&label);
+    emit_backtrace_reader_retire(ctx);
     emit_function_local_epilogue_cleanup(ctx, skip_return_slot, runtime_return_slot);
     for local in &ctx.function.locals {
         if local.kind == LocalKind::ReturnRefCell {

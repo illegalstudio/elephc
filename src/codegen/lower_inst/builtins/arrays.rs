@@ -123,6 +123,8 @@ pub(crate) use boxed_predicates::{
     lower_array_all, lower_array_any, lower_array_find, lower_array_find_key,
 };
 pub(crate) use http_query::lower_http_build_query;
+pub(crate) use boxed_membership::store_borrowed_cell;
+pub(crate) use mixed_array_argument_guard::emit_mixed_array_argument_guard;
 pub(crate) use key_case::lower_array_change_key_case;
 pub(crate) use boxed_set_comparator::{
     lower_array_keyed_comparator_set, lower_array_udiff, lower_array_uintersect,
@@ -356,7 +358,7 @@ fn emit_splice_replacement_insert(
         abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
         abi::emit_call_label(ctx.emitter, "__rt_heap_free");
     }
-    receiver.store_back(ctx, array, receiver_ty)?;
+    receiver.store_back_after_growth(ctx, array, receiver_ty)?;
     abi::emit_load_temporary_stack_slot(ctx.emitter, abi::int_result_reg(ctx.emitter), 16);
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     Ok(())

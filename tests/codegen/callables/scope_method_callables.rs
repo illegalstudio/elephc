@@ -189,3 +189,19 @@ class Worker {
     );
     assert_eq!(out, "ABCd\nfiber: fiber arg\n2,4\n");
 }
+
+/// Verifies a static method reached only through a callable descriptor (`[Class, 'm']` at top
+/// level, `Class::m(...)`) still reads its class name for `static::class`: the class named by
+/// the callable instruction is registered for runtime class metadata (PHP 8.6 output).
+#[test]
+fn test_scope_static_method_callable_registers_its_class_name() {
+    let out = compile_and_run(
+        r#"<?php
+class Other { public static function who() { echo "other ", static::class, "\n"; } }
+call_user_func(["Other", "who"]);
+$f = Other::who(...);
+$f();
+"#,
+    );
+    assert_eq!(out, "other Other\nother Other\n");
+}

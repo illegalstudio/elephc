@@ -640,9 +640,6 @@ function hash_pbkdf2(string $algo, string $password, string $salt, int $iteratio
     elephc_crypto_operand(0, $password, strlen($password));
     elephc_crypto_operand(1, $salt, strlen($salt));
     $_length = elephc_crypto_pbkdf2($_name, strlen($_name), $iterations, $length, $binary ? 1 : 0);
-    if ($_length < 0) {
-        throw new ValueError('hash_pbkdf2(): Argument #5 ($length) is too large');
-    }
     return __elephc_hash_out($_length);
 }
 

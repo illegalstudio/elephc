@@ -286,6 +286,20 @@ fn lower_array_assign_selected(
         return;
     }
     let auto_viv = super::array_write_storage::auto_vivified_array_type(ctx, array);
+    // PHP fetches the receiver for writing only after the key and the value. When either one may
+    // write the receiver, fetch it late so the write lands in the array the local holds then.
+    if auto_viv.is_none()
+        && incdec.is_none()
+        && !matches!(value.kind, ExprKind::Reference(_))
+        && super::element_write_order::element_write_operands_may_write_receiver(
+            ctx, array, &[index, value],
+        )
+    {
+        super::element_write_late_fetch::lower_array_assign_late_receiver(
+            ctx, array, index, value, span, key_already_diagnosed,
+        );
+        return;
+    }
     let array_value = match &auto_viv {
         Some(ty) => super::array_write_storage::empty_auto_vivified_container(ctx, array, ty, span),
         None => load_array_local_for_write(ctx, array, span),
@@ -544,8 +558,26 @@ fn lower_array_assign_from_value(
         lower_boxed_array_set(ctx, array_value, index, value, span, key_already_diagnosed);
         return;
     }
-    let (mut index_value, mut value_value, mut index_pins) =
-        lower_write_key_and_value(ctx, index, value);
+    let (index_value, value_value, index_pins) = lower_write_key_and_value(ctx, index, value);
+    finish_array_local_set(
+        ctx, array, array_value, index, value, index_value, value_value, index_pins, span,
+        key_already_diagnosed, auto_viv, false,
+    );
+}
+
+/// Lowers a typed element write into a fetched receiver, from already-lowered operands.
+///
+/// This is the tail of `lower_array_assign_from_value`, split out so the late-fetch path (an
+/// operand may write the receiver, see `element_write_order`) runs the same storage selection,
+/// promotion and store-back choreography. `fetched_late` says the receiver was fetched after
+/// the operands ran, so it is current and must not be re-read.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn finish_array_local_set(
+    ctx: &mut LoweringContext<'_, '_>, array: &str, array_value: LoweredValue,
+    index: &Expr, value: &Expr, mut index_value: LoweredValue, mut value_value: LoweredValue,
+    mut index_pins: Vec<crate::ir_lower::expr::PinnedInFlightOwner>, span: Span,
+    key_already_diagnosed: bool, auto_viv: Option<PhpType>, fetched_late: bool,
+) {
     // `??=` borrows its result temp: the slot keeps the reference and hands it to the
     // expression consumer, so the container write must retain its own owner instead of
     // adopting the temp (which would leave a dangling hash entry after the merge releases it).
@@ -555,8 +587,9 @@ fn lower_array_assign_from_value(
     // (`$a[0] = count($a = [10, 20])`). The container captured before evaluation would
     // overwrite that assignment on store-back, so re-read the slot and auto-vivify only the
     // still-unbound case.
-    let writes_receiver = crate::ir_lower::expr::expr_writes_local(value, array)
-        || crate::ir_lower::expr::expr_writes_local(index, array);
+    let writes_receiver = !fetched_late
+        && (crate::ir_lower::expr::expr_writes_local(value, array)
+            || crate::ir_lower::expr::expr_writes_local(index, array));
     let array_value = match auto_viv {
         Some(ty) if writes_receiver => {
             super::array_write_storage::publish_current_auto_vivified_container(

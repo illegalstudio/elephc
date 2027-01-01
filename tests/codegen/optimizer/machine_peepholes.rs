@@ -13,7 +13,7 @@
 use super::*;
 
 /// Owns the source and outputs of a CLI fixture, cleaning them even on a failed assertion.
-struct Fixture(std::path::PathBuf);
+struct Fixture(crate::support::TestDir);
 
 impl Fixture {
     /// Writes source into a fresh test directory.
@@ -38,7 +38,7 @@ impl Fixture {
 
     /// Emits assembly for one explicit target and returns it.
     fn assembly(&self, target_name: &str) -> String {
-        let mut options = vec!["--emit-asm", "--target", target_name];
+        let mut options = vec!["--emit-asm", "--source-map", "--target", target_name];
         if target_name.starts_with("ios-") {
             options.extend(["--emit", "staticlib"]);
         }
@@ -78,13 +78,6 @@ impl Fixture {
             self.compile(optimized, true, &[]);
             assert_eq!(self.run(0), expected, "optimized={optimized}");
         }
-    }
-}
-
-impl Drop for Fixture {
-    /// Removes only this test's isolated source and compilation outputs.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 

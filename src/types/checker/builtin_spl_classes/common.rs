@@ -190,6 +190,35 @@ pub(super) fn throw_stmt(value: Expr) -> Stmt {
     Stmt::new(StmtKind::Throw(value), crate::span::Span::dummy())
 }
 
+/// Builds php's null-byte refusal for a path-like string parameter of a synthetic constructor.
+///
+/// php rejects an embedded NUL byte before touching the file system and names the class method
+/// and the parameter: `<context>(): Argument #<position> ($<param>) must not contain any null
+/// bytes`. One helper serves every SPL file/directory class so the wording is built once; the
+/// statement itself comes from the builder every prelude shares.
+pub(super) fn reject_nul_byte_stmt(context: &str, position: usize, param_name: &str) -> Stmt {
+    crate::synthetic_class::s_reject_nul_byte(
+        param_name,
+        "ValueError",
+        &format!("{context}(): Argument #{position} (${param_name}) must not contain any null bytes"),
+    )
+}
+
+/// Prepends php's null-byte refusal for a path parameter to a synthetic constructor body.
+///
+/// php validates the path before it builds any state, so the guard runs first and the
+/// constructor never reaches the inner `fopen()`/`scandir()`/`glob()` calls with a NUL byte.
+pub(super) fn with_nul_refusal(
+    context: &str,
+    position: usize,
+    param_name: &str,
+    body: Vec<Stmt>,
+) -> Vec<Stmt> {
+    let mut guarded = vec![reject_nul_byte_stmt(context, position, param_name)];
+    guarded.extend(body);
+    guarded
+}
+
 /// Provides the Param helper used by the common module.
 pub(super) fn param(name: &str, ty: TypeExpr) -> (String, Option<TypeExpr>, Option<Expr>, bool) {
     (name.to_string(), Some(ty), None, false)

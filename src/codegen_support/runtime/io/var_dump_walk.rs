@@ -43,8 +43,12 @@
 //! - Objects (tag 6) render their full body — see `super::var_dump_object` for
 //!   the per-class descriptor, the initialized-property count, and the
 //!   `*RECURSION*` guard, plus why PHP's `#id` handle is deliberately absent.
-//! - REMAINING GAP: resources (tag 9) nested inside a container render as
-//!   `NULL` rather than PHP's `resource(N) of type (...)`.
+//! - A resource (tag 9, or a boxed one behind tag 7) renders PHP's `resource(N) of type (T)`
+//!   line through `__rt_var_dump_emit_resource_line`, nested inside a container too.
+//! - While `_vd_zval` is set, `debug_zval_dump()` reuses these renderers: the string line,
+//!   the container and object headers and the resource line add its reference counts, a
+//!   reference renders inside `reference refcount(N) {`, and an enum case is walked as the
+//!   object it is (see `super::debug_zval`).
 
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 use crate::codegen_support::abi;
@@ -418,10 +422,25 @@ pub fn emit_var_dump_emit_string_line(emitter: &mut Emitter) {
     emitter.instruction("ldr x2, [sp, #8]");                                    // len
     emitter.instruction("bl __rt_vd_write");                                    // write x1/x2 through the ob/web-aware stdout sink (register-preserving)
 
-    // Emit "\"\n"
+    // Emit "\"\n", with debug_zval_dump()'s annotation between the quote and the newline
+    abi::emit_symbol_address(emitter, "x9", "_vd_zval");
+    emitter.instruction("ldr x9, [x9]");                                        // load the debug_zval_dump() mode word
+    emitter.instruction("cbnz x9, __rt_vd_string_line_zval");                   // annotate the string
     crate::codegen_support::abi::emit_symbol_address(emitter, "x1", "_vd_close_quote");
     emitter.instruction("mov x2, #2");                                          // len("\"\n") = 2
     emitter.instruction("bl __rt_vd_write");                                    // write x1/x2 through the ob/web-aware stdout sink (register-preserving)
+    emitter.instruction("b __rt_vd_string_line_done");                          // line complete
+    emitter.label("__rt_vd_string_line_zval");
+    abi::emit_symbol_address(emitter, "x1", "_vd_close_quote");
+    emitter.instruction("mov x2, #1");                                          // just the closing quote
+    emitter.instruction("bl __rt_vd_write");                                    // close the string bytes
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the string pointer
+    emitter.instruction("bl __rt_vd_string_note");                              // ` refcount(N)` or ` interned`
+    abi::emit_symbol_address(emitter, "x1", "_vd_close_quote");
+    emitter.instruction("add x1, x1, #1");                                      // skip the quote: just the newline
+    emitter.instruction("mov x2, #1");                                          // len("\n") = 1
+    emitter.instruction("bl __rt_vd_write");                                    // end the line
+    emitter.label("__rt_vd_string_line_done");
 
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release runtime stack frame
@@ -458,9 +477,24 @@ fn emit_var_dump_emit_string_line_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // len
     emitter.instruction("call __rt_vd_write");                                  // write rsi/rdx through the ob/web-aware stdout sink (register-preserving)
 
+    abi::emit_symbol_address(emitter, "rax", "_vd_zval");
+    emitter.instruction("cmp QWORD PTR [rax], 0");                              // is debug_zval_dump() rendering?
+    emitter.instruction("jne __rt_vd_string_line_zval_x86");                    // annotate the string
     abi::emit_symbol_address(emitter, "rsi", "_vd_close_quote");                // load runtime data address
     emitter.instruction("mov edx, 2");                                          // prepare SysV call argument
     emitter.instruction("call __rt_vd_write");                                  // write rsi/rdx through the ob/web-aware stdout sink (register-preserving)
+    emitter.instruction("jmp __rt_vd_string_line_done_x86");                    // line complete
+    emitter.label("__rt_vd_string_line_zval_x86");
+    abi::emit_symbol_address(emitter, "rsi", "_vd_close_quote");
+    emitter.instruction("mov edx, 1");                                          // just the closing quote
+    emitter.instruction("call __rt_vd_write");                                  // close the string bytes
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the string pointer
+    emitter.instruction("call __rt_vd_string_note");                            // ` refcount(N)` or ` interned`
+    abi::emit_symbol_address(emitter, "rsi", "_vd_close_quote");
+    emitter.instruction("add rsi, 1");                                          // skip the quote: just the newline
+    emitter.instruction("mov edx, 1");                                          // len("\n") = 1
+    emitter.instruction("call __rt_vd_write");                                  // end the line
+    emitter.label("__rt_vd_string_line_done_x86");
 
     emitter.instruction("add rsp, 16");                                         // release runtime stack frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
@@ -794,9 +828,8 @@ pub fn emit_var_dump_emit_callable(emitter: &mut Emitter) {
     emitter.instruction("mov x0, #0");                                          // Closures expose no descriptor-internal properties
     emitter.instruction("bl __rt_itoa");                                        // format the zero property count
     emitter.instruction("bl __rt_vd_write");                                    // write the Closure property count
-    abi::emit_symbol_address(emitter, "x1", "_vd_brace_open");
-    emitter.instruction("mov x2, #4");                                          // pass len(") {\n") to the var_dump sink
-    emitter.instruction("bl __rt_vd_write");                                    // open the empty Closure body
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the callable descriptor
+    emitter.instruction("bl __rt_vd_open_brace");                               // open the empty Closure body (annotated for debug_zval_dump())
     emitter.instruction("bl __rt_vd_pad");                                      // align the closing brace with the header
     abi::emit_symbol_address(emitter, "x1", "_vd_brace_close");
     emitter.instruction("mov x2, #2");                                          // pass len("}\n") to the var_dump sink
@@ -839,9 +872,8 @@ fn emit_var_dump_emit_callable_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_itoa");                                      // format the zero property count
     emitter.instruction("mov rsi, rax");                                        // pass the property-count digits to the var_dump sink
     emitter.instruction("call __rt_vd_write");                                  // write the Closure property count
-    abi::emit_symbol_address(emitter, "rsi", "_vd_brace_open");
-    emitter.instruction("mov edx, 4");                                          // pass len(") {\n") to the var_dump sink
-    emitter.instruction("call __rt_vd_write");                                  // open the empty Closure body
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the callable descriptor
+    emitter.instruction("call __rt_vd_open_brace");                             // open the empty Closure body (annotated for debug_zval_dump())
     emitter.instruction("call __rt_vd_pad");                                    // align the closing brace with the header
     abi::emit_symbol_address(emitter, "rsi", "_vd_brace_close");
     emitter.instruction("mov edx, 2");                                          // pass len("}\n") to the var_dump sink
@@ -1013,9 +1045,8 @@ pub fn emit_var_dump_open_container(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [x9]");                                        // element count from header offset 0
     emitter.instruction("bl __rt_itoa");                                        // x1=digits ptr, x2=digits len
     emitter.instruction("bl __rt_vd_write");                                    // write the count digits
-    abi::emit_symbol_address(emitter, "x1", "_vd_brace_open");                  // load the `) {\n` opener
-    emitter.instruction("mov x2, #4");                                          // len(") {\n") = 4
-    emitter.instruction("bl __rt_vd_write");                                    // write `) {\n`
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the container pointer
+    emitter.instruction("bl __rt_vd_open_brace");                               // `) {\n`, or debug_zval_dump()'s annotated end
 
     emitter.instruction("ldp x29, x30, [sp, #16]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #32");                                     // release the header frame
@@ -1042,9 +1073,8 @@ fn emit_var_dump_open_container_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_itoa");                                      // rax=digits ptr, rdx=digits len
     emitter.instruction("mov rsi, rax");                                        // digits ptr → write buffer
     emitter.instruction("call __rt_vd_write");                                  // write the count digits
-    abi::emit_symbol_address(emitter, "rsi", "_vd_brace_open");                 // load the `) {\n` opener
-    emitter.instruction("mov edx, 4");                                          // len(") {\n") = 4
-    emitter.instruction("call __rt_vd_write");                                  // write `) {\n`
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the container pointer
+    emitter.instruction("call __rt_vd_open_brace");                             // `) {\n`, or debug_zval_dump()'s annotated end
 
     emitter.instruction("add rsp, 16");                                         // release the header frame
     emitter.instruction("pop rbp");                                             // restore caller frame pointer
@@ -1105,6 +1135,13 @@ pub fn emit_var_dump_value(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: var_dump_value ---");
     emitter.label_global("__rt_var_dump_value");
+    // -- debug_zval_dump(): a value held by a reference renders inside its wrapper --
+    abi::emit_symbol_address(emitter, "x9", "_vd_zref");
+    emitter.instruction("ldr x3, [x9]");                                        // owner count of a pending reference cell, or 0
+    emitter.instruction("cbz x3, __rt_vd_val_direct");                          // ordinary values render directly
+    emitter.instruction("str xzr, [x9]");                                       // consume the request before the nested render
+    emitter.instruction("b __rt_var_dump_reference");                           // render `reference refcount(N) {` around the value
+    emitter.label("__rt_vd_val_direct");
     crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "x0", "x1", "x9", "__rt_var_dump_value_tag_ready");
 
     // Frame (48 bytes): [0]lo [8]hi [32]x29 [40]x30.
@@ -1132,6 +1169,8 @@ pub fn emit_var_dump_value(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_vd_val_obj");                                // recurse into the object walker
     emitter.instruction("cmp x0, #10");                                         // tag 10 = callable descriptor
     emitter.instruction("b.eq __rt_vd_val_callable");                           // render the descriptor as a Closure object
+    emitter.instruction("cmp x0, #9");                                          // tag 9 = resource
+    emitter.instruction("b.eq __rt_vd_val_res");                                // render the resource line
     emitter.instruction("b __rt_vd_val_null");                                  // unsupported or null tags render NULL
 
     emitter.label("__rt_vd_val_int");
@@ -1180,8 +1219,12 @@ pub fn emit_var_dump_value(emitter: &mut Emitter) {
     emitter.label("__rt_vd_val_obj");
     emitter.instruction("ldr x0, [sp, #0]");                                    // nested object pointer
     emitter.instruction("cbz x0, __rt_vd_val_null");                            // defensive: a null instance renders NULL
-    // PHP renders an enum case as `enum(E::C)`, never as an object body, so the
-    // enum test happens before anything object-shaped is written.
+    // var_dump() renders an enum case as `enum(E::C)`, never as an object body, so the
+    // enum test happens before anything object-shaped is written. debug_zval_dump()
+    // prints the case as the object it is, with its `name` (and `value`) properties.
+    abi::emit_symbol_address(emitter, "x9", "_vd_zval");
+    emitter.instruction("ldr x9, [x9]");                                        // load the debug_zval_dump() mode word
+    emitter.instruction("cbnz x9, __rt_vd_val_obj_plain");                      // debug_zval_dump() walks enum cases as objects
     emitter.instruction("bl __rt_obj_enum_name_offset");                        // x0 = enum `name` slot offset, or -1 for a plain class
     emitter.instruction("cmp x0, #0");                                          // is this instance an enum case?
     emitter.instruction("b.lt __rt_vd_val_obj_plain");                          // a plain class falls through to the object body
@@ -1225,8 +1268,29 @@ pub fn emit_var_dump_value(emitter: &mut Emitter) {
     emitter.label("__rt_vd_val_mixed");
     emitter.instruction("ldr x0, [sp, #0]");                                    // boxed Mixed cell pointer
     emitter.instruction("cbz x0, __rt_vd_val_null");                            // defensive: a null cell renders NULL
+    // A declared untyped property that holds null keeps the in-band null sentinel (#2798).
+    abi::emit_load_int_immediate(emitter, "x9", crate::codegen_support::sentinels::NULL_SENTINEL);
+    emitter.instruction("cmp x0, x9");                                          // is the slot the in-band null sentinel?
+    emitter.instruction("b.eq __rt_vd_val_null");                               // it renders NULL, not a cell
     emitter.instruction("bl __rt_mixed_unbox");                                 // x0=inner tag, x1=lo, x2=hi
+    emitter.instruction("cmp x0, #9");                                          // a boxed resource?
+    emitter.instruction("b.ne __rt_vd_val_mixed_value");                        // other values redispatch
+    emitter.instruction("ldr x9, [sp, #0]");                                    // reload the box pointer
+    emitter.instruction("ldr w9, [x9, #-12]");                                  // the box's owner count is the resource's
+    emitter.instruction("mov x0, x1");                                          // native payload → resource line
+    emitter.instruction("mov x1, x2");                                          // resource subtype → resource line
+    emitter.instruction("mov x2, x9");                                          // owner count → resource line
+    emitter.instruction("bl __rt_var_dump_emit_resource_line");                 // emit `<indent>resource(N) of type (T)\n`
+    emitter.instruction("b __rt_vd_val_done");                                  // value rendered
+    emitter.label("__rt_vd_val_mixed_value");
     emitter.instruction("bl __rt_var_dump_value");                              // redispatch the unboxed scalar/container
+    emitter.instruction("b __rt_vd_val_done");                                  // value rendered
+
+    emitter.label("__rt_vd_val_res");
+    emitter.instruction("ldr x0, [sp, #0]");                                    // native resource payload
+    emitter.instruction("ldr x1, [sp, #8]");                                    // resource subtype
+    emitter.instruction("mov x2, #1");                                          // an unboxed resource has no counter of its own
+    emitter.instruction("bl __rt_var_dump_emit_resource_line");                 // emit `<indent>resource(N) of type (T)\n`
     emitter.instruction("b __rt_vd_val_done");                                  // value rendered
 
     emitter.label("__rt_vd_val_null");
@@ -1243,6 +1307,14 @@ fn emit_var_dump_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: var_dump_value ---");
     emitter.label_global("__rt_var_dump_value");
+    // -- debug_zval_dump(): a value held by a reference renders inside its wrapper --
+    abi::emit_symbol_address(emitter, "r11", "_vd_zref");
+    emitter.instruction("mov rcx, QWORD PTR [r11]");                            // owner count of a pending reference cell, or 0
+    emitter.instruction("test rcx, rcx");                                       // is a reference wrapper requested?
+    emitter.instruction("jz __rt_vd_val_direct_x86");                           // ordinary values render directly
+    emitter.instruction("mov QWORD PTR [r11], 0");                              // consume the request before the nested render
+    emitter.instruction("jmp __rt_var_dump_reference");                         // render `reference refcount(N) {` around the value
+    emitter.label("__rt_vd_val_direct_x86");
     crate::codegen_support::sentinels::emit_normalize_pointer_word_tag(emitter, "rdi", "rsi", "r11", "__rt_var_dump_value_tag_ready");
 
     // rbp-relative frame: [-8]lo [-16]hi.
@@ -1271,6 +1343,8 @@ fn emit_var_dump_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_vd_val_obj_x86");                              // recurse into the object walker
     emitter.instruction("cmp rax, 10");                                         // tag 10 = callable descriptor
     emitter.instruction("je __rt_vd_val_callable_x86");                         // render the descriptor as a Closure object
+    emitter.instruction("cmp rax, 9");                                          // tag 9 = resource
+    emitter.instruction("je __rt_vd_val_res_x86");                              // render the resource line
     emitter.instruction("jmp __rt_vd_val_null_x86");                            // unsupported or null tags render NULL
 
     emitter.label("__rt_vd_val_int_x86");
@@ -1322,8 +1396,12 @@ fn emit_var_dump_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // nested object pointer
     emitter.instruction("test rdi, rdi");                                       // defensive null-instance check
     emitter.instruction("jz __rt_vd_val_null_x86");                             // a null instance renders NULL
-    // PHP renders an enum case as `enum(E::C)`, never as an object body, so the
-    // enum test happens before anything object-shaped is written.
+    // var_dump() renders an enum case as `enum(E::C)`, never as an object body, so the
+    // enum test happens before anything object-shaped is written. debug_zval_dump()
+    // prints the case as the object it is, with its `name` (and `value`) properties.
+    abi::emit_symbol_address(emitter, "rax", "_vd_zval");
+    emitter.instruction("cmp QWORD PTR [rax], 0");                              // is debug_zval_dump() rendering?
+    emitter.instruction("jne __rt_vd_val_obj_plain_x86");                       // debug_zval_dump() walks enum cases as objects
     emitter.instruction("call __rt_obj_enum_name_offset");                      // rax = enum `name` slot offset, or -1 for a plain class
     emitter.instruction("cmp rax, 0");                                          // is this instance an enum case?
     emitter.instruction("jl __rt_vd_val_obj_plain_x86");                        // a plain class falls through to the object body
@@ -1371,10 +1449,29 @@ fn emit_var_dump_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // boxed Mixed cell pointer → RAX
     emitter.instruction("test rax, rax");                                       // defensive null-cell check
     emitter.instruction("jz __rt_vd_val_null_x86");                             // a null cell renders NULL
+    // A declared untyped property that holds null keeps the in-band null sentinel (#2798).
+    abi::emit_load_int_immediate(emitter, "r11", crate::codegen_support::sentinels::NULL_SENTINEL);
+    emitter.instruction("cmp rax, r11");                                        // is the slot the in-band null sentinel?
+    emitter.instruction("je __rt_vd_val_null_x86");                             // it renders NULL, not a cell
     emitter.instruction("call __rt_mixed_unbox");                               // rax=inner tag, rdi=lo, rdx=hi
+    emitter.instruction("cmp rax, 9");                                          // a boxed resource?
+    emitter.instruction("jne __rt_vd_val_mixed_value_x86");                     // other values redispatch
+    emitter.instruction("mov rsi, rdx");                                        // resource subtype → resource line
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 8]");                        // reload the box pointer
+    emitter.instruction("mov edx, DWORD PTR [rcx - 12]");                       // the box's owner count is the resource's
+    emitter.instruction("call __rt_var_dump_emit_resource_line");               // emit `<indent>resource(N) of type (T)\n` (payload already in rdi)
+    emitter.instruction("jmp __rt_vd_val_done_x86");                            // value rendered
+    emitter.label("__rt_vd_val_mixed_value_x86");
     emitter.instruction("mov rsi, rdi");                                        // unboxed lo → value low argument
     emitter.instruction("mov rdi, rax");                                        // unboxed tag → value tag argument
     emitter.instruction("call __rt_var_dump_value");                            // redispatch the unboxed scalar/container
+    emitter.instruction("jmp __rt_vd_val_done_x86");                            // value rendered
+
+    emitter.label("__rt_vd_val_res_x86");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // native resource payload
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // resource subtype
+    emitter.instruction("mov edx, 1");                                          // an unboxed resource has no counter of its own
+    emitter.instruction("call __rt_var_dump_emit_resource_line");               // emit `<indent>resource(N) of type (T)\n`
     emitter.instruction("jmp __rt_vd_val_done_x86");                            // value rendered
 
     emitter.label("__rt_vd_val_null_x86");
@@ -1738,14 +1835,12 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #8]");                                    // save the next iterator cursor
     emitter.instruction("str x1, [sp, #32]");                                   // save key ptr (or integer payload)
     emitter.instruction("str x2, [sp, #40]");                                   // save key len (-1 sentinel for integer keys)
-    // -- PHP prints `&` only while the reference cell has another owner --
+    // -- remember a reference cell's owner count: var_dump() prints `&` while the cell has
+    //    another owner, debug_zval_dump() wraps the value (see `__rt_vd_mark_reference`) --
     emitter.instruction("cmp x5, #11");                                         // does this entry belong to a PHP reference set?
     emitter.instruction("b.ne __rt_vd_hash_value_ready");                       // ordinary entries carry a value directly
     emitter.instruction("ldr w9, [x3, #-12]");                                  // load the reference cell's owner count
-    emitter.instruction("cmp w9, #1");                                          // is the cell shared with a live alias?
-    emitter.instruction("b.ls __rt_vd_hash_value_ready");                       // a singleton reference prints as its value
-    emitter.instruction("mov x9, #1");                                          // request the `&` marker on this value line
-    emitter.instruction("str x9, [sp, #72]");                                   // publish the marker request
+    emitter.instruction("str x9, [sp, #72]");                                   // publish it for the value line
     emitter.label("__rt_vd_hash_value_ready");
     emitter.instruction("bl __rt_hash_entry_deref");                            // dereference a tag-11 cell for rendering
     emitter.instruction("str x3, [sp, #48]");                                   // save value low payload word
@@ -1777,11 +1872,9 @@ pub fn emit_var_dump_hash(emitter: &mut Emitter) {
     emitter.label("__rt_vd_hash_after_key");
     // -- render the value line; __rt_var_dump_value unboxes Mixed cells (tag 7)
     //    and recurses into nested arrays/hashes (tags 4/5) on its own --
-    emitter.instruction("ldr x9, [sp, #72]");                                   // reload the reference-marker request
-    emitter.instruction("cbz x9, __rt_vd_hash_no_reference_marker");            // ordinary values print no marker
-    abi::emit_symbol_address(emitter, "x9", "_vd_ref_prefix");                  // resolve the pending reference-marker flag
-    emitter.instruction("mov x10, #1");                                         // request one `&` before the value type
-    emitter.instruction("str x10, [x9]");                                       // publish the marker request
+    emitter.instruction("ldr x0, [sp, #72]");                                   // reload the reference cell's owner count
+    emitter.instruction("cbz x0, __rt_vd_hash_no_reference_marker");            // ordinary values print no marker
+    emitter.instruction("bl __rt_vd_mark_reference");                           // `&` for var_dump(), the wrapper for debug_zval_dump()
     emitter.label("__rt_vd_hash_no_reference_marker");
     emitter.instruction("ldr x0, [sp, #64]");                                   // value tag → value renderer
     emitter.instruction("ldr x1, [sp, #48]");                                   // value low word → value renderer
@@ -1830,13 +1923,12 @@ fn emit_var_dump_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // save the next iterator cursor
     emitter.instruction("mov QWORD PTR [rbp - 40], rdi");                       // save key ptr (or integer payload)
     emitter.instruction("mov QWORD PTR [rbp - 48], rdx");                       // save key len (-1 sentinel for integer keys)
-    // -- PHP prints `&` only while the reference cell has another owner --
+    // -- remember a reference cell's owner count: var_dump() prints `&` while the cell has
+    //    another owner, debug_zval_dump() wraps the value (see `__rt_vd_mark_reference`) --
     emitter.instruction("cmp r9, 11");                                          // does this entry belong to a PHP reference set?
     emitter.instruction("jne __rt_vd_hash_value_ready_x86");                    // ordinary entries carry a value directly
     emitter.instruction("mov r10d, DWORD PTR [rcx - 12]");                      // load the reference cell's owner count
-    emitter.instruction("cmp r10d, 1");                                         // is the cell shared with a live alias?
-    emitter.instruction("jbe __rt_vd_hash_value_ready_x86");                    // a singleton reference prints as its value
-    emitter.instruction("mov QWORD PTR [rbp - 80], 1");                         // request the `&` marker on this value line
+    emitter.instruction("mov QWORD PTR [rbp - 80], r10");                       // publish it for the value line
     emitter.label("__rt_vd_hash_value_ready_x86");
     emitter.instruction("call __rt_hash_entry_deref");                          // dereference a tag-11 cell for rendering
     emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // save value low payload word
@@ -1867,10 +1959,10 @@ fn emit_var_dump_hash_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_vd_hash_after_key_x86");
     // -- render the value line; __rt_var_dump_value unboxes Mixed cells (tag 7)
     //    and recurses into nested arrays/hashes (tags 4/5) on its own --
-    emitter.instruction("cmp QWORD PTR [rbp - 80], 0");                         // is a reference marker requested?
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 80]");                       // reload the reference cell's owner count
+    emitter.instruction("test rdi, rdi");                                       // does this value sit in a reference cell?
     emitter.instruction("je __rt_vd_hash_no_reference_marker_x86");             // ordinary values print no marker
-    abi::emit_symbol_address(emitter, "rax", "_vd_ref_prefix");                 // resolve the pending reference-marker flag
-    emitter.instruction("mov QWORD PTR [rax], 1");                              // publish the marker request
+    emitter.instruction("call __rt_vd_mark_reference");                         // `&` for var_dump(), the wrapper for debug_zval_dump()
     emitter.label("__rt_vd_hash_no_reference_marker_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 72]");                       // value tag → value renderer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 56]");                       // value low word → value renderer

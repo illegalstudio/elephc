@@ -40,29 +40,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "allthehashes"
-version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa1701fd1eeee3c44bd3367549108facd8ad7e72ff90ed078e3915fd78c18c83"
-dependencies = [
- "adler2",
- "crc",
- "des",
- "digest 0.10.7",
- "gost94",
- "hex",
- "hmac 0.12.1",
- "md-5 0.10.6",
- "md2",
- "md4",
- "ripemd",
- "sha1",
- "sha2 0.10.9",
- "sha3",
- "whirlpool",
-]
-
-[[package]]
 name = "android_system_properties"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -722,15 +699,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "des"
-version = "0.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ffdd80ce8ce993de27e9f063a444a4d53ce8e8db4c1f00cc03af5ad5a9867a1e"
-dependencies = [
- "cipher 0.4.4",
-]
-
-[[package]]
 name = "digest"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -782,7 +750,7 @@ checksum = "91622ff5e7162018101f2fea40d6ebf4a78bbe5a49736a2020649edf9693679e"
 
 [[package]]
 name = "elephc"
-version = "0.27.11"
+version = "0.27.13"
 dependencies = [
  "bitflags 2.13.0",
  "bzip2-rs",
@@ -824,14 +792,17 @@ dependencies = [
  "inventory",
  "libc",
  "lzma-rs",
+ "memchr",
+ "object",
+ "proc-macro2",
  "regex",
+ "rustc-hash",
  "rustls",
  "rustls-pemfile",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "stacker",
- "syn 2.0.117",
  "tar",
  "toml",
  "toml_edit 0.25.12+spec-1.1.0",
@@ -845,14 +816,14 @@ version = "0.1.0"
 
 [[package]]
 name = "elephc-builtin-contract"
-version = "0.1.0"
+version = "0.27.13"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "elephc-chopper"
-version = "0.1.0"
+version = "0.27.13"
 dependencies = [
  "elephc-builtin-contract",
  "serde_json",
@@ -865,13 +836,14 @@ version = "0.1.0"
 dependencies = [
  "adler2",
  "aes",
- "allthehashes",
  "cipher 0.4.4",
  "crc",
  "crc32fast",
  "ctr",
  "digest 0.10.7",
+ "elephc-memory-contract",
  "ghash",
+ "gost94",
  "md-5 0.10.6",
  "md2",
  "md4",
@@ -898,6 +870,7 @@ dependencies = [
 name = "elephc-ffi"
 version = "0.1.0"
 dependencies = [
+ "elephc-memory-contract",
  "libc",
  "libffi",
 ]
@@ -922,6 +895,7 @@ dependencies = [
 name = "elephc-ftp"
 version = "0.1.0"
 dependencies = [
+ "elephc-memory-contract",
  "elephc-monitoring-contract",
  "libc",
  "rustls",
@@ -930,7 +904,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-generics"
-version = "0.1.0"
+version = "0.27.13"
 dependencies = [
  "serde",
 ]
@@ -976,6 +950,7 @@ dependencies = [
  "elephc-generics",
  "elephc-iconv",
  "elephc-mbstring",
+ "elephc-memory-contract",
  "elephc-pcntl",
  "elephc-phar",
  "elephc-process-context",
@@ -1000,8 +975,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "elephc-monitoring-contract"
+name = "elephc-memory-contract"
 version = "0.1.0"
+
+[[package]]
+name = "elephc-monitoring-contract"
+version = "0.27.13"
 
 [[package]]
 name = "elephc-openssl"
@@ -1018,7 +997,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-pcntl"
-version = "0.1.0"
+version = "0.27.13"
 dependencies = [
  "elephc-process-context",
  "libc",
@@ -1055,13 +1034,14 @@ dependencies = [
 name = "elephc-pgsql"
 version = "0.1.0"
 dependencies = [
+ "elephc-memory-contract",
  "elephc-monitoring-contract",
  "regex",
 ]
 
 [[package]]
 name = "elephc-phar"
-version = "0.1.0"
+version = "0.27.13"
 dependencies = [
  "bzip2",
  "bzip2-rs",
@@ -1074,7 +1054,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-probe"
-version = "0.1.0"
+version = "0.27.13"
 dependencies = [
  "libc",
 ]
@@ -1089,7 +1069,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-process-context"
-version = "0.1.0"
+version = "0.27.13"
 dependencies = [
  "libc",
 ]
@@ -1108,7 +1088,7 @@ dependencies = [
 
 [[package]]
 name = "elephc-reference"
-version = "0.1.0"
+version = "0.27.13"
 
 [[package]]
 name = "elephc-sodium"
@@ -1142,6 +1122,7 @@ version = "0.1.0"
 dependencies = [
  "elephc-builtin-contract",
  "elephc-chopper",
+ "elephc-memory-contract",
 ]
 
 [[package]]
@@ -1571,15 +1552,6 @@ checksum = "c1441c6b1e930e2817404b5046f1f989899143a12bf92de603b69f4e0aee1e15"
 dependencies = [
  "crypto-mac",
  "digest 0.9.0",
-]
-
-[[package]]
-name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest 0.10.7",
 ]
 
 [[package]]
@@ -2412,6 +2384,9 @@ version = "0.37.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe"
 dependencies = [
+ "crc32fast",
+ "hashbrown 0.15.5",
+ "indexmap",
  "memchr",
 ]
 

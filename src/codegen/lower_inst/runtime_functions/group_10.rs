@@ -167,6 +167,9 @@ pub(super) fn lower(
         RuntimeFnId::Md5 => Some({
             crate::codegen::lower_inst::builtins::strings::lower_md5(ctx, inst)
         }),
+        RuntimeFnId::Crypt => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_crypt(ctx, inst)
+        }),
         RuntimeFnId::NumberFormat => Some({
             crate::codegen::lower_inst::builtins::strings::lower_number_format(ctx, inst)
         }),

@@ -30,7 +30,6 @@ fn test_mbstring_query_register_input_ternary_ownership() {
         assert!(output.success, "{}: {}\n{}", directory.display(), output.stdout, output.stderr);
         assert_eq!(output.stdout, expected, "{}", directory.display());
         assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}: {}", directory.display(), output.stderr);
-        std::fs::remove_dir_all(directory).unwrap();
     }
 }
 
@@ -114,7 +113,6 @@ fn run(source: &str, expected: &str, limit: bool) {
     assert!(output.success, "{}: {}\n{}", directory.display(), output.stdout, output.stderr);
     assert_eq!(output.stdout, expected, "{}", directory.display());
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}: {}", directory.display(), output.stderr);
-    std::fs::remove_dir_all(directory).unwrap();
 }
 
 /// Owns a persistent writer, calls the C7 adapter, and retires it before propagating PHP exceptions.

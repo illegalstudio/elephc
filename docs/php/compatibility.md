@@ -10,7 +10,7 @@ sidebar:
 
 Baseline: **PHP 8.5.10** (CLI snapshot of 2026-12-02, 68 extensions, 2175 functions, 329 classes, 3189 constants).
 
-Overall coverage: functions **1719 / 2175** (79%), classes **218 / 329** (66%), constants **2052 / 3189** (64%).
+Overall coverage: functions **1762 / 2175** (81%), classes **219 / 329** (67%), constants **2127 / 3189** (67%).
 
 ## Coverage by PHP module
 
@@ -57,7 +57,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | [`pdo_sqlite`](./pdo.md#functions) | - | 1 / 1 · 100% | - |
 | [`pgsql`](./pgsql.md#functions) | 123 / 123 · 100% | 3 / 3 · 100% | 76 / 76 · 100% |
 | `phar` | - | 3 / 4 · 75% | - |
-| [`posix`](./pcntl.md#functions) | 9 / 41 · 22% | - | 0 / 43 · 0% |
+| [`posix`](./pcntl.md#functions) | 10 / 41 · 24% | - | 0 / 43 · 0% |
 | `random` | 9 / 9 · 100% | 11 / 11 · 100% | 2 / 2 · 100% |
 | [`readline`](./readline.md#functions) | 13 / 13 · 100% | - | 1 / 1 · 100% |
 | `reflection` | - | 16 / 26 · 62% | - |
@@ -70,7 +70,7 @@ Each cell counts the PHP-visible symbols a compiled elephc program has, against 
 | `sodium` | 110 / 110 · 100% | 1 / 1 · 100% | 102 / 102 · 100% |
 | [`spl`](./spl.md#functions) | 15 / 15 · 100% | 54 / 55 · 98% | - |
 | `sqlite3` | - | 0 / 4 · 0% | 0 / 12 · 0% |
-| `standard` | 475 / 545 · 87% | 3 / 6 · 50% | 318 / 400 · 80% |
+| `standard` | 517 / 545 · 95% | 4 / 6 · 67% | 393 / 400 · 98% |
 | [`sysvmsg`](./sysv.md#functions) | 7 / 7 · 100% | 1 / 1 · 100% | 5 / 5 · 100% |
 | [`sysvsem`](./sysv.md#functions) | 4 / 4 · 100% | 1 / 1 · 100% | - |
 | [`sysvshm`](./sysv.md#functions) | 7 / 7 · 100% | 1 / 1 · 100% | - |
@@ -100,8 +100,8 @@ The counts above are what a compiled program has. Exported backend support diffe
 - `random` functions: 9 / 3
 - `session` functions: 23 / 0
 - `sodium` constants: 102 / 0
-- `standard` functions: 475 / 421
-- `standard` constants: 318 / 288
+- `standard` functions: 517 / 457
+- `standard` constants: 393 / 363
 - `zip` functions: 10 / 0
 
 Of those functions, 233 from `exif`, `gd`, `mysqli`, `pdo`, `random`, `session`, `zip` are implemented by PHP preludes and have no shared `eval_builtin!` binding. This count is separate from OPcache's dedicated interpreter handlers and native prelude dispatch, which are counted as supported inside `eval()`. See **eval() coverage of the prelude-implemented modules** under [Known limitations](#known-limitations) for what is tracked.

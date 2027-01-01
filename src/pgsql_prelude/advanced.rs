@@ -86,13 +86,9 @@ pub(super) fn declarations() -> Program {
         external("lob_write", &[("key", Int), ("data", Str)], Int),
         s_namespace("PgSql", vec![owner("Lob", "lob_release", false)]),
     ];
-    for source in [
-        include_str!("advanced_async.php"),
-        include_str!("advanced_copy.php"),
-        include_str!("advanced_lob.php"),
-    ] {
-        out.extend(super::build::parse_adapter(source));
-    }
+    out.extend(super::advanced_async::declarations());
+    out.extend(super::advanced_copy::declarations());
+    out.extend(super::advanced_lob::declarations());
     out
 }
 

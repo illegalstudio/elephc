@@ -218,7 +218,7 @@ fn callable_user_function_arity_message(
         "Too few arguments to function {}(), {given} passed in {} on line {} and {bound} {required} expected",
         function_name.trim_start_matches('\\'),
         ctx.source_path().unwrap_or("unknown"),
-        span.line,
+        span.reported_line(),
     )
 }
 
@@ -253,7 +253,7 @@ pub(super) fn lower_static_callable_call(
     }
     match target {
         StaticCallableBinding::UserFunction(function_name) => {
-            let sig = ctx.functions.get(&function_name).cloned();
+            let sig = ctx.user_function_call_signature(&function_name);
             // Only the Intl synthetic surface needs this early type guard: its prelude wrappers
             // cross the bridge without a PHP entry guard. Ordinary user functions already carry
             // their own entry guard, which emits PHP's standard "Argument #N ($x) must be of
@@ -382,9 +382,12 @@ pub(super) fn lower_static_callable_call(
             let reference_property_guard_mark = ctx.reference_property_guards.len();
             begin_call_argument_evaluation(ctx);
             let previous_description = ctx.call_description.replace(function_name.clone());
+            // A callable value's method selection is not tracked here.
+            let previous_dispatch = ctx.call_guard_dispatch.take();
             let previous_call_site = ctx.call_site_span.replace(expr.span);
             let mut operands = lower_callable_value_args(ctx, sig.as_ref(), callback_args);
             ctx.call_description = previous_description;
+            ctx.call_guard_dispatch = previous_dispatch;
             ctx.call_site_span = previous_call_site;
             let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut operands);
             let roots = root_user_call_operands(
@@ -489,7 +492,11 @@ pub(super) fn lower_static_callable_call(
                     }
                 }
             }
-            let builtin_mismatch = if enforce_signature && statically_positional {
+            // A builtin that binds its arguments at run time refuses them there, left to right
+            // and after the conversions before them ran, as PHP does.
+            let runtime_binding =
+                super::function_calls::builtin_binds_arguments_at_runtime(&function_name);
+            let builtin_mismatch = if enforce_signature && statically_positional && !runtime_binding {
                 sig.as_ref().and_then(|sig| {
                     let regular = crate::types::call_args::regular_param_count(sig);
                     callback_args.iter().enumerate().find_map(|(index, arg)| {
@@ -525,7 +532,27 @@ pub(super) fn lower_static_callable_call(
             {
                 return Some(value);
             }
+            if let Some(value) =
+                exact_array_builtins::lower_in_place_call(ctx, &function_name, callback_args, expr)
+            {
+                return Some(value);
+            }
+            if let Some(sig) = sig.as_ref() {
+                // A callable reaching `array_unshift` binds its property receiver at argument
+                // position, exactly like the direct call.
+                let name = Name::from(function_name.as_str());
+                if let Some(call) = ref_place_args::lower_unshift_property_reference(
+                    ctx, &name, sig, callback_args, expr,
+                ) {
+                    return Some(call);
+                }
+            }
             if let Some(call) = lower_packed_builtin_call(
+                ctx, &function_name, sig.as_ref(), callback_args, expr,
+            ) {
+                return Some(call);
+            }
+            if let Some(call) = variadic_builtin_spread::lower_variadic_builtin_spread(
                 ctx, &function_name, sig.as_ref(), callback_args, expr,
             ) {
                 return Some(call);
@@ -541,6 +568,9 @@ pub(super) fn lower_static_callable_call(
                 lower_builtin_call_args(ctx, &function_name, sig.as_ref(), callback_args);
             ctx.call_site_span = previous_call_site;
             box_nullable_pointer_builtin_operands(ctx, sig.as_ref(), &mut operands, expr.span);
+            super::function_calls::box_object_builtin_operands(
+                ctx, &function_name, sig.as_ref(), &mut operands, expr.span,
+            );
             let php_type = static_callable_builtin_result_type(
                 ctx,
                 &function_name,
@@ -587,9 +617,12 @@ pub(super) fn lower_static_callable_call(
                     .then(|| ctx.builder.function().display_name.clone()).flatten())
                 .unwrap_or_else(|| "{closure}".to_string());
             let previous_description = ctx.call_description.replace(label);
+            // A callable value's method selection is not tracked here.
+            let previous_dispatch = ctx.call_guard_dispatch.take();
             let previous_call_site = ctx.call_site_span.replace(expr.span);
             let mut arg_values = lower_callable_value_args(ctx, Some(&signature), callback_args);
             ctx.call_description = previous_description;
+            ctx.call_guard_dispatch = previous_dispatch;
             ctx.call_site_span = previous_call_site;
             let evaluation_intermediates = finish_call_argument_evaluation(ctx, &mut arg_values);
             let roots = root_user_call_operands(
@@ -673,7 +706,12 @@ pub(super) fn resolve_static_string_callable(
     callback: &str,
 ) -> Option<StaticCallableBinding> {
     let callback = callback.trim_start_matches('\\');
-    if crate::ftp_prelude::hides_function(ctx.classes, callback) {
+    // A string callback is always PHP-source data, which never names a compiler-only builtin:
+    // it names the user's function of that name, if any.
+    if crate::ftp_prelude::hides_function(ctx.classes, callback)
+        || (crate::types::checker::builtins::catalog::compiler_only_builtin(callback)
+            && lookup_folded_name(ctx.functions.keys(), callback).is_none())
+    {
         return None;
     }
     if let Some((class_name, method)) = callback.rsplit_once("::") {
@@ -687,7 +725,9 @@ pub(super) fn resolve_static_string_callable(
     if let Some(function_name) = lookup_folded_name(ctx.extern_functions.keys(), callback) {
         return Some(StaticCallableBinding::ExternFunction(function_name));
     }
-    if let Some(function_name) = canonical_builtin_function_name(callback) {
+    if let Some(function_name) = canonical_builtin_function_name(callback)
+        .filter(|name| !crate::types::checker::builtins::catalog::compiler_only_builtin(name))
+    {
         return Some(StaticCallableBinding::Builtin(function_name));
     }
     if let Some(function_name) = lookup_folded_name(ctx.functions.keys(), callback) {
@@ -723,6 +763,7 @@ pub(super) fn resolve_instance_method_callable(
     let signature = class_method_signature(ctx, &class_name, &method_key)?.clone();
     Some(StaticCallableBinding::InstanceMethod {
         object: Box::new(object.clone()),
+        class_name,
         method,
         signature,
         direct_call,
@@ -1181,13 +1222,96 @@ pub(super) fn call_signature(
     if prefer_extension_builtin {
         return builtin_call_signature(name);
     }
-    if let Some(sig) = ctx.functions.get(name) {
-        return Some(sig.clone());
+    if let Some(sig) = ctx.user_function_call_signature(name) {
+        return Some(sig);
     }
     if let Some(sig) = ctx.extern_functions.get(name) {
         return Some(function_sig_from_extern_for_descriptor(sig));
     }
     builtin_call_signature(name)
+}
+
+/// Returns true when a call expression's selected callee returns by reference.
+///
+/// Mirrors the call kinds `lower_ref_assign` accepts (function, method, static method, closure and
+/// expression call), so a by-reference `foreach` source can adopt the callee's cell for every one
+/// of them instead of only a direct function call. The receiver type is resolved SYNTACTICALLY —
+/// no expression is lowered — so this is safe to ask before the source itself is lowered.
+pub(in crate::ir_lower) fn call_returns_by_reference(
+    ctx: &LoweringContext<'_, '_>,
+    source: &Expr,
+) -> bool {
+    match &source.kind {
+        ExprKind::FunctionCall { name, .. } => ctx
+            .functions
+            .get(name.as_str())
+            .is_some_and(|signature| signature.by_ref_return),
+        ExprKind::MethodCall { object, method, .. } => {
+            let receiver_ty = match &object.kind {
+                ExprKind::Variable(name) => ctx.local_type(name),
+                _ => infer_expr_type_syntactic(object),
+            };
+            // Only a concretely-typed receiver selects the direct method lowering that can hand
+            // back the callee's reference cell; a dynamic receiver goes through the descriptor
+            // invoker, which boxes its result.
+            matches!(receiver_ty.codegen_repr(), PhpType::Object(_))
+                && method_signature_for_receiver_type(ctx, &receiver_ty, method)
+                    .is_some_and(|signature| signature.by_ref_return)
+        }
+        ExprKind::StaticMethodCall {
+            receiver, method, ..
+        } => static_method_implementation_signature(ctx, receiver, method)
+            .or_else(|| lexical_instance_static_call_signature(ctx, receiver, method))
+            .is_some_and(|signature| signature.by_ref_return),
+        ExprKind::ClosureCall { var, .. } => ctx
+            .static_callable_local(var)
+            .is_some_and(|target| static_callable_binding_returns_by_reference(ctx, &target)),
+        ExprKind::ExprCall { callee, .. } => match &callee.kind {
+            // An immediately-invoked closure literal is directly callable only while it captures
+            // nothing by reference; a by-reference capture routes through the descriptor invoker,
+            // which boxes its result and cannot transfer a cell.
+            ExprKind::Closure {
+                by_ref_return,
+                capture_refs,
+                ..
+            } => *by_ref_return && capture_refs.is_empty(),
+            ExprKind::Variable(name) => ctx
+                .static_callable_local(name)
+                .is_some_and(|target| static_callable_binding_returns_by_reference(ctx, &target)),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
+/// Returns true when a directly-callable static callable binding transfers a reference cell.
+///
+/// A binding that lowers through the descriptor invoker (`static_callable_call_lowers_directly`
+/// is false) boxes its result, so it cannot satisfy a reference assignment and must stay on the
+/// ordinary by-value path rather than reach `lower_ref_assign_call`'s refusal.
+fn static_callable_binding_returns_by_reference(
+    ctx: &LoweringContext<'_, '_>,
+    target: &StaticCallableBinding,
+) -> bool {
+    if !static_callable_call_lowers_directly(ctx, target) {
+        return false;
+    }
+    match target {
+        StaticCallableBinding::UserFunction(name) => ctx
+            .functions
+            .get(name)
+            .is_some_and(|signature| signature.by_ref_return),
+        StaticCallableBinding::Closure { signature, .. } => signature.by_ref_return,
+        StaticCallableBinding::InstanceMethod { signature, .. } => signature.by_ref_return,
+        StaticCallableBinding::StaticMethod { receiver, method } => {
+            static_method_implementation_signature(ctx, receiver, method)
+                .or_else(|| lexical_instance_static_call_signature(ctx, receiver, method))
+                .is_some_and(|signature| signature.by_ref_return)
+        }
+        StaticCallableBinding::ExternFunction(_)
+        | StaticCallableBinding::Builtin(_)
+        | StaticCallableBinding::StaticMethodDescriptor { .. } => false,
+    }
 }
 
 /// Returns whether the active source profile must prefer an elephc extension over a shadow.

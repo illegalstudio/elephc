@@ -28,15 +28,20 @@ pub(in crate::interpreter) fn eval_md5_file_result(
         [filename, binary] => (*filename, values.truthy(*binary)?),
         _ => return Err(EvalStatus::RuntimeFatal),
     };
-    let data = match eval_hash_read_file("md5_file", 1, filename, context, values)? {
-        EvalHashFile::Data(data) => data,
+    let raw = match eval_hash_read_file("md5_file", 1, filename, context, values)? {
+        EvalHashFile::Open(mut file) => {
+            // ext/standard keeps the digest of the bytes it read before a failure.
+            let (raw, complete) = eval_hash_spec_digest_file(b"md5", &mut file)?;
+            if !complete {
+                eval_hash_read_failed("md5_file", context, values)?;
+            }
+            raw
+        }
         EvalHashFile::OpenFailed => return values.bool_value(false),
-        // ext/standard keeps the digest of the bytes it read before the failure: none.
         EvalHashFile::ReadFailed => {
             eval_hash_read_failed("md5_file", context, values)?;
-            Vec::new()
+            eval_hash_spec_digest(b"md5", &[])?
         }
     };
-    let raw = eval_hash_spec_digest(b"md5", &data)?;
     super::hash::eval_format_digest_result(&raw, binary, values)
 }

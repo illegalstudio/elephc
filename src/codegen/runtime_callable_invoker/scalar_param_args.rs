@@ -24,8 +24,8 @@
 
 use super::*;
 use crate::codegen::lower_inst::{
-    invoker_numeric_status_reg, refuse_invoker_argument_static, refuse_invoker_argument_loaded,
-    INVOKER_FLOAT_PARAM_HELPER, INVOKER_INT_PARAM_HELPER,
+    invoker_numeric_status_reg, INVOKER_FLOAT_PARAM_HELPER, INVOKER_INT_PARAM_HELPER,
+    INVOKER_REFUSE_ARGUMENT_HELPER,
 };
 
 /// Module facts the invoker needs to check scalar parameters.
@@ -108,7 +108,7 @@ pub(super) fn emit_guard(
             None
         }
     };
-    emit_refusal(emitter, ctx, data, guards, parameter, &refuse);
+    emit_refusal(emitter, data, guards, parameter, &refuse);
     // -- accepted: drop the saved cell, keeping the converted value or the original argument --
     emitter.label(&accept);
     if converted.is_some() {
@@ -262,16 +262,20 @@ fn emit_string_or_bool(
     abi::emit_jump(emitter, refuse);
 }
 
-/// Names the refused value's type and throws `TypeError` with the descriptor's callee name.
+/// Hands the refused argument to the module's shared refusal routine, which names its type and
+/// throws `TypeError` with the descriptor's callee name.
+///
+/// Only the message prefix (parameter position, name and declared type) is per parameter; the
+/// tag ladder, class-name lookup, concatenations and exception construction are one routine
+/// (`emit_invoker_refuse_argument_helper`), reached by a tail jump so the stack is exactly as
+/// the inline sequence left it.
 fn emit_refusal(
     emitter: &mut Emitter,
-    ctx: &mut InvokerEmitContext,
     data: &mut DataSection,
     guards: &InvokerScalarGuards,
     parameter: &ScalarParameter,
     refuse: &str,
 ) {
-    let payload = crate::codegen_support::mixed_unbox_payload_reg(emitter.target);
     let prefix = format!(
         "{}(): Argument #{} (${}) must be of type {}, ",
         guards.callee.as_deref().unwrap_or(""),
@@ -279,60 +283,20 @@ fn emit_refusal(
         parameter.name,
         crate::types::diagnostic_names::php_type_name(&parameter.declared),
     );
-    // A static callee name is already in the prefix; otherwise the descriptor supplies it.
-    let descriptor = guards.callee.is_none().then_some(INVOKER_DESCRIPTOR_OFFSET);
-    let boolean = ctx.next_label("scalar_param_bool");
-    let object = ctx.next_label("scalar_param_object");
-    let arms = crate::codegen::lower_inst::RUNTIME_TAGS
-        .iter()
-        .filter(|(tag, _)| *tag != 3 && *tag != 6)
-        .map(|(tag, name)| (*tag, *name, ctx.next_label("scalar_param_tag")))
-        .collect::<Vec<_>>();
-    // -- refused: dispatch on the value's tag to PHP's type name --
+    let target = emitter.target;
+    let (prefix_label, prefix_len) = data.add_string(prefix.as_bytes());
+    // -- refused: the boxed argument, the message prefix and the descriptor go to the routine --
     emitter.label(refuse);
     abi::emit_load_temporary_stack_slot(emitter, abi::int_result_reg(emitter), 0);
-    abi::emit_call_label(emitter, "__rt_mixed_unbox");
-    branch_tag(emitter, 3, &boolean);
-    branch_tag(emitter, 6, &object);
-    for (tag, _, label) in &arms {
-        branch_tag(emitter, i64::from(*tag), label);
+    abi::emit_symbol_address(emitter, abi::int_arg_reg_name(target, 1), &prefix_label);
+    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(target, 2), prefix_len as i64);
+    // A static callee name is already in the prefix; otherwise the descriptor supplies it.
+    if guards.callee.is_none() {
+        abi::load_at_offset(emitter, abi::int_arg_reg_name(target, 3), INVOKER_DESCRIPTOR_OFFSET);
+    } else {
+        abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(target, 3), 0);
     }
-    refuse_invoker_argument_static(emitter, data, descriptor, &prefix, "mixed");
-    for (_, name, label) in &arms {
-        emitter.label(label);
-        refuse_invoker_argument_static(emitter, data, descriptor, &prefix, name);
-    }
-    // -- an object is named by its runtime class --
-    emitter.label(&object);
-    let fallback = data.add_string(b"object");
-    let fallback_label = ctx.next_label("scalar_param_object_fallback");
-    let done_label = ctx.next_label("scalar_param_object_done");
-    crate::codegen::lower_inst::emit_invoker_class_name_lookup(
-        emitter, payload, &fallback, &fallback_label, &done_label,
-    );
-    refuse_invoker_argument_loaded(emitter, data, descriptor, &prefix);
-    // -- a boolean is named by its value --
-    emitter.label(&boolean);
-    abi::emit_reg_move(emitter, abi::int_result_reg(emitter), payload);
-    let falsy = ctx.next_label("scalar_param_false");
-    abi::emit_branch_if_int_result_zero(emitter, &falsy);
-    refuse_invoker_argument_static(emitter, data, descriptor, &prefix, "true");
-    emitter.label(&falsy);
-    refuse_invoker_argument_static(emitter, data, descriptor, &prefix, "false");
-}
-
-/// Branches to `label` when the unboxed tag in the integer result register equals `tag`.
-fn branch_tag(emitter: &mut Emitter, tag: i64, label: &str) {
-    match emitter.target.arch {
-        Arch::AArch64 => {
-            emitter.instruction(&format!("cmp x0, #{tag}"));                    // compare the refused value's tag
-            emitter.instruction(&format!("b.eq {label}"));                      // name this value category
-        }
-        Arch::X86_64 => {
-            emitter.instruction(&format!("cmp rax, {tag}"));                    // compare the refused value's tag
-            emitter.instruction(&format!("je {label}"));                        // name this value category
-        }
-    }
+    abi::emit_jump(emitter, INVOKER_REFUSE_ARGUMENT_HELPER);
 }
 
 /// Branches to `accept` when the integer result register holds a non-zero match.

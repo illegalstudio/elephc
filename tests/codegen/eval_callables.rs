@@ -2837,3 +2837,194 @@ return $object->tally(first: 1);');
 
     assert_eq!(out, "1:1:1|2:2:2|1:1:1|1:1:1");
 }
+
+/// Verifies `forward_static_call*()` inside `eval()` forwards the called class of the method
+/// that runs the fragment, of an eval-declared class too, and throws PHP's `Error` from a
+/// fragment evaluated outside a class, where the array form still calls (PHP 8.6 output).
+#[test]
+fn test_eval_forward_static_call_forwards_the_called_class() {
+    let out = compile_and_run(
+        r#"<?php
+class A { public static function who() { echo static::class, "\n"; } }
+class B extends A {
+    public static function t() { eval("forward_static_call(['A', 'who']); forward_static_call_array(['A', 'who'], []);"); }
+}
+class C extends B {}
+B::t();
+C::t();
+eval('class E extends A { public static function t() { forward_static_call(["A", "who"]); } }');
+E::t();
+try { eval("forward_static_call(['A', 'who']);"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+eval("forward_static_call_array(['A', 'who'], []);");
+"#,
+    );
+    assert_eq!(
+        out,
+        "B\nB\nC\nC\nE\nError: Cannot call forward_static_call() when no class scope is active\nA\n"
+    );
+}
+
+/// Verifies eval's `forward_static_call()` evaluates every argument, then throws PHP's
+/// `ArgumentCountError` for a named argument other than `callback:`, written or unpacked from
+/// string keys, while `call_user_func()` passes the names to its callback. A `callback:` that
+/// overwrites the positional callback throws the catchable binding `Error` first (PHP 8.5 output).
+#[test]
+fn test_eval_forward_static_call_refuses_unknown_named_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+function side($v) { echo "eval ", json_encode($v), "\n"; return $v; }
+class A { public static function who(...$a) { return static::class . ":" . json_encode($a); } }
+class B extends A { public static function run() {
+  try { echo eval('return forward_static_call(["A", "who"], side(1), x: side(2));'), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+  try { $s = ['x' => 2]; echo eval('return forward_static_call(["A", "who"], ...$s);'), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+  try { echo eval('return forward_static_call(["A", "who"], x: 1, callback: ["A", "who"]);'), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+  echo eval('return forward_static_call(callback: ["A", "who"]);'), "\n";
+  echo eval('return call_user_func(["A", "who"], 1, x: 2);'), "\n";
+} }
+B::run();
+"#,
+    );
+    assert_eq!(
+        out,
+        "eval 1\neval 2\nArgumentCountError: forward_static_call() does not accept unknown named parameters\n\
+         ArgumentCountError: forward_static_call() does not accept unknown named parameters\n\
+         Error: Named parameter $callback overwrites previous argument\n\
+         B:[]\nA:{\"0\":1,\"x\":2}\n"
+    );
+}
+
+/// Verifies eval's `forward_static_call*()` binds its callback coercively in a fragment that
+/// declared `strict_types=1`, for a function, a static method with a named entry and a closure,
+/// while `call_user_func()` keeps the fragment's strict binding (PHP 8.5 output).
+#[test]
+fn test_eval_forward_static_call_binds_its_callback_coercively_in_strict_fragments() {
+    let out = compile_and_run(
+        r#"<?php
+function take(int $n): string { return "take " . $n; }
+class A {
+    public static function m(int $n): string { return static::class . " m " . $n; }
+}
+eval('declare(strict_types=1); class E extends A { public static function run($v) { echo forward_static_call("take", $v), "\n"; echo forward_static_call_array([A::class, "m"], ["n" => $v]), "\n"; echo forward_static_call(function (int $n) { return "closure " . $n; }, $v), "\n"; try { call_user_func("take", $v); } catch (TypeError $e) { echo "call_user_func: ", explode(",", $e->getMessage())[0], "\n"; } } }');
+E::run("9");
+"#,
+    );
+    assert_eq!(
+        out,
+        "take 9\nE m 9\nclosure 9\ncall_user_func: take(): Argument #1 ($n) must be of type int\n"
+    );
+}
+
+/// Verifies eval's `forward_static_call*()` binds a builtin callback that takes owned arguments
+/// coercively in a fragment that declared `strict_types=1`: a null argument gets the weak-mode
+/// deprecation and is converted, as PHP 8.5 does from the builtin's internal frame (#2826 tracks
+/// the strict binding the other builtin calls of such a fragment are missing).
+#[test]
+fn test_eval_forward_static_call_binds_builtin_callbacks_coercively_in_strict_fragments() {
+    let out = compile_and_run(
+        r#"<?php
+class A {
+    public static function run($code) {
+        try { var_dump(eval("declare(strict_types=1); " . $code)); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    }
+}
+set_error_handler(function ($n, $m) { echo "E$n $m\n"; return true; });
+A::run('return forward_static_call("mb_strlen", null);');
+A::run('return forward_static_call_array("mb_strlen", [null]);');
+A::run('return forward_static_call("mb_substr", "abc", null);');
+"#,
+    );
+    assert_eq!(
+        out,
+        "E8192 mb_strlen(): Passing null to parameter #1 ($string) of type string is deprecated\nint(0)\n\
+         E8192 mb_strlen(): Passing null to parameter #1 ($string) of type string is deprecated\nint(0)\n\
+         E8192 mb_substr(): Passing null to parameter #2 ($start) of type int is deprecated\nstring(3) \"abc\"\n"
+    );
+}
+
+/// Verifies eval's `forward_static_call*()` makes the dynamic call php-src makes of a literal
+/// `func_*()` callback, which throws once the arguments are evaluated, while the literal
+/// `call_user_func*()` forms stay direct calls (PHP 8.5 output).
+#[test]
+fn test_eval_forward_static_call_refuses_func_args_callbacks() {
+    let out = compile_and_run(
+        r#"<?php
+eval('
+function side() { echo "side\n"; return 0; }
+class E { public static function f($x) {
+    try { var_dump(forward_static_call("func_get_arg", side())); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump(forward_static_call_array("func_get_args", [])); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { var_dump(forward_static_call("FUNC_NUM_ARGS")); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    var_dump(call_user_func("func_num_args"));
+    var_dump(call_user_func_array("func_get_args", []));
+} }
+');
+E::f(5);
+"#,
+    );
+    assert_eq!(
+        out,
+        "side\nError: Cannot call func_get_arg() dynamically\n\
+         Error: Cannot call func_get_args() dynamically\n\
+         Error: Cannot call func_num_args() dynamically\n\
+         int(1)\narray(1) {\n  [0]=>\n  int(5)\n}\n"
+    );
+}
+
+/// Verifies eval's `forward_static_call*()` throws php-src's `ArgumentCountError` for a
+/// `func_*()` callback whose argument count does not fit, after evaluating the arguments and
+/// before the dynamic-call `Error`, for every spelling of the callback (PHP 8.5 output).
+#[test]
+fn test_eval_forward_static_call_checks_func_args_callback_arity() {
+    let out = compile_and_run(
+        r#"<?php
+eval('
+function side($tag) { echo "side ", $tag, "\n"; return 1; }
+class E { public static function f($x) {
+    try { forward_static_call("func_num_args", side(1)); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { forward_static_call("func_get_arg"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { forward_static_call_array("func_get_args", [side(2)]); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { call_user_func_array("forward_static_call", ["func_get_arg", 0, 1]); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { forward_static_call("\\\\func_num_args"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { forward_static_call(callback: "func_num_args"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+    try { forward_static_call_array(args: [], callback: "func_get_args"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+} }
+');
+E::f(5);
+"#,
+    );
+    assert_eq!(
+        out,
+        "side 1\nArgumentCountError: func_num_args() expects exactly 0 arguments, 1 given\n\
+         ArgumentCountError: func_get_arg() expects exactly 1 argument, 0 given\n\
+         side 2\nArgumentCountError: func_get_args() expects exactly 0 arguments, 1 given\n\
+         ArgumentCountError: func_get_arg() expects exactly 1 argument, 2 given\n\
+         Error: Cannot call func_num_args() dynamically\n\
+         Error: Cannot call func_num_args() dynamically\n\
+         Error: Cannot call func_get_args() dynamically\n"
+    );
+}
+
+/// Verifies eval's `forward_static_call*()` forwards a static method reached through an object
+/// against the object's runtime class, keeps an instance method's class, and throws the
+/// class-scope `Error` for a `func_*()` callback outside a class (PHP 8.6 output).
+#[test]
+fn test_eval_forward_static_call_object_callbacks_and_scope() {
+    let out = compile_and_run(
+        r#"<?php
+eval('
+class A { public static function who() { return static::class; } public function inst() { return static::class; } }
+class B extends A { public static function t($a) { echo forward_static_call([$a, "who"]), " ", forward_static_call_array([$a, "who"], []), " ", forward_static_call([$a, "inst"]), "\\n"; } }
+class C extends B {}
+function g() { try { forward_static_call("func_num_args"); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\\n"; } }
+');
+B::t(new A);
+C::t(new A);
+B::t(new C);
+g(1, 2);
+"#,
+    );
+    assert_eq!(
+        out,
+        "B B A\nC C A\nC C C\nError: Cannot call forward_static_call() when no class scope is active\n"
+    );
+}

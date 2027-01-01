@@ -47,8 +47,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that when the `switch` subject is a known constant (`$mode = 1`) the optimizer
@@ -90,8 +88,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that when both the `try` block and `catch` clause assign the same constant (`$base = 2`)
@@ -130,8 +126,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that when the `try` body cannot throw, the `catch` branch is unreachable,
@@ -171,6 +165,4 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }

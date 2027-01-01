@@ -64,13 +64,13 @@ const ENABLED_INI: &[&str] = &["opcache.enable=1", "opcache.enable_cli=1"];
 
 /// Creates an isolated temp dir unique across parallel test threads/processes, CANONICALIZED so
 /// the compiled manifest path matches what `realpath()` returns at runtime.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
     fs::create_dir_all(&dir).unwrap();
-    dir.canonicalize().unwrap()
+    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -134,7 +134,6 @@ fn default_matches_reference_php_for_all_three_shapes() {
         stdout, REFERENCE_STDOUT,
         "the no-flag default must match reference PHP exactly"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// With the flag, a FORCED invalidate of a manifest member throws and the program stops.
@@ -160,7 +159,6 @@ fn strict_flag_throws_only_on_the_forced_manifest_member() {
         stdout.starts_with("A:true\nB:true\nC:"),
         "shapes A and B must still return true; only the forced manifest member throws; got: {stdout:?}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The thrown `RuntimeException` carries a message naming the file and why it cannot be honored.
@@ -186,7 +184,6 @@ try {
 
     assert!(ok, "a caught throw must let the program finish, got:\n{stdout}");
     assert_eq!(stdout, "caught\nnames-flag\nexplains\nnames-file\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A DISABLED cache still short-circuits to `false` under the flag, never throwing.
@@ -222,5 +219,4 @@ echo var_export(opcache_invalidate(__FILE__, true), true), "\n";
 
     assert!(ok, "a disabled cache must not throw, got:\n{stdout}");
     assert_eq!(stdout, "false\n", "disabled cache returns false, as reference PHP does");
-    let _ = fs::remove_dir_all(&dir);
 }

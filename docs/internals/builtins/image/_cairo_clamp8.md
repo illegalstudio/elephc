@@ -7,7 +7,7 @@ description: "Compiler internals for _cairo_clamp8(): lowering path, type checks
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/elephc_image.rs)
 - **Lowering**: [`src/image_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/image_prelude.rs) (`_cairo_clamp8`)
 - **Function symbol**: `_cairo_clamp8()`
 

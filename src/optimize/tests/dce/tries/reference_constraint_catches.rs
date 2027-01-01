@@ -20,7 +20,7 @@ fn assert_reference_catches(source: &str) {
             program = match phase {
                 "prune" => optimizer.prune(program, HashSet::new()),
                 "normalize" => optimizer.normalize(program, HashSet::new()),
-                _ => optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new()),
+                _ => optimizer.eliminate_dead_code(program, HashSet::new(), HashSet::new(), HashSet::new()),
             };
             let mut checked = 0;
             for stmt in &program {

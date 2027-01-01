@@ -123,6 +123,5 @@ if (function_exists('mb_ereg_search_init')) {
             b"none:none:off:off:off:off:off:off:off:off:off:off".as_slice()
         });
         assert!(executed.stderr.is_empty(), "{}", String::from_utf8_lossy(&executed.stderr));
-        fs::remove_dir_all(dir).unwrap();
     }
 }

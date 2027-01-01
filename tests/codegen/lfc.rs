@@ -45,7 +45,6 @@ fn compile_lfc_project_and_run(
         String::from_utf8_lossy(&output.stderr)
     );
     let stdout = String::from_utf8(output.stdout).expect("program output should be UTF-8");
-    let _ = fs::remove_dir_all(dir);
     stdout
 }
 
@@ -123,7 +122,6 @@ fn compile_lfc_eval_project_and_run(
         &default_link_paths(),
         &[],
     );
-    let _ = fs::remove_dir_all(dir);
     stdout
 }
 
@@ -148,7 +146,6 @@ fn compile_lfc_project_error(
         .expect("elephc CLI should run");
     assert!(!compile.status.success(), "compilation should fail");
     let stderr = String::from_utf8_lossy(&compile.stderr).into_owned();
-    let _ = fs::remove_dir_all(dir);
     stderr
 }
 
@@ -180,7 +177,6 @@ fn lfc_check_mode_accepts_tagless_source() {
         String::from_utf8_lossy(&compile.stderr)
     );
     assert!(!entry.with_extension("").exists());
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies strict PHP and LFC retain distinct extension visibility in one include graph.

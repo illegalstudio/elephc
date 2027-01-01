@@ -148,7 +148,8 @@ def _check_backend_contracts(
         # functions, the 13 readline* functions, the Intl prelude, the 19 System V IPC
         # functions and the 123 PostgreSQL functions, all implemented by injected
         # preludes. The version prelude also declares `uniqid`, `get_debug_type` and the
-        # deprecated `socket_set_timeout`.
+        # deprecated `socket_set_timeout`, and the ini prelude `ini_alter`, the alias of the
+        # injected `ini_set()`.
         "prelude": 546 + 123 + 137 + 19,
         # Calls rewritten from their enclosing lexical function frame.
         "compiler-transform": 3,

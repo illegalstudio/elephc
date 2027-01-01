@@ -101,6 +101,8 @@ fn emit_gc_control_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the collector-active flag
     emitter.label("__rt_gc_status_protected");
     abi::emit_load_symbol_to_reg(emitter, "x0", "_gc_release_suppressed", 0);
+    emitter.instruction("cmp x0, #0");                                          // the word also carries deferred-release bits
+    emitter.instruction("cset x0, ne");                                         // report release protection as a canonical boolean
     emitter.instruction("ret");                                                 // return release-protection state
     emitter.label("__rt_gc_status_runs");
     abi::emit_load_symbol_to_reg(emitter, "x0", "_gc_runs", 0);
@@ -185,6 +187,9 @@ fn emit_gc_control_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return the collector-active flag
     emitter.label("__rt_gc_status_protected");
     abi::emit_load_symbol_to_reg(emitter, "rax", "_gc_release_suppressed", 0);
+    emitter.instruction("test rax, rax");                                       // the word also carries deferred-release bits
+    emitter.instruction("setne al");                                            // report release protection as a canonical boolean
+    emitter.instruction("movzx eax, al");                                       // widen the boolean into the integer result register
     emitter.instruction("ret");                                                 // return release-protection state
     emitter.label("__rt_gc_status_runs");
     abi::emit_load_symbol_to_reg(emitter, "rax", "_gc_runs", 0);

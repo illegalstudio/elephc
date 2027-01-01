@@ -11,6 +11,8 @@
 #include "config.h"
 #endif
 
+#include <sys/mman.h>
+
 #include "php.h"
 #include "php_ini.h"
 #include "ext/standard/info.h"
@@ -208,6 +210,35 @@ PHP_FUNCTION(demo_count)
         }
     }
     RETURN_LONG(found);
+}
+
+/* demo_shared_next(): int — the next value of a counter in memory MINIT maps shared, as APCu maps
+ * its cache: processes forked after MINIT count together, later starts count alone. */
+static int *demo_shared_counter = NULL;
+
+PHP_FUNCTION(demo_shared_next)
+{
+    ZEND_PARSE_PARAMETERS_NONE();
+    RETURN_LONG(__atomic_add_fetch(demo_shared_counter, 1, __ATOMIC_SEQ_CST));
+}
+
+/* demo_critical_section(callable $callback): int — calls $callback inside a critical section, as
+ * apcu_entry() does under its cache lock, then advances the shared counter before leaving it. */
+PHP_FUNCTION(demo_critical_section)
+{
+    zend_fcall_info fci;
+    zend_fcall_info_cache fcc;
+    zval result;
+    ZEND_PARSE_PARAMETERS_START(1, 1)
+        Z_PARAM_FUNC(fci, fcc)
+    ZEND_PARSE_PARAMETERS_END();
+    HANDLE_BLOCK_INTERRUPTIONS();
+    ZVAL_UNDEF(&result);
+    fci.retval = &result;
+    zend_call_function(&fci, &fcc);
+    zval_ptr_dtor(&result);
+    RETVAL_LONG(__atomic_add_fetch(demo_shared_counter, 100, __ATOMIC_SEQ_CST));
+    HANDLE_UNBLOCK_INTERRUPTIONS();
 }
 
 /* demo_throw_code(int $code): never — throws DemoException with $code, a
@@ -409,6 +440,10 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_demo_slice, 0, 1, IS_ARRAY, 0)
     ZEND_ARG_TYPE_INFO(0, items, IS_ARRAY, 0)
     ZEND_ARG_TYPE_INFO(0, offset, IS_LONG, 0)
     ZEND_ARG_TYPE_INFO(0, length, IS_LONG, 1)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_demo_critical_section, 0, 1, IS_LONG, 0)
+    ZEND_ARG_TYPE_INFO(0, callback, IS_CALLABLE, 0)
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_demo_apply, 0, 2, IS_ARRAY, 0)
@@ -709,6 +744,8 @@ static const zend_function_entry demo_functions[] = {
     PHP_FE(demo_twin, arginfo_demo_twin)
     PHP_FE(demo_argc, arginfo_demo_argc)
     PHP_FE(demo_throw_detail, arginfo_demo_throw_detail)
+    PHP_FE(demo_shared_next, arginfo_demo_calls)
+    PHP_FE(demo_critical_section, arginfo_demo_critical_section)
     PHP_FE_END
 };
 
@@ -722,6 +759,11 @@ static PHP_GINIT_FUNCTION(elephc_demo)
 
 PHP_MINIT_FUNCTION(elephc_demo)
 {
+    demo_shared_counter = mmap(NULL, sizeof(*demo_shared_counter), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    if (demo_shared_counter == MAP_FAILED) {
+        demo_shared_counter = NULL;
+        return FAILURE;
+    }
     REGISTER_INI_ENTRIES();
     REGISTER_LONG_CONSTANT("DEMO_ANSWER", 42, CONST_CS | CONST_PERSISTENT);
     REGISTER_STRING_CONSTANT("DEMO_NAME", "demo", CONST_CS | CONST_PERSISTENT);

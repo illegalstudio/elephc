@@ -137,6 +137,19 @@ pub(crate) fn emit_normalize_pointer_word_tag(
 /// carries it: there a tagged slot is `0`, since it owns no heap reference.
 pub(crate) const TAGGED_SCALAR_PROPERTY_TAG: u64 = 12;
 
+/// Value tag a class property descriptor carries for a null-only slot: an untyped property
+/// whose inferred storage type is still `Void` because no write in the program gives it a
+/// non-null value.
+///
+/// Such a slot holds the in-band [`NULL_SENTINEL`] in its low word and owns nothing. The
+/// descriptors used to describe it as an `int` (`_class_json_desc_*`, so `json_encode` printed
+/// the sentinel as `9223372036854775806`) or as a boxed Mixed cell (`_class_vd_desc_*` and
+/// friends, so `var_dump` dereferenced the sentinel and crashed). It is runtime tag 8, PHP null:
+/// every walker already renders that tag as `NULL` without reading the payload, and the
+/// unserialize hydrator ignores a value aimed at such a row because the slot has no storage
+/// for it. Reference slots keep their payload tag: their cell is not the null-only word.
+pub(crate) const NULL_ONLY_PROPERTY_TAG: u64 = 8;
+
 /// Accepted-tag mask bit that admits a `false` member's boxed tag-3 payload only when it is zero.
 ///
 /// `true` and `false` share runtime value tag 3, so a declared `false` (or `int|false`) member

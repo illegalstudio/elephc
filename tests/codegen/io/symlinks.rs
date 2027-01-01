@@ -15,7 +15,7 @@ use super::*;
 /// the link return the original file's contents.
 #[test]
 fn test_symlink_creates_link() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("orig.txt", "hi");
 $ok = symlink("orig.txt", "link.txt");
@@ -26,14 +26,13 @@ unlink("orig.txt");
 "#,
     );
     assert_eq!(out, "y|hi");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `link()` creates a hard link and that reads through the hard link
 /// return the original file's contents.
 #[test]
 fn test_link_creates_hard_link() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("orig.txt", "payload");
 $ok = link("orig.txt", "hard.txt");
@@ -44,14 +43,13 @@ unlink("orig.txt");
 "#,
     );
     assert_eq!(out, "y|payload");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `readlink()` returns the target path string for an existing
 /// symbolic link.
 #[test]
 fn test_readlink_returns_target_path() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("orig.txt", "data");
 symlink("orig.txt", "soft.txt");
@@ -62,28 +60,26 @@ unlink("orig.txt");
 "#,
     );
     assert_eq!(out, "orig.txt");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `readlink()` returns `false` (PHP `=== false` check) when the
 /// path does not exist or is not a symlink.
 #[test]
 fn test_readlink_missing_returns_false() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $res = readlink("/nonexistent/missing-link");
 echo $res === false ? "false" : "ok";
 "#,
     );
     assert_eq!(out, "false");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `linkinfo()` returns a positive (non-zero) device number for an
 /// existing symlink.
 #[test]
 fn test_linkinfo_returns_nonzero_dev_for_existing_link() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("orig.txt", "x");
 symlink("orig.txt", "soft.txt");
@@ -94,7 +90,6 @@ unlink("orig.txt");
 "#,
     );
     assert_eq!(out, "y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `linkinfo()` returns `-1` when the path does not exist.
@@ -127,7 +122,7 @@ echo function_exists('linkinfo') ? "y" : "n";
 /// `SYMLINK()` in uppercase still resolves to the `symlink` builtin.
 #[test]
 fn test_symlinks_case_insensitive_calls() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("orig.txt", "ok");
 SYMLINK("orig.txt", "link.txt");
@@ -137,14 +132,13 @@ unlink("orig.txt");
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that inside a namespace, `symlink` and `readlink` are reachable
 /// without a `use` statement via PHP's builtin namespace fallback.
 #[test]
 fn test_symlinks_namespace_fallback() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 namespace App;
 file_put_contents("orig.txt", "ns");
@@ -155,5 +149,4 @@ unlink("orig.txt");
 "#,
     );
     assert_eq!(out, "orig.txt");
-    let _ = fs::remove_dir_all(&dir);
 }

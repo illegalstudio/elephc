@@ -20,7 +20,8 @@ mod language_constructs;
 pub(crate) mod spl;
 
 pub(crate) use arg_type_checks::{
-    is_non_numeric_string_literal, reject_hooked_arg_type, reject_hooked_array_args_at_string_params,
+    is_non_numeric_string_literal, reject_hooked_arg_type, reject_numeric_param_literals,
+    reject_numeric_param_literals_at, reject_hooked_array_args_at_string_params,
 };
 
 use crate::errors::CompileError;
@@ -38,10 +39,11 @@ pub(crate) use catalog::{
 #[cfg(test)]
 pub(crate) use catalog::is_php_visible_builtin_function;
 pub(crate) use callables::{
-    array_element_type, array_filter_callback_arg_types, array_key_type,
+    array_element_type, array_filter_callback_arg_types, array_key_type, hash_view_of_exact_array,
     callback_supports_complex_descriptor_env, check_array_callback_builtin_call,
     check_array_walk_callback_builtin_call,
-    check_call_user_func, check_call_user_func_array, check_function_exists,
+    check_call_user_func, check_call_user_func_array, check_forward_static_call,
+    check_forward_static_call_array, check_function_exists,
     check_preg_replace_callback_first_class_call,
     contextual_callback_arg_positions,
     runtime_callable_array_type,
@@ -161,9 +163,16 @@ impl Checker {
         if catalog::strict_php_hidden_builtin(&builtin_key) {
             return Ok(None);
         }
+        // A compiler-only builtin named in PHP source is no builtin at all: fall through to
+        // the undefined-function diagnostic (`Checker::can_name_function_at`).
+        if span.is_from_source() && catalog::compiler_only_builtin(&builtin_key) {
+            return Ok(None);
+        }
         let is_lazy_construct = matches!(builtin_key.as_str(), "isset" | "unset");
         // CUF accepts named variadic entries, then checks them against the callback.
         // Its own callback parameter must still obey duplicate and ordering rules.
+        // `forward_static_call()` shares its callback handling but not this: php-src refuses
+        // its unknown named parameters, which the builtin planner reports.
         let forwards_callback_names = builtin_key == "call_user_func";
         let normalized_args;
         let mut builtin_arg_plan = None;
@@ -289,6 +298,14 @@ impl Checker {
                     continue;
                 }
                 if self.is_builtin_by_ref_argument_lvalue(arg) {
+                    if matches!(
+                        def.spec.semantics.lowering,
+                        crate::builtins::semantics::BuiltinLowering::Runtime(
+                            crate::ir::RuntimeCallTarget::Function(crate::ir::RuntimeFnId::ArrayUnshift)
+                        )
+                    ) {
+                        self.promote_array_property_reference_slot(arg, env, true)?;
+                    }
                     // A mixed reference can replace a guarded value and require a wider cell.
                     // Publish the same storage transition as an ordinary mixed-reference call.
                     if def.params.get(index).is_some_and(|(_, ty)| *ty == PhpType::Mixed)
@@ -307,6 +324,7 @@ impl Checker {
                         self.require_boxed_by_ref_storage(
                             &output, &actual, arg, env, can_widen_local, false,
                             &format!("Builtin '{}'", name),
+                            false,
                         )?;
                         self.record_boxed_reference_output(arg, &output, &actual, span, env, false)?;
                     }

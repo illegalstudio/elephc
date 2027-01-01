@@ -134,14 +134,26 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
     abi::emit_jump(ctx.emitter, &done);
     // string: move the payload ptr/len into the string-result regs, then coerce strictly.
     ctx.emitter.label(&l_string);
+    // A float-form string raises PHP's precision deprecation at the return's line, and a
+    // throwing handler must still release a marked owned temporary: link it for the
+    // conversion, then unbox it again because linking reloads the result registers.
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
+    ctx.alloc_site_line = None;
+    let protected = if owned { &inst.operands[..1] } else { &[] };
+    super::scalar_param_guard::emit_link_operand_owners(ctx, protected)?;
+    if owned {
+        ctx.load_value_to_result(input)?;
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    }
     let (string_ptr_reg, string_len_reg) = abi::string_result_regs(ctx.emitter);
     emit_move_reg(ctx, string_ptr_reg, lo_reg);
     emit_move_reg(ctx, string_len_reg, hi_reg);
     let string_invalid = ctx.next_label("ret_boundary_int_string_invalid");
     emit_string_result_to_int_checked(ctx, &string_invalid);
+    super::scalar_param_guard::emit_unlink_operand_owners(ctx, protected.len());
     abi::emit_jump(ctx.emitter, &done);
     ctx.emitter.label(&string_invalid);
-    abi::emit_release_temporary_stack(ctx.emitter, 16);
+    super::scalar_param_guard::emit_unlink_operand_owners(ctx, protected.len());
     // -- refusal: one shared tail names the value as PHP does (`array`, `null`, the object's
     // class, `Closure`, ...) and throws the TypeError --
     ctx.emitter.label(&l_refuse);

@@ -48,11 +48,13 @@ pub(super) fn lower_numeric_unary(
         _ if int_op == Op::INeg => {
             let zero = lower_int_literal(ctx, 0, expr);
             if let Some(result) = object_operators::lower_dynamic_object_negate(
-                ctx, zero, value, expr, |ctx| {
-                    let result = lower_mixed_numeric_binary(ctx, zero, value, MixedNumericOp::Sub, expr);
-                    release_binary_operand_temporary(ctx, value, expr.span);
-                    result
-                },
+                ctx, zero, value, expr, |ctx| object_operators::lower_with_borrowed_operands(
+                    ctx, zero, value, expr.span, |ctx, zero, value| {
+                        let result = lower_mixed_numeric_binary(ctx, zero, value, MixedNumericOp::Sub, expr);
+                        release_binary_operand_temporary(ctx, value, expr.span);
+                        result
+                    },
+                ),
             ) {
                 return result;
             }

@@ -19,7 +19,9 @@
 //!   trailing id keeps two functions with similar names from emitting the same label.
 
 use crate::codegen::callable_dispatch::{RuntimeCallableCase, RuntimeStaticMethodCallableCase};
-use crate::ir::{CoreBuiltinOp, Function, Immediate, Module, Op, RuntimeCallTarget, RuntimeFnId};
+use crate::ir::{
+    CoreBuiltinOp, Function, Immediate, Module, Op, ResourceCleanupKind, RuntimeCallTarget, RuntimeFnId,
+};
 use crate::types::{FunctionSig, PhpType};
 
 mod module_runtime;
@@ -31,6 +33,12 @@ pub(crate) struct GeneratedRuntimeFeatures {
     pub(crate) handler_state: bool,
     pub(crate) object_clone: bool,
     pub(crate) addcslashes: bool,
+    /// A generated wrapper (a callable, the eval bridge or the open runtime callable table)
+    /// calls `popen()`, whose boxed resource needs `__rt_mixed_free_deep`'s pipe arm.
+    pub(crate) popen_resource: bool,
+    /// A generated wrapper calls `opendir()` or `dir()`, whose boxed resource needs
+    /// `__rt_mixed_free_deep`'s directory arm.
+    pub(crate) directory_resource: bool,
 }
 
 /// Module-wide artifacts emitted once and reused by every function lowering context.
@@ -46,6 +54,8 @@ pub(crate) struct SharedCodegenState {
     pub(super) callable_argument_normalizer: bool,
     /// Descriptor invokers' coercive `int`/`float` parameter helpers have been emitted.
     pub(super) invoker_numeric_param_helpers: bool,
+    /// Descriptor invokers' shared scalar-argument refusal routine has been emitted.
+    pub(super) invoker_refuse_argument_helper: bool,
     generated_runtime_features: GeneratedRuntimeFeatures,
     /// Declared parameter contracts cached independently of emitted method bodies.
     pub(super) literal_methods: super::literal_method_index::LiteralMethodIndex,
@@ -250,6 +260,16 @@ impl SharedCodegenState {
                         target == Some(RuntimeFnId::CloneWith);
                     self.generated_runtime_features.addcslashes |=
                         target == Some(RuntimeFnId::Addcslashes);
+                    // The same cleanup arms `runtime_features` enables for a call in the module.
+                    match target.and_then(RuntimeFnId::resource_cleanup_kind) {
+                        Some(ResourceCleanupKind::PopenPipe) => {
+                            self.generated_runtime_features.popen_resource = true
+                        }
+                        Some(ResourceCleanupKind::Directory) => {
+                            self.generated_runtime_features.directory_resource = true
+                        }
+                        Some(ResourceCleanupKind::StreamFd) | None => {}
+                    }
                 }
                 Op::CoreBuiltin => {
                     let operation = match inst.immediate {

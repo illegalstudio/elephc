@@ -95,7 +95,7 @@ pub fn emit_unix_socket_server(emitter: &mut Emitter) {
     emitter.label("__rt_unix_socket_server_ok");
     emitter.instruction("ldr x0, [sp, #0]");                                    // return the listening descriptor
     emitter.instruction("add sp, sp, #160");                                    // release the frame
-    emitter.instruction("ret");                                                 // return the listening socket
+    emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
     emitter.label("__rt_unix_socket_server_fail_close");
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the socket descriptor
@@ -200,7 +200,8 @@ fn emit_unix_socket_server_linux_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_unix_socket_server_done_x86");
     emitter.instruction("mov rax, QWORD PTR [rsp + 0]");                        // return the bound descriptor
     emitter.instruction("add rsp, 168");                                        // release the frame
-    emitter.instruction("ret");                                                 // return the bound socket
+    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
+    emitter.instruction("jmp __rt_ra_retire_fd");                               // tail-call: retire stale per-fd state of the recycled fd, return rax
 
     emitter.label("__rt_unix_socket_server_fail_close_x86");
     emitter.instruction("mov rdi, QWORD PTR [rsp + 0]");                        // reload the socket descriptor

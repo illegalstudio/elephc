@@ -7,7 +7,7 @@ description: "Compiler internals for ini_restore(): lowering path, type checks, 
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/standard_system.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/standard_system.rs)
 - **Lowering**: [`src/version_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/version_prelude.rs) (`ini_restore`)
 - **Function symbol**: `ini_restore()`
 

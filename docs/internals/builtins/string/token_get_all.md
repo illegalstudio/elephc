@@ -7,8 +7,8 @@ description: "Compiler internals for token_get_all(): lowering path, type checks
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
-- **Lowering**: [`src/tokenizer_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/tokenizer_prelude.rs) (`token_get_all`)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/tokenizer.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/tokenizer.rs)
+- **Lowering**: [`src/tokenizer_prelude/build.rs`](https://github.com/illegalstudio/elephc/blob/main/src/tokenizer_prelude/build.rs) (`token_get_all`)
 - **Function symbol**: `token_get_all()`
 
 

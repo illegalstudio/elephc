@@ -1,5 +1,6 @@
 //! Purpose:
-//! Finds class metadata referenced by static property and static method EIR instructions.
+//! Finds class metadata referenced by static property, static method, and static method
+//! callable EIR instructions.
 //!
 //! Called from:
 //! - `super::classes::runtime_referenced_class_names()`.
@@ -146,7 +147,7 @@ pub(in crate::codegen) fn redeclared_late_static_property_classes(
     names
 }
 
-/// Returns class names encoded in static-method call immediates.
+/// Returns class names encoded in static-method call and static-method callable immediates.
 pub(in crate::codegen) fn referenced_static_method_class_names(module: &Module) -> HashSet<String> {
     let mut names = HashSet::new();
     for function in module
@@ -160,11 +161,16 @@ pub(in crate::codegen) fn referenced_static_method_class_names(module: &Module) 
         .chain(module.runtime_callable_invokers.iter())
     {
         for inst in &function.instructions {
-            if !matches!(inst.op, Op::StaticMethodCall) {
-                continue;
-            }
-            let Some(Immediate::Data(data)) = inst.immediate else {
-                continue;
+            // A static method callable (`[Class::class, 'm']`, `'Class::m'`, `Class::m(...)`)
+            // runs the method without a static call instruction; `static::class` inside it
+            // still reads the called class's name from the class metadata.
+            let data = match (inst.op, &inst.immediate) {
+                (Op::StaticMethodCall, Some(Immediate::Data(data))) => *data,
+                (
+                    Op::FirstClassCallableNew | Op::CallableValueNew | Op::CallableArrayNew,
+                    Some(Immediate::Data(data) | Immediate::ProfiledData { data, .. }),
+                ) => *data,
+                _ => continue,
             };
             let Some(label) = module.data.strings.get(data.as_raw() as usize) else {
                 continue;

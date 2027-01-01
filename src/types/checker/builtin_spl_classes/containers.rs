@@ -416,7 +416,35 @@ fn dll_debug_info_body() -> Vec<Stmt> {
 
 /// Builds the synthetic method body for dll unserialize.
 fn dll_unserialize_body() -> Vec<Stmt> {
+    let missing = |index: i64| {
+        not_expr(function_call("array_key_exists", vec![int_expr(index), var_expr("data")]))
+    };
     vec![
+        // PHP's `SplDoublyLinkedList::__unserialize()` requires `[int flags, array elements, array members]`.
+        if_stmt(
+            binary_expr(
+                binary_expr(missing(0), BinOp::Or, missing(1)),
+                BinOp::Or,
+                binary_expr(
+                    binary_expr(
+                        missing(2),
+                        BinOp::Or,
+                        not_expr(function_call("is_int", vec![array_access(var_expr("data"), int_expr(0))])),
+                    ),
+                    BinOp::Or,
+                    binary_expr(
+                        not_expr(function_call("is_array", vec![array_access(var_expr("data"), int_expr(1))])),
+                        BinOp::Or,
+                        not_expr(function_call("is_array", vec![array_access(var_expr("data"), int_expr(2))])),
+                    ),
+                ),
+            ),
+            vec![throw_stmt(new_object_expr(
+                "UnexpectedValueException",
+                vec![string_expr("Incomplete or ill-typed serialization data")],
+            ))],
+            None,
+        ),
         expr_stmt(method_call(
             this_expr(),
             "setIteratorMode",

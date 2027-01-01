@@ -1,16 +1,17 @@
 [package]
 name = "elephc-chopper"
-version = "0.1.0"
-edition = "2021"
-license = "MIT"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "Shared PHP scanning and parsing for elephc"
-publish = false
 
 [lib]
 crate-type = ["rlib"]
 
 [dependencies]
-elephc-builtin-contract = { path = "../elephc-builtin-contract" }
+elephc-builtin-contract = { workspace = true }
 stacker = "0.1"
 
 [dev-dependencies]

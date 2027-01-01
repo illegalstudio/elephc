@@ -113,6 +113,9 @@ fn lower_on_compiler_stack(
     }
     let _closure_param_hints =
         crate::ir_lower::closure_param_hints::install(&check_result.closure_param_hints);
+    let _keyed_variadic_closures = crate::ir_lower::keyed_variadic_closures::install(
+        &check_result.keyed_variadic_closures,
+    );
     let _closure_defaults = crate::ir_lower::initializer_reads::install(check_result);
     // A program that runs dynamic `eval()` code can define constants after schema creation.
     // Declared initializers must ask the eval runtime for those names instead of reading native
@@ -123,6 +126,7 @@ fn lower_on_compiler_stack(
     );
     let mut module = Module::new(target);
     module.program_global_write_names = crate::global_decls::collect_global_write_names(program);
+    module.checker_hydrates_objects = check_result.program_names_unserialize;
     module.source_path = source_path.map(crate::source::canonical_source_path);
     // Codegen may run on another thread than parsing, so freeze the span-to-file table here.
     // Paths are canonicalized exactly like `_script_source_file` and `__FILE__`: the CLI may
@@ -152,6 +156,7 @@ fn lower_on_compiler_stack(
     );
     // A completed source function's refusal is definitive. Avoid lowering the prelude's
     // class catalog when an unsupported native reference already rejects the program.
+    super::diagnostics::discharge(&module);
     if let Some(error) = super::diagnostics::take_first() {
         return Err(LoweringError::Unsupported(error));
     }
@@ -173,6 +178,7 @@ fn lower_on_compiler_stack(
     // Source bodies have finished their speculative lowering and rollback. A definitive
     // refusal cannot be repaired by the synthetic eval/reflection helpers below, so report
     // it before materializing the opaque-eval builtin catalog for a rejected program.
+    super::diagnostics::discharge(&module);
     if let Some(error) = super::diagnostics::take_first() {
         return Err(LoweringError::Unsupported(error));
     }
@@ -186,6 +192,7 @@ fn lower_on_compiler_stack(
     lower_dynamic_constructor_thunks(&mut module, check_result, &constants, &fiber_return_sigs);
     function::lower_optional_interface_adapters(&mut module);
     function::lower_narrowed_vtable_adapters(&mut module);
+    function::lower_destructor_discard_adapters(&mut module);
     function::lower_object_comparison_dispatch(&mut module);
     function::lower_user_wrapper_context_dispatch(&mut module);
     include_lowered_runtime_features(&mut module);
@@ -244,10 +251,16 @@ fn lower_on_compiler_stack(
     include_lowered_runtime_features(&mut module);
     super::boxed_array_appends::normalize_module(&mut module);
     super::closure_scopes::specialize_module(&mut module);
+    // The resolvers bind the callback in the scope of each `assert()` caller, closures rebound
+    // to a class included, and lower `is_callable()` and the callable builders they need.
+    include_lowered_runtime_features(&mut module);
+    super::assert_resolvers::lower(&mut module, check_result, &constants, &fiber_return_sigs);
+    include_lowered_runtime_features(&mut module);
     super::effect_refinement::refine_module(&mut module);
     reserve_eval_subclass_property_storage(&mut module);
     // A refused shape is reported before validation: the placeholder EIR those sites emit
     // keeps the module well formed, but the program must not reach codegen regardless.
+    super::diagnostics::discharge(&module);
     if let Some(error) = super::diagnostics::take_first() {
         return Err(LoweringError::Unsupported(error));
     }

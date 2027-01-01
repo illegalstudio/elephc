@@ -9,6 +9,7 @@
 //! - Generated EIR backend assembly through `__elephc_eval_method_call`.
 //! - Generated runtime assembly through `__elephc_eval_string_context`.
 //! - Generated runtime assembly through `__elephc_eval_sprintf_numeric_warning`.
+//! - Generated runtime assembly through `__elephc_eval_object_is_enum`.
 //! - Generated EIR backend assembly through `__elephc_eval_static_method_call`.
 //!
 //! Key details:
@@ -201,6 +202,32 @@ pub unsafe extern "C" fn __elephc_eval_sprintf_numeric_warning(
         eval_sprintf_numeric_warning_inner(ctx, object, is_float)
     })
     .unwrap_or_else(|_| EvalStatus::RuntimeFatal.code())
+}
+
+/// Reports whether an object payload is an enum case declared through `eval()`.
+///
+/// Returns 1 for an eval enum case and 0 otherwise, including for unregistered objects.
+///
+/// # Safety
+/// `object` must be null or a live object payload; it is only used as an identity key.
+#[cfg(not(test))]
+#[no_mangle]
+pub unsafe extern "C" fn __elephc_eval_object_is_enum(object: *mut RuntimeCell) -> u64 {
+    std::panic::catch_unwind(|| unsafe {
+        let identity = object as u64;
+        let Some(context) = crate::ffi::dynamic_destructors::dynamic_object_owner_context(identity)
+            .and_then(|context| context.as_ref())
+        else {
+            return 0;
+        };
+        if context.abi_version() != ABI_VERSION {
+            return 0;
+        }
+        context
+            .dynamic_object_class_name(identity)
+            .is_some_and(|name| context.has_enum(&name)) as u64
+    })
+    .unwrap_or(0)
 }
 
 /// Calls a static method on a class previously declared through `eval()`.

@@ -63,14 +63,18 @@ const READLINE_EXIT_HOOK: &str = "elephc_readline_exit_hook";
 /// (`emit_chained_exit_hooks`).
 const CHAINED_EXIT_HOOKS: &str = "__rt_exit_hooks";
 
+/// The `--web` bridge's process-exit routine: it removes the request's spooled upload
+/// files, because `exit()` ends the process without returning to the bridge.
+const WEB_EXIT_HOOK: &str = "elephc_web_exit_hook";
+
 /// Emits `__rt_exit_hooks`: every hook in order (the hosted extensions' shutdown, the
-/// readline terminal restore, then the APM flush), each told the exit status the exit
-/// sequence passes in the first argument register. That register's caller-saved, so the
-/// status is kept in a callee-saved one, itself saved and restored: exit sequences stash
-/// the code they exit with there.
+/// readline terminal restore, the APM flush, then the `--web` upload cleanup), each told
+/// the exit status the exit sequence passes in the first argument register. That
+/// register's caller-saved, so the status is kept in a callee-saved one, itself saved and
+/// restored: exit sequences stash the code they exit with there.
 fn emit_chained_exit_hooks(emitter: &mut Emitter, hooks: &[String]) {
     emitter.blank();
-    emitter.comment("--- runtime: exit_hooks (hosted extensions, readline, then the apm flush) ---");
+    emitter.comment("--- runtime: exit_hooks (hosted extensions, readline, apm flush, then web cleanup) ---");
     emitter.label_global(CHAINED_EXIT_HOOKS);
     match emitter.target.arch {
         Arch::AArch64 => {
@@ -107,6 +111,28 @@ pub(super) const HOSTED_REQUEST_SHUTDOWN: &str = "elephc_php_ext_request_shutdow
 /// The hosted-extension engine's request startup (RINIT), called at the start of every `--web`
 /// request once the reset is done.
 pub(super) const HOSTED_REQUEST_STARTUP: &str = "elephc_php_ext_request_startup";
+
+/// The hosted-extension engine's module startup (MINIT), called by the `--web` process entry for
+/// each extension the program uses, before the server forks.
+pub(super) const HOSTED_MODULE_START: &str = "elephc_php_ext_start_module";
+
+/// The engine's answer to an execution timeout: whether an extension holds a lock it must release
+/// first. The `--web` process entry hands it to the bridge's `WEB_SET_TIMEOUT_HOOK` and to the
+/// runtime's `TIME_LIMIT_DEFER_HOOK`.
+pub(super) const HOSTED_DEFER_TIMEOUT: &str = "elephc_php_ext_defer_timeout";
+/// The web bridge's entry that installs `HOSTED_DEFER_TIMEOUT`.
+pub(super) const WEB_SET_TIMEOUT_HOOK: &str = "elephc_web_set_timeout_hook";
+
+/// Returns the accessor symbols of the hosted extensions the program still calls after pruning,
+/// in declaration (name) order.
+pub(super) fn hosted_module_accessors(module: &Module) -> Vec<&str> {
+    module
+        .extern_decls
+        .iter()
+        .map(|decl| decl.name.trim_start_matches('\\'))
+        .filter(|name| name.starts_with(crate::php_ext::build::MODULE_ACCESSOR_PREFIX))
+        .collect()
+}
 
 /// Returns whether the program calls into a hosted PHP extension: reachability keeps an
 /// `elephc_php_ext_*` engine extern only when a call that reaches the engine survives. The
@@ -218,6 +244,12 @@ pub(super) fn emit_module(
             let symbol = emitter.target.extern_symbol("elephc_probe_build_key");
             data.add_named_symbol(symbol, &key);
         }
+    }
+    // `exit()` in a `--web` handler ends the process without returning to the bridge, so the
+    // bridge's own exit routine runs through the same hook: it deletes the request's spooled
+    // upload files, after the hooks above have had their say.
+    if emit == Emit::Executable && web {
+        exit_hooks.push(emitter.target.extern_symbol(WEB_EXIT_HOOK));
     }
     emitter.exit_hook = match exit_hooks.len() {
         0 => None,
@@ -669,7 +701,12 @@ fn emit_generator_function(
     let guard_name = crate::names::generator_parameter_guard_name(&function.name);
     let guard_symbol = module.closures.iter().find(|helper| helper.name == guard_name)
         .map(|helper| function_symbol(&helper.name));
-    emit_generator_constructor(emitter, entry_label, &callback_label, &param_types, guard_symbol.as_deref());
+    // The validator of a closure's scalar variadic returns the converted collector.
+    let converted = function.closure_variadic_element.as_ref()
+        .and_then(|_| function.params.iter().position(|param| param.variadic));
+    emit_generator_constructor(
+        emitter, entry_label, &callback_label, &param_types, guard_symbol.as_deref(), converted,
+    );
     emit_endfn_marker(emitter, &function.name);
     emit_generator_body(
         module,
@@ -755,13 +792,15 @@ fn gen_arg_frame_size(n: usize) -> usize {
 /// the Generator class id and `callback_label` as the coroutine entry wrapper),
 /// boxes each caller-visible parameter into the generator's `start_args` slots
 /// (so the values survive until the body lazily starts, owned by the generator),
-/// then returns the object.
+/// then returns the object. `converted` is the parameter whose value `parameter_guard` returns
+/// as an owned Mixed cell, which the generator takes over instead of boxing the argument.
 fn emit_generator_constructor(
     emitter: &mut Emitter,
     entry_label: &str,
     callback_label: &str,
     param_types: &[PhpType],
     parameter_guard: Option<&str>,
+    converted: Option<usize>,
 ) {
     use crate::codegen::runtime::{FIBER_START_ARGS_OFFSET, FIBER_START_ARG_COUNT_OFFSET};
     let target = emitter.target;
@@ -799,6 +838,9 @@ fn emit_generator_constructor(
 
     if let Some(guard) = parameter_guard {
         emit_generator_argument_call(emitter, guard, param_types);
+        if let Some(idx) = converted {
+            abi::store_at_offset(emitter, gen_reg, gen_param_slot(idx)); // replace the argument with the owned converted cell
+        }
     }
 
     // -- allocate the Generator coroutine object --
@@ -824,6 +866,7 @@ fn emit_generator_constructor(
         let slot = gen_param_slot(idx);
         let store_off = FIBER_START_ARGS_OFFSET as usize + idx * 8;
         match gen_param_kind(ty) {
+            _ if converted == Some(idx) => abi::load_at_offset(emitter, gen_reg, slot),
             GenParamKind::Mixed => {
                 abi::load_at_offset(emitter, gen_reg, slot);
                 match target.arch {
@@ -1195,6 +1238,9 @@ fn emit_main_function(
             frame::emit_main_epilogue(&mut ctx);
         }
     }
+    if web {
+        frame::emit_web_exit_landing(&mut ctx);
+    }
     emit_endfn_marker(ctx.emitter, function.display_name());
     if web {
         frame::emit_web_entry_stub(&mut ctx, web_isolation)?;
@@ -1564,9 +1610,11 @@ fn emit_blocks(ctx: &mut FunctionContext<'_>) -> Result<()> {
 
 /// Emits one EIR basic block.
 fn emit_block(ctx: &mut FunctionContext<'_>, block: &BasicBlock) -> Result<()> {
-    ctx.emitter.comment(&format!("@block name={}", block.name));
+    ctx.emitter.marker(&format!("@block name={}", block.name));
     let block_label = ctx.block_label_for_id(block.id)?;
     ctx.emitter.label(&block_label);
+    // A block is entered from several predecessors: no published allocation site survives into it.
+    ctx.alloc_site_line = None;
     for inst_id in &block.instructions {
         emit_instruction_source_marker(ctx, *inst_id)?;
         lower_inst::lower_instruction(ctx, *inst_id).map_err(|error| {
@@ -1606,7 +1654,7 @@ pub(super) fn emit_instruction_source_marker(ctx: &mut FunctionContext<'_>, inst
         if let Some(origin) = inst.origin {
             let _ = write!(marker, " origin={}", origin.name());
         }
-        ctx.emitter.comment(&marker);
+        ctx.emitter.marker(&marker);
     }
     Ok(())
 }
@@ -1620,13 +1668,13 @@ fn emit_fn_marker(emitter: &mut Emitter, name: &str, symbol: &str, synthetic: bo
     if synthetic {
         marker.push_str(" synthetic=1");
     }
-    emitter.comment(&marker);
+    emitter.marker(&marker);
 }
 
 /// Emits the source-map marker closing the function region opened by
 /// `emit_fn_marker()`.
 fn emit_endfn_marker(emitter: &mut Emitter, name: &str) {
-    emitter.comment(&format!("@endfn name={}", name));
+    emitter.marker(&format!("@endfn name={}", name));
 }
 
 /// Reports which type-argument candidates lower to identical bodies.
@@ -1669,7 +1717,9 @@ pub(crate) fn foldable_body_groups(module: &Module, regalloc_linear: bool) -> Ve
         let stateful = function.locals.iter().any(|slot| {
             matches!(
                 slot.kind,
-                crate::ir::LocalKind::StaticLocal | crate::ir::LocalKind::GlobalAlias
+                crate::ir::LocalKind::StaticLocal
+                    | crate::ir::LocalKind::StaticLocalCell
+                    | crate::ir::LocalKind::GlobalAlias
             )
         });
         !stateful

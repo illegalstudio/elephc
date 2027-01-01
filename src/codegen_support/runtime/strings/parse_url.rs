@@ -119,6 +119,7 @@ fn emit_parse_url_throw_component_aarch64(emitter: &mut Emitter) {
     emitter.instruction("stp x10, x11, [x0, #8]");                              // install message pointer and byte length
     emitter.instruction("str xzr, [x0, #24]");                                  // exception code defaults to zero
     emitter.instruction("str xzr, [x0, #40]");                                  // previous exception defaults to null
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "x0");
     abi::emit_symbol_address(emitter, "x9", "_exc_value");
     emitter.instruction("str x0, [x9]");                                        // publish the active ValueError for the unwinder
     emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore the caller frame before unwinding
@@ -158,6 +159,7 @@ fn emit_parse_url_throw_component_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rax + 16], r10");                       // install diagnostic message byte length
     emitter.instruction("mov QWORD PTR [rax + 24], 0");                         // exception code defaults to zero
     emitter.instruction("mov QWORD PTR [rax + 40], 0");                         // previous exception defaults to null
+    crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(emitter, "rax");
     abi::emit_store_reg_to_symbol(emitter, "rax", "_exc_value", 0);
     emitter.instruction("mov rsp, rbp");                                        // release the helper frame before unwinding
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer

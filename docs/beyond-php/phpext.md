@@ -37,7 +37,8 @@ with PHP 8.5 NTS or ZTS. iOS and cross-SDK builds are rejected.
 
 Install the development SDK belonging to the PHP that will load the extension.
 `ELEPHC_PHPEXT_PHP_CONFIG` selects its `php-config`; the default is `php-config`
-on PATH. When `php-config --php-binary` returns `NONE`, set
+on PATH. A Rust program compiling through the library passes it with
+`CompileOptions::php_config` instead. When `php-config --php-binary` returns `NONE`, set
 `ELEPHC_PHPEXT_PHP_BINARY` to the matching executable. `CC` selects the native C
 compiler and flags. Flags are parsed without shell evaluation.
 

@@ -171,7 +171,8 @@ var_dump(["a" => null] == ["b" => null]);               // false — different k
 **Objects.** Two objects are loosely equal when they are the same instance, or
 when they share a class and every property compares loosely. `===` keeps meaning
 instance identity. Enum cases are singletons, so they compare by identity in both
-forms.
+forms, and a case is never loosely equal to a number: a case backed by `1`
+compared with `== 1` is `false`, without the object conversion warning.
 
 ```php
 <?php
@@ -184,10 +185,11 @@ $b->x = 2;
 var_dump($a == $b);   // false
 ```
 
-Known divergence: PHP raises `Fatal error: Nesting level too deep - recursive
-dependency?` when `==` meets a cyclic array/object graph. elephc's comparison
-walker stops at a fixed nesting depth and reports "not equal" instead of failing,
-so a cyclic comparison terminates normally rather than aborting the program.
+Like PHP, `==` over a cyclic object graph throws `Error: Nesting level too deep -
+recursive dependency?`, and a `==` or `===` that nests deeper than the native
+stack allows throws `Error: Maximum call stack size reached during comparison`.
+Both are ordinary catchable errors. Arrays nested a few thousand levels deep
+compare normally.
 
 `===` and `!==` perform PHP-compatible deep structural comparison for indexed,
 associative, nested, and heterogeneous arrays. Keys, values, value types, and

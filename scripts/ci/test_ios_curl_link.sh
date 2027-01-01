@@ -92,17 +92,22 @@ echo "==> cross-building the Rust curl bridge for $RUST_TARGET"
 if [[ ${ELEPHC_CI_PREBUILT_IOS_BRIDGES:-0} == 1 ]]; then
     test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_curl.a"
     test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_phar.a"
+    test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_crypto.a"
     test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_tls.a"
     test -s "$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_mbstring.a"
 else
-    (cd "$PROJECT_DIR" && cargo build -p elephc-curl -p elephc-phar -p elephc-tls -p elephc-mbstring --target "$RUST_TARGET")
+    (cd "$PROJECT_DIR" && cargo build -p elephc-curl -p elephc-phar -p elephc-tls -p elephc-mbstring -p elephc-crypto --target "$RUST_TARGET")
 fi
 BRIDGE_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_curl.a"
 PHAR_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_phar.a"
+# The program can call builtins by a run-time name, so it carries the callable wrapper of
+# crypt(), which references `elephc_crypto`; the compiler's own link plan names that bridge.
+CRYPTO_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_crypto.a"
 TLS_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_tls.a"
 MBSTRING_ARCHIVE="$PROJECT_DIR/target/$RUST_TARGET/debug/libelephc_mbstring.a"
 test -s "$BRIDGE_ARCHIVE"
 test -s "$PHAR_ARCHIVE"
+test -s "$CRYPTO_ARCHIVE"
 test -s "$TLS_ARCHIVE"
 test -s "$MBSTRING_ARCHIVE"
 
@@ -169,6 +174,7 @@ xcrun --sdk "$APPLE_SDK" clang \
   "$WORK_DIR/libmain.a" \
   "-Wl,-force_load,$BRIDGE_ARCHIVE" \
   "$PHAR_ARCHIVE" \
+  "$CRYPTO_ARCHIVE" \
   "$TLS_ARCHIVE" \
   "$MBSTRING_ARCHIVE" \
   "$CURL_ARCHIVE" \

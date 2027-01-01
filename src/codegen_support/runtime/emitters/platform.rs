@@ -25,12 +25,14 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     // Preserve host status handling and shared mbstring MIME metadata for header operations.
     io::emit_http_response_code(emitter, features.web);
     io::emit_header(emitter, features.web, mbstring);
+    io::emit_flush(emitter, features.web, mbstring);
     io::emit_cstr(emitter);
     io::emit_disk_space(emitter);
     io::emit_fopen(emitter, features.user_stream_wrapper);
     io::emit_simplexml_wrapper_failure(emitter);
     io::emit_fileinfo_streams(emitter);
     io::emit_fgets(emitter);
+    io::emit_read_ahead(emitter);
     io::emit_feof(emitter);
     io::emit_stream_isatty(emitter);
     io::emit_stream_select(emitter);
@@ -52,6 +54,15 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_format_sockaddr_unix(emitter);
     io::emit_data_stream(emitter);
     io::emit_apply_stream_filter(emitter);
+    io::emit_stream_decode_buffer(emitter);
+    io::emit_stream_inflate(emitter);
+    io::emit_stream_bunzip(emitter);
+    io::emit_stream_url_contents(emitter);
+    io::emit_stream_inner_sources(emitter);
+    io::emit_include_open(emitter);
+    io::emit_include_read(emitter);
+    io::emit_url_password(emitter);
+    io::emit_stream_php_filter(emitter);
     io::emit_ftp(emitter);
     io::emit_http(emitter);
     io::emit_https(emitter);
@@ -75,6 +86,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_readdir(emitter);
     io::emit_closedir(emitter);
     io::emit_rewinddir(emitter);
+    io::emit_directory_object(emitter);
     io::emit_stream_get_meta_data(emitter, features.user_stream_wrapper);
     if features.user_stream_wrapper {
         io::emit_zip_register_stream_meta(emitter);
@@ -89,10 +101,10 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_servent_load(emitter);
     io::emit_getservbyname(emitter);
     io::emit_getservbyport(emitter);
-    io::emit_stream_copy_to_stream(emitter);
     io::emit_stream_context_set_option_4(emitter);
     io::emit_get_string_context_option(emitter);
     io::emit_get_int_context_option(emitter);
+    io::emit_get_bool_context_option(emitter);
     io::emit_apply_socket_client_opts(emitter);
     io::emit_apply_socket_server_opts(emitter);
     io::emit_socket_backlog(emitter);
@@ -101,6 +113,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_http_build_request(emitter);
     io::emit_fread(emitter);
     io::emit_fwrite(emitter);
+    io::emit_stream_write_notice(emitter);
     io::emit_wrapper_unbox_int(emitter);
     io::emit_stream_close_mode(emitter);
     io::emit_user_wrapper_fclose(emitter);
@@ -139,7 +152,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stream_filter_attach_user(emitter);
     io::emit_apply_user_stream_filter(emitter);
     io::emit_user_filter_brigade_invoke(emitter);
-    io::emit_user_filter_release_fd(emitter);
+    io::emit_user_filter_release_fd(emitter, features.popen_resource);
     io::emit_var_dump_array_int(emitter);
     io::emit_var_dump_array_str(emitter);
     io::emit_var_dump_array_bool(emitter);
@@ -169,6 +182,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_var_dump_emit_bool_line(emitter);
     io::emit_var_dump_emit_float_line(emitter);
     io::emit_var_dump_emit_null_line(emitter);
+    io::emit_debug_zval_helpers(emitter);
     io::emit_print_r_spaces(emitter);
     io::emit_print_r_open(emitter);
     io::emit_print_r_close(emitter);
@@ -184,6 +198,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     // __rt_pr_write, and the process-exit paths reference them unconditionally.
     io::emit_var_dump_write(emitter);
     io::emit_ob_start(emitter);
+    io::emit_ob_handler_fatal(emitter);
     io::emit_ob_append(emitter);
     io::emit_ob_contents(emitter);
     io::emit_ob_queries(emitter);
@@ -216,6 +231,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_fd_write(emitter);
     io::emit_phar_write(emitter);
     io::emit_phar_read(emitter);
+    io::emit_fopen_php_url(emitter);
     io::emit_file_get_contents_url(emitter, features.user_stream_wrapper);
     if features.user_stream_wrapper {
         io::emit_file_get_contents_wrapper(emitter);

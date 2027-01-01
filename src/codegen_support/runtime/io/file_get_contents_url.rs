@@ -33,6 +33,7 @@ pub fn emit_file_get_contents_url(emitter: &mut Emitter, user_stream_wrapper: bo
     emitter.blank();
     emitter.comment("--- runtime: file_get_contents_maybe_url ---");
     emitter.label_global("__rt_file_get_contents_maybe_url");
+    super::stream_url_contents::emit_fgc_url_hook(emitter);
 
     // -- recognize http:// --
     emitter.instruction("cmp x2, #7");                                          // URL long enough for "http://"?
@@ -572,6 +573,7 @@ fn emit_file_get_contents_url_linux_x86_64(emitter: &mut Emitter, user_stream_wr
     emitter.blank();
     emitter.comment("--- runtime: file_get_contents_maybe_url ---");
     emitter.label_global("__rt_file_get_contents_maybe_url");
+    super::stream_url_contents::emit_fgc_url_hook(emitter);
 
     emitter.instruction("cmp rdx, 7");                                          // URL long enough for "http://"?
     emitter.instruction("jl __rt_fgc_url_check_https_x86");                     // too short for http: try the next URL scheme

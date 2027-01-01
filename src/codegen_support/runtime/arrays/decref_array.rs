@@ -66,7 +66,7 @@ pub fn emit_decref_array(emitter: &mut Emitter) {
 
     // -- refcount reached zero: deep free the array --
     emitter.label("__rt_decref_array_free");
-    emitter.instruction("b __rt_array_free_deep");                              // tail-call to deep free array + elements
+    super::deferred_free::emit_release_or_defer(emitter, "__rt_array_free_deep");
 
     emitter.label("__rt_decref_array_skip");
     emitter.instruction("ret");                                                 // return to caller
@@ -108,7 +108,7 @@ fn emit_decref_array_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_gc_note_candidate");                          // non-zero refcount stays alive until an explicit GC safe point
 
     emitter.label("__rt_decref_array_free");
-    emitter.instruction("jmp __rt_array_free_deep");                            // tail-call into the indexed-array deep-free helper so nested heap-backed elements are released too
+    super::deferred_free::emit_release_or_defer(emitter, "__rt_array_free_deep");
     emitter.label("__rt_decref_array_skip");
     emitter.instruction("ret");                                                 // return to the caller after the optional x86_64 array refcount update
 }

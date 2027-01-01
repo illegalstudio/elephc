@@ -16,6 +16,9 @@ pub mod engine;
 pub mod runtime;
 pub mod scalars;
 pub mod values;
+// Shared with the compiler's SDK probe, which reads it from the same file: it lives outside
+// this crate so the published compiler crate carries it.
+#[path = "../../../../shared/zend/value_layout.rs"]
 mod value_layout;
 
 pub use c_side::*;

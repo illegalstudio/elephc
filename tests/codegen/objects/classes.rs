@@ -190,6 +190,39 @@ NULL\n"
     );
 }
 
+/// A call that breaks visibility on a receiver whose class the optimizer knows exactly
+/// (`new C`) throws its `Error` into the enclosing `catch`. The optimizer used
+/// to summarize only the method body, find nothing to throw, and drop the handler, so the
+/// `Error` escaped as uncaught. Calls from the declaring class still run the method.
+#[test]
+fn test_inaccessible_method_on_known_receiver_is_caught() {
+    let out = compile_and_run(
+        r#"<?php
+class VisibilityBox {
+    private function hidden(): string { return "hidden"; }
+    protected function guarded(): string { return "guarded"; }
+    public function selfCall(): string { return (new VisibilityBox)->hidden(); }
+}
+class VisibilityOther {
+    public function poke(): string {
+        try { return (new VisibilityBox)->hidden(); } catch (Error $error) { return $error->getMessage(); }
+    }
+}
+try { echo (new VisibilityBox)->hidden(); } catch (Error $error) { echo $error->getMessage(), "\n"; }
+try { echo (new VisibilityBox)->guarded(); } catch (Error $error) { echo $error->getMessage(), "\n"; }
+echo (new VisibilityOther)->poke(), "\n";
+echo (new VisibilityBox)->selfCall(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "Call to private method VisibilityBox::hidden() from global scope\n\
+Call to protected method VisibilityBox::guarded() from global scope\n\
+Call to private method VisibilityBox::hidden() from scope VisibilityOther\n\
+hidden\n"
+    );
+}
+
 /// `$object->staticMethod()` binds `static` to the object's runtime class and dispatches
 /// an override declared by a subclass, even when the receiver is a base-typed parameter.
 #[test]
@@ -1463,23 +1496,33 @@ var_dump(Grade::A == Grade::A, Grade::A == Grade::B);
     );
 }
 
-/// Verifies a cyclic object graph does not make `==` recurse until the stack dies.
+/// Verifies a cyclic object graph makes `==` raise PHP's catchable nesting `Error` instead
+/// of recursing until the stack dies or answering "not equal".
 ///
-/// PHP raises `Nesting level too deep - recursive dependency?`; elephc's walker caps
-/// its depth and reports "not equal" instead (documented in `docs/php/classes.md`).
-/// The regression this pins is that the program terminates normally.
+/// Expected output is real `php` 8.5 output. An instance still equals itself without any
+/// property walk, and the comparison is usable again after the error.
 #[test]
-fn test_object_loose_equality_survives_recursive_dependency() {
+fn test_object_loose_equality_reports_recursive_dependency() {
     let out = compile_and_run(
         r#"<?php
 class Node { public ?Node $self = null; public int $v = 1; }
 $a = new Node(); $a->self = $a;
 $b = new Node(); $b->self = $b;
-var_dump($a == $b);
+var_dump($a == $a);
+try {
+    var_dump($a == $b);
+} catch (Error $e) {
+    echo get_class($e), ": ", $e->getMessage(), "\n";
+}
+$c = new Node(); $d = new Node();
+var_dump($c == $d);
 echo "survived";
 "#,
     );
-    assert_eq!(out, "bool(false)\nsurvived");
+    assert_eq!(
+        out,
+        "bool(true)\nError: Nesting level too deep - recursive dependency?\nbool(true)\nsurvived"
+    );
 }
 
 

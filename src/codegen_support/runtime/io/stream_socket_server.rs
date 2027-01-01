@@ -216,7 +216,7 @@ pub fn emit_stream_socket_server(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #32]");                                   // return the listening descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #80");                                     // release the frame
-    emitter.instruction("ret");                                                 // return the listening socket
+    emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
     emitter.label("__rt_stream_socket_server_fail_close");
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the socket descriptor
@@ -409,7 +409,8 @@ fn emit_stream_socket_server_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the listening descriptor
     emitter.instruction("add rsp, 64");                                         // release the frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the listening socket
+    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
+    emitter.instruction("jmp __rt_ra_retire_fd");                               // tail-call: retire stale per-fd state of the recycled fd, return rax
 
     emitter.label("__rt_stream_socket_server_fail_close_x86");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the socket descriptor

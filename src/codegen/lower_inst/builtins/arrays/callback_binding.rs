@@ -67,7 +67,7 @@ pub(super) fn static_sort_callback_binding(
         {
             let visible_arg_types = visible_arg_types
                 .expect("instance sort callback target requires known argument types");
-            let label = emit_instance_method_callback_wrapper(ctx, &target, visible_arg_types);
+            let label = emit_instance_method_callback_wrapper(ctx, &target, visible_arg_types)?;
             return Ok(StaticSortCallbackBinding {
                 label,
                 env_source: Some(StaticCallbackEnvSource::Value(target.receiver)),
@@ -134,7 +134,11 @@ fn builtin_sort_callback_binding(
     ) || def.spec.semantics.runtime_functions
         == crate::builtins::semantics::BuiltinRuntimeFunctions::One(
             crate::ir::RuntimeFnId::CloneWith,
-        );
+        ) || matches!(
+        def.spec.semantics.runtime_functions,
+        crate::builtins::semantics::BuiltinRuntimeFunctions::One(target)
+            if target.callable_wrapper_reads_caller_strict_types()
+    );
     if takes_invocation_scope {
         return Ok(None);
     }

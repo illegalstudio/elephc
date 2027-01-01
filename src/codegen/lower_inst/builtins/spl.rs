@@ -889,11 +889,11 @@ fn emit_to_array_loaded_mixed(
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("cmp x0, #4");                              // is the Mixed payload an indexed array?
-            ctx.emitter.instruction(&format!("b.eq {}", payload_case));          // handle it as an array
+            ctx.emitter.instruction(&format!("b.eq {}", payload_case));         // handle it as an array
             ctx.emitter.instruction("cmp x0, #5");                              // an associative array?
-            ctx.emitter.instruction(&format!("b.eq {}", payload_case));          // handle it as an array
+            ctx.emitter.instruction(&format!("b.eq {}", payload_case));         // handle it as an array
             ctx.emitter.instruction("cmp x0, #6");                              // an object (possible Traversable)?
-            ctx.emitter.instruction(&format!("b.eq {}", payload_case));          // handle it as an object
+            ctx.emitter.instruction(&format!("b.eq {}", payload_case));         // handle it as an object
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("cmp rax, 4");                              // is the Mixed payload an indexed array?
@@ -910,8 +910,8 @@ fn emit_to_array_loaded_mixed(
     );
     ctx.emitter.label(&payload_case);
     match ctx.emitter.target.arch {
-        Arch::AArch64 => ctx.emitter.instruction("mov x0, x1"),                  // keep the unboxed heap payload
-        Arch::X86_64 => ctx.emitter.instruction("mov rax, rdi"),                 // keep the unboxed heap payload
+        Arch::AArch64 => ctx.emitter.instruction("mov x0, x1"),                 // keep the unboxed heap payload
+        Arch::X86_64 => ctx.emitter.instruction("mov rax, rdi"),                // keep the unboxed heap payload
     }
     emit_to_array_loaded_iterable(ctx, preserve_keys)
 }

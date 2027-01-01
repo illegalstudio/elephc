@@ -19,7 +19,7 @@ pub(super) fn emit_constructorless_abstract_refusals(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) {
-    if matches!(inst.immediate, Some(Immediate::Bool(true))) { return; }
+    if inst.is_native_factory_allocation() { return; }
     let mut classes = ctx.module.class_infos.iter()
         .filter(|(_, info)| info.is_abstract)
         .map(|(name, _)| (name.clone(), "abstract class"))

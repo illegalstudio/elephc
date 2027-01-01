@@ -88,6 +88,12 @@ expect_builtin_arity_error!(
 );
 
 expect_builtin_arity_error!(
+    test_error_posix_getpid_wrong_args,
+    "<?php posix_getpid(1);",
+    "posix_getpid() takes no arguments"
+);
+
+expect_builtin_arity_error!(
     test_error_posix_get_last_error_wrong_args,
     "<?php posix_get_last_error(1);",
     "posix_get_last_error() takes no arguments"
@@ -374,6 +380,15 @@ fn test_error_phpinfo_wrong_args() {
     expect_error(
         "<?php phpinfo(1, 2);",
         "phpinfo() expects at most 1 argument, 2 given",
+    );
+}
+
+/// Verifies `phpcredits()` uses PHP's `expects at most` wording with the received count.
+#[test]
+fn test_error_phpcredits_wrong_args() {
+    expect_error(
+        "<?php phpcredits(1, 2);",
+        "phpcredits() expects at most 1 argument, 2 given",
     );
 }
 
@@ -1111,3 +1126,23 @@ fn test_error_proc_open_pipes_must_be_variable() {
         "proc_open() parameter $pipes must be passed a variable",
     );
 }
+
+/// Verifies `getopt()` needs a plain variable for its write-only `$rest_index` output: an
+/// array element is not supported yet, and a literal is refused with PHP's wording.
+#[test]
+fn test_error_getopt_rest_index_must_be_variable() {
+    expect_error(
+        "<?php $all = []; getopt('a', [], $all[0]);",
+        "getopt() parameter $rest_index must be passed a variable",
+    );
+    expect_error(
+        "<?php getopt('a', rest_index: 1);",
+        "getopt(): Argument #3 ($rest_index) could not be passed by reference",
+    );
+}
+
+expect_builtin_arity_error!(
+    test_error_getopt_wrong_args,
+    "<?php getopt();",
+    "getopt() takes 1 to 3 arguments"
+);

@@ -61,9 +61,142 @@ pub(super) fn lower(
         RuntimeFnId::ErrorGetLast => Some({
             crate::codegen::lower_inst::builtins::system::lower_error_get_last(ctx, inst)
         }),
+        RuntimeFnId::Getopt => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt(ctx, inst)
+        }),
+        RuntimeFnId::GetoptRestIndex => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_rest_index(ctx, inst)
+        }),
+        RuntimeFnId::GetoptLongOptionsGuard => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_long_options_guard(ctx, inst)
+        }),
+        RuntimeFnId::GetoptTakeThrow => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_take_throw(ctx, inst)
+        }),
+        RuntimeFnId::GetoptTakeLongOptions => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_take_long_options(ctx, inst)
+        }),
+        RuntimeFnId::GetoptSettle => Some({
+            crate::codegen::lower_inst::builtins::getopt::lower_getopt_settle(ctx, inst)
+        }),
+        RuntimeFnId::GetCfgVar => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_get_cfg_var(ctx, inst)
+        }),
+        RuntimeFnId::GetIncludePath => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_get_include_path(ctx, inst)
+        }),
+        RuntimeFnId::IniParseQuantity => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_ini_parse_quantity(ctx, inst)
+        }),
+        RuntimeFnId::ParseIniFile => Some({
+            crate::codegen::lower_inst::builtins::parse_ini::lower_parse_ini_file(ctx, inst)
+        }),
+        RuntimeFnId::ParseIniString => Some({
+            crate::codegen::lower_inst::builtins::parse_ini::lower_parse_ini_string(ctx, inst)
+        }),
+        RuntimeFnId::PhpIniLoadedFile => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_php_ini_loaded_file(ctx, inst)
+        }),
+        RuntimeFnId::PhpIniScannedFiles => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_php_ini_scanned_files(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniSetIncludePath => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_ini_set_include_path(ctx, inst)
+        }),
+        RuntimeFnId::SetIncludePath => Some({
+            crate::codegen::lower_inst::builtins::ini_config::lower_set_include_path(ctx, inst)
+        }),
+        RuntimeFnId::SetTimeLimit => Some({
+            crate::codegen::lower_inst::builtins::time_limit::lower_set_time_limit(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniTimeLimitGet => Some({
+            crate::codegen::lower_inst::builtins::time_limit::lower_ini_time_limit_get(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniTimeLimitSet => Some({
+            crate::codegen::lower_inst::builtins::time_limit::lower_ini_time_limit_set(ctx, inst)
+        }),
+        RuntimeFnId::Assert => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_assert(ctx, inst)
+        }),
+        RuntimeFnId::AssertOptions => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_assert_options(ctx, inst)
+        }),
+        RuntimeFnId::ElephcAssertionsEnabled => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_assertions_enabled(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniAssertGet => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_ini_assert_get(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniAssertSet => Some({
+            crate::codegen::lower_inst::builtins::assert::lower_ini_assert_set(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniHighlightGet => Some({
+            crate::codegen::lower_inst::builtins::highlight::lower_ini_highlight_get(ctx, inst)
+        }),
+        RuntimeFnId::ElephcIniHighlightSet => Some({
+            crate::codegen::lower_inst::builtins::highlight::lower_ini_highlight_set(ctx, inst)
+        }),
+        RuntimeFnId::HighlightString => Some({
+            crate::codegen::lower_inst::builtins::highlight::lower_highlight(ctx, inst, crate::codegen_support::runtime::KIND_SOURCE)
+        }),
+        RuntimeFnId::HighlightFile => Some({
+            crate::codegen::lower_inst::builtins::highlight::lower_highlight(ctx, inst, crate::codegen_support::runtime::KIND_FILE)
+        }),
+        RuntimeFnId::ShowSource => Some({
+            crate::codegen::lower_inst::builtins::highlight::lower_highlight(ctx, inst, crate::codegen_support::runtime::KIND_SHOW)
+        }),
+        RuntimeFnId::PhpStripWhitespace => Some({
+            crate::codegen::lower_inst::builtins::highlight::lower_highlight(ctx, inst, crate::codegen_support::runtime::KIND_STRIP)
+        }),
+        RuntimeFnId::GetBrowser => Some(crate::codegen::lower_inst::builtins::get_browser::lower_get_browser(ctx, inst)),
         RuntimeFnId::Getmypid => Some({
             crate::codegen::lower_inst::builtins::system::lower_getmypid(ctx, inst)
         }),
+        RuntimeFnId::Getmyuid => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_script_identity(ctx, inst, "getmyuid", crate::codegen_support::runtime::SCRIPT_UID)
+        }),
+        RuntimeFnId::Getmygid => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_script_identity(ctx, inst, "getmygid", crate::codegen_support::runtime::SCRIPT_GID)
+        }),
+        RuntimeFnId::Getmyinode => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_script_identity(ctx, inst, "getmyinode", crate::codegen_support::runtime::SCRIPT_INODE)
+        }),
+        RuntimeFnId::Getlastmod => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_script_identity(ctx, inst, "getlastmod", crate::codegen_support::runtime::SCRIPT_MTIME)
+        }),
+        RuntimeFnId::GetCurrentUser => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_get_current_user(ctx, inst)
+        }),
+        RuntimeFnId::Getrusage => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_getrusage(ctx, inst)
+        }),
+        RuntimeFnId::SysGetloadavg => Some({
+            crate::codegen::lower_inst::builtins::process_info::lower_sys_getloadavg(ctx, inst)
+        }),
+        RuntimeFnId::NlLanginfo => Some({
+            crate::codegen::lower_inst::builtins::locale_info::lower_nl_langinfo(ctx, inst)
+        }),
+        RuntimeFnId::Localeconv => Some({
+            crate::codegen::lower_inst::builtins::locale_info::lower_localeconv(ctx, inst)
+        }),
+        RuntimeFnId::TimeNanosleep => Some({
+            crate::codegen::lower_inst::builtins::time_sleep::lower_time_nanosleep(ctx, inst)
+        }),
+        RuntimeFnId::TimeSleepUntil => Some({
+            crate::codegen::lower_inst::builtins::time_sleep::lower_time_sleep_until(ctx, inst)
+        }),
+        RuntimeFnId::Chroot => Some({
+            crate::codegen::lower_inst::builtins::process_title::lower_chroot(ctx, inst)
+        }),
+        RuntimeFnId::CliSetProcessTitle => Some({
+            crate::codegen::lower_inst::builtins::process_title::lower_cli_set_process_title(ctx, inst)
+        }),
+        RuntimeFnId::CliGetProcessTitle => Some({
+            crate::codegen::lower_inst::builtins::process_title::lower_cli_get_process_title(ctx, inst)
+        }),
+        RuntimeFnId::Openlog => Some(crate::codegen::lower_inst::builtins::syslog::lower_openlog(ctx, inst)),
+        RuntimeFnId::Syslog => Some(crate::codegen::lower_inst::builtins::syslog::lower_syslog(ctx, inst)),
+        RuntimeFnId::Closelog => Some(crate::codegen::lower_inst::builtins::syslog::lower_closelog(ctx, inst)),
         RuntimeFnId::Gmdate => Some({
             crate::codegen::lower_inst::builtins::system::lower_gmdate(ctx, inst)
         }),

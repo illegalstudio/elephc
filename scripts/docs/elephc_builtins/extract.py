@@ -537,6 +537,37 @@ def validate_presentation_overrides(repo: Path, entries: list[dict]) -> None:
 # Orchestration
 # ---------------------------------------------------------------------------
 
+# The shared contracts that have no dedicated ``catalog_<name>.rs`` module live in one file
+# per PHP extension under ``catalog_data/``, mounted by this aggregator. The tables below
+# name the aggregator; ``contract_catalog_file`` narrows it to the file that declares a
+# given contract, so a page links straight to the signature it documents.
+CATALOG_DATA_MODULE = "crates/elephc-builtin-contract/src/catalog_data.rs"
+CATALOG_DATA_DIR = "crates/elephc-builtin-contract/src/catalog_data"
+
+
+def contract_catalog_file(repo: Path, read, sig_file: str, canonical: str) -> str:
+    """Return the catalog file declaring ``canonical`` when ``sig_file`` is the aggregator.
+
+    Any other ``sig_file`` is already a single file and is returned unchanged. Exactly one
+    ``catalog_data/*.rs`` file must declare the contract: none means the name moved to a
+    dedicated catalog module and the caller's table is stale, several would make the link
+    ambiguous. Both raise instead of publishing a page that points at the wrong file.
+    """
+    if sig_file != CATALOG_DATA_MODULE:
+        return sig_file
+    needle = f'BuiltinId::from_canonical_name("{canonical}")'
+    homes = [
+        path for path in sorted((repo / CATALOG_DATA_DIR).glob("*.rs")) if needle in read(path)
+    ]
+    if len(homes) != 1:
+        found = [str(path.relative_to(repo)) for path in homes]
+        raise ValueError(
+            f"expected exactly one {CATALOG_DATA_DIR}/*.rs file declaring {canonical!r}, "
+            f"found {found}"
+        )
+    return str(homes[0].relative_to(repo))
+
+
 # Which injected prelude declares a ``prelude``-routed contract, keyed by the contract's
 # own area. Each value is (source file under src/, human name used in the page note,
 # contract module the signature lives in). The contract crate keeps the curl surface in a
@@ -554,13 +585,13 @@ def validate_presentation_overrides(repo: Path, entries: list[dict]) -> None:
 # by exactly one of them.
 
 PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
-    "sysvmsg": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
-    "sysvsem": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
-    "sysvshm": ("sysv_prelude/surface.php", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "sysvmsg": ("sysv_prelude/build.rs", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "sysvsem": ("sysv_prelude/build.rs", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
+    "sysvshm": ("sysv_prelude/build.rs", "System V IPC", "crates/elephc-builtin-contract/src/catalog_sysv.rs"),
     "io": ("fileinfo_prelude/build.rs", "fileinfo", "crates/elephc-builtin-contract/src/catalog_surfaces.rs"),
-    "tokenizer": ("tokenizer_prelude.rs", "tokenizer", "crates/elephc-builtin-contract/src/catalog_data.rs"),
+    "tokenizer": ("tokenizer_prelude/build.rs", "tokenizer", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "curl": (
-        "curl_prelude.rs",
+        "curl_prelude/build.rs",
         "curl",
         "crates/elephc-builtin-contract/src/catalog_curl.rs",
     ),
@@ -577,8 +608,9 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "hash",
         "crates/elephc-builtin-contract/src/catalog_surfaces.rs",
     ),
-    # Prelude-provided contracts seeded from the built prelude declarations live in
-    # catalog_data.rs; each area maps to the prelude (or preludes) declaring it.
+    # Prelude-provided contracts seeded from the built prelude declarations live under
+    # catalog_data/ (resolved per contract by ``contract_catalog_file``); each area maps
+    # to the prelude (or preludes) declaring it.
     "image": ("image_prelude.rs", "image", "crates/elephc-builtin-contract/src/catalog_data.rs"),
     "web": (
         ("web_prelude/build.rs", "shared_ini_prelude.rs"),
@@ -587,8 +619,8 @@ PRELUDE_SOURCES: dict[str, tuple[str | tuple[str, ...], str, str]] = {
     ),
     "pgsql": (
         (
-            "pgsql_prelude/advanced_async.php", "pgsql_prelude/advanced_copy.php",
-            "pgsql_prelude/advanced_lob.php", "pgsql_prelude/fetch_object.php",
+            "pgsql_prelude/advanced_async.rs", "pgsql_prelude/advanced_copy.rs",
+            "pgsql_prelude/advanced_lob.rs", "pgsql_prelude/fetch_object.rs",
             "pgsql_prelude/build.rs", "pgsql_prelude/relational.rs",
             "pgsql_prelude/relational_dml.rs", "pgsql_prelude/metadata.rs",
         ),
@@ -716,11 +748,6 @@ PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
         "locale",
         "crates/elephc-builtin-contract/src/catalog_locale.rs",
     ),
-    "nl_langinfo": (
-        "locale_prelude.rs",
-        "locale",
-        "crates/elephc-builtin-contract/src/catalog_locale.rs",
-    ),
     # `md5_file` and `sha1_file` are `Area::Io` (ext/standard) but are declared by the
     # hash prelude, next to the functions they share their file reading with.
     "md5_file": (
@@ -737,21 +764,14 @@ PRELUDE_SOURCE_BY_NAME: dict[str, tuple[str | tuple[str, ...], str, str]] = {
 
 
 def find_prelude_declaration(source: str, canonical: str):
-    """Locate where an injected prelude declares ``canonical``, in either prelude form.
+    """Locate where an injected prelude declares ``canonical``.
 
-    A prelude declares a PHP function in ONE OF TWO WAYS, and the generated page has to
-    link to whichever one this prelude actually uses:
+    Every prelude is built in Rust: ``function("hash_copy")`` opens the ``synthetic_class``
+    builder chain of a PHP function.
 
-    * BUILT IN RUST — ``function("hash_copy")`` opening a ``synthetic_class`` builder
-      chain. This is every stdlib prelude now, and it is why matching only the PHP form
-      silently produced a line-1 anchor for all four ``hash_*`` pages.
-    * PHP SOURCE TEXT — ``function hash_copy(...)`` at the start of a line inside the
-      prelude's embedded source. ``curl_prelude.rs`` is the last one shaped this way
-      (see its injector for why, and the ROADMAP entry for the conversion).
-
-    Both patterns reject a longer identifier ending in the name, so
+    The patterns reject a longer identifier ending in the name, so
     ``__elephc_curl_easy_body`` cannot answer for ``curl_easy_body``. Returns the match, or
-    ``None`` when neither form declares it — which the caller turns into a loud failure
+    ``None`` when nothing declares it — which the caller turns into a loud failure
     rather than an anchor pointing at an unrelated place in the file.
     """
     built = re.search(
@@ -761,15 +781,9 @@ def find_prelude_declaration(source: str, canonical: str):
         return built
     # Intl lists one `IntlFunction { name: "...", ... }` spec per procedural
     # function; the injector turns each spec into a synthetic PHP declaration.
-    intl = re.search(
+    return re.search(
         rf"(?<![A-Za-z0-9_])IntlFunction\s*\{{\s*name:\s*\"{re.escape(canonical)}\"",
         source,
-    )
-    if intl is not None:
-        return intl
-    # A PHP-source prelude can also expose a libc function through an `extern` declaration.
-    return re.search(
-        rf"^(?:extern\s+)?function\s+{re.escape(canonical)}\s*\(", source, re.MULTILINE
     )
 
 
@@ -809,8 +823,9 @@ def resolve_non_registry_lowering(
     if aot_support.get("kind") == "none":
         # Unbound contracts may live outside the older exceptional-surface catalog.
         needle = re.compile(rf'"{re.escape(canonical)}"')
-        homes = [path for path in (repo / "crates/elephc-builtin-contract/src").glob("catalog*.rs")
-                 if needle.search(read(path))]
+        contract_src = repo / "crates/elephc-builtin-contract/src"
+        candidates = [*contract_src.glob("catalog*.rs"), *(repo / CATALOG_DATA_DIR).glob("*.rs")]
+        homes = [path for path in sorted(candidates) if needle.search(read(path))]
         if len(homes) != 1:
             raise ValueError(f"expected one neutral source for {canonical}, found {homes}")
         contract_file = str(homes[0].relative_to(repo))
@@ -835,7 +850,7 @@ def resolve_non_registry_lowering(
                 f"comment) — falling back to another area's prelude would publish a page "
                 f"pointing at the wrong file with the wrong prose."
             ) from None
-        lowering.sig_file = sig_file
+        lowering.sig_file = contract_catalog_file(repo, read, sig_file, canonical)
         sources = (source,) if isinstance(source, str) else source
         prelude, match = None, None
         codegen_function = canonical

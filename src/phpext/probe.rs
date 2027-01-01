@@ -8,7 +8,7 @@
 //! - Reuses elephc-zend's neutral layout contract, without importing its engine or constants.
 //! - C expressions are evaluated against the selected host headers.
 
-#[path = "../../crates/elephc-zend/src/abi/value_layout.rs"]
+#[path = "../../shared/zend/value_layout.rs"]
 mod value_layout;
 
 /// Lists C layout expressions from the allocator-independent elephc-zend value contract.

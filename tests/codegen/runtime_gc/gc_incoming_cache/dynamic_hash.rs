@@ -47,7 +47,7 @@ fn test_gc_incoming_cache_dynamic_hash_external_owner() {
         let dir = make_cli_test_dir("gc_cache_dynamic_hash");
         let php = dir.join("main.php");
         fs::write(&php, SOURCE).unwrap();
-        let compile = elephc_cli_command(&dir).args([mode, "--heap-debug", "--emit-asm"])
+        let compile = elephc_cli_command(&dir).args([mode, "--heap-debug", "--emit-asm", "--source-map"])
             .arg(&php).output().unwrap();
         assert!(compile.status.success(), "{}", String::from_utf8_lossy(&compile.stderr));
         let user = fs::read_to_string(dir.join("main.s")).unwrap();
@@ -67,7 +67,6 @@ fn test_gc_incoming_cache_dynamic_hash_external_owner() {
         let oracle = std::env::var_os("ELEPHC_PHP_CHECK").map(|_| {
             Command::new("php").arg("-n").arg(&php).output().unwrap()
         });
-        fs::remove_dir_all(&dir).unwrap();
         assert!(output.success, "{mode}: {}\n{}", output.stdout, output.stderr);
         assert_eq!(output.stdout, "0:1", "{mode}: {}", output.stderr);
         assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{mode}: {}", output.stderr);

@@ -258,6 +258,164 @@ pub(crate) fn lower_var_dump(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
     store_if_result(ctx, inst)
 }
 
+/// Lowers `debug_zval_dump(value, ...values)`: PHP 8.5's var_dump-like dump with each
+/// string, array, object and resource's reference count.
+///
+/// Integers, floats, booleans and null carry no count, so they reuse the inline var_dump
+/// emitters. Every other operand goes through `__rt_var_dump_value`, the renderer nested
+/// values reach too, with `_vd_zval` set so its string line, container and object headers
+/// and resource line add the annotations (`crate::codegen_support::runtime::io::debug_zval`).
+/// The counts are elephc's own heap owner counts, which can differ from PHP's.
+pub(crate) fn lower_debug_zval_dump(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    if inst.operands.is_empty() {
+        return Err(CodegenIrError::unsupported(
+            "debug_zval_dump() requires at least 1 argument",
+        ));
+    }
+    for (index, operand) in inst.operands.iter().enumerate() {
+        ctx.emitter.blank();
+        ctx.emitter.comment(&format!("debug_zval_dump() argument {}", index + 1));
+        let ty = loaded_php_semantic_type(ctx, *operand)?;
+        match &ty {
+            PhpType::Int => emit_var_dump_int(ctx)?,
+            PhpType::TaggedScalar => emit_var_dump_tagged_scalar(ctx)?,
+            PhpType::Float => emit_var_dump_float(ctx)?,
+            PhpType::Bool => emit_var_dump_bool(ctx)?,
+            PhpType::Void | PhpType::Never => emit_var_dump_null(ctx),
+            PhpType::Str => emit_debug_zval_string(ctx),
+            PhpType::Array(_) => emit_debug_zval_container(ctx, Some(4)),
+            PhpType::AssocArray { .. } => emit_debug_zval_container(ctx, Some(5)),
+            PhpType::Iterable => emit_debug_zval_container(ctx, None),
+            PhpType::Object(_) => emit_debug_zval_container(ctx, Some(6)),
+            PhpType::Callable => emit_debug_zval_render(ctx, 10),
+            PhpType::Mixed | PhpType::Union(_) => emit_debug_zval_render(ctx, 7),
+            PhpType::Resource(_) => emit_debug_zval_render(ctx, 9),
+            other => {
+                return Err(CodegenIrError::unsupported(format!(
+                    "debug_zval_dump for PHP type {:?}",
+                    other
+                )))
+            }
+        }
+    }
+    store_if_result(ctx, inst)
+}
+
+/// Renders a string through the shared renderer, or `NULL` for the in-band
+/// missing-string marker a missed typed array read leaves.
+fn emit_debug_zval_string(ctx: &mut FunctionContext<'_>) {
+    let (ptr_reg, _) = abi::string_result_regs(ctx.emitter);
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    let null_label = ctx.next_label("debug_zval_null_string");
+    let done_label = ctx.next_label("debug_zval_string_done");
+    abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::sentinels::NULL_SENTINEL);
+    ctx.emitter
+        .instruction(&format!("cmp {}, {}", ptr_reg, scratch));               // is this the in-band missing-string marker?
+    abi::emit_branch_if_equal_wide(ctx.emitter, &null_label);                   // missing typed array entries dump as NULL
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x0, #1");                              // runtime value tag 1 = string (x1/x2 already hold ptr/len)
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rsi, rax");                            // string pointer → the renderer's low payload word
+            ctx.emitter.instruction("mov edi, 1");                              // runtime value tag 1 = string
+        }
+    }
+    emit_debug_zval_call(ctx);
+    ctx.emit_branch(&done_label);
+    ctx.emitter.label(&null_label);
+    emit_var_dump_null(ctx);
+    ctx.emitter.label(&done_label);
+}
+
+/// Renders an array, hash or object pointer, or `NULL` for a null container.
+///
+/// `tag` is the renderer tag; `None` (an `iterable`) picks 4 or 5 from the block's heap kind.
+fn emit_debug_zval_container(ctx: &mut FunctionContext<'_>, tag: Option<u8>) {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    let scratch_reg = abi::secondary_scratch_reg(ctx.emitter);
+    let null_label = ctx.next_label("debug_zval_null_container");
+    let done_label = ctx.next_label("debug_zval_container_done");
+    crate::codegen::sentinels::emit_branch_if_null_container(
+        ctx.emitter,
+        result_reg,
+        scratch_reg,
+        &null_label,
+    );
+    match (ctx.emitter.target.arch, tag) {
+        (Arch::AArch64, Some(tag)) => {
+            ctx.emitter.instruction("mov x1, x0");                              // container pointer → the renderer's low payload word
+            ctx.emitter.instruction(&format!("mov x0, #{}", tag));              // runtime value tag of this container
+        }
+        (Arch::AArch64, None) => {
+            ctx.emitter.instruction("mov x1, x0");                              // container pointer → the renderer's low payload word
+            ctx.emitter.instruction("ldrb w9, [x0, #-8]");                      // heap kind: 2 indexed array, 3 hash
+            ctx.emitter.instruction("cmp w9, #3");                              // is the iterable a hash?
+            ctx.emitter.instruction("mov x9, #4");                              // runtime value tag 4 = indexed array
+            ctx.emitter.instruction("mov x10, #5");                             // runtime value tag 5 = hash
+            ctx.emitter.instruction("csel x0, x10, x9, eq");                    // pick the walker the block's layout needs
+        }
+        (Arch::X86_64, Some(tag)) => {
+            ctx.emitter.instruction("mov rsi, rax");                            // container pointer → the renderer's low payload word
+            ctx.emitter.instruction(&format!("mov edi, {}", tag));              // runtime value tag of this container
+        }
+        (Arch::X86_64, None) => {
+            ctx.emitter.instruction("mov rsi, rax");                            // container pointer → the renderer's low payload word
+            ctx.emitter.instruction("mov edi, 4");                              // runtime value tag 4 = indexed array
+            ctx.emitter.instruction("mov ecx, 5");                              // runtime value tag 5 = hash
+            ctx.emitter.instruction("cmp BYTE PTR [rax - 8], 3");               // heap kind: 2 indexed array, 3 hash
+            ctx.emitter.instruction("cmove edi, ecx");                          // pick the walker the block's layout needs
+        }
+    }
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => ctx.emitter.instruction("mov x2, #0"),                 // containers carry no high payload word
+        Arch::X86_64 => ctx.emitter.instruction("xor edx, edx"),                // containers carry no high payload word
+    }
+    emit_debug_zval_call(ctx);
+    ctx.emit_branch(&done_label);
+    ctx.emitter.label(&null_label);
+    emit_var_dump_null(ctx);
+    ctx.emitter.label(&done_label);
+}
+
+/// Renders the one-word value in the int result register (a callable descriptor, a
+/// boxed Mixed cell or a resource payload) with the given renderer tag.
+fn emit_debug_zval_render(ctx: &mut FunctionContext<'_>, tag: u8) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("mov x1, x0");                              // value word → the renderer's low payload word
+            ctx.emitter.instruction("mov x2, #0");                              // no high payload word (resource subtype 0 = stream)
+            ctx.emitter.instruction(&format!("mov x0, #{}", tag));              // runtime value tag of this operand
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("mov rsi, rax");                            // value word → the renderer's low payload word
+            ctx.emitter.instruction("xor edx, edx");                            // no high payload word (resource subtype 0 = stream)
+            ctx.emitter.instruction(&format!("mov edi, {}", tag));              // runtime value tag of this operand
+        }
+    }
+    emit_debug_zval_call(ctx);
+}
+
+/// Calls `__rt_var_dump_value` at column 0 with debug_zval_dump()'s annotations on.
+///
+/// Entry state: the renderer's tag/low/high arguments are loaded. The caller's `_vd_zval`
+/// is put back afterwards: 0 at top level, so a later var_dump() prints plain output, and
+/// the enclosing dump's mode when this call runs inside user code that a dump reached.
+fn emit_debug_zval_call(ctx: &mut FunctionContext<'_>) {
+    let scratch = match ctx.emitter.target.arch {
+        Arch::AArch64 => "x9",
+        Arch::X86_64 => "r10",
+    };
+    abi::emit_store_zero_to_symbol(ctx.emitter, "_vd_indent", 0);
+    abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_vd_zval", 0);
+    abi::emit_push_reg(ctx.emitter, scratch);
+    abi::emit_load_int_immediate(ctx.emitter, scratch, 1);
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_vd_zval", 0);
+    abi::emit_call_label(ctx.emitter, "__rt_var_dump_value");
+    abi::emit_pop_reg(ctx.emitter, scratch);
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_vd_zval", 0);
+}
+
 /// Loads a value and returns the PHP type needed for user-visible debug output.
 fn loaded_php_semantic_type(
     ctx: &mut FunctionContext<'_>,

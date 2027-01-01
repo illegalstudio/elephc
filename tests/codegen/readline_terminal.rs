@@ -196,7 +196,7 @@ impl Screen {
 
 /// A compiled fixture in its own directory, removed on drop.
 struct Program {
-    dir: PathBuf,
+    dir: crate::support::TestDir,
     binary: PathBuf,
 }
 
@@ -216,13 +216,6 @@ impl Program {
         );
         let binary = dir.join("main");
         Self { dir, binary }
-    }
-}
-
-impl Drop for Program {
-    /// Removes the fixture directory.
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

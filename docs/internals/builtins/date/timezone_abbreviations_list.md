@@ -7,7 +7,7 @@ description: "Compiler internals for timezone_abbreviations_list(): lowering pat
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/date.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/date.rs)
 - **Lowering**: [`src/tz_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/tz_prelude.rs) (`timezone_abbreviations_list`)
 - **Function symbol**: `timezone_abbreviations_list()`
 

@@ -1101,3 +1101,95 @@ var_dump($c instanceof Collator);
     );
     assert_eq!(out, "bool(true)\n");
 }
+
+/// PHP code outside the class hierarchy cannot write or read an Intl wrapper's ICU handle.
+///
+/// The handle indexes a process-global bridge registry, so a public slot let any caller (or a
+/// forged `unserialize()` payload) bind an object to another formatter. The slot is `protected`
+/// now; the diagnostic comes from the checker, so no ICU archive is needed to observe it.
+#[test]
+fn test_intl_handle_slot_is_not_reachable_from_php_code() {
+    for source in [
+        "<?php $f = new NumberFormatter('en_US', NumberFormatter::DECIMAL); $f->__elephc_handle = 1;",
+        "<?php $c = new Collator('en_US'); echo $c->__elephc_handle;",
+        "<?php $z = IntlTimeZone::createDefault(); $z->__elephc_handle = 7;",
+    ] {
+        // The checker refuses the program, and this harness reports a checker error as a panic.
+        let panic = std::panic::catch_unwind(|| compile_source_expect_backend_error(source))
+            .expect_err("the program must not compile");
+        let message = panic
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| panic.downcast_ref::<&str>().map(|text| text.to_string()))
+            .unwrap_or_default();
+        assert!(
+            message.contains("Cannot access protected property: ") && message.contains("::__elephc_handle"),
+            "{source}: {message}"
+        );
+    }
+}
+
+/// The handle accessors and sibling-class reads the prelude relies on still type-check and lower
+/// to assembly once the slot is protected (a compile-only check: no ICU archive is linked).
+#[test]
+fn test_intl_prelude_still_compiles_with_a_protected_handle() {
+    let dir = std::env::temp_dir().join(format!("elephc_intl_protected_handle_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let source = r#"<?php
+$cal = IntlCalendar::createInstance('UTC', 'en_US');
+$fmt = new IntlDateFormatter('en_US', IntlDateFormatter::SHORT, IntlDateFormatter::SHORT, 'UTC', $cal);
+$tz = IntlTimeZone::createTimeZone('UTC');
+$conv = new UConverter('UTF-8', 'UTF-8');
+$num = new NumberFormatter('en_US', NumberFormatter::DECIMAL);
+$col = new Collator('en_US');
+$it = IntlBreakIterator::createWordInstance('en_US');
+$f2 = clone $num;
+echo $fmt->format(0), $num->format(1.5), $col->compare('a', 'b'), intltz_get_id($tz), $it->first();
+"#;
+    let (user_asm, _runtime_asm, _requirements) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(user_asm.contains("__elephc_handle_value"), "the accessor must be emitted");
+}
+
+/// Verifies a bundle behind a `mixed` parameter keeps its own silent read on `??`, while a
+/// user `ArrayAccess` object there is still asked `offsetExists` first.
+#[test]
+fn test_review_resource_bundle_mixed_coalesce_keeps_silent_read() {
+    if skip_without_intl("test_review_resource_bundle_mixed_coalesce_keeps_silent_read") {
+        return;
+    }
+    let out = compile_and_run(
+        r#"<?php
+class Box implements ArrayAccess {
+    public function offsetExists(mixed $o): bool { echo "exists "; return false; }
+    public function offsetGet(mixed $o): mixed { throw new Exception("get"); }
+    public function offsetSet(mixed $o, mixed $v): void {}
+    public function offsetUnset(mixed $o): void {}
+}
+function read(mixed $o): mixed { return $o["missing"] ?? "default"; }
+echo read(new ResourceBundle("en_US", null)), "|", read(new Box()), "|", read(["missing" => 1]), "\n";
+"#,
+    );
+    assert_eq!(out, "default|exists default|1\n");
+}
+
+/// ICU reads the constructor's pattern only for the two pattern styles; every other style
+/// ignores it, as php-src's `unum_open()` call does.
+#[test]
+fn test_number_formatter_ignores_the_pattern_of_other_styles() {
+    if skip_without_intl("test_number_formatter_ignores_the_pattern_of_other_styles") { return; }
+    let out = compile_and_run(
+        r#"<?php
+$a = new NumberFormatter("en_US", NumberFormatter::DECIMAL, "000.00");
+echo $a->format(12.5), "|";
+$b = new NumberFormatter("en_US", NumberFormatter::CURRENCY, "000.00");
+echo $b->format(12.5), "|";
+$c = numfmt_create("en_US", NumberFormatter::DECIMAL, "000.00");
+echo numfmt_format($c, 12.5), "|";
+$d = new NumberFormatter("en_US", NumberFormatter::PATTERN_DECIMAL, "000.00");
+echo $d->format(12.5), "\n";
+"#,
+    );
+    assert_eq!(out, "12.5|$12.50|12.5|012.50\n");
+}

@@ -135,7 +135,7 @@ fn emit_validate_signal_number(ctx: &mut FunctionContext<'_>) {
 }
 
 /// Installs bridge function pointers into fixed runtime slots without coupling the runtime cache.
-fn emit_initialize_signal_bridge_slots(ctx: &mut FunctionContext<'_>) {
+pub(crate) fn emit_initialize_signal_bridge_slots(ctx: &mut FunctionContext<'_>) {
     let (signal_symbol, next_symbol, begin_symbol, end_symbol) = match ctx.emitter.target.platform {
         Platform::MacOS => (
             "_elephc_pcntl_signal",

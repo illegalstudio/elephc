@@ -163,6 +163,7 @@ OBSERVE:
 MANAGE:
   native <COMMAND>        Native dependency management
   extension <COMMAND>     Hosted PHP extension management
+  bridges <COMMAND>       Fetch, locate and prune bridge bundles
   capabilities            List the optional capabilities this binary can link
   doctor                  Diagnose the toolchain and nearest project manifest
   init [PATH]             Write an elephc.toml template (`--force` to overwrite)
@@ -452,6 +453,18 @@ pub(crate) struct CliConfig {
     /// from mbstring directives and effective core encoding defaults. General INI routing
     /// remains separate; unknown keys are retained without becoming compiler errors.
     pub(crate) ini_overrides: Vec<(String, String)>,
+    /// Where bridge archives are looked for. The command line always discovers them; the
+    /// library API chooses from its options.
+    pub(crate) bridge_locator: crate::linker::BridgeLocator,
+    /// The runtime-object cache directory, replacing `ELEPHC_RUNTIME_CACHE_DIR` and the user
+    /// cache. Only the library API sets it.
+    pub(crate) runtime_cache_dir: Option<std::path::PathBuf>,
+    /// The managed native-package cache root, replacing `ELEPHC_NATIVE_CACHE` and the user
+    /// cache. Only the library API sets it.
+    pub(crate) native_cache_dir: Option<std::path::PathBuf>,
+    /// The `php-config` of a PHP extension build, replacing `ELEPHC_PHPEXT_PHP_CONFIG` and
+    /// `PATH`. Only the library API sets it.
+    pub(crate) php_config: Option<std::path::PathBuf>,
 }
 
 /// One `elephc run` invocation: a build configuration plus the launched program's arguments.
@@ -486,6 +499,8 @@ pub(crate) enum Command {
     Test(crate::test_command::TestCommand),
     /// One `elephc doctor` toolchain/project report.
     Doctor,
+    /// One validated `elephc bridges` bundle command.
+    Bridges(crate::bundles::command::BridgesCommand),
     /// One `elephc init` manifest write.
     Init(InitCommand),
 }
@@ -597,6 +612,17 @@ pub(crate) fn parse_args(args: &[String]) -> Command {
             config,
             program_args,
         });
+    }
+    if args.get(1).map(String::as_str) == Some("bridges") {
+        use crate::bundles::command::{parse_bridges_args, BridgesParseOutcome, BRIDGES_HELP};
+        return match parse_bridges_args(&args[2..]) {
+            Ok(BridgesParseOutcome::Command(command)) => Command::Bridges(command),
+            Ok(BridgesParseOutcome::Help) => print_help_for("bridges", &args[2..]),
+            Err(error) => {
+                eprint!("{error}\n\n{BRIDGES_HELP}");
+                process::exit(1);
+            }
+        };
     }
     if args.get(1).map(String::as_str) == Some("doctor") {
         if wants_help(&args[2..]) {
@@ -1101,81 +1127,34 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         Some(filename) => filename,
         None => fail("no source file given"),
     };
-    let output_modes = usize::from(emit_ir) + usize::from(emit_asm) + usize::from(check_only);
-    if output_modes > 1 {
-        fail("--emit-ir, --emit-asm, and --check are mutually exclusive");
-    }
-    if output.is_some() && output_modes > 0 {
-        fail(
-            "-o/--output is only supported for final artifacts \
-             (executable, cdylib, staticlib, phpext)",
-        );
-    }
-    if let Err(message) = validate_target_output(target, emit, check_only, emit_ir) {
-        fail(message);
-    }
-    if !export_constants.is_empty() && emit != Emit::Phpext {
-        fail("--export-constant requires --emit phpext");
-    }
-    if web && check_only {
-        fail("--web cannot be combined with --check");
-    }
-    // --web restructures the process entry point, which a library artifact does
-    // not have: both library kinds are incompatible with it for the same reason.
-    if web && emit.is_library() {
-        fail("--web cannot be combined with a library --emit kind (cdylib, staticlib, phpext)");
-    }
-    // A library has no `main`, and `main` is where the profiling runtimes are
-    // initialized. Accepting this produced a library carrying an enter/exit hook
-    // at every call site with nothing able to arm them — the cost of the
-    // capability without the capability. Turning a library on would need an
-    // initialization ABI the host calls, which does not exist.
     // A collector to send to, or transactions to count, need the counters.
     if apm_collector.is_some() || !apm_transactions.is_empty() {
         with_crates.insert("probe".to_string());
     }
-    if emit == Emit::Phpext && with_crates.contains("probe") {
-        fail(
-            "transaction monitoring (--apm) cannot be combined with --emit phpext: PHP itself \
-             runs the extension, and its requests are PHP's to count",
-        );
-    }
-    if emit.is_library() && !matches!(instrument, crate::codegen::Instrumentation::Off) {
-        fail(
-            "instrumentation (--instrument) cannot be combined with a library --emit kind: a \
-             library has no main, so the profiling runtime is never initialized and the hooks it \
-             embeds can never be activated",
-        );
-    }
-    if web && emit_asm {
-        fail("--web cannot be combined with --emit-asm");
-    }
-    if web && emit_ir {
-        fail("--web cannot be combined with --emit-ir");
-    }
-    if web_isolation_explicit && !web {
-        fail("--web-isolation requires --web (or --with-web)");
-    }
-    if web_lifecycle_explicit && !web {
-        fail("--web-lifecycle requires --web (or --with-web)");
-    }
-    if web_application && web_isolation != WebIsolation::Worker {
-        fail("--web-lifecycle=application requires --web-isolation=worker");
+    if let Err(message) = check_build_combination(&BuildCombination {
+        emit_ir,
+        emit_asm,
+        check_only,
+        has_output: output.is_some(),
+        target,
+        emit,
+        has_export_constants: !export_constants.is_empty(),
+        web,
+        probe: with_crates.contains("probe"),
+        instrumented: !matches!(instrument, crate::codegen::Instrumentation::Off),
+        web_isolation,
+        web_isolation_explicit,
+        web_lifecycle_explicit,
+        web_application,
+    }) {
+        fail(&message);
     }
 
     // With no explicit `--php-version`, take the profile the project already declares. Every
     // source is optional at every level, so a lone `.php` file still resolves to the default
     // without needing a manifest — see `php_profile::resolve`.
     if php_version_provenance == crate::php_profile::Provenance::Default {
-        let resolved = crate::php_profile::resolve::resolve(std::path::Path::new(&filename));
-        php_version = resolved.profile;
-        php_version_provenance = resolved.provenance;
-        // Emitted here rather than carried into the config: these report how the ANSWER was
-        // reached (a clamped pin, an unreadable manifest), so they belong with the decision
-        // and are silent whenever it was unambiguous.
-        for note in resolved.notes {
-            eprintln!("  note: {note}");
-        }
+        (php_version, php_version_provenance) = resolve_project_php_profile(&filename);
     }
 
     let mut config = CliConfig {
@@ -1220,6 +1199,10 @@ pub(crate) fn parse_compile_args(args: &[String]) -> CliConfig {
         apm_exclude: Vec::new(),
         quiet,
         ini_overrides,
+        bridge_locator: crate::linker::BridgeLocator::Discover,
+        runtime_cache_dir: None,
+        native_cache_dir: None,
+        php_config: None,
     };
     apply_startup_memory_limit(&mut config, false);
     config
@@ -1295,6 +1278,19 @@ fn apply_capability(
     instrument: &mut crate::codegen::Instrumentation,
     with_crates: &mut HashSet<String>,
 ) {
+    if let Err(message) = try_apply_capability(name, web, instrument, with_crates) {
+        fail(&message);
+    }
+}
+
+/// Applies one `--with-<name>` capability, returning the unknown-capability message instead
+/// of exiting, for the command line and the library API alike.
+pub(crate) fn try_apply_capability(
+    name: &str,
+    web: &mut bool,
+    instrument: &mut crate::codegen::Instrumentation,
+    with_crates: &mut HashSet<String>,
+) -> Result<(), String> {
     if name == "web" {
         *web = true;
     } else if name == "apm" {
@@ -1310,11 +1306,103 @@ fn apply_capability(
     } else if with_flag_is_known(name) {
         with_crates.insert(name.to_string());
     } else {
-        fail(&format!(
+        return Err(format!(
             "Unknown capability '{name}': expected one of: {}",
             with_flag_names().join(", ")
         ));
     }
+    Ok(())
+}
+
+/// The option values whose combinations a build checks before it starts.
+pub(crate) struct BuildCombination {
+    pub(crate) emit_ir: bool,
+    pub(crate) emit_asm: bool,
+    pub(crate) check_only: bool,
+    /// Whether an exact final-artifact path was requested.
+    pub(crate) has_output: bool,
+    pub(crate) target: Target,
+    pub(crate) emit: Emit,
+    /// Whether constants were selected for a PHP extension.
+    pub(crate) has_export_constants: bool,
+    pub(crate) web: bool,
+    /// Whether transaction monitoring (the probe bridge) is linked.
+    pub(crate) probe: bool,
+    /// Whether exact instrumentation is embedded.
+    pub(crate) instrumented: bool,
+    pub(crate) web_isolation: WebIsolation,
+    /// Whether a web isolation mode was chosen explicitly.
+    pub(crate) web_isolation_explicit: bool,
+    /// Whether a web lifecycle was chosen explicitly.
+    pub(crate) web_lifecycle_explicit: bool,
+    pub(crate) web_application: bool,
+}
+
+/// Rejects option combinations a build cannot honour, in the order the command line reports
+/// them, and returns the first refusal. Shared by the command line and the library API.
+pub(crate) fn check_build_combination(options: &BuildCombination) -> Result<(), String> {
+    let refuse = |message: &str| Err(message.to_string());
+    let output_modes = usize::from(options.emit_ir)
+        + usize::from(options.emit_asm)
+        + usize::from(options.check_only);
+    if output_modes > 1 {
+        return refuse("--emit-ir, --emit-asm, and --check are mutually exclusive");
+    }
+    if options.has_output && output_modes > 0 {
+        return refuse(
+            "-o/--output is only supported for final artifacts \
+             (executable, cdylib, staticlib, phpext)",
+        );
+    }
+    validate_target_output(options.target, options.emit, options.check_only, options.emit_ir)
+        .or_else(|message| refuse(message))?;
+    if options.has_export_constants && options.emit != Emit::Phpext {
+        return refuse("--export-constant requires --emit phpext");
+    }
+    if options.web && options.check_only {
+        return refuse("--web cannot be combined with --check");
+    }
+    // --web restructures the process entry point, which a library artifact does
+    // not have: both library kinds are incompatible with it for the same reason.
+    if options.web && options.emit.is_library() {
+        return refuse(
+            "--web cannot be combined with a library --emit kind (cdylib, staticlib, phpext)",
+        );
+    }
+    if options.emit == Emit::Phpext && options.probe {
+        return refuse(
+            "transaction monitoring (--apm) cannot be combined with --emit phpext: PHP itself \
+             runs the extension, and its requests are PHP's to count",
+        );
+    }
+    // A library has no `main`, and `main` is where the profiling runtimes are
+    // initialized. Accepting this produced a library carrying an enter/exit hook
+    // at every call site with nothing able to arm them — the cost of the
+    // capability without the capability. Turning a library on would need an
+    // initialization ABI the host calls, which does not exist.
+    if options.emit.is_library() && options.instrumented {
+        return refuse(
+            "instrumentation (--instrument) cannot be combined with a library --emit kind: a \
+             library has no main, so the profiling runtime is never initialized and the hooks it \
+             embeds can never be activated",
+        );
+    }
+    if options.web && options.emit_asm {
+        return refuse("--web cannot be combined with --emit-asm");
+    }
+    if options.web && options.emit_ir {
+        return refuse("--web cannot be combined with --emit-ir");
+    }
+    if options.web_isolation_explicit && !options.web {
+        return refuse("--web-isolation requires --web (or --with-web)");
+    }
+    if options.web_lifecycle_explicit && !options.web {
+        return refuse("--web-lifecycle requires --web (or --with-web)");
+    }
+    if options.web_application && options.web_isolation != WebIsolation::Worker {
+        return refuse("--web-lifecycle=application requires --web-isolation=worker");
+    }
+    Ok(())
 }
 
 /// Applies a comma-separated `--with` capability list.
@@ -1340,6 +1428,14 @@ fn apply_capability_list(
 /// pass never saw. The explicit `--heap-size` cap is carried through, so a project limit above
 /// it fails instead of being silently clamped.
 pub(crate) fn apply_startup_memory_limit(config: &mut CliConfig, warn: bool) {
+    if let Err(message) = try_apply_startup_memory_limit(config, warn) {
+        fail(&message);
+    }
+}
+
+/// Does what [`apply_startup_memory_limit`] does, but returns the refusal message instead of
+/// printing it and exiting, for the pipeline and the library API.
+pub(crate) fn try_apply_startup_memory_limit(config: &mut CliConfig, warn: bool) -> Result<(), String> {
     refuse_startup_memory_limit_below_floor(&mut config.ini_overrides);
     let Some((_, value)) = config
         .ini_overrides
@@ -1347,7 +1443,7 @@ pub(crate) fn apply_startup_memory_limit(config: &mut CliConfig, warn: bool) {
         .rev()
         .find(|(key, _)| key.eq_ignore_ascii_case("memory_limit"))
     else {
-        return;
+        return Ok(());
     };
     // The final pipeline call owns php-src's one startup quantity diagnostic; earlier sizing
     // passes (CLI parse, project merge, direct callers) stay silent.
@@ -1360,7 +1456,7 @@ pub(crate) fn apply_startup_memory_limit(config: &mut CliConfig, warn: bool) {
     };
     if let Some(limit) = limit {
         if config.heap_size_explicit && limit > config.heap_size {
-            fail(&format!(
+            return Err(format!(
                 "--ini memory_limit={value} exceeds --heap-size={}",
                 config.heap_size
             ));
@@ -1372,6 +1468,7 @@ pub(crate) fn apply_startup_memory_limit(config: &mut CliConfig, warn: bool) {
             config.heap_size = limit.min(MAX_HEAP_SIZE);
         }
     }
+    Ok(())
 }
 
 /// Drops every startup `memory_limit` below PHP's 2 MiB startup floor.
@@ -1398,8 +1495,11 @@ pub(crate) fn refuse_startup_memory_limit_below_floor(overrides: &mut Vec<(Strin
                 // reports its quantity diagnostic before the failed-set warning, and removing
                 // the override here means the later one-warning pass can no longer see it.
                 let _ = crate::codegen_support::parse_startup_memory_limit_bytes(&value);
-                eprintln!(
-                    "Warning: Failed to set memory limit to {limit} bytes (Current memory usage is {STARTUP_MEMORY_FLOOR} bytes)"
+                crate::errors::sink::emit_line(
+                    crate::errors::sink::LineSeverity::Warning,
+                    format!(
+                        "Warning: Failed to set memory limit to {limit} bytes (Current memory usage is {STARTUP_MEMORY_FLOOR} bytes)"
+                    ),
                 );
                 overrides.remove(index);
             }
@@ -1420,6 +1520,22 @@ pub(crate) fn check_collector_address(address: &str) -> Result<(), String> {
         Ok(0) | Err(_) => Err(format!("`{port}` is not a port")),
         Ok(_) => Ok(()),
     }
+}
+
+/// Resolves the PHP profile a project declares for `filename` when none was pinned, and
+/// reports how it was reached.
+///
+/// The notes are emitted here rather than carried into the config: they report how the ANSWER
+/// was reached (a clamped pin, an unreadable manifest), so they belong with the decision and
+/// are silent whenever it was unambiguous.
+pub(crate) fn resolve_project_php_profile(
+    filename: &str,
+) -> (crate::web_prelude::PhpVersion, crate::php_profile::Provenance) {
+    let resolved = crate::php_profile::resolve::resolve(std::path::Path::new(filename));
+    for note in resolved.notes {
+        crate::errors::sink::emit_line(crate::errors::sink::LineSeverity::Note, format!("  note: {note}"));
+    }
+    (resolved.profile, resolved.provenance)
 }
 
 /// Returns whether a `--with-<name>` suffix selects a bridge or runtime capability.
@@ -1510,6 +1626,9 @@ fn advanced_help(topic: Option<&str>) -> Option<&'static str> {
         Some("init") => Some(
             "Advanced:\n  The template documents [ini], [monitoring], [apm] and [budgets] as commented tables.\n  Parent directories are created for an explicit PATH.\n  An existing file is never changed without --force.\n",
         ),
+        Some("bridges") => Some(
+            "Advanced:\n  A bundle matches one compiler build: the release index names it, and a compiler built from other sources refuses the download.\n  build looks in the bundle cache for a target whose archives are not installed beside the binary.\n  Installation is locked per version and target and published by an atomic rename.\n",
+        ),
         None | Some("-h" | "--help" | "help") => Some(
             "Advanced:\n  Global presentation flags are accepted by every command and stop at a standalone `--`.\n  --version beats --print-capabilities, which beats --help.\n  --color/--ascii apply to help, diagnostics, progress and timing output.\n",
         ),
@@ -1579,6 +1698,7 @@ fn help_for_with(topic: Option<&str>, all: bool) -> Option<String> {
         Some("capabilities") => Some(CAPABILITIES_HELP.to_string()),
         Some("doctor") => Some(DOCTOR_HELP.to_string()),
         Some("init") => Some(INIT_HELP.to_string()),
+        Some("bridges") => Some(crate::bundles::command::BRIDGES_HELP.to_string()),
         Some(_) => None,
     }?;
     if all {
@@ -1799,13 +1919,24 @@ pub(crate) const MAX_HEAP_SIZE: usize = 1 << 30;
 /// Parse a heap size value, returning a value >= 65536 or exit with an error.
 fn parse_heap_size(value: &str) -> usize {
     match value.parse::<usize>() {
-        Ok(n) if (65_536..=MAX_HEAP_SIZE).contains(&n) => n,
-        Ok(n) if n > MAX_HEAP_SIZE => fail(&format!(
-            "Invalid --heap-size: {} exceeds the maximum supported heap of {} bytes",
-            n, MAX_HEAP_SIZE
-        )),
-        _ => fail("Invalid --heap-size: must be a number >= 65536"),
+        Ok(n) => check_heap_size(n).unwrap_or_else(|message| fail(&message)),
+        Err(_) => fail("Invalid --heap-size: must be a number >= 65536"),
     }
+}
+
+/// Accepts a heap size between 64 KiB and the largest supported heap, or returns the
+/// `--heap-size` diagnostic. Shared by the command line and the library API.
+pub(crate) fn check_heap_size(bytes: usize) -> Result<usize, String> {
+    if bytes > MAX_HEAP_SIZE {
+        return Err(format!(
+            "Invalid --heap-size: {} exceeds the maximum supported heap of {} bytes",
+            bytes, MAX_HEAP_SIZE
+        ));
+    }
+    if bytes < 65_536 {
+        return Err("Invalid --heap-size: must be a number >= 65536".to_string());
+    }
+    Ok(bytes)
 }
 
 /// Parse the required target argument at the given index, or fail if missing.
@@ -1930,6 +2061,11 @@ fn validate_define_symbol(symbol: &str) -> Result<(), &'static str> {
 #[cfg(test)]
 fn format_fail_message(message: &str) -> String {
     format_fail_message_for(None, message)
+}
+
+/// Formats `message` the way [`fail`] prints it for the command currently being parsed.
+pub(crate) fn render_fail_message(message: &str) -> String {
+    format_fail_message_for(fail_context(), message)
 }
 
 /// Formats a compile/run usage error for the active command context.

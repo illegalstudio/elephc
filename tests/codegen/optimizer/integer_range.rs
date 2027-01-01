@@ -36,7 +36,6 @@ fn main_ir(source: &str, optimized: bool) -> String {
         .nth(1)
         .expect("main function")
         .to_string();
-    fs::remove_dir_all(dir).expect("remove integer range EIR fixture");
     main
 }
 
@@ -69,7 +68,6 @@ fn run_variant_with_options(source: &str, optimized: bool, options: &[&str]) -> 
     );
     let stdout = String::from_utf8(run.stdout).expect("stdout is UTF-8");
     let stderr = String::from_utf8(run.stderr).expect("stderr is UTF-8");
-    fs::remove_dir_all(dir).expect("remove integer range runtime fixture");
     (stdout, stderr)
 }
 
@@ -85,7 +83,7 @@ fn target_assembly_with_options(source: &str, target: &str, optimized: bool, opt
     fs::write(&php_path, source).expect("write integer range target fixture");
     let mut command = elephc_cli_command(&dir);
     command.args(options);
-    command.arg("--emit-asm").arg("--target").arg(target);
+    command.arg("--emit-asm").arg("--source-map").arg("--target").arg(target);
     if target.starts_with("ios-") {
         command.arg("--emit").arg("staticlib");
     }
@@ -100,7 +98,6 @@ fn target_assembly_with_options(source: &str, target: &str, optimized: bool, opt
     );
     let assembly = fs::read_to_string(php_path.with_extension("s"))
         .expect("read integer range target assembly");
-    fs::remove_dir_all(dir).expect("remove integer range target fixture");
     assembly
 }
 

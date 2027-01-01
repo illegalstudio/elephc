@@ -16,7 +16,7 @@ use super::*;
 /// exact-length read does not, across `r`, `r+`, `a+`, empty files and `while (!feof())` loops.
 #[test]
 fn test_fread_short_plain_file_read_sets_eof() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 function b($v) { return $v ? "T" : "F"; }
 file_put_contents("short.txt", "abc");
@@ -47,14 +47,13 @@ unlink("short.txt"); unlink("lines.txt"); unlink("empty.txt");
         out,
         "larger:abc:T\nexact:abc:F\nafter::T\npart:ab:F\nrest:c:T\nrewind:F\nagain:abc:T\nloop8192:1\nloop2:2\nloopc:4\nloopnl:3\nloopnonl:2\nr+:abc:T\nr+write:T\na+write:F\na+:abcde:T\nempty:F\nemptyread::T\n"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `php://memory`, `php://temp` and `tmpfile()` streams (temp-file backed in elephc,
 /// greedy streams in PHP) also report EOF after a short `fread()`.
 #[test]
 fn test_fread_short_read_of_memory_temp_and_tmpfile_sets_eof() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 function b($v) { return $v ? "T" : "F"; }
 function probe($h, $label) {
@@ -73,7 +72,6 @@ probe(tmpfile(), "tmpfile");
         out,
         "memory exact:abc:F\nmemory larger:abc:T\nmemory rewind:F\ntemp exact:abc:F\ntemp larger:abc:T\ntemp rewind:F\ntmpfile exact:abc:F\ntmpfile larger:abc:T\ntmpfile rewind:F\n"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies pipes, sockets and a `php://stdin` duplicate of a regular file stay non-greedy (a short
@@ -81,7 +79,7 @@ probe(tmpfile(), "tmpfile");
 /// `php://stdin` descriptor number is greedy again.
 #[test]
 fn test_fread_short_read_of_pipes_sockets_and_php_stdin_keeps_eof_clear() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 function b($v) { return $v ? "T" : "F"; }
 file_put_contents("plain.txt", "abc");
@@ -103,7 +101,6 @@ unlink("plain.txt");
         out,
         "popen:abc:F\npopen end::T\nsocket:abc:F\nsocket end::T\nphp://stdin:abc:F\nphp://stdin end::T\nplain:abc:T\n"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the standard streams stay non-greedy because they are marked as `php://` streams,
@@ -141,7 +138,6 @@ if ($argc > 1) {
         assert!(output.status.success(), "fixture failed: {:?}", output);
         assert_eq!(String::from_utf8_lossy(&output.stdout), "STDIN:abc:F\nSTDIN end::T\n");
     }
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies a temp stream that reuses the descriptor number of a closed `php://stdin` duplicate
@@ -154,7 +150,7 @@ if ($argc > 1) {
 /// clear the marker, but defensively: no stream producer exists that would observe a stale one.
 #[test]
 fn test_fread_temp_stream_reusing_a_closed_php_stdin_descriptor_is_greedy() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 function b($v) { return $v ? "T" : "F"; }
 $s = fopen("php://stdin", "r"); pclose($s);
@@ -167,7 +163,6 @@ $t = tmpfile(); fwrite($t, "abc"); rewind($t); $r = fread($t, 100); echo "after 
 "#,
     );
     assert_eq!(out, "after pclose:abc:T\nafter drop:abc:T\nafter array drop:abc:T\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies the `php://` stream marks survive `_php_wrapper_fds` outgrowing its 256-fd inline
@@ -211,5 +206,4 @@ $m = fopen("php://memory", "w+"); fwrite($m, "abc"); rewind($m); $r = fread($m, 
             assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "mode {mode}");
         }
     }
-    let _ = fs::remove_dir_all(&dir);
 }

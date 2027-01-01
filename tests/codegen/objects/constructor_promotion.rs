@@ -311,3 +311,43 @@ echo $dynamic->value, ":", $holder->n, ":", $eager->value;
     );
     assert_eq!(out, "42:42:1");
 }
+
+/// Verifies a readonly by-reference promoted property compiles and throws PHP's catchable
+/// `Error` when the constructor binds the reference (#2458): a program that never builds the
+/// object runs, and the constructor body does not run. Covers `readonly` on the parameter, a `readonly class`, a readonly
+/// anonymous class and a trait constructor, whose message names the using class.
+#[test]
+fn test_constructor_promoted_readonly_by_ref_property_throws_at_binding() {
+    let out = compile_and_run(
+        r#"<?php
+class Box {
+    public function __construct(public int $a, public readonly int &$v) { echo "body\n"; }
+}
+readonly class RBox {
+    public function __construct(public int $a, public int &$v) { echo "body\n"; }
+}
+trait T {
+    public function __construct(public readonly int &$v) { echo "body\n"; }
+}
+class UsesT { use T; }
+echo "declared\n";
+$x = 1;
+try { new Box(5, $x); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { new RBox(5, $x); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { new UsesT($x); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try {
+    new readonly class($x) { public function __construct(public int &$w) {} };
+} catch (Error $e) { echo str_contains($e->getMessage(), "Cannot indirectly modify readonly property class@anonymous") ? "anon\n" : $e->getMessage(); }
+echo $x, "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "declared\n\
+         Error: Cannot indirectly modify readonly property Box::$v\n\
+         Error: Cannot indirectly modify readonly property RBox::$v\n\
+         Error: Cannot indirectly modify readonly property UsesT::$v\n\
+         anon\n\
+         1\n"
+    );
+}

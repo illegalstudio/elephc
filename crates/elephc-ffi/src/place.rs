@@ -714,7 +714,7 @@ pub fn free_place(place: &Place) -> Result<(), ()> {
         let pointer = unsafe { std::ptr::read_unaligned(place.addr as *const usize) };
         if pointer != 0 {
             unsafe {
-                libc::free(pointer as *mut libc::c_void);
+                crate::charge::free_storage(pointer as *mut libc::c_void);
             }
         }
         unsafe {

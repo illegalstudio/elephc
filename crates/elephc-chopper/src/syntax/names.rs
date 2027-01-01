@@ -939,12 +939,35 @@ pub fn method_symbol(class_name: &str, method_name: &str) -> String {
     join_php_symbol("_method", &[class_name, method_name])
 }
 
+/// Method `unserialize()` runs on an `ArrayObject` (or subclass) to re-check its restored state.
+///
+/// The `-` keeps it out of PHP's method namespace, so no user `__wakeup()` can replace or
+/// shadow it, and reflection, `method_exists()` and `is_callable()` never see it. The runtime's
+/// restore table calls it in place of `__wakeup()`, as PHP runs `ArrayObject::__unserialize()`.
+pub const ARRAY_OBJECT_RESTORE_HOOK: &str = "__elephc-restore";
+
 /// Returns the generated `vtable_methods` key of a slot retired by a widening override.
 ///
 /// `#` cannot appear in a PHP identifier, so the key never collides with a method name, and the
 /// inherited parameter count keeps the keys of successive widenings of one method distinct.
 pub fn narrowed_vtable_slot_key(method_key: &str, inherited_param_count: usize) -> String {
     format!("{method_key}#abi{inherited_param_count}")
+}
+
+/// Returns the generated `vtable_methods` key of a slot retired by a return-representation change.
+///
+/// An override whose return travels in a different physical shape than the inherited slot's
+/// (`int` in a register where the ancestor returns a boxed `mixed`) keeps the ancestor's slot
+/// behind a converting adapter. Successive such overrides can keep one parameter count, so the
+/// retired slot number, unique within one class's vtable, distinguishes their keys.
+pub fn narrowed_return_vtable_slot_key(method_key: &str, slot: usize) -> String {
+    format!("{method_key}#ret{slot}")
+}
+
+/// Returns the EIR function name of the adapter the runtime calls for `owner`'s destructor
+/// when that destructor returns a value the runtime must release.
+pub fn destructor_discard_adapter_name(owner: &str) -> String {
+    join_php_symbol("_destruct_discard", &[owner])
 }
 
 /// Returns the EIR function name of the adapter behind one retired vtable slot.
@@ -954,6 +977,14 @@ pub fn narrowed_vtable_slot_key(method_key: &str, inherited_param_count: usize) 
 pub fn narrowed_vtable_adapter_name(owner: &str, slot_key: &str, source_abi: bool) -> String {
     let prefix = if source_abi { "_vtnarrow_src" } else { "_vtnarrow" };
     join_php_symbol(prefix, &[owner, slot_key])
+}
+
+/// Returns the EIR function name of the adapter behind one retired static-vtable slot.
+///
+/// The adapter calls `static::method()` as `owner` does, and the backend reads the class of
+/// such a call from the `Class::` prefix of the function's name.
+pub fn narrowed_static_vtable_adapter_name(owner: &str, slot_key: &str, source_abi: bool) -> String {
+    format!("{owner}::{}", narrowed_vtable_adapter_name(owner, slot_key, source_abi))
 }
 
 /// Returns the interface method wrapper symbol for a class/interface/method triplet.

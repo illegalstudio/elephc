@@ -213,7 +213,6 @@ echo ">>";
                  examples/curl-get/elephc.toml)\n{stderr}",
                 target().as_str()
             );
-            let _ = fs::remove_dir_all(&dir);
             return;
         }
         panic!(
@@ -368,6 +367,4 @@ echo ">>";
          {after_wait} ns to {inside_wait} ns for the same transfer — write-callback CPU is \
          being billed as time blocked on the network"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }

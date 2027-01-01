@@ -28,10 +28,13 @@ echo $all["mbstring.language"], ":", $all["session.name"], ":";
 ini_restore("mbstring.language");
 echo ini_get("mbstring.language");
 "#).unwrap();
-    let compiled = Command::new(elephc_bin()).arg("build").current_dir(&dir)
-        .env("XDG_CACHE_HOME", dir.join("cache-root"))
-        .args(["--web", "--ini", "default_charset=8bit", "--ini", "mbstring.strict_detection=1"])
-        .arg(&php).output().unwrap();
+    let compiled = {
+        let _cpu_token = machine_slots::acquire();
+        Command::new(elephc_bin()).arg("build").current_dir(&dir)
+            .env("XDG_CACHE_HOME", dir.join("cache-root"))
+            .args(["--web", "--ini", "default_charset=8bit", "--ini", "mbstring.strict_detection=1"])
+            .arg(&php).output().unwrap()
+    };
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     let addr = format!("127.0.0.1:{}", free_port());
     let mut child = spawn_server(&php.with_extension(""), &addr, "1");
@@ -41,7 +44,6 @@ echo ini_get("mbstring.language");
     for (index, response) in responses.iter().enumerate() {
         assert_eq!(raw_response_body(response), "8bit:8bit:8bit:On:ASCII:neutral:Japanese:PHPSESSID:neutral", "request {index}: {response}");
     }
-    fs::remove_dir_all(dir).unwrap();
 }
 
 /// Reuses one worker while detecting with shared/detached lists and changing request defaults.
@@ -76,5 +78,4 @@ echo "done";
     for (index, response) in responses.iter().enumerate() {
         assert_eq!(raw_response_body(response), "ASCII,UTF-8:UTF-8:0:UTF-8:GB18030:SJIS:1:done", "request {index}: {response}");
     }
-    fs::remove_dir_all(dir).unwrap();
 }

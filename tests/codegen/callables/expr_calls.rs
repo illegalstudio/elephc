@@ -451,7 +451,6 @@ echo $upper[0] . ":" . $lower[0];
         "signature-compatible user descriptors should share one invoker:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies an unconstrained string parameter retains the complete runtime builtin fallback.
@@ -473,7 +472,6 @@ echo invoke_named("strtoupper");
         "an open runtime string must preserve the broad builtin fallback:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies direct string-variable calls can resolve public static method callback names.
@@ -565,7 +563,6 @@ echo $callback(value: 7);
         "direct static-method callable arrays should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies direct instance-method callable arrays read the receiver stored in the array.
@@ -657,7 +654,6 @@ echo $callback(suffix: "?");
         "runtime-selected instance callable arrays should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies runtime-selected static callable arrays accept class and method strings.
@@ -733,7 +729,6 @@ echo ([$formatter, choose_runtime_literal_method("WRAP")])(suffix: "?");
         "runtime-selected literal instance callable arrays should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies runtime-selected literal static callable arrays accept class and method strings.
@@ -850,7 +845,6 @@ echo ([Formatter::class, "stamp"])(value: 7);
         "literal static-method callable arrays should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies literal instance-method callable arrays evaluate the receiver before call arguments.
@@ -922,7 +916,6 @@ echo $runner(suffix: "?");
         "direct invokable object variables should route through an invokable dispatch path:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies parenthesized invokable object variables use a valid dispatch path.
@@ -948,7 +941,6 @@ echo ($runner)(suffix: "?");
         "parenthesized invokable object variables should route through an invokable dispatch path:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies loaded invokable object expressions invoke through a valid dispatch path.
@@ -973,7 +965,6 @@ echo (new LoadedRunner())(suffix: "?");
         "loaded invokable object expressions should route through an invokable dispatch path:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies loaded invokable object descriptor calls preserve by-reference arguments.
@@ -1438,7 +1429,6 @@ echo make_returned_fcc()("Ada");
         "returned callable descriptors should route immediate calls through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies that fcc method complex receiver via local workaround runs.
@@ -1641,8 +1631,6 @@ echo $sum(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0);
         &[],
     );
     assert_eq!(out, "45");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that `call_user_func` dispatches a boxed-Mixed callback by runtime tag.

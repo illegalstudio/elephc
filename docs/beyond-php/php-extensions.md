@@ -43,7 +43,8 @@ to the other bridge archives):
   `HashTable` with PHP's exact memory layout, `zend_parse_parameters()`,
   `zend_hash_*`, `add_assoc_*`, `zend_throw_exception()`… — are Rust
   definitions. The C header the extension's compiler reads is generated from
-  them when Elephc is built, so the two cannot drift;
+  them, and a test fails when the copy Elephc embeds differs, so the two cannot
+  drift;
 - the **macros** (`RETURN_STR`, `Z_TYPE_P`, `ZEND_HASH_FOREACH_*`,
   `ZEND_PARSE_PARAMETERS_START`…) are the one part that must be C text, since
   an extension expands them at compile time. They live in a single
@@ -120,6 +121,32 @@ Directives in `[extension.ini]` are applied before any extension starts, the way
 "apc.enable_cli" = "1"
 "apc.shm_size" = "64M"
 ```
+
+## Under `--web`
+
+The server's master process starts every extension the program uses (its `MINIT`)
+before it forks its workers, as php-fpm does. Memory an extension maps shared at
+startup is therefore one mapping for all of them: a value one worker stores with
+`apcu_store()` is read by the others, in all three isolation models, and it
+survives the recycling of a worker. `RINIT` and `RSHUTDOWN` run in the workers,
+around each request.
+
+- The cache lives as long as the server: restarting it empties the cache.
+- `apc.shm_size` is the size of the one shared cache, not of a cache per worker.
+- An extension whose `MINIT` fails stops the server before it listens, with
+  status 255.
+- Threads and connections an extension opens in `MINIT` belong to the master: a
+  thread does not exist in the workers, and a connection is shared by all of them.
+- A process killed while it holds a lock in shared memory never releases it, and
+  the others then wait for that lock forever; restart the server to recover.
+  `SIGKILL` has this effect under php-fpm too. In the `pool` and `request` models
+  the server itself sends it to a handler whose client disconnects.
+- `--max-execution-time` and PHP's `max_execution_time` / `set_time_limit()` wait
+  for the extension to leave its critical section
+  (`HANDLE_BLOCK_INTERRUPTIONS()`), for at most 5 seconds more. `apcu_entry()`
+  holds the cache lock while its callback runs, so a callback must finish within
+  the limit plus those 5 seconds. A limit the callback sets with
+  `set_time_limit()` replaces the one that expired.
 
 ## What crosses the boundary
 

@@ -130,7 +130,6 @@ fn assert_indexed_fill(source: &str, expected: &str) {
     assert!(output.success, "{}\n{}\n{}", directory.display(), output.stdout, output.stderr);
     assert_eq!(output.stdout, expected, "{}\n{}", directory.display(), output.stderr);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 /// Passes the managed reference cell to capture filling.

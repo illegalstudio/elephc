@@ -49,6 +49,39 @@ pub(in crate::codegen::lower_inst) fn lower_instanceof(ctx: &mut FunctionContext
         emit_false(ctx);
         return store_if_result(ctx, inst);
     }
+    if !matches!(value_ty, PhpType::Object(_)) {
+        return lower_instanceof_subject(ctx, inst, value, value_ty, &class_name);
+    }
+    // A missed object read (`@$objects[9]`) leaves a null container in an Object-typed slot;
+    // it is not an instance of anything, and its header must not be read.
+    let null_label = ctx.next_label("instanceof_null_subject");
+    let done_label = ctx.next_label("instanceof_done");
+    let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+    ctx.load_value_to_reg(value, base_reg)?;
+    let scratch_reg = abi::secondary_scratch_reg(ctx.emitter);
+    crate::codegen::sentinels::emit_branch_if_null_container(
+        ctx.emitter,
+        base_reg,
+        scratch_reg,
+        &null_label,
+    );
+    lower_instanceof_subject(ctx, inst, value, value_ty, &class_name)?;
+    abi::emit_jump(ctx.emitter, &done_label);
+    ctx.emitter.label(&null_label);
+    emit_false(ctx);
+    store_if_result(ctx, inst)?;
+    ctx.emitter.label(&done_label);
+    Ok(())
+}
+
+/// Lowers named `instanceof` for an object or boxed subject that is not a null container.
+fn lower_instanceof_subject(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    value: ValueId,
+    value_ty: PhpType,
+    class_name: &str,
+) -> Result<()> {
     if class_name
         .trim_start_matches('\\')
         .eq_ignore_ascii_case("__PHP_Incomplete_Class")
@@ -58,9 +91,9 @@ pub(in crate::codegen::lower_inst) fn lower_instanceof(ctx: &mut FunctionContext
     }
     if ctx.module.required_runtime_features.eval_bridge {
         // An escaped eval-declared object carries its owner independently of this AOT frame.
-        return builtins::lower_eval_object_is_a(ctx, inst, value, &class_name, false);
+        return builtins::lower_eval_object_is_a(ctx, inst, value, class_name, false);
     }
-    let Some((target_id, target_kind)) = classify_named_target(ctx, &class_name) else {
+    let Some((target_id, target_kind)) = classify_named_target(ctx, class_name) else {
         emit_false(ctx);
         return store_if_result(ctx, inst);
     };

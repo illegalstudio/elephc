@@ -220,5 +220,7 @@ pub(crate) fn lower_fputcsv(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_fputcsv");
+    super::stream_file_ops::emit_write_failure_notice(ctx, "fputcsv");
+    box_negative_int_or_false_result(ctx, "fputcsv");
     store_if_result(ctx, inst)
 }

@@ -74,7 +74,6 @@ beforeArms(null, new stdClass());
         assert!(!checked.status.success(), "a warning before arm writes was treated as a post-arm throw");
         assert!(error.contains("needComparisonInt") && error.contains("expects int"), "{error:.2000}");
     });
-    fs::remove_dir_all(&dir).unwrap();
     result.unwrap();
 }
 

@@ -178,7 +178,7 @@ fn parse_offset(text: &str) -> Option<(String, i64)> {
 
 /// The bridge crate's tzdb abbreviation snapshot, in PHP's `listAbbreviations()` order.
 const ABBREVIATIONS_DATA: &str =
-    include_str!("../crates/elephc-tz/data/abbreviations.data");
+    include_str!("../shared/tz/abbreviations.data");
 
 #[cfg(test)]
 mod tests {

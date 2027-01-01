@@ -168,7 +168,6 @@ fn assert_capture(operation: RuntimeBuiltinId, source: &str, pattern: &str, coun
     patched.push_str(&format!("\n.data\n_capture_test_pattern:\n.byte {bytes}\n_capture_test_subject:\n.ascii \"A\"\n"));
     let output = assemble_and_run_capture(&patched, &runtime_obj_for_asm(&runtime), &directory,
         &libraries, &default_link_paths(), &[]);
-    let _ = std::fs::remove_dir_all(directory);
     assert!(output.success, "{}\n{}", output.stdout, output.stderr);
     assert_eq!(output.stdout, expected);
     let normalized = normalize_diagnostic_text(&output.stderr);

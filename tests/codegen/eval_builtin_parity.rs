@@ -39,7 +39,6 @@ fn compile_and_run_with_mbstring_and_regex(source: &str) -> String {
         String::from_utf8_lossy(&executed.stderr)
     );
     let stdout = String::from_utf8(executed.stdout).expect("eval builtin output must be UTF-8");
-    fs::remove_dir_all(&dir).expect("remove eval builtin catalog fixture");
     stdout
 }
 
@@ -766,6 +765,23 @@ try { array_chunk([1], 0); } catch (ValueError $e) { echo ":", $e->getMessage();
     let out = compile_and_run(&native_then_dynamic_eval(body));
 
     let expected = r#"[1,2][3]{"5":"x","k":"y"}{"9":"z"}:array_chunk(): Argument #2 ($length) must be greater than 0"#;
+    assert_eq!(out, format!("{expected}|{expected}"));
+}
+
+/// Verifies the eval interpreter raises the compiled backend's catchable `ValueError` when
+/// `array_combine()` receives arrays of different lengths.
+///
+/// Eval detected the mismatch but failed the whole eval call with a runtime fatal instead of
+/// throwing PHP's `ValueError` (#2631). Both halves print PHP 8.5's output.
+#[test]
+fn test_eval_array_combine_length_mismatch_value_error() {
+    let body = r#"try { array_combine(["a", "b"], [1]); } catch (ValueError $e) { echo get_class($e), ":", $e->getMessage(); }
+try { call_user_func("array_combine", [], [1]); } catch (ValueError $e) { echo ";", $e->getMessage(); }
+echo ";", json_encode(array_combine(["k"], [7]));"#;
+    let out = compile_and_run(&native_then_dynamic_eval(body));
+
+    let message = "array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements";
+    let expected = format!("ValueError:{message};{message};{{\"k\":7}}");
     assert_eq!(out, format!("{expected}|{expected}"));
 }
 

@@ -3,7 +3,7 @@
 //! Exposes C ABIs of raw-digest and AES cipher functions keyed by algorithm
 //! name, consumed by compiled PHP binaries via function-pointer slots.
 //! Also exposes an incremental streaming ABI: `init`/`init_spec`/`init_hmac`/`update`/`final`/`clone`/`free`,
-//! and the key-derivation and mhash entry points of `prelude_abi`.
+//! and the key-derivation and mhash entry points of `prelude_abi`, and `crypt()` (`crypt`).
 //!
 //! Called from:
 //! - Compiled PHP program assembly through the `_elephc_crypto_*_fn` slots.
@@ -33,10 +33,23 @@
 
 mod algos;
 mod cipher;
+pub mod crypt;
 mod hmac;
+mod incremental;
 pub mod kdf;
+mod legacy;
 pub mod mhash;
+mod murmur;
 mod prelude_abi;
+mod xxh3_secret;
+// The crate's own test binary links no compiled runtime, so the memory-limit host symbols
+// the key derivations charge through resolve to the contract crate's fake host.
+#[cfg(test)]
+elephc_memory_contract::test_host!();
+#[cfg(test)]
+mod incremental_tests;
+#[cfg(test)]
+mod incremental_vectors;
 
 pub use algos::{
     canonical, digest_size, is_cryptographic, make_with, HashOptions, HashState, ALGOS,
@@ -46,8 +59,7 @@ pub use prelude_abi::{
     elephc_crypto_algo_kind, elephc_crypto_algo_name, elephc_crypto_algo_size,
     elephc_crypto_hkdf, elephc_crypto_mhash_algo, elephc_crypto_mhash_count,
     elephc_crypto_mhash_name, elephc_crypto_mhash_s2k, elephc_crypto_open_error,
-    elephc_crypto_operand, elephc_crypto_out_ptr, elephc_crypto_pbkdf2, MAX_OUTPUT,
-    PRELUDE_ERR_INVALID, PRELUDE_ERR_TOO_LARGE,
+    elephc_crypto_operand, elephc_crypto_out_ptr, elephc_crypto_pbkdf2, PRELUDE_ERR_INVALID,
 };
 pub use cipher::{
     elephc_crypto_cipher_iv_length, elephc_crypto_cipher_methods, elephc_crypto_decrypt,

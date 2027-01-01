@@ -54,6 +54,11 @@ use crate::span::Span;
 /// STDOUT rather than assembly precisely so the claim is measured. Its
 /// `nan_bool_diagnostic_only` case is a program whose assembly differs across profiles while
 /// its output does not, and the table calling it independent is the correct answer.
+///
+/// `syslog()` is excluded for the first of those reasons: before 8.4 the C library opens a
+/// closed log, so an entry can carry another name or reach stderr through `LOG_PERROR`, but the
+/// call answers `true` and the program computes the same under every maintained profile. The
+/// `syslog_changes_only_the_log` case measures it.
 #[derive(Clone, Debug)]
 pub struct Sensitivity {
     /// The watched symbol that was referenced, spelled as PHP spells it.
@@ -163,6 +168,20 @@ const WATCHED: &[Watched] = &[
         detail: "returns \"4.2.0\" through \"4.5.0\" depending on the profile",
     },
     Watched {
+        symbol: "cli_set_process_title",
+        symbol_kind: SymbolKind::Function,
+        args: ArgFilter::Any,
+        web_only: false,
+        detail: "a title that does not fit is refused from 8.5 and shortened before",
+    },
+    Watched {
+        symbol: "dir",
+        symbol_kind: SymbolKind::Function,
+        args: ArgFilter::Any,
+        web_only: false,
+        detail: "the errors of a closed Directory object are worded differently before 8.5",
+    },
+    Watched {
         symbol: "opcache_get_configuration",
         symbol_kind: SymbolKind::Function,
         args: ArgFilter::Any,
@@ -234,6 +253,12 @@ const WATCHED: &[Watched] = &[
     },
     Watched {
         symbol: "ini_set",
+        symbol_kind: SymbolKind::Function,
+        args: ArgFilter::Prefixes(&["session."]),
+        web_only: true,
+        detail: "the accepted session directive set follows the profile",
+    },    Watched {
+        symbol: "ini_alter",
         symbol_kind: SymbolKind::Function,
         args: ArgFilter::Prefixes(&["session."]),
         web_only: true,

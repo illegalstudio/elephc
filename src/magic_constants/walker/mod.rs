@@ -232,6 +232,12 @@ pub(crate) trait Pass {
         span
     }
 
+    /// Transforms a rebuilt expression after its children have been visited. Default returns
+    /// it unchanged; `crate::assertions` replaces `assert()` calls here.
+    fn transform_expr(&self, expr: crate::parser::ast::Expr) -> crate::parser::ast::Expr {
+        expr
+    }
+
     /// Transforms a magic constant node (e.g., `__FILE__`, `__LINE__`) into its
     /// substituted expression. Called for every `MagicConstant` encountered during the walk.
     fn transform_magic(&self, span: Span, mc: MagicConstant) -> ExprKind;

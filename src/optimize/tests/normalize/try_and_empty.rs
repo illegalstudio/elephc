@@ -374,6 +374,44 @@ fn test_normalize_control_flow_keeps_output_inside_try() {
     }
 }
 
+/// `phpinfo()` and `phpcredits()` print through output handlers that can throw, so a call
+/// stays inside its protected region in every output profile.
+#[test]
+fn test_normalize_control_flow_keeps_info_output_builtins_inside_try() {
+    for name in ["phpinfo", "phpcredits"] {
+        let call = Stmt::new(
+            StmtKind::ExprStmt(Expr::new(
+                ExprKind::FunctionCall {
+                    name: Name::unqualified(name),
+                    args: vec![Expr::int_lit(1)],
+                },
+                Span::dummy(),
+            )),
+            Span::dummy(),
+        );
+        let program = vec![Stmt::new(
+            StmtKind::Try {
+                try_body: vec![
+                    call.clone(),
+                    Stmt::new(StmtKind::Throw(Expr::var("boom")), Span::dummy()),
+                ],
+                catches: Vec::new(),
+                finally_body: Some(vec![Stmt::echo(Expr::int_lit(9))]),
+            },
+            Span::dummy(),
+        )];
+
+        for hosted in [false, true] {
+            let pruned = with_hosted_output(hosted, || normalize_control_flow(program.clone()));
+            assert_eq!(pruned.len(), 1, "{name} (hosted output: {hosted})");
+            let StmtKind::Try { try_body, .. } = &pruned[0].kind else {
+                panic!("expected protected {name}()");
+            };
+            assert_eq!(try_body.first(), Some(&call), "{name} (hosted output: {hosted})");
+        }
+    }
+}
+
 /// A `return` nested in a branch of a non-throwing `try` body still runs `finally` under PHP,
 /// so `try { if ($a) { echo 1; return; } echo 2; } finally { echo 9; }` keeps its shell even
 /// though the body as a whole falls through.

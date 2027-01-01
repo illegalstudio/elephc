@@ -101,6 +101,14 @@ impl Checker {
                 return self.infer_enum_case_type(&class_name, name, expr);
             }
         }
+        if let Some((message, span)) = self.self_referencing_constant(&class_name, name) {
+            // `static::` reads the called class's constant, which a descendant may override, so
+            // lowering dispatches on it and throws PHP's `Error` only when the cycle is reached.
+            if matches!(receiver, StaticReceiver::Static) {
+                return Ok(PhpType::Mixed);
+            }
+            return Err(CompileError::new(span, &message));
+        }
         // Walk parent chain to find a class constant.
         let mut current_class = Some(class_name.clone());
         while let Some(cn) = current_class.as_deref() {

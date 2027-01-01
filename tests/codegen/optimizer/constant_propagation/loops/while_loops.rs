@@ -43,8 +43,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a `do/while(false)` loop body assigns `$base = 2` which is used after,
@@ -80,8 +78,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that `while (true) { $base = 2; break; }` produces a constant `$base` after the loop,
@@ -118,8 +114,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that when both branches of an `if` inside `while (true)` `break` with the same
@@ -161,8 +155,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that `continue` in a `do/while(false)` loop still assigns `$base = 2` which is
@@ -199,6 +191,4 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }

@@ -56,6 +56,16 @@ echo "\n--- key derivation ---\n";
 echo "pbkdf2-sha256:  " . hash_pbkdf2("sha256", "password", "salt", 1000, 32) . "\n";
 echo "hkdf-sha256:    " . bin2hex(hash_hkdf("sha256", "key material", 16, "info", "salt")) . "\n";
 
+echo "\n--- crypt() password hashes ---\n";
+// The salt names the algorithm; hashing again with the stored hash as the salt
+// verifies a password. The hashes match PHP's on every target.
+$stored = crypt("correct horse", '$6$rounds=5000$examplesalt$');
+echo "sha512-crypt:   " . $stored . "\n";
+echo "verify good:    " . (hash_equals($stored, crypt("correct horse", $stored)) ? "yes" : "no") . "\n";
+echo "verify bad:     " . (hash_equals($stored, crypt("wrong horse", $stored)) ? "yes" : "no") . "\n";
+echo "bcrypt:         " . crypt("correct horse", '$2y$05$abcdefghijklmnopqrstuu') . "\n";
+echo "unknown salt:   " . crypt("correct horse", '$9$nope') . "\n";
+
 echo "\n--- files and streams ---\n";
 echo "md5_file:       " . md5_file("greeting.txt") . "\n";
 echo "sha1_file:      " . sha1_file("greeting.txt") . "\n";

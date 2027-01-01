@@ -53,7 +53,6 @@ echo "done\n";
         "status:visible:null\n256\n3:A:A:A\nstatus:visible:null\ncaught:local capture\n3:A:A:A\n".repeat(8)),
         "{}\n{}", directory.display(), output.stderr);
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 /// Keeps an identity pin alive after ordinary and protected destructor frames release their local owners.
@@ -115,7 +114,6 @@ echo "done\n";
     let throwing = "hold:0\ncaught:scope\nafter frame:8\ndrop:destroy value\n0\n";
     assert_eq!(output.stdout, format!("{}done\n", format!("{ordinary}{ordinary}{throwing}").repeat(8)));
     assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
-    let _ = std::fs::remove_dir_all(directory);
 }
 
 /// Borrows a verified native child-slot address without copying or retaining its current PHP value.

@@ -6,6 +6,7 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the path argument answer `false` (php's null-byte refusal for read-only queries), through the shared registry lowering.
 //! - `check` returns `Union(Int, False)` reflecting PHP behaviour where `filemtime`
 //!   returns the modification time as a Unix timestamp on success or `false` on failure,
 //!   matching its `fileatime` and `filectime` siblings.

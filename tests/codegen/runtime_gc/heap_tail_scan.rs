@@ -11,14 +11,7 @@
 use crate::support::*;
 
 /// Removes only the unique directory owned by one fixture, including on assertion failure.
-struct FixtureDir(std::path::PathBuf);
-
-impl Drop for FixtureDir {
-    /// Releases the current fixture's generated source, objects and executable.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct FixtureDir(crate::support::TestDir);
 
 /// Selects an instruction in the target dialect accepted by the harness transformer.
 fn instruction(asm: &mut String, arm: &str, x86: &str) {

@@ -1,0 +1,12 @@
+# A standalone Rust program that compiles PHP with the elephc library API.
+# It has its own workspace so it never joins the compiler's workspace build.
+[package]
+name = "elephc-rust-embedding-example"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+elephc = { path = "../.." }

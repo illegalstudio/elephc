@@ -78,6 +78,59 @@ pub(super) fn begin_descriptor_unpack(
     DescriptorUnpackState { owner, hash_ty, next_index, named_seen }
 }
 
+/// Answers whether any positional value was bound so far: the container's next integer key is
+/// then past 0. A walk that only counts the arguments a call received reads it once every argument
+/// and spread ran.
+pub(super) fn descriptor_unpack_bound_positional(
+    ctx: &mut LoweringContext<'_, '_>,
+    state: &DescriptorUnpackState,
+    span: Span,
+) -> LoweredValue {
+    let next = ctx.load_local(&state.next_index, Some(span));
+    let zero = emit_i64_at_span(ctx, 0, span);
+    ctx.emit_value(
+        Op::ICmp,
+        vec![next.value, zero.value],
+        Some(Immediate::CmpPredicate(CmpPredicate::Ne)),
+        PhpType::Bool,
+        Op::ICmp.default_effects(),
+        Some(span),
+    )
+}
+
+/// Answers whether any value was bound so far, positional or named: what
+/// `ReflectionClass::newInstanceArgs()` counts, every element of its array.
+pub(super) fn descriptor_unpack_bound_any(
+    ctx: &mut LoweringContext<'_, '_>,
+    state: &DescriptorUnpackState,
+    span: Span,
+) -> LoweredValue {
+    let bound = ctx.declare_hidden_temp(PhpType::Bool);
+    let positional = descriptor_unpack_bound_positional(ctx, state, span);
+    store_value_into_temp(ctx, &bound, PhpType::Bool, positional, span);
+    let named = ctx.load_local(&state.named_seen, Some(span));
+    let named_bound = ctx.builder.create_named_block("descriptor.unpack.named_bound", Vec::new());
+    let counted = ctx.builder.create_named_block("descriptor.unpack.counted", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: named.value,
+        then_target: named_bound,
+        then_args: Vec::new(),
+        else_target: counted,
+        else_args: Vec::new(),
+    });
+    ctx.builder.position_at_end(named_bound);
+    store_expr_into_temp(
+        ctx,
+        &bound,
+        PhpType::Bool,
+        &Expr::new(ExprKind::BoolLiteral(true), span),
+        span,
+    );
+    ctx.builder.terminate(Terminator::Br { target: counted, args: Vec::new() });
+    ctx.builder.position_at_end(counted);
+    ctx.load_local(&bound, Some(span))
+}
+
 /// Binds one positional value at the container's next integer key.
 pub(super) fn bind_descriptor_unpack_positional(
     ctx: &mut LoweringContext<'_, '_>,

@@ -136,7 +136,7 @@ pub(super) fn lower_generator_yield_from(ctx: &mut FunctionContext<'_>, inst: &I
 /// Mixed cell. An already-`Mixed` operand is left borrowed by the boxer, so it
 /// is increfed to give the callee its own reference (the generator stores the
 /// cell into a persistent slot).
-pub(super) fn emit_value_as_owned_mixed(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
+pub(in crate::codegen::lower_inst) fn emit_value_as_owned_mixed(ctx: &mut FunctionContext<'_>, value: ValueId) -> Result<()> {
     let ty = ctx.load_value_to_result(value)?;
     let repr = ty.codegen_repr();
     let staged = if repr == PhpType::Str {

@@ -9,7 +9,9 @@
 //!   the callable engine is shared beyond this builtin.
 
 use super::super::super::*;
-use super::super::registry::eval_call_user_func_array_with_values_from_scope;
+use super::super::registry::{
+    eval_call_user_func_array_values_as, eval_call_user_func_array_with_values_from_scope,
+};
 use super::func_args::eval_literal_func_args_callback;
 
 eval_builtin! {
@@ -27,22 +29,39 @@ pub(in crate::interpreter) fn eval_builtin_call_user_func_array(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    eval_builtin_call_user_func_array_as("call_user_func_array", args, context, scope, values)
+}
+
+/// Evaluates `call_user_func_array()` or `forward_static_call_array()`, as `function_name`
+/// says, inside a runtime eval fragment.
+pub(in crate::interpreter) fn eval_builtin_call_user_func_array_as(
+    function_name: &str,
+    args: &[EvalExpr],
+    context: &mut ElephcEvalContext,
+    scope: &mut ElephcEvalScope,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
     let [callback, arg_array] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    if let Some(name) = eval_literal_func_args_callback(callback) {
+    // php-src compiles a literal `call_user_func_array('func_*', [...])` into the direct call,
+    // but not `forward_static_call_array()`, whose callback is a dynamic call that the general
+    // path refuses. That path also binds a builtin callback from `forward_static_call_array()`'s
+    // internal frame, never strictly.
+    let forwarding = function_name == "forward_static_call_array";
+    if let Some(name) = eval_literal_func_args_callback(callback).filter(|_| !forwarding) {
         return eval_literal_func_args_array_call(name, arg_array, context, scope, values);
     }
     let callback = eval_owned_expr(callback, context, scope, values)?;
     if let Some(name) = eval_owned_argument_callback_name(callback, context, Some(scope), values)? {
-        if eval_builtin_uses_owned_arguments(&name) {
+        if eval_builtin_uses_owned_arguments(&name) && !forwarding {
             let result = eval_builtin_call_array_expr(&name, arg_array, context, scope, values);
             return finish_eval_argument_values(result, [callback], context, values);
         }
     }
     let result = with_eval_operands(&[arg_array], context, scope, values, |args, context, scope, values| {
-        eval_call_user_func_array_with_values_from_scope(
-            callback, args[0], Some(scope), context, values,
+        eval_call_user_func_array_values_as(
+            function_name, callback, args[0], Some(scope), context, values,
         )
     });
     finish_eval_argument_values(result, [callback], context, values)

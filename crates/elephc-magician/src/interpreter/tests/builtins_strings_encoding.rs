@@ -1065,13 +1065,16 @@ return hash_hkdf("sha256", "k", 4) !== "";"#,
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
 
-/// Verifies eval refuses a derived key past the crypto bridge's ceiling instead of
-/// attempting the allocation, as the compiled path does: `hash_pbkdf2()` throws its
-/// `ValueError` and `mhash_keygen_s2k()` answers `false`.
+/// Verifies eval charges a derived key against the memory limit before deriving it: with
+/// a 16 MiB limit on the fake host, a 1 GiB key is refused without being computed, and
+/// nothing stays charged. In a compiled program the refusal is the memory fatal; the
+/// fake host returns instead, so both builtins answer `false` here.
 #[test]
 fn execute_program_refuses_oversized_derived_keys() {
+    elephc_memory_contract::fake::reset();
+    elephc_memory_contract::fake::set_limit(16 << 20);
     let program = parse_fragment(
-        br#"try { hash_pbkdf2("sha256", "p", "s", 1, 1073741825, true); echo "bad"; } catch (ValueError $e) { echo $e->getMessage(); }
+        br#"echo hash_pbkdf2("sha256", "p", "s", 1, 1073741825, true) === false ? "false" : "key";
 echo "|";
 echo mhash_keygen_s2k(2, "p", "saltsalt", 1073741825) === false ? "false" : "key";
 return true;"#,
@@ -1081,12 +1084,14 @@ return true;"#,
     let mut values = FakeOps::default();
 
     let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+    let live = elephc_memory_contract::fake::live();
+    let refused = elephc_memory_contract::fake::refused();
+    elephc_memory_contract::fake::reset();
 
-    assert_eq!(
-        values.output,
-        "hash_pbkdf2(): Argument #5 ($length) is too large|false"
-    );
+    assert_eq!(values.output, "false|false");
     assert_eq!(values.get(result), FakeValue::Bool(true));
+    assert_eq!(live, 0);
+    assert_eq!(refused, 2);
 }
 
 /// Verifies every eval function that takes a hash context refuses a finalized one with

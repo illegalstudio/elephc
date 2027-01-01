@@ -68,10 +68,22 @@ pub(in crate::interpreter) fn eval_exit_status_value(
     }
 }
 
-/// Terminates the current process with the PHP integer status clamped to `i32`.
+/// Set to 1 by a `--web` handler's prologue (the compiled program stores it through the C
+/// name): there `exit()` ends the request, so the interpreter hands it back to the host as
+/// [`EvalStatus::Exit`] instead of ending the process. Zero everywhere else.
+#[no_mangle]
+#[allow(non_upper_case_globals)]
+pub static mut elephc_eval_exit_unwinds: u64 = 0;
+
+/// Terminates the current process with the PHP integer status clamped to `i32`, or, when the
+/// host ends requests on exit, returns [`EvalStatus::Exit`] so it can unwind the request.
 pub(in crate::interpreter) fn eval_process_exit(
     status: i64,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    // SAFETY: a plain word read; the host stores it once, before any eval runs.
+    if unsafe { core::ptr::read_volatile(core::ptr::addr_of!(elephc_eval_exit_unwinds)) } != 0 {
+        return Err(EvalStatus::Exit);
+    }
     let status = i32::try_from(status).unwrap_or_else(|_| {
         if status.is_negative() {
             i32::MIN

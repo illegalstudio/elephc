@@ -20,7 +20,7 @@ mod runtime_members;
 pub use assignment_targets::plain_assignment_expression;
 pub(crate) use assignment_targets::{compound_assignment_expression, desugar_scoped_lvalue_incdec};
 pub(crate) use pratt::is_increment_target;
-pub(crate) use prefix_complex::parse_statement_unset_call;
+pub(crate) use prefix_complex::{has_generated_assert_message, parse_statement_unset_call};
 
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{has_glued_name_suffix, SpannedToken, Token, TokenMetadata};

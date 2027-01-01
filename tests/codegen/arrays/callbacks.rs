@@ -79,7 +79,6 @@ echo $out[0] . ":" . $out[1];
         "array_map dynamic string callbacks should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies runtime string user callbacks can produce mixed array_map result shapes.
@@ -283,7 +282,6 @@ echo array_reduce([1, 2, 3], $reduce, 0);
         "array callback runtime string paths should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 /// Verifies sort callback runtimes accept comparator names selected through string variables.
@@ -335,7 +333,6 @@ foreach ($uasorted as $value) {
         "sort callback runtime string paths should route through descriptor invokers:\n{}",
         user_asm
     );
-    let _ = fs::remove_dir_all(dir);
 }
 
 // Tests `array_filter` when the callback returns falsy for every element, producing
@@ -2592,4 +2589,63 @@ echo implode(",", array_map(fn($item) => $item, failed()));
     };
     check();
     without_ir_opt(check);
+}
+
+/// Verifies `array_map()` over a string-keyed map whose values are objects (of one class or of
+/// several), floats or mixed values, and over a list of objects: such a source maps through the
+/// boxed-array path, keeps its keys, and leaves a clean heap (AIC #67).
+#[test]
+fn test_array_map_over_object_and_mixed_valued_sources() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+interface Named { public function name(): string; }
+final class A implements Named { public function name(): string { return 'a'; } }
+final class B implements Named { public function name(): string { return 'b'; } }
+final class Box { public function __construct(public int $n) {} }
+$m = ['x' => new A(), 'y' => new B()];
+foreach (array_map(fn (Named $n): string => $n->name(), $m) as $k => $v) { echo "$k=$v,"; }
+$same = ['p' => new A(), 'q' => new A()];
+foreach (array_map(fn (A $n): string => strtoupper($n->name()), $same) as $k => $v) { echo "$k=$v,"; }
+$f = ['u' => 1.5, 'v' => 2.25];
+foreach (array_map(fn (float $x): float => $x * 2, $f) as $k => $v) { echo "$k=$v,"; }
+$mixed = ['i' => 1, 's' => 'two', 'o' => new B()];
+foreach (array_map(fn (mixed $x): string => is_object($x) ? $x->name() : (string) $x, $mixed) as $k => $v) { echo "$k=$v,"; }
+$suffix = '!';
+foreach (array_map(function (Named $n) use ($suffix): string { return $n->name() . $suffix; }, $m) as $k => $v) { echo "$k=$v,"; }
+$items = [new Box(1), new Box(2), new Box(3)];
+echo implode(',', array_map(static fn (Box $b): int => $b->n * 10, $items)), "|";
+foreach (array_map(static fn (Box $b): Box => new Box($b->n + 1), $items) as $i => $b) { echo $i, ':', $b->n, ','; }
+echo "\n";
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(
+        output.stdout,
+        "x=a,y=b,p=A,q=A,u=3,v=4.5,i=1,s=two,o=b,x=a!,y=b!,10,20,30|0:2,1:3,2:4,\n"
+    );
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
+/// Verifies `array_map(null, $source)` over the sources a real callback maps through the
+/// boxed-array path: the copy keeps the source's own storage, keys and count.
+#[test]
+fn test_array_map_null_callback_over_object_and_mixed_valued_sources() {
+    let output = compile_and_run_with_heap_debug(
+        r#"<?php
+final class Box { public function __construct(public int $n) {} }
+$floats = array_map(null, ['u' => 1.5, 'v' => 2.5]);
+foreach ($floats as $k => $v) { echo "$k=$v,"; }
+$hash = array_map(null, ['p' => new Box(1), 'q' => new Box(2)]);
+foreach ($hash as $k => $v) { echo $k, '=', $v->n, ','; }
+$mixed = array_map(null, ['i' => 1, 's' => 'two', 'o' => new Box(3)]);
+echo $mixed['i'], $mixed['s'], $mixed['o']->n, ',';
+$list = array_map(null, [new stdClass()]);
+echo count($list), ',';
+$named = array_map(array: [new Box(4), new Box(5)], callback: null);
+echo count($named), $named[1]->n, "\n";
+"#,
+    );
+    assert!(output.success, "stdout={:?}\nstderr={}", output.stdout, output.stderr);
+    assert_eq!(output.stdout, "u=1.5,v=2.5,p=1,q=2,1two3,1,25\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
 }

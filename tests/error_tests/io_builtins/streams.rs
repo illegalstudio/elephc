@@ -15,6 +15,12 @@ fn test_error_var_dump_wrong_args() {
     expect_error("<?php var_dump();", "var_dump() takes at least 1 argument");
 }
 
+/// Verifies debug_zval_dump() produces correct error when called with no arguments.
+#[test]
+fn test_error_debug_zval_dump_wrong_args() {
+    expect_error("<?php debug_zval_dump();", "debug_zval_dump() takes at least 1 argument");
+}
+
 /// Verifies print_r() produces correct error when called with no arguments.
 #[test]
 fn test_error_print_r_wrong_args() {
@@ -68,6 +74,37 @@ fn test_error_fclose_wrong_args() {
 #[test]
 fn test_error_fclose_requires_resource_handle() {
     expect_error("<?php fclose(1);", "fclose() expects resource, got int");
+}
+
+/// A successful resource check preserves the process kind, which fclose cannot close.
+#[test]
+fn test_is_resource_guard_preserves_process_kind() {
+    let source = r#"<?php
+$proc = proc_open("true", [], $pipes);
+if (is_resource($proc)) {
+    fclose($proc);
+}
+"#;
+    assert_eq!(
+        check_source(source).unwrap_err(),
+        "fclose() expects resource, got resource<process>",
+    );
+}
+
+/// A failed resource check still admits a closed handle as well as a failed open.
+#[test]
+fn test_is_resource_guard_keeps_closed_handles_on_failure() {
+    expect_error(
+        r#"<?php
+function takesBool(bool $value): void {}
+$file = fopen("php://memory", "w");
+fclose($file);
+if (!is_resource($file)) {
+    takesBool($file);
+}
+"#,
+        "expects bool, got resource<stream>|bool",
+    );
 }
 
 /// Verifies fread() produces correct error when called with only one argument.

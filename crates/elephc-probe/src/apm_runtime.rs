@@ -106,10 +106,18 @@ pub(crate) unsafe fn txn_word<'a>(base: usize, route_id: usize, word: usize) -> 
 #[no_mangle]
 pub static mut elephc_probe_heap_peak: usize = 0;
 
+/// Address of the runtime's all-time heap watermark of closed bridge epochs (`_gc_peak_all`),
+/// published next to [`elephc_probe_heap_peak`]: `_gc_peak` restarts at every bridge charge or
+/// release, so the request's peak is the larger of the two. 0 when the build did not say.
+#[no_mangle]
+pub static mut elephc_probe_heap_peak_all: usize = 0;
+
 /// The peak memory of the request this process just ran, bytes, when the build said where.
 fn request_peak_bytes() -> Option<u64> {
     let address = unsafe { std::ptr::addr_of!(elephc_probe_heap_peak).read_volatile() };
-    (address != 0).then(|| unsafe { (*(address as *const AtomicU64)).load(Ordering::Relaxed) })
+    let closed = unsafe { std::ptr::addr_of!(elephc_probe_heap_peak_all).read_volatile() };
+    let load = |address: usize| unsafe { (*(address as *const AtomicU64)).load(Ordering::Relaxed) };
+    (address != 0).then(|| load(address).max(if closed != 0 { load(closed) } else { 0 }))
 }
 
 /// Adds the peak memory of the request this process just ran to `route_id`'s row. Only from

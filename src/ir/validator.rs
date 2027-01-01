@@ -121,8 +121,22 @@ pub fn validate_module(module: &Module) -> Result<(), ValidationError> {
     Ok(())
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// Counts `validate_function` calls on this thread so tests can pin how often a caller validates.
+    static VALIDATE_FUNCTION_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Returns how many times `validate_function` ran on the current thread (test builds only).
+#[cfg(test)]
+pub(crate) fn validate_function_call_count() -> usize {
+    VALIDATE_FUNCTION_CALLS.with(|calls| calls.get())
+}
+
 /// Validates one function and all of its function-local tables.
 pub fn validate_function(function: &Function) -> Result<(), ValidationError> {
+    #[cfg(test)]
+    VALIDATE_FUNCTION_CALLS.with(|calls| calls.set(calls.get() + 1));
     validate_function_shape(function)?;
     for local in &function.locals {
         if local.is_reference_argument_owner && local.kind != LocalKind::RefCell {
@@ -327,7 +341,7 @@ fn validate_instructions(
                 .operands
                 .first()
                 .and_then(|value| function.value(*value))
-                .map(|value| value.php_type.clone());
+                .map(|value| &value.php_type);
             validate_instruction_effects_with_operand(*inst_id, inst, operand_type)?;
             validate_instruction_immediate(*inst_id, inst)?;
             validate_instruction_operands(
@@ -398,10 +412,13 @@ fn validate_instruction_effects(
 
 /// Validates one instruction's effects against its canonical contract and an optional
 /// operand PHP type used for type-proven refinements.
+/// A Mixed `+`, `-` or `*` additionally admits exactly `MAY_THROW`, attached when an operand may
+/// hold an array, which the operator runtime entry unites or refuses with a `TypeError`.
+/// A string `cast` of an object additionally admits exactly the effects of its `__toString()`.
 fn validate_instruction_effects_with_operand(
     inst_id: InstId,
     inst: &Instruction,
-    operand_type: Option<PhpType>,
+    operand_type: Option<&PhpType>,
 ) -> Result<(), ValidationError> {
     // `(int)` over an int or bool is a representation re-stamp: it cannot warn,
     // fail, allocate, or observe heap state. The operand may already have been
@@ -443,9 +460,22 @@ fn validate_instruction_effects_with_operand(
     let packed_field_store_refinement = inst.op == Op::PropSet
         && matches!(inst.immediate, Some(Immediate::Data(_)))
         && inst.effects == Op::PropSet.packed_field_access_effects();
+    let array_operator_refinement = inst.op == Op::MixedNumericBinop
+        && matches!(
+            inst.immediate,
+            Some(Immediate::MixedNumericOp(
+                crate::ir::MixedNumericOp::Add | crate::ir::MixedNumericOp::Sub | crate::ir::MixedNumericOp::Mul
+            ))
+        )
+        && inst.effects == expected | Effects::MAY_THROW;
+    let object_string_refinement = inst.op == Op::Cast
+        && inst.immediate == Some(Immediate::CastTarget(IrType::Str))
+        && operand_type.is_some_and(|ty| inst.effects == Op::string_cast_effects(ty));
     if !inst.op.allows_effect_refinement()
         && !immutable_local_refinement
         && !packed_field_store_refinement
+        && !array_operator_refinement
+        && !object_string_refinement
         && inst.effects != expected
     {
         return Err(ValidationError::EffectMismatch {
@@ -520,16 +550,16 @@ mod instruction_effect_tests {
         let id = InstId::from_raw(0);
         for ty in [PhpType::Int, PhpType::Bool] {
             assert_eq!(
-                validate_instruction_effects_with_operand(id, &instruction, Some(ty)),
+                validate_instruction_effects_with_operand(id, &instruction, Some(&ty)),
                 Ok(())
             );
         }
         for ty in [PhpType::Float, PhpType::Str, PhpType::Mixed] {
-            assert!(validate_instruction_effects_with_operand(id, &instruction, Some(ty)).is_err());
+            assert!(validate_instruction_effects_with_operand(id, &instruction, Some(&ty)).is_err());
         }
         instruction.effects = Effects::MAY_WARN;
         assert!(
-            validate_instruction_effects_with_operand(id, &instruction, Some(PhpType::Bool)).is_err()
+            validate_instruction_effects_with_operand(id, &instruction, Some(&PhpType::Bool)).is_err()
         );
     }
 
@@ -718,6 +748,7 @@ fn validate_instruction_immediate(
         | PackedFieldMixedToBool
         | ReturnBoundaryMixedToInt
         | ScalarParamGuard
+        | StrNulGuard
         | PropertyBoundaryCheckedToInt
         | PropInitialized
         | StaticPropInitialized
@@ -753,6 +784,7 @@ fn validate_instruction_immediate(
         | ReleaseLocalRefCell | AcquireRefCell
         | ReleaseLocalSlot | ReleaseRawLocalSlot | PushCallOperandOwner | PopCallOperandOwner
         | LoadStaticLocal | StoreStaticLocal | InitStaticLocal | StaticLocalUninitialized
+        | LoadStaticLocalRefCell
         | InvokerRefArg => require_immediate(inst_id, inst, "local slot", |imm| {
             matches!(imm, Imm::LocalSlot(_))
         }),
@@ -807,8 +839,16 @@ fn validate_instruction_immediate(
         IterEnd => require_immediate(inst_id, inst, "iterator-state local slot", |imm| {
             matches!(imm, Imm::LocalSlot(_))
         }),
-        StrCharAt | DynamicObjectNewWithoutConstructorMixed => {
+        StrCharAt => {
             if matches!(inst.immediate, None | Some(Imm::Bool(_))) {
+                Ok(())
+            } else {
+                Err(ValidationError::UnexpectedImmediate(inst_id))
+            }
+        }
+        // A class-name `Data` immediate restricts a native factory to one class tree.
+        DynamicObjectNewWithoutConstructorMixed => {
+            if matches!(inst.immediate, None | Some(Imm::Bool(_) | Imm::Data(_))) {
                 Ok(())
             } else {
                 Err(ValidationError::UnexpectedImmediate(inst_id))
@@ -992,7 +1032,7 @@ fn validate_opcode_rules(
         ResourceToStr => check_unary(function, inst_id, inst, IrType::I64, "I64 resource"),
         FToI | FToStr => check_unary(function, inst_id, inst, IrType::F64, "F64"),
         BoolToStr => check_unary(function, inst_id, inst, IrType::I64, "I64 bool"),
-        StrToI | StrToF | StrToNumber | StrLen | StrPersist => {
+        StrToI | StrToF | StrToNumber | StrLen | StrPersist | StrNulGuard | StrNulToEmpty => {
             check_unary(function, inst_id, inst, IrType::Str, "Str")
         }
         StrAppend | StrConcat | StrEq | StrCmp | StrLooseEq => {
@@ -1021,8 +1061,10 @@ fn validate_opcode_rules(
         | GlobalWritten
         | MarkGlobalWritten
         | ClearGlobalWritten
+        | DetachGlobalReference
         | LoadStaticLocal
         | StaticLocalUninitialized
+        | LoadStaticLocalRefCell
         | LoadStaticProperty
         | LoadStaticPropertyRefCell
         | LoadReflectionStaticProperty
@@ -1320,6 +1362,7 @@ fn validate_opcode_rules(
         // between the two, and the count is what pins it.
         DynamicPropUnset => check_count(inst_id, inst, 2, "2"),
         CallablePtr
+        | CallableReceiver
         | NormalizeCallable
         | PdoAdapterAddr
         | DynamicClassHasConstructor
@@ -2071,6 +2114,8 @@ fn compute_dominators(function: &Function) -> DominatorSets {
     set_block_bit(&mut dominators[entry_index], entry_index);
     let predecessor_indices = reachable_predecessor_indices(function, &predecessors, &reachable);
 
+    // One scratch row serves every block of every sweep instead of a fresh allocation each.
+    let mut next = vec![0_u64; all_blocks.len()];
     let mut changed = true;
     while changed {
         changed = false;
@@ -2078,17 +2123,17 @@ fn compute_dominators(function: &Function) -> DominatorSets {
             if block.id == function.entry {
                 continue;
             }
-            let mut next = if predecessor_indices[block_index].is_empty() {
-                empty_block_bitset(block_count)
+            if predecessor_indices[block_index].is_empty() {
+                next.fill(0);
             } else {
-                all_blocks.clone()
-            };
+                next.copy_from_slice(&all_blocks);
+            }
             for pred_index in &predecessor_indices[block_index] {
                 bitset_and_assign(&mut next, &dominators[*pred_index]);
             }
             set_block_bit(&mut next, block_index);
             if dominators[block_index] != next {
-                dominators[block_index] = next;
+                dominators[block_index].copy_from_slice(&next);
                 changed = true;
             }
         }

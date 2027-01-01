@@ -12,11 +12,7 @@ use super::*;
 
 /// Emits one function's EIR with reliable cleanup even when an assertion fails.
 fn function_ir(source: &str, name: &str, optimized: bool) -> String {
-    struct Fixture(std::path::PathBuf);
-    impl Drop for Fixture {
-        /// Removes exactly the temporary directory owned by this fixture.
-        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-    }
+    struct Fixture(crate::support::TestDir);
     let fixture = Fixture(make_cli_test_dir("elephc_tail_call_ir"));
     let path = fixture.0.join("main.php");
     fs::write(&path, source).unwrap();

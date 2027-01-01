@@ -417,11 +417,11 @@ Reference elements also constrain later array operations:
   `sort()`, `rsort()` and `shuffle()` preserve reference-cell identity. The
   user-comparator sorts (`usort()`, `uasort()`, `uksort()`) and `array_splice()`
   refuse a concrete reference-promoted hash with a named unsupported-feature
-  error instead of detaching the cells. When the same hash is reached through a
-  boxed `array &$a` receiver, `array_splice()` currently returns an empty array
-  and leaves the storage unchanged. `array_values()` and the slicing helpers
-  return detached snapshots rather than PHP's references. Perform the reorder
-  before creating references, or rebuild into a fresh array.
+  error instead of detaching the cells. `array_splice()` on a local declared
+  `array`, such as an `array &$a` parameter, does splice such a hash.
+  `array_values()` and the slicing helpers may return detached snapshots rather
+  than PHP's references. Perform the reorder before creating references, or
+  rebuild into a fresh array.
 - `call_user_func_array()` applies the callback parameter's own passing mode to
   each argument: a by-value parameter receives a copy of the current value, and a
   by-reference parameter writes through to the referenced variable, matching PHP.
@@ -520,7 +520,7 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 
 | Function | Signature | Description |
 |---|---|---|
-| `count()` | `count($value [, $mode]): int` | Number of elements; on objects implementing `Countable`, dispatches to `count()`. A value that is not countable — `false`, an `int`, `float`, `string`, `null`, or resource arriving through a `mixed` — raises PHP 8's `TypeError` (`count(): Argument #1 ($value) must be of type Countable\|array, X given`) instead of answering `0`. `$mode` accepts `COUNT_NORMAL` (default) and `COUNT_RECURSIVE`; anything else throws `\ValueError`. `COUNT_RECURSIVE` is currently supported only where the receiver cannot hold a nested array — a nested receiver is a compile error rather than a wrong count |
+| `count()` | `count($value [, $mode]): int` | Number of elements; on objects implementing `Countable`, dispatches to `count()`. For an `object`, interface-typed (`Countable` and its sub-interfaces included), or non-final class-typed value, the runtime class decides whether it is `Countable`, as in PHP. An explicit `$mode` is validated and then ignored for any object receiver, as in php-src. A value that is not countable — `false`, an `int`, `float`, `string`, `null`, or resource arriving through a `mixed` — raises PHP 8's `TypeError` (`count(): Argument #1 ($value) must be of type Countable\|array, X given`) instead of answering `0`. `$mode` accepts `COUNT_NORMAL` (default) and `COUNT_RECURSIVE`; anything else throws `\ValueError`. `COUNT_RECURSIVE` is currently supported only where the receiver cannot hold a nested array — a nested receiver is a compile error rather than a wrong count |
 | `array_count_values()` | `array_count_values($array): array` | Maps each distinct `int`/`string` value to its number of occurrences; other values are skipped with a warning |
 | `array_push()` | `array_push($arr, ...$values): int` | Append any number of elements to an indexed or associative array and return the new count. All values are evaluated before appending, including values unpacked from arrays, generators, or other `Traversable` objects. Canonical integer-string unpack keys are positional, while other string keys follow PHP named-argument errors. String receiver keys are preserved; new entries use PHP's next automatic integer key, including its append history. `array_push($a)` only reads the count. A statically typed associative receiver currently requires each value to fit its existing entry type; generator, `Traversable`, declared-`array`, and other runtime-typed spreads therefore require mixed entry storage. Runtime spreads also require stable receiver storage and are rejected for reference-aliased indexed arrays or inferred native property slots. Plain pushed values continue to use copy/write-back for those property slots. Use `$arr[] = $v` when the value type differs. |
 | `array_pop()` | `array_pop($arr): mixed` | Remove and return last element |
@@ -545,8 +545,8 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `range()` | `range($start, $end, $step = 1): array` | Sequential integers. `$step`'s sign never picks the direction (`$start` vs `$end` does); a zero step, a negative step on an increasing range, or a step wider than the spanned interval raises `ValueError`, and so does a range of more than `1073741823` elements (`The supplied range exceeds the maximum array size: start=… end=… step=…`, naming the ordered endpoints and `abs($step)`) |
 | `array_diff()` | `array_diff($arr1, $arr2): array` | Values in $arr1 not in $arr2, compared as strings. Preserves the first array's keys, including sparse and string keys. |
 | `array_intersect()` | `array_intersect($arr1, $arr2): array` | Values in both, compared as strings. Preserves the first array's keys, including sparse and string keys, for associative or dynamic operands. |
-| `array_diff_key()` | `array_diff_key($arr1, $arr2): array` | Keys in $arr1 not in $arr2 |
-| `array_intersect_key()` | `array_intersect_key($arr1, $arr2): array` | Keys in both |
+| `array_diff_key()` | `array_diff_key($arr1, $arr2): array` | Entries of $arr1 whose key is absent from $arr2, keeping their keys; indexed inputs are accepted |
+| `array_intersect_key()` | `array_intersect_key($arr1, $arr2): array` | Entries of $arr1 whose key is present in $arr2, keeping their keys; indexed inputs are accepted |
 | `array_diff_assoc()` | `array_diff_assoc($arr1, $arr2): array` | Entries of $arr1 whose `(key, value)` pair is absent from $arr2 (values compared as `(string)$a === (string)$b`). Accepts associative arrays or **indexed arrays of scalars** (int/float/bool). |
 | `array_intersect_assoc()` | `array_intersect_assoc($arr1, $arr2): array` | Entries of $arr1 whose `(key, value)` pair is present in $arr2 (values compared as strings). Accepts associative arrays or **indexed arrays of scalars** (int/float/bool). |
 | `array_udiff()` | `array_udiff($arr1, $arr2, $cmp): array` | Two-array form: keeps values absent from $arr2, preserving $arr1 keys and value types. The comparator result is cast to int before testing equality with zero. Supports closures, function names and first-class callables. |
@@ -581,6 +581,8 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `end()` | `end(&$arr): mixed` | Move the internal pointer to the last element and return it, or `false` for an empty array |
 | `sort()` | `sort($arr): bool` | Sort ascending (in-place). Elements may be `int`, `string`, `float`, or heterogeneous (`mixed`); a hash-backed array whose values are `float` is still refused. Reference cells survive the reorder and the keys are renumbered from zero |
 | `rsort()` | `rsort($arr): bool` | Sort descending. Same element types and reference-cell behavior as `sort()` |
+
+`sort()` and `rsort()` of integer and string arrays, and `usort()` of integer, string and object arrays, are stable merge sorts that make at most `n * ceil(log2 n)` comparisons whatever the input order, so a 300,000-element array sorts in milliseconds instead of the tens of seconds the former insertion sort needed. Strings compare like PHP's default `SORT_REGULAR` (numeric strings numerically: `"9" < "10"`). A comparator that throws leaves the array in its original order, and one that answers inconsistently (always `1`, or `<=>` against `NAN`) still terminates and keeps every element, though the resulting order may differ from PHP's, whose quicksort schedule is not reproduced for such comparators. The float and mixed sorts follow Zend's hybrid insertion/quick sort exactly, including its quadratic worst case.
 | `asort()` | `asort($arr): bool` | Sort by value, maintain keys |
 | `arsort()` | `arsort($arr): bool` | Sort by value desc, maintain keys |
 | `ksort()` | `ksort($arr, $flags = SORT_REGULAR): bool` | Sort by key ascending, comparing keys under `$flags`. On an indexed array this is a no-op, because its keys are already the ascending slot positions `0..n-1` |
@@ -604,6 +606,8 @@ foreach ([[1, 2], [3, 4]] as [$x, $y]) {
 | `uasort()` | `uasort($arr, $callback): bool` | Sort with user comparison, maintain keys |
 | `call_user_func()` | `call_user_func($callback, ...): mixed` | Call a callback value |
 | `call_user_func_array()` | `call_user_func_array($callback, $args): mixed` | Call with args from array |
+| `forward_static_call()` | `forward_static_call($callback, ...): mixed` | Call a callback, forwarding the caller's late static binding to a static method (see [classes](classes.md#forward_static_call)) |
+| `forward_static_call_array()` | `forward_static_call_array($callback, $args): mixed` | `forward_static_call()` with args from array |
 | `function_exists()` | `function_exists(string $name): bool` | Check if a global or fully-qualified function name is defined. A literal name const-folds; any other string expression is matched case-insensitively at run time against the functions this binary declares |
 | `isset()` | `isset($var, ...$vars): int` | Check that every variable or offset is defined and not null. Like PHP, the probed variable does not have to exist: `isset($neverDefined)` is `false`, `empty($neverDefined)` is `true`, `$neverDefined ?? "d"` is `"d"`, and `unset($neverDefined)` is a no-op. A name that is *also* assigned elsewhere in the same scope must still be defined before it is probed |
 

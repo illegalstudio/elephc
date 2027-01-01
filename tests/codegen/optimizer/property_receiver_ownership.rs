@@ -37,7 +37,6 @@ fn run_property_receiver_fixture(source: &str, ir_opt: bool) -> (String, String)
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout should be UTF-8");
     let stderr = String::from_utf8(output.stderr).expect("stderr should be UTF-8");
-    let _ = fs::remove_dir_all(&dir);
     (stdout, stderr)
 }
 

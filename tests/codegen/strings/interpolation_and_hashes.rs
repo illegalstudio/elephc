@@ -108,6 +108,31 @@ fn test_string_interpolation_simple_property() {
     assert_eq!(out, "v=5");
 }
 
+/// Issue #2541: `$` only interpolates before an identifier start, so `$0`, `$1a` and the `->1`
+/// after a variable stay literal text while a non-ASCII name still interpolates. Expectations
+/// are PHP 8.5 output.
+#[test]
+fn test_string_interpolation_dollar_digit_is_literal() {
+    let out = compile_and_run(
+        "<?php $s = \"S\"; $\u{e9} = \"E\";
+echo \"$0|$1a|$12|$5.00|$$0|$|$\u{e9}|$s->1|{$s}$2|$0[1]\\n\";
+echo <<<X
+$1-$2 $s->1 $s$3
+X;
+",
+    );
+    assert_eq!(out, "$0|$1a|$12|$5.00|$$0|$|E|S->1|S$2|$0[1]\n$1-$2 S->1 S$3");
+}
+
+/// Issue #2541: double-quoted `preg_replace()` replacements keep their `$n` references.
+#[test]
+fn test_string_dollar_digit_reaches_preg_replace() {
+    let out = compile_and_run(
+        r#"<?php echo preg_replace("/(a)/", "[$1]", "bab"), preg_replace("/(a)(b)/", "<$2$1$0>", "ab");"#,
+    );
+    assert_eq!(out, "b[a]b<baab>");
+}
+
 /// Verifies a `{` not followed by `$` stays a literal brace (PHP only treats `{$` as the
 /// start of complex interpolation).
 #[test]

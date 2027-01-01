@@ -7,7 +7,7 @@ description: "Compiler internals for preg_grep(): lowering path, type checks, an
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/pcre.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/pcre.rs)
 - **Lowering**: [`src/pcre_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/pcre_prelude.rs) (`preg_grep`)
 - **Function symbol**: `preg_grep()`
 

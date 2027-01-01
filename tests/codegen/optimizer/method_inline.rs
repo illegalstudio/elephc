@@ -37,7 +37,6 @@ fn run(source: &str, optimized: bool, php_compatible: bool) -> (String, String) 
         assert_eq!(output.stdout, php.stdout, "real PHP output");
     }
     let assembly = fs::read_to_string(path.with_extension("s")).unwrap_or_default();
-    fs::remove_dir_all(dir).unwrap();
     (String::from_utf8(output.stdout).unwrap(), assembly)
 }
 

@@ -926,6 +926,42 @@ foreach ([["C3*", [1]], ["C3*", [1, 2, 3, 4]], ["X3*", ["x"]], ["x3*", []], ["@3
     );
 }
 
+/// php-src validates the whole format before encoding: `'*' ignored`, every ValueError and the
+/// `arguments unused` warning come before any encoding diagnostic, and a later failing code
+/// suppresses the encoding diagnostics of earlier ones.
+#[test]
+fn test_pack_first_pass_diagnostics_precede_encoding() {
+    let out = compile_and_run(
+        r#"<?php
+set_error_handler(function(int $errno, string $msg): bool { echo "W:", $msg, "\n"; return true; });
+$r = bin2hex(pack("X2", "x")); echo "X2:$r\n";
+$r = bin2hex(pack("H2", "zz", 1)); echo "H2:$r\n";
+$r = bin2hex(pack("H2X*", "zz")); echo "H2X*:$r\n";
+foreach ([["H2Q", ["zz"]], ["H2W", ["zz"]], ["X2a", []]] as [$f, $args]) {
+    try { pack($f, ...$args); }
+    catch (ValueError $e) { echo $f, ":", $e->getMessage(), "\n"; }
+}
+"#,
+    );
+    assert_eq!(
+        out,
+        "W:pack(): 1 arguments unused\n\
+         W:pack(): Type X: outside of string\n\
+         X2:\n\
+         W:pack(): 1 arguments unused\n\
+         W:pack(): Type H: illegal hex digit z\n\
+         W:pack(): Type H: illegal hex digit z\n\
+         H2:00\n\
+         W:pack(): Type X: '*' ignored\n\
+         W:pack(): Type H: illegal hex digit z\n\
+         W:pack(): Type H: illegal hex digit z\n\
+         H2X*:\n\
+         H2Q:Type Q: too few arguments\n\
+         H2W:Type W: unknown format code\n\
+         X2a:Type a: not enough arguments\n"
+    );
+}
+
 /// `pack()` emits IEEE-754 single and double bytes in machine and explicit byte order.
 #[test]
 fn test_pack_float_formats() {

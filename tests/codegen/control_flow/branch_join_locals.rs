@@ -712,3 +712,156 @@ echo $t, "\n";
         out.stderr
     );
 }
+
+/// A scalar or array local that a loop sets from a nullable result ends the loop when it becomes
+/// `null`. The condition was lowered against the entry's non-null type, so `$x !== null` folded
+/// to a constant and each scalar loop ran until its `$k` guard.
+#[test]
+fn test_loop_nullable_store_ends_while_condition() {
+    let out = compile_and_run(
+        r#"<?php
+class N { public $n = 0; public ?string $p = 'p';
+  function s(): ?string { return $this->n++ < 2 ? 's' : null; }
+  function a(): ?array { return $this->n++ < 2 ? [1] : null; }
+  function f(): ?float { return $this->n++ < 2 ? 1.5 : null; }
+  function i(): ?int { return $this->n++ < 2 ? 4 : null; }
+  function b(): ?bool { return $this->n++ < 2 ? true : null; }
+  function step(): void { if ($this->n++ >= 2) { $this->p = null; } } }
+function g(int $k): ?string { return $k < 3 ? "g$k" : null; }
+function ts(string $x) { $o = new N; $k = 0; while ($x !== null && $k++ < 9) { $x = $o->s(); } echo $k, " "; var_dump($x); }
+function ta(array $x) { $o = new N; $k = 0; while ($x !== null && $k++ < 9) { $x = $o->a(); } echo $k, " "; var_dump($x); }
+function tf(float $x) { $o = new N; $k = 0; while ($x !== null && $k++ < 9) { $x = $o->f(); } echo $k, " "; var_dump($x); }
+function ti(int $x) { $o = new N; $k = 0; while ($x !== null && $k++ < 9) { $x = $o->i(); } echo $k, " "; var_dump($x); }
+function tb(bool $x) { $o = new N; $k = 0; while ($x !== null && $k++ < 9) { $x = $o->b(); } echo $k, " "; var_dump($x); }
+function tp(string $x) { $o = new N; $k = 0; while ($x !== null && $k++ < 9) { $o->step(); $x = $o->p; } echo $k, " "; var_dump($x); }
+function tg(string $x) { $k = 0; while (!is_null($x) && $k++ < 9) { $y = g($k); $x = $y; } echo $k, " "; var_dump($x); }
+function tl(string $x) { $k = 0; while (isset($x) && $k++ < 9) { [$x, $z] = [g($k), 1]; } echo $k, " "; var_dump($x); }
+ts('a'); ta([]); tf(1.0); ti(1); tb(false); tp('a'); tg('a'); tl('a');
+"#,
+    );
+    assert_eq!(out, "3 NULL\n".repeat(8));
+}
+
+/// The same nullable stores in `do`/`while`, `for` (body and update), `foreach` and nested loops.
+#[test]
+fn test_loop_nullable_store_is_seen_by_every_loop_kind() {
+    let out = compile_and_run(
+        r#"<?php
+class N { public $n = 0;
+  function s(): ?string { return $this->n++ < 2 ? 's' : null; }
+  function a(): ?array { return $this->n++ < 2 ? [1] : null; }
+  function f(): ?float { return $this->n++ < 2 ? 1.5 : null; }
+  function i(): ?int { return $this->n++ < 2 ? 4 : null; } }
+function dw(string $x) { $o = new N; $k = 0; do { if ($x === null) { break; } $k++; $x = $o->s(); } while ($k < 9); echo $k, " "; var_dump($x); }
+function dc(int $x) { $o = new N; $k = 0; do { $k++; $x = $o->i(); } while ($x !== null && $k < 9); echo $k, " "; var_dump($x); }
+function fb(int $x) { $o = new N; for ($k = 0; $x !== null && $k < 9; $k++) { $x = $o->i(); } echo $k, " "; var_dump($x); }
+function fu() { $o = new N; $k = 0; for ($x = 0.5; $x !== null && $k < 9; $x = $o->f()) { $k++; } echo $k, " "; var_dump($x); }
+function fe(string $x) { $o = new N; $k = 0; foreach ([1, 2, 3, 4, 5] as $_) { if ($x === null) { break; } $k++; $x = $o->s(); } echo $k, " "; var_dump($x); }
+function fa(array $x) { $o = new N; $k = 0; foreach ([1, 2, 3, 4, 5] as $_) { if ($x === null) { break; } $k++; $x = $o->a(); } echo $k, " "; var_dump($x); }
+function ne(float $x) { $o = new N; $k = 0; while ($x !== null && $k < 9) { foreach ([1] as $_) { $k++; $x = $o->f(); } } echo $k, " "; var_dump($x); }
+dw('a'); dc(1); fb(1); fu(); fe('a'); fa([]); ne(1.0);
+$t = 'a'; $o = new N; $k = 0; while ($t !== null && $k++ < 9) { $t = $o->s(); } echo $k, " "; var_dump($t);
+"#,
+    );
+    assert_eq!(out, "3 NULL\n".repeat(8));
+}
+
+/// The entry value and every value a nullable call stores have one owner in the boxed slot.
+#[test]
+fn test_loop_nullable_store_boxed_locals_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class N { public int $n = 0;
+  function s(): ?string { return $this->n++ < 2 ? str_repeat('s', $this->n) : null; }
+  function a(): ?array { return $this->n++ < 2 ? [str_repeat('e', $this->n)] : null; }
+  function f(): ?float { return $this->n++ < 2 ? 1.5 : null; } }
+function ts(string $x) { $o = new N; $k = 0; while ($x !== null && $k++ < 9) { echo $x; $x = $o->s(); } echo $k, "\n"; }
+function ta(array $x) { $o = new N; $k = 0; while ($x !== null && $k++ < 9) { echo $x[0]; $x = $o->a(); } echo $k, "\n"; }
+function tf(float $x) { $o = new N; $k = 0; while ($x !== null && $k++ < 9) { $x = $o->f(); } echo $k, "\n"; }
+ts(str_repeat('a', $argc + 1)); ta([str_repeat('b', $argc + 1)]); tf($argc * 1.0);
+"#,
+    );
+    assert_eq!(out.stdout, "aasss3\nbbeee3\n3\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "expected clean heap summary, got: {}",
+        out.stderr
+    );
+}
+
+/// The same loops when nothing declares the value nullable: a method whose return type is
+/// inferred and an untyped property settle on their final type after the function that loops
+/// over them was checked.
+#[test]
+fn test_loop_nullable_store_from_inferred_member_types() {
+    let out = compile_and_run(
+        r#"<?php
+function tm(int $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $x = $o->m($k); } echo $k, " "; var_dump($x); }
+function ts(int $x) { $k = 0; while ($x !== null && $k++ < 9) { $x = L::st($k); } echo $k, " "; var_dump($x); }
+function tp(string $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $o->step($k); $x = $o->u; } echo $k, " "; var_dump($x); }
+function tsp(string $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $o->step($k); $x = L::$s; } echo $k, " "; var_dump($x); }
+tm(1); ts(1); tsp('a'); tp('a');
+class L { public $u = 'u'; public static $s = 's';
+  function m($k) { if ($k < 3) { return 4; } return null; }
+  static function st($k) { if ($k < 3) { return 4; } return null; }
+  function step($k) { if ($k > 2) { $this->u = null; self::$s = null; } } }
+"#,
+    );
+    assert_eq!(out, "3 NULL\n".repeat(4));
+}
+
+/// The late member types of the previous test, reached through an expression that forwards the
+/// member's value or through a copy in another local.
+#[test]
+fn test_loop_nullable_store_from_wrapped_inferred_members() {
+    let out = compile_and_run(
+        r#"<?php
+function tern(string $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $o->step($k); $x = $k > 0 ? $o->u : 'a'; } echo $k, " "; var_dump($x); }
+function mat(string $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $o->step($k); $x = match (true) { $k > 0 => $o->u, default => 'a' }; } echo $k, " "; var_dump($x); }
+function coal(string $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $o->step($k); $x = $o->u ?? $o->u; } echo $k, " "; var_dump($x); }
+function short(int $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $x = 0 ?: $o->m($k); } echo $k, " "; var_dump($x); }
+function copy_(string $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $o->step($k); $y = $o->u; $z = $y; $x = $z; } echo $k, " "; var_dump($x); }
+function chain(string $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $o->step($k); $x = $y = $o->u; } echo $k, " "; var_dump($x); }
+tern('a'); mat('a'); coal('a'); short(1); copy_('a'); chain('a');
+class L { public $u = 'u';
+  function m($k) { if ($k < 3) { return 4; } return null; }
+  function step($k) { if ($k > 2) { $this->u = null; } } }
+"#,
+    );
+    assert_eq!(out, "3 NULL\n".repeat(6));
+}
+
+/// A destructured item is judged by the value it reads, not by what a later item of the same
+/// literal assigns to its source.
+#[test]
+fn test_loop_nullable_store_from_destructured_item_reassigned_later() {
+    let out = compile_and_run(
+        r#"<?php
+function n(int $k): ?string { return $k < 3 ? 'v' : null; }
+function later(string $x) { $k = 0; while ($x !== null && $k++ < 9) { $src = n($k); [$x, $z] = [$src, ($src = 's')]; } echo $k, " "; var_dump($x); }
+function own(string $x) { $k = 0; while ($x !== null && $k++ < 9) { [$z, $x] = [$k, ($src = n($k))]; } echo $k, " "; var_dump($x); }
+later('a'); own('a');
+"#,
+    );
+    assert_eq!(out, "3 NULL\n".repeat(2));
+}
+
+/// The late member types again, reached through an array element: destructuring (by position, by
+/// key, from a method's array), a `foreach` value and an array held in a local.
+#[test]
+fn test_loop_nullable_store_from_inferred_member_elements() {
+    let out = compile_and_run(
+        r#"<?php
+function item(string $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $o->step($k); [$x] = [$o->u]; } echo $k, " "; var_dump($x); }
+function pair(string $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $o->step($k); [$x] = $o->pair(); } echo $k, " "; var_dump($x); }
+function keyed(string $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $o->step($k); ['q' => $x] = ['q' => $o->u]; } echo $k, " "; var_dump($x); }
+function each_(string $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $o->step($k); foreach ([$o->u] as $x) {} } echo $k, " "; var_dump($x); }
+function held(string $x) { $o = new L; $k = 0; while ($x !== null && $k++ < 9) { $o->step($k); $a = [$o->u]; $x = $a[0]; } echo $k, " "; var_dump($x); }
+item('a'); pair('a'); keyed('a'); each_('a'); held('a');
+class L { public $u = 'u';
+  function pair() { return [$this->u]; }
+  function step($k) { if ($k > 2) { $this->u = null; } } }
+"#,
+    );
+    assert_eq!(out, "3 NULL\n".repeat(5));
+}

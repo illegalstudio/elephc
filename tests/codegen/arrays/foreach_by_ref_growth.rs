@@ -401,7 +401,6 @@ fn emit_assembly_for_target(target: &str, source: &str) -> String {
         String::from_utf8_lossy(&output.stderr)
     );
     let assembly = fs::read_to_string(php_path.with_extension("s")).expect("read assembly");
-    let _ = fs::remove_dir_all(dir);
     assembly
 }
 

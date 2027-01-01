@@ -167,3 +167,23 @@ fn test_web_exit_tells_the_hook_the_exit_status() {
         );
     }
 }
+
+/// A runtime helper's exit shuts the hosted extensions down through `__rt_run_exit_hook`, told
+/// the exit status after the output flush, although the runtime's emitter has no exit hook.
+#[test]
+fn test_runtime_exit_runs_the_hosted_extension_shutdown() {
+    for (target, argument, hook_call) in [
+        (Target::new(Platform::MacOS, Arch::AArch64), "mov x0, #0", "bl __rt_run_exit_hook"),
+        (Target::new(Platform::Linux, Arch::AArch64), "mov x0, #0", "bl __rt_run_exit_hook"),
+        (Target::new(Platform::Linux, Arch::X86_64), "mov edi, 0", "call __rt_run_exit_hook"),
+    ] {
+        let mut emitter = Emitter::new(target);
+        emit_runtime_exit(&mut emitter, 0);
+        let asm = emitter.output();
+        let lines: Vec<&str> = asm.lines().map(str::trim).collect();
+        let flush = lines.iter().position(|line| line.contains("__rt_ob_flush_all")).expect("output is flushed");
+        let hook = lines.iter().position(|line| line.starts_with(hook_call)).expect("the hook is called");
+        assert!(flush < hook, "{asm}");
+        assert!(lines[flush + 1..hook].iter().any(|line| line.starts_with(argument)), "{asm}");
+    }
+}

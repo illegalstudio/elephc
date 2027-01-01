@@ -25,6 +25,7 @@ mod locals_retype_fixtures;
 mod codegen {
     mod preprocessor;
     mod cli;
+    mod deterministic_emit;
     mod repl;
     mod strict_php;
     mod testing;

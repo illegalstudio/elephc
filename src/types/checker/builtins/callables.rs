@@ -1,7 +1,8 @@
 //! Purpose:
 //! Shared callback/callable type-checking library for the callables builtin family.
 //! Holds the per-builtin `pub(crate)` check functions (`check_call_user_func`,
-//! `check_call_user_func_array`, `check_function_exists`, `check_preg_replace_callback_first_class_call`)
+//! `check_call_user_func_array`, their `forward_static_call*` twins, `check_function_exists`,
+//! `check_preg_replace_callback_first_class_call`)
 //! relocated out of the old `check_builtin` dispatcher, plus the shared callback-validation helpers
 //! (`check_callback_builtin_call`, contextual array-argument builders, etc.) reused across
 //! the array and spl builtin checkers.
@@ -63,9 +64,11 @@ pub(super) fn specialize_dynamic_assoc_variadic_user_callback(
     Ok(())
 }
 
-/// Validates call user func array dynamic arg array and returns a compile error when it is unsupported.
+/// Validates call user func array dynamic arg array and returns a compile error, naming the
+/// builtin `name`, when it is unsupported.
 fn validate_call_user_func_array_dynamic_arg_array(
     checker: &mut Checker,
+    name: &str,
     _sig: &crate::types::FunctionSig,
     arg_array: &Expr,
     _span: crate::span::Span,
@@ -75,7 +78,7 @@ fn validate_call_user_func_array_dynamic_arg_array(
     if !call_user_func_array_arg_container_is_supported(&arg_array_ty) {
         return Err(CompileError::new(
             arg_array.span,
-            "call_user_func_array() second argument must be an array",
+            &format!("{name}() second argument must be an array"),
         ));
     }
     Ok(())
@@ -130,6 +133,23 @@ pub(crate) fn array_element_type(arr_ty: &PhpType) -> PhpType {
         PhpType::Mixed | PhpType::Union(_) => PhpType::Mixed,
         _ => PhpType::Int,
     }
+}
+
+/// Returns the type a builtin that runs on hashes reads an argument of type `ty` as.
+///
+/// An exact PHP `array` is boxed storage holding a list or a hash. The lowering hands these
+/// builtins a hash view of either (`ir_lower::expr::exact_array_builtins`), so its result is typed
+/// as one. A builtin that changes its argument in place gets that view only for a local variable;
+/// `in_place` says so. Every other type is returned as it is.
+pub(crate) fn hash_view_of_exact_array(arg: &Expr, ty: PhpType, in_place: bool) -> PhpType {
+    let place = match &arg.kind {
+        ExprKind::NamedArg { value, .. } => value,
+        _ => arg,
+    };
+    if !ty.is_php_array() || in_place && !matches!(place.kind, ExprKind::Variable(_)) {
+        return ty;
+    }
+    PhpType::AssocArray { key: Box::new(PhpType::Mixed), value: Box::new(PhpType::Mixed) }
 }
 
 /// Returns the array key type carried by an array/associative-array type.
@@ -1328,10 +1348,17 @@ fn static_call_user_func_array_args(arg_array: &Expr) -> Option<Vec<Expr>> {
 /// Rejects static CUFA values that the descriptor invoker cannot publish back into an array
 /// element. Direct builtin calls have a dedicated element write-back path, while CUFA only
 /// accepts independently addressable reference storage.
+///
+/// A `[&$var]` element bound to a `?int &$v` parameter is refused too: a direct call would widen
+/// the caller's slot to the parameter's inline tagged cell at the call boundary, and the
+/// descriptor invoker has no such boundary, so the program would compile and then fatal at run
+/// time. A variable already holding that cell (`?int $var`) needs no widening and stays valid.
 fn validate_static_cufa_reference_arguments(
+    checker: &Checker,
     sig: &FunctionSig,
     args: &[Expr],
     callee_desc: &str,
+    env: &TypeEnv,
 ) -> Result<(), CompileError> {
     let regular_param_count = call_args::regular_param_count(sig);
     let variadic_index = crate::types::signatures::variadic_param_index(sig);
@@ -1357,9 +1384,7 @@ fn validate_static_cufa_reference_arguments(
         let Some(param_index) = param_index else {
             continue;
         };
-        if !sig.ref_params.get(param_index).copied().unwrap_or(false)
-            || !matches!(storage_arg.kind, ExprKind::ArrayAccess { .. })
-        {
+        if !sig.ref_params.get(param_index).copied().unwrap_or(false) {
             continue;
         }
         let param_name = sig
@@ -1367,13 +1392,41 @@ fn validate_static_cufa_reference_arguments(
             .get(param_index)
             .map(|(name, _)| name.as_str())
             .unwrap_or("arg");
-        return Err(CompileError::new(
-            storage_arg.span,
-            &format!(
-                "{} parameter ${} cannot bind an array element by reference through callable descriptor dispatch; call the target directly or bind the element to a reference variable first",
-                callee_desc, param_name
-            ),
-        ));
+        if matches!(storage_arg.kind, ExprKind::ArrayAccess { .. }) {
+            return Err(CompileError::new(
+                storage_arg.span,
+                &format!(
+                    "{} parameter ${} cannot bind an array element by reference through callable descriptor dispatch; call the target directly or bind the element to a reference variable first",
+                    callee_desc, param_name
+                ),
+            ));
+        }
+        let reference_place = match &storage_arg.kind {
+            ExprKind::Reference(inner) => inner.as_ref(),
+            _ => storage_arg,
+        };
+        let ExprKind::Variable(name) = &reference_place.kind else {
+            continue;
+        };
+        let param_ty = sig.params.get(param_index).map(|(_, ty)| ty);
+        if param_ty.is_none_or(|ty| ty.codegen_repr() != PhpType::TaggedScalar) {
+            continue;
+        }
+        // The direct-call acceptance promotes a concrete int local into the parameter's tagged
+        // cell at the call boundary; the descriptor invoker cannot, so refuse that shape.
+        let storage_ty = checker
+            .guarded_local_storage_type(&Expr::var(name), env)
+            .cloned()
+            .or_else(|| env.get(name).cloned());
+        if matches!(storage_ty.as_ref().map(|ty| ty.codegen_repr()), Some(PhpType::Int)) {
+            return Err(CompileError::new(
+                reference_place.span,
+                &format!(
+                    "{} parameter ${} cannot bind ${name} through callable descriptor dispatch: the invoker has no call boundary at which the variable's slot could become the `?int` cell. Call the target directly, or declare the variable `?int ${name}`",
+                    callee_desc, param_name
+                ),
+            ));
+        }
     }
     Ok(())
 }
@@ -1511,6 +1564,39 @@ pub(crate) fn check_call_user_func_array(
     for arg in args {
         checker.infer_type(arg, env)?;
     }
+    check_call_user_func_array_callback(checker, "call_user_func_array", args, span, env)
+}
+
+/// Type-checks a `forward_static_call_array` call as `check_call_user_func_array` does, with the
+/// callback bound coercively.
+///
+/// The callback and the argument array are evaluated in the calling file's `strict_types` mode,
+/// then php-src binds the callback from its internal frame, which is never strict.
+pub(crate) fn check_forward_static_call_array(
+    checker: &mut Checker,
+    args: &[Expr],
+    span: crate::span::Span,
+    env: &TypeEnv,
+) -> Result<PhpType, CompileError> {
+    for arg in args {
+        checker.infer_type(arg, env)?;
+    }
+    checker.with_weak_param_binding(|checker| {
+        check_call_user_func_array_callback(checker, "forward_static_call_array", args, span, env)
+    })
+}
+
+/// Checks the callback of a `call_user_func_array`-shaped call against its argument array,
+/// once both are inferred, in the checker's current `strict_types` mode; `name` is the builtin
+/// called, which the diagnostics name.
+fn check_call_user_func_array_callback(
+    checker: &mut Checker,
+    name: &str,
+    args: &[Expr],
+    span: crate::span::Span,
+    env: &TypeEnv,
+) -> Result<PhpType, CompileError> {
+    let callback_desc = format!("{name}() callback");
     let static_args = static_call_user_func_array_args(&args[1]);
     if let ExprKind::FirstClassCallable(target) = &args[0].kind {
         let sig = if let Some(elems) = static_args.as_deref() {
@@ -1521,12 +1607,14 @@ pub(crate) fn check_call_user_func_array(
             }
             checker.resolve_first_class_callable_sig(target, span, env)?
         };
-        validate_call_user_func_array_dynamic_arg_array(checker, &sig, &args[1], span, env)?;
+        validate_call_user_func_array_dynamic_arg_array(checker, name, &sig, &args[1], span, env)?;
         if let Some(elems) = static_args.as_deref() {
             validate_static_cufa_reference_arguments(
+                checker,
                 &sig,
                 elems,
-                "call_user_func_array() callback",
+                &callback_desc,
+                env,
             )?;
             if let Some(ret_ty) = checker
                 .infer_contextual_first_class_builtin_call(target, elems, span, env)?
@@ -1548,7 +1636,7 @@ pub(crate) fn check_call_user_func_array(
                 elems,
                 span,
                 env,
-                "call_user_func_array() callback",
+                &callback_desc,
             )?;
             return Ok(ret_ty);
         }
@@ -1575,6 +1663,7 @@ pub(crate) fn check_call_user_func_array(
                 .insert(var_name.clone(), sig.return_type.clone());
             validate_call_user_func_array_dynamic_arg_array(
                 checker,
+                name,
                 &sig,
                 &args[1],
                 span,
@@ -1582,9 +1671,11 @@ pub(crate) fn check_call_user_func_array(
             )?;
             if let Some(elems) = static_args.as_deref() {
                 validate_static_cufa_reference_arguments(
+                    checker,
                     &sig,
                     elems,
-                    "call_user_func_array() callback",
+                    &callback_desc,
+                    env,
                 )?;
                 if let Some(ret_ty) = checker
                     .infer_contextual_first_class_builtin_call(&target, elems, span, env)?
@@ -1607,7 +1698,7 @@ pub(crate) fn check_call_user_func_array(
                     elems,
                     span,
                     env,
-                    "call_user_func_array() callback",
+                    &callback_desc,
                 )?;
                 return Ok(ret_ty);
             }
@@ -1629,9 +1720,11 @@ pub(crate) fn check_call_user_func_array(
             if let Some(elems) = static_args.as_deref() {
                 if let Some(sig) = crate::types::first_class_callable_builtin_sig(&builtin_name) {
                     validate_static_cufa_reference_arguments(
+                        checker,
                         &sig,
                         elems,
-                        "call_user_func_array() callback",
+                        &callback_desc,
+                        env,
                     )?;
                 }
                 if let Some(ret_ty) = checker.check_builtin(&builtin_name, elems, span, env)? {
@@ -1674,6 +1767,7 @@ pub(crate) fn check_call_user_func_array(
         if let Some(sig) = checker.functions.get(cb_name.as_str()).cloned() {
             validate_call_user_func_array_dynamic_arg_array(
                 checker,
+                name,
                 &sig,
                 &args[1],
                 span,
@@ -1696,7 +1790,7 @@ pub(crate) fn check_call_user_func_array(
                     elems,
                     span,
                     env,
-                    "call_user_func_array() callback",
+                    &callback_desc,
                 )?;
                 return Ok(ret_ty);
             }
@@ -1704,6 +1798,12 @@ pub(crate) fn check_call_user_func_array(
         }
         if let Some(elems) = static_args.as_deref() {
             let ret_ty = checker.check_function_call(&cb_name, elems, span, env)?;
+            // The direct-call validation above accepts a concrete int local for a `?int &$v`
+            // parameter, but the descriptor invoker has no call boundary at which the caller's
+            // slot could be widened to that cell, so the binding is refused here.
+            if let Some(sig) = checker.functions.get(cb_name.as_str()) {
+                validate_static_cufa_reference_arguments(checker, sig, elems, &callback_desc, env)?;
+            }
             return Ok(ret_ty);
         }
         if checker.fn_decls.contains_key(cb_name.as_str()) {
@@ -1719,7 +1819,7 @@ pub(crate) fn check_call_user_func_array(
             if !call_user_func_array_arg_container_is_supported(&arg_array_ty) {
                 return Err(CompileError::new(
                     args[1].span,
-                    "call_user_func_array() second argument must be an array",
+                    &format!("{name}() second argument must be an array"),
                 ));
             }
             return Ok(PhpType::Mixed);
@@ -1764,20 +1864,20 @@ pub(crate) fn check_call_user_func_array(
         if !call_user_func_array_arg_container_is_supported(&arg_array_ty) {
             return Err(CompileError::new(
                 args[1].span,
-                "call_user_func_array() second argument must be an array",
+                &format!("{name}() second argument must be an array"),
             ));
         }
         return Ok(ret_ty);
     }
     if let Some(sig) = checker.resolve_expr_callable_sig(&args[0], env)? {
-        validate_call_user_func_array_dynamic_arg_array(checker, &sig, &args[1], span, env)?;
+        validate_call_user_func_array_dynamic_arg_array(checker, name, &sig, &args[1], span, env)?;
         if let Some(elems) = static_args.as_deref() {
             let ret_ty = checker.check_known_callable_call_by_value(
                 &sig,
                 elems,
                 span,
                 env,
-                "call_user_func_array() callback",
+                &callback_desc,
             )?;
             return Ok(ret_ty);
         }
@@ -1804,7 +1904,7 @@ pub(crate) fn check_call_user_func_array(
     }
     Err(CompileError::new(
         args[0].span,
-        "call_user_func_array() callback must be callable",
+        &format!("{name}() callback must be callable"),
     ))
 }
 
@@ -1817,6 +1917,56 @@ pub(crate) fn check_call_user_func(
     span: crate::span::Span,
     env: &TypeEnv,
 ) -> Result<PhpType, CompileError> {
+    infer_call_user_func_args(checker, args, env)?;
+    check_call_user_func_callback(checker, "call_user_func", args, span, env)
+}
+
+/// Type-checks a `forward_static_call` call as `check_call_user_func` does, with the callback
+/// bound coercively.
+///
+/// The callback and its arguments are evaluated in the calling file's `strict_types` mode, then
+/// php-src binds the callback from its internal frame, which is never strict.
+pub(crate) fn check_forward_static_call(
+    checker: &mut Checker,
+    args: &[Expr],
+    span: crate::span::Span,
+    env: &TypeEnv,
+) -> Result<PhpType, CompileError> {
+    infer_call_user_func_args(checker, args, env)?;
+    if checker.current_class.is_none() && names_func_args_construct(args) {
+        // php-src accepts this callable, then throws its class-scope `Error` without calling
+        // it; the lowering throws that `Error` once the arguments are evaluated.
+        return Ok(PhpType::Mixed);
+    }
+    checker.with_weak_param_binding(|checker| {
+        check_call_user_func_callback(checker, "forward_static_call", args, span, env)
+    })
+}
+
+/// Returns whether a `forward_static_call()` callback, positional or named `callback:`, is the
+/// literal name of `func_get_args()`, `func_get_arg()` or `func_num_args()`, which have no
+/// callable signature.
+fn names_func_args_construct(args: &[Expr]) -> bool {
+    let callback = args.iter().find_map(|arg| match &arg.kind {
+        ExprKind::NamedArg { name, value } if name == "callback" => Some(value.as_ref()),
+        ExprKind::NamedArg { .. } | ExprKind::Spread(_) => None,
+        _ => Some(arg),
+    });
+    let Some(ExprKind::StringLiteral(name)) = callback.map(|callback| &callback.kind) else {
+        return false;
+    };
+    let name = name.strip_prefix('\\').unwrap_or(name);
+    ["func_get_args", "func_get_arg", "func_num_args"]
+        .iter()
+        .any(|construct| name.eq_ignore_ascii_case(construct))
+}
+
+/// Infers the callback and the arguments of a `call_user_func`-shaped call.
+fn infer_call_user_func_args(
+    checker: &mut Checker,
+    args: &[Expr],
+    env: &TypeEnv,
+) -> Result<(), CompileError> {
     for (index, arg) in args.iter().enumerate() {
         if index == 0 {
             checker.infer_type(arg, env)?;
@@ -1824,6 +1974,20 @@ pub(crate) fn check_call_user_func(
             checker.infer_descriptor_call_arg_type(arg, env)?;
         }
     }
+    Ok(())
+}
+
+/// Checks the callback of a `call_user_func`-shaped call against `args[1..]`, once they are
+/// inferred, in the checker's current `strict_types` mode; `name` is the builtin called, which
+/// the diagnostics name.
+fn check_call_user_func_callback(
+    checker: &mut Checker,
+    name: &str,
+    args: &[Expr],
+    span: crate::span::Span,
+    env: &TypeEnv,
+) -> Result<PhpType, CompileError> {
+    let callback_desc = format!("{name}() callback");
     let has_traversable_spread =
         checker.descriptor_call_has_traversable_spread(&args[1..], env)?;
     if let ExprKind::FirstClassCallable(target) = &args[0].kind {
@@ -1854,7 +2018,7 @@ pub(crate) fn check_call_user_func(
             &args[1..],
             span,
             env,
-            "call_user_func() callback",
+            &callback_desc,
         )?;
         return Ok(ret_ty);
     }
@@ -1897,7 +2061,7 @@ pub(crate) fn check_call_user_func(
                 &args[1..],
                 span,
                 env,
-                "call_user_func() callback",
+                &callback_desc,
             )?;
             return Ok(ret_ty);
         }
@@ -1908,7 +2072,7 @@ pub(crate) fn check_call_user_func(
                 &args[1..],
                 span,
                 env,
-                "call_user_func() callback",
+                &callback_desc,
             )?;
             return Ok(ret_ty);
         }
@@ -1955,7 +2119,7 @@ pub(crate) fn check_call_user_func(
                 &args[1..],
                 span,
                 env,
-                "call_user_func() callback",
+                &callback_desc,
             )?;
             return Ok(ret_ty);
         }
@@ -1983,7 +2147,7 @@ pub(crate) fn check_call_user_func(
             &args[1..],
             span,
             env,
-            "call_user_func() callback",
+            &callback_desc,
         )?;
         return Ok(ret_ty);
     }
@@ -2007,7 +2171,7 @@ pub(crate) fn check_call_user_func(
             &args[1..],
             span,
             env,
-            "call_user_func() callback",
+            &callback_desc,
         )?;
         return Ok(ret_ty);
     }
@@ -2036,7 +2200,7 @@ pub(crate) fn check_call_user_func(
     }
     Err(CompileError::new(
         args[0].span,
-        "call_user_func() callback must be callable",
+        &format!("{name}() callback must be callable"),
     ))
 }
 

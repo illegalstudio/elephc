@@ -693,3 +693,57 @@ echo "unreachable\n";
     );
     assert!(thrown.stdout.ends_with(" on line 11\n"), "{}", thrown.stdout);
 }
+
+/// A `var_dump()` inside `__debugInfo()` of a nested object continues the line PHP has already indented, and the
+/// object header then starts at that column (php-src pads the value before it asks for the debug info). A `&`
+/// marker stays on the header, and a nested dump does not print it.
+#[test]
+fn test_debug_info_nested_var_dump_continues_the_value_indent() {
+    let out = compile_and_run(r#"<?php
+class D {
+    public function __debugInfo() {
+        var_dump("v");
+        return ['k' => 1];
+    }
+}
+class Holder { public $d; }
+var_dump([new D, 2]);
+$h = new Holder();
+$h->d = new D();
+var_dump($h);
+$d = $h->d;
+$a = ['x' => &$d];
+var_dump($a);
+"#);
+    assert_eq!(
+        out,
+        concat!(
+            "array(2) {\n",
+            "  [0]=>\n",
+            "  string(1) \"v\"\n",
+            "object(D)#1 (1) {\n",
+            "    [\"k\"]=>\n",
+            "    int(1)\n",
+            "  }\n",
+            "  [1]=>\n",
+            "  int(2)\n",
+            "}\n",
+            "object(Holder)#1 (1) {\n",
+            "  [\"d\"]=>\n",
+            "  string(1) \"v\"\n",
+            "object(D)#2 (1) {\n",
+            "    [\"k\"]=>\n",
+            "    int(1)\n",
+            "  }\n",
+            "}\n",
+            "array(1) {\n",
+            "  [\"x\"]=>\n",
+            "  string(1) \"v\"\n",
+            "&object(D)#2 (1) {\n",
+            "    [\"k\"]=>\n",
+            "    int(1)\n",
+            "  }\n",
+            "}\n",
+        )
+    );
+}

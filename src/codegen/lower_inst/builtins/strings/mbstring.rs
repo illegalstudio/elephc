@@ -14,10 +14,14 @@ use elephc_builtin_contract::{RuntimeBuiltinId, TypeSpec};
 
 mod capture;
 mod mbstring_fast;
+mod native_case;
 mod prepared_args;
 
 /// Stages borrowed value descriptors and invokes shared PHP argument preparation on either architecture.
 pub(crate) fn lower_mbstring(ctx: &mut FunctionContext<'_>, inst: &Instruction, operation: RuntimeBuiltinId) -> Result<()> {
+    if native_case::try_lower(ctx, inst)? {
+        return Ok(());
+    }
     if prepared_args::already_prepared(ctx, inst, operation)?
         && mbstring_fast::try_lower(ctx, inst, operation)? {
         return Ok(());
@@ -92,6 +96,9 @@ pub(crate) fn lower_mb_position_int(
     target: crate::ir::RuntimeFnId,
 ) -> Result<()> {
     use crate::ir::RuntimeFnId;
+    if native_case::try_lower_position_int(ctx, inst)? {
+        return Ok(());
+    }
     let (source, name, label, direction) = match target {
         RuntimeFnId::MbStrposInt => (
             RuntimeBuiltinId::MbStrpos,

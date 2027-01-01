@@ -60,7 +60,6 @@ fn run_read_result_cleanup_fixture(source: &str, ir_opt: bool) -> (String, Strin
     );
     let stdout = String::from_utf8(output.stdout).expect("stdout should be UTF-8");
     let stderr = String::from_utf8(output.stderr).expect("stderr should be UTF-8");
-    let _ = fs::remove_dir_all(&dir);
     (stdout, stderr)
 }
 

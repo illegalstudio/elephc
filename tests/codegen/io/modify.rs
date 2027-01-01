@@ -35,7 +35,7 @@ echo (function_exists("touch") ? "1" : "0")
 /// inside a namespace via PHP's namespace fallback rules.
 #[test]
 fn test_file_modify_builtins_are_case_insensitive_and_namespaced() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 namespace FsModifyCase;
 ToUcH("case.txt");
@@ -44,27 +44,25 @@ echo ($ok ? "y" : "n") . "|" . (FiLe_ExIsTs("case.txt") ? "y" : "n");
 "#,
     );
     assert_eq!(out, "y|y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies chmod() succeeds on an existing file and returns true.
 #[test]
 fn test_chmod_existing_file_succeeds() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("perms.txt", "");
 echo chmod("perms.txt", 0o644) ? "y" : "n";
 "#,
     );
     assert_eq!(out, "y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies chmod() actually removes write permission when mode 0400 is set;
 /// fileperms() confirms the mode before chmod restores it.
 #[test]
 fn test_chmod_makes_file_unwritable() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("ro.txt", "");
 chmod("ro.txt", 0o400);
@@ -74,7 +72,6 @@ echo $mode;
 "#,
     );
     assert_eq!(out, "0400");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies chmod() returns false when the path does not exist.
@@ -154,28 +151,26 @@ unlink("target.txt");
 /// a valid user on the host system.
 #[test]
 fn test_chown_unknown_user_string_returns_false() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("owner.txt", "");
 echo chown("owner.txt", "elephc_user_that_should_not_exist") ? "y" : "n";
 "#,
     );
     assert_eq!(out, "n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies chgrp() returns false when the group string does not correspond to
 /// a valid group on the host system.
 #[test]
 fn test_chgrp_unknown_group_string_returns_false() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("group.txt", "");
 echo chgrp("group.txt", "elephc_group_that_should_not_exist") ? "y" : "n";
 "#,
     );
     assert_eq!(out, "n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies umask() returns the previous mask when called with an argument.
@@ -210,7 +205,7 @@ echo ($probed === 0o022 ? "y" : "n") . "|" . ($restored === 0o022 ? "y" : "n");
 /// filesize() reflects the truncated size.
 #[test]
 fn test_ftruncate_shrinks_file() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("trunc.txt", "0123456789");
 $h = fopen("trunc.txt", "r+");
@@ -220,14 +215,13 @@ echo ($ok ? "y" : "n") . "|" . filesize("trunc.txt");
 "#,
     );
     assert_eq!(out, "y|4");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies ftruncate() extends the file with zero bytes when the offset is
 /// larger than the current file size, and that filesize() reflects the new size.
 #[test]
 fn test_ftruncate_extends_file_with_zeros() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("ext.txt", "abc");
 $h = fopen("ext.txt", "r+");
@@ -237,13 +231,12 @@ echo ($ok ? "y" : "n") . "|" . filesize("ext.txt");
 "#,
     );
     assert_eq!(out, "y|8");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fsync() succeeds on an open file and returns true.
 #[test]
 fn test_fsync_open_file_succeeds() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("sync.txt", "data");
 $h = fopen("sync.txt", "r+");
@@ -253,13 +246,12 @@ echo $ok ? "y" : "n";
 "#,
     );
     assert_eq!(out, "y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fflush() succeeds on an open file and returns true.
 #[test]
 fn test_fflush_open_file_succeeds() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("flush.txt", "data");
 $h = fopen("flush.txt", "r+");
@@ -269,13 +261,12 @@ echo $ok ? "y" : "n";
 "#,
     );
     assert_eq!(out, "y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies fdatasync() succeeds on an open file and returns true.
 #[test]
 fn test_fdatasync_open_file_succeeds() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("ds.txt", "data");
 $h = fopen("ds.txt", "r+");
@@ -285,20 +276,18 @@ echo $ok ? "y" : "n";
 "#,
     );
     assert_eq!(out, "y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies touch() creates a file that did not exist and returns true.
 #[test]
 fn test_touch_creates_missing_file() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $ok = touch("freshly_touched.txt");
 echo ($ok ? "y" : "n") . "|" . (file_exists("freshly_touched.txt") ? "y" : "n");
 "#,
     );
     assert_eq!(out, "y|y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Regression: touch() previously called libc open() with the mode in x2,
@@ -309,7 +298,7 @@ echo ($ok ? "y" : "n") . "|" . (file_exists("freshly_touched.txt") ? "y" : "n");
 /// file must succeed.
 #[test]
 fn test_touch_creates_file_with_readable_permissions() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 touch("readback.txt");
 file_put_contents("readback.txt", "ok");
@@ -317,14 +306,13 @@ echo file_get_contents("readback.txt");
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies touch() creates a file with PHP's default permission of 0666 when
 /// umask is 0, confirming fileperms() reflects the expected mode.
 #[test]
 fn test_touch_creates_file_with_php_default_permissions() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $old = umask(0);
 touch("mode.txt");
@@ -333,14 +321,13 @@ echo sprintf("%04o", fileperms("mode.txt") & 0o777);
 "#,
     );
     assert_eq!(out, "0666");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies touch() does not modify the content of an existing file; after
 /// touch() the file must still contain its original data.
 #[test]
 fn test_touch_does_not_truncate_existing_file() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("preserved.txt", "important");
 touch("preserved.txt");
@@ -348,14 +335,13 @@ echo file_get_contents("preserved.txt");
 "#,
     );
     assert_eq!(out, "important");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies touch() with a null mtime argument uses the current system time
 /// (filemtime() must return a value greater than a known past epoch).
 #[test]
 fn test_touch_null_mtime_uses_current_time() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("current.txt", "");
 $ok = touch("current.txt", null);
@@ -363,14 +349,13 @@ echo ($ok ? "y" : "n") . "|" . (filemtime("current.txt") > 1000000000 ? "y" : "n
 "#,
     );
     assert_eq!(out, "y|y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies touch() with a null variable passed as mtime uses the current
 /// system time, same as the literal null case.
 #[test]
 fn test_touch_null_mtime_variable_uses_current_time() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("current_var.txt", "");
 $mtime = null;
@@ -379,14 +364,13 @@ echo ($ok ? "y" : "n") . "|" . (filemtime("current_var.txt") > 1000000000 ? "y" 
 "#,
     );
     assert_eq!(out, "y|y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies touch() applies the provided Unix timestamp as the modification
 /// time and that filemtime() reads back the same value.
 #[test]
 fn test_touch_with_explicit_mtime() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("mtime.txt", "");
 touch("mtime.txt", 1000000000);
@@ -394,14 +378,13 @@ echo filemtime("mtime.txt");
 "#,
     );
     assert_eq!(out, "1000000000");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies touch() with -1 as the mtime argument writes the literal -1 as
 /// the modification time (not interpreted as current time).
 #[test]
 fn test_touch_negative_one_is_explicit_timestamp() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("negative.txt", "");
 touch("negative.txt", -1);
@@ -409,14 +392,13 @@ echo filemtime("negative.txt");
 "#,
     );
     assert_eq!(out, "-1");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies touch() with a null atime argument defaults to the explicit mtime
 /// value, and that both filemtime() and fileatime() return the same timestamp.
 #[test]
 fn test_touch_null_atime_defaults_to_explicit_mtime() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("null_atime.txt", "");
 touch("null_atime.txt", 1000000000, null);
@@ -424,14 +406,13 @@ echo filemtime("null_atime.txt") . "|" . fileatime("null_atime.txt");
 "#,
     );
     assert_eq!(out, "1000000000|1000000000");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies touch() with a null variable atime argument defaults to the
 /// explicit mtime, same as the literal null case.
 #[test]
 fn test_touch_null_atime_variable_defaults_to_explicit_mtime() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("null_atime_var.txt", "");
 $atime = null;
@@ -440,7 +421,6 @@ echo filemtime("null_atime_var.txt") . "|" . fileatime("null_atime_var.txt");
 "#,
     );
     assert_eq!(out, "1000000000|1000000000");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies touch() with explicit mtime and atime arguments succeeds and that
@@ -450,7 +430,7 @@ fn test_touch_with_explicit_mtime_and_atime() {
     // The atime cannot be reliably read back without fileatime() (introduced in
     // Phase 2 on a separate branch), so this test only verifies that
     // touch() with three args succeeds and that the mtime sticks.
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("both.txt", "");
 $ok = touch("both.txt", 1000000000, 900000000);
@@ -458,5 +438,4 @@ echo ($ok ? "y" : "n") . "|" . filemtime("both.txt");
 "#,
     );
     assert_eq!(out, "y|1000000000");
-    let _ = fs::remove_dir_all(&dir);
 }

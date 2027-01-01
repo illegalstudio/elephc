@@ -24,7 +24,18 @@ pub(super) fn lower_instance_callable_call_user_func(
     let result_type = static_callable_return_type(ctx, &callback);
     let signature = instance_callable_signature(&callback).cloned();
     let guard_description = super::closure_calls::instance_callable_guard_description(ctx, &callback);
+    let may_run_override = super::closure_calls::instance_callable_may_run_override(ctx, &callback);
     let callback = lower_expr(ctx, callback_expr);
+    if may_run_override {
+        return Some(lower_call_user_func_descriptor_invoke_from_value(
+            ctx,
+            callback,
+            callback_args,
+            None,
+            expr,
+            true,
+        ));
+    }
     Some(emit_rooted_expr_call(
         ctx,
         callback,
@@ -207,24 +218,98 @@ pub(super) fn lower_dynamic_call_user_func_array(
     }
     let signature = callable_descriptor_signature_for_expr(ctx, callback_expr);
     let callback = lower_expr(ctx, callback_expr);
+    Some(lower_call_user_func_array_from_lowered_callback(
+        ctx,
+        callback,
+        arg_array_expr,
+        signature.as_ref(),
+        expr,
+    ))
+}
+
+/// Lowers `call_user_func_array()` for an already evaluated callback through the descriptor
+/// invoker: the callback is published before the argument array is evaluated.
+pub(super) fn lower_call_user_func_array_from_lowered_callback(
+    ctx: &mut LoweringContext<'_, '_>,
+    callback: LoweredValue,
+    arg_array_expr: &Expr,
+    signature: Option<&FunctionSig>,
+    expr: &Expr,
+) -> LoweredValue {
     // The decision between the ref-marker builder and a plain array expression is made from the
     // argument SYNTAX, before either one emits anything, so the callback can be published first.
-    let result_type = descriptor_invoker_result_type(signature.as_ref());
+    let result_type = descriptor_invoker_result_type(signature);
     let callback = root_descriptor_callback(ctx, callback, result_type, expr.span);
-    let arg_array = match descriptor_invoker_ref_marker_array_items(arg_array_expr) {
+    let arg_array = lower_descriptor_invoker_arg_array(ctx, arg_array_expr, signature, &[]);
+    emit_callable_descriptor_invoke(ctx, callback, arg_array, true, expr.span)
+}
+
+/// Evaluates a `call_user_func_array()` argument array. An array literal is built through a
+/// published builder, so an item that throws releases the items already built.
+///
+/// `released_first` names call operands already rooted, stacked with the first one innermost,
+/// that an item throwing must release before the partial array, as php-src frees a call's
+/// arguments before its unfinished temporaries.
+pub(super) fn lower_descriptor_invoker_arg_array(
+    ctx: &mut LoweringContext<'_, '_>,
+    arg_array_expr: &Expr,
+    signature: Option<&FunctionSig>,
+    released_first: &[crate::ir::LocalSlotId],
+) -> LoweredValue {
+    match descriptor_invoker_ref_marker_array_items(arg_array_expr) {
         Some(items) => lower_descriptor_invoker_arg_array_for_call_user_func_array(
             ctx,
             &items,
-            signature.as_ref(),
+            signature,
+            released_first,
             arg_array_expr.span,
         ),
         None if matches!(arg_array_expr.kind, ExprKind::ArrayLiteralAssoc(_)) => {
             let ExprKind::ArrayLiteralAssoc(pairs) = &arg_array_expr.kind else { unreachable!() };
-            lower_descriptor_invoker_assoc_arg_array(ctx, pairs, arg_array_expr)
+            lower_descriptor_invoker_assoc_arg_array(ctx, pairs, released_first, arg_array_expr)
         }
         None => lower_expr(ctx, arg_array_expr),
-    };
-    Some(emit_callable_descriptor_invoke(ctx, callback, arg_array, true, expr.span))
+    }
+}
+
+/// Pushes the records of `released_first`, stacked with the first one innermost, back above the
+/// record of `container` just published, so that the cleanup releases them before it.
+fn stack_released_first_above(
+    ctx: &mut LoweringContext<'_, '_>,
+    container: crate::ir::LocalSlotId,
+    released_first: &[crate::ir::LocalSlotId],
+    span: Span,
+) {
+    if released_first.is_empty() {
+        return;
+    }
+    unregister_owned_call_operand(ctx, container, span);
+    for slot in released_first {
+        unregister_owned_call_operand(ctx, *slot, span);
+    }
+    register_owned_call_operand(ctx, container, span);
+    for slot in released_first.iter().rev() {
+        register_owned_call_operand(ctx, *slot, span);
+    }
+}
+
+/// Takes the container `stack_released_first_above` published below `released_first`: its
+/// record is made innermost again for the retirement, and the others are pushed back after it.
+fn take_container_below(
+    ctx: &mut LoweringContext<'_, '_>,
+    container: crate::ir::LocalSlotId,
+    released_first: &[crate::ir::LocalSlotId],
+    php_type: PhpType,
+    span: Span,
+) -> LoweredValue {
+    for slot in released_first {
+        unregister_owned_call_operand(ctx, *slot, span);
+    }
+    let taken = take_published_container(ctx, container, php_type, span);
+    for slot in released_first.iter().rev() {
+        register_owned_call_operand(ctx, *slot, span);
+    }
+    taken
 }
 
 /// Returns the callable signature available to descriptor-invoker argument lowering.
@@ -286,7 +371,7 @@ pub(super) fn signature_for_static_callable_binding(
     target: StaticCallableBinding,
 ) -> Option<FunctionSig> {
     match target {
-        StaticCallableBinding::UserFunction(name) => ctx.functions.get(&name).cloned(),
+        StaticCallableBinding::UserFunction(name) => ctx.user_function_call_signature(&name),
         StaticCallableBinding::ExternFunction(name) => ctx
             .extern_functions
             .get(&name)
@@ -355,6 +440,7 @@ pub(super) fn lower_descriptor_invoker_arg_array_for_call_user_func_array(
     ctx: &mut LoweringContext<'_, '_>,
     items: &[Expr],
     sig: Option<&FunctionSig>,
+    released_first: &[crate::ir::LocalSlotId],
     span: Span,
 ) -> LoweredValue {
     let elem_ty = PhpType::Mixed;
@@ -368,6 +454,7 @@ pub(super) fn lower_descriptor_invoker_arg_array_for_call_user_func_array(
         Some(span),
     );
     let owner = publish_constructed_container(ctx, array, span);
+    stack_released_first_above(ctx, owner, released_first, span);
     for (index, item) in items.iter().enumerate() {
         let reference_source = match &item.kind {
             ExprKind::Reference(inner) => Some(inner.as_ref()),
@@ -428,13 +515,14 @@ pub(super) fn lower_descriptor_invoker_arg_array_for_call_user_func_array(
         ctx.refresh_argument_array_guard(array, item.span);
         crate::ir_lower::stmt::release_indexed_array_write_operand(ctx, Some(&elem_ty), value, item.span);
     }
-    take_published_container(ctx, owner, array_ty, span)
+    take_container_below(ctx, owner, released_first, array_ty, span)
 }
 
 /// Publishes an associative callback argument array before evaluating values that can throw.
 fn lower_descriptor_invoker_assoc_arg_array(
     ctx: &mut LoweringContext<'_, '_>,
     pairs: &[(Expr, Expr)],
+    released_first: &[crate::ir::LocalSlotId],
     expr: &Expr,
 ) -> LoweredValue {
     let hash_ty = assoc_array_literal_type_for_ir(ctx, pairs, expr);
@@ -447,14 +535,18 @@ fn lower_descriptor_invoker_assoc_arg_array(
         Some(expr.span),
     );
     let owner = publish_constructed_container(ctx, hash, expr.span);
+    stack_released_first_above(ctx, owner, released_first, expr.span);
     for (key, value) in pairs {
         let entry_span = value.span;
         let reference_source = match &value.kind {
             ExprKind::Reference(inner) => Some(inner.as_ref()),
             _ => None,
         };
-        let value_expr = reference_source.unwrap_or(value);
         let key = lower_expr(ctx, key);
+        let staged = reference_source
+            .and_then(|source| super::assoc_array_literals::stage_reference_literal_source(ctx, source));
+        let reference_source = staged.as_ref().or(reference_source);
+        let value_expr = reference_source.unwrap_or(value);
         let value = if reference_source.is_some() {
             ctx.begin_quiet_undefined_reads(value_expr);
             let value = super::assoc_array_literals::lower_reference_literal_value(ctx, value_expr)
@@ -481,9 +573,10 @@ fn lower_descriptor_invoker_assoc_arg_array(
                 value_expr.span,
             );
         }
+        super::assoc_array_literals::retire_reference_literal_source(ctx, staged.as_ref());
         ctx.refresh_argument_array_guard(hash, entry_span);
     }
-    take_published_container(ctx, owner, hash_ty, expr.span)
+    take_container_below(ctx, owner, released_first, hash_ty, expr.span)
 }
 
 /// Returns true when `call_user_func()` must keep runtime descriptor semantics.
@@ -568,7 +661,9 @@ pub(super) fn lower_call_user_func_descriptor_invoke_from_value(
     let mut callback = root_descriptor_callback(ctx, callback, result_type, expr.span);
     let native_references = !matches!(&expr.kind, ExprKind::FunctionCall { name, .. }
         if matches!(
-            php_symbol_key(name.as_str().trim_start_matches('\\')).as_str(),
+            crate::builtins::call_user_func_equivalent(
+                &php_symbol_key(name.as_str().trim_start_matches('\\'))
+            ),
             "call_user_func" | "call_user_func_array"
         ));
     let arg_container = if native_references

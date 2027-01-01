@@ -946,7 +946,7 @@ echo fill($argc + 9);
         let path = dir.join("main.php");
         fs::write(&path, source).unwrap();
         let mut cmd = elephc_cli_command(&dir);
-        cmd.args(["--emit-asm", "--target", target]);
+        cmd.args(["--emit-asm", "--source-map", "--target", target]);
         if target.starts_with("ios-") {
             cmd.args(["--emit", "staticlib"]);
         }
@@ -969,7 +969,6 @@ echo fill($argc + 9);
             !push_body.contains("__rt_heap_kind"),
             "{target}: append dispatch must be inline\n{push_body}"
         );
-        fs::remove_dir_all(dir).unwrap();
     }
 }
 

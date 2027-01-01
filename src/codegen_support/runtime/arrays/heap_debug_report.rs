@@ -103,7 +103,11 @@ pub fn emit_heap_debug_report(emitter: &mut Emitter) {
         emitter.instruction("mov eax, 1");                                      // Linux x86_64 syscall 1 = write
         emitter.instruction("syscall");                                         // print the peak-live-bytes label
         crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_gc_peak");
-        emitter.instruction("mov rax, QWORD PTR [r8]");                         // load the peak live-byte watermark after the prefix writes
+        emitter.instruction("mov rax, QWORD PTR [r8]");                         // load the open bridge epoch's peak live-byte watermark after the prefix writes
+        crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_gc_peak_all");
+        emitter.instruction("mov r9, QWORD PTR [r8]");                          // load the highest watermark of the closed bridge epochs
+        emitter.instruction("cmp rax, r9");                                     // the report's peak is the larger of the two
+        emitter.instruction("cmovb rax, r9");                                   // keep the all-time heap peak
         emitter.instruction("call __rt_itoa");                                  // convert the peak live-byte watermark to decimal text
         emitter.instruction("mov rsi, rax");                                    // point the Linux write syscall at the decimal peak-live-byte string
         emitter.instruction("mov edi, 2");                                      // fd = stderr for the peak-live-byte decimal text
@@ -236,7 +240,11 @@ pub fn emit_heap_debug_report(emitter: &mut Emitter) {
     emitter.instruction("mov x2, #17");                                         // " peak_live_bytes=" length
     emitter.syscall(4);
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_gc_peak");
-    emitter.instruction("ldr x0, [x9]");                                        // load peak live bytes
+    emitter.instruction("ldr x0, [x9]");                                        // load the open bridge epoch's peak live bytes
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_gc_peak_all");
+    emitter.instruction("ldr x10, [x9]");                                       // load the highest peak of the closed bridge epochs
+    emitter.instruction("cmp x0, x10");                                         // the report's peak is the larger of the two
+    emitter.instruction("csel x0, x0, x10, hi");                                // keep the all-time heap peak
     emitter.instruction("bl __rt_itoa");                                        // convert peak live bytes to decimal string
     emitter.instruction("mov x0, #2");                                          // fd = stderr
     emitter.syscall(4);

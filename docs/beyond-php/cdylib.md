@@ -38,8 +38,10 @@ public ABI. It is linked into the final host executable instead of loaded with
 `dlopen`, and uses direct final-link relocations instead of PIC/GOT references.
 The archive contains the generated user and runtime objects. The consuming
 host must link any required Elephc bridges, managed native packages, and system
-libraries separately, after this archive. A shared-library build resolves those
-dependencies itself.
+libraries separately, after this archive. That includes `libelephc_crypto.a` when the
+library can call builtins by a name known only at run time, such as `$name(...)` or a
+callback: `crypt()` is one of them, and its hashes live there. A shared-library
+build resolves those dependencies itself.
 
 ## Exporting functions
 

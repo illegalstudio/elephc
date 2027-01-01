@@ -45,12 +45,13 @@ pub(crate) const ALWAYS_REGISTERED_THROWABLES: &[&str] = &[
     "JsonException",
 ];
 
-/// Throwables `inject_builtin_throwables` registers that nothing in elephc can raise.
+/// Throwables `inject_builtin_throwables` registers only when the program names them.
 ///
-/// Neither has a `_*_class_id` symbol: `assert()` is not implemented, so `AssertionError` has no
-/// producer; and an unmatched `match` ends in `Terminator::Fatal` rather than throwing
-/// `UnhandledMatchError` — a real gap against reference PHP, and closing it will give the class
-/// the EIR reference that makes it survive this gate on its own.
+/// `AssertionError` is the exception: `assert()` raises it through `_assertion_error_class_id`,
+/// so `throwables_to_register` also registers it for a program that calls `assert` or spells the
+/// name as a callable string. An unmatched `match` ends in `Terminator::Fatal` rather than
+/// throwing `UnhandledMatchError` — a real gap against reference PHP, and closing it will give
+/// the class the EIR reference that makes it survive this gate on its own.
 const UNRAISED_THROWABLES: &[&str] = &[
     "AssertionError",
     "UnhandledMatchError",
@@ -157,6 +158,12 @@ pub(crate) fn throwables_to_register(
             insert_with_ancestors(name, &mut wanted);
         }
     }
+    // `__rt_assert` raises AssertionError by id, for a direct call and for a callable string
+    // (`call_user_func('assert', ...)`); a name computed at run time finds it unregistered and
+    // the runtime falls back to `Error`.
+    if usage.references("assert") || usage.literals.contains(&php_symbol_key("assert")) {
+        wanted.insert("AssertionError".to_string());
+    }
     if spl_pulls_in_every_exception(spl_surface_registered) {
         for (name, _) in SPL_EXCEPTION_PARENTS {
             insert_with_ancestors(name, &mut wanted);
@@ -233,6 +240,25 @@ pub(crate) fn program_may_reference_user_filter(program: &[Stmt]) -> bool {
         || usage.references("stream_filter_register")
 }
 
+/// Returns whether `program` can reach the builtin `Directory` class.
+///
+/// `dir()` is the only function that answers one: called directly, or through a `"dir"` string
+/// such as `call_user_func("dir", ...)`. A call whose target this walk cannot name (`$f(...)` with
+/// a run-time name, `call_user_func($name)`) can reach `dir()` through the open runtime callable
+/// table, which holds every builtin, so it widens too: the object `dir()` builds carries the
+/// registered class id. Naming the class covers types, `instanceof` and `new Directory()`, which
+/// must throw PHP's own Error rather than report an unknown class. A `new $c` with a computed
+/// name has to widen here for the same reason.
+pub(crate) fn program_may_reference_directory(program: &[Stmt]) -> bool {
+    let usage = crate::prelude_prune::usage::collect(program);
+    usage.introspects
+        || usage.constructs_dynamic_class
+        || usage.dynamic_function_call
+        || program_names(&usage, "Directory")
+        || usage.references("dir")
+        || program_names(&usage, "dir")
+}
+
 /// Adds `name` and every ancestor of it, so `catch (BadMethodCallException $e)` does not leave
 /// `BadFunctionCallException` and `LogicException` missing from the chain the checker flattens.
 fn insert_with_ancestors(name: &str, wanted: &mut HashSet<String>) {
@@ -284,6 +310,14 @@ mod tests {
         ] {
             assert!(!wanted.contains(name), "{name} should have been gated out");
         }
+    }
+
+    /// `assert()` raises AssertionError with no class name in the source, directly or through a
+    /// callable string.
+    #[test]
+    fn calling_assert_registers_assertion_error() {
+        assert!(registered("<?php assert($x > 1);").contains("AssertionError"));
+        assert!(registered("<?php call_user_func('assert', false);").contains("AssertionError"));
     }
 
     /// Naming `RuntimeException` alone must register it without dragging in the SPL surface.
@@ -491,6 +525,28 @@ mod tests {
         assert!(!program_may_reference_user_filter(&parse(
             "<?php $h = fopen('php://memory', 'r+'); fwrite($h, 'x');"
         )));
+    }
+
+    /// `dir()` is the only source of a Directory, so a call, a `"dir"` callable or a call whose
+    /// target is only known at run time registers it, as does naming the class or a `new $c` that
+    /// might name it.
+    #[test]
+    fn directory_registers_on_dir_the_name_or_a_dynamic_new() {
+        for source in [
+            "<?php $d = dir('.');",
+            "<?php $d = \\DIR('.');",
+            "<?php $d = call_user_func('dir', '.');",
+            "<?php $f = $argv[1]; $d = $f('.');",
+            "<?php $d = call_user_func($argv[1], '.');",
+            "<?php function h(Directory $d) {}",
+            "<?php try { new Directory(); } catch (Error $e) { echo 1; }",
+            "<?php $c = $argv[1]; $o = new $c();",
+            "<?php eval('$d = dir(\".\");');",
+        ] {
+            assert!(program_may_reference_directory(&parse(source)), "should register: {source}");
+        }
+        assert!(!program_may_reference_directory(&parse("<?php echo 1;")));
+        assert!(!program_may_reference_directory(&parse("<?php $h = opendir('.'); closedir($h);")));
     }
 
     /// The parent edges here and the injection table in `builtin_spl_exceptions` are two copies

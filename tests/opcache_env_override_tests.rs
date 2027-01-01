@@ -95,13 +95,11 @@ if (is_array($details)) {
 "#;
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -157,7 +155,7 @@ fn run_with_env(binary: &Path, env: &[(&str, &str)]) -> String {
 }
 
 /// Compiles `PROBE` once in a fresh dir and returns the executable path.
-fn probe_binary(prefix: &str, args: &[&str]) -> (PathBuf, PathBuf) {
+fn probe_binary(prefix: &str, args: &[&str]) -> (crate::test_dir::TestDir, PathBuf) {
     let dir = make_test_dir(prefix);
     let binary = compile(&dir, PROBE, "app", args);
     (dir, binary)

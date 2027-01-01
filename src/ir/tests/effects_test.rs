@@ -334,3 +334,11 @@ fn memory_metrics_effects_follow_flag_types() {
         assert!(resolve_builtin_effects(definition, &input).contains(Effects::MAY_THROW));
     }
 }
+
+/// The int boundary conversions can run a warning handler on a float-form string.
+#[test]
+fn int_boundary_conversions_may_warn() {
+    for op in [Op::EnumBackingStringToInt, Op::EnumBackingMixedToInt, Op::ReturnBoundaryMixedToInt] {
+        assert!(op.default_effects().contains(Effects::MAY_WARN | Effects::MAY_THROW), "{op:?}");
+    }
+}

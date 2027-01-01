@@ -497,8 +497,15 @@ pub(super) fn lower_date_args(
     {
         return lower_args_with_signature(ctx, sig, args);
     }
-    let format = lower_expr(ctx, &args[0]);
-    let format = persist_call_arg_if_string(ctx, format, args[0].span);
+    let source = lower_expr(ctx, &args[0]);
+    // Rooting copies an owned or replaceable format and retires its producer. Only an unrooted
+    // format still needs the plain copy; copying an owned one would leak the original.
+    let rooted = root_evaluated_call_argument(ctx, source, args[0].span);
+    let format = if rooted.value == source.value {
+        persist_call_arg_if_string(ctx, source, args[0].span)
+    } else {
+        rooted
+    };
     vec![format.value, lower_expr(ctx, &args[1]).value]
 }
 

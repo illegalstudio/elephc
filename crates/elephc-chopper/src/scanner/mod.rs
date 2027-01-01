@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+mod budget;
 mod keywords;
 mod lex;
 mod lexeme;
@@ -19,6 +20,7 @@ mod names;
 mod numbers;
 mod operators;
 mod strings;
+pub use budget::{ChargeFn, ScanBudget, CHUNK};
 pub use keywords::is_label_start as identifier_start;
 pub(crate) use keywords::{cast_diagnostic_text, heredoc_start_header, keyword_diagnostic_spelling};
 pub use lex::{LexError, LexWarning};
@@ -135,13 +137,40 @@ fn scan_with(
 
 /// Tokenizes PHP source without syntax validation and keeps lexical warnings.
 pub fn tokenize(source: &[u8]) -> Result<TokenizeOutput, ParseError> {
-    let Scan { tokens, warnings, .. } = scan(source)?;
+    Ok(lexical_output(scan(source)?, source))
+}
+
+/// Tokenizes PHP source as `zend_highlight()` and `zend_strip()` read it: Zend's `lex_scan()`
+/// to the end, so the source after `__halt_compiler();` stays PHP tokens, with the lexical
+/// warnings that loop raises.
+pub fn tokenize_highlight(source: &[u8]) -> Result<TokenizeOutput, ParseError> {
+    Ok(lexical_output(scan_with(source, |source| lex::scan_highlight(source, None))?, source))
+}
+
+/// Tokenizes PHP source as [`tokenize_highlight`] does, charging the scanner's lists against
+/// `budget` before they grow. A refused budget fails the scan, whose lists were cut short.
+pub fn tokenize_highlight_within(source: &[u8], budget: &ScanBudget) -> Result<TokenizeOutput, ParseError> {
+    let scan = scan_with(source, |source| lex::scan_highlight(source, Some(budget)))?;
+    if budget.refused() {
+        return Err(ParseError {
+            message: "The host's memory limit refused the scan".into(),
+            line: 1,
+            pos: 0,
+            warnings: Vec::new(),
+        });
+    }
+    Ok(lexical_output(scan, source))
+}
+
+/// Keeps the tokens and the lexical warnings a scan without syntax validation raises.
+fn lexical_output(scan: Scan, source: &[u8]) -> TokenizeOutput {
+    let Scan { tokens, warnings, .. } = scan;
     // Octal-escape warnings exist without TOKEN_PARSE. Cast deprecations are parse-only.
     let warnings = warnings
         .into_iter()
         .filter(|warning| !warning.parse_only)
         .collect();
-    Ok(TokenizeOutput { tokens, warnings: attach_warning_lines(source, warnings) })
+    TokenizeOutput { tokens, warnings: attach_warning_lines(source, warnings) }
 }
 
 /// Assigns one-based source lines to warnings in a single forward pass.

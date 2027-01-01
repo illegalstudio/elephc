@@ -101,6 +101,29 @@ fn test_empty_nonempty_string() {
     assert_eq!(out, "");
 }
 
+/// Tests that `empty()` treats the string "0" as empty like php, for a literal, a
+/// runtime-chosen local, a typed property and an array element, and that "00", "0.0"
+/// and " " stay non-empty.
+#[test]
+fn test_empty_string_zero_is_empty() {
+    let out = compile_and_run(
+        r#"<?php
+class EmptyZeroHolder { public string $s = "0"; public ?string $t = "0"; }
+$z = $argc > 5 ? "x" : "0";
+$h = new EmptyZeroHolder();
+$a = ["k" => "0"];
+var_dump(empty("0"), empty($z), !empty($z), empty($h->s), empty($h->t), empty($a["k"]));
+foreach (["", "0", "00", "0.0", " ", "a"] as $s) { echo empty($s) ? "E" : "n"; }
+$f = static fn($x) => empty("0") ? "empty" : "set";
+echo "\n", $f(1), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "bool(true)\nbool(true)\nbool(false)\nbool(true)\nbool(true)\nbool(true)\nEEnnnn\nempty\n"
+    );
+}
+
 /// Tests that `empty(null)` is true.
 #[test]
 fn test_empty_null() {

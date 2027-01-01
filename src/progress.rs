@@ -173,7 +173,7 @@ pub(crate) fn clear() {
 /// `errors::report` and `timings::CompileTimings::report` (Tasks 3/4) to match
 /// this switch.
 pub(crate) fn is_decorated() -> bool {
-    *DECORATED.get().unwrap_or(&false)
+    !crate::errors::sink::is_collecting() && *DECORATED.get().unwrap_or(&false)
 }
 
 /// Prints a cargo-style event line, e.g. a bridge library discovered by the
@@ -198,6 +198,10 @@ pub(crate) fn event(verb: &str, detail: &str) {
 /// output adds a green checkmark and elapsed seconds; plain output is exactly
 /// `message`, matching today's `println!("Compiled '{}' -> '{}'", ...)` text.
 pub(crate) fn finish_ok(message: &str, elapsed: Duration) {
+    // A library compilation returns its outcome to the caller instead of announcing it.
+    if crate::errors::sink::is_collecting() {
+        return;
+    }
     clear();
     let to_stderr = SUCCESS_TO_STDERR.load(Ordering::SeqCst);
     let unicode = !crate::terminal_style::is_ascii()

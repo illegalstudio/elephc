@@ -74,12 +74,15 @@ pub(in crate::interpreter) fn eval_hash_update_file_result(
         if path.is_empty() {
             return eval_throw_builtin_value_error("Path must not be empty", context, values);
         }
-        let given = String::from_utf8_lossy(&path).into_owned();
-        if let Some(local) = eval_hash_local_path(&given) {
-            if eval_hash_is_readable_directory(local) {
+        if let Some(local) = eval_hash_local_path(&path) {
+            let local = eval_hash_os_path(local);
+            if eval_hash_is_readable_directory(&local) {
                 eval_hash_read_failed_while_throwing("hash_update_file", context, values)?;
-            } else if let Ok(data) = std::fs::read(local) {
-                context.stream_resources_mut().update_hash_context(id, &data);
+            } else if let Ok(mut file) = std::fs::File::open(&local) {
+                let resources = context.stream_resources_mut();
+                eval_hash_pump(&mut file, |chunk| {
+                    resources.update_hash_context(id, chunk);
+                });
             }
         }
         return eval_throw_type_error(
@@ -89,8 +92,17 @@ pub(in crate::interpreter) fn eval_hash_update_file_result(
         );
     }
     match eval_hash_read_path("hash_update_file", &path, context, values)? {
-        EvalHashFile::Data(data) => {
-            values.bool_value(context.stream_resources_mut().update_hash_context(id, &data))
+        EvalHashFile::Open(mut file) => {
+            let resources = context.stream_resources_mut();
+            let mut live = true;
+            let complete = eval_hash_pump(&mut file, |chunk| {
+                live &= resources.update_hash_context(id, chunk);
+            });
+            if !complete {
+                eval_hash_read_failed("hash_update_file", context, values)?;
+                return values.bool_value(false);
+            }
+            values.bool_value(live)
         }
         EvalHashFile::OpenFailed => values.bool_value(false),
         EvalHashFile::ReadFailed => {

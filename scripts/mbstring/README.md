@@ -166,6 +166,18 @@ Keep the data licenses in distributions containing these tables.
 python3 scripts/mbstring/generate_unicode.py /path/to/ucd
 ```
 
+The native runtime keeps its own compact copy of the case tables, for programs whose
+UTF-8 case mapping runs without the bridge. It is derived from the files above, so
+regenerate it after them and commit both:
+
+```bash
+python3 scripts/mbstring/generate_runtime_case_tables.py
+python3 scripts/mbstring/generate_runtime_case_tables.py --check   # fails when stale
+```
+
+It writes `src/codegen_support/runtime/data/mb_case/`. The unit test
+`runtime_case_tables_match_the_mbstring_tables` runs the same comparison.
+
 Verify the regenerated crate data and fixtures:
 
 ```bash

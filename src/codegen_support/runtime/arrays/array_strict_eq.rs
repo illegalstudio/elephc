@@ -64,6 +64,9 @@ fn emit_array_strict_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("add x29, sp, #112");                                   // establish the helper stack frame
     emitter.instruction("stp x19, x20, [sp, #80]");                             // preserve callee-saved registers for the array pointers
     emitter.instruction("stp x21, x22, [sp, #96]");                             // preserve callee-saved registers for the two cursors
+    // -- every nested array re-enters here: below the stack floor, raise PHP's comparison Error --
+    crate::codegen_support::runtime::compare::stack_error::emit_stack_check(emitter, "__rt_array_strict_eq_level_ok", None);
+    emitter.label("__rt_array_strict_eq_level_ok");
 
     emitter.instruction("mov x19, x0");                                         // x19 = left array/hash pointer
     emitter.instruction("mov x20, x1");                                         // x20 = right array/hash pointer
@@ -222,6 +225,9 @@ fn emit_array_strict_eq_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push r14");                                            // preserve callee-saved r14 (left cursor)
     emitter.instruction("push r15");                                            // preserve callee-saved r15 (right cursor)
     emitter.instruction("sub rsp, 96");                                         // reserve the Mixed value cells and key/cursor spill slots
+    // -- every nested array re-enters here: below the stack floor, raise PHP's comparison Error --
+    crate::codegen_support::runtime::compare::stack_error::emit_stack_check(emitter, "__rt_array_strict_eq_level_ok", None);
+    emitter.label("__rt_array_strict_eq_level_ok");
 
     emitter.instruction("mov r12, rdi");                                        // r12 = left array/hash pointer
     emitter.instruction("mov r13, rsi");                                        // r13 = right array/hash pointer

@@ -148,6 +148,9 @@ pub(super) fn method_return_arg_alias(
 
 /// Merges the return-alias summaries of every class that declares `method_key`, for a receiver
 /// whose runtime class can be any of them. `Unknown` behind an eval barrier or when none does.
+///
+/// The candidates need not share one signature, so the caller may have none to consult when it
+/// retires its arguments. Each summary is therefore narrowed by its own signature here.
 fn declaring_classes_return_arg_alias(ctx: &LoweringContext<'_, '_>, method_key: &str) -> ReturnArgAlias {
     if ctx.has_eval_barrier() {
         return ReturnArgAlias::Unknown;
@@ -156,6 +159,10 @@ fn declaring_classes_return_arg_alias(ctx: &LoweringContext<'_, '_>, method_key:
     for candidate in ctx.classes.keys() {
         let Some(alias) = class_method_return_arg_alias(ctx, candidate, method_key) else {
             continue;
+        };
+        let alias = match class_method_signature(ctx, candidate, method_key) {
+            Some(signature) => alias.narrowed_by_signature(signature),
+            None => alias,
         };
         summary = Some(match summary {
             Some(current) => current.merge(&alias),
@@ -184,6 +191,33 @@ pub(super) fn class_method_return_arg_alias(
             .cloned()
             .unwrap_or(ReturnArgAlias::Unknown),
     )
+}
+
+/// Returns whether a receiver typed `class_name` can run another body for `method_key` than that
+/// class's own, so only a descriptor bound to the runtime class knows the target.
+///
+/// A private method is bound by its declaring class, so no descendant replaces it. Object
+/// variance lets a generic receiver hold a sibling instantiation, which has its own bodies.
+pub(super) fn instance_method_is_overridden(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    method_key: &str,
+) -> bool {
+    let class_name = class_name.trim_start_matches('\\');
+    let Some(info) = ctx.classes.get(class_name) else {
+        return false;
+    };
+    if info.method_visibilities.get(method_key) == Some(&Visibility::Private) {
+        return false;
+    }
+    if !crate::generics::dispatch::has_fixed_instantiation(class_name) {
+        return true;
+    }
+    let own = info.method_impl_classes.get(method_key);
+    ctx.classes.iter().any(|(candidate, candidate_info)| {
+        candidate_info.method_impl_classes.get(method_key) != own
+            && is_same_or_descendant_class(ctx, candidate, class_name)
+    })
 }
 
 /// Returns a class/interface method signature, preferring the implementing class metadata.

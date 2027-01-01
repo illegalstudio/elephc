@@ -38,6 +38,7 @@ macro_rules! supported_target_cases {
 }
 
 mod aggregate_operand_owners;
+mod deterministic_output;
 mod boxed_operators;
 mod loose_comparison_batch;
 mod argument_evaluation_owners;
@@ -62,6 +63,8 @@ mod erased_xml_presence;
 mod ordinary_prefix_storage;
 mod scalar_parameter_owners;
 mod mixed_scalar_param_guards;
+mod str_nul_guard;
+mod static_local_references;
 mod global_return_owners;
 mod web_superglobal_assignments;
 mod conditional_assignment_owners;
@@ -91,6 +94,7 @@ mod call_coercion_owners;
 mod integer_destinations;
 mod callable_flow_safety;
 mod loop_closures;
+mod loop_null_stores;
 mod method_loop_counters;
 mod nullable_fallback_flow;
 mod reused_loop_counters;
@@ -182,6 +186,7 @@ mod magic_set_unwind;
 mod static_receiver_writes;
 mod synthetic_arrays;
 mod throwable_constructors;
+mod throwable_to_string;
 mod mixed_throw_errors;
 mod hosted_exception_discard;
 mod xml_parser_arguments;
@@ -191,6 +196,9 @@ mod simplexml_target_corpora;
 mod instance_dimension_incdec;
 mod native_property_child_probes;
 mod shared_property_reads;
+mod variadic_builtin_spread_owners;
+mod untyped_param_calls;
+mod inferred_return_storage;
 
 /// Runs frontend, type checking, optimization, and EIR lowering for a source string.
 fn lower_source(source: &str) -> crate::ir::Module {
@@ -332,10 +340,14 @@ fn try_lower_source_at_for_target_with_reachability(
     let ast = crate::sysv_prelude::inject_if_used(ast, &mut prelude_inventory);
     let ast = crate::fileinfo_prelude::inject_if_used(ast, false, &mut prelude_inventory);
     let ast = crate::ftp_prelude::inject_if_used(ast, false, &mut prelude_inventory);
-    // Mirrors `pipeline::compile`: `setlocale()` and `nl_langinfo()` are declared by the locale
-    // prelude ahead of Intl, so an example that calls them type-checks here as in the CLI.
+    // Mirrors `pipeline::compile`: `pack()` is declared by its prelude, injected ahead of the
+    // locale and Intl preludes, so an example that calls it type-checks here as in the CLI.
+    let pack_used = crate::pack_prelude::program_uses_pack(&ast);
+    let ast = crate::pack_prelude::inject_if_used(ast, pack_used);
+    // Mirrors `pipeline::compile`: `setlocale()` is declared by the locale prelude ahead of
+    // Intl, so an example that calls it type-checks here as in the CLI.
     let locale_used = crate::locale_prelude::program_uses_locale(&ast);
-    let ast = crate::locale_prelude::inject_if_used(ast, locale_used, target.platform);
+    let ast = crate::locale_prelude::inject_if_used(ast, locale_used);
     // Same position as `pipeline::compile`: Intl declarations call `pack`, so they must be
     // visible before prelude usage scans. The plain CLI profile has no manifest to force the
     // surface, so usage detection selects it exactly as it does for a standalone script.
@@ -381,25 +393,8 @@ fn try_lower_source_at_for_target_with_reachability(
         crate::types::check_with_target_and_bounds(program, target, bounds)
     })
     .expect("type check failed");
-    // Mirrors `pipeline::compile`: runtime scalar-parameter guard sites stay observable to
-    // every post-typecheck phase.
-    let scalar_guard_sites =
-        crate::optimize::install_scalar_guard_arg_sites(check_result.scalar_guard_arg_sites.clone());
-    let ast = crate::optimize::propagate_constants(ast, check_result.mixed_storage_local_names(), check_result.buffer_read_sites.clone());
-    let ast = crate::optimize::prune_constant_control_flow(
-        ast,
-        check_result.local_binding_decision_spans(),
-    );
-    let ast = crate::optimize::normalize_control_flow(
-        ast,
-        check_result.local_binding_decision_spans(),
-    );
-    let ast = crate::optimize::eliminate_dead_code(
-        ast,
-        check_result.local_binding_decision_spans(),
-        check_result.branch_boxed_store_sites.clone(),
-    );
-    drop(scalar_guard_sites);
+    // The pipeline's post-typecheck optimizer, with every checker fact its phases need.
+    let ast = crate::optimize::optimize_checked_program(ast, &check_result, |_, _| {});
     let ast = if prune {
         let roots = crate::generics::instantiation_roots(&check_result.requested_instantiations)
             .into_iter().collect();
@@ -695,6 +690,25 @@ fn builtin_runtime_calls_use_descriptor_result_representations() {
         text.lines().any(|line| line.contains("php=string|false") && line.contains("runtime.getenv")),
         "getenv must carry string|false: narrowing it hides an unset variable: {text}"
     );
+}
+
+/// A whole environment is a hash of strings at both the checker and backend boundaries.
+#[test]
+fn getenv_without_a_name_returns_a_string_hash_on_all_targets() {
+    let source = "<?php function snapshot(): array<string, string> { return getenv(); }";
+    for name in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+        let module = lower_source_at_for_target(
+            source, Path::new("main.php"), Path::new("."), Target::parse(name).unwrap(),
+        );
+        let text = print_module(&module);
+        assert!(
+            text.lines().any(|line| line.contains("runtime.getenv")
+                && line.contains("Heap(Hash) php=array<string, string>")),
+            "{name}: {text}"
+        );
+        crate::codegen::generate_user_asm_from_ir(&module, false, false)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+    }
 }
 
 /// Verifies `count` uses its typed runtime operation for concrete and dynamic values.

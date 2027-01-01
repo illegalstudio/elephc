@@ -55,13 +55,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -142,7 +140,6 @@ fn assert_program_output(prefix: &str, source: &str, expected: &str) {
     let dir = make_test_dir(prefix);
     let bin = compile(&dir, source, prefix);
     assert_eq!(run_binary(&bin), expected);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Compiles `source` expecting FAILURE, asserting elephc's own diagnostics contain `needle`.
@@ -162,7 +159,6 @@ fn assert_compile_error(prefix: &str, source: &str, needle: &str) {
         diagnostics.contains(needle),
         "expected a diagnostic containing {needle:?}, got:\n{diagnostics}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 // ---------------------------------------------------------------------------
@@ -408,8 +404,8 @@ echo fwd_a("z"), "\n";
 /// A recursive function with NO return hint infers its type from the base case.
 ///
 /// elephc does NOT require a hint here, and the placeholder is not observable: the unhinted
-/// return type is the `wider_type` merge of every `return`, and the base case's real type
-/// absorbs the recursive call's placeholder. The four probes below are the ones most likely to
+/// return type is the `wider_type` join of every `return`, whose storage carries the base
+/// case's real type beside the recursive call's placeholder. The four probes below are the ones most likely to
 /// expose a leak, because a surviving `Int` would change what `var_dump` prints — `int(1)`
 /// instead of `bool(true)`, `int(1)` instead of `float(1.5)`, `int(0)` instead of `NULL`.
 ///
@@ -450,6 +446,49 @@ echo count($a), "|", $a[0], "\n";
 echo uo(0)->v, "\n";
 "#,
         "2|3\n7\n",
+    );
+}
+
+/// Mutually recursive unhinted functions whose legs return different types.
+///
+/// `od` is resolved inside the walk of `ev` and reads `ev`'s `Int` placeholder, so it inferred
+/// `int` for itself and kept it: `ev(4)`, which returns through `od`, printed `int(0)`
+/// and the array cycle printed the first element. `od` is now walked again when `ev` completes with another type. `fwd` only returns the result of `txt`, so the
+/// placeholder was its whole return type. Reference PHP prints the values below.
+#[test]
+fn unhinted_mutual_recursion_refreshes_the_placeholder_reader() {
+    assert_program_output(
+        "recret_unhinted_mutual",
+        r#"<?php
+function ev($n) { if ($n == 0) return "even"; return od($n-1); }
+function od($n) { if ($n == 0) return 7; return ev($n-1); }
+var_dump(ev(3), ev(4), od(3), od(4));
+function la($n) { if ($n == 0) return [1, 2]; return lb($n-1); }
+function lb($n) { if ($n == 0) return 7; return la($n-1); }
+var_dump(la(3), count(la(4)), count(lb(3)), lb(4));
+function txt($n) { if ($n == 0) return "txt"; return fwd($n-1); }
+function fwd($n) { $r = txt($n); return $r; }
+var_dump(txt(3), fwd(2), strlen(fwd(1)));
+"#,
+        "int(7)\nstring(4) \"even\"\nstring(4) \"even\"\nint(7)\nint(7)\nint(2)\nint(2)\nint(7)\n\
+         string(3) \"txt\"\nstring(3) \"txt\"\nint(3)\n",
+    );
+}
+
+/// A cycle leg that stores the other leg's result in an array literal.
+///
+/// The placeholder reached an element type, `array<int>`, so the string and array elements were
+/// stored as integers. Reference PHP prints `[["s"]]` and `[[1]]`.
+#[test]
+fn unhinted_mutual_recursion_refreshes_array_elements() {
+    assert_program_output(
+        "recret_unhinted_nested",
+        r#"<?php
+function p($n) { if ($n == 0) return [1]; return [q($n-1)]; }
+function q($n) { if ($n == 0) return "s"; return p($n-1); }
+echo json_encode(p(3)), "\n", json_encode(q(3)), "\n";
+"#,
+        "[[\"s\"]]\n[[1]]\n",
     );
 }
 

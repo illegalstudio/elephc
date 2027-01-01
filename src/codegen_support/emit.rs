@@ -13,6 +13,9 @@ use std::fmt::Write;
 
 use super::platform::{Arch, Platform, Target};
 
+mod row_capture;
+pub(crate) use row_capture::{EVAL_REGISTER_ROWS_ROUTINE, EVAL_REGISTER_ROW_WORDS};
+
 /// Returns how many stack-passed argument words a Rust-called x86_64 export takes, or `None`
 /// when the label is not called from Rust and keeps the emitter's own register convention.
 ///
@@ -89,12 +92,20 @@ pub struct Emitter {
     /// hosts PHP extensions. Every process-exit sequence calls it after flushing output, which
     /// is where php-src runs request shutdown (RSHUTDOWN) and then module shutdown (MSHUTDOWN).
     pub exit_hook: Option<String>,
+    /// When `true`, `marker()` emits source-map markers (`@src`/`@fn`/`@endfn`/
+    /// `@block` comments). These machine-readable markers roughly double the size
+    /// of the generated assembly, so they are only emitted when a source map is
+    /// actually requested (`--source-map`); plain compiles skip them to keep the
+    /// `.s` small and the assembler/linker memory footprint low.
+    pub source_markers: bool,
     /// Names of internal (`label()`) labels recorded while `dead_strip` is set,
     /// used by `localize_internal_labels` to rewrite them `L`-prefixed.
     internal_labels: HashSet<String>,
     /// Whole functions emitted while another was being written, appended after every other
     /// line of text by [`Self::output`]. See [`Self::begin_out_of_line`].
     out_of_line: String,
+    /// Active eval-inventory register-call capture, see [`row_capture`].
+    row_capture: Option<row_capture::RowCapture>,
 }
 
 /// The caller's text, held aside while an out-of-line function is written.
@@ -120,8 +131,10 @@ impl Emitter {
             phpext_output: false,
             dead_strip: false,
             exit_hook: None,
+            source_markers: true,
             internal_labels: HashSet::new(),
             out_of_line: String::new(),
+            row_capture: None,
         }
     }
 
@@ -174,7 +187,9 @@ impl Emitter {
         {
             self.internal_labels.insert(name.to_string());
         }
+        let before = self.buf.len();
         let _ = writeln!(self.buf, "{}:", name);
+        self.row_capture_inert_text(before);
     }
 
     /// Takes ownership of the recorded internal-label names, clearing the set.
@@ -356,6 +371,7 @@ impl Emitter {
     /// every platform and nothing has to be put back. Scopes nest: a thunk that needs a thunk
     /// sets its own caller aside the same way.
     pub fn begin_out_of_line(&mut self) -> OutOfLine {
+        self.row_capture_scope_opened();
         OutOfLine {
             caller: std::mem::take(&mut self.buf),
         }
@@ -369,6 +385,7 @@ impl Emitter {
     /// "tail filed under another function" mistake this whole mechanism exists to avoid.
     pub fn end_out_of_line(&mut self, scope: OutOfLine) {
         let body = std::mem::replace(&mut self.buf, scope.caller);
+        self.row_capture_scope_closed();
         self.push_out_of_line(&body);
     }
 
@@ -385,6 +402,7 @@ impl Emitter {
     /// filed after all other output, so a function emitter can place cold paths at the end of the
     /// SAME function (keeping its branches intra-function and its section intact).
     pub fn end_detached(&mut self, scope: OutOfLine) -> String {
+        self.row_capture_scope_closed();
         std::mem::replace(&mut self.buf, scope.caller)
     }
 
@@ -412,19 +430,31 @@ impl Emitter {
         self.buf.push_str(text);
     }
 
+    /// Emits a source-map marker comment (`@src`/`@fn`/`@endfn`/`@block`) only
+    /// when `source_markers` is enabled; otherwise the line is dropped entirely.
+    pub fn marker(&mut self, text: &str) {
+        if self.source_markers {
+            self.comment(text);
+        }
+    }
+
     /// Emits a line comment using the target's comment prefix.
     pub fn comment(&mut self, text: &str) {
+        let before = self.buf.len();
         let _ = writeln!(
             self.buf,
             "    {} {}",
             self.target.line_comment_prefix(),
             text
         );
+        self.row_capture_inert_text(before);
     }
 
     /// Emits a blank line for visual separation.
     pub fn blank(&mut self) {
+        let before = self.buf.len();
         self.buf.push('\n');
+        self.row_capture_inert_text(before);
     }
 
     /// Emits raw text directly to the output buffer without formatting.

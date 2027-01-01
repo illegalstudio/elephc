@@ -12,6 +12,33 @@ use super::*;
 
 mod parameters;
 
+/// The built declarations are the parse of the PHP contract and of the adapter's reference.
+#[test]
+fn built_declarations_match_the_php_reference() {
+    crate::synthetic_class::oracle::assert_matches_php(
+        &declarations(),
+        &reference_source(),
+        SourceMode::Php,
+    );
+}
+
+/// The contract's classes are ordinary PHP classes: a synthetic position would make them internal,
+/// which `Closure::bind()` refuses as a scope.
+#[test]
+fn built_classes_have_distinct_source_positions() {
+    let declarations = declarations();
+    let spans: Vec<_> = declarations
+        .iter()
+        .flat_map(|statement| match &statement.kind {
+            StmtKind::NamespaceBlock { body, .. } => body.as_slice(),
+            _ => std::slice::from_ref(statement),
+        })
+        .filter(|statement| matches!(statement.kind, StmtKind::ClassDecl { .. }))
+        .map(|class| (class.span.is_from_source(), class.span.line, class.span.col))
+        .collect();
+    assert_eq!(spans, [(true, 1, 2), (true, 1, 3)]);
+}
+
 /// Collects only the generated request helper, excluding the adapter's bootstrap observers.
 fn application_request_usage(
     source: &str,

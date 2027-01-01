@@ -69,8 +69,6 @@ echo $base ** $exp;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a literal indexed array access (`$base = [2, 9][0]`) is folded to `2`
@@ -104,8 +102,6 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that a literal associative array access (`$base = ["left" => 2, "right" => 9]["left"]`)
@@ -139,6 +135,4 @@ echo $base ** 3;
         &[],
     );
     assert_eq!(out, "8");
-
-    let _ = fs::remove_dir_all(&dir);
 }

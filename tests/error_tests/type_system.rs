@@ -392,6 +392,41 @@ fn test_error_mixed_rejected_at_array_return_boundary() {
     );
 }
 
+/// Verifies a `mixed` argument is still refused at the `array` parameter of a method PHP
+/// selects at run time when a subclass overrides it: the caller-side check would read the
+/// static signature, while the override may accept the value.
+#[test]
+fn test_error_mixed_rejected_at_array_param_of_overridden_method() {
+    expect_error(
+        "<?php class A { public function f(array $a): void {} } \
+         class B extends A { public function f(mixed $a): void {} } \
+         function run(A $a, mixed $v): void { $a->f($v); }",
+        "Method A::f parameter $a expects array, got mixed",
+    );
+    expect_error(
+        "<?php class A { public static function f(array $a): void {} \
+         public static function go(mixed $v): void { static::f($v); } } \
+         class B extends A { public static function f(mixed $a): void {} }",
+        "Static method A::f parameter $a expects array, got mixed",
+    );
+}
+
+/// Verifies a `mixed` argument is refused at the parameters of an interface method, whose
+/// call names no single implementation the caller could check the value against.
+#[test]
+fn test_error_mixed_rejected_at_interface_method_params() {
+    expect_error(
+        "<?php interface I { public function f(array $a): void; } \
+         function run(I $i, mixed $v): void { $i->f($v); }",
+        "Method I::f parameter $a expects array, got mixed",
+    );
+    expect_error(
+        "<?php class X {} interface I { public function f(?X $a): void; } \
+         function run(I $i, mixed $v): void { $i->f($v); }",
+        "Method I::f parameter $a expects X|null, got mixed",
+    );
+}
+
 /// Verifies that referencing an undefined variable type-checks and warns at run time.
 #[test]
 fn test_undefined_variable_read_warns_at_runtime() {
@@ -901,6 +936,20 @@ class Box {
 }
 "#,
         "Method parameter $value expects Expected, got Unrelated",
+    );
+}
+
+/// Verifies an object default is still refused by a nullable or union parameter naming a class it
+/// does not satisfy, now that the check waits for complete class schemas.
+#[test]
+fn test_error_unrelated_object_default_in_a_union_parameter() {
+    expect_error(
+        "<?php class Plain {} class C { public function f(?Stringable $s = new Plain()): void {} }",
+        "Method parameter $s expects Stringable|null, got Plain",
+    );
+    expect_error(
+        "<?php class Plain {} interface I {} class C { public function f(string|I $s = new Plain()): void {} }",
+        "Method parameter $s expects string|I, got Plain",
     );
 }
 
@@ -2099,10 +2148,12 @@ fn test_ref_aliased_local_can_detach_and_rebind() {
     expect_no_error("<?php $a = 1; $r =& $a; unset($a); $a = \"x\";");
 }
 
-/// Static locals are never killable.
+/// `unset` detaches a static's name from its storage, so the name can then hold another type.
+/// Without a reference use, the static itself keeps the type of its initializer.
 #[test]
-fn test_static_local_not_killable() {
-    expect_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();", "cannot reassign");
+fn test_static_local_can_detach_and_rebind() {
+    expect_no_error("<?php function f() { static $a = 1; unset($a); $a = \"x\"; } f();");
+    expect_error("<?php function f() { static $a = 1; $a = \"x\"; } f();", "cannot reassign");
 }
 
 /// Global-bound locals are never killable.
@@ -3170,6 +3221,22 @@ fn test_mixed_storage_store_sites_are_recorded_once() {
     );
 }
 
+/// A builtin whose declared return is a union with a neutral `object` member (`mixed` in the
+/// checker) is as open as `mixed`: storing its result again in a branch is not a divergent
+/// assignment, so no boxed-storage warning names the same type twice.
+#[test]
+fn test_object_union_builtin_return_is_not_a_divergent_store() {
+    let result = check_source_full(
+        "<?php $b = get_browser(\"x\", true); if ($argc > 0) { $b = get_browser(); } var_dump($b);",
+    )
+    .expect("two stores of one builtin's result must type-check");
+    assert!(
+        result.warnings.iter().all(|warning| !warning.message.contains("boxed mixed storage")),
+        "{:?}",
+        result.warnings
+    );
+}
+
 /// A marking whose store sites name NO node must not happen at all.
 ///
 /// `Span::dummy()` is what every compiler-generated AST node carries, so a store site filed under
@@ -3496,6 +3563,55 @@ fn test_a_pre_bound_names_replay_starts_from_its_incoming_type() {
     expect_no_error(source);
     expect_warning(source, "boxed mixed storage");
     expect_error_strict(source, "cannot reassign $m");
+}
+
+/// A `null` store makes a scalar local `null` or `mixed`; `--strict-locals` still measures a later
+/// store against the scalar, on every path shape, and keeps accepting that scalar.
+#[test]
+fn test_strict_locals_still_reports_a_retype_after_null() {
+    for body in [
+        "$x = 1; $x = null; $x = \"s\";",
+        "$x = 1; if ($n > 1) { $x = null; } $x = \"s\";",
+        "$x = 1; for ($i = 0; $i < $n; $i++) { $x = $i > 0 ? 1 : null; } $x = \"s\";",
+    ] {
+        let source = format!("<?php\nfunction f(int $n) {{ {body} return $x; }}\nvar_dump(f(2));");
+        expect_no_error(&source);
+        expect_error_strict(&source, "cannot reassign $x from int to string");
+    }
+    expect_no_error_strict(
+        "<?php\nfunction g(int $n) { $x = 1; if ($n > 1) { $x = null; } $x = $n > 2 ? 4 : null; return $x; }\nvar_dump(g(2));",
+    );
+    expect_no_error_strict(
+        "<?php\nfunction f(int $n) { $x = 1; if ($n > 1) { $x = null; } $x = 2; $x = null; $x = 3; return $x; }\nvar_dump(f(2));",
+    );
+}
+
+/// A type guard narrows the view of a nulled scalar local, not its binding: `--strict-locals` still
+/// measures a store against the scalar inside the guard and after it, and a store the guard's own
+/// view accepts stays accepted.
+#[test]
+fn test_strict_locals_measures_a_guarded_store_after_null() {
+    let source = |body: &str| format!(
+        "<?php\nfunction f(int $n) {{ $x = 1; if ($n > 1) {{ $x = null; }} {body} return $x; }}\nvar_dump(f(2));");
+    for body in [
+        "if (is_int($x)) { $x = \"s\"; }",
+        "if ($x !== null) { $x = \"s\"; }",
+        "if ($x === null) { echo 1; } else { $x = \"s\"; }",
+        "if (is_int($x)) { $x = 2; $x = \"s\"; }",
+        "if (is_int($x)) { $x = 2; $x = 3; } $x = \"s\";",
+        "if ($x !== null) { if (is_int($x)) { $x = \"s\"; } }",
+        "while (is_int($x)) { $x = \"s\"; }",
+    ] {
+        expect_no_error(&source(body));
+        expect_error_strict(&source(body), "cannot reassign $x from int to string");
+    }
+    for body in [
+        "if (is_int($x)) { $x = $x + 1; $x = 7; } $x = 5;",
+        "if (is_int($x)) { $x = null; } $x = 5;",
+        "if ($x === null) { $x = \"s\"; }",
+    ] {
+        expect_no_error_strict(&source(body));
+    }
 }
 
 /// A FRESH closure local is never silenced, however the enclosing scope happens to name its own

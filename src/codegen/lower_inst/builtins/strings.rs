@@ -68,7 +68,7 @@ pub(crate) use compression::{
     lower_gzcompress, lower_gzdeflate, lower_gzinflate, lower_gzuncompress,
 };
 pub(crate) use hash::{
-    lower_crc32, lower_hash, lower_hash_algos, lower_hash_copy, lower_hash_equals,
+    lower_crc32, lower_crypt, lower_hash, lower_hash_algos, lower_hash_copy, lower_hash_equals,
     lower_hash_final, lower_hash_hmac, lower_hash_init, lower_hash_update,
     lower_md5, lower_sha1,
 };
@@ -103,9 +103,9 @@ pub(crate) use strip_tags::{lower_strip_tags, lower_strip_tags_len};
 pub(crate) use split::{lower_explode, lower_implode, lower_sscanf, lower_str_split, lower_str_split_count};
 
 #[allow(unused_imports)]
-pub(super) use common::{
-    load_single_string_arg, load_string_arg_to_regs, load_value_as_string_to_regs,
-    materialize_truthy_flag,
+pub(super) use common::{load_single_string_arg, load_string_arg_to_regs, materialize_truthy_flag};
+pub(in crate::codegen::lower_inst) use common::{
+    emit_mixed_borrowed_string_to_regs, load_value_as_string_to_regs,
 };
 #[allow(unused_imports)]
 pub(super) use printf::{
@@ -449,6 +449,7 @@ pub(crate) fn lower_ucwords(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
 
 /// The byte length of `_ucwords_default_seps`, PHP's `" \t\r\n\f\v"` separator set.
 const UCWORDS_DEFAULT_SEPARATOR_COUNT: i64 = 6;
+pub(crate) use scalar::load_as_float;
 pub(crate) use scalar::load_as_int;
 pub(crate) use replace_wrap::lower_base_convert;
 pub(crate) use split::lower_base_to_number;

@@ -187,7 +187,7 @@ pub fn emit_stream_socket_accept(emitter: &mut Emitter) {
     emitter.instruction("ldr x0, [sp, #200]");                                  // return the accepted descriptor
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
     emitter.instruction("add sp, sp, #224");                                    // release the helper frame
-    emitter.instruction("ret");                                                 // return the accepted fd
+    emitter.instruction("b __rt_ra_retire_fd");                                 // tail-call: retire stale per-fd state of the recycled fd, return x0
 
     emitter.label("__rt_ssa_fail_clear");
     abi::emit_symbol_address(emitter, "x9", "_accept_peer_ptr");
@@ -333,7 +333,8 @@ fn emit_stream_socket_accept_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rax, QWORD PTR [rbp - 192]");                      // return the accepted descriptor
     emitter.instruction("add rsp, 192");                                        // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
-    emitter.instruction("ret");                                                 // return the accepted fd
+    emitter.instruction("mov rdi, rax");                                        // pass the new descriptor to the retire helper
+    emitter.instruction("jmp __rt_ra_retire_fd");                               // tail-call: retire stale per-fd state of the recycled fd, return rax
 
     emitter.label("__rt_ssa_fail_clear_x86");
     abi::emit_symbol_address(emitter, "r10", "_accept_peer_ptr");               // address of the stashed-pointer global

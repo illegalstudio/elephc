@@ -50,9 +50,11 @@ pub(super) fn lower_assoc_array_literal_as(
             ExprKind::Reference(inner) => Some(inner.as_ref()),
             _ => None,
         };
-        let value_expr = reference_source.unwrap_or(value);
         let key_value = lower_expr(ctx, key);
         let key = root_array_literal_item(ctx, key_value, key.span, &mut roots);
+        let staged = reference_source.and_then(|source| stage_reference_literal_source(ctx, source));
+        let reference_source = staged.as_ref().or(reference_source);
+        let value_expr = reference_source.unwrap_or(value);
         let value_operand = if reference_source.is_some() {
             // A reference bind creates an undefined variable silently in PHP.
             ctx.begin_quiet_undefined_reads(value_expr);
@@ -78,12 +80,37 @@ pub(super) fn lower_assoc_array_literal_as(
             let hash = load_published_container(ctx, owner, hash_ty.clone(), expr.span);
             bind_reference_literal_entry(ctx, hash.value, key.value, source, value_expr.span);
         }
+        retire_reference_literal_source(ctx, staged.as_ref());
         if guarded { ctx.refresh_argument_array_guard(hash, expr.span); }
         for slot in roots.into_iter().rev() {
             retire_owned_call_operand(ctx, slot, expr.span);
         }
     }
     take_published_container(ctx, owner, hash_ty, expr.span)
+}
+
+/// Returns the variable a `&$name` literal element binds, staging an alias for a program global.
+///
+/// A global's own name cannot be rebound to the element's cell, because its value lives in the
+/// global symbol. The staged alias already shares that storage, so every literal builder treats
+/// it like a variable that is a reference. Pair with `retire_reference_literal_source`.
+pub(super) fn stage_reference_literal_source(
+    ctx: &mut LoweringContext<'_, '_>,
+    source: &Expr,
+) -> Option<Expr> {
+    let ExprKind::Variable(name) = &source.kind else { return None; };
+    let alias = ctx.stage_global_reference_alias(name, Some(source.span))?;
+    Some(Expr::new(ExprKind::Variable(alias), source.span))
+}
+
+/// Releases the staged alias once the element holds its own share of the reference.
+pub(super) fn retire_reference_literal_source(
+    ctx: &mut LoweringContext<'_, '_>,
+    staged: Option<&Expr>,
+) {
+    if let Some(Expr { kind: ExprKind::Variable(alias), span, .. }) = staged {
+        ctx.release_ref_cell_owner(alias, Some(*span));
+    }
 }
 
 /// Lowers the value inserted for one `&$name` literal element.
@@ -368,9 +395,7 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
             // Use the actual branch-merge representation before choosing hash storage.
             ir_array_storage_type(materialized_expr_type_for_merge(ctx, value))
         }
-        ExprKind::ConstRef(name) => ctx
-            .constant_value(name.as_str())
-            .map(|(_, ty)| ir_array_storage_type(ty))
+        ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str(), value.span)
             .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value))),
         // A class constant or enum case must be typed the way `lower_scoped_constant`
         // resolves it, not by the syntactic `::class`-is-string default, or the hash
@@ -423,27 +448,38 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
         ExprKind::StaticMethodCall { receiver, method, .. } => {
             static_method_call_expr_type_for_ir(ctx, receiver, method)
                 .map(materializable_array_element_type)
-                .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value)))
+                .unwrap_or(PhpType::Mixed)
         }
         ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array)
-            .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value))),
+            .unwrap_or(PhpType::Mixed),
         ExprKind::PropertyAccess { object, property } => property_access_expr_type_for_ir(
             ctx,
             object,
             property,
         )
         .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value))),
-        // A static buffer or pointer slot holds a raw word the syntactic `int` would cast.
+        // A static buffer or pointer slot holds a raw word the syntactic `int` would cast;
+        // any other static read is typed from its declaration like the load that lowers it,
+        // or the syntactic `int` stamps an array element with the property's element count
+        // and casts the stored value to match (#1501). A null-only slot reads back as null:
+        // stamp `mixed` so the store boxes it instead of refusing the `Void` value.
         ExprKind::StaticPropertyAccess { receiver, property } => {
             static_property_word_type(ctx, receiver, property, value)
                 .map(ir_array_storage_type)
-                .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value)))
+                .unwrap_or_else(|| {
+                    materializable_array_element_type(static_property_result_type(ctx, receiver, property, value))
+                })
         }
         // A call through a runtime callable (`$f()`, `($arr[0])()`) has no syntactic return
         // type: `infer_expr_type_syntactic` answers `Int` for it, which would stamp the
         // literal with an integer element and cast away (or release) the returned string or
-        // array. Keep the boxed runtime result.
-        ExprKind::ClosureCall { .. } | ExprKind::ExprCall { .. } => PhpType::Mixed,
+        // array. Keep the boxed runtime result. The same applies to a dynamic member read, a
+        // dynamic `new` and a pipe, whose result the syntax cannot name either (#1501).
+        ExprKind::ClosureCall { .. }
+        | ExprKind::ExprCall { .. }
+        | ExprKind::DynamicPropertyAccess { .. }
+        | ExprKind::NewDynamic { .. }
+        | ExprKind::Pipe { .. } => PhpType::Mixed,
         _ => ir_array_storage_type(infer_expr_type_syntactic(value)),
     }
 }
@@ -471,22 +507,61 @@ pub(super) fn scoped_constant_value_type_for_ir(
         return PhpType::Mixed;
     }
     if let Some(const_expr) = ctx.scoped_constant_value(&class_name, member) {
-        // Keep the existing scalar classification, but resolve containers through the same
-        // literal helpers that lower them. Syntactic inference reports Void for null and can
-        // mistake nested scoped constants for strings inside an array initializer.
-        return match &const_expr.kind {
-            ExprKind::Null => PhpType::Mixed,
-            ExprKind::ArrayLiteral(items) => array_literal_type_for_ir(ctx, items, &const_expr),
-            ExprKind::ArrayLiteralAssoc(pairs) => {
-                assoc_array_literal_type_for_ir(ctx, pairs, &const_expr)
-            }
-            ExprKind::ArrayLiteralMixed(entries) => {
-                assoc_array_literal_type_from_entries(ctx, entries, &const_expr)
-            }
-            _ => ir_array_storage_type(infer_expr_type_syntactic(&const_expr)),
-        };
+        return constant_initializer_type_for_ir(ctx, &const_expr);
     }
     ir_array_storage_type(infer_expr_type_syntactic(value))
+}
+
+/// Returns the storage type of the value a global constant holds, or `None` for a constant no
+/// `const` statement or static `define()` declares.
+///
+/// The type recorded beside the value is `int` for every initializer that is not a literal, while
+/// a read lowers the initializer itself. Any other recorded type is exact: `STDIN` is an integer
+/// literal recorded as a resource.
+pub(super) fn global_constant_value_type_for_ir(
+    ctx: &LoweringContext<'_, '_>,
+    name: &str,
+    span: crate::span::Span,
+) -> Option<PhpType> {
+    let (value, recorded) = ctx.constant_value(name)?;
+    if matches!(value, ExprKind::Null) || recorded == PhpType::Int {
+        return Some(constant_initializer_type_for_ir(ctx, &Expr::new(value, span)));
+    }
+    Some(ir_array_storage_type(recorded))
+}
+
+/// Returns the storage type a constant's initializer lowers to when the constant is read.
+///
+/// Containers go through the literal helpers that lower them, and an alias takes the type of the
+/// constant it names. Any other expression over constants is boxed, unless its operator alone
+/// decides the type: the syntactic answer does not look the operands up.
+pub(super) fn constant_initializer_type_for_ir(ctx: &LoweringContext<'_, '_>, value: &Expr) -> PhpType {
+    match &value.kind {
+        ExprKind::Null => PhpType::Mixed,
+        ExprKind::ArrayLiteral(items) => array_literal_type_for_ir(ctx, items, value),
+        ExprKind::ArrayLiteralAssoc(pairs) => assoc_array_literal_type_for_ir(ctx, pairs, value),
+        ExprKind::ArrayLiteralMixed(entries) => {
+            assoc_array_literal_type_from_entries(ctx, entries, value)
+        }
+        // The receiver is already bound to the declaring class.
+        ExprKind::ScopedConstantAccess { receiver, name } => {
+            scoped_constant_value_type_for_ir(ctx, receiver, name, value)
+        }
+        ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str(), value.span)
+            .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value))),
+        ExprKind::BinaryOp { op: BinOp::Concat, .. } => PhpType::Str,
+        _ => {
+            let mut reads_constant = false;
+            crate::ir_lower::initializer_reads::visit_constant_reads(value, &mut |_| {
+                reads_constant = true;
+            });
+            if reads_constant {
+                PhpType::Mixed
+            } else {
+                ir_array_storage_type(infer_expr_type_syntactic(value))
+            }
+        }
+    }
 }
 
 /// Returns the PHP value shape of an array access before merge or literal storage is selected.
@@ -504,6 +579,14 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
         }
         ExprKind::ArrayLiteral(items) => Some(array_literal_type_for_ir(ctx, items, array)),
         ExprKind::ArrayLiteralAssoc(pairs) => Some(assoc_array_literal_type_for_ir(ctx, pairs, array)),
+        ExprKind::ScopedConstantAccess { receiver, name } => {
+            scoped_constant_array_type_for_ir(ctx, receiver, name, array)
+        }
+        ExprKind::ConstRef(name) => global_constant_value_type_for_ir(ctx, name.as_str(), array.span),
+        // A nested read (`K::X["a"]["b"]`, `$m["a"]["b"]`) is typed by the element its inner
+        // read yields.
+        ExprKind::ArrayAccess { array: inner, .. } => array_access_expr_value_type_for_ir(ctx, inner)
+            .or_else(|| buffer_receiver_type_for_ir(ctx, array)),
         // Any other receiver that loads a buffer (`make()[0]`, `($b ?? $c)[0]`) is typed from
         // what its own lowering loads; other receivers keep the previous syntactic answer.
         _ => buffer_receiver_type_for_ir(ctx, array),
@@ -537,6 +620,26 @@ pub(in crate::ir_lower) fn array_access_expr_value_type_for_ir(
         },
         _ => None,
     }
+}
+
+/// Returns the array type a class or interface constant holds, for an element read of it.
+///
+/// Without it a read such as `Q::X['a']` fell to the syntactic answer, `int`, so a ternary or
+/// match whose arms all read constant arrays stored each string arm through `str_to_i`. A
+/// `static::` receiver answers `Mixed`, since a subclass may override the constant, and an
+/// unresolved constant keeps the previous answer (`None`).
+fn scoped_constant_array_type_for_ir(
+    ctx: &LoweringContext<'_, '_>,
+    receiver: &StaticReceiver,
+    name: &str,
+    array: &Expr,
+) -> Option<PhpType> {
+    if matches!(receiver, StaticReceiver::Static) {
+        return Some(PhpType::Mixed);
+    }
+    let class_name = scoped_constant_receiver_name(ctx, receiver);
+    ctx.scoped_constant_value(&class_name, name)?;
+    Some(scoped_constant_value_type_for_ir(ctx, receiver, name, array))
 }
 
 /// Returns the buffer type a receiver expression loads, or `None` when it is not a buffer.
@@ -577,6 +680,25 @@ fn record_class_of_expr(ctx: &LoweringContext<'_, '_>, expr: &Expr) -> Option<St
     let normalized = class_name.trim_start_matches('\\');
     (ctx.packed_classes.contains_key(normalized) || ctx.extern_classes.contains_key(normalized))
         .then(|| normalized.to_string())
+}
+
+/// Returns the physical slot `$property` of `class_name` names from the current class scope.
+///
+/// `None` means the name is dynamic or inaccessible there.
+pub(super) fn scoped_property_index(
+    ctx: &LoweringContext<'_, '_>,
+    class_name: &str,
+    property: &str,
+) -> Option<usize> {
+    match crate::types::resolve_property_name(
+        ctx.classes, class_name, property, ctx.current_class.as_deref(),
+    ) {
+        crate::types::PropertyNameResolution::ScopePrivate { index, .. } => Some(index),
+        crate::types::PropertyNameResolution::Visible => {
+            ctx.classes.get(class_name)?.visible_property_index(property)
+        }
+        _ => None,
+    }
 }
 
 /// Returns the declared type for an object property expression used inside a literal.
@@ -623,7 +745,10 @@ pub(in crate::ir_lower) fn property_access_expr_type_for_ir(
         // must match that result rather than stamp a raw object payload over the cell.
         return Some(PhpType::Mixed);
     }
-    if let Some((_, ty)) = class_info.properties.iter().find(|(name, _)| name == property) {
+    // A parent's private slot precedes the child's own slot of the same name in the layout.
+    let index = scoped_property_index(ctx, normalized, property)
+        .or_else(|| class_info.visible_property_index(property));
+    if let Some((_, ty)) = index.and_then(|index| class_info.properties.get(index)) {
         return Some(normalize_value_php_type(ty.codegen_repr()));
     }
     // A magic getter's result is whatever `__get()` returns. Without this fallback a property

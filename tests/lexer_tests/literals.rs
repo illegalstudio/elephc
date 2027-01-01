@@ -127,6 +127,19 @@ fn test_interpolation_simple_offset_bareword() {
     );
 }
 
+/// Issue #2541: a `$` followed by a digit is literal text, in double quotes and heredocs alike.
+#[test]
+fn test_interpolation_dollar_digit_is_literal() {
+    for text in ["$0", "$1a", "<$2$1>", "$5.00", "$$0", "$0[1]", "$1->p"] {
+        let quoted = tokens(&format!("<?php \"{text}\";"));
+        assert_eq!(quoted[1], Token::StringLiteral(text.into()), "double-quoted {text}");
+        assert_eq!(quoted[2], Token::Semicolon, "double-quoted {text}");
+        let heredoc = tokens(&format!("<?php <<<X\n{text}\nX;\n"));
+        assert_eq!(heredoc[1], Token::StringLiteral(text.into()), "heredoc {text}");
+        assert_eq!(heredoc[2], Token::Semicolon, "heredoc {text}");
+    }
+}
+
 /// Verifies simple `$obj->prop` interpolation lexes a single property access on the variable.
 #[test]
 fn test_interpolation_simple_property() {

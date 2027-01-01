@@ -21,7 +21,7 @@ use super::*;
 /// normally written: the fallback exists for the failure the happy path never takes.
 #[test]
 fn test_glob_false_fallback_to_empty_array_compiles() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("a.meta", "hello-a");
 $g = glob("*.meta");
@@ -35,7 +35,6 @@ foreach ($g as $f) {
 "#,
     );
     assert_eq!(out, "1\n[a.meta] string\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The same idiom written the other way round, so the store lands in the region the COMPLEMENT
@@ -50,7 +49,7 @@ foreach ($g as $f) {
 /// is what proves the store itself works (issue #1128).
 #[test]
 fn test_glob_false_fallback_on_the_else_side_type_checks() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $g = glob("*.nothing-matches-this");
 if ($g !== false) {
@@ -62,7 +61,6 @@ var_dump($g);
 "#,
     );
     assert_eq!(out, "matched 0\narray(0) {\n}\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// The complement store on the `else` side, with a source that really can answer `false`.

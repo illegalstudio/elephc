@@ -15,7 +15,7 @@ use super::*;
 /// Fixture: a 3-byte file read three times sequentially.
 #[test]
 fn test_fgetc_reads_one_byte() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("c.txt", "abc");
 $h = fopen("c.txt", "r");
@@ -24,14 +24,13 @@ fclose($h);
 "#,
     );
     assert_eq!(out, "abc");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `fgetc` returns `false` once the stream reaches EOF.
 /// Fixture: a 1-byte file read twice; the second call hits EOF.
 #[test]
 fn test_fgetc_returns_false_at_eof() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("eof.txt", "x");
 $h = fopen("eof.txt", "r");
@@ -42,14 +41,13 @@ fclose($h);
 "#,
     );
     assert_eq!(out, "false");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `fgetc` returns `false` when the underlying descriptor cannot be read
 /// (e.g., opening a directory as a file).
 #[test]
 fn test_fgetc_returns_false_on_read_error() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("as-dir");
 $h = fopen("as-dir", "r");
@@ -60,13 +58,12 @@ rmdir("as-dir");
 "#,
     );
     assert_eq!(out, "false");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `readfile` writes file contents to stdout and returns the byte count.
 #[test]
 fn test_readfile_streams_to_stdout() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("rf.txt", "hello world");
 $bytes = readfile("rf.txt");
@@ -74,13 +71,12 @@ echo "|" . $bytes;
 "#,
     );
     assert_eq!(out, "hello world|11");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `readfile` returns `-1` when the file cannot be read (directory path).
 #[test]
 fn test_readfile_read_error_returns_minus_one() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("as-dir");
 $bytes = readfile("as-dir");
@@ -89,7 +85,6 @@ rmdir("as-dir");
 "#,
     );
     assert_eq!(out, "|-1");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `readfile` returns `false` when the file does not exist.
@@ -107,7 +102,7 @@ echo $bytes === false ? "false" : "not false";
 /// Verifies `readfile` returns `0` and outputs nothing for an empty file.
 #[test]
 fn test_readfile_empty_file_returns_zero() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("empty.txt", "");
 $bytes = readfile("empty.txt");
@@ -115,14 +110,13 @@ echo "|" . $bytes;
 "#,
     );
     assert_eq!(out, "|0");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `readfile` correctly handles a file larger than the internal read buffer.
 /// Regression: codegen was previously producing incorrect output for files ≥ ~4096 bytes.
 #[test]
 fn test_readfile_large_buffer_loop() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 $payload = str_repeat("A", 5000);
 file_put_contents("big.txt", $payload);
@@ -132,14 +126,13 @@ echo "|" . $bytes;
     );
     assert!(out.starts_with(&"A".repeat(5000)), "got: {}", out);
     assert!(out.ends_with("|5000"), "got: {}", out);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `fpassthru` outputs all remaining bytes from the current position to EOF
 /// and returns the byte count.
 #[test]
 fn test_fpassthru_streams_remaining_bytes() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("pt.txt", "abcdefghij");
 $h = fopen("pt.txt", "r");
@@ -150,13 +143,12 @@ fclose($h);
 "#,
     );
     assert_eq!(out, "efghij|6");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `fpassthru` sets EOF on the stream after a successful full read.
 #[test]
 fn test_fpassthru_sets_eof_after_success() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("pt-eof.txt", "abc");
 $h = fopen("pt-eof.txt", "r");
@@ -166,13 +158,12 @@ fclose($h);
 "#,
     );
     assert_eq!(out, "abc|3|eof");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `fpassthru` returns `-1` when the underlying descriptor cannot be read.
 #[test]
 fn test_fpassthru_read_error_returns_minus_one() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("as-dir");
 $h = fopen("as-dir", "r");
@@ -183,13 +174,12 @@ rmdir("as-dir");
 "#,
     );
     assert_eq!(out, "|-1");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `fpassthru` sets EOF on the stream after a read error.
 #[test]
 fn test_fpassthru_sets_eof_after_read_error() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 mkdir("as-dir");
 $h = fopen("as-dir", "r");
@@ -200,13 +190,12 @@ rmdir("as-dir");
 "#,
     );
     assert_eq!(out, "|-1|eof");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `flock(LOCK_EX)` acquires an exclusive lock and `flock(LOCK_UN)` releases it.
 #[test]
 fn test_flock_exclusive_then_unlock() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("lock.txt", "data");
 $h = fopen("lock.txt", "r+");
@@ -217,13 +206,12 @@ echo ($got ? "y" : "n") . "|" . ($released ? "y" : "n");
 "#,
     );
     assert_eq!(out, "y|y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `flock(LOCK_SH)` acquires a shared lock.
 #[test]
 fn test_flock_shared() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("ls.txt", "");
 $h = fopen("ls.txt", "r");
@@ -233,14 +221,13 @@ fclose($h);
 "#,
     );
     assert_eq!(out, "y");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `flock` with `LOCK_NB` returns `false` and populates the would-block
 /// output parameter when the lock cannot be acquired without blocking.
 #[test]
 fn test_flock_sets_would_block_output() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("block.txt", "x");
 $first = fopen("block.txt", "r+");
@@ -255,14 +242,13 @@ fclose($first);
 "#,
     );
     assert_eq!(out, "blocked|integer:1");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `flock` with named arguments (`stream:`, `operation:`, `would_block:`)
 /// works correctly and the `would_block` output is set to `0` on success.
 #[test]
 fn test_flock_named_would_block_output_success() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("named-lock.txt", "x");
 $h = fopen("named-lock.txt", "r+");
@@ -274,7 +260,6 @@ fclose($h);
 "#,
     );
     assert_eq!(out, "locked|integer:0");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `tmpfile` creates a writable stream, data can be written and read back.
@@ -311,7 +296,7 @@ fclose($h);
 /// Regression: a prior implementation reused file descriptors without clearing EOF flag.
 #[test]
 fn test_tmpfile_clears_stale_eof_for_reused_descriptor() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("seed.txt", "x");
 $f = fopen("seed.txt", "r");
@@ -325,7 +310,6 @@ unlink("seed.txt");
 "#,
     );
     assert_eq!(out, "not-eof");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `tmpfile(...[])` accepts an empty variadic spread without error.
@@ -370,7 +354,7 @@ echo function_exists('tmpfile') ? "y" : "n";
 /// Verifies stream extension builtins are callable with uppercase names (PHP case-insensitivity).
 #[test]
 fn test_streams_ext_case_insensitive_calls() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("ci.txt", "ok");
 $bytes = READFILE("ci.txt");
@@ -378,14 +362,13 @@ echo "|" . $bytes;
 "#,
     );
     assert_eq!(out, "ok|2");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies stream extension builtins are resolved via PHP's namespace fallback
 /// when called from within a namespace block.
 #[test]
 fn test_streams_ext_namespace_fallback() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 namespace App;
 file_put_contents("ns.txt", "hi");
@@ -394,5 +377,4 @@ echo "|" . $bytes;
 "#,
     );
     assert_eq!(out, "hi|2");
-    let _ = fs::remove_dir_all(&dir);
 }

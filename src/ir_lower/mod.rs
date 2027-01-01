@@ -11,10 +11,12 @@
 //! - EIR is the only production backend; unsupported lowering must fail explicitly.
 
 mod array_pointer_scan;
+pub(crate) mod assert_resolvers;
 mod boxed_array_appends;
 mod builtin_datetime;
 mod clone_overrides;
 mod closure_param_hints;
+mod keyed_variadic_closures;
 mod closure_scopes;
 mod context;
 mod diagnostics;
@@ -44,14 +46,17 @@ mod program_eval;
 mod boxed_operators;
 mod string_bitwise;
 mod reference_property_validators;
+mod reference_storage;
 pub use reference_property_validators::enable_native_reference_validation;
 mod property_initializers;
 mod property_default_errors;
 mod reflection_deprecations;
 mod reflection;
+mod static_local_references;
 mod stmt;
 mod scoped_writes;
 mod throwable_constructors;
+mod throwable_to_string;
 mod validation_context;
 mod core_methods;
 
@@ -59,6 +64,7 @@ mod core_methods;
 pub(crate) mod tests;
 
 pub(crate) use expr::body_contains_eval_call;
+pub(crate) use expr::expand_static_call_spread_args;
 #[allow(unused_imports)] // used by the binary's pipeline only
 pub(crate) use program::module_runs_interpreted_code;
 

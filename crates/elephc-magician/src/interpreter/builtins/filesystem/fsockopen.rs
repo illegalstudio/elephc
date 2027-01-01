@@ -69,6 +69,15 @@ pub(in crate::interpreter) fn eval_builtin_fsockopen_call(
         let error_message_target = optional_evaluated_ref_arg(&bound, 3)
             .map(|arg| arg.ref_target.clone().ok_or(EvalStatus::RuntimeFatal))
             .transpose()?;
+        // The by-reference route never reaches the evaluated-argument dispatcher, so it asks
+        // the same central NUL policy itself. `pfsockopen` shares `fsockopen`'s entry.
+        if let Some(spec) = eval_declared_builtin_spec("fsockopen") {
+            if let Some(refusal) =
+                eval_refuse_path_nul(spec, &[host.value, port.value], context, values)?
+            {
+                return Ok(refusal);
+            }
+        }
         let (result, error_code, error_message) =
             eval_fsockopen_with_error_result(host.value, port.value, context, values)?;
         eval_write_socket_int_output_ref_target(

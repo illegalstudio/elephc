@@ -79,7 +79,7 @@ fn emit_wire_validator_entry(emitter: &mut Emitter) {
 /// The public helper accepts a serialized string and returns a boxed Mixed pointer,
 /// or zero for malformed or unsupported wire data so the caller can produce PHP
 /// `false`. Its target ABI is documented by the decoder entry module.
-pub(crate) fn emit_unserialize(emitter: &mut Emitter) {
+pub(crate) fn emit_unserialize(emitter: &mut Emitter, eval_bridge: bool) {
     temporaries::emit_unserialize_temporaries(emitter);
     legacy_context::emit(emitter);
     reference_registry::emit_register_array(emitter);
@@ -92,7 +92,7 @@ pub(crate) fn emit_unserialize(emitter: &mut Emitter) {
     error_warning::emit(emitter);
     diagnostics::emit_unserialize_type_error_helper(emitter);
     diagnostics::emit_unserialize_object_string_error_helper(emitter);
-    diagnostics::emit_unserialize_object_to_string_helper(emitter);
+    diagnostics::emit_unserialize_object_to_string_helper(emitter, eval_bridge);
     refused_classes::emit_refuse_class(emitter);
     duplicate_keys::emit(emitter);
     property_cleanup::emit(emitter);

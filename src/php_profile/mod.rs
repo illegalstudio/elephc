@@ -166,24 +166,30 @@ fn report_on_compiler_stack(
     }
 
     let plural = if found.len() == 1 { "" } else { "s" };
-    eprintln!(
-        "php profile {} ({}); {} construct{} depend{} on it{}",
-        profile.spelling(),
-        provenance.label(),
-        found.len(),
-        plural,
-        if found.len() == 1 { "s" } else { "" },
-        if provenance.is_assumed() {
-            " — pin it with --php-version to make the choice explicit"
-        } else {
-            ""
-        },
+    crate::errors::sink::emit_line(
+        crate::errors::sink::LineSeverity::Note,
+        format!(
+            "php profile {} ({}); {} construct{} depend{} on it{}",
+            profile.spelling(),
+            provenance.label(),
+            found.len(),
+            plural,
+            if found.len() == 1 { "s" } else { "" },
+            if provenance.is_assumed() {
+                " — pin it with --php-version to make the choice explicit"
+            } else {
+                ""
+            },
+        ),
     );
     for item in &found {
         let call = if item.is_function { "()" } else { "" };
-        eprintln!(
-            "  note[{}:{}]: {}{} {}",
-            item.span.line, item.span.col, item.symbol, call, item.detail
+        crate::errors::sink::emit_line(
+            crate::errors::sink::LineSeverity::Note,
+            format!(
+                "  note[{}:{}]: {}{} {}",
+                item.span.line, item.span.col, item.symbol, call, item.detail
+            ),
         );
     }
 }

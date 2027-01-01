@@ -280,7 +280,7 @@ fn spl_file_info_methods() -> Vec<ClassMethod> {
             "__construct",
             vec![param("filename", TypeExpr::Str)],
             Some(TypeExpr::Void),
-            spl_file_info_construct_body(),
+            with_nul_refusal("SplFileInfo::__construct", 1, "filename", spl_file_info_construct_body()),
         ),
         method_with_body("__toString", Vec::new(), Some(TypeExpr::Str), return_body(file_path_expr())),
         method_with_body("getPath", Vec::new(), Some(TypeExpr::Str), return_body(function_call("dirname", vec![file_path_arg_expr()]))),
@@ -385,7 +385,12 @@ fn spl_file_object_methods() -> Vec<ClassMethod> {
                 param_default("context", mixed_type(), null_expr()),
             ],
             Some(TypeExpr::Void),
-            spl_file_object_construct_body(var_expr("filename"), var_expr("mode")),
+            with_nul_refusal(
+                "SplFileObject::__construct",
+                1,
+                "filename",
+                spl_file_object_construct_body(var_expr("filename"), var_expr("mode")),
+            ),
         ),
         method_with_body("current", Vec::new(), Some(mixed_type()), spl_file_object_current_body()),
         method_with_body("key", Vec::new(), Some(mixed_type()), return_body(file_line_number_expr())),
@@ -402,7 +407,7 @@ fn spl_file_object_methods() -> Vec<ClassMethod> {
             Some(TypeExpr::Str),
             return_body(function_call("fread", vec![file_stream_expr(), var_expr("length")])),
         ),
-        method_with_body("fwrite", vec![param("data", TypeExpr::Str)], Some(TypeExpr::Int), spl_file_object_fwrite_body()),
+        method_with_body("fwrite", vec![param("data", TypeExpr::Str)], Some(int_or_false_type()), spl_file_object_fwrite_body()),
         method_with_body("fflush", Vec::new(), Some(TypeExpr::Bool), return_body(function_call("fflush", vec![file_stream_expr()]))),
         method_with_body("flock", vec![param("operation", TypeExpr::Int)], Some(TypeExpr::Bool), return_body(function_call("flock", vec![file_stream_expr(), var_expr("operation")]))),
         method_with_body("ftruncate", vec![param("size", TypeExpr::Int)], Some(TypeExpr::Bool), spl_file_object_ftruncate_body()),
@@ -448,7 +453,7 @@ fn spl_file_object_methods() -> Vec<ClassMethod> {
                 spl_file_object_csv_control_param("escape"),
                 spl_file_object_csv_control_param("eol"),
             ],
-            Some(TypeExpr::Int),
+            Some(int_or_false_type()),
             spl_file_object_fputcsv_body(),
         ),
         method_with_body("hasChildren", Vec::new(), Some(TypeExpr::Bool), return_body(bool_expr(false))),
@@ -479,7 +484,7 @@ fn spl_temp_file_object_methods() -> Vec<ClassMethod> {
             Some(TypeExpr::Str),
             spl_temp_file_object_fread_body(),
         ),
-        method_with_body("fwrite", vec![param("data", TypeExpr::Str)], Some(TypeExpr::Int), spl_temp_file_object_fwrite_body()),
+        method_with_body("fwrite", vec![param("data", TypeExpr::Str)], Some(int_or_false_type()), spl_temp_file_object_fwrite_body()),
         method_with_body("fflush", Vec::new(), Some(TypeExpr::Bool), spl_temp_file_object_fflush_body()),
         method_with_body("ftruncate", vec![param("size", TypeExpr::Int)], Some(TypeExpr::Bool), spl_temp_file_object_ftruncate_body()),
         method_with_body("fstat", Vec::new(), Some(mixed_type()), spl_temp_file_object_fstat_body()),
@@ -510,7 +515,12 @@ fn directory_iterator_methods() -> Vec<ClassMethod> {
             "__construct",
             vec![param("directory", TypeExpr::Str)],
             Some(TypeExpr::Void),
-            directory_construct_body(var_expr("directory"), int_expr(0), false, false),
+            with_nul_refusal(
+                "DirectoryIterator::__construct",
+                1,
+                "directory",
+                directory_construct_body(var_expr("directory"), int_expr(0), false, false),
+            ),
         ),
         method_with_body(
             "current",
@@ -539,7 +549,12 @@ fn filesystem_iterator_methods() -> Vec<ClassMethod> {
                 param_default("flags", TypeExpr::Int, int_expr(FS_SKIP_DOTS)),
             ],
             Some(TypeExpr::Void),
-            directory_construct_body(var_expr("directory"), var_expr("flags"), true, false),
+            with_nul_refusal(
+                "FilesystemIterator::__construct",
+                1,
+                "directory",
+                directory_construct_body(var_expr("directory"), var_expr("flags"), true, false),
+            ),
         ),
         method_with_body("current", Vec::new(), Some(mixed_type()), filesystem_current_body()),
         method_with_body("key", Vec::new(), Some(mixed_type()), filesystem_key_body()),
@@ -558,7 +573,7 @@ fn glob_iterator_methods() -> Vec<ClassMethod> {
                 param_default("flags", TypeExpr::Int, int_expr(FS_CURRENT_AS_FILEINFO)),
             ],
             Some(TypeExpr::Void),
-            glob_iterator_construct_body(),
+            with_nul_refusal("GlobIterator::__construct", 1, "pattern", glob_iterator_construct_body()),
         ),
         method_with_body("count", Vec::new(), Some(TypeExpr::Int), return_body(count_expr(directory_entries_expr()))),
         method_with_body("setFlags", vec![param("flags", TypeExpr::Int)], Some(TypeExpr::Void), vec![property_assign_stmt(this_expr(), "fsFlags", var_expr("flags"))]),
@@ -575,7 +590,12 @@ fn recursive_directory_iterator_methods() -> Vec<ClassMethod> {
                 param_default("flags", TypeExpr::Int, int_expr(FS_CURRENT_AS_FILEINFO)),
             ],
             Some(TypeExpr::Void),
-            directory_construct_body(var_expr("directory"), var_expr("flags"), true, false),
+            with_nul_refusal(
+                "RecursiveDirectoryIterator::__construct",
+                1,
+                "directory",
+                directory_construct_body(var_expr("directory"), var_expr("flags"), true, false),
+            ),
         ),
         method_with_body("hasChildren", Vec::new(), Some(TypeExpr::Bool), recursive_directory_has_children_body()),
         method_with_body(
@@ -1323,6 +1343,11 @@ fn spl_file_object_fgets_body() -> Vec<Stmt> {
         ),
         return_stmt(var_expr("line")),
     ]
+}
+
+/// PHP's `int|false` return of `SplFileObject::fwrite()` / `fputcsv()`.
+fn int_or_false_type() -> TypeExpr {
+    TypeExpr::Union(vec![TypeExpr::Int, TypeExpr::False])
 }
 
 /// Builds SplFileObject fwrite().

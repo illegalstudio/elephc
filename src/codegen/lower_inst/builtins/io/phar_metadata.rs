@@ -41,6 +41,31 @@ pub(crate) fn lower_elephc_phar_archive_error(
     )
 }
 
+/// Lowers `__elephc_phar_has_entry(path, name)` into the `Phar::offsetExists()` bridge.
+///
+/// The bridge takes `(path_ptr, path_len, name_ptr, name_len)` and returns 1 when the
+/// archive holds the name, so it reuses the `(string, string) -> bool` shape of the
+/// metadata writers.
+pub(crate) fn lower_elephc_phar_has_entry(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    publish_phar_has_entry_function_pointer(ctx);
+    emit_phar_set_string_bridge(ctx, inst, "__elephc_phar_has_entry", "_elephc_phar_has_entry_fn")
+}
+
+/// Lowers `__elephc_phar_entry_op(request)` into the ArrayAccess/`delete()` bridge.
+///
+/// The bridge takes the packed request as one `(ptr, len)` string and answers bytes through
+/// an out-length slot, the `(string) -> string` shape of the stub reader.
+pub(crate) fn lower_elephc_phar_entry_op(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
+    publish_phar_entry_op_function_pointer(ctx);
+    emit_phar_get_string_bridge(ctx, inst, "__elephc_phar_entry_op", "_elephc_phar_entry_op_fn")
+}
+
 /// Lowers `__elephc_phar_set_file_metadata()` into the per-file metadata-write bridge.
 /// The single `phar://archive/entry` URL argument is split by the bridge, so this
 /// reuses the same `(url, data) -> bool` shape as the archive-level metadata writer.

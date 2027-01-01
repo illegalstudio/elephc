@@ -910,3 +910,104 @@ try { $f[$r] = 1; } catch (TypeError $e) { echo "set: ", $e->getMessage(), "\n";
         "set: Cannot access offset of type resource on SplFixedArray\n"
     );
 }
+
+/// A boxed element handed to a list's `push` family from a function (a `foreach` value, an
+/// `$a[$i]` read) is a borrowed cell. The runtime keeps the cell it is given, so the call must
+/// hand it an owner of its own: without one the caller released the cell after the call and the
+/// list read back the last value, a freed cell, or garbage. Every entry point, every element
+/// representation, and the heap must stay clean. Expected output is PHP 8.5's.
+#[test]
+fn test_spl_dll_entry_points_keep_borrowed_values_in_function_bodies() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function show($l) { foreach ($l as $x) echo is_array($x) ? 'A'.count($x) : (is_object($x) ? 'O' : var_export($x, true)), ','; echo "\n"; }
+function m_push(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) { $l->push($v); } }
+function m_pushfor(SplDoublyLinkedList $l, array $a) { for ($i = 0; $i < count($a); $i++) { $l->push($a[$i]); } }
+function m_unshift(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) { $l->unshift($v); } }
+function m_add(SplDoublyLinkedList $l, array $a) { $i = 0; foreach ($a as $v) { $l->add($i++, $v); } }
+function m_offsetSet(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) { $l->offsetSet(null, $v); } }
+function m_append(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) { $l[] = $v; } }
+function m_set(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) { $l->push(0); } $i = 0; foreach ($a as $v) { $l[$i++] = $v; } }
+function m_enqueue(SplQueue $l, mixed $a) { foreach ($a as $v) { $l->enqueue($v); } }
+function m_spush(SplStack $l, mixed $a) { foreach ($a as $v) { $l->push($v); } }
+function m_mixedparam(SplDoublyLinkedList $l, mixed $a) { foreach ($a as $v) { $l->push($v); } }
+function m_untyped($l, $a) { foreach ($a as $v) { $l->push($v); } }
+function m_copy(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) { $m = $v; $l->push($m); } }
+function run(array $s) {
+    foreach (['m_push', 'm_pushfor', 'm_unshift', 'm_add', 'm_offsetSet', 'm_append', 'm_set', 'm_mixedparam', 'm_untyped', 'm_copy'] as $fn) {
+        $l = new SplDoublyLinkedList; $fn($l, $s); echo "$fn: "; show($l);
+    }
+    $l = new SplQueue; m_enqueue($l, $s); echo "enqueue: "; show($l);
+    $l = new SplStack; m_spush($l, $s); echo "stackpush: "; show($l);
+}
+run([10, 20, 30]);
+run(['a', 'bb', 'ccc']);
+run([[1], [2, 2], [3, 3, 3]]);
+run([new stdClass, new ArrayObject([1]), new stdClass]);
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    let mut expected = String::new();
+    for (items, lifo) in [
+        ("10,20,30,", "30,20,10,"),
+        ("'a','bb','ccc',", "'ccc','bb','a',"),
+        ("A1,A2,A3,", "A3,A2,A1,"),
+        ("O,O,O,", "O,O,O,"),
+    ] {
+        for name in [
+            "m_push", "m_pushfor", "m_unshift", "m_add", "m_offsetSet", "m_append", "m_set",
+            "m_mixedparam", "m_untyped", "m_copy", "enqueue", "stackpush",
+        ] {
+            let shown = if name == "m_unshift" || name == "stackpush" { lifo } else { items };
+            expected.push_str(&format!("{name}: {shown}\n"));
+        }
+    }
+    assert_eq!(out.stdout, expected);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// The reproducer recorded for the aliased push: a list filled from a function reads back each
+/// pushed value, whatever the receiver's declared type.
+#[test]
+fn test_spl_dll_push_in_function_reads_back_every_value() {
+    let out = compile_and_run(
+        r#"<?php
+function fill($l, array $a) { foreach ($a as $v) $l->push($v); }
+function fill_typed(SplDoublyLinkedList $l, array $a) { foreach ($a as $v) $l->push($v); }
+$l = new SplDoublyLinkedList;
+fill($l, [10, 20, 30]);
+foreach ($l as $x) echo $x, ',';
+echo "\n";
+$l = new SplDoublyLinkedList;
+fill_typed($l, [10, 20, 30]);
+foreach ($l as $x) echo $x, ',';
+echo "\n";
+"#,
+    );
+    assert_eq!(out, "10,20,30,\n10,20,30,\n");
+}
+
+/// `SplFixedArray::offsetSet` consumes its value the same way: a borrowed boxed value stored
+/// from a function body used to read back as an array of nulls.
+#[test]
+fn test_spl_fixed_array_offset_set_keeps_borrowed_values_in_function_bodies() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function d($x) { return is_array($x) ? 'A' . count($x) : var_export($x, true); }
+function fill_index(SplFixedArray $s, array $a) { $i = 0; foreach ($a as $v) { $s[$i++] = $v; } }
+function fill_method(SplFixedArray $s, array $a) { $i = 0; foreach ($a as $v) { $s->offsetSet($i++, $v); } }
+function dump(SplFixedArray $s) { $r = []; foreach ($s as $x) { $r[] = d($x); } echo implode(',', $r), "\n"; }
+$f = new SplFixedArray(3); fill_index($f, [10, 20, 30]); dump($f);
+$f = new SplFixedArray(3); fill_method($f, [10, 20, 30]); dump($f);
+$f = new SplFixedArray(3); fill_index($f, ['a', 'bb', 'ccc']); dump($f);
+$f = new SplFixedArray(3); fill_method($f, ['a', 'bb', 'ccc']); dump($f);
+$f = new SplFixedArray(2); fill_index($f, [[1], [2, 2]]); dump($f);
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "10,20,30\n10,20,30\n'a','bb','ccc'\n'a','bb','ccc'\nA1,A2\n"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

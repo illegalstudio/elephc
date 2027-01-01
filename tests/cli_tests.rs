@@ -235,6 +235,7 @@ fn help_topics_render_references() {
         (&["help", "capabilities"], "Usage: elephc capabilities", "--print-capabilities"),
         (&["help", "doctor"], "Usage: elephc doctor", "toolchain"),
         (&["help", "init"], "Usage: elephc init", "--force"),
+        (&["help", "bridges"], "Usage: elephc bridges fetch", "ELEPHC_BRIDGE_CACHE"),
     ];
     for &(args, first, needle) in cases {
         let text = success(args);
@@ -257,6 +258,7 @@ fn help_topics_render_references() {
     );
     assert_eq!(success(&["help", "doctor"]), success(&["doctor", "--help"]));
     assert_eq!(success(&["help", "init"]), success(&["init", "--help"]));
+    assert_eq!(success(&["help", "bridges"]), success(&["bridges", "--help"]));
 }
 
 /// Every command accepts both `--help` and `-h`, and both render the same reference.
@@ -286,6 +288,8 @@ fn short_and_long_help_flags_match_on_every_command() {
         (&["capabilities", "-h"], &["capabilities", "--help"]),
         (&["doctor", "-h"], &["doctor", "--help"]),
         (&["init", "-h"], &["init", "--help"]),
+        (&["bridges", "-h"], &["bridges", "--help"]),
+        (&["bridges", "fetch", "-h"], &["bridges", "fetch", "--help"]),
     ];
     for &(short, long) in cases {
         assert_eq!(
@@ -618,6 +622,7 @@ fn help_screens_indent_option_rows() {
         "capabilities",
         "doctor",
         "init",
+        "bridges",
     ];
     for topic in topics {
         let text = success(&["help", topic]);
@@ -856,10 +861,59 @@ fn subcommand_usage_errors_are_rejected() {
         (&["doctor", "extra"], "takes no arguments"),
         (&["doctor", "--quiet"], "takes no arguments"),
         (&["init", "a", "b"], "one optional path"),
+        (&["bridges"], "needs a command"),
+        (&["bridges", "unpack"], "unknown bridges command"),
+        (&["bridges", "fetch", "--bogus"], "unknown bridges option"),
+        (&["bridges", "fetch", "--target", "mars-z80"], "mars-z80"),
+        (&["bridges", "prune", "extra"], "takes no arguments"),
+        (&["bridges", "pack", "--target", "linux-x86_64"], "needs --archives"),
+        (&["bridges", "index", "--out", "dist"], "at least one bundle"),
     ];
     for &(args, needle) in cases {
         usage_error(args, needle);
     }
+}
+
+/// `bridges path` exits 1 with the fetch command as recovery when the bundle is not installed,
+/// and `bridges prune` on an empty cache removes nothing; both use `ELEPHC_BRIDGE_CACHE`.
+#[test]
+fn bridges_commands_report_an_empty_cache() {
+    let cache = std::env::temp_dir().join(format!("elephc_cli_bridges_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cache);
+    let path = elephc()
+        .args(["bridges", "path", "--target", "ios-arm64"])
+        .env("ELEPHC_BRIDGE_CACHE", &cache)
+        .output()
+        .expect("spawn elephc");
+    assert_eq!(path.status.code(), Some(1));
+    assert!(stdout(&path).is_empty());
+    assert!(stderr(&path).contains("recovery: elephc bridges fetch --target ios-arm64"), "{}", stderr(&path));
+    let prune = elephc()
+        .args(["bridges", "prune"])
+        .env("ELEPHC_BRIDGE_CACHE", &cache)
+        .output()
+        .expect("spawn elephc");
+    assert_eq!(prune.status.code(), Some(0), "{}", stderr(&prune));
+    assert!(stdout(&prune).is_empty());
+    let offline = elephc()
+        .args(["bridges", "fetch", "--target", "ios-arm64"])
+        .env("ELEPHC_BRIDGE_CACHE", &cache)
+        .env("ELEPHC_BRIDGE_OFFLINE", "1")
+        .output()
+        .expect("spawn elephc");
+    assert_eq!(offline.status.code(), Some(1));
+    assert!(stderr(&offline).contains("downloads are off"), "{}", stderr(&offline));
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// `bridges list` prints the iOS bundle's archive set, which carries the crypto bridge but
+/// not the PDO bridge iOS does not build.
+#[test]
+fn bridges_list_prints_the_archives_of_a_target() {
+    let listed = success(&["bridges", "list", "--target", "ios-arm64"]);
+    let names: Vec<&str> = listed.lines().collect();
+    assert!(names.contains(&"libelephc_crypto.a"), "{listed}");
+    assert!(!names.contains(&"libelephc_pdo.a"), "{listed}");
 }
 
 /// A `run` build for another target is refused before any compilation starts.

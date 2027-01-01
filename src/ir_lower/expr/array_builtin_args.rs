@@ -181,10 +181,20 @@ pub(super) fn lower_builtin_call_args(
         .unwrap_or_else(|| lower_planned_builtin_call_args(ctx, name, sig, args));
     let canonical = php_symbol_key(name.trim_start_matches('\\'));
     let operands = preg_match_args::normalize_operands(ctx, &canonical, args, operands);
+    let operands = box_array_map_mixed_hash_source(ctx, &canonical, args, operands);
     let def = crate::builtins::registry::lookup(&canonical);
     let lowering = def.map(|def| def.spec.semantics.argument_lowering);
+    // Chunks that keep their keys read them from the hash view below, not from the value list.
+    let keeps_chunk_keys = canonical == "array_chunk" && chunk_preserves_keys(args);
+    let chunks_hash_view = keeps_chunk_keys
+        && operands.first().is_some_and(|value| {
+            super::exact_array_builtins::boxes_exact_array(&ctx.builder.value_php_type(*value))
+        });
+    let keeps_keys = keeps_chunk_keys || canonical == "array_slice" && slice_preserves_keys(args);
     let mut operands = match lowering {
-        Some(crate::builtins::semantics::BuiltinArgumentLowering::BareArrayValues { arg, sole }) => {
+        Some(crate::builtins::semantics::BuiltinArgumentLowering::BareArrayValues { arg, sole })
+            if !chunks_hash_view =>
+        {
             lower_bare_array_values_operand(ctx, sig, args, operands, arg, sole)
         }
         Some(crate::builtins::semantics::BuiltinArgumentLowering::WeakStringUnion { arg }) => {
@@ -207,6 +217,19 @@ pub(super) fn lower_builtin_call_args(
     }
     let span = ctx.call_site_span.unwrap_or_else(|| args.first().map_or_else(Span::dummy, |arg| arg.span));
     super::int_keyed_hash_adapters::adapt_operands(ctx, &canonical, &mut operands, span);
+    super::exact_array_builtins::view_operands_as_hashes(
+        ctx, &canonical, keeps_keys, &mut operands, span,
+    );
+    // The chunk runtimes read their size as a raw integer word.
+    if canonical == "array_chunk" {
+        if let Some(size) = operands.get_mut(1) {
+            let value = LoweredValue { value: *size, ir_type: ctx.builder.value_type(*size) };
+            if value.ir_type != IrType::I64 {
+                let value = root_evaluated_call_argument(ctx, value, span);
+                *size = coerce_to_int_at_span(ctx, value, Some(span)).value;
+            }
+        }
+    }
     operands
 }
 
@@ -287,6 +310,44 @@ fn declared_callable_callbacks_as_descriptors(
         })
         .collect();
     changed.then_some(rewritten)
+}
+
+/// Boxes the source of `array_map($callback, $hash)` when the hash's values are not `int`,
+/// `bool` or `string` (objects of different classes, a union, `mixed`), and of
+/// `array_map($callback, $list)` when the list holds objects.
+///
+/// `__rt_hash_map` takes its callback argument ABI from those three value types only, so such a
+/// hash maps through the boxed-array path a declared `array` source already takes, where every
+/// callback input is a `mixed` cell. The checker types the call the same way (`array_map`'s
+/// `check`). The box is rooted like any evaluated argument, so the call's cleanup releases it.
+fn box_array_map_mixed_hash_source(
+    ctx: &mut LoweringContext<'_, '_>,
+    canonical: &str,
+    args: &[Expr],
+    mut operands: Vec<crate::ir::ValueId>,
+) -> Vec<crate::ir::ValueId> {
+    // `array_map(null, $source)` copies its source and keeps the source's own type.
+    if canonical != "array_map"
+        || operands.len() != 2
+        || matches!(ctx.builder.value_php_type(operands[0]), PhpType::Void)
+    {
+        return operands;
+    }
+    let boxes = match ctx.builder.value_php_type(operands[1]).codegen_repr() {
+        PhpType::AssocArray { value, .. } => {
+            !matches!(value.codegen_repr(), PhpType::Int | PhpType::Bool | PhpType::Str)
+        }
+        PhpType::Array(element) => matches!(element.as_ref(), PhpType::Object(_)),
+        _ => false,
+    };
+    if !boxes {
+        return operands;
+    }
+    let span = args.get(1).map_or_else(crate::span::Span::dummy, |arg| arg.span);
+    let source = lowered_value_from_id(ctx, operands[1]);
+    let boxed = coerce_value_for_temp(ctx, source, &PhpType::Mixed, span);
+    operands[1] = root_evaluated_call_argument(ctx, boxed, span).value;
+    operands
 }
 
 /// Lowers a string literal naming a BUILTIN, at a `callable` parameter, as that builtin's
@@ -434,7 +495,7 @@ fn lower_bare_array_values_operand(
 }
 
 /// Keeps the sole concrete container alternative of nullable physical storage.
-fn nullable_concrete_container_payload(ty: &PhpType) -> Option<PhpType> {
+pub(super) fn nullable_concrete_container_payload(ty: &PhpType) -> Option<PhpType> {
     let PhpType::Union(members) = ty else { return None; };
     let mut non_null = members.iter().filter(|member| !matches!(member, PhpType::Void | PhpType::Never));
     let payload = non_null.next()?;
@@ -1121,6 +1182,23 @@ pub(super) fn lower_count_args(
         }
     }
     let mut operands = lower_args_with_signature(ctx, sig, &pruned);
+    // PHP decides countability from the RUNTIME class. A receiver typed as an interface or an
+    // extensible class that does not implement `Countable` (the `Iterator` that
+    // `ArrayObject::getIterator()` returns, an `Iterator $it` parameter) may still hold a
+    // Countable object, so it is boxed onto the `Mixed` path, which resolves the runtime class
+    // and raises the TypeError naming it. A final class keeps its static verdict.
+    if let Some(first) = operands.first().copied() {
+        if let PhpType::Object(class_name) = ctx.builder.value_php_type(first).codegen_repr() {
+            if count_receiver_needs_runtime_class(ctx, &class_name) {
+                let lowered = LoweredValue { value: first, ir_type: ctx.builder.value_type(first) };
+                let span = pruned.first().map(|arg| arg.span);
+                // The boxed type records that the cell holds an object, so an explicit `$mode`
+                // (ignored for objects, as in php-src) needs no nested-array proof.
+                let boxed_ty = PhpType::Union(vec![PhpType::Object(class_name.clone()), PhpType::Void]);
+                operands[0] = ctx.box_value_as_mixed(lowered, boxed_ty, span).value;
+            }
+        }
+    }
     // Named and spread plans re-materialize the optional `mode` default even
     // after the AST prune; a trailing constant-zero mode stays a no-op for
     // the unary count contract, so drop the operand (DCE reclaims the const).
@@ -1137,6 +1215,20 @@ pub(super) fn lower_count_args(
         }
     }
     operands
+}
+
+/// Returns true when a `count()` receiver of static type `class_name` needs its runtime class.
+fn count_receiver_needs_runtime_class(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    let normalized = class_name.trim_start_matches('\\');
+    // An interface receiver (`Countable` itself, or an interface extending it) names no class
+    // whose `count()` codegen could call directly, so the runtime class decides there too.
+    if normalized.is_empty() || ctx.interfaces.contains_key(normalized) {
+        return true;
+    }
+    if super::array_access_types::object_name_satisfies_interface_for_ir(ctx, normalized, "Countable") {
+        return false;
+    }
+    ctx.classes.get(normalized).is_some_and(|info| !info.is_final)
 }
 
 /// Returns true when a `count()` argument is a statically-zero mode.

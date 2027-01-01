@@ -37,6 +37,36 @@ fn test_strtoupper() {
     assert_eq!(out, "HELLO WORLD");
 }
 
+/// A float, int or bool argument to a `Str -> Str` runtime builtin is converted to its PHP
+/// string form, through direct calls, a string callable, `call_user_func()` and `array_map()`.
+#[test]
+fn test_unary_string_builtins_convert_scalar_arguments() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$f = $argc + 0.5;
+$i = intdiv($argc, 1) + 9;
+$t = $argc > 0;
+$n = $argc < 0;
+echo strtoupper($f), "|", strtolower($f), "|", strrev($f), "|", nl2br($f), "|", addslashes($f), "\n";
+echo strtoupper($i), "|", strrev($i), "|", bin2hex($i), "|", base64_encode($f), "\n";
+echo strtoupper($t), "|", strrev($n), "|", urlencode($f * 1e20), "\n";
+$fn = 'strrev';
+echo $fn($f), "|", call_user_func('strtoupper', $f), "|", implode(",", array_map('strrev', [$f, $i])), "\n";
+for ($k = 0; $k < 3; $k++) { echo strrev($f + $k), " "; }
+"#,
+    );
+    assert!(out.success, "program crashed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "1.5|1.5|5.1|1.5|1.5\n10|01|3130|MS41\n1||1.5E%2B20\n5.1|1.5|5.1,01\n5.1 5.2 5.3 "
+    );
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+}
+
 /// Verifies ucfirst capitalizes the first character of a string.
 #[test]
 fn test_ucfirst() {

@@ -310,14 +310,6 @@ pub(super) fn decl_fn_hash_pbkdf2() -> Stmt {
             s_expr(e_call("elephc_crypto_operand", vec![e_int(0), e_var("password"), e_call("strlen", vec![e_var("password")])])),
             s_expr(e_call("elephc_crypto_operand", vec![e_int(1), e_var("salt"), e_call("strlen", vec![e_var("salt")])])),
             s_assign("_length", e_call("elephc_crypto_pbkdf2", vec![e_var("_name"), e_call("strlen", vec![e_var("_name")]), e_var("iterations"), e_var("length"), e_ternary(e_var("binary"), e_int(1), e_int(0))])),
-            s_if(
-                e_binop(e_var("_length"), BinOp::Lt, e_int(0)),
-                vec![
-                    s_throw(e_new("ValueError", vec![e_str("hash_pbkdf2(): Argument #5 ($length) is too large")])),
-                ],
-                vec![],
-                None,
-            ),
             s_return(e_call("__elephc_hash_out", vec![e_var("_length")])),
         ])
         .build()

@@ -58,11 +58,17 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("jge {}", user_wrapper_label));    // dispatch synthetic handles without indexing fd tables
         }
     }
+    // -- drop buffered filtered bytes first: nothing below may skip it by throwing --
+    if matches!(ctx.emitter.target.arch, Arch::X86_64) {
+        ctx.emitter.instruction("mov rdi, rax");                                // pass the descriptor to the read-ahead release helper
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_ra_release");                       // free buffered filtered bytes; the fd comes back in the result register
     emit_zlib_flush_on_close_for_current_fd(ctx);
     emit_bz2_flush_on_close_for_current_fd(ctx);
     emit_iconv_flush_on_close_for_current_fd(ctx);
     emit_tls_session_teardown_for_current_fd(ctx);
     if ctx.module.web_application { retire_fd_metadata(ctx); }
+    emit_forget_stream_origin(ctx);
     if matches!(ctx.emitter.target.arch, Arch::X86_64) {
         ctx.emitter.instruction("mov rdi, rax");                                // pass the descriptor to the user-filter teardown helper
     }
@@ -79,6 +85,15 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("str xzr, [x9]");                           // nor this stream's configured chunk size
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::PhpWrapperFds, "x0", "x9", "x10");
             ctx.emitter.instruction("strb wzr, [x9]");                          // nor its php:// wrapper (non-greedy read) marker
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::DirHandles, "x0", "x9", "x10");
+            ctx.emitter.instruction("ldr x9, [x9]");                            // DIR* recorded by opendir() for this fd, if any
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::GlobHandles, "x0", "x11", "x12");
+            ctx.emitter.instruction("ldr x11, [x11]");                          // glob:// state recorded for this fd, if any
+            ctx.emitter.instruction("orr x9, x9, x11");                         // is this a directory handle of either kind?
+            ctx.emitter.instruction(&format!("cbz x9, {}", native_close_label)); // no: close the plain descriptor
+            abi::emit_call_label(ctx.emitter, "__rt_closedir");                 // close it as closedir() does, clearing its table entry
+            ctx.emitter.instruction("mov x0, #1");                              // the directory handle is closed
+            ctx.emitter.instruction(&format!("b {}", done_label));              // skip the plain close of a descriptor closedir() released
             ctx.emitter.label(&native_close_label);
             ctx.emitter.syscall(6);
             ctx.emitter.instruction("cmp x0, #0");                              // test whether close() reported success
@@ -99,6 +114,15 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("mov QWORD PTR [r9], 0");                   // nor this stream's configured chunk size
             fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::PhpWrapperFds, "rax", "r9", "r10");
             ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // nor its php:// wrapper (non-greedy read) marker
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::DirHandles, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov r9, QWORD PTR [r9]");                  // DIR* recorded by opendir() for this fd, if any
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::GlobHandles, "rax", "r11", "r10");
+            ctx.emitter.instruction("or r9, QWORD PTR [r11]");                  // or the glob:// state recorded for this fd
+            ctx.emitter.instruction(&format!("jz {}", native_close_label));     // neither: close the plain descriptor
+            ctx.emitter.instruction("mov rdi, rax");                            // pass the directory descriptor to closedir
+            abi::emit_call_label(ctx.emitter, "__rt_closedir");                 // close it as closedir() does, clearing its table entry
+            ctx.emitter.instruction("mov rax, 1");                              // the directory handle is closed
+            ctx.emitter.instruction(&format!("jmp {}", done_label));            // skip the plain close of a descriptor closedir() released
             ctx.emitter.label(&native_close_label);
             ctx.emitter.instruction("mov rdi, rax");                            // pass the stream fd to libc close()
             ctx.emitter.instruction("call close");                              // close the requested stream descriptor
@@ -140,6 +164,25 @@ fn emit_close_loaded_stream_fd(ctx: &mut FunctionContext<'_>) {
     ctx.emitter.label(&after_dispatch_label);
 }
 
+/// Clears `_stream_origin[fd]` for the descriptor in the result register on every build.
+///
+/// `retire_fd_metadata()` runs only for web applications, but a CLI program reuses
+/// descriptor numbers too: without this, the next socket, pipe or `php://` duplicate that
+/// receives a closed `php://memory`/`php://temp` descriptor number would report
+/// `MEMORY`/`TEMP` from `stream_get_meta_data()`.
+fn emit_forget_stream_origin(ctx: &mut FunctionContext<'_>) {
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::StreamOrigin, "x0", "x9", "x10");
+            ctx.emitter.instruction("strb wzr, [x9]");                          // forget the php:// origin before the fd number is reused
+        }
+        Arch::X86_64 => {
+            fd_tables::emit_fd_slot_address(ctx.emitter, FdTable::StreamOrigin, "rax", "r9", "r10");
+            ctx.emitter.instruction("mov BYTE PTR [r9], 0");                    // forget the php:// origin before the fd number is reused
+        }
+    }
+}
+
 /// Detaches descriptor metadata before a user filter close hook can throw.
 fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
     // -- retire the independently persisted connection host while preserving the descriptor --
@@ -160,12 +203,13 @@ fn retire_fd_metadata(ctx: &mut FunctionContext<'_>) {
         FdTable::EofFlags,
         FdTable::ChunkSize,
         FdTable::PhpWrapperFds,
+        FdTable::StreamOrigin,
     ] {
         fd_tables::emit_fd_slot_address(ctx.emitter, table, fd, base, scratch);
         if table == FdTable::ChunkSize {
             ctx.emitter.instruction(if arm { "str xzr, [x9]" } else { "mov QWORD PTR [r9], 0" }); // retire the stream's configured chunk size
         } else {
-            ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs, EOF and php:// wrapper state with this descriptor
+            ctx.emitter.instruction(if arm { "strb wzr, [x9]" } else { "mov BYTE PTR [r9], 0" }); // retire filter IDs, EOF, php:// wrapper and origin state with this descriptor
         }
     }
 }
@@ -229,8 +273,39 @@ pub(crate) fn lower_fwrite(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
             abi::emit_call_label(ctx.emitter, "__rt_fwrite");
         }
     }
+    emit_write_failure_notice(ctx, "fwrite");
     box_negative_int_or_false_result(ctx, "fwrite");
     store_if_result(ctx, inst)
+}
+
+/// Emits PHP's "Write of N bytes failed" notice when `__rt_fwrite` returned a negative
+/// result, preserving that result in the integer result register.
+///
+/// The runtime helper reports only failures of a raw descriptor write (it reads the errno
+/// `__rt_fwrite`/`__rt_fputcsv` recorded). User-wrapper, phar, TLS, and zlib/bzip2/iconv
+/// filter-helper failures record no errno and stay silent, as do `EAGAIN` and `EINTR`.
+pub(super) fn emit_write_failure_notice(ctx: &mut FunctionContext<'_>, name: &str) {
+    let ok_label = ctx.next_label(&format!("{name}_write_ok"));
+    let (label, len) = ctx.data.add_string(name.as_bytes());
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #0");                              // did the stream write fail?
+            ctx.emitter.instruction(&format!("b.ge {}", ok_label));             // no: keep the byte count without a notice
+            abi::emit_push_reg(ctx.emitter, "x0");
+            abi::emit_symbol_address(ctx.emitter, "x0", &label);
+            ctx.emitter.instruction(&format!("mov x1, #{}", len));              // byte length of the PHP function name
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rax, rax");                           // did the stream write fail?
+            ctx.emitter.instruction(&format!("jns {}", ok_label));              // no: keep the byte count without a notice
+            abi::emit_push_reg(ctx.emitter, "rax");
+            abi::emit_symbol_address(ctx.emitter, "rdi", &label);
+            ctx.emitter.instruction(&format!("mov esi, {}", len));              // byte length of the PHP function name
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_stream_write_notice");
+    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
+    ctx.emitter.label(&ok_label);
 }
 
 /// Lowers `fprintf(stream, format, values...)` as `sprintf()` plus stream write.
@@ -266,13 +341,18 @@ pub(crate) fn lower_fprintf(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_pop_reg(ctx.emitter, "x0");
+            abi::emit_push_reg(ctx.emitter, "x2");
         }
         Arch::X86_64 => {
             ctx.emitter.instruction("mov rsi, rax");                            // pass the formatted string pointer to fwrite
             abi::emit_pop_reg(ctx.emitter, "rdi");
+            abi::emit_push_reg(ctx.emitter, "rdx");
         }
     }
     abi::emit_call_label(ctx.emitter, "__rt_fwrite");
+    emit_write_failure_notice(ctx, "fprintf");
+    // PHP's fprintf() returns the formatted length whatever the write reported.
+    abi::emit_pop_reg(ctx.emitter, abi::int_result_reg(ctx.emitter));
     store_if_result(ctx, inst)
 }
 
@@ -294,7 +374,10 @@ pub(crate) fn lower_vfprintf(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
             super::super::strings::load_optional_sprintf_eval_context(ctx, 3)?;
             abi::emit_call_label(ctx.emitter, "__rt_vsprintf");
             ctx.emitter.instruction("ldr x0, [sp, #0]");                        // reload the destination descriptor
+            ctx.emitter.instruction("str x2, [sp, #24]");                       // keep the formatted length: PHP returns it whatever the write reports
             abi::emit_call_label(ctx.emitter, "__rt_fwrite");
+            emit_write_failure_notice(ctx, "vfprintf");
+            ctx.emitter.instruction("ldr x0, [sp, #24]");                       // return the formatted length
             ctx.emitter.instruction("add sp, sp, #32");                         // release vfprintf scratch storage
         }
         Arch::X86_64 => {
@@ -311,7 +394,10 @@ pub(crate) fn lower_vfprintf(ctx: &mut FunctionContext<'_>, inst: &Instruction) 
             abi::emit_call_label(ctx.emitter, "__rt_vsprintf");
             ctx.emitter.instruction("mov rsi, rax");                            // pass the formatted string pointer to fwrite
             ctx.emitter.instruction("mov rdi, QWORD PTR [rsp]");                // reload the destination descriptor
+            ctx.emitter.instruction("mov QWORD PTR [rsp + 24], rdx");           // keep the formatted length: PHP returns it whatever the write reports
             abi::emit_call_label(ctx.emitter, "__rt_fwrite");
+            emit_write_failure_notice(ctx, "vfprintf");
+            ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 24]");           // return the formatted length
             ctx.emitter.instruction("add rsp, 32");                             // release vfprintf scratch storage
         }
     }

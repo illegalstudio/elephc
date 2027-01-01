@@ -33,7 +33,6 @@ fn serve_uds_and_assert(stem: &str, flags: &[&str], expected: &str) {
         "the master must unlink unix:{} on shutdown",
         path.display()
     );
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// The default in-process worker path serves requests over a Unix socket.
@@ -85,7 +84,6 @@ Worker::register(new Application());
     assert_uds_ok(&response, "application-uds:/hello");
     drop(server);
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// The origin creates the socket group-readable/writable, never world-accessible.
@@ -99,7 +97,6 @@ fn web_uds_socket_is_not_world_accessible() {
     assert_eq!(mode, 0o660, "socket mode must stay owner/group only");
     drop(server);
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// A live socket is not stale: a second master must refuse to steal the path.
@@ -126,7 +123,6 @@ fn web_uds_refuses_a_live_socket() {
     assert_uds_ok(&response, "live");
     drop(first);
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// Two workers accept from the same inherited Unix listener without duplicate
@@ -152,7 +148,6 @@ fn web_uds_multiple_workers_serve_requests() {
     }
     drop(server);
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// A UDS peer has no IP: the PHP-facing server values are empty or zero.
@@ -173,7 +168,6 @@ echo 'addr=[' . $_SERVER['REMOTE_ADDR'] . '] server_addr=[' . $_SERVER['SERVER_A
     );
     drop(server);
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// A stale socket file left by a killed process is replaced at startup.
@@ -189,7 +183,6 @@ fn web_uds_stale_socket_is_replaced() {
     assert_uds_ok(&response, "stale-uds");
     drop(server);
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// A non-socket file at the listen path is refused, not deleted.
@@ -214,7 +207,6 @@ fn web_uds_refuses_a_non_socket_path() {
     assert!(stderr.contains("not a Unix socket"), "{stderr}");
     assert_eq!(fs::read(&path).unwrap(), b"do not delete me");
     let _ = fs::remove_file(&path);
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// A missing parent directory fails in the master, not in the worker crash loop.
@@ -237,7 +229,6 @@ fn web_uds_missing_directory_fails_in_master() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains(path), "{stderr}");
     assert!(!stderr.contains("workers died on startup"), "{stderr}");
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// Empty and oversized Unix paths are usage errors with a clear message.
@@ -268,8 +259,6 @@ fn web_uds_rejects_empty_and_oversized_paths() {
     );
     assert_eq!(output.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&output.stderr).contains("maximum"));
-
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// SIGTERM is the shutdown path that must remove the socket file.
@@ -283,7 +272,6 @@ fn web_uds_sigterm_removes_socket() {
     server.kill().unwrap();
     server.wait().unwrap();
     assert!(!path.exists(), "SIGTERM must unlink the socket");
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// Echoes the trusted-proxy facts for the combined UDS tests.
@@ -363,8 +351,6 @@ fn assert_uds_trusted_mode(mode: Option<&str>) {
     assert_uds_untrusted(raw_response_body(&response));
     drop(plain);
     assert!(!plain_path.exists());
-
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// The default worker derives trusted facts from a Unix peer.
@@ -432,8 +418,6 @@ Worker::register(new Application());
     assert_uds_untrusted(raw_response_body(&response));
     drop(plain);
     assert!(!plain_path.exists());
-
-    let _ = fs::remove_dir_all(&fixture);
 }
 
 /// RFC 7239 `Forwarded` works over a trusted Unix peer and supplies the host port.
@@ -454,5 +438,4 @@ fn web_uds_trusted_proxy_forwarded_rfc7239() {
     assert_eq!(proxy_field(body, "HTTP_FORWARDED"), forwarded);
     drop(server);
     assert!(!path.exists());
-    let _ = fs::remove_dir_all(&fixture);
 }

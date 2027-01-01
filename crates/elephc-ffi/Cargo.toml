@@ -18,6 +18,8 @@ crate-type = ["staticlib", "rlib"]
 php-src-fixtures = []
 
 [dependencies]
+# CData storage and C-type-sized buffers are charged against the program's memory_limit.
+elephc-memory-contract = { path = "../elephc-memory-contract" }
 # libffi-sys compiles the bundled libffi C sources with `cc`, so every supported
 # Apple/Linux target gets its native call and closure machinery without relying
 # on a system libffi package.

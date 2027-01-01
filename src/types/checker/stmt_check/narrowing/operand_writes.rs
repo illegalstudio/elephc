@@ -32,7 +32,8 @@ use super::Checker;
 /// Builtins that write the calling scope's locals without naming them as arguments.
 const SCOPE_WRITING_BUILTINS: &[&str] = &["eval", "extract", "parse_str"];
 
-/// Builtins that call the function their first argument names.
+/// Builtins that call the function their first argument names; `forward_static_call*()`
+/// map to them through `call_user_func_equivalent()`.
 const CALLBACK_FORWARDING_BUILTINS: &[&str] = &["call_user_func", "call_user_func_array"];
 
 impl Checker {
@@ -115,8 +116,9 @@ impl Checker {
                     // ends the binding of every place it names.
                     return self.collect_call_argument_writes(args, None, written);
                 }
-                if CALLBACK_FORWARDING_BUILTINS.contains(&canonical.as_str()) {
-                    return self.collect_forwarded_call_writes(&canonical, args, written);
+                let forwarder = crate::builtins::call_user_func_equivalent(&canonical);
+                if CALLBACK_FORWARDING_BUILTINS.contains(&forwarder) {
+                    return self.collect_forwarded_call_writes(forwarder, args, written);
                 }
                 let ref_params = self.direct_call_ref_params(name.as_str(), &canonical, args);
                 self.collect_call_argument_writes(args, ref_params.as_deref(), written)

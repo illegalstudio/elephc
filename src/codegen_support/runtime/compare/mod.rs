@@ -13,24 +13,27 @@
 //! - `__rt_php_compare` is the *ordering* counterpart (PHP's `<`, `>`, `<=>` table) over
 //!   unboxed `(tag, lo, hi)` triples; the single-array `min()` / `max()` reductions use it.
 //! - Recursion carries an explicit depth argument instead of global state, so the
-//!   helpers stay reentrant; the cap keeps a cyclic structure from overflowing the
-//!   stack (see `MAX_LOOSE_EQ_DEPTH`).
+//!   helpers stay reentrant. Each level checks the stack floor and raises PHP's
+//!   comparison call-stack `Error` below it (see `stack_error`); the depth is only
+//!   a fallback cap for contexts without a published floor (see `MAX_LOOSE_EQ_DEPTH`).
 
 mod array_loose_eq;
 mod mixed_loose_eq;
 mod obj_loose_eq;
 mod php_compare;
+pub(in crate::codegen_support::runtime) mod stack_error;
 
+pub use stack_error::emit_compare_stack_error;
 pub use array_loose_eq::emit_mixed_array_loose_eq;
 pub use mixed_loose_eq::emit_mixed_loose_eq;
 pub use obj_loose_eq::emit_obj_loose_eq;
 pub use php_compare::emit_php_compare;
 
-/// Maximum nesting the loose-equality walkers follow before reporting "not equal".
+/// Nesting cap the loose-equality walkers fall back to when no stack floor is published.
 ///
-/// PHP raises `Fatal error: Nesting level too deep - recursive dependency?` when
-/// `==` meets a cyclic array/object graph. elephc has no comparable unwind path in
-/// a leaf runtime helper, so the walkers stop at this depth and report inequality
-/// instead of recursing until the stack dies. Real data nests far below the cap;
-/// only a genuine cycle can reach it.
+/// The walkers normally follow a structure as deep as the native stack allows and then
+/// raise PHP's `Error: Maximum call stack size reached during comparison` (see
+/// `stack_error`); a cyclic array/object graph ends the same way. When `_stack_limit` is
+/// zero there is nothing to measure against, so they stop at this depth and report
+/// inequality instead of recursing until the stack dies.
 pub(crate) const MAX_LOOSE_EQ_DEPTH: i64 = 256;

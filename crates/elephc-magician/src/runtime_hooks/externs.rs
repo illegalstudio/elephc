@@ -667,6 +667,8 @@ unsafe extern "C" {
         -> i64;
     /// Updates native implicit-flush behavior from the supplied boolean flag.
     pub(super) fn __elephc_eval_ob_implicit_flush(enable: i64);
+    /// Runs the compiled runtime's `flush()`, which may send the response head.
+    pub(super) fn __elephc_eval_flush();
     /// Releases a string returned by an output-buffer contents adapter.
     pub(super) fn __elephc_eval_ob_release_string(ptr: *const u8);
     /// Returns chunk size, operation flags, and started state for a buffer slot.
@@ -708,6 +710,11 @@ unsafe extern "C" {
     /// Installs the callback `__rt_closure_bind` uses to rebind an eval closure's `$this`.
     #[link_name = "__elephc_eval_install_closure_bind_hook_v1"]
     pub(super) fn __elephc_eval_install_closure_bind_hook(callback: usize);
+
+    /// Installs the highlight scan and its release that the generated `highlight_*()` and
+    /// `php_strip_whitespace()` read, in place of the tokenizer bridge an eval host lacks.
+    #[link_name = "__elephc_eval_install_highlight_scan_hook_v1"]
+    pub(super) fn __elephc_eval_install_highlight_scan_hook(scan: usize, release: usize);
 
     /// Reports whether one natively built array entry still belongs to a live PHP reference set.
     /// Every argument is borrowed; the query allocates nothing and cannot throw.

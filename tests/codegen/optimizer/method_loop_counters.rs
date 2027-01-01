@@ -29,7 +29,6 @@ fn run(source: &str, optimized: bool) -> (String, String) {
         assert!(php.status.success(), "{}", String::from_utf8_lossy(&php.stderr));
         assert_eq!(output.stdout, php.stdout, "real PHP output");
     }
-    fs::remove_dir_all(dir).unwrap();
     (String::from_utf8(output.stdout).unwrap(), stderr)
 }
 
@@ -125,7 +124,6 @@ fn test_method_loop_counters_emit_on_all_supported_targets() {
             let output = command.arg(&path).output().unwrap();
             assert!(output.status.success(), "{target}: {}", String::from_utf8_lossy(&output.stderr));
             assert!(!fs::read_to_string(path.with_extension("s")).unwrap().is_empty());
-            fs::remove_dir_all(dir).unwrap();
         }
     }
 }

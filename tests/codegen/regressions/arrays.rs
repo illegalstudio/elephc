@@ -3487,8 +3487,6 @@ echo 'done';
             .any(|line| line.trim_end().ends_with(':') && line.contains("iter_len_null_source")),
         "missing iter_next zero-length guard label:\n{user_asm}"
     );
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Regression for issue #556: a missed read assigned to a local and then iterated

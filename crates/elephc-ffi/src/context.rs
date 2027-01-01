@@ -20,6 +20,7 @@ use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
 use std::sync::{Mutex, OnceLock};
 
+use crate::handles::HandleKind;
 use crate::parser::{self, ParseError};
 use crate::types::{align_up, CType, TypeId, TypeKind, TypeStore};
 
@@ -169,13 +170,13 @@ impl CData {
             let pointee = unsafe { std::ptr::read_unaligned(self.addr as *const usize) };
             if pointee != 0 {
                 unsafe {
-                    libc::free(pointee as *mut c_void);
+                    crate::charge::free_storage(pointee as *mut c_void);
                 }
             }
         }
         if self.allocated && self.owned && !self.freed && !self.persistent {
             unsafe {
-                libc::free(self.addr as *mut c_void);
+                crate::charge::free_storage(self.addr as *mut c_void);
             }
         }
     }
@@ -397,6 +398,8 @@ fn build_context(
         }
         return None;
     }
+    // Only a registered address is ever accepted back as a context handle.
+    crate::handles::register(HandleKind::Context, handle);
     if let Some(scope) = scope {
         let mut guard = global().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.scopes.insert(scope, handle);
@@ -461,8 +464,15 @@ pub fn scope(name: &str) -> Option<usize> {
 }
 
 /// Returns a context pointer from a handle.
+///
+/// A non-zero handle that is not a live registered context (forged, misaligned, of another
+/// kind) is never dereferenced: it records an FFI exception and yields `None`.
 pub fn context(handle: usize) -> Option<&'static FfiContext> {
     if handle == 0 {
+        return None;
+    }
+    if !crate::handles::is_live(HandleKind::Context, handle) {
+        set_error(ERROR_EXCEPTION, "Invalid FFI context");
         return None;
     }
     Some(unsafe { &*(handle as *const FfiContext) })
@@ -477,6 +487,8 @@ pub fn resolve_type(handle: usize, name: &str) -> Option<TypeId> {
             context.tags.clone(),
             context.constants.clone(),
         ),
+        // Handle 0 is the builtin namespace; any other unknown handle already recorded its error.
+        None if handle != 0 => return None,
         None => (HashMap::new(), HashMap::new(), HashMap::new()),
     };
     let result = with_store(|store, base_names| {
@@ -495,12 +507,35 @@ pub fn resolve_type(handle: usize, name: &str) -> Option<TypeId> {
 ///
 /// CData storage must honor the declared C alignment (`__attribute__((aligned(N)))`,
 /// over-aligned structs, and vector types), which `calloc` only guarantees for the
-/// platform's fundamental alignment. `posix_memalign` storage is freed with `libc::free`.
+/// platform's fundamental alignment. `posix_memalign` storage is freed with `libc::free`
+/// (through [`crate::charge::free_storage`], which also releases the charge below).
+///
+/// The size is charged against the program's `memory_limit` for as long as the storage lives,
+/// exactly as php-src bounds `FFI::new()` by the limit: past it the compiled program dies with
+/// PHP's "Allowed memory size" fatal. Returns 0 when a host that can return refuses the charge
+/// or the allocator refuses the request, which the callers report as an `FFI\Exception`
+/// ("Out of memory").
 pub(crate) fn alloc_aligned(size: usize, align: usize) -> usize {
     let size = size.max(1);
+    let Some(charge) = elephc_memory_contract::Charge::new(size) else {
+        return 0;
+    };
+    let address = allocate_zeroed(size, align);
+    if address != 0 {
+        crate::charge::record(address, charge);
+    }
+    address
+}
+
+/// Allocates `size` zeroed bytes aligned to at least `align`, or returns 0.
+fn allocate_zeroed(size: usize, align: usize) -> usize {
     let align = align
         .max(std::mem::size_of::<usize>())
         .next_power_of_two();
+    if align <= MAX_FUNDAMENTAL_ALIGN {
+        // `calloc` hands back zeroed pages lazily instead of touching every byte.
+        return unsafe { libc::calloc(1, size) } as usize;
+    }
     let mut pointer: *mut c_void = std::ptr::null_mut();
     let status = unsafe { libc::posix_memalign(&mut pointer, align, size) };
     if status != 0 || pointer.is_null() {
@@ -511,6 +546,9 @@ pub(crate) fn alloc_aligned(size: usize, align: usize) -> usize {
     }
     pointer as usize
 }
+
+/// Alignment `calloc` guarantees on every supported target.
+const MAX_FUNDAMENTAL_ALIGN: usize = 16;
 
 /// Creates a CData allocation in a context.
 pub fn new_cdata(handle: usize, ty: TypeId, owned: bool) -> Option<usize> {
@@ -555,20 +593,42 @@ pub fn new_cdata(handle: usize, ty: TypeId, owned: bool) -> Option<usize> {
             source: 0,
             parent: 0,
     };
-    Some(Box::into_raw(Box::new(data)) as usize)
+    Some(register_cdata(data))
+}
+
+/// Moves a CData into a registered heap box and returns its handle.
+///
+/// Every CData handle handed across the C ABI must come from here so `cdata()` can validate
+/// it against the live-handle registry.
+pub(crate) fn register_cdata(data: CData) -> usize {
+    let handle = Box::into_raw(Box::new(data)) as usize;
+    crate::handles::register(HandleKind::CData, handle);
+    handle
 }
 
 /// Returns a CData pointer from a handle.
+///
+/// A non-zero handle that is not a live registered CData (forged, misaligned, already
+/// released, of another kind) is never dereferenced: it records an FFI exception and yields
+/// `None`.
 pub fn cdata(handle: usize) -> Option<&'static CData> {
     if handle == 0 {
+        return None;
+    }
+    if !crate::handles::is_live(HandleKind::CData, handle) {
+        set_error(ERROR_EXCEPTION, "Invalid FFI\\CData");
         return None;
     }
     Some(unsafe { &*(handle as *mut CData) })
 }
 
-/// Returns a mutable CData pointer from a handle.
+/// Returns a mutable CData pointer from a handle, validated like [`cdata`].
 pub fn cdata_mut(handle: usize) -> Option<&'static mut CData> {
     if handle == 0 {
+        return None;
+    }
+    if !crate::handles::is_live(HandleKind::CData, handle) {
+        set_error(ERROR_EXCEPTION, "Invalid FFI\\CData");
         return None;
     }
     Some(unsafe { &mut *(handle as *mut CData) })
@@ -607,7 +667,7 @@ pub fn clone_cdata(handle: usize) -> Option<usize> {
             source: 0,
             parent: 0,
         };
-        return Some(Box::into_raw(Box::new(copy)) as usize);
+        return Some(register_cdata(copy));
     }
     // php-src's clone copies the whole value into owned storage; a view would dangle as soon
     // as the original CData (or the field it points into) is released.
@@ -634,12 +694,13 @@ pub fn clone_cdata(handle: usize) -> Option<usize> {
             source: 0,
             parent: 0,
     };
-    Some(Box::into_raw(Box::new(copy)) as usize)
+    Some(register_cdata(copy))
 }
 
 /// Releases the box backing a CData handle.
 pub fn release_cdata(handle: usize) {
-    if handle == 0 {
+    // A forged, stale, or already released handle owns nothing: ignore it rather than free it.
+    if !crate::handles::is_live(HandleKind::CData, handle) {
         return;
     }
     let keep_alive = {
@@ -659,6 +720,9 @@ pub fn release_cdata(handle: usize) {
         }
     };
     if keep_alive {
+        return;
+    }
+    if !crate::handles::forget(HandleKind::CData, handle) {
         return;
     }
     let data = unsafe { Box::from_raw(handle as *mut CData) };
@@ -702,7 +766,7 @@ pub fn free_cdata(handle: usize) -> Result<(), ()> {
             if source_pointer == copy_pointer {
                 if source_pointer != 0 {
                     unsafe {
-                        libc::free(source_pointer as *mut c_void);
+                        crate::charge::free_storage(source_pointer as *mut c_void);
                     }
                 }
                 unsafe {
@@ -710,7 +774,7 @@ pub fn free_cdata(handle: usize) -> Result<(), ()> {
                 }
             } else if copy_pointer != 0 {
                 unsafe {
-                    libc::free(copy_pointer as *mut c_void);
+                    crate::charge::free_storage(copy_pointer as *mut c_void);
                 }
             }
             unsafe {
@@ -721,7 +785,7 @@ pub fn free_cdata(handle: usize) -> Result<(), ()> {
         let pointer = copy_pointer;
         if pointer != 0 {
             unsafe {
-                libc::free(pointer as *mut c_void);
+                crate::charge::free_storage(pointer as *mut c_void);
             }
         }
         unsafe {
@@ -731,7 +795,7 @@ pub fn free_cdata(handle: usize) -> Result<(), ()> {
     }
     if data.allocated {
         unsafe {
-            libc::free(data.addr as *mut c_void);
+            crate::charge::free_storage(data.addr as *mut c_void);
         }
         data.addr = 0;
     }
@@ -745,7 +809,7 @@ pub fn free_cdata(handle: usize) -> Result<(), ()> {
 /// Holding the container handle keeps that slot allocated even if the PHP variable that owned
 /// it is destroyed first; releasing the copy drops the reference.
 pub fn retain_source_parent(handle: usize, parent: usize) {
-    if parent == 0 {
+    if parent == 0 || !crate::handles::is_live(HandleKind::CData, parent) {
         return;
     }
     if let Some(data) = cdata_mut(handle) {
@@ -794,7 +858,7 @@ pub fn view_bits(
         source: 0,
         parent,
     };
-    Box::into_raw(Box::new(data)) as usize
+    register_cdata(data)
 }
 
 /// Creates an `FFI::addr()`-style pointer to an explicit address.
@@ -823,7 +887,7 @@ pub fn pointer_to(addr: usize, ty: TypeId) -> Option<usize> {
             source: 0,
             parent: 0,
     };
-    Some(Box::into_raw(Box::new(result)) as usize)
+    Some(register_cdata(result))
 }
 
 /// Creates an `FFI::addr()` pointer to a CData object.
@@ -1004,7 +1068,7 @@ pub fn cast(ty: TypeId, source_handle: usize) -> Option<usize> {
             source: 0,
             parent: 0,
         };
-        let result = Box::into_raw(Box::new(result)) as usize;
+        let result = register_cdata(result);
         // The cast pointer addresses the source storage. Keep a temporary source alive so
         // `FFI::cast("char*", FFI::new("char[4]"))` cannot dangle after the statement.
         retain_source_parent(result, source_handle);
@@ -1033,7 +1097,7 @@ pub fn cast(ty: TypeId, source_handle: usize) -> Option<usize> {
             source: 0,
             parent: 0,
         };
-        return Some(Box::into_raw(Box::new(result)) as usize);
+        return Some(register_cdata(result));
     }
     let is_numeric = |kind: &TypeKind| {
         matches!(
@@ -1141,7 +1205,7 @@ pub fn cast(ty: TypeId, source_handle: usize) -> Option<usize> {
         source: 0,
         parent: 0,
     };
-    Some(Box::into_raw(Box::new(result)) as usize)
+    Some(register_cdata(result))
 }
 
 /// Returns a CData object's type id.

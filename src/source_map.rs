@@ -52,15 +52,20 @@ struct MappingEntry {
 /// Builds the v2 source map for `asm` and writes it to `output_path`.
 ///
 /// `asm` is the full generated assembly text, `source_path` the original PHP
-/// file (also read back to compute the `source_sha256` checksum), and
-/// `asm_path` the assembly file the map describes.
+/// file, and `asm_path` the assembly file the map describes. The `source_sha256`
+/// checksum covers `source_text` when the compiled text did not come from
+/// `source_path` (a library build of in-memory code), else the file read back.
 pub fn write_source_map(
     asm: &str,
     source_path: &Path,
+    source_text: Option<&str>,
     asm_path: &Path,
     output_path: &Path,
 ) -> Result<(), String> {
-    let source_sha256 = fs::read(source_path).ok().map(|bytes| sha256_hex(&bytes));
+    let source_sha256 = match source_text {
+        Some(text) => Some(sha256_hex(text.as_bytes())),
+        None => fs::read(source_path).ok().map(|bytes| sha256_hex(&bytes)),
+    };
     let json = build_source_map(asm, source_path, asm_path, source_sha256.as_deref())?;
     // Through the shared artifact policy, not `fs::write`: the map's path is derived from the
     // source filename like every other generated file, so a symlink planted there would
@@ -690,5 +695,32 @@ _class_propinit_0:
     fn escapes_quotes_backslashes_and_whitespace() {
         let escaped = escape_json("a\\b\"c\nd\te");
         assert_eq!(escaped, "a\\\\b\\\"c\\nd\\te");
+    }
+
+    /// The checksum covers the text that was compiled: for in-memory code whose logical path
+    /// names an existing file with other contents, the map hashes the code, not the file.
+    #[test]
+    fn checksum_names_the_compiled_text_rather_than_the_file_on_disk() {
+        let dir = std::env::temp_dir().join(format!("elephc_source_map_text_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create scratch");
+        let source = dir.join("app.php");
+        fs::write(&source, "<?php echo 'saved';").expect("write saved source");
+        let compiled = "<?php echo 'edited';";
+
+        let from_text = dir.join("text.map");
+        write_source_map(SAMPLE_ASM, &source, Some(compiled), &dir.join("app.s"), &from_text)
+            .expect("write map of the text");
+        let json = fs::read_to_string(&from_text).expect("read map");
+        let expected = format!("\"source_sha256\": \"{}\"", sha256_hex(compiled.as_bytes()));
+        assert!(json.contains(&expected), "{json}");
+
+        let from_file = dir.join("file.map");
+        write_source_map(SAMPLE_ASM, &source, None, &dir.join("app.s"), &from_file)
+            .expect("write map of the file");
+        let json = fs::read_to_string(&from_file).expect("read map");
+        let expected = format!("\"source_sha256\": \"{}\"", sha256_hex(b"<?php echo 'saved';"));
+        assert!(json.contains(&expected), "{json}");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

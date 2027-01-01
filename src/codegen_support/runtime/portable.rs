@@ -296,6 +296,16 @@ impl<'a> Asm<'a> {
         }
     }
 
+    /// Stores the low four bytes of `src`, little-endian, at `base + index`. Neither target
+    /// needs the address to be aligned.
+    pub(crate) fn store32(&mut self, src: &str, base: &str, index: &str) {
+        if self.x86 {
+            self.e.instruction(&format!("mov DWORD PTR [{base} + {index}], {}", low32(src))); // store four bytes
+        } else {
+            self.e.instruction(&format!("str {}, [{base}, {index}]", low32(src))); // store four bytes
+        }
+    }
+
     /// Reverses the bytes of the low `width` bytes (2, 4 or 8) of a zero-extended value.
     pub(crate) fn byte_swap(&mut self, dst: &str, width: u8) {
         match (self.x86, width) {

@@ -12,7 +12,7 @@ use super::*;
 /// Returns true for builtin SPL methods intentionally lowered into EIR today.
 pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str) -> bool {
     match class_name {
-        "Error" | "Exception" => method_key == "__construct",
+        "Error" | "Exception" => matches!(method_key, "__construct" | "__tostring"),
         "SplFileInfo" => matches!(
             method_key,
             "__construct"
@@ -91,6 +91,9 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "rewind"
                 | "__elephcspilltofile"
         ),
+        // The internal class `dir()` returns; `core_methods` puts the native routines in place
+        // of the checker's placeholder bodies.
+        "Directory" => matches!(method_key, "read" | "rewind" | "close"),
         "DirectoryIterator" => matches!(
             method_key,
             "__construct"
@@ -135,6 +138,9 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "offsetunset"
                 | "append"
                 | "getarraycopy"
+                | "__serialize"
+                | "__unserialize"
+                | "__elephc-load-storage"
         ),
         "ArrayObject" => matches!(
             method_key,
@@ -142,6 +148,10 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "__elephc_offset_index"
                 | "__elephc_fetch_for_write"
                 | "getiterator"
+                | "__elephc-restore"
+                | "__elephc-check-iterator-class"
+                | "getiteratorclass"
+                | "setiteratorclass"
                 | "count"
                 | "offsetexists"
                 | "offsetget"
@@ -149,6 +159,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "offsetunset"
                 | "append"
                 | "getarraycopy"
+                | "__serialize"
+                | "__unserialize"
         ),
         "SplFixedArray" => matches!(
             method_key,
@@ -221,6 +233,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "compare"
                 | "__elephcbestindex"
                 | "__elephcremoveat"
+                | "__serialize"
+                | "__unserialize"
         ),
         "SplMaxHeap" | "SplMinHeap" => matches!(method_key, "compare"),
         "SplPriorityQueue" => matches!(
@@ -245,6 +259,8 @@ pub(super) fn is_supported_builtin_spl_method(class_name: &str, method_key: &str
                 | "__elephcbestindex"
                 | "__elephcoutputat"
                 | "__elephcremoveat"
+                | "__serialize"
+                | "__unserialize"
         ),
         "SplObjectStorage" => matches!(
             method_key,

@@ -103,7 +103,10 @@ impl RequestLease {
 }
 
 /// Terminates an over-time handler without affecting its broker or worker.
-extern "C" fn handle_exec_timeout(_signal: libc::c_int) {
+extern "C" fn handle_exec_timeout(signal: libc::c_int) {
+    if crate::exec_timeout::defer(signal) {
+        return;
+    }
     const MESSAGE: &[u8] =
         b"elephc-web: handler exceeded --max-execution-time; terminating handler\n";
     unsafe {
@@ -370,7 +373,7 @@ impl HandlerBroker {
                 lease,
                 _permit: permit,
             }),
-            ResponseFrame::Chunk(_) | ResponseFrame::End => Err(io::Error::new(
+            ResponseFrame::Chunk(_) | ResponseFrame::Flush | ResponseFrame::End => Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "handler response did not begin with status and headers",
             )),

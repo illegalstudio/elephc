@@ -135,7 +135,6 @@ fn test_cli_test_runs_the_discovered_suite() {
         !stderr.contains("Compiled '"),
         "the test build must not print the compile success line: {stderr}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `--filter` keeps only the matching `Class::method` pairs, so a green subset exits 0,
@@ -158,7 +157,6 @@ fn test_cli_test_filter_selects_tests_and_exits_zero_when_green() {
     let (stdout, _, code) = run_test_command(&dir, &["--filter=typedAssertions"]);
     assert!(stdout.ends_with("OK (1 test, 2 assertions)\n"), "{stdout}");
     assert_eq!(code, 0);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A path argument narrows the files: a subdirectory, or a single file, while the project
@@ -173,7 +171,6 @@ fn test_cli_test_accepts_a_directory_or_a_file_path() {
     let (stdout, stderr, code) = run_test_command(&dir, &["tests/CounterTest.php"]);
     assert!(stdout.ends_with("OK (3 tests, 4 assertions)\n"), "{stdout}\n{stderr}");
     assert_eq!(code, 0);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Running from a subdirectory of the project still resolves the root through the test
@@ -188,7 +185,6 @@ fn test_cli_test_resolves_the_root_from_the_test_path() {
         .expect("failed to run elephc test");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.ends_with("OK (1 test, 1 assertion)\n"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Empty runs are errors with a message naming the rule: no test files, no test classes,
@@ -213,7 +209,6 @@ fn test_cli_test_diagnoses_empty_runs() {
     let (_, stderr, code) = run_test_command(&dir, &["--filter", "nothing-matches"]);
     assert!(stderr.contains("no tests match --filter 'nothing-matches'"), "{stderr}");
     assert_eq!(code, 1);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Output-mode and target flags are refused with the usage text; `--help` prints it and
@@ -236,7 +231,6 @@ fn test_cli_test_refuses_output_modes_and_forwards_compile_options() {
     let (stdout, stderr, code) = run_test_command(&dir, &["--strict-php", "--filter", "CounterTest"]);
     assert!(stdout.ends_with("OK (3 tests, 4 assertions)\n"), "{stdout}\n{stderr}");
     assert_eq!(code, 0);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Writes a project whose tests exercise the lifecycle surface: a data provider, expected
@@ -331,7 +325,6 @@ fn test_cli_test_lifecycle_surface_with_isolation() {
     );
     assert!(stderr.contains("Fatal error: buffer index out of bounds"), "{stderr}");
     assert_eq!(code, 1);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Without isolation the native fatal ends the whole run with the fatal's own exit code:
@@ -345,7 +338,6 @@ fn test_cli_test_no_isolation_lets_a_fatal_end_the_run() {
     assert!(!stdout.contains("testAfterFatal"), "the run must stop at the fatal: {stdout}");
     assert!(stderr.contains("Fatal error: buffer index out of bounds"), "{stderr}");
     assert_eq!(code, 70);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A test running past `--timeout` is ended by the alarm and reported as an error with the
@@ -376,7 +368,6 @@ final class SlowTest extends TestCase {
         "stderr: {stderr}"
     );
     assert_eq!(code, 1);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// `--junit FILE` writes a JUnit report next to the caller, with one testcase per run test,
@@ -401,7 +392,6 @@ fn test_cli_test_writes_a_junit_report() {
     assert!(report.contains("<skipped message=\"no database here\" />"), "{report}");
     assert!(report.contains("<error type=\"error\">Test process exited with code 70 before reporting a result</error>"), "{report}");
     assert!(report.ends_with("  </testsuite>\n</testsuites>\n"), "{report}");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Skipped and incomplete tests alone do not fail the run: the verdict is `OK, but there
@@ -421,7 +411,6 @@ fn test_cli_test_skipped_tests_do_not_fail_the_run() {
         "stderr: {stderr}"
     );
     assert_eq!(code, 0);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A filter that names a provider row selects that row at run time.
@@ -438,7 +427,6 @@ fn test_cli_test_filter_matches_provider_labels() {
         "stderr: {stderr}"
     );
     assert_eq!(code, 0);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// An installed PHPUnit (and the packages only it requires) is left out of the suite's
@@ -497,7 +485,6 @@ fn test_cli_test_ignores_an_installed_phpunit() {
         "stderr: {stderr}"
     );
     assert_eq!(code, 0);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Writes a project exercising the review fixes: trait-supplied tests, several providers on
@@ -612,7 +599,6 @@ fn test_cli_test_review_fixes() {
         report.contains("<failure type=\"failure\">bad?byte \u{e9}t\u{e9}</failure>"),
         "an invalid byte becomes `?` while valid UTF-8 is kept: {report}"
     );
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A JUnit report that cannot be written is reported on stderr and fails an otherwise
@@ -628,7 +614,6 @@ fn test_cli_test_unwritable_junit_report_fails_the_run() {
     assert!(stdout.ends_with("OK (1 test, 1 assertion)\n"), "{stdout}");
     assert!(stderr.contains("Could not write the JUnit report to"), "{stderr}");
     assert_eq!(code, 1);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Two concurrent runs of one project with different filters each run their own binary.
@@ -652,7 +637,6 @@ fn test_cli_test_concurrent_runs_do_not_share_a_binary() {
     let strings_out = String::from_utf8_lossy(&strings.stdout);
     assert_eq!(counter_out, "ok   App\\Tests\\CounterTest::testStartsAtZero (1 assertion)\n\nOK (1 test, 1 assertion)\n");
     assert_eq!(strings_out, "ok   App\\Tests\\Unit\\StringsTest::typedAssertions (2 assertions)\n\nOK (1 test, 2 assertions)\n");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A hand-written entry whose only reference to the runtime is inside an autoloaded class
@@ -673,7 +657,6 @@ fn test_runtime_referenced_only_from_an_autoloaded_class() {
     let run = std::process::Command::new(dir.join("main")).output().expect("run");
     assert_eq!(String::from_utf8_lossy(&run.stdout), "\nNo tests executed!\n");
     assert!(run.status.success());
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A provider that throws is reported whatever the filter: when the filter names only a data
@@ -693,7 +676,6 @@ fn test_cli_test_filter_never_hides_a_failing_provider() {
     assert!(stdout.contains("ok   App\\Tests\\ReviewTest::testFromTrait (1 assertion)\n"), "{stdout}");
     assert!(stdout.contains("The data provider failed: RuntimeException: provider broke"), "{stdout}\n{stderr}");
     assert_eq!(code, 1, "a failing provider fails the run even when the filter names another test");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// A cleanup failure after a skipped or incomplete test is the test's outcome: the skip
@@ -734,5 +716,4 @@ final class CleanupTest extends TestCase {
         "the tearDown() assertion after testFails is discarded but still counted: {stderr}"
     );
     assert_eq!(code, 1);
-    let _ = fs::remove_dir_all(&dir);
 }

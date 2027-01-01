@@ -90,6 +90,27 @@ pub(super) fn collect_exception_bodies<'a>(
     }
 }
 
+/// Collects the declared visibility of every class method, keyed like the throw summaries.
+///
+/// A call that breaks visibility throws `Error` before the method body runs, so a summary of
+/// the body alone would understate what the call site can throw.
+pub(super) fn collect_method_visibilities(
+    stmts: &[Stmt],
+    visibilities: &mut HashMap<String, crate::parser::ast::Visibility>,
+) {
+    for stmt in stmts {
+        match &stmt.kind {
+            StmtKind::ClassDecl { name, methods, .. } => {
+                for method in methods {
+                    visibilities.insert(method_effect_key(name, &method.name), method.visibility.clone());
+                }
+            }
+            StmtKind::NamespaceBlock { body, .. } => collect_method_visibilities(body, visibilities),
+            _ => {}
+        }
+    }
+}
+
 /// Preserves lexical reference parameter names for each fixed-point exception summary.
 pub(super) fn collect_reference_parameter_scopes(
     stmts: &[Stmt], scopes: &mut HashMap<String, HashSet<String>>,

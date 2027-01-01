@@ -15,7 +15,7 @@
 
 use crate::codegen::abi;
 use crate::codegen::platform::Arch;
-use crate::ir::{Function, Immediate, Instruction, IrHeapKind, IrType, MixedNumericOp, Op, ValueDef, ValueId};
+use crate::ir::{Immediate, Instruction, MixedNumericOp, Op, ValueId};
 use crate::types::PhpType;
 
 use super::super::context::FunctionContext;
@@ -25,8 +25,8 @@ use super::{
 use crate::codegen::{CodegenIrError, Result};
 
 #[cfg(test)]
-#[path = "arithmetic/borrowed_integer_rhs_tests.rs"]
-mod borrowed_integer_rhs_tests;
+#[path = "arithmetic/lent_operand_tests.rs"]
+mod lent_operand_tests;
 
 pub(super) mod min_max;
 pub(super) mod stack_cell;
@@ -598,29 +598,9 @@ pub(super) fn lower_mixed_numeric_binop(
     let op = expect_mixed_numeric_op(inst)?;
     let lhs_ty = ctx.value_php_type(lhs)?;
     let rhs_ty = ctx.value_php_type(rhs)?;
-    if matches!(op, MixedNumericOp::Add | MixedNumericOp::Sub | MixedNumericOp::Mul)
-        && is_mixed_like(&lhs_ty)
-        && ctx.value_ir_type(lhs)? == IrType::Heap(IrHeapKind::Mixed)
-    {
-        let rhs_reg = match ctx.emitter.target.arch {
-            Arch::AArch64 => "x1",
-            Arch::X86_64 => "rdi",
-        };
-        if let Some(integer) = integer_rhs_constant(ctx.function, rhs) {
-            ctx.load_value_to_result(lhs)?;
-            abi::emit_load_int_immediate(ctx.emitter, rhs_reg, integer);
-            assert!(abi::emit_mixed_numeric_integer_rhs_call(ctx.emitter, op));
-            return store_if_result(ctx, inst);
-        }
-        // A proven scalar counter is already an integer payload. Lend it to the same
-        // read-only integer-rhs helper instead of allocating a Mixed box for it.
-        if ctx.value_ir_type(rhs)? == IrType::I64
-            && matches!(rhs_ty.codegen_repr(), PhpType::Int | PhpType::Bool)
-        {
-            ctx.load_value_to_result(lhs)?;
-            ctx.load_value_to_reg(rhs, rhs_reg)?;
-            assert!(abi::emit_mixed_numeric_integer_rhs_call(ctx.emitter, op));
-            return store_if_result(ctx, inst);
+    if matches!(op, MixedNumericOp::Add | MixedNumericOp::Sub | MixedNumericOp::Mul) {
+        if let (Some(left), Some(right)) = (operand_cell(&lhs_ty), operand_cell(&rhs_ty)) {
+            return lower_lent_mixed_operator(ctx, inst, op, (lhs, left), (rhs, right));
         }
     }
     let left_box_temp = !is_mixed_like(&lhs_ty);
@@ -653,18 +633,146 @@ pub(super) fn lower_mixed_numeric_binop(
     store_if_result(ctx, inst)
 }
 
-/// Requires an actual PHP integer constant, excluding bool/null values sharing I64 storage.
-fn integer_rhs_constant(function: &Function, value: ValueId) -> Option<i64> {
-    let metadata = function.value(value)?;
-    if metadata.php_type != PhpType::Int || metadata.ir_type != IrType::I64 {
+/// Bytes of the Mixed-shaped stack cell (`[tag][low word][high word]`) lent for one raw operand.
+const LENT_CELL_BYTES: usize = 24;
+
+/// How an operand of a Mixed `+`, `-` or `*` reaches the operator runtime entry.
+#[derive(Clone, Copy)]
+enum OperandCell {
+    /// The operand already is a boxed Mixed pointer.
+    Boxed,
+    /// One raw payload word under a static runtime tag.
+    Word(i64),
+    /// A raw float under the float tag.
+    Float,
+    /// A string pointer and length under the string tag.
+    Str,
+    /// A payload word beside its runtime tag.
+    Tagged,
+    /// PHP null, which has no payload.
+    Null,
+}
+
+/// Selects how an operand reaches the operator entry, or `None` when it needs a heap box.
+fn operand_cell(ty: &PhpType) -> Option<OperandCell> {
+    if crate::types::is_nullable_pointer_type(ty) {
         return None;
     }
-    let ValueDef::Instruction { inst, .. } = metadata.def else { return None };
-    let definition = function.instruction(inst)?;
-    match (&definition.op, &definition.immediate) {
-        (Op::ConstI64, Some(Immediate::I64(integer))) => Some(*integer),
-        _ => None,
+    let ty = ty.codegen_repr();
+    Some(match ty {
+        PhpType::Mixed => OperandCell::Boxed,
+        PhpType::Int
+        | PhpType::Bool
+        | PhpType::False
+        | PhpType::Array(_)
+        | PhpType::AssocArray { .. }
+        | PhpType::Object(_)
+        | PhpType::Callable => {
+            OperandCell::Word(crate::codegen::runtime_value_tag(&ty) as i64)
+        }
+        PhpType::Float => OperandCell::Float,
+        PhpType::Str => OperandCell::Str,
+        PhpType::TaggedScalar => OperandCell::Tagged,
+        PhpType::Void | PhpType::Never => OperandCell::Null,
+        _ => return None,
+    })
+}
+
+/// Lowers a Mixed `+`, `-` or `*` whose raw operands are lent to the operator entry.
+///
+/// The entry only reads its operands, so a raw payload is written to a temporary stack cell of
+/// the Mixed layout, borrowing any heap child, instead of a heap box. A `TypeError` for an array operand unwinds
+/// past this frame, where a heap box would be lost; the stack cell needs no release.
+fn lower_lent_mixed_operator(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    op: MixedNumericOp,
+    (lhs, left): (ValueId, OperandCell),
+    (rhs, right): (ValueId, OperandCell),
+) -> Result<()> {
+    let lent = [left, right].iter().filter(|cell| !matches!(cell, OperandCell::Boxed)).count();
+    let staging = (lent * LENT_CELL_BYTES + 15) & !15;
+    let right_offset = if matches!(left, OperandCell::Boxed) { 0 } else { LENT_CELL_BYTES };
+    let (left_reg, right_reg) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x0", "x1"),
+        Arch::X86_64 => ("rax", "rdi"),
+    };
+    if staging > 0 {
+        abi::emit_reserve_temporary_stack(ctx.emitter, staging);
     }
+    stage_lent_operand(ctx, lhs, left, 0)?;
+    stage_lent_operand(ctx, rhs, right, right_offset)?;
+    match left {
+        OperandCell::Boxed => {
+            ctx.load_value_to_result(lhs)?;
+        }
+        _ => abi::emit_temporary_stack_address(ctx.emitter, left_reg, 0),
+    }
+    match right {
+        OperandCell::Boxed => {
+            ctx.load_value_to_reg(rhs, right_reg)?;
+        }
+        _ => abi::emit_temporary_stack_address(ctx.emitter, right_reg, right_offset),
+    }
+    abi::emit_call_label(ctx.emitter, mixed_numeric_helper(op));
+    if staging > 0 {
+        abi::emit_release_temporary_stack(ctx.emitter, staging);
+    }
+    store_if_result(ctx, inst)
+}
+
+/// Writes one raw operand to its lent stack cell; a boxed operand needs none.
+fn stage_lent_operand(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    cell: OperandCell,
+    offset: usize,
+) -> Result<()> {
+    let result = abi::int_result_reg(ctx.emitter);
+    let address = abi::secondary_scratch_reg(ctx.emitter);
+    let (string_ptr, string_len) = abi::string_result_regs(ctx.emitter);
+    match cell {
+        OperandCell::Boxed => return Ok(()),
+        OperandCell::Null => abi::emit_load_int_immediate(ctx.emitter, result, 0),
+        _ => {
+            ctx.load_value_to_result(value)?;
+        }
+    }
+    if matches!(cell, OperandCell::Float) {
+        abi::emit_reg_move(ctx.emitter, result, abi::float_result_reg(ctx.emitter));
+    }
+    // -- lend the raw operand to the operator entry as a Mixed-shaped stack cell --
+    abi::emit_temporary_stack_address(ctx.emitter, address, offset);
+    let tag = match cell {
+        OperandCell::Boxed => return Ok(()),
+        OperandCell::Str => {
+            abi::emit_store_to_address(ctx.emitter, string_ptr, address, 8);
+            abi::emit_store_to_address(ctx.emitter, string_len, address, 16);
+            abi::emit_load_int_immediate(ctx.emitter, result, 1);
+            abi::emit_store_to_address(ctx.emitter, result, address, 0);
+            return Ok(());
+        }
+        OperandCell::Tagged => {
+            let tag_reg = match ctx.emitter.target.arch {
+                Arch::AArch64 => "x1",
+                Arch::X86_64 => "rdx",
+            };
+            abi::emit_store_to_address(ctx.emitter, result, address, 8);
+            abi::emit_store_to_address(ctx.emitter, tag_reg, address, 0);
+            None
+        }
+        OperandCell::Word(tag) => Some(tag),
+        OperandCell::Float => Some(2),
+        OperandCell::Null => Some(8),
+    };
+    if let Some(tag) = tag {
+        abi::emit_store_to_address(ctx.emitter, result, address, 8);
+        abi::emit_load_int_immediate(ctx.emitter, result, tag);
+        abi::emit_store_to_address(ctx.emitter, result, address, 0);
+    }
+    abi::emit_load_int_immediate(ctx.emitter, result, 0);
+    abi::emit_store_to_address(ctx.emitter, result, address, 16);
+    Ok(())
 }
 
 /// Returns true when a PHP type is already represented as a boxed Mixed pointer.
@@ -719,12 +827,13 @@ fn expect_mixed_numeric_op(inst: &Instruction) -> Result<MixedNumericOp> {
     }
 }
 
-/// Maps a mixed numeric operation to the target-aware runtime helper label.
+/// Maps a Mixed `+`, `-`, `*` or `**` to its runtime entry: the operator entries for the first
+/// three, which also unite two arrays and refuse an array beside anything else as PHP does.
 fn mixed_numeric_helper(op: MixedNumericOp) -> &'static str {
     match op {
-        MixedNumericOp::Add => "__rt_mixed_numeric_add",
-        MixedNumericOp::Sub => "__rt_mixed_numeric_sub",
-        MixedNumericOp::Mul => "__rt_mixed_numeric_mul",
+        MixedNumericOp::Add => "__rt_mixed_operator_add",
+        MixedNumericOp::Sub => "__rt_mixed_operator_sub",
+        MixedNumericOp::Mul => "__rt_mixed_operator_mul",
         MixedNumericOp::Pow => "__rt_mixed_numeric_pow",
     }
 }

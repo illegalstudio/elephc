@@ -276,3 +276,97 @@ echo "\n";
     );
     assert_eq!(out, "reused\n");
 }
+
+/// Verifies that a `Directory` object closes its handle when its last reference dies, and that
+/// failed `dir()` calls allocate nothing they do not free: 2000 opens exceed the default soft
+/// descriptor limit on macOS (256) and Linux (1024), so a leaked handle fails the loop.
+#[test]
+fn test_dir_object_handle_released_with_the_object() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+mkdir("dg");
+touch("dg/a");
+for ($i = 0; $i < 2000; $i++) {
+    $d = dir("dg");
+    $d->read();
+}
+for ($i = 0; $i < 50; $i++) {
+    $failed = @dir("dg/missing");
+}
+$keep = dir("dg");
+$alias = $keep;
+unset($keep);
+var_dump($alias->read() !== false);
+unset($d, $failed, $alias);
+echo "ok\n";
+"#,
+    );
+    assert_eq!(out.stdout, "bool(true)\nok\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies that the text a `Stringable` `$directory` converts to is freed after the call, also
+/// when the call fails to open or a later `$context` check throws.
+#[test]
+fn test_dir_object_stringable_path_is_released() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class S { public function __toString(): string { return "dg"; } }
+class T { public function __toString(): string { return "dg/missing"; } }
+function pick(mixed $v): mixed { return $v; }
+mkdir("dg");
+for ($i = 0; $i < 100; $i++) {
+    $d = dir(new S());
+    $f = @dir(new T());
+    try { dir(new S(), pick(1)); } catch (TypeError $e) {}
+    try { dir(pick(new S()), pick([])); } catch (TypeError $e) {}
+}
+unset($d, $f, $e);
+echo "ok\n";
+"#,
+    );
+    assert_eq!(out.stdout, "ok\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Fixture body shared by the indirect `dir()` cleanup tests: `$OPEN` stands for the statement
+/// that assigns `$d`. It counts the process's descriptors in `/dev/fd` (Linux and macOS) around
+/// 50 opens, so a handle the object fails to close shows whatever the descriptor limit is.
+const INDIRECT_DIR_FIXTURE: &str = r#"<?php
+mkdir("dg");
+touch("dg/a");
+$before = count(scandir("/dev/fd"));
+for ($i = 0; $i < 50; $i++) {
+    $OPEN
+    $d->read();
+}
+echo $d->path, "\n";
+unset($d);
+$leaked = count(scandir("/dev/fd")) - $before;
+echo $leaked < 5 ? "closed\n" : "leaked $leaked\n";
+"#;
+
+/// Verifies that a `Directory` reached only through generated wrappers closes its handle with the
+/// object: `dir(...)` and `eval()` call `dir()` through the callable wrapper codegen emits after
+/// the module scan, which must still enable the directory arm of `__rt_mixed_free_deep`.
+#[test]
+fn test_dir_object_handle_released_through_a_callable_or_eval() {
+    for open in ["$open = dir(...); $d = $open(\"dg\");", "eval('$d = dir(\"dg\");');"] {
+        let out = compile_and_run_with_heap_debug(&INDIRECT_DIR_FIXTURE.replace("$OPEN", open));
+        assert_eq!(out.stdout, "dg\nclosed\n", "{open}");
+        assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{open}: {}", out.stderr);
+    }
+}
+
+/// Verifies that `dir()` called through a name only known at run time (the open runtime callable
+/// table) builds a working `Directory`, receives a stream context as a resource, and closes its
+/// handle: the program spells neither `dir` nor the class, so the class must still be
+/// registered, and the cleanup arm and the inventory release at exit enabled.
+#[test]
+fn test_dir_object_handle_released_through_a_runtime_name() {
+    let source = INDIRECT_DIR_FIXTURE.replace("$OPEN", "$open = $argv[1]; $d = $open(\"dg\");")
+        + "echo $open(\"dg\", stream_context_create())->path, \"\\n\";\n";
+    let out = compile_and_run_with_heap_debug_per_argv(&source, &[&["dir"]]);
+    assert_eq!(out[0].stdout, "dg\nclosed\ndg\n");
+    assert!(out[0].stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out[0].stderr);
+}

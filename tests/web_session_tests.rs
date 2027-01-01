@@ -22,13 +22,11 @@ use elephc_builtin_contract::mbstring_abi::ini::{catalog as mbstring_ini, core a
 static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Creates an isolated temp dir unique across parallel test threads/processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
-    let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
-    fs::create_dir_all(&dir).unwrap();
-    dir
+    crate::test_dir::TestDir::create(std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id)))
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -429,6 +427,42 @@ echo "response-alive";
         stderr.matches("stdio-alive").count(),
         2,
         "stderr alias stopped working after request reset: {stderr:?}"
+    );
+}
+
+/// Under `--web` the browscap file loads once in the master, before the workers fork, and a
+/// `get_browser()` without an agent reads the current request's `User-Agent` header in any
+/// spelling `$_SERVER` files as `HTTP_USER_AGENT`, the last one winning as under `php -S`; a
+/// request without one warns and answers false. Every request sends more headers after the
+/// agent (`http_request` ends with `Content-Length`), so the agent must survive the later
+/// header lookups.
+#[test]
+fn web_get_browser_reads_the_request_user_agent() {
+    let dir = make_test_dir("web_get_browser");
+    let ini = dir.join("browscap.ini");
+    fs::write(&ini, "[exact agent]\nBrowser=Exact\n[Firefox*]\nBrowser=Firefox\n").unwrap();
+    let source = r#"<?php
+$b = get_browser(null, true);
+echo $b === false ? "false" : $b["browser"];
+"#;
+    let setting = format!("browscap={}", ini.display());
+    let bin = compile_web_with_flags(&dir, source, "app", &["--ini", &setting]);
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let mut server = spawn_server(&bin, &addr, "1");
+    let exact = http_request(&addr, "GET", "/", &[("User-Agent", "Exact Agent"), ("X-After", "b")], "");
+    let lower = http_request(&addr, "GET", "/", &[("user_agent", "Firefox/120.0")], "");
+    let both = http_request(&addr, "GET", "/", &[("user_agent", "Firefox/120.0"), ("User-Agent", "Exact Agent")], "");
+    let missing = http_get(&addr, "/");
+    let _ = server.kill();
+    let _ = server.wait();
+
+    assert!(exact.ends_with("Exact"), "exact response: {exact:?}");
+    assert!(lower.ends_with("Firefox"), "lower-case response: {lower:?}");
+    assert!(both.ends_with("Exact"), "last-spelling response: {both:?}");
+    assert!(
+        missing.contains("HTTP_USER_AGENT variable is not set") && missing.ends_with("false"),
+        "missing response: {missing:?}"
     );
 }
 
@@ -2823,13 +2857,16 @@ echo implode('#', $parts);"#;
     let _ = child.wait();
 
     let shared_count = core_ini::DIRECTIVES.len() + mbstring_ini::DIRECTIVES.len();
-    // The dynamic `memory_limit` Core row joins the static shared rows.
-    let all_count = 33 + 54 + shared_count + 1;
+    // The dynamic `memory_limit`, `include_path` and `max_execution_time` Core rows join the
+    // static shared rows, and so do the six assertion directives (`zend.assertions` and the
+    // five `assert.*` of `standard`), the five `highlight.*` directives of Core and Core's
+    // `browscap`; `zend.assertions` sorts last.
+    let all_count = 33 + 54 + shared_count + 3 + 6 + 5 + 1;
     let first_shared_key = core_ini::DIRECTIVES.iter().chain(mbstring_ini::DIRECTIVES.iter())
         .map(|directive| directive.name).min().expect("shared INI catalog");
     let expected = format!("1440,PHPSESSID,,files,nocache,180,0,/,,,,1,,1,1,,1,100,32,4,,php,\
 #1440>9999#XF#F:0:33:{all_count}:Y:{}#PHPSESSID|PHPSESSID|7#2\
-#54:F:{first_shared_key}:session.use_trans_sid:S", mbstring_ini::DIRECTIVES.len());
+#54:F:{first_shared_key}:zend.assertions:S", mbstring_ini::DIRECTIVES.len());
     assert!(
         response.ends_with(expected.as_str()),
         "session ini surface pin mismatch (INI-dispatcher refactor changed \

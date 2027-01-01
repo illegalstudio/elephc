@@ -8,12 +8,16 @@
 //! Key details:
 //! - The large by-value dispatch match is isolated from argument planning and
 //!   callable normalization.
+//! - `eval_refuse_path_nul` applies the shared contract's NUL-byte policy for path, command
+//!   and host arguments once, ahead of every builtin implementation (evaluated-argument and
+//!   positional direct calls alike); no implementation repeats the check.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use elephc_builtin_contract::{
-    contracts, eval_support, BackendImplementation, BackendSupport, EvalExecution, RuntimeBuiltinId,
+    contracts, eval_support, BackendImplementation, BackendSupport, EvalExecution, PathNulPolicy,
+    RuntimeBuiltinId,
 };
 
 use super::super::*;
@@ -303,6 +307,18 @@ pub(in crate::interpreter) fn eval_declared_builtin_direct_call(
     let Some(spec) = eval_declared_builtin_spec(name) else {
         return Ok(None);
     };
+    // A builtin that hands a string to libc as a C string refuses a NUL byte before any
+    // implementation runs. Direct hooks evaluate their own operands, so the call is routed
+    // through the evaluated-argument path, where the one central check lives.
+    if !spec.path_arguments.is_empty() && spec.values.is_some() && spec.by_ref_params.is_empty() {
+        let operands = args.iter().collect::<Vec<_>>();
+        return with_eval_operands(&operands, context, scope, values, |args, context, scope, values| {
+            let borrowed = args.iter().map(|value| value.borrowed()).collect::<Vec<_>>();
+            let result = eval_declared_builtin_values_call_from_scope(name, &borrowed, Some(scope), context, values)?
+                .ok_or(EvalStatus::UnsupportedConstruct)?;
+            if result.is_borrowed() { values.retain(result) } else { Ok(result) }
+        }).map(Some);
+    }
     if let Some(runtime_builtin) = spec.runtime_builtin {
         if runtime_builtin.is_mbstring() {
             return call_shared_mbstring_direct(runtime_builtin, args, context, scope, values);
@@ -337,6 +353,9 @@ pub(in crate::interpreter) fn eval_declared_builtin_values_call_from_scope(
     let Some(spec) = eval_declared_builtin_spec(name) else {
         return Ok(None);
     };
+    if let Some(refusal) = eval_refuse_path_nul(spec, evaluated_args, context, values)? {
+        return Ok(Some(refusal));
+    }
     if let Some(runtime_builtin) = spec.runtime_builtin {
         if runtime_builtin.supports_arity(evaluated_args.len()) || RuntimeBuiltinId::MBSTRING.contains(&runtime_builtin) {
             if let Some(result) = call_shared_runtime_builtin(runtime_builtin, evaluated_args, context, values)? {
@@ -351,6 +370,45 @@ pub(in crate::interpreter) fn eval_declared_builtin_values_call_from_scope(
     };
     hook.call(spec.name, evaluated_args, lexical_scope, context, values)
         .map(Some)
+}
+
+/// Applies the shared contract's NUL-byte policy to the evaluated arguments of one builtin.
+///
+/// php hands path, command and host arguments to libc as C strings and refuses an embedded
+/// NUL byte before it can truncate the name. The per-builtin policy (which argument, throw or
+/// `false`, which parameter a legacy profile names) lives once in `elephc-builtin-contract`;
+/// the compiler lowering reads the same table. This is the only place eval applies it, so no
+/// builtin implementation repeats the check. Returns the refusal result, or `None` to proceed.
+pub(in crate::interpreter) fn eval_refuse_path_nul(
+    spec: &EvalBuiltinSpec,
+    evaluated_args: &[RuntimeCellHandle],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    for argument in spec.path_arguments {
+        let Some(&operand) = evaluated_args.get(argument.index) else {
+            continue;
+        };
+        if values.type_tag(operand)? != EVAL_TAG_STRING
+            || !values.string_bytes(operand)?.contains(&0)
+        {
+            continue;
+        }
+        return match argument.policy {
+            PathNulPolicy::Throw => {
+                let message = elephc_builtin_contract::path_nul_message(
+                    spec.contract,
+                    argument,
+                    i64::from(crate::eval_php_profile::eval_php_version_id()),
+                );
+                crate::interpreter::throwables::eval_throw_builtin_value_error(
+                    &message, context, values,
+                )
+            }
+            PathNulPolicy::ReturnFalse => Ok(Some(values.bool_value(false)?)),
+        };
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

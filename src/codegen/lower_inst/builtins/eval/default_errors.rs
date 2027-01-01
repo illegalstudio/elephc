@@ -34,7 +34,7 @@ pub(super) fn register_eval_native_param_default_error(
         abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, argument), value as i64);
     }
     let symbol = ctx.emitter.target.extern_symbol(&symbol);
-    abi::emit_call_label(ctx.emitter, &symbol);
+    abi::emit_call_label_checked(ctx.emitter, &symbol);
     let registered = ctx.next_label("eval_native_default_registered");
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &registered);
     super::status::emit_eval_fatal_message(ctx, "Fatal error: eval() native default registration failed\n");

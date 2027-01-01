@@ -15,12 +15,7 @@ use crate::support::*;
 mod probe;
 
 /// Removes only one test's temporary source, executable and cache on any exit.
-struct FixtureDir(std::path::PathBuf);
-
-impl Drop for FixtureDir {
-    /// Removes this fixture even when a semantic or heap assertion fails.
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
-}
+struct FixtureDir(crate::support::TestDir);
 
 /// Checks PHP-visible output and bounds only a separately reproduced baseline retention.
 fn check_deferred(source: &str, expected: &str, max_live_bytes: usize) {

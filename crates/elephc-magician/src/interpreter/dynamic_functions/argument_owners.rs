@@ -54,7 +54,7 @@ pub(in crate::interpreter) fn eval_owned_call_arg_values(
                 let (value, ref_target) = eval_source_call_argument(
                     arg, evaluated_args.len(), modes, context, caller_scope, values)?;
                 let (value, mut ref_target) = own_temporary_reference(value, ref_target, context, values)?;
-                capture_argument_receiver_owners(ref_target.as_mut(), &mut receiver_owners);
+                capture_abandoned_reference_owners(ref_target.as_mut(), &mut receiver_owners);
                 let value = if value.is_borrowed() {
                     values.retain(value)?
                 } else {
@@ -75,7 +75,7 @@ pub(in crate::interpreter) fn eval_owned_call_arg_values(
             let (value, ref_target) = eval_source_call_argument(
                 arg, evaluated_args.len(), modes, context, caller_scope, values)?;
             let (value, mut ref_target) = own_temporary_reference(value, ref_target, context, values)?;
-            capture_argument_receiver_owners(ref_target.as_mut(), &mut receiver_owners);
+            capture_abandoned_reference_owners(ref_target.as_mut(), &mut receiver_owners);
             let value = if value.is_borrowed() {
                 values.retain(value)?
             } else {

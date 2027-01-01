@@ -931,6 +931,7 @@ fn help_topics_cover_every_command() {
         "capabilities",
         "doctor",
         "init",
+        "bridges",
     ] {
         assert!(help_for(Some(topic)).is_some(), "missing help topic {topic}");
     }
@@ -943,7 +944,7 @@ fn help_topics_cover_every_command() {
     assert!(help_for(Some("init")).unwrap().contains("--force"));
     for topic in [
         "build", "run", "check", "native", "extension", "repl", "test", "monitor", "apm",
-        "trace", "capabilities", "doctor", "init",
+        "trace", "capabilities", "doctor", "init", "bridges",
     ] {
         let default = help_for_with(Some(topic), false).expect("default help");
         let all = help_for_with(Some(topic), true).expect("advanced help");

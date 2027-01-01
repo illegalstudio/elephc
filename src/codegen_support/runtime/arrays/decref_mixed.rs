@@ -64,7 +64,7 @@ pub fn emit_decref_mixed(emitter: &mut Emitter) {
     emitter.instruction("b __rt_gc_note_candidate");                            // non-zero refcount stays alive until an explicit GC safe point
 
     emitter.label("__rt_decref_mixed_free");
-    emitter.instruction("b __rt_mixed_free_deep");                              // tail-call to deep free the mixed cell and its boxed child
+    super::deferred_free::emit_release_or_defer(emitter, "__rt_mixed_free_deep");
 
     emitter.label("__rt_decref_mixed_skip");
     emitter.instruction("ret");                                                 // nothing to release
@@ -114,5 +114,5 @@ fn emit_decref_mixed_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // nothing else needs to happen for non-zero refcounts or foreign pointers
 
     emitter.label("__rt_decref_mixed_free");
-    emitter.instruction("jmp __rt_mixed_free_deep");                            // tail-call to deep free the mixed box once the last owner is gone
+    super::deferred_free::emit_release_or_defer(emitter, "__rt_mixed_free_deep");
 }

@@ -50,8 +50,6 @@ echo "!";
         &[],
     );
     assert_eq!(out, "s!");
-
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies that tail code after a switch statement sinks correctly through all exit paths

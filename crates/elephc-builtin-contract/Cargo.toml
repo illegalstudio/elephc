@@ -1,11 +1,12 @@
 [package]
 name = "elephc-builtin-contract"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
 build = "build.rs"
-license = "MIT"
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 description = "Dependency-neutral PHP builtin contracts shared by elephc and Magician"
-publish = false
 
 [lib]
 crate-type = ["rlib"]

@@ -29,7 +29,6 @@ final class IdentityTest extends TestCase {
         .args(["test", "IdentityTest.lfc"])
         .output()
         .expect("run native generic function test");
-    fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}\n{stderr}");
@@ -61,7 +60,6 @@ final class GenericFunctionTest extends TestCase {
         .args(["test", "GenericFunctionTest.lfc", "--no-isolation"])
         .output()
         .expect("run namespaced native generic functions");
-    fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}\n{stderr}");
@@ -90,7 +88,6 @@ echo choose(17), ' ', choose<string>('native');
             outputs.push(Command::new(dir.join("main")).args(args).output().unwrap());
         }
     }
-    fs::remove_dir_all(&dir).unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     for (output, expected) in outputs.iter().zip(["right:17 right:native", "left:17 left:native"]) {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
@@ -123,7 +120,6 @@ final class DocblockTest extends TestCase {
     let output = elephc_root_command(&dir)
         .args(["test", "DocblockTest.php", "--strict-php"])
         .output().unwrap();
-    fs::remove_dir_all(&dir).unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8_lossy(&output.stdout),
         "ok   DocblockTest::testIdentity (1 assertion)\n\nOK (1 test, 1 assertion)\n");
@@ -147,7 +143,6 @@ fn test_cli_test_generic_function_variant_contract() {
             fs::write(dir.join(name), source).unwrap();
         }
         let output = elephc_cli_command(&dir).args(["main.lfc", "--check"]).output().unwrap();
-        fs::remove_dir_all(&dir).unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success());
         assert!(stderr.contains("Generic function variants for 'choose' must declare matching type parameter contracts"), "{stderr}");
@@ -172,7 +167,6 @@ final class CompoundTest extends TestCase {
 }
 "#).unwrap();
     let output = elephc_root_command(&dir).args(["test", "CompoundTest.lfc"]).output().unwrap();
-    fs::remove_dir_all(&dir).unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8_lossy(&output.stdout),
         "ok   CompoundTest::testArguments (2 assertions)\n\nOK (1 test, 2 assertions)\n");
@@ -226,7 +220,6 @@ final class MethodHelperTest extends TestCase {
         fs::write(dir.join(name), source).unwrap();
     }
     let output = elephc_root_command(&dir).args(["test", "MethodHelperTest.lfc"]).output().unwrap();
-    fs::remove_dir_all(&dir).unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}\n{stderr}");
@@ -258,7 +251,6 @@ function identity($value) { return $value; }
             outputs.push(Command::new(dir.join("main")).args(args).output().unwrap());
         }
     }
-    fs::remove_dir_all(&dir).unwrap();
     assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
     assert!(!outputs[0].status.success());
     assert!(outputs[0].stdout.is_empty());
@@ -281,7 +273,6 @@ fn test_cli_test_generic_function_report() {
     }
     let output = elephc_cli_command(&dir)
         .args(["main.lfc", "--check", "--report-generics"]).output().unwrap();
-    fs::remove_dir_all(&dir).unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(stderr.contains("generics: 2 instantiations across 1 template"), "{stderr}");

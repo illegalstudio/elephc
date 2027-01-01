@@ -297,7 +297,7 @@ fn lower_foreach_selected(
     // an iterated-and-mutated array is loaded with its stable payload representation.
     apply_loop_storage_contracts(ctx, loop_span, Some(array.span));
     apply_null_entry_boxing(ctx, None, body, None);
-    let boxed = apply_null_store_boxing(ctx, None, body, None);
+    let boxed = apply_null_store_boxing(ctx, None, body, None, loop_span);
     if value_by_ref {
         if let ExprKind::Variable(name) = &array.kind {
             if let Some(view) = ctx.live_native_mutation_locals.get(name).cloned() {
@@ -573,7 +573,10 @@ fn lower_foreach_selected(
     finish_null_store_boxing(ctx, &boxed);
 }
 
-/// Reifies a property, static property, or nested element source as a local reference.
+/// Reifies a property, static property, nested element, or by-reference-returning call source as
+/// a local reference.
+///
+/// A by-reference-returning call adopts the callee's cell through `lower_ref_assign_call`.
 ///
 /// Iterator relocation can only reload a local slot. A synthetic alias turns an addressable
 /// non-local source into such a slot without copying the container: instance properties use
@@ -630,6 +633,23 @@ fn prepare_addressable_by_ref_foreach_source(
                 &element,
                 source.span,
             );
+            Some(Expr::new(ExprKind::Variable(alias), source.span))
+        }
+        ExprKind::FunctionCall { .. }
+        | ExprKind::MethodCall { .. }
+        | ExprKind::StaticMethodCall { .. }
+        | ExprKind::ClosureCall { .. }
+        | ExprKind::ExprCall { .. }
+            if crate::ir_lower::expr::call_returns_by_reference(ctx, source) =>
+        {
+            // A by-reference-returning callee hands the loop its own reference cell. Binding it
+            // to a managed local makes that cell the iterator origin, so the loop mutates the
+            // array the caller's variable aliases instead of a detached copy
+            // (`foreach (ref_id($array) as &$v)`, and the same for a method, static method,
+            // closure or immediately-invoked closure), matching php's `bug67633.phpt`. A by-VALUE
+            // call stays on the ordinary path and iterates a copy, as PHP does.
+            let alias = ctx.declare_synthetic_php_local(PhpType::Mixed);
+            crate::ir_lower::expr::lower_ref_assign_call(ctx, &alias, source, source.span);
             Some(Expr::new(ExprKind::Variable(alias), source.span))
         }
         _ => None,

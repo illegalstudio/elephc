@@ -29,6 +29,9 @@
 //! - `__rt_ob_apply_handler(slot, phase)` ORs in PHP_OUTPUT_HANDLER_START on
 //!   the handler's first run and sets `_ob_in_handler` around the call so
 //!   handler-produced output is discarded and nested `ob_start()` is fatal.
+//!   While a highlight body holds an exception (`_ob_held_exc`), it calls no user
+//!   handler and reports pass-through, so the buffer is disabled, as php's
+//!   `zend_call_function()` refuses to call one with an exception pending.
 
 use crate::codegen_support::abi;
 use crate::codegen_support::{emit::Emitter, platform::Arch};
@@ -63,6 +66,8 @@ pub fn emit_ob_apply_handler(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "x11", "_ob_flags");
     emitter.instruction("ldr x12, [x11, x0, lsl #3]");                          // inspect the handler's stored lifecycle state
     emitter.instruction("tbnz x12, #13, __rt_ob_apply_none");                   // disabled handlers do not run again
+    abi::emit_load_symbol_to_reg(emitter, "x13", "_ob_held_exc", 0);
+    emitter.instruction("cbnz x13, __rt_ob_apply_none");                        // a pending exception keeps php from calling it: it fails and is disabled
     emitter.instruction("orr x12, x12, #4096");                                 // publish STARTED before invoking PHP
     emitter.instruction("str x12, [x11, x0, lsl #3]");                          // retain actual status independently of phase computation
     // -- first-run START bit + started flag --
@@ -124,6 +129,9 @@ fn emit_ob_apply_handler_x86_64(emitter: &mut Emitter) {
     abi::emit_symbol_address(emitter, "r11", "_ob_flags");
     emitter.instruction("test QWORD PTR [r11 + rdi*8], 8192");                  // inspect whether a previous invocation disabled the handler
     emitter.instruction("jnz __rt_ob_apply_none_x86");                          // disabled handlers permanently pass raw bytes through
+    abi::emit_load_symbol_to_reg(emitter, "rax", "_ob_held_exc", 0);
+    emitter.instruction("test rax, rax");                                       // is a highlight body holding an exception?
+    emitter.instruction("jnz __rt_ob_apply_none_x86");                          // a pending exception keeps php from calling it: it fails and is disabled
     emitter.instruction("or QWORD PTR [r11 + rdi*8], 4096");                    // publish STARTED before calling PHP
     // -- first-run START bit + started flag --
     abi::emit_symbol_address(emitter, "r11", "_ob_started");                    // materialize the started-flag slot array

@@ -285,13 +285,15 @@ fail_hard();
 #[test]
 fn web_apm_counts_requests_that_kill_their_worker() {
     let fixture = make_test_dir("web_apm_crash");
+    // `exit()` ends only its request now, so the worker is taken down by a real crash.
     let source = r#"<?php
+extern function abort(): void;
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 if ($path === '/throw') {
     throw new RuntimeException("boom");
 }
 if ($path === '/exit') {
-    exit(3);
+    abort();
 }
 echo "ok";
 "#;

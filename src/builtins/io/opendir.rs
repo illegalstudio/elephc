@@ -5,6 +5,7 @@
 //! - Checker, EIR, optimizer, ownership, and callable consumers through `crate::builtins::registry`.
 //!
 //! Key details:
+//! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
 //! - `check` returns `Union(stream_resource, Bool)` to reflect PHP's false-on-failure
 //!   pattern. The `directory` argument is a path string, not a resource — it is
 //!   pre-inferred by the registry and no resource validation is performed.

@@ -24,6 +24,60 @@ pub(super) fn pending_class_interface_names(class: &EvalClass, context: &ElephcE
     interfaces
 }
 
+/// Rejects an interface repeated in one `implements` or `extends` list. Names are compared
+/// case-insensitively once `class_alias()` aliases are resolved: PHP compares the interfaces
+/// themselves, not their spellings.
+///
+/// As in PHP, a class may repeat an interface its `parent` (eval-declared or compiled) already
+/// implements; enums and interfaces pass no parent. The compiled counterpart is
+/// `reject_repeated_interface` in the type checker.
+pub(super) fn validate_eval_interface_list_is_unique(
+    listed: &[String],
+    parent: Option<&str>,
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let canonical = |name: &str| {
+        context
+            .resolve_class_like_name(name)
+            .as_deref()
+            .unwrap_or(name)
+            .trim_start_matches('\\')
+            .to_ascii_lowercase()
+    };
+    let mut seen = std::collections::HashSet::new();
+    let repeated: Vec<String> = listed
+        .iter()
+        .map(|name| canonical(name))
+        .filter(|name| !seen.insert(name.clone()))
+        .collect();
+    if repeated.is_empty() {
+        return Ok(());
+    }
+    let inherited = match parent {
+        None => Vec::new(),
+        Some(parent) => {
+            let parent = context
+                .resolve_class_name(parent)
+                .unwrap_or_else(|| parent.trim_start_matches('\\').to_string());
+            if context.has_class(&parent) {
+                crate::interpreter::builtins::eval_class_runtime_interface_names(
+                    &parent, context, values,
+                )?
+            } else {
+                crate::interpreter::builtins::eval_runtime_class_interface_names(&parent, values)?
+            }
+        }
+    };
+    if repeated.iter().all(|name| {
+        inherited.iter().any(|known| canonical(known) == *name)
+    }) {
+        Ok(())
+    } else {
+        Err(EvalStatus::RuntimeFatal)
+    }
+}
+
 /// Adds one interface and its eval-declared parent interfaces to a pending class list.
 pub(super) fn push_pending_class_interface_tree(
     interface: &str,

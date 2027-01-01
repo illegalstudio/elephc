@@ -5,7 +5,8 @@
 //! - The optimizer DCE unit tests.
 //!
 //! Key details:
-//! - The executable fixture harness uses an AST-only compatibility analysis.
+//! - The AST-only optimizer API keeps unresolved defaults conservative; the compiler and the
+//!   executable fixtures run the metadata-aware optimizer these tests use.
 //! - These tests exercise the CLI's metadata-aware optimizer and supplied-default controls.
 
 use super::*;
@@ -36,6 +37,7 @@ try {{ {call}; }} catch (Exception $error) {{ echo 'caught'; }}
     );
     let result = optimizer.eliminate_dead_code(
         program, checked.local_binding_decision_spans(), checked.branch_boxed_store_sites.clone(),
+        checked.nullable_property_read_sites.clone(),
     );
     let retained = result.iter().any(|stmt| matches!(&stmt.kind,
         StmtKind::Try { catches, .. } if catches.iter().any(|catch|

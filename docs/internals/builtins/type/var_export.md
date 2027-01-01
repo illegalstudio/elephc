@@ -7,7 +7,7 @@ description: "Compiler internals for var_export(): lowering path, type checks, a
 
 ## Where it lives
 
-- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data.rs)
+- **Signature**: [`crates/elephc-builtin-contract/src/catalog_data/standard_types.rs`](https://github.com/illegalstudio/elephc/blob/main/crates/elephc-builtin-contract/src/catalog_data/standard_types.rs)
 - **Lowering**: [`src/var_export_prelude.rs`](https://github.com/illegalstudio/elephc/blob/main/src/var_export_prelude.rs) (`var_export`)
 - **Function symbol**: `var_export()`
 

@@ -19,7 +19,7 @@ use crate::synthetic_class::{
     e_static_call, e_static_prop, e_str, e_ternary, e_this, e_this_prop, e_var, extern_fn,
     function, internal_declarations, method, s_array_assign, s_array_push, s_assign, s_break,
     s_continue, s_expr, s_for, s_foreach, s_global, s_if, s_nested_array_assign, s_prop_assign, s_return, s_static_prop_assign,
-    s_return_void, s_static_prop_array_assign, s_throw, s_try, s_while, t_array, t_class,
+    s_reject_nul_byte, s_return_void, s_static_prop_array_assign, s_throw, s_try, s_while, t_array, t_class,
     t_mixed, t_nullable, t_union,
 };
 
@@ -1085,6 +1085,7 @@ fn decl_class_ziparchive() -> Stmt {
                 .param_default("flags", TypeExpr::Int, e_int(0))
                 .returns(t_union(vec![TypeExpr::Int, TypeExpr::Bool]))
                 .body(vec![
+                    s_reject_nul_byte("filename", "ValueError", "ZipArchive::open(): Argument #1 ($filename) must not contain any null bytes"),
                     s_if(
                         e_binop(e_var("filename"), BinOp::StrictEq, e_str("")),
                         vec![
@@ -1333,6 +1334,7 @@ fn decl_class_ziparchive() -> Stmt {
                 .param_default("flags", TypeExpr::Int, e_self_const("FL_OVERWRITE"))
                 .returns(TypeExpr::Bool)
                 .body(vec![
+                    s_reject_nul_byte("filepath", "ValueError", "ZipArchive::addFile(): Argument #1 ($filepath) must not contain any null bytes"),
                     s_throw_if_empty("filepath", "addFile", 1, "filepath"),
                     s_assign("handle", e_method_call(e_this(), "__elephc_require_mutable", vec![])),
                     s_if(
@@ -1376,6 +1378,7 @@ fn decl_class_ziparchive() -> Stmt {
                 .param_default("flags", TypeExpr::Int, e_int(0))
                 .returns(TypeExpr::Bool)
                 .body(vec![
+                    s_reject_nul_byte("filepath", "ValueError", "ZipArchive::replaceFile(): Argument #1 ($filepath) must not contain any null bytes"),
                     s_throw_if_empty("filepath", "replaceFile", 1, "filepath"),
                     s_assign("handle", e_method_call(e_this(), "__elephc_require_mutable", vec![])),
                     s_if(
@@ -2032,6 +2035,7 @@ fn decl_class_ziparchive() -> Stmt {
                 .param_default("files", t_union(vec![t_array(), TypeExpr::Str, TypeExpr::Void]), e_null())
                 .returns(TypeExpr::Bool)
                 .body(vec![
+                    s_reject_nul_byte("pathto", "ValueError", "ZipArchive::extractTo(): Argument #1 ($pathto) must not contain any null bytes"),
                     s_assign("handle", e_method_call(e_this(), "__elephc_require_open", vec![])),
                     s_if(
                         e_not(e_method_call(e_this(), "__elephc_check_open_basedir", vec![e_var("pathto"), e_str("ZipArchive::extractTo")])),
@@ -2513,6 +2517,7 @@ fn decl_class_ziparchive() -> Stmt {
                 .param_default("options", t_mixed(), e_array(vec![]))
                 .returns(t_union(vec![t_array(), TypeExpr::False]))
                 .body(vec![
+                    s_reject_nul_byte("pattern", "ValueError", "ZipArchive::addGlob(): Argument #1 ($pattern) must not contain any null bytes"),
                     s_expr(e_method_call(e_this(), "__elephc_require_mutable", vec![])),
                     s_assign("brace_expansion", e_binop(e_binop(e_var("flags"), BinOp::BitAnd, e_const("GLOB_BRACE")), BinOp::StrictNotEq, e_int(0))),
                     s_if(
@@ -3396,6 +3401,7 @@ fn decl_fn_zip_open() -> Stmt {
         .param("filename", TypeExpr::Str)
         .body(vec![
             procedural_deprecation("Function zip_open() is deprecated since 8.0, use ZipArchive::open() instead", "Function zip_open() is deprecated"),
+            s_reject_nul_byte("filename", "ValueError", "zip_open(): Argument #1 ($filename) must not contain any null bytes"),
             s_if(
                 e_binop(e_var("filename"), BinOp::StrictEq, e_str("")),
                 vec![

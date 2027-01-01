@@ -33,6 +33,7 @@ pub(crate) fn emit_eval_bridge_runtime(emitter: &mut Emitter, features: RuntimeF
     emit_magic_set_guard_eval_exports(emitter);
     scope_release::emit(emitter);
     owner_frames::emit(emitter);
+    register_rows::emit(emitter);
 }
 
 /// Emits self-contained value wrappers shared by native eval fragments and Magician.
@@ -103,6 +104,7 @@ pub(crate) mod array_next_index;
 mod reference_values;
 mod native_reference_cells;
 mod callable_adapter;
+mod register_rows;
 mod spl_storage_write;
 mod lifecycle;
 mod output;

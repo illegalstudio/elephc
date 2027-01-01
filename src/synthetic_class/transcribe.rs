@@ -26,7 +26,7 @@
 //!   (`synthetic_class::unread_params`), so it cannot disagree with what `build()` would do.
 
 use crate::parser::ast::{
-    AttributeGroup, BinOp, CType, CastType, Expr, ExprKind, Program, StaticReceiver,
+    AttributeGroup, BinOp, CType, CastType, Expr, ExprKind, MagicConstant, Program, StaticReceiver,
     Stmt, StmtKind, TypeExpr, Visibility,
 };
 use crate::synthetic_class::unread_params;
@@ -61,6 +61,7 @@ pub fn transcribe_split(program: &Program, aggregator: &str) -> String {
         let (kind, raw_name) = match &stmt.kind {
             StmtKind::FunctionDecl { name, .. } => ("fn", name.clone()),
             StmtKind::ClassDecl { name, .. } => ("class", name.clone()),
+            StmtKind::InterfaceDecl { name, .. } => ("interface", name.clone()),
             StmtKind::ExternFunctionDecl { name, .. } => ("extern", name.clone()),
             StmtKind::ConstDecl { name, .. } => ("const", name.clone()),
             _ => {
@@ -76,7 +77,7 @@ pub fn transcribe_split(program: &Program, aggregator: &str) -> String {
         }
 
         helpers.push_str(&format!(
-            "/// `{}` — transcribed from the PHP form.\nfn {}() -> Stmt {{\n{}\n}}\n\n",
+            "/// Builds `{}`.\nfn {}() -> Stmt {{\n{}\n}}\n\n",
             raw_name,
             base,
             decl(stmt, 1)
@@ -294,6 +295,9 @@ fn decl(stmt: &Stmt, depth: usize) -> String {
                     }
                 };
                 out.push_str(&format!("\n{}{}", pad(depth + 1), call));
+                if property.is_promoted {
+                    out.push_str(&format!("\n{}.promoted()", pad(depth + 1)));
+                }
                 if property.hooks.any() {
                     assert!(
                         !property.hooks.get_by_ref,
@@ -1253,6 +1257,7 @@ fn expr(value: &Expr, depth: usize) -> String {
             StaticReceiver::Static => format!("e_new_static({})", expr_vec(args, depth)),
             other => panic!("transcribe: unmodelled scoped receiver {:?}", other),
         },
+        ExprKind::MagicConstant(MagicConstant::Function) => "e_function_name()".to_string(),
         other => panic!("transcribe: unmodelled expression {:?}", other),
     }
 }
@@ -1261,7 +1266,7 @@ fn expr(value: &Expr, depth: usize) -> String {
 /// `static::` inside a prelude would need the enclosing class, which the builders do not track.
 fn static_receiver_name(receiver: &StaticReceiver) -> String {
     match receiver {
-        StaticReceiver::Named(name) => name.as_canonical(),
+        StaticReceiver::Named(name) => name_source(name),
         other => panic!("transcribe: unmodelled static property receiver {:?}", other),
     }
 }

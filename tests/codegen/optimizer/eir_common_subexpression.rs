@@ -58,12 +58,11 @@ fn test_cse_collapses_constant_operand_subexpression() {
     use std::path::PathBuf;
     use std::process::Command;
 
-    let dir = std::env::temp_dir().join(format!(
+    let dir = crate::support::TestDir::create(std::env::temp_dir().join(format!(
         "elephc_cse_struct_{}_{:?}",
         std::process::id(),
         std::thread::current().id()
-    ));
-    fs::create_dir_all(&dir).unwrap();
+    )));
     let php_path: PathBuf = dir.join("t.php");
     fs::write(&php_path, "<?php $n = $argc; echo ($n + 1) * ($n + 1);\n").unwrap();
     let elephc = elephc_cli_bin();

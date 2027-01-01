@@ -17,14 +17,7 @@ mod application;
 mod review;
 
 /// Removes only this test's fixture directory after its server guards have stopped.
-struct EnvironmentFixture(PathBuf);
-
-impl Drop for EnvironmentFixture {
-    /// Cleans up source, binaries, assembly, and the fixture's isolated runtime cache.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct EnvironmentFixture(crate::test_dir::TestDir);
 
 /// Starts one persistent worker with a controlled environment and optional unused entries.
 fn environment_server(binary: &Path, addr: &str, extra_environment: bool) -> ServerGuard {

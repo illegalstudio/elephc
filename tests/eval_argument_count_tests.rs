@@ -19,7 +19,7 @@
 //!   the same harness style as `opcache_restrict_api_tests`. Host target only.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -32,13 +32,13 @@ static TEST_ID: AtomicUsize = AtomicUsize::new(0);
 const EVAL_ONLY: &str = "<?php\n$code = getenv('REVIEW_CODE');\neval($code);\n";
 
 /// Creates an isolated temp dir unique across parallel test threads and processes.
-fn make_test_dir(prefix: &str) -> PathBuf {
+fn make_test_dir(prefix: &str) -> crate::test_dir::TestDir {
     let id = TEST_ID.fetch_add(1, Ordering::SeqCst);
     let tid = std::thread::current().id();
     let pid = std::process::id();
     let dir = std::env::temp_dir().join(format!("{}_{}_{:?}_{}", prefix, pid, tid, id));
     fs::create_dir_all(&dir).unwrap();
-    dir.canonicalize().unwrap()
+    crate::test_dir::TestDir::create(dir.canonicalize().unwrap())
 }
 
 /// Resolves the elephc CLI binary path (cargo env var, fallback next to the test binary).
@@ -55,7 +55,7 @@ fn elephc_bin() -> String {
 
 /// Compiles `source` as `main.php` in a fresh dir under the PHP 8.5 profile and returns the
 /// executable. `extra` carries further CLI arguments such as `--ini` assignments.
-fn compile(prefix: &str, source: &str, extra: &[&str]) -> PathBuf {
+fn compile(prefix: &str, source: &str, extra: &[&str]) -> crate::test_dir::OwnedPath {
     let dir = make_test_dir(prefix);
     fs::write(dir.join("main.php"), source).unwrap();
     let output = Command::new(elephc_bin()).arg("build")
@@ -68,7 +68,8 @@ fn compile(prefix: &str, source: &str, extra: &[&str]) -> PathBuf {
         .output()
         .expect("failed to spawn elephc");
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    dir.join("main")
+    let binary = dir.join("main");
+    crate::test_dir::OwnedPath::new(dir, binary)
 }
 
 /// Runs `binary` with `code` as the eval'd fragment.
@@ -508,7 +509,6 @@ fn assert_native_opcache_user_declarations(ini: &[&str]) {
         format!("<?php\n{OPCACHE_USER_DECLARATIONS}\n$code = getenv('REVIEW_CODE'); eval($code);");
     let binary = compile("eval_opcache_native_user", &source, ini);
     assert_stdout(&binary, OPCACHE_USER_DECLARATION_CALLS, OPCACHE_USER_DECLARATION_OUTPUT);
-    fs::remove_dir_all(binary.parent().unwrap()).unwrap();
 }
 
 /// User declarations with OPcache names retain their signatures and reference parameters on
@@ -536,7 +536,6 @@ fn opcache_user_declarations_made_in_eval_keep_their_callable_semantics() {
         &format!("{OPCACHE_USER_DECLARATIONS}\n{OPCACHE_USER_DECLARATION_CALLS}"),
         OPCACHE_USER_DECLARATION_OUTPUT,
     );
-    fs::remove_dir_all(binary.parent().unwrap()).unwrap();
 }
 
 /// Every argument an eval'd OPcache call evaluates is released, on the direct route and on the

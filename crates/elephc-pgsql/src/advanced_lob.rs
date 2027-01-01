@@ -19,7 +19,7 @@ extern "C" {
     fn lo_unlink(conn: Connection, oid: u32) -> c_int;
     fn lo_open(conn: Connection, oid: u32, mode: c_int) -> c_int;
     fn lo_close(conn: Connection, fd: c_int) -> c_int;
-    fn lo_read(conn: Connection, fd: c_int, data: *mut c_char, len: usize) -> c_int;
+    fn PQgetlength(result: ffi::ResultSet, row: c_int, column: c_int) -> c_int;
     fn lo_write(conn: Connection, fd: c_int, data: *const c_char, len: usize) -> c_int;
     fn lo_lseek64(conn: Connection, fd: c_int, offset: i64, whence: c_int) -> i64;
     fn lo_tell64(conn: Connection, fd: c_int) -> i64;
@@ -121,26 +121,116 @@ pub extern "C" fn elephc_pg_lob_position(key: i64, op: i64, offset: i64, whence:
 }
 
 /// Reads incrementally, limiting allocation when a caller asks for more than exists.
+///
+/// php-src allocates the whole requested length up front, so it is charged against
+/// `memory_limit` before anything is read: an enormous `$length` is php's memory fatal in a
+/// compiled program, and a null result where a host can return. The hex transport copy is
+/// charged once the real size is known; both charges are released on return.
 #[no_mangle]
 pub extern "C" fn elephc_pg_lob_read(key: i64, length: i64) -> *const c_char {
-    if length < 0 {
+    let Ok(length) = usize::try_from(length) else {
         return ptr::null();
-    }
+    };
+    let Some(mut charge) = reserve_read(length) else {
+        return ptr::null();
+    };
     with_lob(key, ptr::null(), |conn, fd| {
         let mut output = Vec::new();
-        let mut buf = [0u8; 8192];
         loop {
-            let wanted = buf.len().min(length as usize - output.len());
-            let n = unsafe { lo_read(conn, fd, buf.as_mut_ptr().cast(), wanted) };
-            if n < 0 {
+            let wanted = next_chunk(length - output.len(), LOB_CHUNK);
+            let Some(chunk) = (unsafe { read_chunk(conn, fd, wanted) }) else {
                 return ptr::null();
-            }
-            output.extend_from_slice(&buf[..n as usize]);
-            if output.len() == length as usize || (n as usize) < wanted {
+            };
+            output.extend_from_slice(&chunk);
+            if output.len() == length || chunk.len() < wanted {
+                if !charge.grow(output.len().saturating_mul(2)) {
+                    return ptr::null();
+                }
                 return retain(hex(&output));
             }
         }
     })
+}
+
+/// Charges the `length` a `pg_lo_read` request may fill; `None` when the host refused.
+fn reserve_read(length: usize) -> Option<elephc_memory_contract::Charge> {
+    elephc_memory_contract::Charge::new(length)
+}
+
+/// Reads up to `wanted` bytes through the server-side `loread()` function.
+///
+/// Unlike client-side `lo_read` (whose `PQfn` copies the server-declared length into a
+/// caller buffer), the result here is allocated by libpq, and its length is checked
+/// against `wanted` before any byte is copied. `None` on any malformed result.
+unsafe fn read_chunk(conn: Connection, fd: c_int, wanted: usize) -> Option<Vec<u8>> {
+    let (descriptor, size) = (CString::new(fd.to_string()).ok()?, CString::new(wanted.to_string()).ok()?);
+    let values = [descriptor.as_ptr(), size.as_ptr()];
+    let result = ffi::PQexecParams(
+        conn,
+        c"SELECT pg_catalog.loread($1::int4, $2::int4)".as_ptr(),
+        2,
+        ptr::null(),
+        values.as_ptr(),
+        ptr::null(),
+        ptr::null(),
+        1,
+    );
+    if result.is_null() {
+        return None;
+    }
+    let shape = ResultShape {
+        status: ffi::PQresultStatus(result),
+        rows: ffi::PQntuples(result),
+        columns: ffi::PQnfields(result),
+        null: ffi::PQgetisnull(result, 0, 0) != 0,
+        length: PQgetlength(result, 0, 0),
+    };
+    let chunk = accept_result(&shape, wanted).map(|got| {
+        if got == 0 {
+            Vec::new()
+        } else {
+            std::slice::from_raw_parts(ffi::PQgetvalue(result, 0, 0).cast::<u8>(), got).to_vec()
+        }
+    });
+    ffi::PQclear(result);
+    chunk
+}
+
+/// The facts about a `loread()` result needed to validate it.
+struct ResultShape {
+    status: c_int,
+    rows: c_int,
+    columns: c_int,
+    null: bool,
+    length: c_int,
+}
+
+/// `PGRES_TUPLES_OK`.
+const TUPLES_OK: c_int = 2;
+
+/// Returns the byte count of a well-formed single-row, single-bytea-column result
+/// no longer than `wanted`; anything else (status, shape, NULL, overlong) is `None`.
+fn accept_result(shape: &ResultShape, wanted: usize) -> Option<usize> {
+    if shape.status != TUPLES_OK || shape.rows != 1 || shape.columns != 1 || shape.null {
+        return None;
+    }
+    accept_count(shape.length, wanted)
+}
+
+/// Size of one `loread()` request, php's default `pg_lo_read` length.
+const LOB_CHUNK: usize = 8192;
+
+/// Returns how many bytes to ask `loread()` for: what is left, never more than one chunk.
+fn next_chunk(remaining: usize, capacity: usize) -> usize {
+    remaining.min(capacity)
+}
+
+/// Validates the count `lo_read` returned for a request of `wanted` bytes.
+///
+/// Negative is a libpq error; more than requested is a protocol violation by the
+/// server that must not be used to slice the buffer.
+fn accept_count(n: c_int, wanted: usize) -> Option<usize> {
+    usize::try_from(n).ok().filter(|got| *got <= wanted)
 }
 
 /// Writes explicitly sized binary data from the extern transport.
@@ -156,8 +246,62 @@ pub unsafe extern "C" fn elephc_pg_lob_write(key: i64, data: *const c_char) -> i
 
 #[cfg(test)]
 mod tests {
-    use super::parse_oid;
+    use super::{accept_count, accept_result, next_chunk, parse_oid, reserve_read, ResultShape};
     use std::ffi::CString;
+
+    /// `pg_lo_read` charges its length against `memory_limit` with no fixed cap in front of
+    /// the host, refuses past it, and gives the bytes back when the charge is dropped.
+    #[test]
+    fn pgsql_lob_read_length_is_charged_against_memory_limit() {
+        elephc_memory_contract::fake::reset();
+        elephc_memory_contract::fake::set_limit(1 << 30);
+        let held = reserve_read(512 * 1024 * 1024).expect("within the host limit");
+        assert_eq!(elephc_memory_contract::fake::live(), 512 * 1024 * 1024);
+        assert!(reserve_read(768 * 1024 * 1024).is_none(), "past the host limit");
+        drop(held);
+        assert_eq!(elephc_memory_contract::fake::live(), 0);
+        assert!(reserve_read(1 << 30).is_some(), "above the old 256 MiB cap");
+        elephc_memory_contract::fake::reset();
+    }
+
+    /// Builds a result shape for the validation tests.
+    fn shape(status: i32, rows: i32, columns: i32, null: bool, length: i32) -> ResultShape {
+        ResultShape { status, rows, columns, null, length }
+    }
+
+    /// Only a TUPLES_OK, one-row, one-column, non-NULL result within the request passes.
+    #[test]
+    fn pgsql_lob_read_result_shape_is_validated() {
+        assert_eq!(accept_result(&shape(2, 1, 1, false, 100), 100), Some(100));
+        assert_eq!(accept_result(&shape(2, 1, 1, false, 0), 100), Some(0));
+        assert_eq!(accept_result(&shape(2, 1, 1, false, 101), 100), None);
+        assert_eq!(accept_result(&shape(2, 1, 1, false, -1), 100), None);
+        assert_eq!(accept_result(&shape(2, 1, 1, true, 0), 100), None);
+        assert_eq!(accept_result(&shape(2, 0, 1, false, 0), 100), None);
+        assert_eq!(accept_result(&shape(2, 2, 1, false, 1), 100), None);
+        assert_eq!(accept_result(&shape(2, 1, 2, false, 1), 100), None);
+        assert_eq!(accept_result(&shape(7, 1, 1, false, 1), 100), None);
+        assert_eq!(accept_result(&shape(1, 1, 1, false, 1), 100), None);
+    }
+
+    /// A count above the request, or negative, is rejected; counts up to it pass.
+    #[test]
+    fn pgsql_lob_read_count_is_clamped_to_the_request() {
+        assert_eq!(accept_count(0, 8192), Some(0));
+        assert_eq!(accept_count(8192, 8192), Some(8192));
+        assert_eq!(accept_count(8193, 8192), None);
+        assert_eq!(accept_count(i32::MAX, 10), None);
+        assert_eq!(accept_count(-1, 8192), None);
+        assert_eq!(accept_count(i32::MIN, 0), None);
+    }
+
+    /// A chunk never exceeds the buffer or what the caller still wants.
+    #[test]
+    fn pgsql_lob_read_chunk_never_exceeds_the_buffer() {
+        assert_eq!(next_chunk(1_000_000, 8192), 8192);
+        assert_eq!(next_chunk(100, 8192), 100);
+        assert_eq!(next_chunk(0, 8192), 0);
+    }
 
     /// Covers PHP's empty, signed, overflow and incomplete decimal OID cases.
     #[test]

@@ -11,7 +11,7 @@
 use super::*;
 
 /// Owns one isolated fixture directory, including cleanup during test unwinding.
-struct Fixture(std::path::PathBuf);
+struct Fixture(crate::support::TestDir);
 
 impl Fixture {
     /// Writes the PHP source into a fresh fixture directory.
@@ -37,11 +37,6 @@ impl Fixture {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         String::from_utf8(output.stdout).expect("UTF-8 output")
     }
-}
-
-impl Drop for Fixture {
-    /// Removes task-owned source, assembly, object, and executable files.
-    fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
 }
 
 /// Extracts the body of a named function from textual EIR.
@@ -201,7 +196,7 @@ fn test_loop_optimization_coalesced_cast_overflow_both_modes() {
     }
     for target in ["linux-x86_64", "linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
         for mode in [false, true] {
-            let mut options = vec!["--emit-asm", "--target", target];
+            let mut options = vec!["--emit-asm", "--source-map", "--target", target];
             if target.starts_with("ios-") { options.extend(["--emit", "staticlib"]); }
             fixture.compile(mode, &options);
             let assembly = fs::read_to_string(fixture.0.join("main.s")).unwrap();
@@ -272,7 +267,7 @@ function canonical_checksum(int $limit): int {
 "#);
     for target in ["linux-x86_64", "linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
         for mode in [false, true] {
-            let mut options = vec!["--emit-asm", "--target", target];
+            let mut options = vec!["--emit-asm", "--source-map", "--target", target];
             if target.starts_with("ios-") { options.extend(["--emit", "staticlib"]); }
             fixture.compile(mode, &options);
             let assembly = fs::read_to_string(fixture.0.join("main.s")).unwrap();
@@ -346,7 +341,7 @@ echo dispatch("ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`", $length), "\n";
     }
     for target in ["linux-x86_64", "linux-aarch64", "macos-aarch64", "ios-arm64", "ios-sim-arm64"] {
         for mode in [false, true] {
-            let mut options = vec!["--emit-asm", "--target", target];
+            let mut options = vec!["--emit-asm", "--source-map", "--target", target];
             if target.starts_with("ios-") { options.extend(["--emit", "staticlib"]); }
             fixture.compile(mode, &options);
             let assembly = fs::read_to_string(fixture.0.join("main.s")).unwrap();

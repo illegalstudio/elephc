@@ -193,7 +193,7 @@ pub fn lookup(name: &str) -> Option<&'static BuiltinDef> {
     registry().get(&lower)
 }
 
-/// Returns PHP's `Function NAME() is deprecated since V, REASON` for a registry builtin
+/// Returns PHP's `Function NAME() is deprecated since V[, REASON]` for a registry builtin
 /// whose contract deprecation is active under the selected PHP profile.
 ///
 /// Direct calls raise it while lowering the call, and the callable wrapper raises it for
@@ -203,15 +203,25 @@ pub(crate) fn active_deprecation_message(
     profile: crate::php_version::PhpVersion,
 ) -> Option<String> {
     let deprecation = def.spec.deprecation?;
-    let since = deprecation.since?;
     if !deprecation.is_active_for(profile) {
         return None;
     }
-    Some(format!(
-        "Function {}() is deprecated since {}, {}",
-        def.name, since, deprecation.message
-    ))
+    deprecation.function_message(def.name)
 }
+
+/// Eval-bridge builtins whose callable wrapper publishes its readers' entry points only when
+/// the program links them (`LinkedStreamReaders`), so the wrapper links nothing of its own: a
+/// call through it fails to open what an unlinked reader serves, the documented limit of a
+/// name known only at run time. Their libraries stay out of the eval host's link.
+const LINKED_ONLY_WRAPPER_LIBRARIES: &[&str] = &[
+    "parse_ini_file",
+    // The highlighters' wrappers publish the tokenizer bridge's scan only when the program links
+    // it; an eval host takes Magician's scan instead (`__elephc_eval_install_highlight_scan_hook_v1`).
+    "highlight_file",
+    "highlight_string",
+    "php_strip_whitespace",
+    "show_source",
+];
 
 /// Returns the link libraries the eval runtime bridge needs, sorted and without duplicates.
 ///
@@ -220,10 +230,15 @@ pub(crate) fn active_deprecation_message(
 /// bridge entry points its builtin calls. The usage scan sees only the calls the program
 /// itself writes, so the host links these libraries because eval is linked. A
 /// source-dependent resolver is asked with an empty argument list, the conservative branch
-/// it already answers for a non-literal argument.
+/// it already answers for a non-literal argument. A builtin in
+/// [`LINKED_ONLY_WRAPPER_LIBRARIES`] adds nothing: its wrapper references only what the
+/// program already links.
 pub fn eval_runtime_bridge_libraries() -> Vec<&'static str> {
     let mut libraries = Vec::new();
     for name in elephc_builtin_contract::eval_runtime_bridge_names() {
+        if LINKED_ONLY_WRAPPER_LIBRARIES.contains(name) {
+            continue;
+        }
         let Some(def) = lookup(name) else {
             continue;
         };
@@ -607,12 +622,13 @@ pub fn check_arity(name: &str, arg_count: usize, span: Span) -> Result<(), Compi
     }
 
     // PHP names the received count only in its `expects at most` wording. Keep that form for
-    // `phpinfo()`, whose argument check is user-visible in the migration corpus, while the
-    // rest of the catalog keeps elephc's established "takes …" diagnostics.
-    if name == "phpinfo" && max == Some(1) && arg_count > 1 {
+    // `phpinfo()`, whose argument check is user-visible in the migration corpus, and for its
+    // sibling `phpcredits()`, while the rest of the catalog keeps elephc's established
+    // "takes …" diagnostics.
+    if matches!(name, "phpinfo" | "phpcredits") && max == Some(1) && arg_count > 1 {
         return Err(CompileError::new(
             span,
-            &format!("phpinfo() expects at most 1 argument, {arg_count} given"),
+            &format!("{name}() expects at most 1 argument, {arg_count} given"),
         ));
     }
 

@@ -204,11 +204,10 @@ pub(super) fn resolve_expr(
         ExprKind::FunctionCall { name, args } => {
             let mut function_name = resolve_function_reference(name, current_namespace, imports, symbols);
             // `ini_set("intl.*")` reaches the Intl prelude wrapper; declaring `ini_set` itself
-            // would collide with the opcache/CLI wrapper when both preludes are injected.
-            if function_name
-                .as_canonical()
-                .trim_start_matches('\\')
-                .eq_ignore_ascii_case("ini_set")
+            // would collide with the opcache/CLI wrapper when both preludes are injected. Its
+            // alias `ini_alter()` takes the same route.
+            let canonical = function_name.as_canonical().trim_start_matches('\\').to_string();
+            if (canonical.eq_ignore_ascii_case("ini_set") || canonical.eq_ignore_ascii_case("ini_alter"))
                 && args.first().is_some_and(|arg| matches!(
                     &arg.kind,
                     ExprKind::StringLiteral(option) if option.starts_with("intl.")
@@ -1181,12 +1180,12 @@ fn rewrite_date_procedural_alias(
         }),
         // Reports the IANA release the bundled timezone-introspection data was
         // baked from. The value is read at Rust compile time from the same
-        // version.data that crates/elephc-tz/data/generate.php writes alongside
+        // version.data that shared/tz/generate.php writes alongside
         // the transitions/location/abbreviations tables, so it stays in lockstep
         // with the data the compiler embeds instead of a hand-maintained literal.
         "timezone_version_get" if args.is_empty() => {
             Some(ExprKind::StringLiteral(
-                include_str!("../../crates/elephc-tz/data/version.data").trim().to_string(),
+                include_str!("../../shared/tz/version.data").trim().to_string(),
             ))
         }
         "date_interval_create_from_date_string" if args.len() == 1 => {

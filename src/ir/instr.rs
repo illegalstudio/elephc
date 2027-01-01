@@ -78,6 +78,9 @@ pub enum PassOrigin {
     IntegerRange,
     Licm,
     LoopOptimize,
+    /// Set by lowering, not by a pass: an arithmetic operator's implicit null-as-zero read of a
+    /// `?int`, which an explicit `(int)` cast otherwise looks identical to.
+    NullAsZeroOperand,
 }
 
 impl PassOrigin {
@@ -96,11 +99,21 @@ impl PassOrigin {
             PassOrigin::IntegerRange => "integer_range",
             PassOrigin::Licm => "licm",
             PassOrigin::LoopOptimize => "loop_optimize",
+            PassOrigin::NullAsZeroOperand => "null_as_zero_operand",
         }
     }
 }
 
 impl Instruction {
+    /// Reports a native-factory constructorless allocation, which may allocate abstract classes.
+    ///
+    /// `Bool(true)` marks an unrestricted native factory; a class-name `Data` immediate marks one
+    /// restricted to that class tree (see `Module::constructorless_required_parent`).
+    pub fn is_native_factory_allocation(&self) -> bool {
+        self.op == Op::DynamicObjectNewWithoutConstructorMixed
+            && matches!(self.immediate, Some(Immediate::Bool(true) | Immediate::Data(_)))
+    }
+
     /// Creates a new instruction payload with all semantic metadata attached.
     pub fn new(
         op: Op,
@@ -151,6 +164,30 @@ impl Instruction {
         )
     }
 
+    /// Returns whether this runtime call's result may be a view of one of its operands.
+    ///
+    /// Only then must an owned operand outlive the call and be released with its result. Every
+    /// other result contract lets call lowering release owned operands right after the call, so
+    /// releasing them again with the result would free a block another string may have reused.
+    pub fn runtime_result_may_alias_operands(&self) -> bool {
+        let ownership = match &self.immediate {
+            Some(Immediate::RuntimeCall(
+                RuntimeCallTarget::Function(target)
+                | RuntimeCallTarget::ProfiledFunction { target, .. },
+            )) => target.result_ownership(),
+            Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(target))) => {
+                target.result_ownership()
+            }
+            _ => return false,
+        };
+        self.op == Op::RuntimeCall
+            && matches!(
+                ownership,
+                crate::builtins::semantics::BuiltinResultOwnership::MayAliasArguments
+                    | crate::builtins::semantics::BuiltinResultOwnership::Aliases(_)
+            )
+    }
+
     /// Returns whether ordinary string cleanup must skip this producer.
     ///
     /// Scratch values and borrowed views do not carry an owned string reference here. Producers
@@ -182,7 +219,9 @@ impl Instruction {
                 Some(Immediate::RuntimeCall(
                     RuntimeCallTarget::UnaryString(_) | RuntimeCallTarget::StringOffsetSet,
                 )) => true,
-                Some(Immediate::RuntimeCall(RuntimeCallTarget::ExecutablePath)) => true,
+                Some(Immediate::RuntimeCall(
+                    RuntimeCallTarget::ExecutablePath | RuntimeCallTarget::ThrowableToString,
+                )) => true,
                 Some(Immediate::RuntimeCall(RuntimeCallTarget::Pcntl(target))) => matches!(
                     target.result_ownership(),
                     crate::builtins::semantics::BuiltinResultOwnership::Fresh
@@ -911,6 +950,41 @@ pub enum CoreBuiltinOp {
     /// Operands: the descriptor and the argument container built like `call_user_func()`'s.
     /// The backend keeps its own owners of both; the EIR temporaries are released after it.
     RegisterShutdownFunction = 28,
+    /// Counts one tickable statement of `declare(ticks=N)` code and, every N statements,
+    /// dispatches pending PCNTL signals and runs the registered tick functions.
+    ///
+    /// Operand: the statement's `N`. Tick functions are user code, so the operation is opaque.
+    Tick = 29,
+    /// Appends a normalized callable descriptor and its argument container to the tick list.
+    ///
+    /// Operands: the descriptor and the argument container built like `call_user_func()`'s.
+    /// The backend keeps its own owners of both and yields PHP's `true`.
+    RegisterTickFunction = 30,
+    /// Removes the first tick function whose callable matches a normalized descriptor.
+    ///
+    /// Operand: the borrowed descriptor. Yields 1 when a match was skipped because that tick
+    /// function is running, which lowering reports as php-src's `Error`; otherwise 0.
+    UnregisterTickFunction = 31,
+    /// Answers the `assert.callback` callback stored since it was last bound, retained, or null.
+    AssertCallbackTake = 32,
+    /// Binds the `assert.callback` callback: the normalized descriptor, then the
+    /// `_assert_bindings` entry (the callback in use or the startup one). The backend retains
+    /// the descriptor and adds the site's scope word.
+    AssertCallbackBind = 33,
+    /// Records php-src's `Invalid callback ...` text for an `assert.callback` callback that
+    /// cannot be called: the text, then the `_assert_bindings` entry.
+    AssertCallbackRefuse = 34,
+    /// Rethrows what an error handler threw for an `assert.callback` deprecation, once the
+    /// code that stored the callback has bound it.
+    AssertCallbackSettle = 35,
+    /// Writes a string to the output when an integer flag word has any bit of a mask set.
+    ///
+    /// Operands: the flag word, the mask and the string. `phpcredits()` selects its sections
+    /// with it when the flags are known only at run time.
+    EchoIfFlagSet = 36,
+    /// Answers the `assert.callback` callback a failed `assert()` calls, retained: the one
+    /// stored at run time, else a string cell with the startup `assert.callback`, else null.
+    AssertCallbackCurrent = 37,
 }
 
 impl CoreBuiltinOp {
@@ -929,7 +1003,9 @@ impl CoreBuiltinOp {
             | Self::GetMangledObjectVars
             | Self::GetResources
             | Self::GetErrorHandler
-            | Self::GetExceptionHandler => BuiltinResultOwnership::Fresh,
+            | Self::GetExceptionHandler
+            | Self::AssertCallbackTake
+            | Self::AssertCallbackCurrent => BuiltinResultOwnership::Fresh,
             Self::DebugPrintBacktrace
             | Self::ErrorReporting
             | Self::RestoreErrorHandler
@@ -943,7 +1019,14 @@ impl CoreBuiltinOp {
             | Self::BuiltinWarningAt
             | Self::BuiltinDeprecatedAt
             | Self::StrZero
-            | Self::RegisterShutdownFunction => BuiltinResultOwnership::NonHeap,
+            | Self::RegisterShutdownFunction
+            | Self::Tick
+            | Self::RegisterTickFunction
+            | Self::UnregisterTickFunction
+            | Self::AssertCallbackBind
+            | Self::AssertCallbackRefuse
+            | Self::AssertCallbackSettle
+            | Self::EchoIfFlagSet => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -984,6 +1067,15 @@ impl CoreBuiltinOp {
             26 => Some(Self::StrZero),
             27 => Some(Self::BuiltinNotice),
             28 => Some(Self::RegisterShutdownFunction),
+            29 => Some(Self::Tick),
+            30 => Some(Self::RegisterTickFunction),
+            31 => Some(Self::UnregisterTickFunction),
+            32 => Some(Self::AssertCallbackTake),
+            33 => Some(Self::AssertCallbackBind),
+            34 => Some(Self::AssertCallbackRefuse),
+            35 => Some(Self::AssertCallbackSettle),
+            36 => Some(Self::EchoIfFlagSet),
+            37 => Some(Self::AssertCallbackCurrent),
             _ => None,
         }
     }
@@ -999,7 +1091,12 @@ impl CoreBuiltinOp {
             | Self::GetResources
             | Self::StrZero => 1,
             Self::SetErrorHandler => 3,
-            Self::SetExceptionHandler | Self::RegisterShutdownFunction => 2,
+            Self::SetExceptionHandler
+            | Self::RegisterShutdownFunction
+            | Self::RegisterTickFunction
+            | Self::AssertCallbackBind
+            | Self::AssertCallbackRefuse => 2,
+            Self::Tick | Self::UnregisterTickFunction => 1,
             Self::TriggerError
             | Self::BuiltinNotice
             | Self::BuiltinWarning
@@ -1015,9 +1112,13 @@ impl CoreBuiltinOp {
             | Self::DiagnosticCallerLine
             | Self::CallStrictTypes
             | Self::DiagnosticCallerFile
-            | Self::DeprecatedOnceBegin => 0,
+            | Self::DeprecatedOnceBegin
+            | Self::AssertCallbackTake
+            | Self::AssertCallbackCurrent
+            | Self::AssertCallbackSettle => 0,
             Self::PublishCallStrictness => 1,
             Self::GetDefinedFunctions => 1,
+            Self::EchoIfFlagSet => 3,
         }
     }
 
@@ -1032,6 +1133,8 @@ impl CoreBuiltinOp {
                 E::READS_GLOBAL.bits() | E::READS_HEAP.bits(),
             ),
             Self::PublishCallStrictness => E::WRITES_GLOBAL,
+            // Like `echo`: a hosted output handler can throw.
+            Self::EchoIfFlagSet => Effects::from_bits_retain(E::OUTPUT.bits() | E::MAY_THROW.bits()),
             Self::CallStrictTypes | Self::DiagnosticCallerFile => E::READS_GLOBAL,
             Self::DeprecatedOnceBegin => {
                 Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())
@@ -1053,11 +1156,29 @@ impl CoreBuiltinOp {
                     | E::MAY_THROW.bits(),
             ),
             Self::DebugPrintBacktrace | Self::TriggerError | Self::BuiltinNotice | Self::BuiltinWarning | Self::BuiltinWarningAt | Self::BuiltinDeprecatedAt | Self::BuiltinDeprecated => E::all(),
+            // A tick function can reach any variable a closure captured by reference, and so can
+            // the destructor of a receiver or argument an unregistered entry releases.
+            Self::Tick | Self::UnregisterTickFunction => E::all(),
             Self::ErrorReporting => {
                 Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())
             }
             // Getters only read the active registration; boxing null or retaining the
-            // stored callback allocates and touches refcounts but never runs PHP code.
+            // stored callback allocates and touches refcounts but never runs PHP code. Taking
+            // the pending assertion callback also clears its flag.
+            Self::AssertCallbackTake => Effects::from_bits_retain(
+                E::READS_GLOBAL.bits()
+                    | E::WRITES_GLOBAL.bits()
+                    | E::READS_HEAP.bits()
+                    | E::ALLOC_HEAP.bits()
+                    | E::REFCOUNT_OP.bits(),
+            ),
+            // Reading the callback in use retains it or boxes the startup text: no PHP code.
+            Self::AssertCallbackCurrent => Effects::from_bits_retain(
+                E::READS_GLOBAL.bits()
+                    | E::READS_HEAP.bits()
+                    | E::ALLOC_HEAP.bits()
+                    | E::REFCOUNT_OP.bits(),
+            ),
             Self::GetErrorHandler | Self::GetExceptionHandler => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits()
                     | E::READS_HEAP.bits()
@@ -1068,7 +1189,11 @@ impl CoreBuiltinOp {
             | Self::RestoreExceptionHandler
             | Self::SetErrorHandler
             | Self::SetExceptionHandler
-            | Self::RegisterShutdownFunction => Effects::from_bits_retain(
+            | Self::RegisterShutdownFunction
+            | Self::RegisterTickFunction
+            | Self::AssertCallbackBind
+            | Self::AssertCallbackRefuse
+            | Self::AssertCallbackSettle => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits()
                     | E::WRITES_GLOBAL.bits()
                     | E::READS_HEAP.bits()
@@ -1146,6 +1271,9 @@ pub enum Op {
     MarkGlobalWritten,
     /// Clears a program global's written marker after `unset` removes the binding.
     ClearGlobalWritten,
+    /// Drops a program global's share of a PHP reference set before `unset` stores null, so the
+    /// remaining aliases keep their value. Immediate: global name.
+    DetachGlobalReference,
     LoadStaticLocal,
     StoreStaticLocal,
     InitStaticLocal,
@@ -1153,6 +1281,8 @@ pub enum Op {
     /// the first `init_static_local` of the slot, 0 after. Lowering branches on it so the
     /// initializer expression is evaluated only while the static is still unset.
     StaticLocalUninitialized,
+    /// Borrows the managed reference cell owned by a `StaticLocalCell` slot's storage.
+    LoadStaticLocalRefCell,
     LoadStaticProperty,
     /// Returns the address of a native static-property storage slot.
     ///
@@ -1273,6 +1403,21 @@ pub enum Op {
     StrAppend,
     StrLen,
     StrPersist,
+    /// Guards a filesystem/process string argument against an embedded NUL byte, the way php
+    /// rejects a path it would hand to libc as a C string (null-byte injection).
+    ///
+    /// Operand: the `Str` argument. Immediate: data id of the `ValueError` message, carried
+    /// verbatim. Result: the same string, borrowed from the operand. The scan runs inline; a NUL
+    /// found moves control to an out-of-line cold path that throws a catchable `ValueError`, so
+    /// the guard adds no basic block. A `ConstStr` operand without a NUL is folded away at codegen.
+    StrNulGuard,
+    /// The non-throwing sibling of `StrNulGuard` for php's read-only queries (`file_exists`,
+    /// `is_file`, `filesize`, ...), which answer `false` for a path with a NUL byte.
+    ///
+    /// Operand: the `Str` argument. No immediate. Result: the same string, borrowed from the
+    /// operand, or the canonical empty string when a NUL byte is found, so the consuming query
+    /// fails exactly as it does for `""`.
+    StrNulToEmpty,
     /// Borrows a string offset view; an optional Bool immediate controls missing-offset warnings.
     StrCharAt,
     StrInterpolate,
@@ -1402,6 +1547,8 @@ pub enum Op {
     DynamicObjectNewWithoutConstructorMixed,
     /// Reinterprets one runtime callable descriptor as an opaque bridge pointer.
     CallablePtr,
+    /// Borrows the object captured by a descriptor known to be a bound instance method.
+    CallableReceiver,
     /// Normalizes any supported PHP callable form into an owned descriptor.
     /// Bool selects scoped factory validation: true throws Error, false throws TypeError.
     NormalizeCallable,
@@ -1453,10 +1600,13 @@ pub enum Op {
     /// result, i.e. the representation the caller will dereference the transferred cell with.
     ///
     /// This is deliberately a distinct opcode from `LoadPropRefCell` rather than a flag on it:
-    /// an ordinary `$x = &$obj->prop` alias produces a bare `Pointer` with no payload claim and
+    /// an `$x = &$obj->prop` alias of a typed receiver produces a bare `Pointer` with no payload claim and
     /// must never be guarded against a property type, while this form carries exactly that claim
     /// and must be. A receiver whose class is only known at run time raises a catchable `Error`
     /// when the matched class stores an incompatible payload, so the effects below admit a throw.
+    ///
+    /// An alias `$x = &$obj->prop` through a BOXED receiver uses it too: the alias local is typed
+    /// with one payload while the runtime class decides the cell, which is such a claim.
     LoadPropRefCellChecked,
     /// Binds a reference property's slot to an already-live managed reference cell.
     ///
@@ -1553,6 +1703,9 @@ pub enum Op {
     /// coercive `string`/`int`/`float`/`bool` rule (any scalar, plus a `Stringable` object for
     /// `string`) and the upper-case letter for `strict_types=1` (the exact scalar, plus `int`
     /// for `float`). The message is `<prefix>` + PHP's value-type name + `<suffix>`.
+    /// A call whose receiver selects an override at run time appends `\u{1e}` and a per-class
+    /// table to `<suffix>`; an `o` table makes the receiver the guard's last operand, which the
+    /// cold path only reads (see [`scalar_param_guard_reads_receiver`]).
     ScalarParamGuard,
     /// Narrows a checked integer add/sub/mul result stored into a DECLARED `int` property.
     /// The operand can only hold an int or the float promoted by overflow (boxed Mixed, or a
@@ -1680,6 +1833,18 @@ pub enum Op {
     Nop,
 }
 
+/// Whether an `Op::ScalarParamGuard` immediate (`"<mode>\u{1f}<prefix>\u{1f}<suffix>"`) carries
+/// a receiver-selected override table (`\u{1e}o` after the suffix). Its receiver is then the
+/// guard's last operand: the cold path loads its class id and never releases it, unlike the
+/// owned operands a refusal releases. Shared by codegen and the receiver-lease pass.
+pub fn scalar_param_guard_reads_receiver(encoded: &str) -> bool {
+    encoded
+        .splitn(3, '\u{1f}')
+        .nth(2)
+        .and_then(|suffix| suffix.split_once('\u{1e}'))
+        .is_some_and(|(_, table)| table.split('\u{1d}').next() == Some("o"))
+}
+
 impl Op {
     /// Returns the conservative default effect set for this opcode.
     pub fn default_effects(self) -> Effects {
@@ -1759,8 +1924,8 @@ impl Op {
             }
             AliasLocalRefCell => E::READS_LOCAL | E::WRITES_LOCAL,
             RetainLocalRefCell => E::READS_LOCAL | E::WRITES_LOCAL | E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP,
-            // The last cell owner can run an arbitrary payload destructor.
-            ReleaseLocalRefCell => E::all(),
+            // The last owner of the cell or reference wrapper can run a payload destructor.
+            ReleaseLocalRefCell | DetachGlobalReference => E::all(),
             // Retiring the slot can invoke an arbitrary PHP destructor after clearing its owner.
             ReleaseLocalSlot | ReleaseRawLocalSlot => E::all(),
             PushCallOperandOwner | PopCallOperandOwner => {
@@ -1770,6 +1935,7 @@ impl Op {
             | LoadStaticProperty
             | StaticPropInitialized
             | StaticLocalUninitialized
+            | LoadStaticLocalRefCell
             | LoadReflectionStaticProperty
             | ReflectionStaticPropertyInitialized
             | ScopedConstantGet
@@ -1838,6 +2004,7 @@ impl Op {
             | HashGetSilent
             | ArrayIsset
             | HashIsset
+            | CallableReceiver
             | DescriptorArgKeyExists => E::READS_HEAP,
             ArrayGet | HashGet => E::READS_HEAP | E::MAY_WARN,
             // Not a pure read despite the name: the copy-on-write split rewrites the receiver's
@@ -1851,6 +2018,10 @@ impl Op {
             | HashCloneShallow | ObjectCloneShallow => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP
             }
+            // Reads the string bytes; the guard throws a ValueError through the cold path.
+            StrNulGuard => E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW,
+            // Reads the string bytes and never throws.
+            StrNulToEmpty => E::READS_HEAP,
             ArrayLen | HashLen => E::READS_HEAP,
             ArrayKeyExists | OffsetExists | PropInitialized => E::READS_HEAP,
             // `LoadPropRefCell` now carries exactly its checked sibling's contract. Phase B2 made
@@ -1987,8 +2158,11 @@ impl Op {
             }
             IterEnd => E::READS_HEAP | E::WRITES_HEAP | E::REFCOUNT_OP | E::MAY_DEOPT,
             StrEq | StrCmp | StrLooseEq | StrictEq | StrictNotEq | InstanceOf => E::READS_HEAP,
-            EnumBackingStringToInt | EnumBackingMixedToInt | PackedFieldMixedToInt
-            | PackedFieldMixedToFloat | PackedFieldMixedToBool | ReturnBoundaryMixedToInt
+            // A float-form string raises the precision deprecation, whose handler is PHP code.
+            EnumBackingStringToInt | EnumBackingMixedToInt | ReturnBoundaryMixedToInt => {
+                E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW | E::MAY_WARN
+            }
+            PackedFieldMixedToInt | PackedFieldMixedToFloat | PackedFieldMixedToBool
             | ScalarParamGuard | PropertyBoundaryCheckedToInt | TypedLocalCheckedToInt => {
                 E::READS_HEAP | E::ALLOC_HEAP | E::MAY_THROW
             }
@@ -2055,6 +2229,17 @@ impl Op {
             effects | Effects::REFCOUNT_OP | Effects::WRITES_HEAP
         } else {
             effects
+        }
+    }
+
+    /// Returns the exact effects of a `cast` of `operand` to a PHP string.
+    ///
+    /// An object converts through its `__toString()`, which is arbitrary PHP code: it can throw,
+    /// print, and write any state.
+    pub fn string_cast_effects(operand: &PhpType) -> Effects {
+        match operand.codegen_repr() {
+            PhpType::Object(_) => Effects::all(),
+            _ => Self::Cast.default_effects(),
         }
     }
 
@@ -2154,10 +2339,12 @@ impl Op {
             GlobalWritten => "global_written",
             MarkGlobalWritten => "mark_global_written",
             ClearGlobalWritten => "clear_global_written",
+            DetachGlobalReference => "detach_global_reference",
             LoadStaticLocal => "load_static_local",
             StoreStaticLocal => "store_static_local",
             InitStaticLocal => "init_static_local",
             StaticLocalUninitialized => "static_local_uninitialized",
+            LoadStaticLocalRefCell => "load_static_local_ref_cell",
             LoadStaticProperty => "load_static_property",
             LoadStaticPropertyRefCell => "load_static_property_ref_cell",
             StoreStaticProperty => "store_static_property",
@@ -2239,6 +2426,8 @@ impl Op {
             StrAppend => "str_append",
             StrLen => "str_len",
             StrPersist => "str_persist",
+            StrNulGuard => "str_nul_guard",
+            StrNulToEmpty => "str_nul_to_empty",
             StrCharAt => "str_char_at",
             StrInterpolate => "str_interpolate",
             ConcatReset => "concat_reset",
@@ -2304,6 +2493,7 @@ impl Op {
                 "dynamic_object_new_without_constructor_mixed"
             }
             CallablePtr => "callable_ptr",
+            CallableReceiver => "callable_receiver",
             NormalizeCallable => "normalize_callable",
             PdoAdapterAddr => "pdo_adapter_addr",
             DynamicClassHasConstructor => "dynamic_class_has_constructor",

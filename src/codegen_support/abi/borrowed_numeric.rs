@@ -3,7 +3,6 @@
 //! Keeps a temporary integer off the managed heap without changing the result representation.
 //!
 //! Called from:
-//! - `crate::codegen::lower_inst::arithmetic::lower_mixed_numeric_binop()` for constants.
 //! - `crate::codegen_support::runtime::strings::str_inc_dec` for increment/decrement deltas.
 //!
 //! Key details:

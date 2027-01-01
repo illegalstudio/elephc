@@ -104,6 +104,5 @@ fn compile_and_run_c_fixture(source: &str, c_source: &str, heap_debug: bool) -> 
     if heap_debug {
         super::diagnostics::preserve_heap_failures(source, &assembly, std::slice::from_ref(&output), &[&[]]);
     }
-    let _ = fs::remove_dir_all(&dir);
     output
 }

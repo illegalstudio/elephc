@@ -248,20 +248,34 @@ pub(crate) fn lower_array_intersect(
     )
 }
 
-/// Lowers `array_diff_key()` for two associative arrays by filtering first-operand keys.
+/// Lowers `array_diff_key()`, converting an indexed operand to a hash keyed `0..n-1` so an indexed
+/// first argument keeps its surviving keys.
 pub(crate) fn lower_array_diff_key(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_assoc_array_key_set_op(ctx, inst, "array_diff_key", "__rt_array_diff_key")
+    super::misc_dispatch::lower_two_hash_arg_builtin(
+        ctx,
+        inst,
+        "array_diff_key",
+        "__rt_array_diff_key",
+        None,
+    )
 }
 
-/// Lowers `array_intersect_key()` for two associative arrays by keeping shared first-operand keys.
+/// Lowers `array_intersect_key()`, converting an indexed operand to a hash keyed `0..n-1` so an
+/// indexed first argument keeps its surviving keys.
 pub(crate) fn lower_array_intersect_key(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    lower_assoc_array_key_set_op(ctx, inst, "array_intersect_key", "__rt_array_intersect_key")
+    super::misc_dispatch::lower_two_hash_arg_builtin(
+        ctx,
+        inst,
+        "array_intersect_key",
+        "__rt_array_intersect_key",
+        None,
+    )
 }
 
 /// Lowers `array_slice()` for indexed arrays with pointer-sized payload slots.
@@ -433,8 +447,14 @@ pub(crate) fn lower_array_splice(ctx: &mut FunctionContext<'_>, inst: &Instructi
         SpliceReplacement::resolve(ctx, inst.operands.get(3).copied(), &elem_ty)?;
     let receiver_ty = ctx.value_php_type(array)?;
     let receiver = ReceiverPlace::resolve(ctx, array)?;
+    // A reference-cell load borrows the stored array. Keep a separate helper owner so the
+    // consuming COW split and the subsequent store-back each retire their own reference.
+    let unique = receiver.prepare_ref_cell_consuming_split(ctx, array)?;
     ensure_unique_array_pop_source(ctx, array)?;
     receiver.store_back(ctx, array, &receiver_ty)?;
+    if let Some(label) = unique {
+        ctx.emitter.label(&label);
+    }
     lower_array_splice_call(ctx, array, offset, length, &elem_ty)?;
     emit_splice_replacement_insert(ctx, array, receiver, &receiver_ty, &replacement, &elem_ty)?;
     normalize_array_splice_result(ctx, &elem_ty, &inst.result_php_type.codegen_repr())?;

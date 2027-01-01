@@ -15,7 +15,6 @@ use crate::parser::ast::{CallableTarget, Expr, ExprKind, StaticReceiver, Stmt, S
 use crate::span::Span;
 use crate::types::{FunctionSig, PhpType, TypeEnv};
 
-use super::super::inference::syntactic::wider_type_syntactic;
 use super::super::Checker;
 
 /// Holds the resolved signature components for a closure: parameters with types, captured
@@ -133,7 +132,11 @@ impl Checker {
                     &format!("Closure variadic parameter ${}", name),
                 )?;
             }
-            closure_env.insert(name.clone(), storage.clone());
+            // A call may still hand that storage a hash. The body of a closure that can be called
+            // with string keys reads it as PHP's exact `array`; see `keyed_closure_tail`.
+            let body_type =
+                self.closure_collector_body_type(name, variadic_by_ref, span, &storage);
+            closure_env.insert(name.clone(), body_type);
             param_types.push((name.clone(), storage));
             param_type_exprs.push(variadic_type.clone());
             defaults.push(None);
@@ -260,7 +263,7 @@ impl Checker {
 
             let mut inferred_return = all_return_infos[0].ty.clone();
             for return_info in &all_return_infos[1..] {
-                inferred_return = wider_type_syntactic(&inferred_return, &return_info.ty);
+                inferred_return = Self::wider_type(&inferred_return, &return_info.ty);
             }
 
             Ok((
@@ -272,7 +275,7 @@ impl Checker {
         } else {
             let mut inferred_return = all_return_infos[0].ty.clone();
             for return_info in &all_return_infos[1..] {
-                inferred_return = wider_type_syntactic(&inferred_return, &return_info.ty);
+                inferred_return = Self::wider_type(&inferred_return, &return_info.ty);
             }
             Ok((self.caller_visible_direct_call_return(body, inferred_return), false))
         }

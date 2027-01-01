@@ -130,6 +130,7 @@ mod sprintf_pack_mixed;
 mod sprintf_x86_64;
 mod vsprintf;
 mod md5;
+mod crypt;
 mod sha1;
 mod crc32;
 pub(crate) mod ctype;
@@ -385,13 +386,15 @@ pub use sprintf_pack_mixed::emit_sprintf_pack_mixed;
 pub use vsprintf::emit_vsprintf;
 /// Emit sprintf formatting helper.
 pub use md5::emit_md5;
+pub use crypt::emit_crypt;
 /// Emit MD5 hash helper.
 pub use sha1::emit_sha1;
 /// Emit CRC-32 checksum helper.
 pub use crc32::{emit_crc32, CRC32_TABLE, CRC32_TABLE8};
 /// Emits the optional shared mbstring bridge result adapters.
 pub use iconv::emit_iconv;
-pub use mbstring::{emit_mb_strlen_utf8, emit_mbstring};
+pub use mbstring::{emit_mb_case_utf8, emit_mb_strlen_utf8, emit_mbstring};
+pub use mbstring::{mb_case_tables, MB_STRIPOS_BAD_OFFSET};
 /// Emit SHA1 hash helper.
 pub use hash::emit_hash;
 /// Emit generic hash helper.

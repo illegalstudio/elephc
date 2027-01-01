@@ -177,7 +177,7 @@ impl PhpSdk {
 
 /// Rejects a host whose values cannot be consumed by the native transport helpers.
 fn validate_value_layout(actual: &BTreeMap<String, usize>) -> Result<(), String> {
-    let facts = include!(concat!(env!("OUT_DIR"), "/elephc_zend_value_layout.rs"));
+    let facts = include!("../../shared/zend/value_layout_facts.in");
     let expected = facts.into_iter().map(|(key, value)| (key.to_string(), value))
         .collect::<BTreeMap<_, _>>();
     if actual != &expected {
@@ -305,7 +305,7 @@ mod tests {
     /// Refuses a custom SDK layout before native transport helpers can access its values.
     #[test]
     fn rejects_changed_value_layout() {
-        let facts = include!(concat!(env!("OUT_DIR"), "/elephc_zend_value_layout.rs"));
+        let facts = include!("../../shared/zend/value_layout_facts.in");
         let mut layout = facts.into_iter().map(|(key, value)| (key.to_string(), value))
             .collect::<BTreeMap<_, _>>();
         assert!(validate_value_layout(&layout).is_ok());

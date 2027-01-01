@@ -99,7 +99,15 @@ fn native_catalog_initialization_is_target_aware_and_module_private() {
         )
         .unwrap();
         let helper_asm = helper_emitter.output();
-        assert_eq!(count_calls(&helper_asm, target, "__elephc_eval_register_native_member_attribute"), 2,
+        // The registrations are rows of one table replayed by `__rt_eval_register_rows`: no inline
+        // call remains, and each repeated attribute is its own row (no deduplication).
+        assert_eq!(count_calls(&helper_asm, target, "__elephc_eval_register_native_member_attribute"), 0,
+            "{name}: attribute registrations are table rows");
+        let replay = format!("{} __rt_eval_register_rows", if matches!(target.arch, Arch::X86_64) { "call" } else { "bl" });
+        assert!(helper_asm.lines().any(|line| line.trim() == replay), "{name}: the rows are replayed");
+        let rows = helper_data.emit(target);
+        let callee = target.extern_symbol("__elephc_eval_register_native_member_attribute");
+        assert_eq!(rows.matches(&format!(".quad {callee},")).count(), 2,
             "{name}: every repeated function attribute must be registered");
         for symbol in [
             "__elephc_eval_context_native_catalog_ready",

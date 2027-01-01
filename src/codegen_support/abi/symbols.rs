@@ -106,6 +106,13 @@ pub fn emit_load_symbol_to_local_slot(
 /// addressing on x86_64.  The symbol must be defined in the current module's
 /// data section.
 pub fn emit_symbol_address(emitter: &mut Emitter, dest: &str, symbol: &str) {
+    emitter.row_capture_enter();
+    emit_symbol_address_uncaptured(emitter, dest, symbol);
+    emitter.row_capture_value(dest, Some(symbol), 0);
+}
+
+/// Body of [`emit_symbol_address`] without the inventory row-capture bookkeeping.
+fn emit_symbol_address_uncaptured(emitter: &mut Emitter, dest: &str, symbol: &str) {
     if emitter.pic_data_refs {
         emit_extern_symbol_address(emitter, dest, symbol);
         return;
@@ -191,6 +198,13 @@ pub fn emit_store_reg_to_extern_symbol(
 /// destination register itself, and float destinations borrow r11 behind a
 /// push/pop so call sites never see an extra clobbered register.
 pub fn emit_load_symbol_to_reg(emitter: &mut Emitter, reg: &str, symbol: &str, byte_offset: usize) {
+    emitter.row_capture_enter();
+    emit_load_symbol_to_reg_uncaptured(emitter, reg, symbol, byte_offset);
+    emitter.row_capture_symbol_load(reg, symbol, byte_offset);
+}
+
+/// Body of [`emit_load_symbol_to_reg`] without the inventory row-capture bookkeeping.
+fn emit_load_symbol_to_reg_uncaptured(emitter: &mut Emitter, reg: &str, symbol: &str, byte_offset: usize) {
     if emitter.pic_data_refs {
         match emitter.target.arch {
             Arch::AArch64 => {

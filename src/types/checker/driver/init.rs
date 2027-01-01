@@ -8,7 +8,7 @@
 //! Key details:
 //! - Phase order controls diagnostics, available declarations, required libraries, and function-local environments.
 
-use crate::types::predefined_constants::{php_type_of, registered_constants};
+use crate::types::predefined_constants::{php_type_of, registered_constants_on};
 use std::collections::{HashMap, HashSet};
 
 use crate::codegen::platform::Target;
@@ -34,11 +34,11 @@ impl Checker {
     /// # Returns
     /// A `Checker` instance ready for the program to be loaded into.
     pub(super) fn new(target: Target) -> Self {
-        // Every unconditionally registered constant comes from the shared catalog; only its
+        // Every constant the shared catalog registers for this target comes from it; only its
         // TYPE is declared here, the value is baked per compilation by
         // `codegen_support::prescan::collect_constants`.
         let mut constants = HashMap::new();
-        for constant in registered_constants() {
+        for constant in registered_constants_on(target) {
             constants.insert(constant.name.to_string(), php_type_of(constant.value));
         }
         for (name, _) in pcntl_int_constants(target) {
@@ -57,18 +57,30 @@ impl Checker {
             functions: HashMap::new(),
             function_name_indices: Default::default(),
             resolving_functions: HashSet::new(),
+            in_flight_param_types: HashMap::new(),
             functions_called_directly: HashSet::new(),
             constants,
             closure_return_types: HashMap::new(),
             closure_param_hints: HashMap::new(),
+            keyed_variadic_closures: HashSet::new(),
+            variadic_closures: HashSet::new(),
+            callable_value_may_receive_names: false,
             callable_sigs: HashMap::new(),
             callable_param_names: HashSet::new(),
             callable_param_sigs: HashMap::new(),
+            indirect_function_names: HashSet::new(),
+            callbacks_reach_from_unseen_code: false,
+            callable_param_declared_origin: HashSet::new(),
+            callable_param_record_events: 0,
             declared_callable_names: std::collections::BTreeSet::new(),
             strict_types: false,
             allow_undefined_method_calls: false,
             internal_callback_binding: false,
             param_specialization_seen: HashSet::new(),
+            in_flight_variadic_tails: HashMap::new(),
+            function_return_readers: HashMap::new(),
+            placeholder_return_readers: HashMap::new(),
+            stale_in_flight_return_readers: HashSet::new(),
             class_children_index: None,
             method_impl_users_index: None,
             property_sharers_index: None,
@@ -144,6 +156,8 @@ impl Checker {
             null_probe_depth: 0,
             break_continue_depth: 0,
             loop_flow_frames: Vec::new(),
+            loop_event_log: Vec::new(),
+            tagged_ref_call_arg_spans: HashSet::new(),
             finally_flow_frames: Vec::new(),
             finally_assigned_value_types: HashMap::new(),
             exception_analysis: None,
@@ -179,6 +193,7 @@ impl Checker {
             string_incdec_locals: HashSet::new(),
             typed_scalar_store_sites: HashMap::new(),
             strict_locals: false,
+            nulled_scalar_locals: HashMap::new(),
             local_conditional_depth: 0,
             local_binding_depth: HashMap::new(),
             definitely_bound_locals: HashSet::new(),
@@ -187,8 +202,11 @@ impl Checker {
             current_statement_block: 0,
             statement_block_serial: 0,
             regex_output_rebind_sites: HashSet::new(),
+            finite_constants: Default::default(),
+            nullable_property_read_sites: HashSet::new(),
             next_guard_binding_revision: 0,
             ref_aliased_locals: HashSet::new(),
+            tagged_reference_locals: HashSet::new(),
             property_ref_aliased_locals: HashSet::new(),
             non_builtin_ref_aliased_locals: HashSet::new(),
             ref_assign_aliased_locals: HashSet::new(),
@@ -198,6 +216,7 @@ impl Checker {
             boxed_ref_aliased_locals: HashSet::new(),
             conditional_boxed_ref_invalidations: Vec::new(),
             static_local_names: HashSet::new(),
+            referenced_static_locals: HashSet::new(),
             local_parameter_names: HashSet::new(),
             boxed_parameter_locals: HashSet::new(),
             numeric_region_sites: HashMap::new(),
@@ -226,6 +245,10 @@ impl Checker {
             body_contains_eval: false,
             reference_entry_locals: HashSet::new(),
             program_contains_eval: false,
+            program_can_hydrate_objects: false,
+            program_names_unserialize: false,
+            promoted_property_arg_seen: HashSet::new(),
+            null_written_properties: HashSet::new(),
             native_defined_constants: HashSet::new(),
             mixed_storage_locals: HashSet::new(),
             guarded_union_types: HashMap::new(),

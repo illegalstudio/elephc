@@ -414,6 +414,11 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
                 normalize_value_php_type(crate::types::eir_value_php_type(&storage))
             }
         }
+        // The syntactic fallback answers `int`, so `$c ? $x++ : 2` truncated a float `$x`.
+        ExprKind::PreIncrement(name)
+        | ExprKind::PostIncrement(name)
+        | ExprKind::PreDecrement(name)
+        | ExprKind::PostDecrement(name) => step_result_type(expr, &ctx.local_type(name)),
         ExprKind::ErrorSuppress(inner) => materialized_expr_type_for_merge(ctx, inner),
         // `clone $block` has the same value type as `$block`. The syntactic fallback
         // answers `int`, which stamps a literal `array<int>` and then calls a method on
@@ -454,10 +459,19 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
             assignment_result_expr(value, result_target.as_deref(), prelude),
         ),
         ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array)
-            .unwrap_or_else(|| fallback_expr_type(expr)),
+            .unwrap_or(PhpType::Mixed),
         ExprKind::ScopedConstantAccess { receiver, name } => {
             scoped_constant_merge_type(ctx, receiver, name, expr)
         }
+        // A global constant lowers its initializer in place. The type recorded beside it is `int`
+        // for every initializer that is not a literal, so that answer is read from the initializer.
+        ExprKind::ConstRef(name) => match ctx.constant_value(name.as_str()) {
+            Some((value, PhpType::Int)) => {
+                constant_initializer_merge_type(ctx, &Expr::new(value, expr.span))
+            }
+            Some((_, recorded)) => normalize_value_php_type(recorded),
+            None => fallback_expr_type(expr),
+        },
         // Typed the way `lower_buffer_new` stamps the allocation, so `buffer_new<float>(1)[0]`
         // is read as a float element rather than the syntactic `int`.
         ExprKind::BufferNew { element_type, .. } => {
@@ -466,14 +480,17 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
         ExprKind::PropertyAccess { object, property } => {
             nullable_pointer_property_type(ctx, object, property)
                 .or_else(|| property_access_expr_type_for_ir(ctx, object, property))
-                .unwrap_or_else(|| fallback_expr_type(expr))
+                .unwrap_or(PhpType::Mixed)
         }
         // A static property holding one raw word is resolved here: a `?ptr<T>` keeps its null
         // member through the merge, and a `buffer<T>` or `ptr<T>` keeps its handle or address
-        // instead of the syntactic `int`. Other static reads keep the syntactic answer.
+        // instead of the syntactic `int`. Any other static read is typed from its declaration,
+        // the way `load_static_property` lowers it: the syntactic fallback answers `int`, which
+        // stamped an array arm with its element count and a string or object arm with `0`, and
+        // truncated a float arm (#1501). An unresolvable read merges as boxed `Mixed`.
         ExprKind::StaticPropertyAccess { receiver, property } => {
             static_property_word_type(ctx, receiver, property, expr)
-                .unwrap_or_else(|| fallback_expr_type(expr))
+                .unwrap_or_else(|| static_property_result_type(ctx, receiver, property, expr))
         }
         // Calls are typed from the return metadata their own lowering uses. The syntactic
         // fallback answers `int` for every call outside its builtin allowlist, and a merge temp
@@ -492,7 +509,15 @@ pub(super) fn materialized_expr_type_for_merge(ctx: &LoweringContext<'_, '_>, ex
             static_method_call_expr_type_for_ir(ctx, receiver, method).unwrap_or(PhpType::Mixed)
         }
         ExprKind::ClosureCall { var, .. } => closure_call_type_for_merge(ctx, var),
-        ExprKind::ExprCall { .. } => PhpType::Mixed,
+        // Shapes with no readable declaration before lowering: a dynamic call, a dynamic
+        // member access or a dynamic `new`. A boxed `Mixed` temp holds whatever they
+        // materialize; the syntactic `Int` guess cast an array to its count, stored a
+        // dynamic `new` object into an integer slot which crashed the read back, and typed
+        // an array-returning pipe as an integer the consuming builtin refused (#1501).
+        ExprKind::ExprCall { .. }
+        | ExprKind::DynamicPropertyAccess { .. }
+        | ExprKind::NewDynamic { .. }
+        | ExprKind::Pipe { .. } => PhpType::Mixed,
         // A literal is typed by the context-aware literal typer, the element storage its own
         // lowering builds. The syntactic fallback types a buffer handle, a float local or a packed
         // field read `int`, so a merge temp typed from it stored the literal under an int element
@@ -527,10 +552,19 @@ fn scoped_constant_merge_type(
     }
     if !matches!(receiver, StaticReceiver::Static) {
         if let Some(value) = ctx.scoped_constant_value(&class_name, name) {
-            return merge_arm_type(ctx, &value);
+            return constant_initializer_merge_type(ctx, &value);
         }
     }
     fallback_expr_type(expr)
+}
+
+/// Types a constant's initializer for a merge: an alias or a nested merge as its own expression,
+/// and numeric arithmetic over other constants from the type its storage would take.
+fn constant_initializer_merge_type(ctx: &LoweringContext<'_, '_>, value: &Expr) -> PhpType {
+    if matches!(&value.kind, ExprKind::BinaryOp { .. } | ExprKind::Negate(_)) {
+        return super::assoc_array_literals::constant_initializer_type_for_ir(ctx, value);
+    }
+    merge_arm_type(ctx, value)
 }
 
 /// Returns the expression an assignment expression evaluates to, for type prediction.
@@ -942,6 +976,19 @@ pub(crate) fn emit_bool_literal(
         )
         .expect("const_bool produces a value");
     LoweredValue { value, ir_type: IrType::I64 }
+}
+
+/// Returns the type `++`/`--` yields for a variable of type `operand`, as `lower_inc_dec`
+/// produces it: the post-forms hand back the old value and the pre-forms the stepped one.
+pub(in crate::ir_lower) fn step_result_type(step: &Expr, operand: &PhpType) -> PhpType {
+    let post = matches!(step.kind, ExprKind::PostIncrement(_) | ExprKind::PostDecrement(_));
+    match operand {
+        // A float steps by 1.0 and a bool never changes, whichever form is written.
+        PhpType::Float | PhpType::Bool | PhpType::False => operand.clone(),
+        PhpType::Int | PhpType::Str if post => operand.clone(),
+        // `++PHP_INT_MAX` is a float, `"9"++` an int, and a union or a null keeps its tag.
+        _ => PhpType::Mixed,
+    }
 }
 
 /// Returns a printable static receiver name.

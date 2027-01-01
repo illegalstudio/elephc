@@ -19,7 +19,7 @@ use super::*;
 mod timezone_identifier_table;
 
 const EVAL_TZ_VERSION: &str =
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../elephc-tz/data/version.data"));
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../shared/tz/version.data"));
 const EVAL_DATETIMEZONE_ALL: i64 = 2047;
 const EVAL_DATETIMEZONE_PER_COUNTRY: i64 = 4096;
 const EVAL_DATETIMEZONE_PER_COUNTRY_ERROR: &str = concat!(

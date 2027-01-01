@@ -329,6 +329,8 @@ REGISTRY_AREA_OVERRIDES: Dict[str, Tuple[str, str]] = {
     "ctype_space": ("Type", "Ctype"),
     "ctype_upper": ("Type", "Ctype"),
     "ctype_xdigit": ("Type", "Ctype"),
+    "forward_static_call": ("Array", "Array"),
+    "forward_static_call_array": ("Array", "Array"),
     "get_called_class": ("Class", "Class"),
     "get_class_methods": ("Class", "Class"),
     "get_class_vars": ("Class", "Class"),
@@ -463,7 +465,7 @@ PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
     'crc32': ['string'],
     # ext/curl. The shared contract types every handle as `Mixed` (the catalog has
     # no object vocabulary); the precise class names below are transcribed from the
-    # injected prelude's own PHP declarations in `src/curl_prelude.rs`, which are
+    # injected prelude's own declarations in `src/curl_prelude/build.rs`, which are
     # what compiled code really enforces. Where the prelude deliberately declares
     # `mixed` (`curl_multi_add_handle()`'s `$handle`, every `$value`) it stays mixed.
     'curl_close': ['CurlHandle'],
@@ -547,6 +549,8 @@ PARAM_TYPES: Dict[str, List[Optional[ParamSpec]]] = {
     'fmod': ['float', 'float'],
     'fnmatch': ['string', 'string', 'int'],
     'fopen': ['string', 'string', ('bool', 'use_include_path'), ('mixed', 'context')],
+    'forward_static_call': ['callable'],
+    'forward_static_call_array': ['callable', 'array'],
     'fpassthru': ['resource'],
     'fprintf': ['resource', 'string'],
     'fputcsv': ['resource', 'array', 'string', 'string'],
@@ -997,7 +1001,7 @@ RETURN_TYPE_OVERRIDES: Dict[str, str] = {
     "vsprintf": "string",
     "iterator_apply": "int",
     # The AOT curl prelude returns PHP 8 handle objects and php-src's own unions;
-    # transcribed from `src/curl_prelude.rs`'s declarations. `curl_version()` and
+    # transcribed from `src/curl_prelude/build.rs`'s declarations. `curl_version()` and
     # `curl_multi_info_read()` are deliberately left `mixed`: the prelude declares no
     # return type for either (see the comment above `curl_version()` for why a
     # declared `array|false` would reinterpret the payload), and inventing one here

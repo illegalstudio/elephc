@@ -10,6 +10,8 @@
 //! - Call surfaces that own runtime iteration visit spread-source effects without imposing the
 //!   ordinary direct-call array-only constraint before their authoritative checker runs.
 
+mod callable_properties;
+
 use crate::errors::CompileError;
 use crate::names::php_symbol_key;
 use crate::parser::ast::{BinOp, CallableTarget, Expr, ExprKind};
@@ -343,7 +345,9 @@ impl Checker {
                     // parameter it names, wherever it sits in the call, so
                     // `xml_set_character_data_handler(handler: fn(...) => ..., parser: $p)`
                     // skips the closure at source index 0 too.
-                    let contextual_sig = if contextual_callbacks.is_empty() {
+                    let captures_array_property =
+                        callable_properties::builtin_captures_live_array_property(builtin_name);
+                    let contextual_sig = if contextual_callbacks.is_empty() && !captures_array_property {
                         None
                     } else {
                         crate::types::signatures::builtin_call_sig(builtin_name)
@@ -373,6 +377,11 @@ impl Checker {
                         if contextual_callbacks.contains(&param_idx) {
                             self.infer_contextual_callback_effects(arg, env)?;
                             continue;
+                        }
+                        if captures_array_property && param_idx == 0 {
+                            // Form the reference at this source position, before a later
+                            // by-reference argument can widen or rebind its object variable.
+                            self.promote_array_property_reference_slot(arg, env, true)?;
                         }
                         // A prelude-provided builtin may declare a `mixed &$out` parameter. Give
                         // an undeclared caller variable its canonical boxed cell before the call
@@ -428,7 +437,7 @@ impl Checker {
                         if preg_output_type(preg_capture.as_ref(), arg, idx).is_some()
                             || pcntl_output_type(builtin_name, arg, idx).is_some()
                             || prelude_output_type(builtin_name, arg, idx).is_some()
-                            || similar_text_output_type(builtin_name, arg, idx).is_some()
+                            || scalar_output_type(builtin_name, arg, idx).is_some()
                             || (builtin_name.eq_ignore_ascii_case("openssl_encrypt")
                                 && is_openssl_encrypt_tag_arg(arg, idx))
                         {
@@ -444,7 +453,9 @@ impl Checker {
                         let runtime_iterated_spread = idx > 0
                             && matches!(arg.kind, ExprKind::Spread(_))
                             && matches!(
-                                php_symbol_key(builtin_name).as_str(),
+                                crate::builtins::call_user_func_equivalent(
+                                    &php_symbol_key(builtin_name)
+                                ),
                                 "array_push" | "call_user_func"
                             );
                         if runtime_iterated_spread {
@@ -489,7 +500,7 @@ impl Checker {
                             env.insert(name.clone(), output_ty);
                         }
                     }
-                    if let Some(output_ty) = similar_text_output_type(builtin_name, arg, idx) {
+                    if let Some(output_ty) = scalar_output_type(builtin_name, arg, idx) {
                         if let Some(name) = output_variable(arg) {
                             self.record_local_storage_effect(name, &output_ty);
                             self.definitely_bound_locals.insert(name.clone());
@@ -640,6 +651,8 @@ impl Checker {
                 Ok(ty)
             }
             ExprKind::ClosureCall { var, args } => {
+                let callee = Expr::new(ExprKind::Variable(var.clone()), expr.span);
+                let property_mode = self.callable_property_reference_mode(&callee, env)?;
                 let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
                 let skip_contextual_callback =
                     self.variable_targets_preg_replace_callback(var.as_str());
@@ -650,6 +663,7 @@ impl Checker {
                         self.infer_contextual_callback_effects(arg, env)?;
                         continue;
                     }
+                    self.promote_callable_array_property_argument(property_mode, idx, arg, env)?;
                     if descriptor_args && matches!(arg.kind, ExprKind::Spread(_)) {
                         self.infer_spread_source_assignment_effects(arg, env)?;
                     } else {
@@ -669,6 +683,7 @@ impl Checker {
             }
             ExprKind::ExprCall { callee, args } => {
                 self.infer_type_with_assignment_effects(callee, env)?;
+                let property_mode = self.callable_property_reference_mode(callee, env)?;
                 let expanded_args = crate::types::call_args::expand_static_assoc_spread_args(args);
                 let skip_contextual_callback = self
                     .expr_targets_preg_replace_callback(callee);
@@ -677,6 +692,7 @@ impl Checker {
                         self.infer_contextual_callback_effects(arg, env)?;
                         continue;
                     }
+                    self.promote_callable_array_property_argument(property_mode, idx, arg, env)?;
                     if matches!(arg.kind, ExprKind::Spread(_)) {
                         self.infer_spread_source_assignment_effects(arg, env)?;
                     } else {
@@ -740,14 +756,40 @@ impl Checker {
             },
         };
         if result.is_ok() {
-            let captures = std::mem::take(&mut self.pending_ref_capture_invalidations);
-            for name in captures {
-                self.invalidate_local_flow_narrowing(&name, env);
-            }
-            self.apply_boxed_reference_outputs(expr.span, env);
-            self.record_operation_exception_flow(expr, env);
+            self.finish_assignment_effects(expr, env);
         }
         result
+    }
+
+    /// Applies the effects an operand has on the environment once its value has been produced.
+    fn finish_assignment_effects(&mut self, expr: &Expr, env: &mut TypeEnv) {
+        let captures = std::mem::take(&mut self.pending_ref_capture_invalidations);
+        for name in captures {
+            self.invalidate_local_flow_narrowing(&name, env);
+        }
+        self.apply_boxed_reference_outputs(expr.span, env);
+        self.record_operation_exception_flow(expr, env);
+    }
+
+    /// Infers the array literal `expr` as [`Self::infer_type_with_assignment_effects`] does and
+    /// reports, per item of `items`, whether that item may be `null`.
+    ///
+    /// Each item is judged before the next one runs, because a later item can reassign the local
+    /// an earlier one read: `[$src, ($src = 's')]` holds the old `$src`.
+    pub(crate) fn infer_array_literal_item_nullability(
+        &mut self,
+        expr: &Expr,
+        items: &[Expr],
+        env: &mut TypeEnv,
+    ) -> Result<(PhpType, Vec<bool>), CompileError> {
+        let mut nullable = Vec::with_capacity(items.len());
+        for item in items {
+            let item_ty = self.infer_type_with_assignment_effects(item, env)?;
+            nullable.push(self.stored_value_may_be_null(item, &item_ty, env));
+        }
+        let ty = self.infer_type(expr, env)?;
+        self.finish_assignment_effects(expr, env);
+        Ok((ty, nullable))
     }
 
     /// Returns true for a never-declared bare variable argument.
@@ -1002,17 +1044,20 @@ fn prelude_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpTyp
     outputs.contains(&parameter.as_str()).then_some(PhpType::Mixed)
 }
 
-/// Returns the post-call type of `similar_text()`'s write-only `$percent` output: the
-/// percentage the builtin's lowering assigns, so the variable is a `float` after the call.
-fn similar_text_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
-    if php_symbol_key(builtin) != "similar_text" {
-        return None;
-    }
-    let is_percent = match &arg.kind {
-        ExprKind::NamedArg { name, .. } => php_symbol_key(name) == "percent",
-        _ => index == 2,
+/// Returns the post-call type of a write-only scalar output that a builtin's lowering
+/// assigns: `similar_text()`'s `$percent` is a `float` and `getopt()`'s `$rest_index` an
+/// `int` after the call.
+fn scalar_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
+    let (parameter, position, output) = match php_symbol_key(builtin).as_str() {
+        "similar_text" => ("percent", 2, PhpType::Float),
+        "getopt" => ("rest_index", 2, PhpType::Int),
+        _ => return None,
     };
-    is_percent.then_some(PhpType::Float)
+    let is_output = match &arg.kind {
+        ExprKind::NamedArg { name, .. } => php_symbol_key(name) == parameter,
+        _ => index == position,
+    };
+    is_output.then_some(output)
 }
 
 /// Returns true when one source-order argument is OpenSSL encrypt's by-reference tag.

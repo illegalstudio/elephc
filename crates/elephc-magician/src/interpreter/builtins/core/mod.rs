@@ -15,6 +15,8 @@ use super::super::*;
 mod backtrace_runtime;
 mod call_user_func;
 mod call_user_func_array;
+mod forward_static_call;
+mod forward_static_call_array;
 mod constant;
 mod define;
 mod defined;
@@ -23,6 +25,7 @@ mod debug_print_backtrace;
 mod die;
 mod error_reporting;
 mod exit;
+mod flush;
 mod func_args;
 mod func_get_arg;
 mod func_get_args;
@@ -79,12 +82,15 @@ mod zend_version;
 
 pub(in crate::interpreter) use call_user_func::*;
 pub(in crate::interpreter) use call_user_func_array::*;
+pub(in crate::interpreter) use forward_static_call::*;
+pub(in crate::interpreter) use forward_static_call_array::*;
 pub(in crate::interpreter) use constant::*;
 pub(in crate::interpreter) use define::*;
 pub(in crate::interpreter) use defined::*;
 pub(in crate::interpreter) use runtime_introspection::*;
 pub(in crate::interpreter) use die::*;
 pub(in crate::interpreter) use exit::*;
+pub(in crate::interpreter) use flush::*;
 pub(in crate::interpreter) use func_get_arg::*;
 pub(in crate::interpreter) use func_get_args::*;
 pub(in crate::interpreter) use func_num_args::*;
@@ -116,6 +122,10 @@ pub(in crate::interpreter) fn eval_builtin_core_call(
     match name {
         "call_user_func" => eval_builtin_call_user_func(args, context, scope, values),
         "call_user_func_array" => eval_builtin_call_user_func_array(args, context, scope, values),
+        "forward_static_call" => eval_builtin_forward_static_call(args, context, scope, values),
+        "forward_static_call_array" => {
+            eval_builtin_forward_static_call_array(args, context, scope, values)
+        }
         "constant" => eval_builtin_constant(args, context, scope, values),
         "define" => eval_builtin_define(args, context, scope, values),
         "defined" => eval_builtin_defined(args, context, scope, values),
@@ -130,6 +140,7 @@ pub(in crate::interpreter) fn eval_builtin_core_call(
         }
         "die" => eval_builtin_die(args, context, scope, values),
         "exit" => eval_builtin_exit(args, context, scope, values),
+        "flush" => eval_builtin_flush(args, values),
         "func_get_arg" => eval_builtin_func_get_arg(args, context, scope, values),
         "func_get_args" => eval_builtin_func_get_args(args, context, scope, values),
         "func_num_args" => eval_builtin_func_num_args(args, context, values),
@@ -174,11 +185,12 @@ pub(in crate::interpreter) fn eval_core_values_result(
             context,
             values,
         ),
-        "call_user_func_array" => {
+        "call_user_func_array" | "forward_static_call_array" => {
             let [callback, arg_array] = evaluated_args else {
                 return Err(EvalStatus::RuntimeFatal);
             };
-            eval_call_user_func_array_with_values_from_scope(
+            eval_call_user_func_array_values_as(
+                name,
                 *callback,
                 *arg_array,
                 lexical_scope,
@@ -186,6 +198,13 @@ pub(in crate::interpreter) fn eval_core_values_result(
                 values,
             )
         }
+        "forward_static_call" => eval_call_user_func_values_as(
+            name,
+            evaluated_args.to_vec(),
+            lexical_scope,
+            context,
+            values,
+        ),
         "constant" => eval_constant_result(evaluated_args, context, values),
         "define" => eval_define_result(evaluated_args, context, values),
         "defined" => eval_defined_result(evaluated_args, context, values),
@@ -203,6 +222,7 @@ pub(in crate::interpreter) fn eval_core_values_result(
         "func_get_arg" => {
             eval_func_get_arg_values_result(evaluated_args, context, values)
         }
+        "flush" => eval_flush_values_result(evaluated_args, values),
         "func_get_args" => {
             eval_func_get_args_values_result(evaluated_args, context, values)
         }

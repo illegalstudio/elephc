@@ -10,17 +10,9 @@
 //! - Uses the production CLI and resolver, and removes the fixture even after assertion failures.
 
 use crate::support::*;
-use std::path::PathBuf;
 
 /// Owns the Composer fixture until compilation and execution assertions finish.
-struct WeakMapAutoloadProject(PathBuf);
-
-impl Drop for WeakMapAutoloadProject {
-    /// Removes only this test's project on success and unwinding.
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+struct WeakMapAutoloadProject(crate::support::TestDir);
 
 /// Composer-only `WeakMap` / `WeakReference` types and constructions keep their prelude classes.
 #[test]

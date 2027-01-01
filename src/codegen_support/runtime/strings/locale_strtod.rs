@@ -45,7 +45,7 @@ pub fn emit_locale_strtod(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #0]");                                    // keep the caller's numeric spelling
     emitter.instruction("str x1, [sp, #8]");                                    // keep the caller's end-pointer slot
     abi::emit_load_symbol_to_reg(emitter, "x9", "_elephc_c_locale", 0);
-    emitter.instruction("cbnz x9, __rt_locale_strtod_have_locale");            // reuse the process-wide C locale once it exists
+    emitter.instruction("cbnz x9, __rt_locale_strtod_have_locale");             // reuse the process-wide C locale once it exists
     abi::emit_load_int_immediate(emitter, "x0", numeric_mask(emitter.target.platform));
     abi::emit_symbol_address(emitter, "x1", "_elephc_c_locale_name");
     abi::emit_load_int_immediate(emitter, "x2", 0);
@@ -53,12 +53,12 @@ pub fn emit_locale_strtod(emitter: &mut Emitter) {
     abi::emit_store_reg_to_symbol(emitter, "x0", "_elephc_c_locale", 0);
     emitter.instruction("mov x9, x0");                                          // publish the new handle to the parse path
     emitter.label("__rt_locale_strtod_have_locale");
-    emitter.instruction("cbz x9, __rt_locale_strtod_fallback");                // defensive: parse with the process locale if allocation failed
+    emitter.instruction("cbz x9, __rt_locale_strtod_fallback");                 // defensive: parse with the process locale if allocation failed
     emitter.instruction("ldr x0, [sp, #0]");                                    // restore the numeric spelling
     emitter.instruction("ldr x1, [sp, #8]");                                    // restore the caller's end-pointer slot
     emitter.instruction("mov x2, x9");                                          // pass the C locale to strtod_l
     emitter.bl_c("strtod_l");                                                   // parse without consulting LC_NUMERIC
-    emitter.instruction("b __rt_locale_strtod_done");                          // return the parsed value and libc's end pointer
+    emitter.instruction("b __rt_locale_strtod_done");                           // return the parsed value and libc's end pointer
     emitter.label("__rt_locale_strtod_fallback");
     emitter.instruction("ldr x0, [sp, #0]");                                    // restore the numeric spelling
     emitter.instruction("ldr x1, [sp, #8]");                                    // restore the caller's end-pointer slot
@@ -93,7 +93,7 @@ fn emit_locale_strtod_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // keep the caller's end-pointer slot
     abi::emit_load_symbol_to_reg(emitter, "r9", "_elephc_c_locale", 0);
     emitter.instruction("test r9, r9");                                         // has the process-wide C locale been created?
-    emitter.instruction("jnz __rt_locale_strtod_have_locale_x");               // reuse it for every later conversion
+    emitter.instruction("jnz __rt_locale_strtod_have_locale_x");                // reuse it for every later conversion
     abi::emit_load_int_immediate(emitter, "rdi", numeric_mask(emitter.target.platform));
     abi::emit_symbol_address(emitter, "rsi", "_elephc_c_locale_name");
     abi::emit_load_int_immediate(emitter, "rdx", 0);
@@ -102,12 +102,12 @@ fn emit_locale_strtod_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, rax");                                         // publish the new handle to the parse path
     emitter.label("__rt_locale_strtod_have_locale_x");
     emitter.instruction("test r9, r9");                                         // did locale creation succeed?
-    emitter.instruction("jz __rt_locale_strtod_fallback_x");                   // defensive fallback for an allocation failure
+    emitter.instruction("jz __rt_locale_strtod_fallback_x");                    // defensive fallback for an allocation failure
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the numeric spelling
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // restore the caller's end-pointer slot
     emitter.instruction("mov rdx, r9");                                         // pass the C locale to strtod_l
     emitter.bl_c("strtod_l");                                                   // parse without consulting LC_NUMERIC
-    emitter.instruction("jmp __rt_locale_strtod_done_x");                      // return the parsed value and libc's end pointer
+    emitter.instruction("jmp __rt_locale_strtod_done_x");                       // return the parsed value and libc's end pointer
     emitter.label("__rt_locale_strtod_fallback_x");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // restore the numeric spelling
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // restore the caller's end-pointer slot
@@ -144,17 +144,17 @@ pub fn emit_normalize_decimal_point(emitter: &mut Emitter) {
     emitter.instruction("ldr x9, [x0]");                                        // lconv.decimal_point
     emitter.instruction("ldrb w10, [x9]");                                      // first separator byte
     emitter.instruction("cmp w10, #46");                                        // already PHP's '.'?
-    emitter.instruction("b.eq __rt_normalize_decimal_point_done");             // yes: nothing to rewrite
+    emitter.instruction("b.eq __rt_normalize_decimal_point_done");              // yes: nothing to rewrite
     emitter.instruction("ldrb w11, [x9, #1]");                                  // is the separator multi-byte?
-    emitter.instruction("cbnz w11, __rt_normalize_decimal_point_done");        // yes: no room to expand it in place
+    emitter.instruction("cbnz w11, __rt_normalize_decimal_point_done");         // yes: no room to expand it in place
     emitter.instruction("ldr x12, [sp, #0]");                                   // scan the spelling for the locale separator
     emitter.label("__rt_normalize_decimal_point_scan");
     emitter.instruction("ldrb w11, [x12]");                                     // next spelling byte
-    emitter.instruction("cbz w11, __rt_normalize_decimal_point_done");         // end of the spelling
+    emitter.instruction("cbz w11, __rt_normalize_decimal_point_done");          // end of the spelling
     emitter.instruction("cmp w11, w10");                                        // is this the locale decimal separator?
-    emitter.instruction("b.eq __rt_normalize_decimal_point_replace");          // yes: substitute PHP's '.'
+    emitter.instruction("b.eq __rt_normalize_decimal_point_replace");           // yes: substitute PHP's '.'
     emitter.instruction("add x12, x12, #1");                                    // advance to the next byte
-    emitter.instruction("b __rt_normalize_decimal_point_scan");                // keep scanning
+    emitter.instruction("b __rt_normalize_decimal_point_scan");                 // keep scanning
     emitter.label("__rt_normalize_decimal_point_replace");
     emitter.instruction("mov w11, #46");                                        // ASCII '.'
     emitter.instruction("strb w11, [x12]");                                     // write PHP's decimal point in place
@@ -173,22 +173,22 @@ fn emit_normalize_decimal_point_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable helper frame
     emitter.instruction("sub rsp, 16");                                         // reserve a slot for the spelling pointer
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // keep the writable spelling
-    emitter.instruction("call localeconv");                                    // inspect the process decimal separator
+    emitter.instruction("call localeconv");                                     // inspect the process decimal separator
     emitter.instruction("mov r9, QWORD PTR [rax]");                             // lconv.decimal_point
     emitter.instruction("movzx r10d, BYTE PTR [r9]");                           // first separator byte
     emitter.instruction("cmp r10b, 46");                                        // already PHP's '.'?
-    emitter.instruction("je __rt_normalize_decimal_point_done_x");             // yes: nothing to rewrite
+    emitter.instruction("je __rt_normalize_decimal_point_done_x");              // yes: nothing to rewrite
     emitter.instruction("cmp BYTE PTR [r9 + 1], 0");                            // is the separator multi-byte?
-    emitter.instruction("jne __rt_normalize_decimal_point_done_x");            // yes: no room to expand it in place
+    emitter.instruction("jne __rt_normalize_decimal_point_done_x");             // yes: no room to expand it in place
     emitter.instruction("mov r11, QWORD PTR [rbp - 8]");                        // scan the spelling for the locale separator
     emitter.label("__rt_normalize_decimal_point_scan_x");
     emitter.instruction("movzx eax, BYTE PTR [r11]");                           // next spelling byte
     emitter.instruction("test al, al");                                         // end of the spelling?
-    emitter.instruction("je __rt_normalize_decimal_point_done_x");             // yes: done
+    emitter.instruction("je __rt_normalize_decimal_point_done_x");              // yes: done
     emitter.instruction("cmp al, r10b");                                        // is this the locale decimal separator?
-    emitter.instruction("je __rt_normalize_decimal_point_replace_x");          // yes: substitute PHP's '.'
+    emitter.instruction("je __rt_normalize_decimal_point_replace_x");           // yes: substitute PHP's '.'
     emitter.instruction("inc r11");                                             // advance to the next byte
-    emitter.instruction("jmp __rt_normalize_decimal_point_scan_x");            // keep scanning
+    emitter.instruction("jmp __rt_normalize_decimal_point_scan_x");             // keep scanning
     emitter.label("__rt_normalize_decimal_point_replace_x");
     emitter.instruction("mov BYTE PTR [r11], 46");                              // write PHP's decimal point in place
     emitter.label("__rt_normalize_decimal_point_done_x");

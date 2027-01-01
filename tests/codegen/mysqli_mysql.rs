@@ -3325,7 +3325,6 @@ run($db);
         ],
         "capture: {capture}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A buffered result does not keep its mysqli object alive: unsetting the link closes the

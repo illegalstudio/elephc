@@ -110,7 +110,10 @@ fn inject_on_compiler_stack(mut program: Program, targets: &[String]) -> Result<
     wrapped |= note_web_catches(&mut program);
     for (target, found) in targets.iter().zip(&search.found) {
         if !found {
-            eprintln!("warning: --apm-transaction {target}: {}", search.not_found(target));
+            crate::errors::sink::emit_line(
+                crate::errors::sink::LineSeverity::Warning,
+                format!("warning: --apm-transaction {target}: {}", search.not_found(target)),
+            );
         }
     }
     if !wrapped {
@@ -582,6 +585,7 @@ mod tests {
         assert!(!calls(&inject(resolved(untouched), &[], true).expect("no error")).contains("elephc_probe_note_error"));
     }
 
+    /// Accepts function and `Class::method` transaction targets and rejects malformed ones.
     #[test]
     fn transaction_targets_are_validated() {
         for good in ["App\\Jobs\\Import::run", "\\App\\Foo::handle", "process_batch", "Ns\\process"] {

@@ -413,20 +413,17 @@ pub fn inject_preload_require(
     web: bool,
     overrides: &[(String, String)],
     filename: &str,
-) -> Program {
+) -> Result<Program, crate::errors::CompileError> {
     // The manifest is not consulted: only `in_manifest` depends on it, and that flag exists for a
     // warning this injection makes unreachable. Passing an empty one keeps the resolution, the
     // cache gate and the unresolvable arm exactly as `preload_verdict` documents them.
     let verdict = preload_verdict(php_version, web, overrides, &[]);
     if let Some(message) = verdict.compile_error() {
-        crate::errors::report(
-            &crate::errors::CompileError::new(Span::new(0, 0), &message)
-                .with_file(filename.to_string()),
-        );
-        std::process::exit(1);
+        return Err(crate::errors::CompileError::new(Span::new(0, 0), &message)
+            .with_file(filename.to_string()));
     }
     let PreloadVerdict::Preloading { resolved, .. } = verdict else {
-        return program;
+        return Ok(program);
     };
     // Preloading the ENTRY file is a no-op, not a self-include. Reference PHP compiles the file
     // once during the preload pass and the request then finds its declarations already in the
@@ -435,7 +432,7 @@ pub fn inject_preload_require(
     // (`Duplicate function declaration: …`). The statistics still report it, through the manifest
     // it is the first member of.
     if canonical_entry_path(filename).is_some_and(|entry| entry == resolved) {
-        return program;
+        return Ok(program);
     }
     // `once` and `required` both set: reference preloads a file exactly once and a preload path
     // that stops resolving is fatal, which is `require_once`, not `include`.
@@ -449,5 +446,5 @@ pub fn inject_preload_require(
         Span::new(0, 0),
     ));
     with_preload.extend(program);
-    with_preload
+    Ok(with_preload)
 }

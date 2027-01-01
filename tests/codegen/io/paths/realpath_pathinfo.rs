@@ -13,7 +13,7 @@ use super::*;
 /// Creates a temp file with `file_put_contents`, then resolves it with `realpath()`.
 #[test]
 fn test_realpath_existing_file() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("anchor.txt", "");
 $resolved = realpath("anchor.txt");
@@ -21,14 +21,13 @@ echo $resolved !== false ? "ok" : "empty";
 "#,
     );
     assert_eq!(out, "ok");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `realpath()` normalizes `.` and `..` segments, producing the same result as direct resolution.
 /// Fixture: `anchor.txt` vs `./anchor.txt` → both resolve to the same canonical path.
 #[test]
 fn test_realpath_strips_redundant_segments() {
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("anchor.txt", "");
 $resolved = realpath("./anchor.txt");
@@ -37,7 +36,6 @@ echo $resolved === $direct ? "match" : "differ";
 "#,
     );
     assert_eq!(out, "match");
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `realpath()` returns `false` when the path does not exist.
@@ -78,7 +76,7 @@ fn test_realpath_direct_echo_does_not_crash() {
     // result as a Mixed cell, so directly echoing the value crashed because
     // the codegen pipeline expects boxed values for union-typed expressions.
     // This test verifies that the success path can be echoed directly.
-    let (out, dir) = compile_and_run_in_dir(
+    let (out, _dir) = compile_and_run_in_dir(
         r#"<?php
 file_put_contents("anchor.txt", "");
 $resolved = realpath("anchor.txt");
@@ -91,7 +89,6 @@ if ($resolved !== false) {
     );
     assert!(out.starts_with("ok|"), "got: {}", out);
     assert!(out.ends_with("anchor.txt"), "got: {}", out);
-    let _ = fs::remove_dir_all(&dir);
 }
 
 /// Verifies `pathinfo()` with PATHINFO_DIRNAME returns the directory portion.

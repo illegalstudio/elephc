@@ -36,7 +36,7 @@ pub(crate) fn finish_submission(
         }
         // In particular, PCNTL escape rejection cannot safely write the scope back to AOT.
         EvalStatus::Ok | EvalStatus::UncaughtThrowable | EvalStatus::AbiMismatch
-        | EvalStatus::EscapingPcntlCallable => return Err(status),
+        | EvalStatus::EscapingPcntlCallable | EvalStatus::Exit => return Err(status),
     };
     if let Some(error) = context.take_pending_throw() {
         return Ok(EvalOutcome::Throwable(error));
