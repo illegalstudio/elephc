@@ -101,6 +101,25 @@ pub(super) fn lower_strict_eq(
             return store_if_result(ctx, inst);
         }
     }
+    // A container (array, object, iterable) holds PHP null as a zero pointer or the in-band
+    // null sentinel: an untyped property whose default is `null` keeps the container slot of
+    // the values later stored in it. Answering a constant `false` here made the lazy-init
+    // idiom `if (self::$n === null) { self::$n = [...]; }` skip its initializer and hand the
+    // null slot on as a container (issue #1933).
+    for (container, container_ty, other_ty) in [(lhs, &lhs_ty, &rhs_ty), (rhs, &rhs_ty, &lhs_ty)] {
+        if matches!(other_ty, PhpType::Void | PhpType::Never)
+            && matches!(
+                container_ty,
+                PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Iterable | PhpType::Object(_)
+            )
+        {
+            super::predicates::emit_is_null_result(ctx, container)?;
+            if !is_equal {
+                super::builtins::emit_int_result_zero_bool(ctx);
+            }
+            return store_if_result(ctx, inst);
+        }
+    }
     // A `?ptr<T>` against any other value (but a packed record address) compares as the PHP
     // value it boxes to, null for address 0 and the integer address otherwise: a live pointer
     // is `=== (int)$p`, and a null one is not a plain `ptr_null()`, whose 0 is no PHP null.

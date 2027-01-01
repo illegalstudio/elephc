@@ -73,6 +73,8 @@ pub(super) fn stabilize_loop_storage(
         // Integer arithmetic the body check converts to a declared `array<int>` element.
         integer_appends: super::super::integer_locals::loop_integer_appends(checker, body, update, &snapshot),
     };
+    // A declared local converts each store to its declared kind, like a parameter.
+    let declared_locals: HashSet<String> = checker.typed_local_names.keys().cloned().collect();
     let entry_storage = checker.guarded_union_types.clone();
     let entry_origins = checker.narrowed_local_origins.clone();
     let entry_captures = checker.by_ref_captured_locals.clone();
@@ -136,7 +138,7 @@ pub(super) fn stabilize_loop_storage(
         is_a: &object_is_a, common: &object_common,
     };
     let analysis = super::super::loop_storage::analyze_loop_storage(body, update, condition,
-        &snapshot, packed_counter, &tagged_integer_locals, &promotable_candidates,
+        &snapshot, packed_counter, &tagged_integer_locals, &declared_locals, &promotable_candidates,
         &element_storage, &mut infer, objects);
     let mut incoming = Vec::new();
     for name in &backedges.references {
@@ -229,12 +231,32 @@ pub(super) fn stabilize_loop_storage(
         }
     }
     let mut contracts = analysis.contracts;
+    // A store of another kind only reaches the next iteration through a continuing path; one
+    // followed by `break` or `return` is read after the loop by the ordinary exit join.
+    let continuing: HashSet<&str> = backedges.values.iter().map(|(name, _)| *name).collect();
+    contracts.retain(|(name, _)| {
+        !analysis.widened.contains(name) || continuing.contains(name.as_str())
+    });
+    // A reference-bound local (captured `use (&$t)` or bound with `=&`) lives in a reference
+    // cell the loop-entry box cannot retype, so it keeps the handling it had before the
+    // widening contracts.
+    contracts.retain(|(name, contract)| {
+        let raw_scalar_entry = snapshot.get(name).is_some_and(|entry| {
+            matches!(entry.codegen_repr(), PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str)
+        });
+        !(raw_scalar_entry
+            && contract.codegen_repr() == PhpType::Mixed
+            && !tagged_integer_locals.contains(name)
+            && (checker.by_ref_captured_locals.contains(name)
+                || evidence.references.iter().any(|reference| reference == name)
+                || backedges.references.iter().any(|reference| reference == name)))
+    });
     // The scalar slot cannot hold that `null`, so the loop head boxes the local, as it does for
     // one that enters holding `null`. A local narrowed from nullable storage already has room for it.
     nullable_scalars.retain(|name| !narrowed.contains(name)
         && checker.local_flow_read_is_stable(name)
         && !checker.typed_local_names.contains_key(name)
-        && contracts.iter().all(|(contract, _)| contract != name));
+        && contracts.iter().all(|(contract, ty)| contract != name || ty.is_int_float_union()));
     if checker.strict_locals {
         for name in &nullable_scalars {
             if let Some(scalar) = snapshot.get(name) {
@@ -242,6 +264,8 @@ pub(super) fn stabilize_loop_storage(
             }
         }
     }
+    // An `int|float` contract has no room for that `null` either.
+    contracts.retain(|(name, _)| !nullable_scalars.contains(name));
     contracts.extend(nullable_scalars.into_iter().map(|name| (name, PhpType::Mixed)));
     // An update-only binding can be read by a later iteration before this source position.
     // Preserve the existing for-header visibility without applying its writes out of order.
