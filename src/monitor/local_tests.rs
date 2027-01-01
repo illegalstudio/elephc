@@ -71,6 +71,37 @@ fn live_finished_child_reports_short_window_without_failure() {
     assert!(stderr.contains("program finished before the first window"), "{stderr}");
 }
 
+/// A program that closes its channel shortly before it can be reaped has finished; reporting a
+/// lost channel would leave the view failed over an ordinary exit.
+#[test]
+fn live_child_still_exiting_is_not_a_lost_channel() {
+    let output = outcome("exiting");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(!stderr.contains("lost the channel"), "{stderr}");
+    assert!(stderr.contains("program finished before the first window"), "{stderr}");
+}
+
+/// A target killed but not reaped yet is given the grace to become a zombie or disappear, and
+/// one that keeps running is still reported as running.
+#[test]
+fn a_target_is_only_finished_once_it_has_exited() {
+    let grace = std::time::Duration::from_secs(5);
+    let mut ending = process::Command::new("sh").args(["-c", "exec sleep 0.2"]).spawn().unwrap();
+    let pid = ending.id();
+    assert!(!target_has_exited(pid), "the target must still be running at the first look");
+    let reaper = std::thread::spawn(move || ending.wait().unwrap());
+    assert!(settles_within(grace, || target_has_exited(pid)));
+    reaper.join().unwrap();
+
+    let mut running = process::Command::new("sleep").arg("30").spawn().unwrap();
+    let pid = running.id();
+    let exited = settles_within(std::time::Duration::from_millis(50), || target_has_exited(pid));
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert!(!exited, "a running target must not be reported as finished");
+}
+
 /// Subprocess entry point; exits with the actual live outcome after fixture cleanup.
 #[test]
 fn live_outcome_child() {
@@ -130,7 +161,13 @@ fn live_outcome_child() {
         std::process::exit(result.code);
     }
     let mut child = process::Command::new("sh")
-        .args(["-c", if mode == "finished" { "exit 0" } else { "exec sleep 30" }])
+        .args(["-c", match mode.as_str() {
+            "finished" => "exit 0",
+            // Ends just after the two seconds `run_live` waits for an activation, so the
+            // view finds the closed channel while the program is still there.
+            "exiting" => "exec sleep 2.1",
+            _ => "exec sleep 30",
+        }])
         .spawn().unwrap();
     let mut channel = open_polled_control_channel().unwrap();
     // SAFETY: close the owned peer before asking, then prevent a double close.
