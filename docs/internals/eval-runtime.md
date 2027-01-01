@@ -202,6 +202,15 @@ the box before raising a catchable `Error`. A non-object raises
 is shared by statement-form and expression-form throws. A runnable program is
 `examples/eval-throw/`.
 
+Fragments call the final accessors (`getMessage()`, `getCode()`, `getFile()`,
+`getLine()`, `getTrace()`, `getTraceAsString()`, `getPrevious()`) through the
+generated instance-method bridge. They have no compiled body, so
+`src/codegen/eval_method_helpers/throwable_dispatch.rs` routes every class that
+inherits them from `Exception` or `Error`, builtin or program-declared, to shared
+accessor bodies. An accessor another class implements keeps its compiled method:
+`PDOException::getCode()` and `__toString()` overrides. Eval classes that extend a
+compiled exception reach the same bodies through their native parent.
+
 `src/ir_lower/program.rs` repeats the final bridge-requirement check against the
 completed EIR module. This accounts for actual local-slot types and supported
 static function/method targets before setting `RuntimeFeatures::eval_bridge`.

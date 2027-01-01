@@ -157,6 +157,7 @@ use output_values::*;
 use reference_arguments::*;
 use runtime_wrappers::*;
 use static_method_calls::*;
+pub(super) use throwable_methods::emit_throwable_empty_trace_array;
 use throwable_methods::*;
 
 pub(super) use array_access_runtime::lower_runtime_object_method_call;

@@ -151,7 +151,7 @@ pub(super) fn lower_throwable_standard_method_loaded(
         "getfile" => lower_throwable_get_file(ctx, object_reg),
         "gettraceasstring" => lower_throwable_get_trace_as_string(ctx, object_reg),
         "getline" => lower_throwable_get_line(ctx, object_reg),
-        "gettrace" => lower_throwable_empty_trace_array(ctx),
+        "gettrace" => Ok(emit_throwable_empty_trace_array(ctx.emitter)),
         "getprevious" => lower_throwable_get_previous(ctx, object_reg, inst),
         _ => Err(CodegenIrError::unsupported(format!(
             "Throwable intrinsic method {}",
@@ -222,24 +222,27 @@ pub(super) fn lower_throwable_get_line(ctx: &mut FunctionContext<'_>, object_reg
 }
 
 /// Materializes the synthetic empty indexed array used by `Throwable::getTrace()`.
-pub(super) fn lower_throwable_empty_trace_array(ctx: &mut FunctionContext<'_>) -> Result<PhpType> {
-    match ctx.emitter.target.arch {
+///
+/// Shared by native calls and the eval method bridge. The caller owns the array left in the
+/// integer result register; the returned type describes it.
+pub(in crate::codegen) fn emit_throwable_empty_trace_array(emitter: &mut crate::codegen::emit::Emitter) -> PhpType {
+    match emitter.target.arch {
         Arch::AArch64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "x0", 4);
-            abi::emit_load_int_immediate(ctx.emitter, "x1", 8);
+            abi::emit_load_int_immediate(emitter, "x0", 4);
+            abi::emit_load_int_immediate(emitter, "x1", 8);
         }
         Arch::X86_64 => {
-            abi::emit_load_int_immediate(ctx.emitter, "rdi", 4);
-            abi::emit_load_int_immediate(ctx.emitter, "rsi", 8);
+            abi::emit_load_int_immediate(emitter, "rdi", 4);
+            abi::emit_load_int_immediate(emitter, "rsi", 8);
         }
     }
-    abi::emit_call_label(ctx.emitter, "__rt_array_new");
+    abi::emit_call_label(emitter, "__rt_array_new");
     crate::codegen::emit_array_value_type_stamp(
-        ctx.emitter,
-        abi::int_result_reg(ctx.emitter),
+        emitter,
+        abi::int_result_reg(emitter),
         &PhpType::Mixed,
     );
-    Ok(PhpType::Array(Box::new(PhpType::Mixed)))
+    PhpType::Array(Box::new(PhpType::Mixed))
 }
 
 /// Reads `Throwable::getPrevious()` through runtime layout metadata, retaining a non-null previous.
