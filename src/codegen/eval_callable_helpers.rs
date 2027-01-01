@@ -704,6 +704,7 @@ fn eval_static_method_callable_cases(
                     );
                 RuntimeStaticMethodCallableCase {
                     class_name,
+                    class_id,
                     method_name,
                     case: RuntimeCallableCase {
                         label: entry_label,
@@ -1791,18 +1792,30 @@ fn emit_branch_if_static_callable_array_case_mismatch(
     case: &RuntimeStaticMethodCallableCase,
     next_label: &str,
 ) {
-    emit_branch_if_stack_tag_mismatch(
-        emitter,
-        MIXED_RECEIVER_TAG_OFFSET,
-        MIXED_TAG_STRING,
-        next_label,
-    );
+    let check_object_label = format!("{}_recv_object", next_label);
+    let check_method_label = format!("{}_recv_ok", next_label);
+
     emit_branch_if_stack_tag_mismatch(
         emitter,
         MIXED_METHOD_TAG_OFFSET,
         MIXED_TAG_STRING,
         next_label,
     );
+
+    match emitter.target.arch {
+        crate::codegen::platform::Arch::AArch64 => {
+            abi::emit_load_temporary_stack_slot(emitter, "x9", MIXED_RECEIVER_TAG_OFFSET);
+            abi::emit_load_int_immediate(emitter, "x10", MIXED_TAG_STRING as i64);
+            emitter.instruction("cmp x9, x10");
+            emitter.instruction(&format!("b.ne {}", check_object_label));
+        }
+        crate::codegen::platform::Arch::X86_64 => {
+            abi::emit_load_temporary_stack_slot(emitter, "r10", MIXED_RECEIVER_TAG_OFFSET);
+            abi::emit_load_int_immediate(emitter, "r11", MIXED_TAG_STRING as i64);
+            emitter.instruction("cmp r10, r11");
+            emitter.instruction(&format!("jne {}", check_object_label));
+        }
+    }
     emit_branch_if_static_class_string_mismatch(
         emitter,
         data,
@@ -1811,6 +1824,23 @@ fn emit_branch_if_static_callable_array_case_mismatch(
         &case.class_name,
         next_label,
     );
+    abi::emit_jump(emitter, &check_method_label);
+
+    emitter.label(&check_object_label);
+    emit_branch_if_stack_tag_mismatch(
+        emitter,
+        MIXED_RECEIVER_TAG_OFFSET,
+        MIXED_TAG_OBJECT,
+        next_label,
+    );
+    emit_branch_if_receiver_class_id_mismatch(
+        emitter,
+        case.class_id,
+        MIXED_RECEIVER_PAYLOAD_OFFSET,
+        next_label,
+    );
+
+    emitter.label(&check_method_label);
     emit_branch_if_stack_string_mismatch(
         emitter,
         data,

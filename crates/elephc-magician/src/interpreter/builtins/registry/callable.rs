@@ -469,13 +469,43 @@ fn eval_array_callable_with_receiver_owner(
                         (Some(native_class), Some(bridge_scope), Some(called_class))
                     })
                     .unwrap_or((None, None, None));
-                Ok(EvaluatedCallable::ObjectMethod {
-                    object: receiver,
-                    method,
-                    called_class,
-                    native_class,
-                    bridge_scope,
-                })
+                let object_class = {
+                    let name = values.object_class_name(receiver)?;
+                    let bytes = values.string_bytes(name);
+                    values.release(name)?;
+                    String::from_utf8(bytes?).map_err(|_| EvalStatus::RuntimeFatal)?
+                };
+                if called_class.is_none()
+                    && eval_special_class_array_static_method_exists(&object_class, &method, context, values)?
+                {
+                    let called_class = context
+                        .eval_static_callable_called_class(callback, &object_class, &method)
+                        .map(str::to_string)
+                        .or(Some(object_class.clone()));
+                    let native_dispatch = context
+                        .eval_static_callable_native_dispatch(callback, &object_class, &method)
+                        .map(|(native_class, bridge_scope)| {
+                            (native_class.to_string(), bridge_scope.to_string())
+                        });
+                    let (native_class, bridge_scope) = native_dispatch
+                        .map(|(native_class, bridge_scope)| (Some(native_class), Some(bridge_scope)))
+                        .unwrap_or((None, None));
+                    Ok(EvaluatedCallable::StaticMethod {
+                        class_name: object_class,
+                        method,
+                        called_class,
+                        native_class,
+                        bridge_scope,
+                    })
+                } else {
+                    Ok(EvaluatedCallable::ObjectMethod {
+                        object: receiver,
+                        method,
+                        called_class: called_class.or(Some(object_class)),
+                        native_class,
+                        bridge_scope,
+                    })
+                }
             }
             EVAL_TAG_STRING => {
                 let class_name = String::from_utf8(values.string_bytes(receiver)?)
