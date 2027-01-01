@@ -132,8 +132,10 @@ pub(super) fn stabilize_loop_storage(
             _ => None,
         }
     };
+    let raw_int_elements = super::super::loop_storage::raw_int_static_elements(
+        body, update, &evidence.values, &snapshot, &shared.borrow().static_local_names);
     let objects = super::super::loop_storage::ObjectRelations {
-        is_a: &object_is_a, common: &object_common,
+        is_a: &object_is_a, common: &object_common, raw_int_elements: &raw_int_elements,
     };
     let analysis = super::super::loop_storage::analyze_loop_storage(body, update, condition,
         &snapshot, packed_counter, &tagged_integer_locals, &promotable_candidates,

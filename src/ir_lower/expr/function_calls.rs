@@ -786,6 +786,15 @@ fn emit_builtin_call_value_with_target(
                     crate::builtins::semantics::BuiltinResultOwnership::Aliases(indexes) => {
                         ReturnArgAlias::Parameters(indexes.iter().copied().collect())
                     }
+                    // A result can't be part of an argument the builtin reads as a number, such as
+                    // the offset of `substr()`: a box holding one is retired after the call.
+                    crate::builtins::semantics::BuiltinResultOwnership::MayAliasArguments
+                        if operands.len() <= def.spec.params.len() =>
+                    {
+                        ReturnArgAlias::Parameters(def.spec.params.iter().enumerate()
+                            .filter(|(_, param)| !is_number_parameter(&param.ty))
+                            .map(|(index, _)| index).collect())
+                    }
                     crate::builtins::semantics::BuiltinResultOwnership::Borrowed
                     | crate::builtins::semantics::BuiltinResultOwnership::MayAliasArguments => {
                         ReturnArgAlias::Unknown
@@ -1188,4 +1197,16 @@ pub(super) fn resolve_registry_builtin_result_type(
         crate::builtins::semantics::BuiltinResultType::Shared(resolve) => resolve(&input),
     };
     Some(normalize_value_php_type(resolved))
+}
+
+/// Returns whether a builtin parameter takes only `int`, `float`, `bool` and `null` values.
+fn is_number_parameter(ty: &elephc_builtin_contract::TypeSpec) -> bool {
+    use elephc_builtin_contract::TypeSpec;
+    match ty {
+        TypeSpec::Int | TypeSpec::Float | TypeSpec::Bool | TypeSpec::True | TypeSpec::False
+        | TypeSpec::Null => true,
+        TypeSpec::Nullable(inner) => is_number_parameter(inner),
+        TypeSpec::Union(members) => members.iter().all(is_number_parameter),
+        _ => false,
+    }
 }
