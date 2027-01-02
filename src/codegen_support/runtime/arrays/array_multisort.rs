@@ -538,7 +538,7 @@ fn emit_ms_comparators_aarch64(emitter: &mut Emitter) {
         emitter.instruction(&format!("b.eq __rt_ms_num_{stem}_zero"));              // equal doubles compare equal
         emitter.instruction(&format!("b.vs __rt_ms_num_{stem}_pos"));               // a NaN involved compares greater, per ZEND_THREEWAY_COMPARE
         emitter.instruction(&format!("b.mi __rt_ms_num_{stem}_neg"));               // an ordered smaller left double sorts first
-        emitter.instruction("mov x0, #1");                                          // an ordered larger left double sorts last
+        emitter.instruction(if flip { "mov x0, #-1" } else { "mov x0, #1" });       // descending negates the result
         emitter.instruction(&format!("b __rt_ms_num_{stem}_done"));                 // share the epilogue
         emitter.label(&format!("__rt_ms_num_{stem}_zero"));
         emitter.instruction("mov x0, #0");                                          // equal keys compare equal
@@ -814,7 +814,7 @@ fn emit_ms_comparators_x86_64(emitter: &mut Emitter) {
         emitter.instruction(&format!("je __rt_ms_num_{stem}_zero"));                // equal doubles compare equal
         emitter.instruction(&format!("jp __rt_ms_num_{stem}_pos"));                 // a NaN involved compares greater, per ZEND_THREEWAY_COMPARE
         emitter.instruction(&format!("jb __rt_ms_num_{stem}_neg"));                 // an ordered smaller left double sorts first
-        emitter.instruction("mov rax, 1");                                          // an ordered larger left double sorts last
+        emitter.instruction(if flip { "mov rax, -1" } else { "mov rax, 1" });       // descending negates the result
         emitter.instruction(&format!("jmp __rt_ms_num_{stem}_done"));               // share the epilogue
         emitter.label(&format!("__rt_ms_num_{stem}_zero"));
         emitter.instruction("xor eax, eax");                                        // equal keys compare equal

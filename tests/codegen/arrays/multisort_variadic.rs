@@ -355,3 +355,40 @@ f($x, 4);"#,
         );
     }
 }
+
+/// Regression: SORT_DESC + SORT_NUMERIC on a boxed/mixed array must invert the numeric
+/// comparator's greater-than result. Before the fix, the GT fallthrough in
+/// `__rt_ms_cmp_boxed_numeric_desc` returned +1 (the ascending result) instead of -1, so
+/// descending numeric sorts on boxed arrays produced the wrong order. php-src negates the
+/// full three-way result for descending comparators; the GT case must be negated too.
+#[test]
+fn test_multisort_variadic_desc_numeric_inverts_gt_on_boxed_mixed_arrays() {
+    let out = compile_and_run(
+        r#"<?php
+function descNumeric(array &$a): void { array_multisort($a, SORT_DESC, SORT_NUMERIC); }
+function ascNumeric(array &$a): void { array_multisort($a, SORT_ASC, SORT_NUMERIC); }
+function descNumericThenAscString(array &$a, array &$b): void {
+    array_multisort($a, SORT_DESC, SORT_NUMERIC, $b, SORT_ASC, SORT_STRING);
+}
+// The original bug repro: [2, 3, "a", 1.5] descending numeric.
+// "a" casts to 0.0, so PHP orders by double value descending: 3, 2, 1.5, "a".
+$a = [2, 3, "a", 1.5];
+descNumeric($a);
+echo implode(",", $a), "\n";
+// Ascending must be unaffected by the descending fix.
+$a = [2, 3, "a", 1.5];
+ascNumeric($a);
+echo implode(",", $a), "\n";
+// Multi-array lockstep: the first array sorts DESC NUMERIC, the second follows in lockstep
+// with its own ASC STRING order breaking ties.
+$a = [2, 3, "a", 1.5]; $b = ["w", "x", "y", "z"];
+descNumericThenAscString($a, $b);
+echo implode(",", $a), "|", implode(",", $b), "\n";
+// Negative and float values exercise the GT fallthrough in both directions.
+$a = [-3.5, 2.1, -1.0, 0.0, 5.5, -0.1];
+descNumeric($a);
+echo implode(",", $a), "\n";
+"#,
+    );
+    assert_eq!(out, "3,2,1.5,a\na,1.5,2,3\n3,2,1.5,a|x,w,z,y\n5.5,2.1,0,-0.1,-1,-3.5\n");
+}
