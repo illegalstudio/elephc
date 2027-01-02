@@ -262,3 +262,47 @@ for ($i = 0; $i < 3; $i++) {
         out.stderr
     );
 }
+
+/// Appending array/object values through an untyped ArrayAccess variable retires the
+/// temporary values on both the normal and the throwing path (#3319).
+///
+/// Host-verified against PHP 8.5: the appended call-result temporary used to leak.
+#[test]
+fn test_mixed_arrayaccess_append_retires_temporary_values() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function mkArr(): array { return [1, 2, 3]; }
+function add($c): void {
+    $c[] = [1, 2];
+    $c[] = new stdClass();
+    $c[] = mkArr();
+}
+$c = new ArrayObject();
+add($c);
+echo count($c), "\n";
+unset($c);
+
+$d = new ArrayObject();
+$d[] = mkArr();
+$d[] = new stdClass();
+echo count($d), "\n";
+unset($d);
+
+class Boom implements ArrayAccess {
+    public function offsetExists(mixed $o): bool { return false; }
+    public function offsetGet(mixed $o): mixed { return null; }
+    public function offsetSet(mixed $o, mixed $v): void { throw new RuntimeException("nope"); }
+    public function offsetUnset(mixed $o): void {}
+}
+function addThrows($c): void {
+    try { $c[] = mkArr(); } catch (Throwable $e) { echo "caught:", $e->getMessage(), "\n"; }
+    try { $c[] = new stdClass(); } catch (Throwable $e) { echo "caught:", $e->getMessage(), "\n"; }
+}
+$b = new Boom();
+addThrows($b);
+unset($b);
+echo "done\n";
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "3\n2\ncaught:nope\ncaught:nope\ndone\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

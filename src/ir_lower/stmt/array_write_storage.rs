@@ -265,9 +265,22 @@ fn lower_array_push_inner(ctx: &mut LoweringContext<'_, '_>, array: &str, value:
         }
         return;
     }
+    // The append op borrows its value operand, so an owning temporary (a call result,
+    // a fresh array or object literal) is rooted in an unwind-visible owner slot across
+    // the write and retired after it, exactly like a keyed write does; a bare release
+    // after the op leaks when the write throws (#3319), and no release at all leaks the
+    // temporary on the normal path.
+    let (value, value_owner) = if ctx.value_needs_release_after_use(value) {
+        let (rooted, owner) = crate::ir_lower::expr::root_owned_call_operand(ctx, value, span);
+        (rooted, owner)
+    } else {
+        (value, None)
+    };
     emit_array_append_operation(ctx, op, array_value, value, span);
     finish_hash_local_write(ctx, array, array_value, hash_storeback, span);
-    release_persisted_string_operand(ctx, value, span);
+    if let Some(root) = value_owner {
+        crate::ir_lower::expr::retire_owned_call_operand(ctx, root, span);
+    }
 }
 
 /// Passes a null offset to user ArrayAccess while preserving internal dimension handlers.
