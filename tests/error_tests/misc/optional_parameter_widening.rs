@@ -182,3 +182,35 @@ fn test_error_static_optional_parameter_cannot_change_storage() {
         "Cannot change optional parameter layout when overriding static method: C::f",
     );
 }
+
+/// A newly optional `iterable` may not narrow to `array`, nor `object` to a concrete class:
+/// PHP refuses both declarations (issue #3293).
+#[test]
+fn test_error_newly_optional_parameter_cannot_narrow_iterable_or_object() {
+    expect_error(
+        "<?php interface I { public function f(iterable $a): int; } class C implements I { public function f(array $a = []): int { return 0; } }",
+        "Cannot narrow parameter $a from",
+    );
+    expect_error(
+        "<?php interface I { public function f(object $a): int; } class C implements I { public function f(stdClass $a = new stdClass): int { return 0; } }",
+        "Cannot narrow parameter $a from",
+    );
+}
+
+/// Keeping the declared type, widening `array` to `iterable`, or spelling `iterable` as
+/// `array|Traversable` on a newly optional parameter stays accepted.
+#[test]
+fn test_newly_optional_parameter_keeps_iterable_and_object_shapes() {
+    expect_no_error(
+        "<?php interface I { public function f(iterable $a): int; } class C implements I { public function f(iterable $a = []): int { return 0; } }",
+    );
+    expect_no_error(
+        "<?php interface I { public function f(array $a): int; } class C implements I { public function f(iterable $a = []): int { return 0; } }",
+    );
+    expect_no_error(
+        "<?php interface I { public function f(iterable $a): int; } class C implements I { public function f(array|Traversable $a = []): int { return 0; } }",
+    );
+    expect_no_error(
+        "<?php interface I { public function f(object $a): int; } class C implements I { public function f(object $a = new stdClass): int { return 0; } }",
+    );
+}
