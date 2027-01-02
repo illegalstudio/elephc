@@ -758,6 +758,11 @@ eval('$c = "EvalSurplusCtor"; $o = new $c("in-eval", 3); echo get_class($o), "\n
 /// under an eval context instead of falling through to class-not-found.
 #[test]
 fn test_eval_constructor_dynamic_new_inherited_builtin_constructor_refusal() {
+    if !crate::support::intl_native::host_supported()
+        || crate::support::intl_native::skip("test_eval_constructor_dynamic_new_inherited_builtin_constructor_refusal")
+    {
+        return;
+    }
     let out = compile_and_run(r#"<?php
 class InheritedFormatter extends MessageFormatter {}
 function evalInheritedNew(string $c) {

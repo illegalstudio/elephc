@@ -6544,6 +6544,25 @@ f("PDOException");
     );
 }
 
+/// Driver-specific `Pdo\Sqlite` constructor adapters report the inherited `PDO` owner in
+/// surplus-argument diagnostics.
+#[test]
+fn test_pdo_driver_subclass_dynamic_new_surplus_arguments_report_pdo_owner() {
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { new $c("sqlite::memory:", null, null, null, "extra"); echo "ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+f("Pdo\\Sqlite");
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: PDO::__construct() expects at most 4 arguments, 5 given\n"
+    );
+}
+
 /// A column that `FETCH_CLASS` or `fetchObject()` stores as a dynamic property is written by
 /// compiler-built code; PHP reports the deprecation at the user's fetch call, not at that write.
 #[test]

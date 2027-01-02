@@ -711,6 +711,10 @@ fn surplus_argument_refusal(
 fn php_visible_constructor_owner(declaring: &str) -> &str {
     match php_symbol_key(declaring.trim_start_matches('\\')).as_str() {
         "pdoexception" | "mysqli_sql_exception" => "Exception",
+        // Driver subclasses inherit PDO's constructor in PHP; the prelude adapters
+        // only add DSN checks, so arity diagnostics name PDO.
+        "pdo\\dblib" | "pdo\\firebird" | "pdo\\odbc" | "pdo\\ibm" | "pdo\\sqlite"
+        | "pdo\\mysql" | "pdo\\pgsql" => "PDO",
         _ => declaring,
     }
 }
