@@ -272,7 +272,7 @@ function run($flag, $other) {
     if ($flag) {
         switch ($flag) {
             case 0:
-            case "":
+            case null:
                 echo "dead-falsy-case";
                 break;
             case $other:

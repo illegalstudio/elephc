@@ -77,11 +77,13 @@ impl GuardState {
         }
     }
 
-    /// Returns whether writes may reach `name` through a surviving reference alias.
+    /// Returns whether writes may reach `name` through a surviving reference alias or through
+    /// program-global storage, which any `__toString()` or error handler can rewrite.
     pub(super) fn is_reference_volatile(&self, name: &str) -> bool {
         self.reference_volatile_vars
             .iter()
             .any(|known| known == name)
+            || crate::optimize::binding_decisions::is_program_global_name(name)
     }
 
     /// Permanently disables guard facts for a name exposed through a reference alias.

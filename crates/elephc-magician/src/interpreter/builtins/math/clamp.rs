@@ -31,7 +31,7 @@ pub(in crate::interpreter) fn eval_builtin_clamp(
         context,
         scope,
         values,
-        |args, _, _, values| eval_clamp_result(args[0], args[1], args[2], values),
+        |args, context, _, values| eval_clamp_result(args[0], args[1], args[2], context, values),
     )
 }
 
@@ -40,18 +40,19 @@ pub(in crate::interpreter) fn eval_clamp_result(
     value: RuntimeCellHandle,
     min: RuntimeCellHandle,
     max: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     if eval_clamp_bound_is_nan(min, values)? || eval_clamp_bound_is_nan(max, values)? {
         return Err(EvalStatus::RuntimeFatal);
     }
-    if eval_comparison_condition(EvalBinOp::Gt, min, max, values)? {
+    if eval_comparison_condition(EvalBinOp::Gt, min, max, context, values)? {
         return Err(EvalStatus::RuntimeFatal);
     }
-    if eval_comparison_condition(EvalBinOp::Gt, value, max, values)? {
+    if eval_comparison_condition(EvalBinOp::Gt, value, max, context, values)? {
         return Ok(max);
     }
-    if eval_comparison_condition(EvalBinOp::Lt, value, min, values)? {
+    if eval_comparison_condition(EvalBinOp::Lt, value, min, context, values)? {
         return Ok(min);
     }
     Ok(value)

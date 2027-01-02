@@ -71,7 +71,8 @@ fn classify_switch_patterns_for_exact_scalar(
 /// matches, `CaseMatch::NoMatch` if all patterns provably don't match, or
 /// `CaseMatch::Unknown` if matching cannot be determined statically.
 ///
-/// Handles guard-based exclusions and truthiness comparisons for boolean patterns.
+/// Handles guard-based exclusions and truthiness comparisons for boolean patterns. A string
+/// pattern always stays `Unknown`, because an object subject converts to any string.
 fn classify_switch_patterns_with_guards(
     subject: &Expr,
     patterns: &[Expr],
@@ -87,6 +88,13 @@ fn classify_switch_patterns_with_guards(
 
     let mut has_unknown = false;
     for pattern in patterns {
+        // Neither the subject's truthiness nor an earlier mismatch rules out a string label: an
+        // object is truthy and converts through a `__toString()` that may return any string.
+        if matches!(pattern.kind, ExprKind::StringLiteral(_)) {
+            has_unknown = true;
+            continue;
+        }
+
         if let Some(subject_truthy) = known_subject_truthiness(subject, guards) {
             if let ExprKind::BoolLiteral(pattern_bool) = pattern.kind {
                 if subject_truthy == pattern_bool {
@@ -400,14 +408,18 @@ pub(super) fn dce_switch_stmt(
         default,
         guards,
     );
-    let cases = normalize_switch_cases(drop_shadowed_switch_patterns(normalize_switch_cases(cases)));
+    let cases = normalize_switch_cases(drop_shadowed_switch_patterns(&subject, normalize_switch_cases(cases)));
     let (mut cases, default) = prune_unreachable_switch_entries(&subject, cases, default, guards);
-    while cases.last().is_some_and(|(_, body)| body.is_empty()) {
+    while cases.last().is_some_and(|case| {
+        case.1.is_empty() && switch_comparisons_are_discardable(&subject, std::slice::from_ref(case))
+    }) {
         cases.pop();
     }
     let default = normalize_optional_block(default.map(|body| dce_block_with_guards(body, guards.clone())));
 
-    if switch_has_level_sensitive_loop_exit(&cases, &default) {
+    if switch_has_level_sensitive_loop_exit(&cases, &default)
+        || default.is_some() && switch_subject_may_own_object(&subject)
+    {
         return vec![Stmt::new(
             StmtKind::Switch {
                 subject,
@@ -418,7 +430,7 @@ pub(super) fn dce_switch_stmt(
         )];
     }
 
-    if cases.iter().all(|(_, body)| body.is_empty()) && default.is_none() {
+    if cases.is_empty() && default.is_none() {
         return expr_to_effect_stmt(subject);
     }
 
@@ -510,10 +522,12 @@ pub(super) fn dce_switch_stmt_with_tail(
         default,
         guards,
     );
-    let cases = normalize_switch_cases(drop_shadowed_switch_patterns(normalize_switch_cases(cases)));
+    let cases = normalize_switch_cases(drop_shadowed_switch_patterns(&subject, normalize_switch_cases(cases)));
     let (cases, default) = prune_unreachable_switch_entries(&subject, cases, default, guards);
     let mut cases = cases;
-    while cases.last().is_some_and(|(_, body)| body.is_empty()) {
+    while cases.last().is_some_and(|case| {
+        case.1.is_empty() && switch_comparisons_are_discardable(&subject, std::slice::from_ref(case))
+    }) {
         cases.pop();
     }
     let mut default = normalize_optional_block(default.map(|body| dce_block_with_guards(body, guards.clone())));
@@ -536,7 +550,12 @@ pub(super) fn dce_switch_stmt_with_tail(
     // A `break` / `continue` in the tail targets a loop around the switch; inside a case or
     // default body the same statement would target the switch itself, so such a tail stays
     // after the switch as well.
-    if default.is_none() || block_contains_loop_exit(&tail) {
+    //
+    // A subject that may own an object is destroyed when the switch ends, before the tail runs.
+    if default.is_none()
+        || block_contains_loop_exit(&tail)
+        || switch_subject_may_own_object(&subject)
+    {
         let mut stmts = dce_switch_stmt(subject, cases, default, span, guards);
         stmts.extend(tail);
         return stmts;

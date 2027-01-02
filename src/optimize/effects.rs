@@ -81,6 +81,33 @@ pub(super) fn literal_scalar_operand(expr: &Expr) -> bool {
         | ExprKind::StringLiteral(_) | ExprKind::BoolLiteral(_) | ExprKind::Null)
 }
 
+/// Reports whether evaluating the comparison `left op right`, written at `span`, can run PHP
+/// code of its own.
+///
+/// `==` and `!=` can for any non-literal operand. An ordering operator can only by calling the
+/// `__toString()` of an object paired with a string; the checker records the comparisons whose
+/// operand types allow that pair, so every other ordering stays free of effects.
+pub(super) fn comparison_may_run_user_code(left: &Expr, op: &BinOp, right: &Expr, span: Span) -> bool {
+    match op {
+        BinOp::Eq | BinOp::NotEq => !literal_scalar_operand(left) || !literal_scalar_operand(right),
+        BinOp::Lt | BinOp::Gt | BinOp::LtEq | BinOp::GtEq | BinOp::Spaceship => {
+            super::binding_decisions::is_scalar_guard_site(span)
+        }
+        _ => false,
+    }
+}
+
+/// Reports whether comparing a `switch` subject with a label can call a `__toString()`.
+///
+/// An operand that is plainly a number, boolean or null rules it out, and so do two literals.
+pub(super) fn switch_label_may_call_to_string(subject: &Expr, label: &Expr) -> bool {
+    let non_string_scalar =
+        |expr: &Expr| literal_scalar_operand(expr) && !matches!(expr.kind, ExprKind::StringLiteral(_));
+    !non_string_scalar(subject)
+        && !non_string_scalar(label)
+        && !(literal_scalar_operand(subject) && literal_scalar_operand(label))
+}
+
 /// Reads the closed-world capability flag installed for callable summaries and DCE.
 fn internal_object_operators_available() -> bool {
     with_active_instance_dispatch_metadata(|metadata| metadata.is_some_and(|metadata| metadata.has_internal_object_operators))
@@ -428,10 +455,9 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
             .with_may_throw(),
         ExprKind::BinaryOp { left, op, right } => {
             let operands = expr_effect(left).combine(expr_effect(right));
-            if matches!(op, BinOp::Eq | BinOp::NotEq)
-                && (!literal_scalar_operand(left) || !literal_scalar_operand(right))
-            {
-                // Object-to-number warnings can call a handler that mutates globals or throws.
+            if comparison_may_run_user_code(left, op, right, expr.span) {
+                // An object compared with a string runs its `__toString()`, and an
+                // object-to-number warning can call a handler that mutates globals or throws.
                 operands.with_side_effects().with_may_throw().with_writes_globals()
             } else if binary_op_may_throw(op, right)
                 || array_arithmetic_candidate(left, op, right)

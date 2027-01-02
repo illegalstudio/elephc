@@ -43,8 +43,8 @@ pub(in crate::interpreter) fn eval_binary_result(
         | EvalBinOp::Lt
         | EvalBinOp::LtEq
         | EvalBinOp::Gt
-        | EvalBinOp::GtEq => values.compare(op, left, right),
-        EvalBinOp::Spaceship => values.spaceship(left, right),
+        | EvalBinOp::GtEq
+        | EvalBinOp::Spaceship => eval_comparison_result(op, left, right, context, values),
         EvalBinOp::LogicalAnd | EvalBinOp::LogicalOr => Err(EvalStatus::UnsupportedConstruct),
     }
 }

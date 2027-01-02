@@ -23,6 +23,8 @@
 //! - A resource against an int, float or string compares numerically: the resource
 //!   converts to its display id and a string to its leading numeric run, so a resource
 //!   with id 5 equals `5`, `5.0` and `"5abc"`, as in PHP.
+//! - An object against a string compares its `__toString()` result, so the helper may run user
+//!   code and throw; an object without that method is never equal to a string.
 //! - An enum case against an int or float is false with no conversion warning: PHP
 //!   enums are not comparable, unlike ordinary objects, which convert to `1`.
 //! - Internal object adapters run before the ordinary PHP comparison table, including
@@ -31,7 +33,9 @@
 use super::MAX_LOOSE_EQ_DEPTH;
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch};
 
+mod container_hold;
 mod object_numeric_retry;
+mod object_string_retry;
 
 /// Emits `__rt_mixed_loose_eq` / `__rt_mixed_loose_eq_d` for the active target.
 ///
@@ -227,6 +231,7 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emit_null_float_compare(emitter);
 
     emitter.label("__rt_mle_arrays");
+    container_hold::emit_held_container_walk(emitter, "__rt_mixed_array_loose_eq", true, "__rt_mle_nested_arrays");
     emitter.instruction("ldp x0, x1, [sp, #0]");                                // reload both boxed array operands
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload the current recursion depth
     emitter.instruction("add x2, x2, #1");                                      // descend one level for the element walk
@@ -234,6 +239,7 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_mle_done");                                     // return the structural array result
 
     emitter.label("__rt_mle_objects");
+    container_hold::emit_held_container_walk(emitter, "__rt_obj_loose_eq", false, "__rt_mle_nested_objects");
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the left object pointer
     emitter.instruction("ldr x1, [sp, #56]");                                   // reload the right object pointer
     emitter.instruction("ldr x2, [sp, #16]");                                   // reload the current recursion depth
@@ -247,22 +253,28 @@ fn emit_mixed_loose_eq_aarch64(emitter: &mut Emitter) {
     emitter.instruction("cmp x10, #0");                                         // is the right operand an int?
     emitter.instruction("b.eq __rt_mle_object_one_right");                      // compare the number against 1
     emitter.instruction("cmp x10, #2");                                         // is the right operand a float?
-    emitter.instruction("b.ne __rt_mle_false");                                 // an object never equals a string or resource
+    emitter.instruction("b.ne __rt_mle_object_string_right");                   // only a string can still match, through __toString()
     emitter.label("__rt_mle_object_one_right");
     emit_object_numeric_warning(emitter, true);
     object_numeric_retry::emit_compare_converted_object(emitter, true);
     emitter.instruction("b __rt_mle_done");                                     // return the converted object comparison result
+    emitter.label("__rt_mle_object_string_right");
+    object_string_retry::emit_compare_stringable_object(emitter, true);
+    emitter.instruction("b __rt_mle_done");                                     // return the string comparison result
 
     emitter.label("__rt_mle_object_vs_number_left");
     emitter.instruction("ldr x9, [sp, #24]");                                   // reload the left runtime tag
     emitter.instruction("cmp x9, #0");                                          // is the left operand an int?
     emitter.instruction("b.eq __rt_mle_object_one_left");                       // compare the number against 1
     emitter.instruction("cmp x9, #2");                                          // is the left operand a float?
-    emitter.instruction("b.ne __rt_mle_false");                                 // an object never equals a string or resource
+    emitter.instruction("b.ne __rt_mle_object_string_left");                    // only a string can still match, through __toString()
     emitter.label("__rt_mle_object_one_left");
     emit_object_numeric_warning(emitter, false);
     object_numeric_retry::emit_compare_converted_object(emitter, false);
     emitter.instruction("b __rt_mle_done");                                     // return the converted object comparison result
+    emitter.label("__rt_mle_object_string_left");
+    object_string_retry::emit_compare_stringable_object(emitter, false);
+    emitter.instruction("b __rt_mle_done");                                     // return the string comparison result
 
     // -- string comparisons --
     emitter.label("__rt_mle_strings");
@@ -571,6 +583,7 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emit_null_float_compare(emitter);
 
     emitter.label("__rt_mle_arrays");
+    container_hold::emit_held_container_walk(emitter, "__rt_mixed_array_loose_eq", true, "__rt_mle_nested_arrays");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the left boxed array operand
     emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // reload the right boxed array operand
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the current recursion depth
@@ -579,6 +592,7 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_mle_done");                                   // return the structural array result
 
     emitter.label("__rt_mle_objects");
+    container_hold::emit_held_container_walk(emitter, "__rt_obj_loose_eq", false, "__rt_mle_nested_objects");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 40]");                       // reload the left object pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 64]");                       // reload the right object pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 24]");                       // reload the current recursion depth
@@ -592,22 +606,28 @@ fn emit_mixed_loose_eq_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmp r11, 0");                                          // is the right operand an int?
     emitter.instruction("je __rt_mle_object_one_right");                        // compare the number against 1
     emitter.instruction("cmp r11, 2");                                          // is the right operand a float?
-    emitter.instruction("jne __rt_mle_false");                                  // an object never equals a string or resource
+    emitter.instruction("jne __rt_mle_object_string_right");                    // only a string can still match, through __toString()
     emitter.label("__rt_mle_object_one_right");
     emit_object_numeric_warning(emitter, true);
     object_numeric_retry::emit_compare_converted_object(emitter, true);
     emitter.instruction("jmp __rt_mle_done");                                   // return the converted object comparison result
+    emitter.label("__rt_mle_object_string_right");
+    object_string_retry::emit_compare_stringable_object(emitter, true);
+    emitter.instruction("jmp __rt_mle_done");                                   // return the string comparison result
 
     emitter.label("__rt_mle_object_vs_number_left");
     emitter.instruction("mov r10, QWORD PTR [rbp - 32]");                       // reload the left runtime tag
     emitter.instruction("cmp r10, 0");                                          // is the left operand an int?
     emitter.instruction("je __rt_mle_object_one_left");                         // compare the number against 1
     emitter.instruction("cmp r10, 2");                                          // is the left operand a float?
-    emitter.instruction("jne __rt_mle_false");                                  // an object never equals a string or resource
+    emitter.instruction("jne __rt_mle_object_string_left");                     // only a string can still match, through __toString()
     emitter.label("__rt_mle_object_one_left");
     emit_object_numeric_warning(emitter, false);
     object_numeric_retry::emit_compare_converted_object(emitter, false);
     emitter.instruction("jmp __rt_mle_done");                                   // return the converted object comparison result
+    emitter.label("__rt_mle_object_string_left");
+    object_string_retry::emit_compare_stringable_object(emitter, false);
+    emitter.instruction("jmp __rt_mle_done");                                   // return the string comparison result
 
     // -- string comparisons --
     emitter.label("__rt_mle_strings");

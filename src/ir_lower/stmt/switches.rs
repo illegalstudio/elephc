@@ -33,10 +33,12 @@ pub(super) fn lower_switch(
         (None, None)
     } else {
         let mut subject = lower_expr(ctx, subject_expr);
+        // A captured object outlives every label: a comparison can run its `__toString()` or an
+        // operator handler, which may replace the storage it came from. PHP destroys a temporary
+        // subject only when the switch ends, so the root also stays through the selected bodies:
+        // the exit block retires it, and the loop frame does on jumps that skip that block.
         let preserve_subject = live_subject.is_none()
-            && matches!(subject.ir_type, IrType::Heap(crate::ir::IrHeapKind::Object | crate::ir::IrHeapKind::Mixed))
-            && ctx.classes.keys().any(|name| elephc_builtin_contract::lookup_class(name)
-                .is_some_and(|class| class.operators.is_some()));
+            && matches!(subject.ir_type, IrType::Heap(crate::ir::IrHeapKind::Object | crate::ir::IrHeapKind::Mixed));
         if preserve_subject {
             if matches!(subject.ir_type, IrType::Heap(crate::ir::IrHeapKind::Mixed)) {
                 subject = crate::ir_lower::ownership::copy_assignment_value(ctx, subject, Some(span));
@@ -48,11 +50,17 @@ pub(super) fn lower_switch(
                 subject = captured;
             }
         }
-        let (subject, owner) = if preserve_subject
-            || ctx.builder.value_defining_op(subject.value) == Some(Op::StrCharAt)
-        {
+        // Any other subject that owns storage is released with the switch as well. One borrowed
+        // from a property or element is held only when a label can run code that replaces it.
+        let borrows_replaceable_storage = !preserve_subject
+            && live_subject.is_none()
+            && ctx.builder.value_defining_op(subject.value) != Some(Op::StrCharAt)
+            && !cases.iter().flat_map(|(labels, _)| labels).all(is_literal_switch_label);
+        let (subject, owner) = if borrows_replaceable_storage {
+            crate::ir_lower::expr::root_call_operand(ctx, subject, span)
+        } else {
             crate::ir_lower::expr::root_owned_call_operand(ctx, subject, span)
-        } else { (subject, None) };
+        };
         (Some(subject), owner)
     };
     let exit = ctx.builder.create_named_block("switch.exit", Vec::new());
@@ -70,16 +78,10 @@ pub(super) fn lower_switch(
     } else {
         lower_dynamic_switch_dispatch(ctx, subject, live_subject, cases)
     };
+    lower_switch_bodies(ctx, cases, default, dispatch, exit, owner, span);
     if let Some(owner) = owner {
-        // Every dispatch edge ends in its own unterminated block, so the rooted subject is
-        // retired there before the edge enters (or is joined into) its body.
-        for edge in dispatch.cases.iter().flatten().chain(std::iter::once(&dispatch.default)) {
-            ctx.builder.position_at_end(edge.tail);
-            crate::ir_lower::expr::retire_owned_call_operand(ctx, owner, span);
-        }
+        crate::ir_lower::expr::retire_owned_call_operand(ctx, owner, span);
     }
-
-    lower_switch_bodies(ctx, cases, default, dispatch, exit, span);
 }
 
 /// The edges a switch dispatch leaves, each carrying the flow facts on that edge.
@@ -103,6 +105,19 @@ fn switch_dispatch_edge(ctx: &LoweringContext<'_, '_>, tail: BlockId) -> IfArmEx
         static_callables: HashMap::new(),
         reflection: ctx.reflection_bindings_snapshot(),
     }
+}
+
+/// Returns whether a label is a scalar literal, whose comparison cannot run user code against a
+/// string or array subject.
+fn is_literal_switch_label(label: &Expr) -> bool {
+    matches!(
+        label.kind,
+        ExprKind::StringLiteral(_)
+            | ExprKind::IntLiteral(_)
+            | ExprKind::FloatLiteral(_)
+            | ExprKind::BoolLiteral(_)
+            | ExprKind::Null
+    )
 }
 
 /// Returns true when every switch case pattern can use the static integer switch terminator.
@@ -256,9 +271,12 @@ pub(super) fn lower_dynamic_switch_dispatch(
                     let pins = crate::ir_lower::expr::pin_in_flight_owners(
                         ctx, &[subject.value, case_value.value], case_expr.span,
                     );
+                    let effects = crate::ir_lower::expr::comparison_effects(
+                        ctx, Op::LooseEq, subject.value, case_value.value,
+                    );
                     let result = ctx.emit_value(
                         Op::LooseEq, vec![subject.value, case_value.value], None,
-                        PhpType::Bool, Op::LooseEq.default_effects(), Some(case_expr.span),
+                        PhpType::Bool, effects, Some(case_expr.span),
                     );
                     crate::ir_lower::expr::unpin_in_flight_owners(ctx, pins, case_expr.span);
                     result
@@ -331,12 +349,16 @@ pub(super) fn lower_dynamic_switch_dispatch(
 /// that kept the object. Every body therefore starts from its own dispatch edges (see
 /// [`SwitchDispatch`]) joined with its fall-through edge, and the exit joins every edge that reaches it
 /// (`finish_if_type_join`), boxing a local whose edges disagree on its representation.
+///
+/// `owner` is the slot holding a captured subject. A jump that skips the exit releases it through
+/// the loop frame; the caller releases it in the exit block.
 pub(super) fn lower_switch_bodies(
     ctx: &mut LoweringContext<'_, '_>,
     cases: &[(Vec<Expr>, Vec<Stmt>)],
     default: Option<&[Stmt]>,
     dispatch: SwitchDispatch,
     exit: BlockId,
+    owner: Option<LocalSlotId>,
     span: Span,
 ) {
     let default_index = default
@@ -349,7 +371,7 @@ pub(super) fn lower_switch_bodies(
         break_block: exit,
         continue_block: exit,
         cleanup: None,
-        source_owner: None,
+        source_owner: owner.map(|slot| (slot, span)),
         source_pin: None,
         iterator_owner: None,
         iterator_cleanup: None,

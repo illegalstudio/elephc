@@ -56,10 +56,13 @@ pub(crate) fn prune_switch_stmt(
         }];
     }
     let (cases, default) = strip_final_switch_break(cases, default);
-    let cases = normalize_switch_cases(drop_shadowed_switch_patterns(normalize_switch_cases(cases)));
+    let cases = normalize_switch_cases(drop_shadowed_switch_patterns(&subject, normalize_switch_cases(cases)));
     let default = normalize_optional_block(default);
 
-    if cases.iter().all(|(_, body)| body.is_empty()) && default.is_none() {
+    if cases.iter().all(|(_, body)| body.is_empty())
+        && default.is_none()
+        && switch_comparisons_are_discardable(&subject, &cases)
+    {
         return expr_to_effect_stmt(subject);
     }
 
@@ -73,6 +76,23 @@ pub(crate) fn prune_switch_stmt(
         .flatten()
         .any(crate::termination::stmt_may_leave_current_switch_from_nested);
     if has_nested_switch_exit || switch_has_level_sensitive_loop_exit(&cases, &default) {
+        return vec![Stmt {
+            kind: StmtKind::Switch {
+                subject,
+                cases,
+                default,
+            },
+            span,
+            source_mode,
+            strict_types,
+            attributes: Vec::new(),
+        }];
+    }
+
+    // With statements to run, the subject has to live until they are done.
+    let keep_for_subject =
+        switch_subject_may_own_object(&subject) && (!cases.is_empty() || default.is_some());
+    if keep_for_subject {
         return vec![Stmt {
             kind: StmtKind::Switch {
                 subject,
@@ -284,7 +304,8 @@ pub(super) fn array_read_needs_merge_context(expr: &Expr) -> bool {
 
 /// Removes `match` arms whose patterns are already covered by earlier arms.
 ///
-/// Duplicates are detected via structural equality of expressions.
+/// Duplicates are detected via structural equality of expressions. A duplicate whose evaluation
+/// is observable stays, because it may produce another value the second time.
 /// Arms with empty pattern lists are skipped.
 fn drop_shadowed_match_arms(arms: Vec<(Vec<Expr>, Expr)>) -> Vec<(Vec<Expr>, Expr)> {
     let mut normalized = Vec::new();
@@ -293,7 +314,7 @@ fn drop_shadowed_match_arms(arms: Vec<(Vec<Expr>, Expr)>) -> Vec<(Vec<Expr>, Exp
     for (mut patterns, value) in arms {
         patterns.retain(|pattern| {
             if seen_patterns.iter().any(|seen| seen == pattern) {
-                false
+                expr_is_observable(pattern)
             } else {
                 seen_patterns.push(pattern.clone());
                 true

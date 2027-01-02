@@ -26,7 +26,7 @@ mod io;
 pub(crate) mod mbstring;
 mod mbstring_callback;
 mod string;
-mod math;
+pub(crate) mod math;
 pub(crate) mod gmp;
 pub(crate) mod sodium;
 mod spl;

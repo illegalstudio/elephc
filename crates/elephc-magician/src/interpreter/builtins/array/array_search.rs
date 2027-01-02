@@ -31,11 +31,11 @@ pub(in crate::interpreter) fn eval_array_search_declared_call(
 /// Dispatches evaluated-argument eval calls for the `array_search` array builtin.
 pub(in crate::interpreter) fn eval_array_search_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    _context: &mut ElephcEvalContext,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let (needle, array, strict) = eval_array_search_value_args(evaluated_args, values)?;
-    eval_array_search_result("array_search", needle, array, strict, values)
+    eval_array_search_result("array_search", needle, array, strict, context, values)
 }
 
 /// Splits evaluated `in_array()`/`array_search()` arguments into needle, haystack, and `$strict`.
@@ -74,7 +74,7 @@ pub(in crate::interpreter) fn eval_builtin_array_search(
         }
         None => false,
     };
-    eval_array_search_result(name, needle, array, strict, values)
+    eval_array_search_result(name, needle, array, strict, context, values)
 }
 
 /// Searches an eval array with PHP's loose `==` comparison, or `===` when `strict` is set.
@@ -83,6 +83,7 @@ pub(in crate::interpreter) fn eval_array_search_result(
     needle: RuntimeCellHandle,
     array: RuntimeCellHandle,
     strict: bool,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let comparison = if strict { EvalBinOp::StrictEq } else { EvalBinOp::LooseEq };
@@ -90,7 +91,7 @@ pub(in crate::interpreter) fn eval_array_search_result(
     for position in 0..len {
         let key = values.array_iter_key(array, position)?;
         let value = values.array_get(array, key)?;
-        let equal = values.compare(comparison, needle, value)?;
+        let equal = eval_comparison_result(comparison, needle, value, context, values)?;
         if values.truthy(equal)? {
             return match name {
                 "in_array" => values.bool_value(true),

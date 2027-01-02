@@ -246,8 +246,9 @@ fn finish_reducer_result(
 /// other representation (a string, a bool, null, a nullable scalar) is boxed for the call
 /// and released after it; the result is a detached copy of the winner.
 ///
-/// No operand can hold a GMP object here (`lower` keeps those calls on the reducer), so the
-/// comparison runs no PHP code and cannot throw between a box and its release.
+/// No operand can hold a GMP object here (`lower` keeps those calls on the reducer). An object
+/// compared with a string still runs its `__toString()`, so when the operand types allow that
+/// pair the temporary boxes are guarded until their release.
 fn lower_selection(
     ctx: &mut dyn BuiltinLoweringContext,
     call: &NormalizedBuiltinCall<'_>,
@@ -278,14 +279,34 @@ fn lower_selection(
             boxed.value
         })
         .collect();
+    let types: Vec<_> = call.operands.iter().map(|&operand| ctx.value_php_type(operand)).collect();
+    let effects = if ctx.selection_is_numeric(call.span) {
+        Op::MixedMinMax.default_effects()
+    } else {
+        Op::min_max_effects(&types)
+    };
+    let guards = if effects.contains(Effects::MAY_THROW) {
+        guard_temporaries(ctx, call, &temporaries)
+    } else {
+        Vec::new()
+    };
     let selected = ctx.emit_value(
         Op::MixedMinMax,
         operands,
         Some(Immediate::I64(rule.immediate())),
         PhpType::Mixed,
-        Op::MixedMinMax.default_effects(),
+        effects,
         Some(call.span),
     );
+    for guard in guards {
+        ctx.emit_void(
+            Op::RuntimeCall,
+            vec![guard],
+            Some(Immediate::RuntimeCall(RuntimeCallTarget::ExceptionUnguardOwned)),
+            Effects::WRITES_GLOBAL,
+            Some(call.span),
+        );
+    }
     for temporary in temporaries {
         ctx.emit_void(
             Op::Release,
@@ -296,6 +317,76 @@ fn lower_selection(
         );
     }
     selected
+}
+
+/// Puts each temporary box on the exception cleanup chain and returns the guard tokens.
+fn guard_temporaries(
+    ctx: &mut dyn BuiltinLoweringContext,
+    call: &NormalizedBuiltinCall<'_>,
+    temporaries: &[crate::ir::ValueId],
+) -> Vec<crate::ir::ValueId> {
+    temporaries
+        .iter()
+        .map(|&temporary| {
+            let anchor = ctx.emit_value(
+                Op::ConstI64,
+                Vec::new(),
+                Some(Immediate::I64(0)),
+                PhpType::Int,
+                Op::ConstI64.default_effects(),
+                Some(call.span),
+            );
+            ctx.emit_value(
+                Op::RuntimeCall,
+                vec![temporary, anchor.value],
+                Some(Immediate::RuntimeCall(RuntimeCallTarget::ExceptionGuardOwned)),
+                PhpType::Int,
+                Effects::WRITES_GLOBAL,
+                Some(call.span),
+            )
+            .value
+        })
+        .collect()
+}
+
+/// Returns whether a variadic call lowers to a selection whose result is a detached copy.
+///
+/// The builtin's static contract says the result may alias an argument, which holds for the
+/// scalar runtime and the GMP reducer. `has_gmp` is whether the program declares `GMP`.
+pub(crate) fn returns_detached_selection(
+    name: &str,
+    operands: &[PhpType],
+    result: &PhpType,
+    has_gmp: bool,
+) -> bool {
+    matches!(name, "min" | "max")
+        && operands.len() >= 2
+        && matches!(result.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        && !operands.iter().any(|ty| is_static_gmp(ty) || array_holds_static_gmp(ty))
+        && !(has_gmp && operands.iter().any(|ty| is_dynamic(ty) || array_may_hold_dynamic_gmp(ty)))
+}
+
+/// Returns whether a single-array call reduces elements whose comparison can run `__toString()`.
+///
+/// The runtime reads the elements from the array between those calls and boxes a copy of the
+/// winner. `has_gmp` is whether the program declares `GMP`, whose reducer pins its own array.
+pub(crate) fn reduces_stringable_elements(
+    name: &str,
+    operands: &[PhpType],
+    result: &PhpType,
+    has_gmp: bool,
+) -> bool {
+    let [array] = operands else { return false };
+    let element = match array.codegen_repr() {
+        PhpType::Array(element) => *element,
+        PhpType::AssocArray { value, .. } => *value,
+        _ => return false,
+    };
+    matches!(name, "min" | "max")
+        && matches!(result.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        && !array_holds_static_gmp(array)
+        && !(has_gmp && array_may_hold_dynamic_gmp(array))
+        && Op::comparison_may_call_to_string(&element, &element)
 }
 
 /// Lowers `min()` / `max()` to the scalar runtime, a `MixedMinMax` selection or the GMP reducer.

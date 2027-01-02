@@ -362,7 +362,8 @@ rejected, matching PHP.
 
 Standard PHP switch with fall-through semantics. Use `break` to prevent fall-through.
 Case labels use loose equality (`==`): `true` matches `case 2`, while an array
-does not match an integer label, including when passed through `iterable`.
+does not match an integer label, including when passed through `iterable`. An object with
+`__toString()` matches a string label equal to its text.
 
 ```php
 <?php

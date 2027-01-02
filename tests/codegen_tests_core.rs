@@ -37,6 +37,7 @@ mod codegen {
     mod benchmarks;
     mod operators;
     mod string_bitwise;
+    mod object_string_comparison;
     mod control_flow;
     mod callables;
     mod regressions;
