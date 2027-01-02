@@ -117,6 +117,9 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
     if let Some(value) = lower_unregister_tick_function(ctx, canonical, args, expr) {
         return value;
     }
+    if let Some(value) = array_receiver_last::lower_call(ctx, canonical, args, expr) {
+        return value;
+    }
     if let Some(value) = boxed_user_sort::lower_boxed_usort(ctx, canonical, args, expr) {
         return value;
     }

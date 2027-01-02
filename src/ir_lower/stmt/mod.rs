@@ -46,6 +46,7 @@ mod conditionals;
 mod loops;
 mod array_write_core;
 mod element_write_order;
+pub(in crate::ir_lower) use element_write_order::evaluation_calls_or_writes;
 mod element_write_late_fetch;
 mod dimension_incdec_results;
 pub(crate) use dimension_incdec_results::{ValueIncDecLocals, value_incdec_locals, publish_value_incdec};

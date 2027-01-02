@@ -65,7 +65,10 @@ pub(super) fn lower_static_array_push(
     if !matches!(ctx.local_type(array_name).codegen_repr(), PhpType::Array(_)) {
         return None;
     }
-    if ctx.load_local(array_name, Some(args[0].span)).ir_type != IrType::Heap(IrHeapKind::Array) {
+    // A load emitted before an argument that captures the local by reference would leave the
+    // original array without an owner, so such a call checks the storage after its values.
+    let values_run_code = args[1..].iter().any(array_receiver_last::calls_user_code);
+    if !values_run_code && !loads_packed_array(ctx, array_name, args[0].span) {
         return None;
     }
     // Every value is lowered BEFORE the first append. PHP evaluates a call's arguments and only
@@ -73,6 +76,13 @@ pub(super) fn lower_static_array_push(
     // call performs: `$a = [10]; array_push($a, 1, count($a));` appends `1`, not `2`.
     // Interleaving the two loops was invisible while the arity was pinned at one value.
     let values: Vec<LoweredValue> = args[1..].iter().map(|arg| lower_expr(ctx, arg)).collect();
+    if values_run_code
+        && !(matches!(ctx.local_type(array_name).codegen_repr(), PhpType::Array(_))
+            && loads_packed_array(ctx, array_name, args[0].span))
+    {
+        // An argument bound the local by reference, which boxes it.
+        return Some(array_receiver_last::call_with_values(ctx, name, args, values, expr));
+    }
     for value in values {
         let appended = try_append_indexed_array_local_value(ctx, array_name, value, expr.span);
         debug_assert!(appended, "static array_push receiver stopped being an indexed array");
@@ -88,6 +98,11 @@ pub(super) fn lower_static_array_push(
         Op::ArrayLen.default_effects(),
         Some(expr.span),
     ))
+}
+
+/// Returns whether reading `local` yields packed storage rather than a boxed or eval-owned cell.
+fn loads_packed_array(ctx: &mut LoweringContext<'_, '_>, local: &str, span: Span) -> bool {
+    ctx.load_local(local, Some(span)).ir_type == IrType::Heap(IrHeapKind::Array)
 }
 
 /// Appends one value to an indexed local while preserving its evolving storage type.

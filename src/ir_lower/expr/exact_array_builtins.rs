@@ -208,7 +208,7 @@ fn require_array_operand(
 /// then takes the ordinary in-place runtime and a hash is rebuilt around the removed window.
 /// `None` when a required argument is missing or a name is unknown, which the ordinary path
 /// reports.
-fn lower_splice(
+pub(super) fn lower_splice(
     ctx: &mut LoweringContext<'_, '_>,
     receiver: &Expr,
     receiver_position: usize,

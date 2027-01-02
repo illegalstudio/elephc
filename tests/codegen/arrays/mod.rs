@@ -61,4 +61,5 @@ mod mixed_receiver_builtins;
 mod object_element_literals;
 mod object_element_upcasts;
 mod sparse_int_keys;
+mod receiver_read_last;
 mod uksort_mixed_keys;
