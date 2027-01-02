@@ -251,3 +251,41 @@ echo render([new Nav(), new Foot()]), "\n";
     );
     assert_eq!(out, "2:<nav>/x<nav>/y<nav>/z|2:<foot>/x<foot>/y<foot>/z|\n");
 }
+
+/// A property read on an untyped or `mixed` receiver keeps its runtime value inside a literal.
+///
+/// Regression test for #3254: when `property_access_expr_type_for_ir` cannot resolve the
+/// receiver's class, the indexed and associative literal element typers used to fall back to
+/// the syntactic `int` stamp and cast the element to `int(0)`. They now stamp `mixed`, like the
+/// branch-merge typing does, so `[$o->p]` and `["k" => $o->p]` preserve the runtime value. A
+/// receiver whose class IS known keeps its declared property type.
+#[test]
+fn test_literal_property_element_on_untyped_receiver_stays_mixed() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function f($o) { $o->p = "hello"; return [[$o->p], ["k" => $o->p]]; }
+[$a, $b] = f(new stdClass());
+echo json_encode($a), "|", json_encode($b), "\n";
+$m = new stdClass; $m->p = [1, 2];
+echo json_encode([$m->p]), "|", json_encode(["x" => $m->p, "y" => 42]), "\n";
+class D { public int $n = 7; }
+echo json_encode([(new D())->n]), "\n";
+function h($o) { $o->f = 2.5; return [$o->f]; }
+echo json_encode(h(new stdClass())), "\n";
+echo json_encode([[$m->p]]), "\n";
+"#,
+    );
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "[\"hello\"]|{\"k\":\"hello\"}\n",
+            "[[1,2]]|{\"x\":[1,2],\"y\":42}\n",
+            "[7]\n",
+            "[2.5]\n",
+            "[[[1,2]]]\n",
+        ),
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

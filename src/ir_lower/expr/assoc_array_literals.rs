@@ -452,12 +452,15 @@ fn assoc_array_literal_value_type_for_ir_unboxed(
         }
         ExprKind::ArrayAccess { array, .. } => array_access_expr_value_type_for_ir(ctx, array)
             .unwrap_or(PhpType::Mixed),
+        // When the receiver's class cannot be resolved (an untyped or `mixed` local), the read
+        // is a boxed runtime value: stamp `mixed`, not the syntactic `int` fallback, which cast
+        // the hash value to int (#3254).
         ExprKind::PropertyAccess { object, property } => property_access_expr_type_for_ir(
             ctx,
             object,
             property,
         )
-        .unwrap_or_else(|| ir_array_storage_type(infer_expr_type_syntactic(value))),
+        .unwrap_or(PhpType::Mixed),
         // A static buffer or pointer slot holds a raw word the syntactic `int` would cast;
         // any other static read is typed from its declaration like the load that lowers it,
         // or the syntactic `int` stamps an array element with the property's element count
