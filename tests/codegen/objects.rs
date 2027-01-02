@@ -5,7 +5,7 @@
 //! - `cargo test` through Rust's test harness.
 //!
 //! Key details:
-//! - Submodules group focused fixtures for classes, object GC aliasing, magic methods, dynamic-property dumps, property access, constructor property promotion, and related suites.
+//! - Submodules group focused fixtures for classes, object GC aliasing, magic methods, dynamic-property dumps, property access, untyped slots redeclared by a subclass, constructor property promotion, and related suites.
 //! - `mixed_sourced_typed_param_limitation` is a KNOWN-MISCOMPILE pin rather than a parity fixture: it asserts today's WRONG answer for an object that reaches a typed object parameter through Mixed storage, and names the curl workaround that exists because of it.
 
 use crate::support::*;
@@ -47,6 +47,8 @@ mod nested_write_review;
 mod nested_append_review;
 #[path = "objects/untyped_property_defaults.rs"]
 mod untyped_property_defaults;
+#[path = "objects/redeclared_untyped_slots.rs"]
+mod redeclared_untyped_slots;
 #[path = "objects/nested_array_property_defaults.rs"]
 mod nested_array_property_defaults;
 #[path = "objects/nested_arrays.rs"]
