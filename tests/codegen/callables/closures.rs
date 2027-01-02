@@ -3235,3 +3235,50 @@ var_dump($f instanceof Closure, get_class($f) === 'Closure', $f(5));
     assert!(out.success, "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Issue #3290: a by-reference capture of a local that is `null` (or any narrow type) at capture
+/// time must read back whatever the enclosing scope stores through the shared cell afterwards.
+/// The cell used to keep the capture-time type, so `$x = 1.5` after the capture was read back
+/// as `NULL` inside the closure.
+#[test]
+fn test_by_ref_capture_reads_back_later_store_of_another_type() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function f() {
+    $x = null;
+    $g = function () use (&$x) { return $x; };
+    $x = 1.5;
+    var_dump($x, $g());
+}
+f();
+function h() {
+    $x = null;
+    $g = function () use (&$x) { return $x; };
+    $x = [1, 2];
+    var_dump($g());
+}
+h();
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "float(1.5)\nfloat(1.5)\narray(2) {\n  [0]=>\n  int(1)\n  [1]=>\n  int(2)\n}\n",
+        "{}", out.stderr,
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Same rule when the closure's captured read flows through the enclosing function's return.
+#[test]
+fn test_by_ref_capture_null_local_returned_through_closure() {
+    let out = compile_and_run(
+        r#"<?php
+function a() { $x = null; $g = function () use (&$x) { return $x; }; $x = 1.5; return $g(); }
+function o() { $x = 5; $g = function () use (&$x) { return $x + 1; }; $x = 7; return $g(); }
+function n(int &$p) { $g = function () use (&$p) { return $p; }; $p = 5; return $g(); }
+$q = 3; var_dump(a(), o(), n($q));
+"#,
+    );
+    assert_eq!(out, "float(1.5)\nint(8)\nint(5)\n");
+}

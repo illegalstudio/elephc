@@ -225,9 +225,23 @@ pub(super) fn lower_closure_with_context(
                 && ctx.is_ref_bound_local(capture)
                 && ctx.local_load_php_type(capture).is_some_and(|ty|
                     crate::ir_lower::eval_reference_layouts::contains_unboxed_array(&ty));
+            // A plain local captured by reference while holding null can be stored through
+            // again by the ENCLOSING scope after the capture with any type (issue #3290:
+            // `$x = null; $g = function () use (&$x) { return $x; }; $x = 1.5;` read back
+            // null), so a null-typed capture widens to a boxed Mixed cell. Non-null narrow
+            // captures keep their exact cell: the checker rejects retypes that would change
+            // their representation. A by-reference parameter is exempt as well: its cell
+            // ABI is fixed by the declared parameter type, which the call boundary enforces.
+            let capture_is_plain_local = !ctx.builder.function().params.iter()
+                .any(|parameter| parameter.by_ref && !parameter.variadic && parameter.name == *capture);
+            let capture_type_is_null = capture_is_plain_local
+                && ctx.local_load_php_type(capture)
+                    .is_some_and(|ty| type_admits_null(&ty));
             let widens_by_ref_capture = by_ref
                 && self_ref_callable_capture != Some(capture.as_str())
-                && (body_contains_eval || body_writes_local(body, capture))
+                && (body_contains_eval
+                    || body_writes_local(body, capture)
+                    || capture_type_is_null)
                 && !preserves_native_reference_layout;
             let php_type_override = if by_ref && self_ref_callable_capture == Some(capture.as_str()) {
                 Some(PhpType::Callable)
@@ -457,6 +471,11 @@ pub(super) fn lower_closure_with_context(
 
 /// Returns true when `body` can STORE into the local named `name`.
 ///
+/// Returns whether a type is exactly `null` (`Void`).
+fn type_admits_null(ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Void)
+}
+
 /// Drives whether a by-reference capture's cell is widened to `Mixed`. The cell has to be able
 /// to hold anything the closure stores through it, because a PHP reference has no type; a
 /// capture the body only READS keeps its exact type, which is what stops the widening from

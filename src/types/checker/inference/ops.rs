@@ -20,6 +20,12 @@ use crate::types::{merge_array_key_types, FunctionSig, PhpType, TypeEnv};
 use super::super::Checker;
 use super::syntactic::infer_return_type_syntactic;
 
+
+/// Returns whether a type is exactly `null` (`Void`).
+fn capture_admits_null(ty: &PhpType) -> bool {
+    matches!(ty, PhpType::Void)
+}
+
 impl Checker {
     /// Infers the result type of a binary operator expression.
     ///
@@ -509,8 +515,32 @@ impl Checker {
             let boxed_snapshot = !capture_refs.contains(capture) && !projected && read == Some(PhpType::Int)
                 && physical.as_ref().is_some_and(|ty| ty.codegen_repr() == PhpType::TaggedScalar);
             if boxed_snapshot { self.record_local_value_read(capture, expr.span, &PhpType::Mixed, env); }
-            let captured = if capture_refs.contains(capture) { physical }
-                else if boxed_snapshot { Some(PhpType::Mixed) } else { read };
+            let captured = if capture_refs.contains(capture) {
+                // A PHP reference cell has no type: once a plain local is captured by
+                // reference, the enclosing scope can store any type through it afterwards
+                // (issue #3290), so the closure body must read it as `mixed`, not as the
+                // narrow type the local happened to hold at the capture site. A
+                // by-reference parameter is exempt: its cell ABI is fixed by the declared
+                // parameter type, which the call boundary enforces. A ref-aliased local that
+                // already holds an unboxed array keeps the native reference layout the
+                // lowering preserves.
+                let base = physical.clone().or_else(|| read.clone());
+                let is_ref_param = self.local_parameter_names.contains(capture)
+                    && self.active_ref_params.contains(capture);
+                let preserves_array_layout = self.ref_aliased_locals.contains(capture)
+                    && base.as_ref().is_some_and(crate::ir_lower::eval_reference_layouts::contains_unboxed_array);
+                // Only a null-bearing capture widens: the enclosing scope may then store any
+                // type through the shared cell (issue #3290). Non-null narrow captures keep
+                // their exact type — the checker rejects retypes that would change their
+                // representation.
+                let capture_is_null = base.as_ref().is_some_and(capture_admits_null);
+                match base {
+                    Some(ty) if !is_ref_param
+                        && !preserves_array_layout
+                        && capture_is_null => Some(PhpType::Mixed),
+                    other => other,
+                }
+            } else if boxed_snapshot { Some(PhpType::Mixed) } else { read };
             if let Some(captured) = captured {
                 if env.get(capture) != Some(&captured) { capture_storage.push((capture.clone(), captured)); }
             }
