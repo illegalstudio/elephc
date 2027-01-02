@@ -15,8 +15,14 @@ pub(super) fn reserve_eval_subclass_property_storage(module: &mut Module) {
         return;
     }
     for (name, info) in &mut module.class_infos {
-        // Builtin objects may have custom payloads; their layouts remain authoritative.
-        if elephc_builtin_contract::lookup_class(name).is_none() && !info.is_final {
+        // Builtin classes whose object payload a dedicated runtime constructor owns
+        // keep their authoritative layout: appending the eval tail there would collide
+        // with their storage pointer. Every other class, builtin or user, reserves the
+        // tail hash an eval-declared subclass writes its own properties into.
+        if crate::types::class_uses_runtime_managed_payload(name) {
+            continue;
+        }
+        if !info.is_final {
             info.eval_property_storage = true;
         }
     }

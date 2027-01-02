@@ -175,3 +175,34 @@ pub(crate) fn loop_storage_scope_is_within(scope: &str, parent: &str) -> bool {
     scope.strip_prefix(parent)
         .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(CLOSURE_SCOPE_SEPARATOR))
 }
+
+/// Returns true for builtin object classes whose payload is not the generic
+/// `8 + properties * 16` declared-property layout but a runtime-managed one.
+///
+/// Such classes are allocated by dedicated runtime constructors or special codegen
+/// paths (see `crate::codegen::lower_inst::objects::clone_and_spl`), so no eval
+/// property-hash tail may be appended to their layout.
+pub fn class_uses_runtime_managed_payload(class_name: &str) -> bool {
+    let name = class_name.trim_start_matches('\\');
+    name.eq_ignore_ascii_case("fiber")
+        || name == "Generator"
+        || matches!(
+            name,
+            "ReflectionClass"
+                | "ReflectionObject"
+                | "ReflectionFunction"
+                | "ReflectionMethod"
+                | "ReflectionProperty"
+                | "ReflectionParameter"
+                | "ReflectionClassConstant"
+                | "ReflectionEnum"
+                | "ReflectionEnumUnitCase"
+                | "ReflectionEnumBackedCase"
+        )
+        || matches!(
+            name,
+            "CallbackFilterIterator" | "RecursiveCallbackFilterIterator" | "IteratorIterator"
+        )
+        || matches!(name, "SplDoublyLinkedList" | "SplStack" | "SplQueue")
+        || name == "SplFixedArray"
+}

@@ -138,15 +138,7 @@ pub(super) fn is_spl_doubly_linked_list_family(class_name: &str) -> bool {
 
 /// Returns true for object classes whose payload is not the generic declared-property layout.
 pub(super) fn is_runtime_managed_object_clone_class(class_name: &str) -> bool {
-    let class_name = class_name.trim_start_matches('\\');
-    is_fiber_class(class_name)
-        || class_name == "Generator"
-        || reflection::is_reflection_owner_class(class_name)
-        || class_name == "CallbackFilterIterator"
-        || class_name == "RecursiveCallbackFilterIterator"
-        || class_name == "IteratorIterator"
-        || is_spl_doubly_linked_list_family(class_name)
-        || class_name == "SplFixedArray"
+    crate::types::class_uses_runtime_managed_payload(class_name)
 }
 
 /// Lowers `new SplDoublyLinkedList`, `new SplStack`, and `new SplQueue`.
