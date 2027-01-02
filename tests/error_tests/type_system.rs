@@ -2539,6 +2539,16 @@ fn test_typed_property_stays_strict() {
     );
 }
 
+/// A parent-typed object value stays a compile-time rejection for a `string` property when the
+/// program has no `eval()`: only an eval-declared subclass could add `__toString()` at run time.
+#[test]
+fn test_parent_typed_object_string_property_stays_strict_without_eval() {
+    expect_error(
+        "<?php class Plain {} class Holder { public string $s = \"\"; } function store(Holder $h, Plain $v): void { $h->s = $v; } store(new Holder(), new Plain());",
+        "Property Holder::$s expects string, got Plain",
+    );
+}
+
 /// An untyped method by-ref parameter promotes its argument to rebindable boxed Mixed storage.
 #[test]
 fn test_untyped_method_by_ref_call_arg_uses_rebindable_boxed_storage() {

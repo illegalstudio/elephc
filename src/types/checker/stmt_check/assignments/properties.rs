@@ -393,6 +393,85 @@ pub(super) fn check_property_array_assign(
     }
 }
 
+/// Returns whether an `eval()`-declared subclass could still turn an object value into the
+/// `string` destination it is being written to.
+///
+/// PHP judges a typed-property write on the runtime class: a subclass that `eval()` declares can
+/// add `__toString()` to a parent that has none, and the write then converts instead of throwing.
+/// When the program links the eval bridge the compile-time check must defer to the runtime guard
+/// (which asks the bridge) rather than rejecting the parent-typed value, exactly like the `Mixed`
+/// arm above. Only object values whose whole static hierarchy lacks a public `__toString` qualify;
+/// a class that already satisfies `Stringable` converts statically and keeps the strict path.
+fn eval_subclass_may_satisfy_string_property(
+    checker: &Checker,
+    expected_ty: &PhpType,
+    val_ty: &PhpType,
+) -> bool {
+    if !checker.program_contains_eval {
+        return false;
+    }
+    let admits_string = match expected_ty {
+        PhpType::Str => true,
+        PhpType::Union(members) => members.iter().any(|member| *member == PhpType::Str),
+        _ => false,
+    };
+    if !admits_string {
+        return false;
+    }
+    let object_names: Vec<&str> = match val_ty {
+        PhpType::Object(name) => vec![name.as_str()],
+        PhpType::Union(members) => {
+            let mut names = Vec::new();
+            for member in members {
+                match member {
+                    PhpType::Object(name) => names.push(name.as_str()),
+                    _ => return false,
+                }
+            }
+            names
+        }
+        _ => return false,
+    };
+    !object_names.is_empty()
+        && object_names
+            .iter()
+            .all(|name| !class_hierarchy_declares_public_to_string(checker, name))
+}
+
+/// Returns whether `class_name` or any statically known ancestor declares a public
+/// `__toString(): string` (directly or through the implicit `Stringable` interface).
+fn class_hierarchy_declares_public_to_string(checker: &Checker, class_name: &str) -> bool {
+    let mut current = class_name.trim_start_matches('\\').to_string();
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        if !seen.insert(current.clone()) {
+            return false;
+        }
+        let Some(info) = checker.classes.get(&current) else {
+            // An unresolved name can only be an eval-declared class: the runtime guard decides.
+            return false;
+        };
+        if info
+            .interfaces
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("Stringable"))
+        {
+            return true;
+        }
+        let key = php_symbol_key("__toString");
+        if info.methods.get(&key).is_some_and(|sig| sig.return_type == PhpType::Str)
+            && info.method_visibilities.get(&key)
+                == Some(&crate::parser::ast::Visibility::Public)
+        {
+            return true;
+        }
+        match &info.parent {
+            Some(parent) => current = parent.clone(),
+            None => return false,
+        }
+    }
+}
+
 /// Returns whether `name` is a parameter of the current free function with no declared type.
 ///
 /// A call site can specialize that parameter's flow type to one object while EIR still passes a
@@ -634,7 +713,8 @@ fn check_object_property_write(
         // Its uninitialized branch still enforces that type at the runtime property store.
         let defers_to_runtime_property_typing = matches!(val_ty, PhpType::Mixed)
             || crate::types::object_boundary::runtime_object_boundary(&expected_ty, val_ty).is_some()
-            || readonly_write_guard;
+            || readonly_write_guard
+            || eval_subclass_may_satisfy_string_property(checker, &expected_ty, val_ty);
         if class_info.visible_property_is_declared(property) && !defers_to_runtime_property_typing {
             checker.require_compatible_arg_type(
                 &expected_ty,

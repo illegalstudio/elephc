@@ -745,6 +745,13 @@ fn lower_property_slot_assign(
     // outer receiver lease until source cleanup completes because retiring a fresh Stringable
     // source can invoke a destructor that throws after publication.
     let stored_property_ty = object_property_type(ctx, object.value, property);
+    // A parent-typed object value written to a `string` slot is statically unconvertible unless
+    // an `eval()`-declared subclass adds `__toString()` at run time. When the program links the
+    // eval bridge, box the value as Mixed so the store runs the weak-mode typed-property guard,
+    // which asks the eval bridge about the runtime class and either converts through
+    // `__toString()` or raises the catchable TypeError — the checker lets exactly this shape
+    // through (see `eval_subclass_may_satisfy_string_property`).
+    let value = box_value_for_eval_stringable_store(ctx, object, property, &stored_property_ty, value, span);
     let source_pins = if value.value != object.value
         && (retained_abstract_setter || stored_property_ty.as_ref().is_none_or(|property_ty| {
             property_store_keeps_independent_ref(property_ty, &ctx.builder.value_php_type(value.value))
@@ -915,6 +922,89 @@ pub(crate) fn box_value_for_runtime_shaped_receiver(
         return value;
     }
     ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span))
+}
+
+/// Boxes an object value as `Mixed` when an `eval()`-declared subclass could add the
+/// `__toString()` a `string` destination needs.
+///
+/// The checker refuses a parent-typed object write to a `string` property only when the program
+/// cannot link the eval bridge; with `eval()` present it defers to the runtime guard. This is
+/// the lowering half of that decision: routing the value through a Mixed box makes the declared
+/// store run `emit_mixed_property_type_guard`, whose eval-bridge probe converts through a
+/// runtime-added `__toString()` or raises PHP's catchable TypeError. Values whose static class
+/// hierarchy already declares a public `__toString()` keep the strict unboxed path, and so do
+/// non-object values and non-string destinations.
+pub(super) fn box_value_for_eval_stringable_store(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    _property: &str,
+    stored_property_ty: &Option<PhpType>,
+    value: LoweredValue,
+    span: Span,
+) -> LoweredValue {
+    if !crate::ir_lower::program_eval::contains_eval() {
+        return value;
+    }
+    let Some(slot_ty) = stored_property_ty else {
+        return value;
+    };
+    let admits_string = match slot_ty {
+        PhpType::Str => true,
+        PhpType::Union(members) => members.iter().any(|member| *member == PhpType::Str),
+        _ => false,
+    };
+    if !admits_string {
+        return value;
+    }
+    // A dynamic dispatch already carries the runtime name; keep its value shape untouched.
+    if receiver_requires_literal_runtime_dispatch(ctx, object, span) {
+        return value;
+    }
+    let value_ty = ctx.builder.value_php_type(value.value).codegen_repr();
+    if matches!(value_ty, PhpType::Mixed | PhpType::Union(_)) {
+        return value;
+    }
+    let PhpType::Object(class_name) = value_ty else {
+        return value;
+    };
+    if class_hierarchy_declares_public_to_string(ctx, &class_name) {
+        return value;
+    }
+    ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span))
+}
+
+/// Returns whether `class_name` or any statically known ancestor declares a public
+/// `__toString(): string` (directly or through the implicit `Stringable` interface).
+fn class_hierarchy_declares_public_to_string(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
+    let mut current = class_name.trim_start_matches('\\').to_string();
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        if !seen.insert(current.clone()) {
+            return false;
+        }
+        let Some(info) = ctx.classes.get(&current) else {
+            // An unresolved name can only be an eval-declared class: the runtime guard decides.
+            return false;
+        };
+        if info
+            .interfaces
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("Stringable"))
+        {
+            return true;
+        }
+        let key = crate::names::php_symbol_key("__toString");
+        if info.methods.get(&key).is_some_and(|sig| sig.return_type == PhpType::Str)
+            && info.method_visibilities.get(&key)
+                == Some(&crate::parser::ast::Visibility::Public)
+        {
+            return true;
+        }
+        match &info.parent {
+            Some(parent) => current = parent.clone(),
+            None => return false,
+        }
+    }
 }
 
 /// Narrows a boxed Mixed value assigned to a fixed-layout scalar field into the field's raw
