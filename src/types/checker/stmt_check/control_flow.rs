@@ -907,11 +907,11 @@ impl Checker {
                 if let Err(error) = self.infer_type_with_assignment_effects(condition, &mut tail_env) {
                     errors.extend(error.flatten());
                 }
-                self.publish_loop_null_stores(stmt.span, null_store_marker);
                 self.record_loop_tail_end(&tail_env, backedge.is_some());
                 if backedge.is_some() { *env = tail_env; }
                 let frame = self.pop_loop_flow();
                 self.publish_loop_flow(frame, env);
+                self.publish_loop_null_stores(stmt.span, null_store_marker);
                 self.callable_array_targets.clear();
                 self.callable_array_target_versions.clear();
                 if errors.is_empty() {
@@ -948,7 +948,6 @@ impl Checker {
                 self.begin_loop_flow(flow, can_exit, can_exit);
                 self.merge_loop_pre_scan_events(loop_event_marker);
                 let errors = self.check_loop_body(body, env);
-                self.publish_loop_null_stores(stmt.span, null_store_marker);
                 let frame = self.pop_loop_flow();
                 for saved_origin in saved_origins.into_iter().rev() {
                     self.exit_flow_narrowing(saved_origin);
@@ -958,6 +957,7 @@ impl Checker {
                 }
                 let exits_on_condition = can_exit && !frame.has_breaks();
                 self.publish_loop_flow(frame, env);
+                self.publish_loop_null_stores(stmt.span, null_store_marker);
                 if exits_on_condition && !guards.is_empty() {
                     self.keep_loop_exit_complement(condition, env)?;
                 }

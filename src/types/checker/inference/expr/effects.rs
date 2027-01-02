@@ -116,6 +116,7 @@ impl Checker {
                 prelude,
                 ..
             } => {
+                let store_marker = self.loop_event_log.len();
                 let ty = self.check_assignment_expression(
                     target,
                     value,
@@ -124,6 +125,7 @@ impl Checker {
                     expr.span,
                     env,
                 )?;
+                self.mark_expression_stores(store_marker);
                 // A write through to a property (directly or via one of its elements)
                 // invalidates every property narrowing.
                 match &target.kind {
@@ -146,6 +148,10 @@ impl Checker {
                     return Ok(result_ty);
                 }
                 if let Some(updated) = incremented_local_type(self, old_ty.as_ref(), fixed_tagged_reference) {
+                    if updated.is_int_float_union() {
+                        let up = matches!(expr.kind, ExprKind::PreIncrement(_) | ExprKind::PostIncrement(_));
+                        self.record_integer_step(name, old_ty.as_ref(), up);
+                    }
                     self.record_local_storage_effect(name, &updated);
                     env.insert(name.clone(), updated);
                 }
@@ -161,6 +167,10 @@ impl Checker {
                 // Same retype as the pre-form: only the RESULT differs, and it was already
                 // computed above against the type the local held before the update.
                 if let Some(updated) = incremented_local_type(self, old_ty.as_ref(), fixed_tagged_reference) {
+                    if updated.is_int_float_union() {
+                        let up = matches!(expr.kind, ExprKind::PreIncrement(_) | ExprKind::PostIncrement(_));
+                        self.record_integer_step(name, old_ty.as_ref(), up);
+                    }
                     self.record_local_storage_effect(name, &updated);
                     env.insert(name.clone(), updated);
                 }

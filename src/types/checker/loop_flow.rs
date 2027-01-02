@@ -14,6 +14,7 @@ use crate::types::{PhpType, TypeEnv};
 use std::collections::HashSet;
 
 use super::inference::{ConditionalFlow, FlowSnapshot};
+use super::loop_overflow::OverflowDirections;
 use super::Checker;
 
 /// Accumulated states for one loop or switch target at its PHP break/continue depth.
@@ -37,11 +38,16 @@ pub(super) struct LoopFlowFrame {
 }
 
 /// One entry of the body-wide loop event log: a variable read, an accepted `?int &$v` binding, or
-/// a completed store of a value that may be `null`.
+/// a completed store: of a value that may be `null`, or of any value with the type a raw scalar
+/// local would need to hold it, and of integer arithmetic with where it may overflow. The last two
+/// end with the type the local has after the store, or `None` when only some paths make the store
+/// and the types after it may not say so.
 pub(crate) enum LoopEvent {
     Read(String, Span),
     TaggedRefAccept(String, Span),
     NullStore(String),
+    ScalarStore(String, PhpType, Option<PhpType>),
+    OverflowStore(String, OverflowDirections, Option<PhpType>),
 }
 
 /// Returns whether a stored value of flow type `ty` may be `null`.
@@ -127,7 +133,8 @@ impl Checker {
                         frame.tagged_ref_accepts.push((name.clone(), *span));
                     }
                 }
-                LoopEvent::NullStore(_) => {}
+                LoopEvent::NullStore(_) | LoopEvent::ScalarStore(..)
+                | LoopEvent::OverflowStore(..) => {}
             }
         }
     }
@@ -151,14 +158,18 @@ impl Checker {
     ///
     /// `marker` is taken after the loop's stabilizer ran, because the stabilizer types the body
     /// without its guards. The log keeps the events of nested loops, so an enclosing loop sees
-    /// them too, while a closure body logs into its own (`enter_local_binding_scope`).
+    /// them too, while a closure body logs into its own (`enter_local_binding_scope`). The typed
+    /// stores of the same span are published with them, so this runs right after the loop's
+    /// `publish_loop_flow`, whose back edges they are judged by.
     pub(super) fn publish_loop_null_stores(&mut self, loop_span: Span, marker: usize) {
+        self.publish_loop_mixed_entries(loop_span, marker);
         let start = marker.min(self.loop_event_log.len());
         let stored: HashSet<String> = self.loop_event_log[start..]
             .iter()
             .filter_map(|event| match event {
                 LoopEvent::NullStore(name) => Some(name.clone()),
-                LoopEvent::Read(..) | LoopEvent::TaggedRefAccept(..) => None,
+                LoopEvent::Read(..) | LoopEvent::TaggedRefAccept(..)
+                | LoopEvent::ScalarStore(..) | LoopEvent::OverflowStore(..) => None,
             })
             .collect();
         if stored.is_empty() {
@@ -265,6 +276,9 @@ impl Checker {
 
     /// Publishes loop entry and all reachable exits, including zero-iteration alternatives.
     pub(super) fn publish_loop_flow(&mut self, mut frame: LoopFlowFrame, env: &mut TypeEnv) {
+        if frame.is_loop {
+            self.note_loop_backedges(frame.normal.iter().chain(&frame.continues).map(|edge| &edge.views));
+        }
         for edge in frame.normal.iter().chain(&frame.continues).chain(&frame.breaks) {
             self.observe_flow_snapshot(&mut frame.flow, edge, frame.backedge_can_exit);
         }

@@ -356,7 +356,42 @@ the loop, so `while ($x !== null)` tests a runtime tag, and a loop that never
 stores `null` keeps the raw slot. Lowering also boxes for a direct member call or
 property read whose final type may be `null`, because an inferred method return or
 an untyped property can settle after the function holding the loop was checked.
-The checker's own type of the local does not change.
+The checker's own type of the local does not change for such a store alone.
+
+A value the raw scalar cannot hold does change it: `mixed`, a union, or another
+scalar, such as a `float` stored in a local that entered as `int`.
+In `for (…) { if ($i == 1) { return $x; } $x = $v; }` with `$x` an `int` and `$v` a
+`float`, the `return` reads what an earlier iteration stored, so typing it from the
+raw entry made the function return `int` and cast the value. The stabilizer cannot
+decide this before the body check, when `mixed` often only means "not known yet".
+The body check logs the type of each store instead, `src/types/checker/loop_mixed_entries.rs`
+records the raw scalar entries that a store of another type reaches, and the driver of the
+function, method or top level walks the body again with those locals `mixed` at the loop head.
+Recorded locals only grow between walks, which bounds the repetition. They are
+listed in `LoopStorageContract::boxed_stores`, not in the contracts, and EIR lowering boxes them
+where it boxes `null_stores`: after it judged the closure calls of the loop, which prove an
+argument numeric from the raw entry.
+
+A store counts only when an edge to another iteration (the end of the body or a `continue`)
+carries a changed type, so `$x = 2.5; break;` leaves the loop's reads alone. A store inside an expression always counts,
+because a short-circuit may skip it without the types after it saying so.
+
+Integer arithmetic counts as an `int` store here, although it is typed `mixed` because it may
+overflow to a float: counting loops keep their raw storage. That includes reading such a
+result back through a local and calling a closure that only returns arithmetic on its
+parameters. A `float` operand makes the result a float without any overflow, so
+`$x = $x + 1.5` boxes an integer `$x`.
+
+An overflow changes the type of the reads instead. In
+`for (…) { if ($i == 1) { return $x; } $x = $x * $b; }` the loop head types `$x` as
+`int|float`, and that is not a storage contract: EIR lowering finds the slots that carry a
+promoted float by itself (`src/ir_lower/numeric_storage.rs`). The body check logs where each
+store may overflow, past `PHP_INT_MAX` or past `PHP_INT_MIN`, and
+`src/types/checker/loop_overflow.rs` keeps the `int` of a counter whose condition is false for
+every float it can overflow to. `while ($i < $n) { … $i++; }` is such a loop when `$n` is an
+`int`; it is not when the body also decrements `$i`, when `$n` may be a float, or for
+`$i <= $n`, because PHP compares `2^63 <= PHP_INT_MAX` as floats and finds it true. A literal
+limit is accepted for `<=` and `>=` too.
 
 A keyed write does not widen the value payload of a local **declared**
 `array<K, V>` with a concrete `V`. The fixed point runs before the body's guards

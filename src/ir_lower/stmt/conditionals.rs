@@ -847,30 +847,43 @@ fn arm_mixed_conversions(arm: &IfArmExit, edge_boxed: &HashSet<String>) -> Vec<S
 }
 
 /// Re-stores one arm's scalar-divergent locals as boxed `Mixed` cells before the merge.
-///
-/// The load reads the arm's own view of the slot, the box takes its own reference or copy of
-/// the payload, and the retaining store widens the slot to `Mixed` and retires the previous
-/// occupant — the same materialization `apply_loop_storage_contracts` uses for a `Mixed`
-/// loop contract. The box holds the SAME array or hash the arm left in the slot, so the store
-/// keeps the hidden internal-pointer cursor: `next`/`end` before the `if` still hold after it.
-///
-/// Every edge-boxed local ends in a `Mixed` slot, so each arm's load becomes an owned unbox
-/// whose reference the box does not take over. Array, hash and object loads are provisional
-/// owners and `box_value_as_mixed` already releases them; a callable load is only one once the
-/// slot is `Mixed`, which is not yet true for the first arm boxed, so that arm's descriptor
-/// leaked once per pass through its edge. The release is added here instead, and builder
-/// finalization prunes it should the slot ever stay `callable`.
 fn box_arm_locals_as_mixed(ctx: &mut LoweringContext<'_, '_>, names: &[String], span: Span) {
     for name in names {
-        let source = ctx.load_local(name, Some(span));
-        let release_callable_view = !ctx.value_is_owning_temporary(source)
-            && ctx.builder.value_php_type(source.value).codegen_repr() == PhpType::Callable;
-        let boxed = ctx.box_value_as_mixed(source, PhpType::Mixed, Some(span));
-        if release_callable_view {
-            crate::ir_lower::ownership::release_if_owned(ctx, source, Some(span));
-        }
-        ctx.store_local_representation(name, boxed, PhpType::Mixed, Some(span));
+        box_local_storage(ctx, name, PhpType::Mixed, Some(span));
     }
+}
+
+/// Re-stores local `name` as a boxed cell of type `target_ty`, for an `if` merge or a loop entry.
+///
+/// The load reads the current view of the slot, the box takes its own reference or copy of
+/// the payload, and the retaining store widens the slot to `Mixed` and retires the previous
+/// occupant. The box holds the SAME array or hash the local left in the slot, so the store
+/// keeps the hidden internal-pointer cursor: `next`/`end` before the `if` or loop still hold.
+///
+/// The local ends in a `Mixed` slot, so the load becomes an owned unbox whose reference or copy
+/// the box does not take over. Array, hash and object loads are provisional owners and
+/// `box_value_as_mixed` already releases them; a string or callable load is only one once the
+/// slot is `Mixed`, which is not yet true for the first box, so that string or descriptor
+/// leaked. The release is added here instead, and builder finalization prunes it should the
+/// slot of a frame local ever stay concrete.
+fn box_local_storage(
+    ctx: &mut LoweringContext<'_, '_>,
+    name: &str,
+    target_ty: PhpType,
+    span: Option<Span>,
+) {
+    let source = ctx.load_local(name, span);
+    let release_view = ctx.local_is_plain_frame_slot(name)
+        && !ctx.value_is_owning_temporary(source)
+        && matches!(
+            ctx.builder.value_php_type(source.value).codegen_repr(),
+            PhpType::Str | PhpType::Callable
+        );
+    let boxed = ctx.box_value_as_mixed(source, target_ty.clone(), span);
+    if release_view {
+        crate::ir_lower::ownership::release_if_owned(ctx, source, span);
+    }
+    ctx.store_local_representation(name, boxed, target_ty, span);
 }
 
 /// Joins arm facts that are all `null`, packed record addresses or pointers into one pointer type.
@@ -1089,7 +1102,8 @@ pub(super) fn apply_null_entry_boxing(
     }
 }
 
-/// Boxes, before a loop, each local that enters it holding a raw scalar the loop may set to `null`.
+/// Boxes, before a loop, each local that enters it holding a raw scalar the loop may set to `null`
+/// or to a value of another type.
 ///
 /// The opposite shape of [`apply_null_entry_boxing`]: an `int`, `float`, `bool` or `string` slot
 /// holds both untagged, so `$t = 1; while ($n > 5) { $t = null; } var_dump($t);` read `null` when
@@ -1100,7 +1114,8 @@ pub(super) fn apply_null_entry_boxing(
 ///
 /// A store counts when it assigns the literal `null`, or when the checker recorded that its value
 /// may be `null` (`LoopStorageContract::null_stores`: a `?T` call result or property), or when
-/// its final member type may be ([`settled_value_may_be_null`]). Without the
+/// its final member type may be ([`settled_value_may_be_null`]). A store of another type
+/// counts when the checker recorded it (`LoopStorageContract::boxed_stores`). Without the
 /// box the loop condition is lowered against the entry's raw type, and `$x !== null` folds to a
 /// constant that never ends the loop. An array entry is boxed by the checker's `Mixed` contract
 /// instead, and an object entry is not boxed at all: its pointer word already carries `null`.
@@ -1118,8 +1133,8 @@ pub(super) fn apply_null_store_boxing(
     let checked = ctx
         .loop_storage_types
         .get(&(ctx.loop_storage_scope.clone(), loop_span))
-        .map(|contract| contract.null_stores.clone())
-        .unwrap_or_default();
+        .map(|contract| contract.null_stores.union(&contract.boxed_stores).cloned().collect())
+        .unwrap_or_else(HashSet::new);
     // A copy of a local the checker recorded was judged by the checker, guards included. A local
     // only its settled member type makes nullable (`$y = $o->u; $x = $y;`) was not, so its
     // copies, and the arrays holding it, are followed here until no more names are found.
@@ -1404,9 +1419,7 @@ pub(super) fn apply_loop_storage_contracts(
             (_, PhpType::Mixed) => {
                 // Boxing keeps the variable bound to the same array or hash, so the internal
                 // pointer `next`/`end` moved before the loop must survive the loop-entry box.
-                let source = ctx.load_local(&name, span);
-                let converted = ctx.box_value_as_mixed(source, target_ty.clone(), span);
-                ctx.store_local_representation(&name, converted, target_ty, span);
+                box_local_storage(ctx, &name, target_ty, span);
             }
             // A local that enters holding `null` (or a packed record address) and is assigned
             // pointers in the loop is one pointer word (`pointer_word_storage` in
