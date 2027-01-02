@@ -30,6 +30,25 @@ return function_exists("posix_getpid");"#,
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
 
+/// Exercises both user lookup routes through Magician and checks a missing username.
+#[test]
+fn execute_program_dispatches_posix_user_lookups() {
+    let program = parse_fragment(
+        br#"$uid = posix_geteuid();
+$user = posix_getpwuid(user_id: $uid);
+if ($user === false) { $uid = 0; $user = posix_getpwuid(0); }
+if ($user === false) { return false; }
+$by_name = call_user_func('posix_getpwnam', $user['name']);
+return $user['uid'] === $uid && $user['uid'] === $by_name['uid']
+    && $user['name'] === $by_name['name'] && posix_getpwnam('') === false;"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+    assert_eq!(values.get(result), FakeValue::Bool(true));
+}
+
 /// Verifies eval zero-argument system builtins return native-compatible values.
 #[test]
 fn execute_program_dispatches_zero_arg_system_builtins() {

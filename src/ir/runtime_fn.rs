@@ -1072,6 +1072,10 @@ pub enum RuntimeFnId {
     /// `getrusage()`: the resource usage of the process or of its terminated children, boxed
     /// as php-src's seventeen-entry array, or `false`.
     Getrusage,
+    /// Looks up a POSIX user account by name.
+    PosixGetpwnam,
+    /// Looks up a POSIX user account by numeric UID.
+    PosixGetpwuid,
     /// `sys_getloadavg()`: the three load averages as a boxed list of floats, or `false`.
     SysGetloadavg,
     /// `nl_langinfo()`: a boxed copy of libc's answer for one item, or `false` (after PHP's
@@ -1722,7 +1726,7 @@ impl RuntimeFnId {
             }
             // `getrusage()` binds `$mode` the same way, and it and `sys_getloadavg()` box their
             // `array|false`.
-            RuntimeFnId::Getrusage => {
+            RuntimeFnId::Getrusage | RuntimeFnId::PosixGetpwnam | RuntimeFnId::PosixGetpwuid => {
                 sig.return_type = PhpType::Mixed;
                 set_callable_param_type(sig, 0, PhpType::Mixed);
                 if let Some(type_expr) = sig.param_type_exprs.get_mut(0) {
@@ -1787,6 +1791,8 @@ impl RuntimeFnId {
             self,
             RuntimeFnId::SetTimeLimit
                 | RuntimeFnId::Getrusage
+                | RuntimeFnId::PosixGetpwnam
+                | RuntimeFnId::PosixGetpwuid
                 | RuntimeFnId::NlLanginfo
                 | RuntimeFnId::TimeNanosleep
                 | RuntimeFnId::TimeSleepUntil
@@ -1828,6 +1834,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::TimeSleepUntil
                 | RuntimeFnId::Chroot
                 | RuntimeFnId::CliSetProcessTitle
+                | RuntimeFnId::PosixGetpwnam
+                | RuntimeFnId::PosixGetpwuid
                 | RuntimeFnId::Dir
                 | RuntimeFnId::Openlog
                 | RuntimeFnId::Syslog
@@ -2517,6 +2525,14 @@ impl RuntimeFnId {
                     | crate::ir::Effects::MAY_WARN.bits()
                     | crate::ir::Effects::MAY_THROW.bits(),
             ),
+            RuntimeFnId::PosixGetpwnam | RuntimeFnId::PosixGetpwuid => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_FS.bits()
+                    | crate::ir::Effects::READS_HEAP.bits()
+                    | crate::ir::Effects::WRITES_GLOBAL.bits()
+                    | crate::ir::Effects::ALLOC_HEAP.bits()
+                    | crate::ir::Effects::MAY_WARN.bits()
+                    | crate::ir::Effects::MAY_THROW.bits(),
+            ),
             RuntimeFnId::SysGetloadavg => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_PROCESS.bits()
                     | crate::ir::Effects::READS_FS.bits()
@@ -2952,7 +2968,9 @@ impl RuntimeFnId {
             | RuntimeFnId::ShowSource
             | RuntimeFnId::PhpStripWhitespace => MonitoringPolicy::GenericTiming,
             // The browscap table is in memory: the file was read at startup.
-            RuntimeFnId::GetBrowser => MonitoringPolicy::GenericTiming,
+            RuntimeFnId::GetBrowser
+            | RuntimeFnId::PosixGetpwnam
+            | RuntimeFnId::PosixGetpwuid => MonitoringPolicy::GenericTiming,
             RuntimeFnId::MbSendMail => MonitoringPolicy::Io {
                 kind: IoKind::Network,
                 wait: WaitPolicy::Measured,
@@ -3139,6 +3157,11 @@ impl RuntimeFnId {
         }
     }
 
+    /// Returns whether the operation accesses the POSIX user database bridge.
+    pub const fn uses_posix_user_lookup(self) -> bool {
+        matches!(self, Self::PosixGetpwnam | Self::PosixGetpwuid)
+    }
+
     /// Returns runtime and linker requirements declared by this typed operation.
     pub const fn requirements(
         self,
@@ -3151,6 +3174,9 @@ impl RuntimeFnId {
             ];
         }
         match self {
+            RuntimeFnId::PosixGetpwnam | RuntimeFnId::PosixGetpwuid => {
+                &[BuiltinRequirement::Bridge("elephc_pcntl")]
+            }
             RuntimeFnId::BcAdd | RuntimeFnId::BcNumberAdd
             | RuntimeFnId::BcCeil | RuntimeFnId::BcNumberCeil | RuntimeFnId::BcNumberCreate
             | RuntimeFnId::BcComp | RuntimeFnId::BcNumberComp
@@ -3465,6 +3491,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::Getlastmod
                 | RuntimeFnId::GetCurrentUser
                 | RuntimeFnId::Getrusage
+                | RuntimeFnId::PosixGetpwnam
+                | RuntimeFnId::PosixGetpwuid
                 | RuntimeFnId::SysGetloadavg
                 | RuntimeFnId::NlLanginfo
                 | RuntimeFnId::Localeconv
@@ -3566,6 +3594,8 @@ impl RuntimeFnId {
             // `int`), so a dynamically selected source of any type fits.
             RuntimeFnId::SetTimeLimit
             | RuntimeFnId::Getrusage
+            | RuntimeFnId::PosixGetpwnam
+            | RuntimeFnId::PosixGetpwuid
             | RuntimeFnId::NlLanginfo
             | RuntimeFnId::TimeNanosleep
             | RuntimeFnId::TimeSleepUntil
@@ -4211,6 +4241,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::Getlastmod
                 | RuntimeFnId::GetCurrentUser
                 | RuntimeFnId::Getrusage
+                | RuntimeFnId::PosixGetpwnam
+                | RuntimeFnId::PosixGetpwuid
                 | RuntimeFnId::SysGetloadavg
                 // `time_nanosleep()` boxes `true`, `false` or a newly built array.
                 | RuntimeFnId::TimeNanosleep
@@ -5250,6 +5282,8 @@ impl RuntimeFnId {
             RuntimeFnId::Getlastmod => "getlastmod",
             RuntimeFnId::GetCurrentUser => "get_current_user",
             RuntimeFnId::Getrusage => "getrusage",
+            RuntimeFnId::PosixGetpwnam => "posix_getpwnam",
+            RuntimeFnId::PosixGetpwuid => "posix_getpwuid",
             RuntimeFnId::SysGetloadavg => "sys_getloadavg",
             RuntimeFnId::NlLanginfo => "nl_langinfo",
             RuntimeFnId::Localeconv => "localeconv",

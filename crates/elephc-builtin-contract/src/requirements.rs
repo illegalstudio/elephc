@@ -113,6 +113,8 @@ pub(crate) fn fixed_requirements(id: BuiltinId) -> &'static [BuiltinRequirement]
             "posix_get_last_error",
             "posix_geteuid",
             "posix_getpgrp",
+            "posix_getpwnam",
+            "posix_getpwuid",
             "posix_isatty",
             "posix_kill",
             "posix_setpgid",

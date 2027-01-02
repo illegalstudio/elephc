@@ -9,6 +9,11 @@ echo $interactive
     : "stdout is not a terminal: plain output\n";
 
 echo 'Effective user id: ' . posix_geteuid() . "\n";
+$account = posix_getpwuid(posix_geteuid());
+if ($account !== false) {
+    $byName = posix_getpwnam($account['name']);
+    echo 'Account: ' . $account['name'] . ($account === $byName ? " (verified)\n" : "\n");
+}
 echo 'Process group id: ' . posix_getpgrp() . "\n";
 echo 'Process id: ' . posix_getpid() . "\n";
 

@@ -14,6 +14,7 @@
 mod constants;
 mod exec;
 mod posix;
+mod posix_user;
 mod process;
 mod signals;
 
@@ -23,6 +24,7 @@ pub use constants::{
 };
 pub use exec::*;
 pub use posix::*;
+pub use posix_user::*;
 pub use process::*;
 pub use signals::*;
 

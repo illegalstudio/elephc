@@ -52,6 +52,8 @@ mod posix_get_last_error;
 mod posix_geteuid;
 mod posix_getpgrp;
 mod posix_getpid;
+mod posix_getpwnam;
+mod posix_getpwuid;
 mod posix_isatty;
 mod posix_kill;
 mod posix_setpgid;

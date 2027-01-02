@@ -12,6 +12,17 @@
 
 use crate::support::*;
 
+/// Links a runtime-selected callable in a program that does not use POSIX.
+#[test]
+fn test_posix_runtime_callable_links_without_posix() {
+    let out = compile_and_run(
+        r#"<?php
+        $name = $argv[1] ?? "strtoupper";
+        echo call_user_func($name, "abc");"#,
+    );
+    assert_eq!(out, "ABC");
+}
+
 /// Delivers SIGTERM to a forked child and observes it through the wait status.
 #[test]
 fn test_posix_kill_terminates_forked_child() {
@@ -200,6 +211,43 @@ fn test_posix_getpid_matches_current_process_after_fork() {
         echo '|', $reported === $child && $reported !== $parent_pid ? 'fork-pid' : 'fork-pid-mismatch';"#,
     );
     assert_eq!(out, "parent|eval|callable|child|fork-pid");
+}
+
+/// Compares UID and name lookup records while checking ownership of copied fields.
+#[test]
+fn test_posix_user_lookups_round_trip() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+        $uid = posix_geteuid();
+        $user = \PoSiX_GeTpWuId(user_id: $uid);
+        if ($user === false) { $uid = 0; $user = posix_getpwuid($uid); }
+        if (!is_array($user)) { echo 'lookup failed'; exit(1); }
+        echo implode(',', array_keys($user)), '|';
+        echo $user['uid'] === $uid ? 'uid|' : 'wrong|';
+        $byName = 'posix_getpwnam';
+        for ($i = 0; $i < 4; $i++) {
+            $same = $byName($user['name'] . "\0ignored");
+            echo $same === $user ? '=' : '!';
+        }
+        echo '|', posix_getpwnam('') === false ? 'missing' : 'wrong';"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, "name,passwd,uid,gid,gecos,dir,shell|uid|====|missing");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Exercises PHP argument binding for both lookups in a strict caller.
+#[test]
+fn test_posix_user_lookups_strict_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+        declare(strict_types=1);
+        $lookup = 'posix_getpwnam';
+        try { $lookup(0); } catch (TypeError $e) { echo 'name|'; }
+        $lookup = 'posix_getpwuid';
+        try { $lookup('0'); } catch (TypeError $e) { echo 'uid'; }"#,
+    );
+    assert_eq!(out, "name|uid");
 }
 
 /// Returns libc's error text for known and unknown errno values.
