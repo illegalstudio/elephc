@@ -158,7 +158,8 @@ pub fn maybe_rewrite_response(
     }
 }
 
-/// Rewrites a same-origin `Location` header using an activated session.
+/// Rewrites a same-origin `Location` header using an activated session, keeping the whitespace the
+/// script wrote before the URL.
 fn rewrite_location_header(
     headers: &mut Vec<(String, String)>,
     activation: &Activation,
@@ -166,14 +167,16 @@ fn rewrite_location_header(
 ) {
     for (n, v) in headers.iter_mut() {
         if n.eq_ignore_ascii_case("location") {
+            let url = v.trim_start();
+            let spacing = v.len() - url.len();
             if let Some(new) = rewrite_url(
-                v,
+                url,
                 &activation.name,
                 &activation.id,
                 &activation.hosts,
                 req_host,
             ) {
-                *v = new;
+                *v = format!("{}{new}", &v[..spacing]);
             }
         }
     }

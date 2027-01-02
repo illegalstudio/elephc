@@ -27,7 +27,8 @@ pub(super) fn lower_static_array_map(
     if matches!(args[0].kind, ExprKind::Variable(_)) {
         return None;
     }
-    let callback = static_call_user_func_callback(ctx, &args[0])?;
+    // Resolved in the internal caller's mode, so a strict file does not bind a strict wrapper.
+    let callback = with_internal_caller_strictness(|| static_call_user_func_callback(ctx, &args[0]))?;
     let ExprKind::ArrayLiteral(items) = &args[1].kind else {
         return None;
     };
@@ -108,7 +109,7 @@ pub(super) fn lower_static_array_walk(
     if !items.iter().all(static_callback_array_item_can_inline) {
         return None;
     }
-    let callback = static_call_user_func_callback(ctx, &args[1])?;
+    let callback = with_internal_caller_strictness(|| static_call_user_func_callback(ctx, &args[1]))?;
     // A receiver-bound callable has no value-operand call form. Refuse it before the first
     // element is lowered, rather than abandoning emitted instructions partway through.
     if matches!(callback, StaticCallableBinding::InstanceMethod { .. }) {

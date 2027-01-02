@@ -104,7 +104,7 @@ pub(super) fn lower_signature(
 /// Converts a parameter default only when Magician supports materializing it.
 fn lower_parameter_default(scope: &Scope<'_>, value: Option<Expr>) -> Option<Option<EvalExpr>> {
     let Some(value) = value else { return Some(None) };
-    let value = lower_expression(scope, value)?;
+    let value = scope.without_lines(|| lower_expression(scope, value))?;
     crate::parser::method_parameter_default_is_supported(&value).then_some(Some(value))
 }
 

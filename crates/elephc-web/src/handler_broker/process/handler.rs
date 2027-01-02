@@ -144,9 +144,8 @@ pub(super) unsafe fn execute_handler_request(handler: extern "C" fn(), mut strea
 
 /// Emits the bounded 500 response used when a handler cannot be started.
 pub(super) unsafe fn write_failure_response(fd: RawFd) {
-    let headers = Vec::new();
     let body = b"Internal Server Error";
-    let _ = handler_ipc::write_response_start(fd, 500, &headers)
+    let _ = handler_ipc::write_response_start(fd, 500, std::iter::empty())
         && handler_ipc::write_response_chunks(fd, body)
         && handler_ipc::write_response_end(fd);
 }

@@ -9,6 +9,9 @@
 //! - Header validation precedes metadata changes; the first nonempty terminal write commits headers.
 //! - Default MIME and charset preserve empty values and reject NUL or line breaks.
 
+/// PHP's refusal of a header edited after the headers were sent.
+pub(crate) const HEADERS_SENT: &str = "Cannot modify header information - headers already sent";
+
 /// Request-local response metadata, independent of output converter activation and decoder state.
 #[derive(Clone)]
 pub struct Response {
@@ -48,7 +51,7 @@ impl Response {
     /// Validates a header and returns its accepted wire spelling, or a nonthrowing PHP warning.
     /// None is ordinary rejection of an empty input line; callers still own header-list/status work.
     pub fn header(&mut self, line: &[u8]) -> Result<Option<Vec<u8>>, &'static str> {
-        if self.sent { return Err("Cannot modify header information - headers already sent"); }
+        if self.sent { return Err(HEADERS_SENT); }
         if line.is_empty() { return Ok(None); }
         let line = line.trim_ascii_end();
         for byte in line {

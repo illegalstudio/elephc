@@ -374,10 +374,10 @@ echo "end\n";
     assert_eq!(
         stderr,
         concat!(
-            "Notice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe in %s on line 2\n",
-            "Notice: fprintf(): Write of 3 bytes failed with errno=32 Broken pipe in %s on line 2\n",
-            "Notice: vfprintf(): Write of 2 bytes failed with errno=32 Broken pipe in %s on line 2\n",
-            "Notice: fputcsv(): Write of 4 bytes failed with errno=32 Broken pipe in %s on line 2\n",
+            "Notice: fwrite(): Write of 2 bytes failed with errno=32 Broken pipe in %s(2) : eval()'d code on line 1\n",
+            "Notice: fprintf(): Write of 3 bytes failed with errno=32 Broken pipe in %s(2) : eval()'d code on line 1\n",
+            "Notice: vfprintf(): Write of 2 bytes failed with errno=32 Broken pipe in %s(2) : eval()'d code on line 1\n",
+            "Notice: fputcsv(): Write of 4 bytes failed with errno=32 Broken pipe in %s(2) : eval()'d code on line 1\n",
         )
     );
     let _ = fs::remove_dir_all(&dir);

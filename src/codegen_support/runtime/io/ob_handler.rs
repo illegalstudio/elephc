@@ -54,10 +54,11 @@ pub fn emit_ob_apply_handler(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: ob_apply_handler ---");
     emitter.label_global("__rt_ob_apply_handler");
-    // frame: [0]=slot index, [8]=phase, [16]=replaced flag, [24]=rep ptr, [32]=rep len
-    emitter.instruction("sub sp, sp, #64");                                     // allocate the apply-handler frame
-    emitter.instruction("stp x29, x30, [sp, #48]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #48");                                    // establish the apply-handler frame pointer
+    // frame: [0]=slot index, [8]=phase, [16]=replaced flag, [24]=rep ptr, [32]=rep len,
+    // [40]=caller line, [48]=caller file, [56]=caller file length
+    emitter.instruction("sub sp, sp, #80");                                     // allocate the apply-handler frame
+    emitter.instruction("stp x29, x30, [sp, #64]");                             // save frame pointer and return address
+    emitter.instruction("add x29, sp, #64");                                    // establish the apply-handler frame pointer
     emitter.instruction("str x0, [sp, #0]");                                    // save the buffer slot index
     emitter.instruction("str x1, [sp, #8]");                                    // save the base phase bits
     abi::emit_symbol_address(emitter, "x9", "_ob_handler_stubs");               // materialize the handler-stub slot array
@@ -80,6 +81,7 @@ pub fn emit_ob_apply_handler(emitter: &mut Emitter) {
     emitter.instruction("mov x12, #1");                                         // mark the handler as started
     emitter.instruction("str x12, [x11, x0, lsl #3]");                          // publish the started flag
     emitter.label("__rt_ob_apply_started");
+    emit_save_caller_site(emitter);
     // -- marshal stub arguments: env, buffer ptr, buffer len, phase --
     abi::emit_symbol_address(emitter, "x11", "_ob_handler_envs");               // materialize the handler-env slot array
     emitter.instruction("ldr x9, [x11, x0, lsl #3]");                           // load the slot's handler env word
@@ -99,6 +101,7 @@ pub fn emit_ob_apply_handler(emitter: &mut Emitter) {
     emitter.instruction("str x2, [sp, #32]");                                   // save the replacement string length
     abi::emit_symbol_address(emitter, "x9", "_ob_in_handler");                  // materialize the in-handler flag address
     emitter.instruction("str xzr, [x9]");                                       // clear the in-handler flag
+    emit_restore_caller_site(emitter);
     emitter.instruction("ldr x0, [sp, #16]");                                   // return the replaced flag
     emitter.instruction("ldr x1, [sp, #24]");                                   // return the replacement string pointer
     emitter.instruction("ldr x2, [sp, #32]");                                   // return the replacement string length
@@ -106,8 +109,8 @@ pub fn emit_ob_apply_handler(emitter: &mut Emitter) {
     emitter.label("__rt_ob_apply_none");
     emitter.instruction("mov x0, #0");                                          // report pass-through
     emitter.label("__rt_ob_apply_done");
-    emitter.instruction("ldp x29, x30, [sp, #48]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #64");                                     // release the apply-handler frame
+    emitter.instruction("ldp x29, x30, [sp, #64]");                             // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #80");                                     // release the apply-handler frame
     emitter.instruction("ret");                                                 // return the replacement triple
 }
 
@@ -116,10 +119,11 @@ fn emit_ob_apply_handler_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: ob_apply_handler ---");
     emitter.label_global("__rt_ob_apply_handler");
-    // frame: [rbp-8]=slot, [rbp-16]=phase, [rbp-24]=replaced, [rbp-32]=ptr, [rbp-40]=len
+    // frame: [rbp-8]=slot, [rbp-16]=phase, [rbp-24]=replaced, [rbp-32]=ptr, [rbp-40]=len,
+    // [rbp-48]=caller line, [rbp-56]=caller file, [rbp-64]=caller file length
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the apply-handler frame pointer
-    emitter.instruction("sub rsp, 48");                                         // reserve the apply-handler local slots (16-aligned)
+    emitter.instruction("sub rsp, 64");                                         // reserve the apply-handler local slots (16-aligned)
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the buffer slot index
     emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the base phase bits
     abi::emit_symbol_address(emitter, "r9", "_ob_handler_stubs");               // materialize the handler-stub slot array
@@ -141,6 +145,7 @@ fn emit_ob_apply_handler_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("or QWORD PTR [rbp - 16], {}", OB_PHASE_START)); // first handler run adds PHP_OUTPUT_HANDLER_START
     emitter.instruction("mov QWORD PTR [r11 + rdi*8], 1");                      // publish the started flag
     emitter.label("__rt_ob_apply_started_x86");
+    emit_save_caller_site(emitter);
     // -- marshal stub arguments: env, buffer ptr, buffer len, phase --
     abi::emit_symbol_address(emitter, "r11", "_ob_handler_envs");               // materialize the handler-env slot array
     emitter.instruction("mov rax, QWORD PTR [r11 + rdi*8]");                    // load the slot's handler env word
@@ -159,6 +164,7 @@ fn emit_ob_apply_handler_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // save the replacement string length
     abi::emit_symbol_address(emitter, "r9", "_ob_in_handler");                  // materialize the in-handler flag address
     emitter.instruction("mov QWORD PTR [r9], 0");                               // clear the in-handler flag
+    emit_restore_caller_site(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // return the replaced flag
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // return the replacement string pointer
     emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // return the replacement string length
@@ -166,9 +172,47 @@ fn emit_ob_apply_handler_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_ob_apply_none_x86");
     emitter.instruction("xor eax, eax");                                        // report pass-through
     emitter.label("__rt_ob_apply_done_x86");
-    emitter.instruction("add rsp, 48");                                         // release the apply-handler local slots
+    emitter.instruction("add rsp, 64");                                         // release the apply-handler local slots
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the replacement triple
+}
+
+/// The runtime slots naming the position the next diagnostic or output start reports, with the
+/// ARM64 and x86_64 frame offsets `__rt_ob_apply_handler` keeps each caller value at.
+const CALLER_SITE: [(&str, usize, usize); 3] = [
+    ("_php_diagnostic_line", 40, 48),
+    ("_php_diagnostic_file", 48, 56),
+    ("_php_diagnostic_file_len", 56, 64),
+];
+
+/// Saves the flushing code's source position before a handler body moves it. Changes only the
+/// symbol scratch registers, which no handler argument occupies yet.
+fn emit_save_caller_site(emitter: &mut Emitter) {
+    // -- remember where the flush was called from --
+    for (symbol, arm, x86) in CALLER_SITE {
+        if emitter.target.arch == Arch::AArch64 {
+            abi::emit_load_symbol_to_reg(emitter, "x12", symbol, 0);
+            emitter.instruction(&format!("str x12, [sp, #{arm}]"));             // keep one caller position word
+        } else {
+            abi::emit_load_symbol_to_reg(emitter, "rax", symbol, 0);
+            emitter.instruction(&format!("mov QWORD PTR [rbp - {x86}], rax"));  // keep one caller position word
+        }
+    }
+}
+
+/// Publishes the flushing code's position again, so the bytes the handler returned are reported
+/// at the flush and not inside the handler.
+fn emit_restore_caller_site(emitter: &mut Emitter) {
+    // -- the handler returned: report the flush's position again --
+    for (symbol, arm, x86) in CALLER_SITE {
+        if emitter.target.arch == Arch::AArch64 {
+            emitter.instruction(&format!("ldr x12, [sp, #{arm}]"));             // reload one caller position word
+            abi::emit_store_reg_to_symbol(emitter, "x12", symbol, 0);
+        } else {
+            emitter.instruction(&format!("mov rax, QWORD PTR [rbp - {x86}]"));  // reload one caller position word
+            abi::emit_store_reg_to_symbol(emitter, "rax", symbol, 0);
+        }
+    }
 }
 
 /// Emits `__rt_ob_result_to_bytes`: map one handler result cell to the

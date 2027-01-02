@@ -56,6 +56,7 @@ use crate::context::{
     EvalReferenceTarget, EvalClosure, EvalClosureCaptureBinding, EvalClosureObjectTarget,
     NativeCallableDefault, NativeCallableSignature, NativeFunction,
 };
+use crate::diagnostic_site::{self, SiteGuard};
 use crate::errors::{EvalParseError, EvalStatus};
 use crate::eval_ir::{
     EvalArrayElement, EvalAttribute, EvalAttributeArg, EvalBinOp, EvalCallArg, EvalCatch,
@@ -158,11 +159,13 @@ pub fn execute_program_outcome_with_context(
 ) -> Result<EvalOutcome, EvalStatus> {
     let previous_strict_types = context.strict_types();
     context.set_strict_types(program.strict_types());
+    let site = SiteGuard::enter(diagnostic_site::intern(&context.eval_file_magic()), 1);
     let executed = match bytecode::try_execute(context, program, scope, values) {
         Ok(Some(control)) => Ok(control),
         Ok(None) => execute_program_statements(program, context, scope, values),
         Err(status) => Err(status),
     };
+    drop(site);
     context.set_strict_types(previous_strict_types);
     match executed {
         Ok(EvalControl::None | EvalControl::ReturnVoid) => values.null().map(EvalOutcome::Value),

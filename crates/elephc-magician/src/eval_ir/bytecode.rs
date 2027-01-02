@@ -23,6 +23,8 @@ use std::sync::Arc;
 pub(crate) enum Op {
     /// Runs async signal handlers at the same source boundary as the tree walker.
     StatementBoundary,
+    /// Moves the line runtime diagnostics report.
+    Line(u32),
     /// Pushes null.
     Null,
     /// Pushes a bool.

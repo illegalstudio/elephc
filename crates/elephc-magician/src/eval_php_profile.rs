@@ -86,6 +86,13 @@ pub(crate) fn eval_php_minor_version() -> i64 {
     i64::from((eval_php_version_id() / 100) % 100)
 }
 
+/// Reports whether the profile deprecates lossy argument conversions, as PHP 8.1 started to.
+///
+/// PHP 8.0 converts `null` for a scalar parameter and a fractional float for an int silently.
+pub(crate) fn eval_reports_conversion_deprecations() -> bool {
+    eval_php_version_id() >= 80_100
+}
+
 /// Returns the profile-specific PHP `E_ALL` and default error-reporting mask.
 pub(crate) fn eval_all_error_mask() -> i64 {
     if eval_php_version_id() >= 80_500 {

@@ -31,6 +31,11 @@ mod uploads;
 mod worker;
 mod process;
 
+// The test binary has no compiled PHP host, so the memory charges resolve to the contract
+// crate's fake one.
+#[cfg(test)]
+elephc_memory_contract::test_host!();
+
 pub use process::{elephc_web_application_popen, elephc_web_application_system};
 
 // Re-exported so the compiled `--web` prelude can bound and convert request input.
@@ -60,7 +65,8 @@ pub use request_state::{
 // `__rt_http_response_code`, `__rt_flush`) can link against the response-control setters.
 pub use request_state::{
     elephc_web_exit_begin, elephc_web_exit_pending, elephc_web_flush,
-    elephc_web_handle_uncaught_exception, elephc_web_header, elephc_web_set_status,
+    elephc_web_handle_uncaught_exception, elephc_web_header, elephc_web_header_remove,
+    elephc_web_response_header_line, elephc_web_set_status,
 };
 
 // Re-exported so the compiled `--web` web prelude can link against all session

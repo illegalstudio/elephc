@@ -1407,6 +1407,15 @@ fn runtime_user_function_descriptor_cases(
         if !runtime_callable_name_is_reachable(&name, candidate_names) {
             continue;
         }
+        // PHP takes `strict_types` from the file that invokes a callable, so a cookie function
+        // named by a string runs the entry point that reads the invoking file's mode.
+        let entry = crate::response_prelude::callable_entry_name(&php_symbol_key(&name))
+            .and_then(|entry| by_name.get(entry).copied());
+        let function = entry.unwrap_or(function);
+        let symbol = match entry {
+            Some(entry) => function_symbol(&entry.name),
+            None => function_symbol(&name),
+        };
         let wrapper_sig =
             crate::types::callable_wrapper_sig(&function_signature_from_eir(function));
         let case_sig = callable_dispatch::specialized_runtime_case_sig(&wrapper_sig, source_arg_ty);
@@ -1414,7 +1423,7 @@ fn runtime_user_function_descriptor_cases(
         let invoker_label = emit_runtime_callable_invoker_with_string_owner(ctx, &case_sig, &[], owns_string_return, true);
         let descriptor_label = callable_descriptor::static_descriptor_with_optional_invoker_meta(
             ctx.data,
-            &function_symbol(&name),
+            &symbol,
             Some(&name),
             callable_descriptor::CALLABLE_DESC_KIND_FUNCTION,
             Some(&case_sig),
@@ -1427,7 +1436,7 @@ fn runtime_user_function_descriptor_cases(
             Some(&invoker_label),
         );
         cases.push(callable_dispatch::RuntimeCallableCase {
-            label: function_symbol(&name),
+            label: symbol,
             descriptor_label,
             php_name: Some(name.clone()),
         });

@@ -393,6 +393,13 @@ fn prelude_injection_survives_the_nesting_limit_on_a_small_embedder_stack() {
         let ast = elephc::xml_prelude::inject_if_used(ast, false, &mut inventory);
         let ast = elephc::tokenizer_prelude::inject_if_used_with_web(ast, false, 134_217_728, false, &mut inventory);
         let ast = elephc::dom_html_prelude::inject_if_used(ast, false, &mut inventory);
+        let ast = elephc::response_prelude::inject_if_used(
+            ast,
+            php_version,
+            false,
+            &elephc::opcache_prelude::AutoloadedFunctions::default(),
+            &mut inventory,
+        );
         let ast = elephc::version_prelude::inject_if_used(
             ast,
             php_version,
