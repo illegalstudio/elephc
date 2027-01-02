@@ -469,7 +469,13 @@ pub(super) fn lower_static_callable_call(
                 && !callback_args.iter().any(is_spread_arg);
             if enforce_signature && statically_positional {
                 if let Some(sig) = sig.as_ref() {
-                    let required = crate::types::call_args::required_param_count(sig);
+                    // The callable signature marks a parameter optional when PHP declares no
+                    // default for it; the direct one cannot.
+                    let required = crate::types::call_args::required_param_count(
+                        crate::types::first_class_callable_builtin_sig(&function_name)
+                            .as_ref()
+                            .unwrap_or(sig),
+                    );
                     let maximum = sig
                         .variadic
                         .is_some()

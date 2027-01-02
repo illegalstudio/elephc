@@ -91,7 +91,14 @@ fn build_registry() -> HashMap<String, BuiltinDef> {
                 crate::builtins::convert::type_spec_to_php_preserving_null(&p.ty)
             } else { type_spec_to_php(&p.ty) };
             params.push((p.name.to_string(), ty));
-            defaults.push(p.default.as_ref().map(default_spec_to_expr));
+            // PHP's UNKNOWN has no value to bind: a call may stop before the parameter, which
+            // `min_args` permits, but a later named argument cannot skip it.
+            defaults.push(
+                p.default
+                    .as_ref()
+                    .filter(|default| !matches!(default, crate::builtins::spec::DefaultSpec::Expr("UNKNOWN")))
+                    .map(default_spec_to_expr),
+            );
             ref_params.push(p.by_ref);
         }
 

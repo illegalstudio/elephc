@@ -46,6 +46,10 @@ const fn array_keys_semantics() -> BuiltinSemantics {
 
 /// Selects boxed keys for dynamic layouts and preserves concrete key storage when proven.
 fn eir_result_type(input: &BuiltinSemanticInput<'_>) -> PhpType {
+    // The filtered form boxes every key it keeps, whatever the source layout.
+    if input.arg_types.len() > 1 {
+        return PhpType::Array(Box::new(PhpType::Mixed));
+    }
     let key = match input.arg_types.first().map(PhpType::codegen_repr) {
         Some(PhpType::Array(elem)) if elem.codegen_repr() != PhpType::Mixed => PhpType::Int,
         // A hash key is int-or-string at RUN TIME whatever the declared key type says: a
@@ -70,7 +74,13 @@ fn eir_result_type(input: &BuiltinSemanticInput<'_>) -> PhpType {
 /// inferred it once for side effects, and arity is pre-validated by the registry.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
-    if ty.is_php_array() {
+    let is_array = ty.is_php_array()
+        || matches!(
+            ty,
+            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Union(_)
+        );
+    // With a filter value the keys are collected into boxed cells for every layout.
+    if ty.is_php_array() || (is_array && cx.args.len() > 1) {
         return Ok(PhpType::Array(Box::new(PhpType::Mixed)));
     }
     match ty {

@@ -260,6 +260,9 @@ echo "Upper-case names: " . implode(", ", array_keys(array_change_key_case($byLo
 // Filtering keeps names as keys, and the callback can be omitted to remove empty values.
 $highScores = array_filter($report->rows["scores"], static fn(int $score): bool => $score >= 12);
 echo "High scorers: " . implode(", ", array_keys($highScores)) . "\n";
+// A filter value makes array_keys() answer with every key that holds it.
+$votes = ["Ada" => "yes", "Linus" => "no", "Grace" => "yes"];
+echo "Voted yes: " . implode(", ", array_keys($votes, "yes", true)) . "\n";
 $details = array_filter(["name" => "Ada", "nickname" => "", "language" => "PHP"]);
 echo "Available details: " . implode(", ", array_keys($details)) . "\n";
 

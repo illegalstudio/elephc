@@ -1,0 +1,265 @@
+//! Purpose:
+//! Regression tests for the `$filter_value` and `$strict` arguments of `array_keys()`.
+//!
+//! Called from:
+//! - `cargo test` through Rust's test harness.
+//!
+//! Key details:
+//! - Every expectation is verbatim `php -n` 8.5.10 output for the same fixture.
+
+use crate::support::*;
+
+/// Verifies loose and strict filters over integer, string, float, boolean, mixed and associative
+/// sources, including `null` as the filter value.
+#[test]
+fn filter_selects_the_keys_php_selects() {
+    let out = compile_and_run(
+        r###"<?php
+function show($v) { echo json_encode($v), "\n"; }
+$n = $argc;
+$ints = [$n, 2, 1, 3, 1];
+show(array_keys($ints, 1)); show(array_keys($ints, "1")); show(array_keys($ints, "1", true)); show(array_keys($ints, 9));
+$strs = ["a", "01", "1", "b", "1.0", "a"];
+show(array_keys($strs, "a")); show(array_keys($strs, "1")); show(array_keys($strs, "1", true)); show(array_keys($strs, 1));
+$h = ["x" => $n, "y" => "1", "z" => 2, 7 => true, "w" => 1.0, "v" => null];
+show(array_keys($h, 1)); show(array_keys($h, 1, true)); show(array_keys($h, null)); show(array_keys($h, null, true)); show(array_keys($h, true));
+$sh = ["one" => "q", "two" => "r", "three" => "q"]; show(array_keys($sh, "q")); show(array_keys($sh, "zz"));
+$fl = [1.5, NAN, 1.5, 0.0, -0.0]; show(array_keys($fl, 1.5)); show(array_keys($fl, NAN)); show(array_keys($fl, 0)); show(array_keys($fl, 0.0, true));
+show(array_keys([true, false, true], true)); show(array_keys([true, false, true], 0));
+"###,
+    );
+    assert_eq!(out, r###"[0,2,4]
+[0,2,4]
+[]
+[]
+[0,5]
+[1,2,4]
+[2]
+[1,2,4]
+["x","y",7,"w"]
+["x"]
+["v"]
+["v"]
+["x","y","z",7,"w"]
+["one","three"]
+[]
+[0,2]
+[]
+[3,4]
+[3,4]
+[0,2]
+[1]
+"###);
+}
+
+/// Verifies nested arrays, equal and identical objects, and a reference element.
+#[test]
+fn filter_compares_arrays_and_objects() {
+    let out = compile_and_run(
+        r###"<?php
+function show($v) { echo json_encode($v), "\n"; }
+class P { public $n; function __construct($n) { $this->n = $n; } }
+show(array_keys([[1], [2], [1], []], [1])); show(array_keys([["a" => 1], ["a" => "1"]], ["a" => 1], true));
+$o = new P(1); show(array_keys([$o, new P(1), new P(2)], $o)); show(array_keys([$o, new P(1), new P(2)], $o, true));
+$r = [1, 2, 1]; $ref = &$r[2]; $ref = 2; show(array_keys($r, 2));
+"###,
+    );
+    assert_eq!(out, r###"[0,2]
+[0]
+[0,1]
+[0]
+[1,2]
+"###);
+}
+
+/// Verifies named, unpacked, first-class-callable, by-name and case-insensitive calls, and that the
+/// arguments run in source order.
+#[test]
+fn filter_binds_by_name_unpacking_and_callable() {
+    let out = compile_and_run(
+        r###"<?php
+function show($v) { echo json_encode($v), "\n"; }
+$n = $argc;
+show(array_keys(strict: $n > 0, filter_value: "1", array: [1, "1", 1.0]));
+show(array_keys(...[[4, 5, 4], 4])); show(array_keys(...["array" => [4, 5, 4], "filter_value" => 5]));
+show(array_keys(...[[4, 5, 4]]));
+$f = array_keys(...); show($f([1, 2, 1], 1)); show($f([1, 2, 1])); $g = "array_keys"; show($g([1, 2, 1], "1", true));
+show(array_map("array_keys", [[1, 2], ["a" => 1]])); show(call_user_func_array("array_keys", [["a" => 1, "b" => 2], 2]));
+show(call_user_func("array_keys", [null, 1, null])); show(call_user_func("array_keys", [null, 1, null], null)); show($f([NAN, null])); show($f([NAN, null], NAN)); show($f(strict: true, filter_value: 1, array: ["1", 1]));
+show(\ARRAY_KEYS([0, "a"], "a"));
+foreach (array_keys(["p" => 1, "q" => 1], 1) as $k) { echo "$k,"; } echo "\n";
+function order() { echo "o"; return 1; } show(array_keys([order(), order()], order(), order() == 1));
+"###,
+    );
+    assert_eq!(out, r###"[1]
+[0,2]
+[1]
+[0,1,2]
+[0,2]
+[0,1,2]
+[]
+[[0,1],["a"]]
+["b"]
+[0,1,2]
+[0,2]
+[0,1]
+[]
+[1]
+[1]
+p,q,
+oooo[0,1]
+"###);
+}
+
+/// Verifies a declared `array` parameter, decoded JSON, and PHP's `TypeError` for other values.
+#[test]
+fn filter_reads_arrays_known_at_run_time() {
+    let out = compile_and_run(
+        r###"<?php
+function show($v) { echo json_encode($v), "\n"; }
+function mk(array $a, mixed $f, bool $s) { return array_keys($a, $f, $s); }
+class P { public $n; function __construct($n) { $this->n = $n; } }
+show(mk([3, "k" => 3, "j" => "3"], 3, false)); show(mk([3, "k" => 3, "j" => "3"], 3, true)); show(mk([], 3, true)); show(mk([5, 6, 5], 5, true));
+$m = json_decode('{"a":1,"b":[1,2,1],"c":"1"}', true); show(array_keys($m, 1)); show(array_keys($m["b"], 1));
+foreach ([5, "s", 1.5, null, true, new P(1)] as $bad) { try { show(array_keys($bad, 1)); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } }
+"###,
+    );
+    assert_eq!(out, r###"[0,"k","j"]
+[0,"k"]
+[]
+[0,2]
+["a","c"]
+[0,2]
+array_keys(): Argument #1 ($array) must be of type array, int given
+array_keys(): Argument #1 ($array) must be of type array, string given
+array_keys(): Argument #1 ($array) must be of type array, float given
+array_keys(): Argument #1 ($array) must be of type array, null given
+array_keys(): Argument #1 ($array) must be of type array, true given
+array_keys(): Argument #1 ($array) must be of type array, P given
+"###);
+}
+
+/// Verifies matched string keys, mixed cells and a temporary source leave the heap balanced.
+#[test]
+fn filter_stays_heap_clean() {
+    let out = compile_and_run_with_heap_debug(
+        r###"<?php
+function go(int $n): void {
+    for ($i = 0; $i < 20; $i++) {
+        $h = ["k" . $i => "v" . $n, "l" . $i => "v" . $i, 3 => $i, "m" => [$i]];
+        $c = count(array_keys($h, "v" . $n)) + count(array_keys($h, [$i], true)) + count(array_keys(["a" . $i, "b" . $n], "b" . $n));
+        foreach (array_keys(["p" . $i => 1, "q" => 1], 1) as $k) { $c += strlen($k); }
+        echo $c, " ";
+    }
+}
+go($argc);
+"###,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+    assert_eq!(out.stdout, r###"6 7 6 6 6 6 6 6 6 6 7 7 7 7 7 7 7 7 7 7 "###);
+}
+
+/// Verifies `eval()` selects the same keys for every form above.
+#[test]
+fn eval_filter_matches_php() {
+    let out = compile_and_run(
+        r###"<?php eval(<<<'E'
+function show($v) { echo json_encode($v), "\n"; }
+function mk(array $a, mixed $f, bool $s) { return array_keys($a, $f, $s); }
+class P { public $n; function __construct($n) { $this->n = $n; } }
+$n = $argc;
+$ints = [$n, 2, 1, 3, 1];
+show(array_keys($ints, 1)); show(array_keys($ints, "1")); show(array_keys($ints, "1", true)); show(array_keys($ints, 9));
+$strs = ["a", "01", "1", "b", "1.0", "a"];
+show(array_keys($strs, "a")); show(array_keys($strs, "1")); show(array_keys($strs, "1", true)); show(array_keys($strs, 1));
+$h = ["x" => $n, "y" => "1", "z" => 2, 7 => true, "w" => 1.0, "v" => null];
+show(array_keys($h, 1)); show(array_keys($h, 1, true)); show(array_keys($h, null)); show(array_keys($h, null, true)); show(array_keys($h, true));
+$sh = ["one" => "q", "two" => "r", "three" => "q"]; show(array_keys($sh, "q")); show(array_keys($sh, "zz"));
+$fl = [1.5, NAN, 1.5, 0.0, -0.0]; show(array_keys($fl, 1.5)); show(array_keys($fl, NAN)); show(array_keys($fl, 0)); show(array_keys($fl, 0.0, true));
+show(array_keys([true, false, true], true)); show(array_keys([true, false, true], 0));
+show(array_keys([[1], [2], [1], []], [1])); show(array_keys([["a" => 1], ["a" => "1"]], ["a" => 1], true));
+$o = new P(1); show(array_keys([$o, new P(1), new P(2)], $o, true));
+show(mk([3, "k" => 3, "j" => "3"], 3, false)); show(mk([3, "k" => 3, "j" => "3"], 3, true)); show(mk([], 3, true)); show(mk([5, 6, 5], 5, true));
+show(array_keys(strict: $n > 0, filter_value: "1", array: [1, "1", 1.0]));
+show(array_keys(...[[4, 5, 4], 4])); show(array_keys(...["array" => [4, 5, 4], "filter_value" => 5]));
+show(array_keys(...[[4, 5, 4]]));
+$f = array_keys(...); show($f([1, 2, 1], 1)); show($f([1, 2, 1])); $g = "array_keys"; show($g([1, 2, 1], "1", true));
+show(array_map("array_keys", [[1, 2], ["a" => 1]])); show(call_user_func_array("array_keys", [["a" => 1, "b" => 2], 2]));
+show(call_user_func("array_keys", [null, 1, null])); show(call_user_func("array_keys", [null, 1, null], null)); show($f([NAN, null])); show($f([NAN, null], NAN)); show($f(strict: true, filter_value: 1, array: ["1", 1]));
+show(\ARRAY_KEYS([0, "a"], "a"));
+foreach (array_keys(["p" => 1, "q" => 1], 1) as $k) { echo "$k,"; } echo "\n";
+$m = json_decode('{"a":1,"b":[1,2,1],"c":"1"}', true); show(array_keys($m, 1)); show(array_keys($m["b"], 1));
+function order() { echo "o"; return 1; } show(array_keys([order(), order()], order(), order() == 1));
+show(array_values(array_keys($h, 1))); show(count(array_keys($ints, 1)));
+E
+);
+"###,
+    );
+    assert_eq!(out, r###"[0,2,4]
+[0,2,4]
+[]
+[]
+[0,5]
+[1,2,4]
+[2]
+[1,2,4]
+["x","y",7,"w"]
+["x"]
+["v"]
+["v"]
+["x","y","z",7,"w"]
+["one","three"]
+[]
+[0,2]
+[]
+[3,4]
+[3,4]
+[0,2]
+[1]
+[0,2]
+[0]
+[0]
+[0,"k","j"]
+[0,"k"]
+[]
+[0,2]
+[1]
+[0,2]
+[1]
+[0,1,2]
+[0,2]
+[0,1,2]
+[]
+[[0,1],["a"]]
+["b"]
+[0,1,2]
+[0,2]
+[0,1]
+[]
+[1]
+[1]
+p,q,
+["a","c"]
+[0,2]
+oooo[0,1]
+["x","y",7,"w"]
+3
+"###);
+}
+
+/// Verifies reflection reports `$filter_value` optional and without a default.
+#[test]
+fn filter_is_optional_without_a_default_in_reflection() {
+    let out = compile_and_run(
+        r###"<?php
+foreach ((new ReflectionFunction("array_keys"))->getParameters() as $p) { echo $p->getName(), " ", var_export($p->isOptional(), true), " ", var_export($p->isDefaultValueAvailable(), true), "\n"; }
+echo (new ReflectionFunction("array_keys"))->getNumberOfRequiredParameters(), "\n";
+"###,
+    );
+    assert_eq!(out, r###"array false false
+filter_value true false
+strict true true
+1
+"###);
+}

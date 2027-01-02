@@ -150,6 +150,7 @@ arrays::emit_hash_shuffle_links(emitter);
     arrays::emit_array_chunk_refcounted(emitter);
     arrays::emit_array_column(emitter);
     arrays::emit_array_column_boxed(emitter);
+    arrays::emit_array_keys_filtered(emitter);
     arrays::emit_array_column_mixed(emitter);
     arrays::emit_array_column_ref(emitter);
     arrays::emit_array_column_str(emitter);
