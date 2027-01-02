@@ -187,6 +187,7 @@ mod hash_set_reference_layout;
 mod hash_entry_reference;
 mod hash_flip;
 mod hash_slice;
+mod hash_splice;
 mod hash_insert_owned;
 mod hash_reindex_dense;
 mod hash_map;
@@ -328,6 +329,8 @@ pub use array_flip_string::emit_array_flip_string;
 /// Emit string-only array flip helper.
 pub use hash_flip::{emit_hash_flip, ARRAY_FLIP_SKIPPED_MESSAGES};
 pub use hash_slice::emit_hash_slice;
+/// Emit associative (hash) array splice helper.
+pub use hash_splice::emit_hash_splice;
 /// Emit associative (hash) array flip helper and its skipped-entry warning table.
 pub use hash_map::{emit_hash_map, HashMapResultKind};
 /// Emit associative (hash) array map helper and its callback result-kind selector.
