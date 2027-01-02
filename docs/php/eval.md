@@ -1191,6 +1191,11 @@ are evaluated. Namespace fallback and imported function aliases report the resol
 missing name. Known builtins whose required capability or prelude is unavailable
 retain their existing runtime diagnostics.
 
+An undefined variable passed by value to a function, method, constructor or closure
+raises PHP's `Undefined variable` warning once, before the call. A by-reference
+parameter binds it silently. Eval does not warn when it cannot tell which mode the
+callee uses, such as for a generic function or a builtin argument it does not support.
+
 The "Compiled runtime routines" row lists builtins the interpreter does not implement
 itself: eval calls the routine compiled code uses, so both give the same result. They
 follow PHP's rules for internal functions (argument count messages, the deprecation of

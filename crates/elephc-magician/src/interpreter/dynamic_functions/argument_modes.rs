@@ -17,6 +17,17 @@ pub(in crate::interpreter) struct CallArgumentModes {
     references: Vec<bool>,
     variadic: Option<usize>,
     native_boxed_references: Vec<bool>,
+    /// True when the callee was found, so its passing modes are facts rather than defaults.
+    resolved: bool,
+    /// Number of leading parameters whose modes are proven, or `None` when surplus positions count too.
+    /// A builtin contract may omit or not support a trailing by-reference parameter that PHP has,
+    /// such as `str_replace`'s `$count`, so nothing past its accepted arity is proven.
+    proven_parameters: Option<usize>,
+}
+
+/// Reports whether registration named every slot; a partial registration proves no passing mode.
+fn names_registered(names: &[String]) -> bool {
+    names.iter().all(|name| !name.is_empty())
 }
 
 impl CallArgumentModes {
@@ -24,7 +35,7 @@ impl CallArgumentModes {
     pub(in crate::interpreter) fn for_function(function: &EvalFunction) -> Self {
         Self { names: function.params().to_vec(), references: function.parameter_is_by_ref().to_vec(),
             variadic: function.parameter_is_variadic().iter().position(|flag| *flag),
-            ..Self::default() }
+            resolved: true, ..Self::default() }
     }
 
     /// Captures a registered free function without the compiler's hidden collector.
@@ -34,25 +45,38 @@ impl CallArgumentModes {
             native_boxed_references: (0..function.param_count()).map(|index| function.param_by_ref(index) && function.param_boxed_ref(index)
                 && super::function_staging::native_reference_uses_boxed_staging(
                     function.param_type(index), function.param_tagged_scalar_ref(index))).collect(),
-            variadic: function.source_variadic_index() }
+            variadic: function.source_variadic_index(),
+            resolved: function.param_names().len() == function.param_count()
+                && names_registered(function.param_names()),
+            proven_parameters: None }
     }
 
     /// Captures a generated method's visible physical slots and source variadic.
     fn for_native_signature(signature: crate::context::NativeCallableSignature) -> Self {
         let indexes = signature.visible_param_indexes();
-        Self { names: indexes.iter().map(|index| signature.param_names().get(*index).cloned().unwrap_or_default()).collect(),
+        let names = indexes.iter().map(|index| signature.param_names().get(*index).cloned().unwrap_or_default())
+            .collect::<Vec<_>>();
+        Self { resolved: names_registered(&names), names,
             references: indexes.iter().map(|index| signature.param_by_ref(*index)).collect(),
             native_boxed_references: indexes.iter().map(|index| signature.param_by_ref(*index)
                 && super::function_staging::native_reference_uses_boxed_staging(signature.param_type(*index), false)).collect(),
-            variadic: signature.source_variadic_index().and_then(|physical| indexes.iter().position(|index| *index == physical)) }
+            variadic: signature.source_variadic_index().and_then(|physical| indexes.iter().position(|index| *index == physical)),
+            proven_parameters: None }
     }
 
     /// Captures shared builtin reference flags, including named parameters.
     pub(in crate::interpreter) fn for_builtin(name: &str) -> Self {
         let Some(contract) = elephc_builtin_contract::lookup(name) else { return Self::default(); };
-        Self { names: contract.params.iter().map(|parameter| parameter.name.to_string()).collect(),
-            references: contract.params.iter().map(|parameter| parameter.by_ref).collect(), variadic: None,
-            ..Self::default() }
+        let mut names = contract.params.iter().map(|parameter| parameter.name.to_string()).collect::<Vec<_>>();
+        let mut references = contract.params.iter().map(|parameter| parameter.by_ref).collect::<Vec<_>>();
+        let variadic = contract.variadic.map(|name| {
+            names.push(name.to_string());
+            // The scanf contracts describe elephc's array-returning form, but PHP takes these outputs by reference.
+            references.push(contract.variadic_by_ref || matches!(contract.name, "sscanf" | "fscanf"));
+            names.len() - 1
+        });
+        let proven = contract.max_args.map_or(names.len(), |max| names.len().min(max));
+        Self { names, references, variadic, resolved: true, proven_parameters: Some(proven), ..Self::default() }
     }
 
     /// Chooses the declared parameter or the source variadic without rebinding values.
@@ -60,9 +84,12 @@ impl CallArgumentModes {
         self.parameter_index(name, position).and_then(|index| self.references.get(index)).copied().unwrap_or(false)
     }
 
-    /// Reports a parameter known to take its argument by value; an unresolved signature reports none.
+    /// Reports an argument known to be passed by value, including one past a user callee's parameters.
+    /// An unresolved signature reports none, and neither does a name the callee does not declare.
     pub(super) fn known_by_value(&self, name: Option<&str>, position: usize) -> bool {
-        !self.names.is_empty() && !self.by_reference(name, position)
+        self.resolved && !self.by_reference(name, position)
+            && self.parameter_index(name, position)
+                .is_some_and(|index| self.proven_parameters.is_none_or(|proven| index < proven))
     }
 
     /// Promotes fresh variables only for native boxed slots that may acquire a lasting cell owner.
@@ -84,6 +111,15 @@ impl CallArgumentModes {
         object: RuntimeCellHandle, method: &str, context: &ElephcEvalContext,
         values: &mut impl RuntimeValueOps,
     ) -> Result<Self, EvalStatus> {
+        let closure = values.object_identity(object).ok()
+            .and_then(|identity| context.closure_object_target(identity)).is_some();
+        if closure && method.eq_ignore_ascii_case("__invoke") {
+            return Self::for_callable(&eval_object_callable(object, context, values)?, context, values);
+        }
+        if closure && method.eq_ignore_ascii_case("call") {
+            // `Closure::call()` forwards every argument by value, whatever the closure declares.
+            return Ok(Self { resolved: true, ..Self::default() });
+        }
         let class = values.object_identity(object).ok().and_then(|identity| context.dynamic_object_class(identity))
             .map(|class| class.name().to_string());
         let class = match class { Some(class) => class, None => runtime_object_class_name(object, values)? };
@@ -99,13 +135,26 @@ impl CallArgumentModes {
         if let Some((owner, method)) = dynamic {
             if validate_eval_member_access(&owner, method.visibility(), context).is_ok() {
                 return Self { names: method.params().to_vec(), references: method.parameter_is_by_ref().to_vec(),
-                    variadic: method.parameter_is_variadic().iter().position(|flag| *flag), ..Self::default() };
+                    variadic: method.parameter_is_variadic().iter().position(|flag| *flag),
+                    resolved: true, ..Self::default() };
             }
-            return Self::default();
+            return Self::for_magic_call(class, is_static, context);
         }
-        let signature = if is_static { context.native_static_method_signature(class, method) }
-            else { context.native_method_signature(class, method) };
-        signature.map(Self::for_native_signature).unwrap_or_default()
+        let signature = |owner: &str| if is_static { context.native_static_method_signature(owner, method) }
+            else { context.native_method_signature(owner, method) };
+        // An eval-declared class registers no native signatures: its compiled ancestor owns them.
+        let inherited = || context.class(class).and_then(|_| context.class_native_parent_name(class))
+            .and_then(|parent| signature(&parent));
+        signature(class).or_else(inherited).map(Self::for_native_signature)
+            .unwrap_or_else(|| Self::for_magic_call(class, is_static, context))
+    }
+
+    /// `__call` and `__callStatic` collect every argument by value. A native parent may still own
+    /// the method without a registered signature, so only fully eval-declared classes resolve here.
+    fn for_magic_call(class: &str, is_static: bool, context: &ElephcEvalContext) -> Self {
+        let magic = if is_static { "__callStatic" } else { "__call" };
+        Self { resolved: context.class_method(class, magic).is_some()
+            && context.class_native_parent_name(class).is_none(), ..Self::default() }
     }
 
     /// Constructor lookup keeps the same public parameter flags as ordinary dispatch.
@@ -125,11 +174,13 @@ impl CallArgumentModes {
             }
             EvaluatedCallable::NativeDescriptor { callback, .. } => {
                 match values.native_callable_signature(*callback)? {
-                    Some(signature) => Self { names: signature.parameters.iter().map(|parameter| parameter.name.clone()).collect(),
+                    Some(signature) => Self {
+                        resolved: signature.parameters.iter().all(|parameter| !parameter.name.is_empty()),
+                        names: signature.parameters.iter().map(|parameter| parameter.name.clone()).collect(),
                         references: signature.parameters.iter().map(|parameter| parameter.by_ref).collect(),
                         native_boxed_references: signature.parameters.iter().map(|parameter|
                             parameter.by_ref && parameter.type_tag == 7).collect(),
-                        variadic: signature.variadic_index },
+                        variadic: signature.variadic_index, proven_parameters: None },
                     None => Self::default(),
                 }
             }
