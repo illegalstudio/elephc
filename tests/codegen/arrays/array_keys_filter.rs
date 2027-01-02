@@ -287,3 +287,81 @@ bool(true)
 int(1)
 "###);
 }
+
+/// Verifies an array unpacked at run time may stop before `$filter_value`, from a typed list, a
+/// `mixed` value and a string-keyed array, and that the omitted filter is not taken for `null`.
+#[test]
+fn filter_is_optional_in_a_run_time_unpack() {
+    let out = compile_and_run_with_heap_debug(
+        r###"<?php
+function show(mixed $v): void { echo json_encode($v), "\n"; }
+function rows(int $n): array { return $n > 0 ? [[4, 5, 4]] : []; }
+function any(mixed $x): mixed { return $x; }
+function keys(array ...$a): array { return array_keys(...$a); }
+function attempt(callable $f): void { try { show($f()); } catch (\Throwable $e) { echo get_class($e), "\n"; } }
+$one = [[4, 5, 4]]; show(array_keys(...$one));
+$two = [[4, 5, 4], 4]; show(array_keys(...$two));
+$three = [[4, "4", 5], 4, true]; show(array_keys(...$three));
+$nul = [[null, 1, null], null]; show(array_keys(...$nul));
+show(array_keys(...rows($argc)));
+show(array_keys(...any([["a" => 1, "b" => 2]])));
+show(array_keys(...any([["a" => 1, "b" => 2], 2])));
+$none = []; $arr = [7, 8, 7]; show(array_keys($arr, ...$none));
+$rest = [7]; show(array_keys($arr, ...$rest));
+$rest2 = ["7", true]; show(array_keys($arr, ...$rest2));
+show(array_keys($arr, 7, ...$none));
+show(keys([1, 2], ));
+$named = ["array" => [3, 4, 3]]; show(array_keys(...$named));
+$named2 = ["array" => [3, 4, 3], "filter_value" => 3]; show(array_keys(...$named2));
+$f = "array_keys"; show($f(...$one)); show($f(...$two));
+$g = array_keys(...); show($g(...$one)); show($g(...$two)); show($g($arr, ...$none));
+attempt(fn() => array_keys(...rows($argc - 1)));
+attempt(fn() => array_keys(...any(["array" => [1, 2], "strict" => true])));
+foreach (array_keys(...$one) as $k) { echo $k + 1, ","; }
+echo "\n";
+$g2 = any([[5, 6, 5], 5]); show(array_keys(...$g2)); show(array_keys([5, 6, 5], ...any([5, true]))); show(array_keys([5, 6], ...any([])));
+show(array_keys(...any(["strict" => true, "array" => [1, "1"], "filter_value" => 1])));
+show(array_keys(...any(["array" => [null, 1], "filter_value" => null])));
+attempt(fn() => array_keys(...any([[1], 1, true, 4])));
+attempt(fn() => array_keys(...any([])));
+attempt(fn() => array_keys(...any([5])));
+try { array_keys(...any(["array" => [1, 2], "strict" => true])); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+show(array_keys(...$two, strict: true));
+"###,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+    assert_eq!(out.stdout, r###"[0,1,2]
+[0,2]
+[0]
+[0,2]
+[0,1,2]
+["a","b"]
+["b"]
+[0,1,2]
+[0,2]
+[]
+[0,2]
+[0,1]
+[0,1,2]
+[0,2]
+[0,1,2]
+[0,2]
+[0,1,2]
+[0,2]
+[0,1,2]
+ArgumentCountError
+ArgumentCountError
+1,2,3,
+[0,2]
+[0,2]
+[0,1]
+[0]
+[0]
+ArgumentCountError
+ArgumentCountError
+TypeError
+array_keys(): Argument #2 ($filter_value) must be passed explicitly, because the default value is not known
+[0,2]
+"###);
+}

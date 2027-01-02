@@ -141,7 +141,8 @@ fn unpacks_at_run_time(
 ) -> bool {
     let hidden = crate::func_args::sig_collects_surplus_args(sig);
     !(sig.variadic.is_some() && !hidden || sig.ref_params.iter().any(|by_ref| *by_ref)
-        || !hidden && !preserve_values && !user_callee && sig.defaults.iter().any(Option::is_some)
+        || !hidden && !preserve_values && !user_callee && !marks_omitted_argument(sig)
+            && sig.defaults.iter().any(Option::is_some)
         || crate::func_args::sig_has_hidden_argc_param(sig)
         || !args.iter().any(|arg| match &arg.kind {
             ExprKind::Spread(source) => {
@@ -151,6 +152,11 @@ fn unpacks_at_run_time(
             }
             _ => false,
         }))
+}
+
+/// Returns true when the signature marks a parameter PHP declares optional without a default.
+fn marks_omitted_argument(sig: &FunctionSig) -> bool {
+    sig.defaults.iter().flatten().any(crate::builtins::convert::is_omitted_argument_marker)
 }
 
 /// Returns true when [`lower_user_call_args`] binds these arguments at run time, to exactly the
@@ -270,13 +276,13 @@ fn bind_boxed_spread_args(
     let mut converted: Vec<Option<ValueId>> = vec![None; state.slots.len()];
     let mut object_checked = vec![false; state.slots.len()];
     let mut string_slots: Vec<Option<String>> = vec![None; state.slots.len()];
-    let bound = check_in_order.then(|| emit_unpassed_parameter_checks(ctx, sig, &state, required, span));
+    let bound = check_in_order.then(|| emit_unpassed_parameter_checks(ctx, sig, &state, required, builtin, span));
     if let (true, Some(bound)) = (user_callee, &bound) {
         fill_skipped_defaults(ctx, sig, &state, required, bound);
     }
     // Its binder deprecates a null slot as PHP does a passed `null`: an omitted optional
     // parameter gets its default instead.
-    let defaults_omitted = hidden || user_callee
+    let defaults_omitted = hidden || user_callee || marks_omitted_argument(sig)
         || preserve_values && super::function_calls::builtin_binds_arguments_at_runtime(builtin);
     for (index, filled) in state.filled.iter().enumerate() {
         let mut defaulted = false;
@@ -479,7 +485,8 @@ fn emit_builtin_arity_checks(
 /// skipped while binding a later one (`f(...['t' => $x])` leaves `$s` unpassed), before any
 /// parameter is checked. A missing TRAILING parameter is reported later, in parameter order.
 ///
-/// Only the first `required` parameters can be unpassed: a later one has a default.
+/// Only the first `required` parameters can be unpassed: a later one has a default, unless it is
+/// marked optional without one, and then PHP asks for it explicitly.
 ///
 /// Returns the slot holding one past the last bound parameter, which is also the number of
 /// arguments passed once no parameter before it was skipped.
@@ -488,6 +495,7 @@ fn emit_unpassed_parameter_checks(
     sig: &FunctionSig,
     state: &SpreadBindings,
     required: usize,
+    builtin: &str,
     span: Span,
 ) -> String {
     let count = state.filled.len();
@@ -503,7 +511,12 @@ fn emit_unpassed_parameter_checks(
         branch(ctx, next);
         ctx.builder.position_at_end(next);
     }
-    for index in 0..required.min(count.saturating_sub(1)) {
+    for index in 0..count.saturating_sub(1) {
+        let unknown_default = sig.defaults.get(index).and_then(Option::as_ref)
+            .is_some_and(crate::builtins::convert::is_omitted_argument_marker);
+        if index >= required && !unknown_default {
+            continue;
+        }
         let filled = ctx.load_local(&state.filled[index], Some(span));
         let check = ctx.builder.create_named_block("spread.unpassed.check", Vec::new());
         let ok = ctx.builder.create_named_block("spread.unpassed.ok", Vec::new());
@@ -513,6 +526,10 @@ fn emit_unpassed_parameter_checks(
         let last = ctx.load_local(&bound, Some(span));
         let trailing = compare_ints(ctx, position.value, last.value, CmpPredicate::Sge, span);
         let message = match &ctx.call_description {
+            _ if unknown_default => format!(
+                "{builtin}(): Argument #{} (${}) must be passed explicitly, because the default value is not known",
+                index + 1, sig.params[index].0,
+            ),
             Some(callee) => format!("{callee}(): Argument #{} (${}) not passed", index + 1, sig.params[index].0),
             None => "Too few arguments for unpacked call".to_string(),
         };

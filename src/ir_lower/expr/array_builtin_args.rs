@@ -530,6 +530,14 @@ fn lower_planned_builtin_call_args(
     // `?string` here would convert it before a strict-mode TypeError could be thrown.
     let value_slots = (canonical == "proc_open").then(|| sig.map(mixed_value_slots)).flatten();
     let sig = value_slots.as_ref().or(sig);
+    // An unpack may stop before a parameter PHP declares optional without a default. A named
+    // argument after it still makes that parameter required.
+    let unpacked = (args.iter().any(is_spread_arg) && !crate::types::call_args::has_named_args(args))
+        .then(|| sig.and_then(|sig| {
+            crate::builtins::registry::signature_marking_omitted_arguments(&canonical, sig)
+        }))
+        .flatten();
+    let sig = unpacked.as_ref().or(sig);
     // A spread of a run-time array cannot tell which trailing defaults it omits, so it binds
     // like a standard call: its length is checked (a catchable ArgumentCountError) and the
     // defaults it does not reach are materialized. A literal (keyed) spread still names the

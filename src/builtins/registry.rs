@@ -553,6 +553,27 @@ pub fn enforced_arity_bounds(name: &str) -> Option<(usize, Option<usize>)> {
     Some(enforced_arity_bounds_for_def(def))
 }
 
+/// Returns `sig` with the omitted-argument marker as the default of each parameter that PHP
+/// declares optional without one (`UNKNOWN`), or `None` when `name` has no such parameter.
+///
+/// For calls whose argument count is known only at run time.
+pub fn signature_marking_omitted_arguments(name: &str, sig: &FunctionSig) -> Option<FunctionSig> {
+    let params = lookup(name)?.spec.params;
+    let is_unknown = |param: &elephc_builtin_contract::ParamSpec| {
+        matches!(param.default, Some(crate::builtins::spec::DefaultSpec::Expr("UNKNOWN")))
+    };
+    if !params.iter().any(is_unknown) {
+        return None;
+    }
+    let mut sig = sig.clone();
+    for (param, default) in params.iter().zip(&mut sig.defaults) {
+        if is_unknown(param) {
+            *default = Some(crate::builtins::convert::omitted_argument_marker());
+        }
+    }
+    Some(sig)
+}
+
 /// Derives the semantic arity contract from one already-resolved definition.
 fn enforced_arity_bounds_for_def(def: &BuiltinDef) -> (usize, Option<usize>) {
     let (declared_min, declared_max) = arity_bounds_for_def(def);
