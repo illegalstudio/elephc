@@ -463,8 +463,8 @@ pub fn emit_user_wrapper_dir_closedir(emitter: &mut Emitter) {
     emitter.comment("--- runtime: user_wrapper_dir_closedir ---");
     emitter.label_global("__rt_user_wrapper_dir_closedir");
 
-    // Frame: 32 bytes. [sp,#0..16] x29/x30, [sp,#16] fd.
-    emitter.instruction("sub sp, sp, #32");                                     // helper frame for the wrapper dispatch
+    // Frame: 48 bytes. [sp,#0..16] x29/x30, [sp,#16] fd, [sp,#32] wrapper object.
+    emitter.instruction("sub sp, sp, #48");                                     // helper frame for the wrapper dispatch
     emitter.instruction("stp x29, x30, [sp, #0]");                              // save frame pointer and return address
     emitter.instruction("mov x29, sp");                                         // establish the helper frame pointer
     emitter.instruction("str x0, [sp, #16]");                                   // save the synthetic file descriptor
@@ -474,6 +474,7 @@ pub fn emit_user_wrapper_dir_closedir(emitter: &mut Emitter) {
     emitter.instruction("sub x9, x0, x9");                                      // x9 = handle slot index = fd - BASE
     abi::emit_symbol_address(emitter, "x10", "_user_wrapper_handles");
     emitter.instruction("ldr x0, [x10, x9, lsl #3]");                           // obj = _user_wrapper_handles[slot]
+    emitter.instruction("str x0, [sp, #32]");                                   // keep the owner across the dir_closedir callback
     emitter.instruction("cbz x0, __rt_uwcd_clear");                             // empty slot → just clear and report success
 
     // -- resolve dir_closedir (vtable slot 21) for the object's class --
@@ -491,9 +492,14 @@ pub fn emit_user_wrapper_dir_closedir(emitter: &mut Emitter) {
     emitter.instruction("sub x9, x0, x9");                                      // x9 = handle slot index = fd - BASE
     abi::emit_symbol_address(emitter, "x10", "_user_wrapper_handles");
     emitter.instruction("str xzr, [x10, x9, lsl #3]");                          // clear the freed handle slot
+    // -- release the wrapper object the slot was the last owner of (#3284) --
+    emitter.instruction("ldr x0, [sp, #32]");                                   // reload the wrapper object owner
+    emitter.instruction("cbz x0, __rt_uwcd_released");                         // empty slot never owned an object
+    emitter.instruction("bl __rt_decref_object");                               // drop the table's reference like fclose does
+    emitter.label("__rt_uwcd_released");
     emitter.instruction("mov x0, #1");                                          // closedir() on a wrapper always reports success
     emitter.instruction("ldp x29, x30, [sp, #0]");                              // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #32");                                     // release the helper frame
+    emitter.instruction("add sp, sp, #48");                                     // release the helper frame
     emitter.instruction("ret");                                                 // return success
 }
 
@@ -505,7 +511,7 @@ fn emit_user_wrapper_dir_closedir_linux_x86_64(emitter: &mut Emitter) {
 
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the helper frame pointer
-    emitter.instruction("sub rsp, 16");                                         // helper frame for the wrapper dispatch
+    emitter.instruction("sub rsp, 32");                                         // helper frame for the wrapper dispatch
     emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the synthetic file descriptor
 
     // -- resolve the open wrapper instance from the synthetic fd --
@@ -513,6 +519,7 @@ fn emit_user_wrapper_dir_closedir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub r9, 0x40000000");                                  // r9 = handle slot index = fd - USER_WRAPPER_FD_BASE
     abi::emit_symbol_address(emitter, "r10", "_user_wrapper_handles");          // handle table base
     emitter.instruction("mov rdi, QWORD PTR [r10 + r9 * 8]");                   // obj = _user_wrapper_handles[slot]
+    emitter.instruction("mov QWORD PTR [rbp - 16], rdi");                      // keep the owner across the dir_closedir callback
     emitter.instruction("test rdi, rdi");                                       // empty slot?
     emitter.instruction("jz __rt_uwcd_clear_x86");                              // empty slot → just clear and report success
 
@@ -532,8 +539,14 @@ fn emit_user_wrapper_dir_closedir_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("sub r9, 0x40000000");                                  // r9 = handle slot index = fd - USER_WRAPPER_FD_BASE
     abi::emit_symbol_address(emitter, "r10", "_user_wrapper_handles");          // handle table base
     emitter.instruction("mov QWORD PTR [r10 + r9 * 8], 0");                     // clear the freed handle slot
+    // -- release the wrapper object the slot was the last owner of (#3284) --
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                      // reload the wrapper object owner
+    emitter.instruction("test rdi, rdi");                                       // empty slot never owned an object
+    emitter.instruction("jz __rt_uwcd_released_x86");
+    emitter.instruction("call __rt_decref_object");                              // drop the table's reference like fclose does
+    emitter.label("__rt_uwcd_released_x86");
     emitter.instruction("mov eax, 1");                                          // closedir() on a wrapper always reports success
-    emitter.instruction("add rsp, 16");                                         // release the helper frame
+    emitter.instruction("add rsp, 32");                                         // release the helper frame
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return success
 }

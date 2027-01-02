@@ -30,9 +30,11 @@
 //!   from here would be a double free of the context and a wild free of the key. Kind 5
 //!   deliberately falls off the end of the ladder into `__rt_mixed_free_deep_box`.
 //!   A future resource kind must therefore take 7 or higher (6 is CurlHandle).
-//! - Each fd-backed kind skips handles >= 0x40000000: synthetic wrapper handles and
-//!   the -1 sentinel written into the low payload word by an explicit close (see #4)
-//!   so an already-released descriptor is never closed twice.
+//! - Each fd-backed kind distinguishes handles >= 0x40000000 by sign: the -1 sentinel
+//!   written into the low payload word by an explicit close (see #4) is skipped so an
+//!   already-released descriptor is never closed twice, while a live user wrapper handle
+//!   (>= 0x40000000) is routed to `__rt_user_wrapper_fclose` / `__rt_user_wrapper_dir_closedir`
+//!   so dropping the last reference closes it like PHP does (#3284).
 //! - The kind 3 and kind 4 arms are PAY-FOR-USE. Each is emitted only when the lowered
 //!   program calls the one builtin that can produce that kind, which
 //!   `RuntimeFnId::resource_cleanup_kind` names. They were the sole reference to
@@ -174,11 +176,8 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
     crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x9", crate::codegen_support::runtime::data::WEB_STREAM_CLOSE_SLOT, 0);
     emitter.instruction("cbnz x9, __rt_mixed_free_deep_resource_stream_managed"); // application streams retire every descriptor side-table owner
 
-    emitter.instruction("mov x9, #0x40000000");                                 // load the synthetic/sentinel handle threshold into a scratch register
-
-    emitter.instruction("cmp x0, x9");                                          // skip synthetic handles and the -1 sentinel left by an explicit close
-
-    emitter.instruction("b.hs __rt_mixed_free_deep_box");                       // skip close for synthetic/already-closed handles
+    emitter.instruction("tst x0, #0x40000000");                                 // user wrapper handles are synthesized with bit 30 set
+    emitter.instruction("b.ne __rt_mixed_free_deep_resource_stream_wrapper");   // user wrapper handle: close it like PHP on last release (#3284)
 
     // -- user filters see onClose() when their stream is dropped without fclose(), as in PHP --
     super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "x0");
@@ -195,6 +194,11 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
     emitter.instruction("cbnz x9, __rt_mixed_free_deep_box");                   // its unwind guard already closed the fd
     emitter.syscall(6);                                                         // close(fd) — AArch64 macOS x16=6/svc #0x80, Linux remapped to x8=57/svc #0
     emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after closing the native fd
+
+    // -- a live user wrapper handle dropped without fclose() gets stream_close() and a freed slot --
+    emitter.label("__rt_mixed_free_deep_resource_stream_wrapper");
+    emitter.instruction("bl __rt_user_wrapper_fclose");                        // x0 = synthetic descriptor; no-op when the slot is already freed
+    emitter.instruction("b __rt_mixed_free_deep_box");                          // free the mixed box after the wrapper close
 
     emitter.label("__rt_mixed_free_deep_resource_stream_managed");
     super::deep_cleanup::invoke(emitter, "__rt_web_close_stream", "x0");
@@ -234,15 +238,17 @@ pub fn emit_mixed_free_deep(emitter: &mut Emitter, features: RuntimeFeatures) {
         emitter.label("__rt_mixed_free_deep_resource_dir");
         emitter.instruction("ldr x0, [x0, #8]");                                // load the directory fd from the low payload word
 
-        emitter.instruction("mov x9, #0x40000000");                             // load the synthetic/sentinel handle threshold into a scratch register
-
-        emitter.instruction("cmp x0, x9");                                      // skip synthetic and the -1 sentinel left by an explicit closedir
-
-        emitter.instruction("b.hs __rt_mixed_free_deep_box");                   // skip release for synthetic/already-closed directory handles
+        emitter.instruction("tbnz x0, #63, __rt_mixed_free_deep_box");         // the negative close sentinel never reaches the wrapper table
+        emitter.instruction("tst x0, #0x40000000");                             // user wrapper handles are synthesized with bit 30 set
+        emitter.instruction("b.ne __rt_mixed_free_deep_resource_dir_wrapper");   // user wrapper handle: dir_closedir like PHP on last release (#3284)
 
         emitter.instruction("bl __rt_closedir");                                // closedir the DIR* recorded for this directory descriptor
 
         emitter.instruction("b __rt_mixed_free_deep_box");                      // free the mixed box after releasing the directory
+
+        emitter.label("__rt_mixed_free_deep_resource_dir_wrapper");
+        emitter.instruction("bl __rt_user_wrapper_dir_closedir");              // x0 = synthetic descriptor; no-op when the slot is already freed
+        emitter.instruction("b __rt_mixed_free_deep_box");                      // free the mixed box after the wrapper close
     }
 
 
@@ -429,9 +435,8 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
     emitter.instruction("test r9, r9");                                         // legacy binaries leave the optional callback slot empty
     emitter.instruction("jnz __rt_mixed_free_deep_resource_stream_managed");    // retain full stream teardown only in application lifecycle
 
-    emitter.instruction("cmp rdi, 0x40000000");                                 // synthetic/sentinel handle threshold (-1 marks an explicit close)
-
-    emitter.instruction("jae __rt_mixed_free_deep_box");                        // skip synthetic/already-closed handles
+    emitter.instruction("test edi, 0x40000000");                               // user wrapper handles are synthesized with bit 30 set
+    emitter.instruction("jne __rt_mixed_free_deep_resource_stream_wrapper_x86"); // user wrapper handle: stream_close like PHP on last release (#3284)
 
     // -- user filters see onClose() when their stream is dropped without fclose(), as in PHP --
     super::deep_cleanup::invoke(emitter, "__rt_user_filter_close_fd", "rdi");
@@ -450,6 +455,10 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
     emitter.instruction("call close");                                          // close(fd) via the C library on x86_64 Linux
 
     emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after closing the native fd
+
+    emitter.label("__rt_mixed_free_deep_resource_stream_wrapper_x86");
+    emitter.instruction("call __rt_user_wrapper_fclose");                        // rdi = synthetic descriptor; no-op when the slot is already freed
+    emitter.instruction("jmp __rt_mixed_free_deep_box");                        // free the mixed box after the wrapper close
 
     emitter.label("__rt_mixed_free_deep_resource_stream_managed");
     super::deep_cleanup::invoke(emitter, "__rt_web_close_stream", "rdi");
@@ -488,13 +497,18 @@ fn emit_mixed_free_deep_linux_x86_64(emitter: &mut Emitter, features: RuntimeFea
         emitter.label("__rt_mixed_free_deep_resource_dir");
         emitter.instruction("mov rdi, QWORD PTR [rax + 8]");                    // load the directory fd from the low payload word
 
-        emitter.instruction("cmp rdi, 0x40000000");                             // sentinel(-1)/synthetic handle threshold
-
-        emitter.instruction("jae __rt_mixed_free_deep_box");                    // skip release for synthetic/already-closed directory handles
+        emitter.instruction("test rdi, rdi");                                    // the negative close sentinel never reaches the wrapper table
+        emitter.instruction("js __rt_mixed_free_deep_box");
+        emitter.instruction("test edi, 0x40000000");                               // user wrapper handles are synthesized with bit 30 set
+        emitter.instruction("jne __rt_mixed_free_deep_resource_dir_wrapper_x86"); // user wrapper handle: dir_closedir like PHP on last release (#3284)
 
         emitter.instruction("call __rt_closedir");                              // closedir the DIR* recorded for this directory descriptor
 
         emitter.instruction("jmp __rt_mixed_free_deep_box");                    // free the mixed box after releasing the directory
+
+        emitter.label("__rt_mixed_free_deep_resource_dir_wrapper_x86");
+        emitter.instruction("call __rt_user_wrapper_dir_closedir");              // rdi = synthetic descriptor; no-op when the slot is already freed
+        emitter.instruction("jmp __rt_mixed_free_deep_box");                    // free the mixed box after the wrapper close
     }
 
 
