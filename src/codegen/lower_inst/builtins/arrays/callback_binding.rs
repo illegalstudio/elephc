@@ -62,6 +62,22 @@ pub(super) fn static_sort_callback_binding(
         return Ok(binding);
     }
     if callback.kind == StaticCallbackOperandKind::FirstClassCallable {
+        // `[$obj, 'staticMethod']` names a static method through an object: PHP calls it as a
+        // static method on the object's class (issue #3301), not as an instance method.
+        if let Some(static_name) = object_static_method_callback_name(ctx, &callback)? {
+            if let Some(target) =
+                static_method_sort_callback_target(ctx, &static_name, owner, visible_arg_types)?
+            {
+                let visible_arg_types = visible_arg_types
+                    .expect("static sort callback target requires known argument types");
+                let label = emit_static_method_callback_wrapper(ctx, &target, visible_arg_types);
+                return Ok(StaticSortCallbackBinding {
+                    label,
+                    env_source: target.env_source,
+                    return_ty: target.return_ty,
+                });
+            }
+        }
         if let Some(target) =
             instance_method_sort_callback_target(ctx, &callback, owner, visible_arg_types)?
         {
