@@ -60,6 +60,7 @@ pub(crate) use io::headers_sent::{
 pub(crate) use io::{VARIADIC_BOXED, VARIADIC_NAMED_ONLY, VARIADIC_SENSITIVE};
 pub(crate) use resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
 pub(crate) mod property_ref_cells;
+mod superglobal_slot;
 pub(crate) use strings::PROCESS_RESOURCE_KIND;
 pub(crate) mod reference_cells;
 /// PHP's `round($num, $precision, $mode)` runtime implementation (`__rt_round_mode`).

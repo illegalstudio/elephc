@@ -210,6 +210,9 @@ pub struct CheckResult {
     /// Whether user code names a builtin that reports where output started, by a call, a callable
     /// string or a first-class callable (`Module::observes_output_start`).
     pub program_names_output_observer: bool,
+    /// Declared types whose by-reference parameters read a boxed property cell (see
+    /// `checker::shared_cells`). Closures, signed at lowering, apply the same widening.
+    pub widened_ref_param_types: Vec<PhpType>,
     /// Literal names a compiled `define()` declares anywhere in the checked source, including
     /// calls inside functions. These names keep the native global lookup even in an eval-aware
     /// program, because the compiled call writes native storage rather than an eval context.
@@ -518,6 +521,11 @@ pub fn check_with_target_and_options(
     options: checker::CheckOptions,
     generics: &crate::generics::GenericContext,
 ) -> Result<CheckResult, CompileError> {
+    crate::superglobals::set_reference_bound(if crate::superglobals::compiling_for_web() {
+        crate::superglobals::reference_bound_superglobals(program)
+    } else {
+        Default::default()
+    });
     checker::check_types_with_options(program, target, options, generics)
 }
 

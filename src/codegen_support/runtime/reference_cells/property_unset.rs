@@ -47,7 +47,17 @@ pub(super) fn emit_property_unset(emitter: &mut Emitter, native_validation: bool
             emitter.instruction("and edi, 127");                                // exclude heap-kind and collector flag bits
         }
     }
-    abi::emit_call_label(emitter, "__rt_reference_cell_new");
+    // The property keeps its declared type once it is assigned again, so its new cell does too.
+    super::super::property_ref_cells::emit_cell_allocation_like(
+        emitter, 16, "__rt_reference_property_unset",
+    );
+    abi::store_at_offset(emitter, result, 32);
+    let target = emitter.target;
+    abi::load_at_offset(emitter, abi::int_arg_reg_name(target, 2), 32);
+    abi::load_at_offset(emitter, abi::int_arg_reg_name(target, 1), 8);
+    abi::load_at_offset(emitter, abi::int_arg_reg_name(target, 0), 16);
+    abi::emit_call_label(emitter, "__rt_reference_source_inherit");
+    abi::load_at_offset(emitter, result, 32);
     abi::emit_load_int_immediate(emitter, scratch, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
     abi::emit_store_to_address(emitter, scratch, result, 0);
     abi::emit_store_zero_to_address(emitter, result, 8);

@@ -136,3 +136,142 @@ echo json_encode($_GET);
         assert_eq!(raw_response_body(&response), "1{\"a\":\"0\",\"x\":1,\"y\":2}", "{response:?}");
     }
 }
+
+/// Verifies a superglobal bound to a typed by-reference parameter is the very array every other
+/// read sees during the call, including after `unset()`, sorts, copies and a whole reassignment.
+#[test]
+fn web_superglobal_bound_by_reference_is_live_during_the_call() {
+    let dir = make_test_dir("web_superglobal_live_reference");
+    let source = r#"<?php
+function f(array &$a) { $a['x'] = '1'; echo count($_GET), isset($_GET['x']) ? ' live' : ' stale', "\n"; }
+function u(&$a) { $a['u'] = '1'; echo isset($_GET['u']) ? 'live' : 'stale', "\n"; }
+function both(&$a, array &$b) { $a['p'] = '1'; echo isset($b['p']) ? 'shared' : 'split', "\n"; }
+function replace(array &$a) { $a = [10, 20, 30]; echo json_encode($_GET), "\n"; }
+function copied(array &$a) { $copy = $a; $a['after'] = 1; echo count($copy), '/', count($_GET), "\n"; }
+function typed(mixed &$a) { $a['m'] = '1'; echo isset($_GET['m']) ? 'live' : 'stale', "\n"; }
+class Box { function __construct(array &$a) { $a['ctor'] = 1; } static function put(array &$a) { $a['s'] = 1; } }
+function run() {
+    $before = $_GET;
+    f($_GET); u($_GET); both($_GET, $_GET); typed($_GET);
+    new Box($_GET); Box::put($_GET);
+    $closure = function (array &$a) { $a['cl'] = 1; }; $closure($_GET);
+    copied($_GET);
+    echo count($before), ' ', implode(',', array_keys($_GET)), "\n";
+    unset($_GET['x']); ksort($_GET); array_push($_GET, 'z'); echo json_encode($_GET), "\n";
+    array_shift($_GET); $_GET['deep']['er'][] = 1; echo json_encode($_GET), "\n";
+    replace($_GET); echo count($_GET), "\n";
+    $_GET = ['again' => 1]; f($_GET);
+}
+run();
+"#;
+    let bin = compile_web_with_flags(&dir, source, "app", &["--heap-debug"]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = spawn_server(&bin, &addr, "1");
+    let responses: Vec<String> = (0..2).map(|_| http_get(&addr, "/?a=1&b=2")).collect();
+    let _ = child.kill();
+    let _ = child.wait();
+    let expected = "3 live\nlive\nshared\nlive\n9/10\n2 a,b,x,u,p,m,ctor,s,cl,after\n\
+        {\"a\":\"1\",\"after\":1,\"b\":\"2\",\"cl\":1,\"ctor\":1,\"m\":\"1\",\"p\":\"1\",\"s\":1,\"u\":\"1\",\"0\":\"z\"}\n\
+        {\"after\":1,\"b\":\"2\",\"cl\":1,\"ctor\":1,\"m\":\"1\",\"p\":\"1\",\"s\":1,\"u\":\"1\",\"0\":\"z\",\"deep\":{\"er\":[1]}}\n\
+        [10,20,30]\n3\n2 live\n";
+    for response in responses {
+        assert_eq!(raw_response_body(&response), expected, "{response:?}");
+    }
+}
+
+/// Verifies an alias of a superglobal that is also passed to typed by-reference parameters stays
+/// bound to it, through writes on either side, whole assignments and calls.
+#[test]
+fn web_aliased_superglobal_bound_by_reference_stays_live() {
+    let dir = make_test_dir("web_aliased_superglobal_reference");
+    let source = r#"<?php
+function add(array &$a) { $a["added"] = "1"; echo count($_GET), "\n"; }
+function replace(mixed &$m) { $m = ["r" => "2"]; }
+function show() { echo json_encode($_GET), "\n"; }
+$_GET = ["q" => "x"];
+$x = &$_GET;
+add($_GET);
+show();
+echo json_encode($x), "\n";
+$x["viaAlias"] = "3";
+show();
+replace($_GET);
+echo json_encode($x), "\n";
+$x = ["whole" => "4"];
+show();
+add($x);
+show();
+$_GET["direct"] = "5";
+echo json_encode($x), "\n";
+foreach ($x as $k => $v) { echo "$k=$v;"; }
+echo "\n", count($x), "\n";
+ksort($_GET);
+show();
+unset($x["whole"]);
+show();
+$y = &$x;
+$y["chain"] = 1;
+show();
+function inner() { $z = &$_GET; $z["fn"] = 1; add($z); }
+inner();
+show();
+$_GET = ["last" => 1];
+echo json_encode($x), "\n";
+"#;
+    let bin = compile_web(&dir, source, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = spawn_server(&bin, &addr, "1");
+    let responses: Vec<String> = (0..2).map(|_| http_get(&addr, "/?a=1")).collect();
+    let _ = child.kill();
+    let _ = child.wait();
+    let expected = "2\n{\"q\":\"x\",\"added\":\"1\"}\n{\"q\":\"x\",\"added\":\"1\"}\n{\"q\":\"x\",\"added\":\"1\",\"viaAlias\":\"3\"}\n{\"r\":\"2\"}\n{\"whole\":\"4\"}\n2\n{\"whole\":\"4\",\"added\":\"1\"}\n{\"whole\":\"4\",\"added\":\"1\",\"direct\":\"5\"}\nwhole=4;added=1;direct=5;\n3\n{\"added\":\"1\",\"direct\":\"5\",\"whole\":\"4\"}\n{\"added\":\"1\",\"direct\":\"5\"}\n{\"added\":\"1\",\"direct\":\"5\",\"chain\":1}\n4\n{\"added\":\"1\",\"direct\":\"5\",\"chain\":1,\"fn\":1}\n{\"last\":1}\n";
+    for response in responses {
+        assert_eq!(raw_response_body(&response), expected, "{response:?}");
+    }
+}
+
+/// Verifies array builtins taking their argument by reference change the superglobal an alias
+/// names, when that superglobal is also passed to a typed by-reference parameter.
+#[test]
+fn web_array_builtins_on_a_superglobal_alias_reach_the_superglobal() {
+    let dir = make_test_dir("web_sorted_superglobal_alias");
+    let source = r#"<?php
+function add(array &$a) { $a["added"] = "1"; }
+function show() { echo json_encode($_GET), "\n"; }
+$_GET = ["b" => "2", "a" => "1", "c" => "3"];
+$x = &$_GET;
+add($_GET);
+ksort($x);
+show();
+krsort($x);
+show();
+asort($x);
+show();
+array_push($x, "p");
+show();
+echo array_pop($x), array_shift($x), "\n";
+show();
+array_unshift($x, "u");
+show();
+uksort($x, fn($l, $r) => strcmp((string) $l, (string) $r));
+show();
+$y = &$x;
+sort($y);
+show();
+add($x);
+echo json_encode($x), "\n";
+function inner() { $z = &$_GET; rsort($z); add($z); }
+inner();
+show();
+"#;
+    let bin = compile_web(&dir, source, "app");
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = spawn_server(&bin, &addr, "1");
+    let responses: Vec<String> = (0..2).map(|_| http_get(&addr, "/?q=1")).collect();
+    let _ = child.kill();
+    let _ = child.wait();
+    let expected = "{\"a\":\"1\",\"added\":\"1\",\"b\":\"2\",\"c\":\"3\"}\n{\"c\":\"3\",\"b\":\"2\",\"added\":\"1\",\"a\":\"1\"}\n{\"added\":\"1\",\"a\":\"1\",\"b\":\"2\",\"c\":\"3\"}\n{\"added\":\"1\",\"a\":\"1\",\"b\":\"2\",\"c\":\"3\",\"0\":\"p\"}\np1\n{\"a\":\"1\",\"b\":\"2\",\"c\":\"3\"}\n{\"0\":\"u\",\"a\":\"1\",\"b\":\"2\",\"c\":\"3\"}\n{\"0\":\"u\",\"a\":\"1\",\"b\":\"2\",\"c\":\"3\"}\n[\"1\",\"2\",\"3\",\"u\"]\n{\"0\":\"1\",\"1\":\"2\",\"2\":\"3\",\"3\":\"u\",\"added\":\"1\"}\n{\"0\":\"u\",\"1\":\"3\",\"2\":\"2\",\"3\":\"1\",\"4\":\"1\",\"added\":\"1\"}\n";
+    for response in responses {
+        assert_eq!(raw_response_body(&response), expected, "{response:?}");
+    }
+}

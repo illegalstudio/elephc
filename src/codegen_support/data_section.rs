@@ -12,7 +12,7 @@
 //!   everywhere silently under-aligns every common symbol on ELF, which the assembler accepts and
 //!   the linker then rejects with `relocation truncated to fit` for any 64-bit access.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::codegen_support::platform::{Platform, Target};
 use crate::types::PhpType;
@@ -116,6 +116,8 @@ pub struct DataSection {
     float_entries: Vec<(String, u64)>,
     word_entries: Vec<(String, Vec<DataWord>)>,
     comm_entries: Vec<(String, usize)>,
+    /// Common symbols emitted with a reference-cell header instead, by label and kind word.
+    symbol_cells: BTreeMap<String, u64>,
     private_identities: Vec<String>,
     counter: usize,
     dedup: HashMap<Vec<u8>, String>,
@@ -146,6 +148,7 @@ impl DataSection {
             word_dedup: HashMap::new(),
             word_index: HashMap::new(),
             comm_dedup: HashMap::new(),
+            symbol_cells: BTreeMap::new(),
             static_locals: Vec::new(),
             static_local_dedup: HashMap::new(),
             extern_callback_slots: Vec::new(),
@@ -259,6 +262,27 @@ impl DataSection {
         label
     }
 
+    /// Lays out the symbol `label` as a reference cell that is never freed, so a
+    /// reference set can hold the symbol itself. `kind_word` is the uniform heap header's last
+    /// word. Any `.comm` declaration of the same label gives way to this definition.
+    pub fn add_symbol_cell(&mut self, label: String, kind_word: u64) {
+        self.symbol_cells.insert(label, kind_word);
+    }
+
+    /// Returns `asm` without the `.comm` declarations that a symbol cell defines instead.
+    pub fn without_symbol_cell_comms(&self, asm: String) -> String {
+        if self.symbol_cells.is_empty() {
+            return asm;
+        }
+        asm.split_inclusive('\n')
+            .filter(|line| {
+                !line.strip_prefix(".comm ")
+                    .and_then(|rest| rest.split_once(','))
+                    .is_some_and(|(label, _)| self.symbol_cells.contains_key(label))
+            })
+            .collect()
+    }
+
     /// Returns true when common storage has been declared for `label`.
     pub fn has_comm(&self, label: &str) -> bool {
         self.comm_dedup.contains_key(label)
@@ -311,6 +335,7 @@ impl DataSection {
             && self.word_entries.is_empty()
             && self.comm_entries.is_empty()
             && self.private_identities.is_empty()
+            && self.symbol_cells.is_empty()
         {
             return String::new();
         }
@@ -320,7 +345,17 @@ impl DataSection {
             out.push_str(&format!(".p2align 3\n{}:\n    .quad 0\n", label));
         }
         let comm_align = comm_alignment_operand(target);
+        for (label, kind_word) in &self.symbol_cells {
+            // -- block size 16, then an owner count no run of releases can exhaust --
+            out.push_str(&format!(
+                ".p2align 3\n    .long 16, 0x7fffffff\n    .quad 0x{kind_word:x}\n\
+                 .globl {label}\n{label}:\n    .quad 0\n    .quad 0\n    .quad 0\n"
+            ));
+        }
         for (label, size) in &self.comm_entries {
+            if self.symbol_cells.contains_key(label) {
+                continue;
+            }
             out.push_str(&format!(".comm {}, {}, {}\n", label, size, comm_align));
         }
         for (label, bytes) in &self.entries {

@@ -120,6 +120,7 @@ pub(super) fn check_property_assign(
     // Capture the checked receiver view before RHS inference can invalidate property guards.
     checker.record_member_receiver_type(span, &obj_ty);
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
+    let val_ty = checker.stored_array_type(value, val_ty);
     if let PhpType::Object(class_name) = &obj_ty {
         check_object_property_write(checker, object, class_name, property, value, &val_ty, span, compound_property_update)?;
         refine_object_property_type(checker, class_name, property, &val_ty);
@@ -190,6 +191,7 @@ pub(super) fn check_property_array_push(
 ) -> Result<(), CompileError> {
     let obj_ty = checker.infer_type_with_assignment_effects(object, env)?;
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
+    let val_ty = checker.stored_array_type(value, val_ty);
     let obj_ty = checker.union_single_object_class(&obj_ty)
         .filter(|_| matches!(&obj_ty, PhpType::Union(members)
             if members.iter().all(|ty| matches!(ty, PhpType::Object(_) | PhpType::Void | PhpType::False))))
@@ -306,6 +308,7 @@ pub(super) fn check_property_array_assign(
     let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
     let normalized_idx_ty = property_write_key_type(normalized_array_key_type(index, idx_ty.clone()));
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
+    let val_ty = checker.stored_array_type(value, val_ty);
     let obj_ty = checker.union_single_object_class(&obj_ty)
         .filter(|_| matches!(&obj_ty, PhpType::Union(members)
             if members.iter().all(|ty| matches!(ty, PhpType::Object(_) | PhpType::Void | PhpType::False))))

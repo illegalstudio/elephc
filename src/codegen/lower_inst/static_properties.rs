@@ -108,6 +108,10 @@ pub(super) fn lower_load_static_property_ref_cell(
     if slot.is_declared {
         emit_uninitialized_static_property_guard(ctx, &slot);
     }
+    // A reference set may hold the symbol itself, which only a boxed payload allows.
+    if slot.php_type.codegen_repr() == PhpType::Mixed {
+        super::add_symbol_reference_cell(ctx, &slot.symbol);
+    }
     abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &slot.symbol);
     store_if_result(ctx, inst)
 }
@@ -155,7 +159,17 @@ pub(super) fn lower_store_static_property(
     let eval_done_label =
         emit_eval_native_frame_static_property_set_if_needed(ctx, inst, value, &slot)?;
     guard_static_object_store(ctx, value, &slot)?;
+    let coerced_done_label = if slot.is_declared && value_ty.codegen_repr() == PhpType::Mixed {
+        objects::emit_static_property_type_guard(
+            ctx, value, &slot.declaring_class, &slot.property, &slot.php_type,
+        )?
+    } else {
+        None
+    };
     load_static_property_store_value_to_result(ctx, value, &slot.php_type)?;
+    if let Some(label) = coerced_done_label {
+        ctx.emitter.label(&label);
+    }
     if slot.late_bound && !slot.branches.is_empty() {
         let class_id_reg = class_id_work_reg(ctx.emitter);
         if emit_called_class_id_to_reg(ctx, class_id_reg)? {

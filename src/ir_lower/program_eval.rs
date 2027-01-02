@@ -45,6 +45,23 @@ thread_local! {
     static PROGRAM_EVAL_FACTS: RefCell<ProgramEvalFacts> = RefCell::new(ProgramEvalFacts::default());
 }
 
+thread_local! {
+    /// By-reference parameter types the program's signatures read boxed.
+    static WIDENED_REF_PARAM_TYPES: RefCell<Vec<PhpType>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Records the checker's widened by-reference parameter types for closure signatures.
+pub(crate) fn set_widened_ref_param_types(types: &[PhpType]) {
+    WIDENED_REF_PARAM_TYPES.with(|slot| *slot.borrow_mut() = types.to_vec());
+}
+
+/// Applies the program's by-reference widening to a signature built from syntax.
+pub(crate) fn widen_ref_params(signature: &mut crate::types::FunctionSig) {
+    WIDENED_REF_PARAM_TYPES.with(|types| {
+        crate::types::widen_by_ref_params(signature, &types.borrow());
+    });
+}
+
 /// Installs the program facts for the duration of the returned scope.
 pub(crate) fn install(
     contains_eval: bool,

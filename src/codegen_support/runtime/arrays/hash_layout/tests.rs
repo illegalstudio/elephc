@@ -60,6 +60,7 @@ fn native_hash_owned_growth_preserves_identity_and_entries() {
         emitter.label_global(symbol);
         emitter.instruction(if target.arch == Arch::X86_64 { "ud2" } else { "brk #0" }); // reject reference paths outside this growth fixture
     }
+    crate::codegen_support::runtime::reference_cells::emit_constraint_store_fixture(&mut emitter);
     emitter.label_global("__rt_object_handle_acquire");
     emitter.instruction("ret");                                                 // fixture Error objects need no external handle registry
     emitter.label_global("fixture_grow_owned");

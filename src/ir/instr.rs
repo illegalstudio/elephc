@@ -56,6 +56,9 @@ pub struct Instruction {
     /// `Instruction` sits in the recursive lowering paths' stack frames, and
     /// growing it measurably shrinks the headroom before test threads overflow.
     pub origin: Option<PassOrigin>,
+    /// The writing file's `declare(strict_types=1)` at the source site, which a typed property
+    /// store reads to decide whether a boxed value may be converted.
+    pub strict_types: bool,
 }
 
 // `Instruction` is passed by value through recursive AST-to-EIR lowering. Keep this assertion in
@@ -137,6 +140,7 @@ impl Instruction {
             effects,
             span,
             origin: None,
+            strict_types: false,
         }
     }
 
@@ -1639,6 +1643,13 @@ pub enum Op {
     /// An alias `$x = &$obj->prop` through a BOXED receiver uses it too: the alias local is typed
     /// with one payload while the runtime class decides the cell, which is such a claim.
     LoadPropRefCellChecked,
+    /// Offers a property's shared reference cell for a by-reference argument, when it has one.
+    ///
+    /// Operands: a boxed receiver. Immediate: property name data id. The result is the cell of a
+    /// boxed reference slot on the receiver's runtime class, or zero when the class (stdClass,
+    /// a dynamic property, a magic accessor) stores no such cell. `BindRefCellPtr` with an owner
+    /// then gives the argument a fresh cell, which the call writes back into the property.
+    LoadPropRefCellOrNull,
     /// Binds a reference property's slot to an already-live managed reference cell.
     ///
     /// Operands: object, cell pointer. Immediate: property name data id. The old cell is
@@ -2070,7 +2081,7 @@ impl Op {
             // runtime class, and that throw unwinds through frame cleanup that can run PHP
             // destructors. Modelling it as a plain heap read would let the optimizer hoist,
             // sink or drop the guarded load across the very cleanup the throw depends on.
-            LoadPropRefCellChecked => {
+            LoadPropRefCellChecked | LoadPropRefCellOrNull => {
                 E::READS_HEAP | E::WRITES_HEAP | E::ALLOC_HEAP | E::REFCOUNT_OP
                     | E::MAY_THROW | E::MAY_FATAL
             }
@@ -2540,6 +2551,7 @@ impl Op {
             PropUnset => "prop_unset",
             LoadPropRefCell => "load_prop_ref_cell",
             LoadPropRefCellChecked => "load_prop_ref_cell_checked",
+            LoadPropRefCellOrNull => "load_prop_ref_cell_or_null",
             BindPropertyRefCell => "bind_property_ref_cell",
             LoadArrayElemRefCell => "load_array_elem_ref_cell",
             LoadArrayElemRefCellExisting => "load_array_elem_ref_cell_existing",

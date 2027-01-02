@@ -635,7 +635,7 @@ fn finalize_user_asm(
         user_asm.push_str(&data_output);
     }
     user_asm.push('\n');
-    user_asm.push_str(&user_data);
+    user_asm.push_str(&data.without_symbol_cell_comms(user_data));
     user_asm.push_str(&emit_native_reference_metadata(module)?);
     let mut exported: HashSet<String> = exported_functions
         .values()

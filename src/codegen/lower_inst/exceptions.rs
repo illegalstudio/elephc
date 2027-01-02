@@ -455,12 +455,12 @@ fn emit_static_throwable_owner(
             abi::emit_load_int_immediate(ctx.emitter, "x9", message_len as i64);
             ctx.emitter.instruction("str x9, [x0, #16]");                       // store the exception message length
             ctx.emitter.instruction("str xzr, [x0, #24]");                      // exception code defaults to zero
-            super::objects::throwable_new::emit_throwable_creation_line_aarch64(
-                ctx,
-                "x0",
-                "x9",
-                creation_line,
-            );
+            if ctx.function.flags.is_native_reference_validator {
+                // The write that called back published its own line.
+                crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(ctx.emitter, "x0");
+            } else {
+                super::objects::throwable_new::emit_throwable_creation_line_aarch64(ctx, "x0", "x9", creation_line);
+            }
             ctx.emitter.instruction("str xzr, [x0, #40]");                      // previous defaults to null
         }
         Arch::X86_64 => {
@@ -476,11 +476,12 @@ fn emit_static_throwable_owner(
             abi::emit_load_int_immediate(ctx.emitter, "r10", message_len as i64);
             ctx.emitter.instruction("mov QWORD PTR [rax + 16], r10");           // store the exception message length
             ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");             // exception code defaults to zero
-            super::objects::throwable_new::emit_throwable_creation_line_x86_64(
-                ctx,
-                "rax",
-                creation_line,
-            );
+            if ctx.function.flags.is_native_reference_validator {
+                // The write that called back published its own line.
+                crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(ctx.emitter, "rax");
+            } else {
+                super::objects::throwable_new::emit_throwable_creation_line_x86_64(ctx, "rax", creation_line);
+            }
             ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");             // previous defaults to null
         }
     }

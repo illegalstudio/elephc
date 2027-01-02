@@ -69,6 +69,20 @@ pub(super) fn lower_closure_call(ctx: &mut LoweringContext<'_, '_>, var: &str, a
     if let Some(value) = lower_invokable_object_variable_call(ctx, var, args, expr) {
         return value;
     }
+    let closure_signature = match ctx.static_callable_local(var) {
+        Some(StaticCallableBinding::Closure { signature, .. }) => Some(signature),
+        Some(_) => None,
+        None => ctx.callable_param_signature(var).cloned(),
+    };
+    if let Some(signature) = closure_signature.as_ref() {
+        if let Some(rewrite) =
+            ref_place_args::rewrite_direct_function_property_ref_args(ctx, signature, args)
+        {
+            let result = lower_closure_call(ctx, var, &rewrite.args, expr);
+            ref_place_args::finish_ref_place_rewrite(ctx, rewrite, expr.span);
+            return result;
+        }
+    }
     let mut result_type = None;
     let mut instance_signature = None;
     let mut instance_return_alias = ReturnArgAlias::Unknown;

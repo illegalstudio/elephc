@@ -24,6 +24,14 @@ mod property_payload;
 mod canonical;
 mod parameter_bindings;
 mod argument_pins;
+mod constraint_store;
+mod type_sources;
+pub(crate) use type_sources::{
+    REFERENCE_SOURCE_AND, REFERENCE_SOURCE_CONFLICT, REFERENCE_WIDEN_AGAINST, REFERENCE_WIDEN_HELD,
+    REFERENCE_WIDEN_PREFIX,
+};
+#[cfg(test)]
+pub(crate) use constraint_store::emit_passthrough_fixture as emit_constraint_store_fixture;
 mod validation_pins;
 mod validation_coercion;
 mod validation_ops;
@@ -73,12 +81,15 @@ pub(super) fn emit_reference_cells(emitter: &mut Emitter, native_validation: boo
     validation_pins::emit(emitter);
     argument_pins::emit(emitter);
     validation_coercion::emit(emitter);
+    constraint_store::emit(emitter);
+    type_sources::emit(emitter);
     validation_ops::emit(emitter);
     property_unset::emit_property_unset(emitter, native_validation);
     emit_owner_lookup(emitter);
     parameter_bindings::emit(emitter);
     canonical::emit(emitter);
     emit_unmanaged_borrow_lookup(emitter);
+    emit_symbol_cell_lookup(emitter);
     emit_unmanaged_borrow_escape_error(emitter);
     emit_borrowed_reference_return_error(emitter);
     emit_reference_escape_error(emitter, "__rt_tagged_reference_argument_error",
@@ -239,7 +250,7 @@ fn emit_clone(emitter: &mut Emitter) {
         }
     }
     abi::store_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 0), 24);
-    abi::emit_call_label(emitter, "__rt_reference_cell_new");
+    super::property_ref_cells::emit_cell_allocation_like(emitter, 8, "__rt_reference_cell_clone");
     abi::store_at_offset(emitter, result, 16);
     abi::load_at_offset(emitter, scratch, 8);
     let word = abi::tertiary_scratch_reg(emitter);
@@ -247,6 +258,31 @@ fn emit_clone(emitter: &mut Emitter) {
         abi::emit_load_from_address(emitter, word, scratch, offset);
         abi::emit_store_to_address(emitter, word, result, offset);
     }
+    // A separated boxed typed cell is a new value no property holds yet, as in PHP: it keeps the
+    // typed layout with no type, and an object clone records its own property.
+    let listed = "__rt_reference_cell_clone_words_copied";
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x11, [x10, #-8]");                         // header of the source cell
+            emitter.instruction(&format!("tst x11, #{}", super::property_ref_cells::PROPERTY_REFERENCE_CELL_FLAG)); // is it typed?
+            emitter.instruction(&format!("b.eq {listed}"));                     // other cells have no type to drop
+            emitter.instruction("ubfx x11, x11, #8, #7");                       // payload tag
+            emitter.instruction("cmp x11, #7");                                 // boxed payload?
+            emitter.instruction(&format!("b.ne {listed}"));                     // raw typed cells keep their guard
+            emitter.instruction("str xzr, [x0, #32]");                          // no declared type constrains the copy
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov r11, QWORD PTR [r10 - 8]");                // header of the source cell
+            emitter.instruction(&format!("test r11, {}", super::property_ref_cells::PROPERTY_REFERENCE_CELL_FLAG)); // is it typed?
+            emitter.instruction(&format!("jz {listed}"));                       // other cells have no type to drop
+            emitter.instruction("shr r11, 8");                                  // position the payload tag
+            emitter.instruction("and r11d, 127");                               // isolate it
+            emitter.instruction("cmp r11d, 7");                                 // boxed payload?
+            emitter.instruction(&format!("jne {listed}"));                      // raw typed cells keep their guard
+            emitter.instruction("mov QWORD PTR [rax + 32], 0");                 // no declared type constrains the copy
+        }
+    }
+    emitter.label(listed);
     abi::emit_load_from_address(emitter, result, result, 0);
     abi::emit_branch_if_int_result_zero(emitter, "__rt_reference_cell_clone_finish");
     abi::emit_load_int_immediate(emitter, scratch, UNINITIALIZED_TYPED_PROPERTY_SENTINEL);
@@ -358,6 +394,48 @@ fn emit_owner_lookup(emitter: &mut Emitter) {
     }
     emitter.label("__rt_reference_cell_owner_done");
     abi::emit_frame_restore(emitter, 16);
+    abi::emit_return(emitter);
+}
+
+/// Reports whether the supplied address is a global or static-property symbol laid out as a
+/// reference cell, which is permanent storage that needs no lease.
+fn emit_symbol_cell_lookup(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.label_global("__rt_reference_cell_is_symbol");
+    let missing = "__rt_reference_cell_is_symbol_no";
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            // -- a symbol cell carries a 16-byte block size and an owner count nothing exhausts --
+            emitter.instruction(&format!("cbz x0, {missing}"));                 // no storage is not a symbol
+            emitter.instruction("ldur w9, [x0, #-16]");                         // read the block size word before the candidate
+            emitter.instruction("cmp w9, #16");                                 // symbol cells declare a two-word payload
+            emitter.instruction(&format!("b.ne {missing}"));                    // reject any other block size
+            emitter.instruction("ldur w9, [x0, #-12]");                         // read the owner count
+            emitter.instruction(&format!("tbz w9, #30, {missing}"));            // heap owner counts never reach this bit
+            emitter.instruction("ldurb w9, [x0, #-8]");                         // read the block kind
+            emitter.instruction(&format!("cmp w9, #{REFERENCE_CELL_HEAP_KIND}")); // only reference cells are shareable storage
+            emitter.instruction(&format!("b.ne {missing}"));                    // reject any other block kind
+            emitter.instruction("mov x0, #1");                                  // boolean true: permanent cell storage
+            abi::emit_return(emitter);
+            emitter.label(missing);
+            emitter.instruction("mov x0, xzr");                                 // boolean false: not a symbol cell
+        }
+        Arch::X86_64 => {
+            // -- a symbol cell carries a 16-byte block size and an owner count nothing exhausts --
+            emitter.instruction("test rax, rax");                               // no storage is not a symbol
+            emitter.instruction(&format!("jz {missing}"));                      // report an empty address as no symbol
+            emitter.instruction("cmp DWORD PTR [rax - 16], 16");                // symbol cells declare a two-word payload
+            emitter.instruction(&format!("jne {missing}"));                     // reject any other block size
+            emitter.instruction("test DWORD PTR [rax - 12], 0x40000000");       // heap owner counts never reach this bit
+            emitter.instruction(&format!("jz {missing}"));                      // an ordinary block is not a symbol cell
+            emitter.instruction(&format!("cmp BYTE PTR [rax - 8], {REFERENCE_CELL_HEAP_KIND}")); // only reference cells are shareable storage
+            emitter.instruction(&format!("jne {missing}"));                     // reject any other block kind
+            emitter.instruction("mov eax, 1");                                  // boolean true: permanent cell storage
+            abi::emit_return(emitter);
+            emitter.label(missing);
+            emitter.instruction("xor eax, eax");                                // boolean false: not a symbol cell
+        }
+    }
     abi::emit_return(emitter);
 }
 

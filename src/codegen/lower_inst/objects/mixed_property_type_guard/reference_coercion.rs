@@ -109,7 +109,7 @@ fn declaration_actions(ctx: &FunctionContext<'_>, slot: &PropertySlot) -> Result
 }
 
 /// Strict assignments preserve exact members and permit only PHP's int-to-float widening.
-fn strict_actions(declared: &PhpType, weak: &[TagAction]) -> Vec<TagAction> {
+pub(super) fn strict_actions(declared: &PhpType, weak: &[TagAction]) -> Vec<TagAction> {
     let members = match declared {
         PhpType::Union(members) => members.iter().flat_map(expand_union_member).collect(),
         other => expand_union_member(other),
@@ -123,6 +123,8 @@ fn strict_actions(declared: &PhpType, weak: &[TagAction]) -> Vec<TagAction> {
     });
     RUNTIME_TAGS.iter().zip(weak).map(|((tag, _), action)| {
         if exact(*tag) { return TagAction::Accept; }
+        // An `object` declaration accepts any instance; only a string conversion is refused.
+        if *tag == super::OBJECT_TAG && matches!(action, TagAction::Accept) { return TagAction::Accept; }
         if *tag == 0 && members.contains(&PhpType::Float) {
             return TagAction::CoerceScalar {
                 target: PhpType::Float, require_numeric_string: false, fallback: None,

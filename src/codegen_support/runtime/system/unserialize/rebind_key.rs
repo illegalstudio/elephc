@@ -44,8 +44,7 @@ fn emit_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_unser_store_rebind_cell");                   // bind the entry to it
 
     // -- a plain value replaces a reference: give it a cell of its own --
-    emitter.instruction("mov x0, #7");                                          // the cell owns a boxed Mixed value
-    abi::emit_call_label(emitter, "__rt_reference_cell_new");
+    abi::emit_call_label(emitter, "__rt_unser_cell_new");
     abi::store_at_offset(emitter, "x0", 56);
     abi::emit_call_label(emitter, "__rt_incref");
     abi::load_at_offset(emitter, "x0", 56);
@@ -87,8 +86,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_unser_store_rebind_cell_x");                   // bind the entry to it
 
     // -- a plain value replaces a reference: give it a cell of its own --
-    emitter.instruction("mov rdi, 7");                                          // the cell owns a boxed Mixed value
-    abi::emit_call_label(emitter, "__rt_reference_cell_new");
+    abi::emit_call_label(emitter, "__rt_unser_cell_new");
     abi::store_at_offset(emitter, "rax", 56);
     abi::emit_call_label(emitter, "__rt_incref");
     abi::load_at_offset(emitter, "rax", 56);

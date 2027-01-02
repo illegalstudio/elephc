@@ -45,6 +45,7 @@ mod legacy_context;
 mod parser_owners;
 mod property_cleanup;
 mod reference_registry;
+mod constrained_cell;
 mod rebind_key;
 mod rebound;
 mod reference_slot;

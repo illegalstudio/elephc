@@ -152,6 +152,7 @@ fn lower_on_compiler_stack(
         inline_defines,
         &check_result.define_types,
     );
+    crate::ir_lower::program_eval::set_widened_ref_param_types(&check_result.widened_ref_param_types);
     let mut module = Module::new(target);
     module.program_global_write_names = crate::global_decls::collect_global_write_names(program);
     module.checker_hydrates_objects = check_result.program_names_unserialize;
@@ -294,6 +295,7 @@ fn lower_on_compiler_stack(
         return Err(LoweringError::Unsupported(error));
     }
     module.erase_declared_callable_types();
+    super::reference_property_validators::add_union_reference_coercers(&mut module);
     validate_module(&module).map_err(|error| super::validation_context::describe(&module, error))?;
     Ok(module)
 }

@@ -701,7 +701,7 @@ mod instruction_effect_tests {
             | Effects::REFCOUNT_OP
             | Effects::MAY_THROW
             | Effects::MAY_FATAL;
-        for op in [Op::LoadPropRefCell, Op::LoadPropRefCellChecked] {
+        for op in [Op::LoadPropRefCell, Op::LoadPropRefCellChecked, Op::LoadPropRefCellOrNull] {
             assert!(op.default_effects().contains(required), "{op:?}");
         }
     }
@@ -735,6 +735,7 @@ fn validate_instruction_immediate(
         ConstStr | ConstClassName | DataAddr | Warn | IncludeOnceMark | IncludeOnceGuard | IncludeOnceTest
         | FunctionVariantMark | FunctionVariantDispatch | LoadPropRefCell
         | LoadPropRefCellChecked
+        | LoadPropRefCellOrNull
         | BindPropertyRefCell
         | LoadStaticPropertyRefCell
         | EvalFunctionCallArray | EvalFunctionExists | EvalClassExists | EvalConstantExists
@@ -1346,6 +1347,7 @@ fn validate_opcode_rules(
         | PropInitialized
         | LoadPropRefCell
         | LoadPropRefCellChecked
+        | LoadPropRefCellOrNull
         | DynamicPropGet
         | DynamicPropSet
         | NullsafePropGet

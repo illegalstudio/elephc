@@ -47,6 +47,7 @@ mod persistent_references;
 /// Input:  x0=hash_table_ptr, x1=key_lo, x2=key_hi (-1 means integer key), x3=value_lo, x4=value_hi, x5=value_tag
 /// Output: x0=hash_table_ptr (may differ if table was reallocated)
 pub fn emit_hash_set(emitter: &mut Emitter) {
+    super::hash_set_reference_layout::emit_hash_set_constrain(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_hash_set_linux_x86_64(emitter);
         return;
@@ -93,6 +94,7 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_hash_new");                                    // create the missing hash table
     emitter.instruction("str x0, [sp, #0]");                                    // publish the freshly allocated table
     emitter.label("__rt_hash_set_have_table");
+    super::hash_set_reference_layout::emit_constrained_reference_precheck(emitter);
     emitter.instruction("ldr x0, [sp, #0]");                                    // reload the candidate table
     emitter.instruction("tbnz x9, #0, __rt_hash_set_ready");                    // only selected-payload mode bypasses the ordinary COW boundary
     emitter.instruction("bl __rt_hash_ensure_unique");                          // split ordinary shared hash tables before mutation
@@ -427,7 +429,12 @@ pub fn emit_hash_set(emitter: &mut Emitter) {
     emitter.instruction("ldr x5, [sp, #0]");                                    // reload hash table pointer after the boxing helper
     emitter.instruction("ldr x9, [sp, #48]");                                   // reload probe index after the boxing helper
     hash_layout::emit_entry_address(emitter, "x12", "x5", "x9");
-    emitter.instruction("ldr x14, [x12, #24]");                                 // load the managed reference cell this entry owns
+    emitter.instruction("ldr x0, [x12, #24]");                                  // load the managed reference cell this entry owns
+    emitter.instruction("str x0, [sp, #56]");                                   // save the cell across the payload release
+    emitter.instruction("ldr x1, [sp, #24]");                                   // pass the boxed replacement
+    emitter.instruction("bl __rt_reference_constraint_store");                  // convert or refuse it for a typed property's cell
+    emitter.instruction("str x0, [sp, #24]");                                   // keep the value to publish
+    emitter.instruction("ldr x14, [sp, #56]");                                  // reload the managed reference cell
     // A cell shared with a program global holds the persistent wrapper both sides alias.
     crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
         emitter, "x14", "x13", "x15", "__rt_hash_set_reference_payload",
@@ -554,6 +561,7 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // publish the freshly allocated table
     emitter.instruction("mov rdi, rax");                                        // keep the new table as the mutation target
     emitter.label("__rt_hash_set_x86_have_table");
+    super::hash_set_reference_layout::emit_constrained_reference_precheck(emitter);
     emitter.instruction("mov rax, rdi");                                        // selected mode returns the original table without a COW helper call
     emitter.instruction("test r10, 1");                                         // only pending-append selection bypasses COW
     emitter.instruction("jnz __rt_hash_set_x86_ready");                         // yes, preserve that exact payload identity
@@ -886,7 +894,13 @@ fn emit_hash_set_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // reload the hash-table pointer after the boxing helper
     emitter.instruction("mov r11, QWORD PTR [rbp - 56]");                       // reload the current probe index for entry-address reconstruction
     hash_layout::emit_entry_address(emitter, "r12", "r10", "r11");
-    emitter.instruction("mov r14, QWORD PTR [r12 + 24]");                       // load the managed reference cell this entry owns
+    emitter.instruction("mov rax, QWORD PTR [r12 + 24]");                       // load the managed reference cell this entry owns
+    emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // save the cell across the payload release
+    emitter.instruction("mov rdi, rax");                                        // pass the managed reference cell
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // pass the boxed replacement
+    emitter.instruction("call __rt_reference_constraint_store");                // convert or refuse it for a typed property's cell
+    emitter.instruction("mov QWORD PTR [rbp - 32], rax");                       // keep the value to publish
+    emitter.instruction("mov r14, QWORD PTR [rbp - 64]");                       // reload the managed reference cell
     // A cell shared with a program global holds the persistent wrapper both sides alias.
     crate::codegen_support::runtime::reference_cells::follow_mixed_reference_slot(
         emitter, "r14", "r10", "r11", "__rt_hash_set_reference_payload_x",

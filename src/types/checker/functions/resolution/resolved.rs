@@ -190,7 +190,7 @@ impl Checker {
                 if supplied_reference {
                     // The callee holds a reference to this local from here on, and it can
                     // escape, so the local is never kill/retype eligible in this body.
-                    self.record_reference_alias_root(arg);
+                    self.record_reference_argument_root(arg);
                     let lvalue = self.is_by_ref_argument_lvalue(arg, caller_env)?;
                     let expected_ty = if effective_sig
                         .declared_params
@@ -213,6 +213,7 @@ impl Checker {
                                 arg,
                                 expected_ty,
                                 caller_env,
+                                true,
                             )?)
                                 || self.by_ref_property_place(arg, expected_ty, caller_env)?
                         }

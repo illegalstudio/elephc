@@ -115,6 +115,12 @@ pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, n
     emitter.instruction("sub x10, x10, #8");                                    // locate the clone's cell pointer word
     emitter.instruction("ldr x11, [sp, #8]");                                   // restore the cloned object pointer
     emitter.instruction("str x0, [x11, x10]");                                  // replace the copied slot with its correctly owned cell
+    emitter.instruction("mov x2, x0");                                          // the cell the clone now holds
+    emitter.instruction("ldr x1, [sp, #0]");                                    // the source object names the property's type
+    emitter.instruction("ldr x0, [x1, x10]");                                   // and so does the cell it holds
+    emitter.instruction("mov x3, x11");                                         // the clone takes the source
+    emitter.instruction("mov x4, x10");                                         // at the same slot
+    emitter.instruction("bl __rt_reference_source_transfer");                   // record the clone's property
     emitter.instruction("ldr x12, [sp, #32]");                                  // restore the property traversal index
     emitter.instruction("b __rt_object_clone_shallow_boxed_next");              // continue after reference-aware slot cloning
 

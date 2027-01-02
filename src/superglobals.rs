@@ -16,7 +16,12 @@
 //!   CLI program finds already there) are DIFFERENT sets, both measured against
 //!   reference PHP rather than derived from each other.
 
+use std::collections::HashSet;
+
 use crate::types::PhpType;
+
+mod reference_bound;
+pub use reference_bound::reference_bound_superglobals;
 
 thread_local! {
     /// Whether this compile targets `--web`, for the passes that cannot be handed the flag
@@ -37,6 +42,28 @@ thread_local! {
     /// lifetime of this fact is "this compile", and a thread-local says exactly that;
     /// `optimize.rs` already uses `thread_local!` for the same reason.
     static COMPILING_FOR_WEB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+thread_local! {
+    /// The superglobals the compile in progress stores as boxed Mixed cells, because the
+    /// program may pass them whole by reference. Thread-local for the reason given above.
+    static REFERENCE_BOUND: std::cell::RefCell<HashSet<String>> = std::cell::RefCell::default();
+}
+
+/// Records the superglobals of the program being checked that are bound by reference.
+pub fn set_reference_bound(names: HashSet<String>) {
+    REFERENCE_BOUND.with(|cell| *cell.borrow_mut() = names);
+}
+
+/// Returns true when `name` is a request superglobal stored as its raw hash pointer, which
+/// is every one the program never passes whole by reference.
+pub fn is_hash_superglobal(name: &str) -> bool {
+    is_superglobal(name) && !REFERENCE_BOUND.with(|cell| cell.borrow().contains(name))
+}
+
+/// Returns true when `name` is a request superglobal held in a boxed cell.
+pub fn is_boxed_superglobal(name: &str) -> bool {
+    is_superglobal(name) && !is_hash_superglobal(name)
 }
 
 /// Records whether the compile in progress is a `--web` build.

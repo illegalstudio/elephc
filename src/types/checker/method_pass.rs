@@ -459,6 +459,9 @@ impl Checker {
                 &mut callable_array_return_sigs,
             );
         }
+        if method.return_type.is_none() {
+            Self::widen_element_reference_returns(&mut return_infos, &method.body, None);
+        }
         let raw_inferred = Self::fold_inferred_returns(&return_infos);
         let inferred_return = raw_inferred.clone().unwrap_or(PhpType::Void);
         let inferred_php_array = return_infos
@@ -519,6 +522,9 @@ impl Checker {
                         self.current_method_is_static = false;
                         return;
                     }
+                    Self::widen_element_reference_returns(&mut return_infos, &method.body, Some(&declared));
+                    let inferred_return = Self::fold_inferred_returns(&return_infos)
+                        .unwrap_or(PhpType::Void);
                     // :never methods are allowed to have no return statements (they always throw/exit/loop).
                     let skip_compat_check = matches!(declared, PhpType::Never);
                     if !skip_compat_check {

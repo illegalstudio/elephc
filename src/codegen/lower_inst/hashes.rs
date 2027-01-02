@@ -24,7 +24,7 @@ use crate::codegen::{
 };
 use crate::codegen::platform::Arch;
 use crate::codegen::callable_invoker_args::INVOKER_ARG_REF_CELL_TAG;
-use crate::ir::{Immediate, Instruction, ValueId};
+use crate::ir::{Immediate, Instruction, LocalSlotId, ValueId};
 use crate::types::PhpType;
 
 use super::super::context::FunctionContext;
@@ -367,12 +367,27 @@ fn lower_hash_set_with_replacement(
         // only a relocated table is published back.
         let reload = hash_key_materialization_may_run_user_code(ctx, key)?.then_some(&property);
         match ctx.emitter.target.arch {
-            Arch::AArch64 => lower_hash_set_aarch64_reloading(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization, reload, replace_binding)?,
-            Arch::X86_64 => lower_hash_set_x86_64_reloading(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization, reload, replace_binding)?,
+            Arch::AArch64 => lower_hash_set_aarch64_reloading(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization, reload, replace_binding, None)?,
+            Arch::X86_64 => lower_hash_set_x86_64_reloading(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization, reload, replace_binding, None)?,
         }
         return property.publish_relocated(ctx, hash);
     }
     let receiver = ReceiverPlace::resolve(ctx, hash)?;
+    // Preparing a boxed local releases its box, which a refusal raised inside the write would
+    // leave missing. Such a write checks the value first, then releases the box.
+    if let ReceiverPlace::Local(slot) = receiver {
+        if !replace_binding && super::has_constrained_reference_cells(ctx)
+            && ctx.releases_source_box(slot, hash)?
+        {
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => lower_hash_set_aarch64_reloading(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization, None, false, Some(slot))?,
+                Arch::X86_64 => lower_hash_set_x86_64_reloading(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization, None, false, Some(slot))?,
+            }
+            ctx.store_result_value(hash)?;
+            receiver.store_back_container_writeback(ctx, hash)?;
+            return ctx.writeback_global_array_source(hash);
+        }
+    }
     receiver.prepare_consuming_storeback(ctx, hash)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 if replace_binding => lower_hash_set_aarch64_replacing(ctx, hash, key, value, &value_ty, &storage_value_ty, normalization)?,
@@ -384,6 +399,57 @@ fn lower_hash_set_with_replacement(
     receiver.store_back_container_writeback(ctx, hash)?;
     ctx.writeback_global_array_source(hash)?;
     Ok(())
+}
+
+/// Runs a typed reference's check for the loaded `__rt_hash_set` arguments, then releases the
+/// source box, so that a refusal leaves the local holding its array.
+///
+/// The operand's own hold on the table is given up around the check: a throw then leaves the box
+/// as the only owner.
+fn constrain_then_release_source_box(
+    ctx: &mut FunctionContext<'_>,
+    slot: LocalSlotId,
+    hash: ValueId,
+) -> Result<()> {
+    let borrowed = ctx.needs_borrowed_container_lease(slot, hash)?;
+    let args = hash_set_argument_registers(ctx.emitter.target.arch);
+    if !borrowed {
+        push_register_pairs(ctx, &args);
+        let ty = ctx.load_value_to_result(hash)?;
+        abi::emit_decref_if_refcounted(ctx.emitter, &ty);
+        pop_register_pairs(ctx, &args);
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_hash_set_constrain");
+    push_register_pairs(ctx, &args);
+    if !borrowed {
+        let ty = ctx.load_value_to_result(hash)?;
+        abi::emit_incref_if_refcounted(ctx.emitter, &ty);
+    }
+    ctx.prepare_mutated_source_local_owner(slot, hash)?;
+    pop_register_pairs(ctx, &args);
+    Ok(())
+}
+
+/// The argument registers of `__rt_hash_set`, in pairs.
+fn hash_set_argument_registers(arch: Arch) -> [(&'static str, &'static str); 3] {
+    match arch {
+        Arch::AArch64 => [("x0", "x1"), ("x2", "x3"), ("x4", "x5")],
+        Arch::X86_64 => [("rdi", "rsi"), ("rdx", "rcx"), ("r8", "r9")],
+    }
+}
+
+/// Saves the register pairs on the temporary stack.
+fn push_register_pairs(ctx: &mut FunctionContext<'_>, pairs: &[(&str, &str)]) {
+    for (first, second) in pairs {
+        abi::emit_push_reg_pair(ctx.emitter, first, second);
+    }
+}
+
+/// Restores register pairs saved by `push_register_pairs`.
+fn pop_register_pairs(ctx: &mut FunctionContext<'_>, pairs: &[(&str, &str)]) {
+    for (first, second) in pairs.iter().rev() {
+        abi::emit_pop_reg_pair(ctx.emitter, first, second);
+    }
 }
 
 /// Lowers `HashEntrySetReference`: binds one hash entry to a live managed reference cell.
@@ -967,7 +1033,7 @@ pub(super) fn lower_hash_set_aarch64_with(
     normalization: HashKeyNormalization,
 ) -> Result<()> {
     lower_hash_set_aarch64_reloading(
-        ctx, hash, key, value, value_ty, storage_value_ty, normalization, None, false,
+        ctx, hash, key, value, value_ty, storage_value_ty, normalization, None, false, None,
     )
 }
 
@@ -982,7 +1048,7 @@ pub(super) fn lower_hash_set_aarch64_replacing(
     normalization: HashKeyNormalization,
 ) -> Result<()> {
     lower_hash_set_aarch64_reloading(
-        ctx, hash, key, value, value_ty, storage_value_ty, normalization, None, true,
+        ctx, hash, key, value, value_ty, storage_value_ty, normalization, None, true, None,
     )
 }
 
@@ -998,6 +1064,7 @@ fn lower_hash_set_aarch64_reloading(
     normalization: HashKeyNormalization,
     reload: Option<&super::objects::InPlacePropertyContainer>,
     replace_binding: bool,
+    constrain_slot: Option<LocalSlotId>,
 ) -> Result<()> {
     let value_ty = &hash_payload_value_type(ctx, value, value_ty, storage_value_ty)?;
     materialize_hash_key_aarch64_with(ctx, key, normalization)?;
@@ -1011,6 +1078,9 @@ fn lower_hash_set_aarch64_reloading(
     abi::emit_load_int_immediate(ctx.emitter, "x5", hash_set_value_tag(value_ty, storage_value_ty));
     let staged = super::ownership::stage_string_byte_view(ctx, key, "x1", "x2");
     let helper = if replace_binding { "__rt_hash_set_value" } else { "__rt_hash_set" };
+    if let Some(slot) = constrain_slot {
+        constrain_then_release_source_box(ctx, slot, hash)?;
+    }
     abi::emit_call_label(ctx.emitter, helper);
     super::ownership::release_string_byte_stage(ctx, staged);
     Ok(())
@@ -1072,7 +1142,7 @@ pub(super) fn lower_hash_set_x86_64_with(
     normalization: HashKeyNormalization,
 ) -> Result<()> {
     lower_hash_set_x86_64_reloading(
-        ctx, hash, key, value, value_ty, storage_value_ty, normalization, None, false,
+        ctx, hash, key, value, value_ty, storage_value_ty, normalization, None, false, None,
     )
 }
 
@@ -1087,7 +1157,7 @@ pub(super) fn lower_hash_set_x86_64_replacing(
     normalization: HashKeyNormalization,
 ) -> Result<()> {
     lower_hash_set_x86_64_reloading(
-        ctx, hash, key, value, value_ty, storage_value_ty, normalization, None, true,
+        ctx, hash, key, value, value_ty, storage_value_ty, normalization, None, true, None,
     )
 }
 
@@ -1103,6 +1173,7 @@ fn lower_hash_set_x86_64_reloading(
     normalization: HashKeyNormalization,
     reload: Option<&super::objects::InPlacePropertyContainer>,
     replace_binding: bool,
+    constrain_slot: Option<LocalSlotId>,
 ) -> Result<()> {
     let value_ty = &hash_payload_value_type(ctx, value, value_ty, storage_value_ty)?;
     materialize_hash_key_x86_64_with(ctx, key, normalization)?;
@@ -1116,6 +1187,9 @@ fn lower_hash_set_x86_64_reloading(
     abi::emit_load_int_immediate(ctx.emitter, "r9", hash_set_value_tag(value_ty, storage_value_ty));
     let staged = super::ownership::stage_string_byte_view(ctx, key, "rsi", "rdx");
     let helper = if replace_binding { "__rt_hash_set_value" } else { "__rt_hash_set" };
+    if let Some(slot) = constrain_slot {
+        constrain_then_release_source_box(ctx, slot, hash)?;
+    }
     abi::emit_call_label(ctx.emitter, helper);
     super::ownership::release_string_byte_stage(ctx, staged);
     Ok(())

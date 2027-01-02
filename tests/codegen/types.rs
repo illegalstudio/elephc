@@ -51,6 +51,8 @@ mod implicit_nullable_params;
 mod mixed_scalar_param_guards;
 #[path = "types/mixed_scalar_return_guards.rs"]
 mod mixed_scalar_return_guards;
+#[path = "types/strict_property_writes.rs"]
+mod strict_property_writes;
 mod mixed_object_boundaries;
 mod mixed_array_param_boundaries;
 #[path = "types/declare_groups.rs"]

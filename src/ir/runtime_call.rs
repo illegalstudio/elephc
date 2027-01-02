@@ -100,6 +100,8 @@ pub enum RuntimeCallTarget {
     SplStorageHasAttachedWriteFetch,
     /// Snapshots whether a selected callable parameter binds by reference before argument effects.
     CallableParameterIsByRef,
+    /// The same query answered from the callable descriptor, for programs without `eval()`.
+    NativeCallableParameterIsByRef,
     /// Initializes a builtin Throwable constructor without assuming a compact receiver layout.
     ThrowableInitialize,
     /// Renders a borrowed builtin Throwable and its previous chain as PHP's
@@ -239,6 +241,10 @@ impl RuntimeCallTarget {
             }),
             RuntimeCallTarget::CallableParameterIsByRef => Some(RuntimeCallSignature::Fixed {
                 parameters: &[IrType::Heap(IrHeapKind::Mixed), IrType::Str, IrType::I64],
+                result: IrType::I64,
+            }),
+            RuntimeCallTarget::NativeCallableParameterIsByRef => Some(RuntimeCallSignature::Fixed {
+                parameters: &[IrType::I64, IrType::Str, IrType::I64],
                 result: IrType::I64,
             }),
             RuntimeCallTarget::SplStorageHasAttachedWriteFetch => Some(RuntimeCallSignature::Fixed {
@@ -421,6 +427,7 @@ impl RuntimeCallTarget {
             RuntimeCallTarget::ReferenceCellMutationLayout => "reference.mutation_layout",
             RuntimeCallTarget::ReferencePropertyCoerce { .. } => "reference.property_coerce",
             RuntimeCallTarget::CallableParameterIsByRef => "callable.parameter_is_by_ref",
+            RuntimeCallTarget::NativeCallableParameterIsByRef => "callable.native_parameter_is_by_ref",
             RuntimeCallTarget::SplStorageHasAttachedWriteFetch => "object.spl_has_attached_write_fetch",
             RuntimeCallTarget::PhpextObjectRelease => "phpext.object_release",
             RuntimeCallTarget::PhpextPublishObjectRoots => "phpext.publish_object_roots",

@@ -697,7 +697,7 @@ impl Checker {
                 self.require_valid_unresolved_call_argument_order(args, &format!("callable ${}", var))?;
                 self.record_unresolved_callee_argument_aliases(args);
                 for arg in args {
-                    self.infer_descriptor_call_arg_type(arg, env)?;
+                    self.infer_runtime_callable_arg_type(arg, env)?;
                 }
                 // The callee is resolved at runtime, so `clone` is reachable through this
                 // variable and the destination object is not knowable here. An override that
@@ -768,7 +768,7 @@ impl Checker {
                         &format!("callable ${}", var),
                     );
                 }
-                return self.check_known_callable_call(
+                return self.check_callable_variable_call(
                     validation_sig,
                     args,
                     expr.span,
@@ -795,7 +795,7 @@ impl Checker {
                     &format!("callable ${}", var),
                 );
             }
-            return self.check_known_callable_call(
+            return self.check_callable_variable_call(
                 &specialized_sig,
                 args,
                 expr.span,
@@ -808,7 +808,7 @@ impl Checker {
         self.require_valid_unresolved_call_argument_order(args, &format!("callable ${}", var))?;
         self.record_unresolved_callee_argument_aliases(args);
         for arg in args {
-            self.infer_descriptor_call_arg_type(arg, env)?;
+            self.infer_runtime_callable_arg_type(arg, env)?;
         }
         Ok(self
             .closure_return_types
@@ -901,7 +901,7 @@ impl Checker {
             self.require_valid_unresolved_call_argument_order(args, &callee_desc)?;
             self.record_unresolved_callee_argument_aliases(args);
             for arg in args {
-                self.infer_descriptor_call_arg_type(arg, env)?;
+                self.infer_runtime_callable_arg_type(arg, env)?;
             }
             return Ok(PhpType::Mixed);
         }
@@ -1085,7 +1085,7 @@ impl Checker {
         self.require_valid_unresolved_call_argument_order(args, "callable expression")?;
         self.record_unresolved_callee_argument_aliases(args);
         for arg in args {
-            self.infer_descriptor_call_arg_type(arg, env)?;
+            self.infer_runtime_callable_arg_type(arg, env)?;
         }
         // Try to determine return type from closure signature
         match &callee.kind {
@@ -1122,7 +1122,7 @@ impl Checker {
         self.require_valid_unresolved_call_argument_order(args, "callable array")?;
         self.record_unresolved_callee_argument_aliases(args);
         for arg in args {
-            self.infer_descriptor_call_arg_type(arg, env)?;
+            self.infer_runtime_callable_arg_type(arg, env)?;
         }
         Ok(PhpType::Mixed)
     }

@@ -111,6 +111,12 @@ pub(super) fn emit_x86_64_object_clone_shallow_wrapper(emitter: &mut Emitter, na
     emitter.instruction("mov rcx, QWORD PTR [rbp - 64]");                       // restore the property pointer offset
     emitter.instruction("mov r8, QWORD PTR [rbp - 16]");                        // restore the cloned object pointer
     emitter.instruction("mov QWORD PTR [r8 + rcx], rax");                       // replace the copied slot with its correctly owned cell
+    emitter.instruction("mov rdx, rax");                                        // the cell the clone now holds
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 8]");                        // the source object names the property's type
+    emitter.instruction("mov rdi, QWORD PTR [rsi + rcx]");                      // and so does the cell it holds
+    emitter.instruction("mov r8, rcx");                                         // at the same slot
+    emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // the clone takes the source
+    emitter.instruction("call __rt_reference_source_transfer");                 // record the clone's property
     emitter.instruction("jmp __rt_object_clone_shallow_boxed_next_x86");        // continue after reference-aware slot cloning
 
     emitter.label("__rt_object_clone_shallow_boxed_string_x86");

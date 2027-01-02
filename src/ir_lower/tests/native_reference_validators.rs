@@ -35,9 +35,10 @@ debug_backtrace();
         crate::codegen::platform::Target::parse(target).unwrap(),
     );
     assert!(!module.required_runtime_features.native_reference_validation);
-    assert!(!module.functions.iter().any(|function|
-        function.name.starts_with("__eir_reference_property_")),
-        "{target}: ordinary lowering must not generate unused validators");
+    // Scalar and union property cells convert writes themselves, so their callbacks already exist.
+    assert_eq!(module.functions.iter().filter(|function|
+        function.name.starts_with("__eir_reference_property_")).count(), 8,
+        "{target}: one callback per scalar or union declaration");
     crate::ir_lower::enable_native_reference_validation(&mut module).unwrap();
     assert!(module.required_runtime_features.native_reference_validation);
     let function_count = module.functions.len();

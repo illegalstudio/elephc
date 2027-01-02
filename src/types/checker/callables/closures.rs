@@ -246,6 +246,7 @@ impl Checker {
                 ));
             }
             self.require_return_hint_coverage(type_ann, &declared_ret, body, span, "Closure")?;
+            Self::widen_element_reference_returns(&mut all_return_infos, body, Some(&declared_ret));
             if all_return_infos.is_empty() {
                 return Ok((declared_ret, true));
             }
@@ -273,6 +274,7 @@ impl Checker {
         } else if all_return_infos.is_empty() {
             Ok((PhpType::Int, false))
         } else {
+            Self::widen_element_reference_returns(&mut all_return_infos, body, None);
             let mut inferred_return = all_return_infos[0].ty.clone();
             for return_info in &all_return_infos[1..] {
                 inferred_return = Self::wider_type(&inferred_return, &return_info.ty);

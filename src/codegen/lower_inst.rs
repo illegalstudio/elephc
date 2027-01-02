@@ -144,6 +144,7 @@ use exception_instructions::*;
 use fiber_methods::*;
 use generator_instructions::*;
 use globals_constants::*;
+pub(super) use globals_constants::{emit_global_container_address, symbol_holds_boxed_hash};
 use instruction_helpers::*;
 use local_loads::*;
 use local_stores::*;
@@ -211,6 +212,40 @@ pub(super) fn int_condition_suffix(arch: Arch, predicate: CmpPredicate) -> Resul
     }
 }
 
+/// Returns whether the program can hold a reference cell that a typed property constrains.
+///
+/// A typed property bound by reference shares its cell with whatever array element is later
+/// bound to it, so any program with such a property can write through one.
+fn has_constrained_reference_cells(ctx: &FunctionContext<'_>) -> bool {
+    ctx.module.checker_hydrates_objects
+        || ctx.module.class_infos.values().any(|info| {
+            info.properties.iter().enumerate().any(|(index, (name, _))| {
+                info.property_slot_is_declared(index, name)
+                    && info.property_slot_is_reference(index, name)
+            })
+        })
+}
+
+/// Tells the runtime the writing file's `strict_types` and line before a write that a typed
+/// property may constrain: an array element, or a write through a reference cell.
+///
+/// A cell shared with a typed property converts or refuses the value inside the runtime, which
+/// has no other way to know the file or to place the `TypeError`.
+fn publish_strict_array_store(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
+    let writes_element = matches!(inst.op,
+        Op::ArraySet | Op::ArraySetMixedKey | Op::ArrayPush | Op::MixedArrayAppend
+            | Op::HashSet | Op::HashSetValue | Op::HashAppend | Op::RuntimeCall | Op::StoreRefCell);
+    if !writes_element || !has_constrained_reference_cells(ctx) {
+        return;
+    }
+    // The refusal's TypeError names the line of the write.
+    core_builtins::publish_diagnostic_site(ctx, inst);
+    ctx.alloc_site_line = None;
+    let scratch = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, scratch, i64::from(inst.strict_types));
+    abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_reference_strict_store", 0);
+}
+
 /// Lowers one EIR instruction by opcode.
 pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) -> Result<()> {
     ctx.begin_instruction(inst_id);
@@ -219,6 +254,8 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         .instruction(inst_id)
         .cloned()
         .ok_or_else(|| CodegenIrError::missing_entry("instruction", inst_id.as_raw()))?;
+    ctx.strict_store = inst.strict_types;
+    publish_strict_array_store(ctx, &inst);
     core_builtins::prepare_backtrace_call_site(ctx, &inst)?;
     if inst.result.is_some_and(|value| ctx.allocation.rematerialized(value).is_some()) {
         return Ok(());
@@ -423,6 +460,7 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
         Op::PropInitialized => objects::lower_prop_initialized(ctx, &inst),
         Op::LoadPropRefCell => objects::lower_load_prop_ref_cell(ctx, &inst),
         Op::LoadPropRefCellChecked => objects::lower_load_prop_ref_cell_checked(ctx, &inst),
+        Op::LoadPropRefCellOrNull => objects::lower_load_prop_ref_cell_or_null(ctx, &inst),
         Op::BindPropertyRefCell => objects::lower_bind_property_ref_cell(ctx, &inst),
         Op::LoadArrayElemRefCell => arrays::lower_load_array_elem_ref_cell(ctx, &inst),
         Op::LoadArrayElemRefCellExisting => arrays::lower_load_array_elem_ref_cell(ctx, &inst),
@@ -546,4 +584,16 @@ pub(super) fn lower_instruction(ctx: &mut FunctionContext<'_>, inst_id: InstId) 
             inst.op.name()
         ))),
     }
+}
+
+/// Gives a boxed global or static-property symbol the header of a `Mixed` reference cell.
+fn add_symbol_reference_cell(ctx: &mut FunctionContext<'_>, symbol: &str) {
+    use crate::codegen_support::sentinels::{x86_64_heap_kind_word, REFERENCE_CELL_HEAP_KIND};
+    let kind = REFERENCE_CELL_HEAP_KIND
+        | (crate::codegen_support::runtime::reference_cells::payload_tag(&PhpType::Mixed) as u32) << 8;
+    let kind_word = match ctx.emitter.target.arch {
+        Arch::AArch64 => u64::from(kind),
+        Arch::X86_64 => x86_64_heap_kind_word(kind),
+    };
+    ctx.data.add_symbol_cell(symbol.to_string(), kind_word);
 }

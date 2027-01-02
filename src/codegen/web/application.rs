@@ -123,9 +123,18 @@ pub(super) fn emit(emitter: &mut Emitter, module: &Module, data: &DataSection) {
         abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), 0);
         abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 1), 7);
         abi::emit_call_label(emitter, "__rt_hash_new");
+        let release = if superglobals::is_boxed_superglobal(name) {
+            crate::codegen::emit_box_current_owned_value_as_mixed(
+                emitter,
+                &superglobals::superglobal_type(),
+            );
+            "__rt_decref_mixed"
+        } else {
+            "__rt_decref_hash"
+        };
         abi::emit_store_reg_to_symbol(emitter, abi::int_result_reg(emitter), &symbol, 0);
         abi::load_at_offset(emitter, abi::int_result_reg(emitter), 24);
-        cleanup.call(emitter, "__rt_decref_hash", false);
+        cleanup.call(emitter, release, false);
     }
     for symbol in ["_cstr_base", "_cstr2_base", "_print_r_ptr"] {
         abi::emit_load_symbol_to_reg(emitter, abi::int_result_reg(emitter), symbol, 0);

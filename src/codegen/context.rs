@@ -119,6 +119,9 @@ pub(crate) struct FunctionContext<'a> {
     /// `--instrument` id assigned to this function in its prologue, consumed by
     /// its epilogue's `elephc_instr_exit(id)`. `None` outside `--instrument`.
     pub(super) instr_id: Option<usize>,
+    /// The `strict_types` mode of the instruction being lowered, which typed property stores
+    /// apply to boxed values.
+    pub(super) strict_store: bool,
     pub(super) is_main: bool,
     pub(super) web: bool,
     pub(super) gc_stats: bool,
@@ -287,6 +290,7 @@ impl<'a> FunctionContext<'a> {
             web_shutdown_resume_defined: false,
             web_cleanup_resume_defined: false,
             instr_id: None,
+            strict_store: false,
             is_main,
             web: false,
             gc_stats,
@@ -1254,6 +1258,13 @@ impl<'a> FunctionContext<'a> {
         }
     }
 
+    /// Returns whether preparing a write through `slot` releases the box `value` was read from.
+    pub(super) fn releases_source_box(&self, slot: LocalSlotId, value: ValueId) -> Result<bool> {
+        Ok(self.local_slot_representation(slot) == LocalSlotRepresentation::Raw
+            && matches!(self.local_php_type(slot)?, PhpType::Mixed | PhpType::Union(_))
+            && !matches!(self.value_php_type(value)?, PhpType::Mixed | PhpType::Union(_)))
+    }
+
     /// Releases a boxed source-local owner before a consuming container mutation.
     ///
     /// A concrete container loaded from a final Mixed frame slot is unboxed with an
@@ -1609,7 +1620,15 @@ impl<'a> FunctionContext<'a> {
         }
         self.data.add_comm(symbol.clone(), ty.codegen_repr().stack_size().max(8));
         self.load_value_to_result(value)?;
-        abi::emit_store_result_to_symbol(self.emitter, &symbol, &ty, false);
+        if crate::codegen::lower_inst::symbol_holds_boxed_hash(self.module, &symbol, &ty) {
+            let slot = abi::symbol_scratch_reg(self.emitter);
+            crate::codegen::lower_inst::emit_global_container_address(
+                self.emitter, self.module, slot, &symbol, &ty,
+            );
+            abi::emit_store_to_address(self.emitter, abi::int_result_reg(self.emitter), slot, 0);
+        } else {
+            abi::emit_store_result_to_symbol(self.emitter, &symbol, &ty, false);
+        }
         Ok(())
     }
 

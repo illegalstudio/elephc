@@ -23,6 +23,8 @@ mod not_serializable;
 mod private_slot_shadowing;
 #[path = "serialize/shared_values.rs"]
 mod shared_values;
+#[path = "serialize/typed_references.rs"]
+mod typed_references;
 #[path = "serialize/stdclass_dynamic_properties.rs"]
 mod stdclass_dynamic_properties;
 #[path = "serialize/untyped_property_hydration.rs"]

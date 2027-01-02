@@ -525,6 +525,18 @@ impl Checker {
         self.infer_runtime_iterated_call_arg_type(expr, env)
     }
 
+    /// Infers an argument of a callable whose signature is only known at run time. The target may
+    /// take it by reference, so a property passed this way is stored as a shared boxed cell.
+    pub(crate) fn infer_runtime_callable_arg_type(
+        &mut self,
+        expr: &Expr,
+        env: &TypeEnv,
+    ) -> Result<PhpType, CompileError> {
+        let ty = self.infer_descriptor_call_arg_type(expr, env)?;
+        self.promote_runtime_callable_property_argument(expr, env)?;
+        Ok(ty)
+    }
+
     /// Infers one argument for a call surface that owns runtime array or Traversable iteration.
     ///
     /// Besides descriptor invokers, `array_push` uses this for its associative receiver

@@ -584,7 +584,7 @@ impl<'f> Builder<'f> {
             Some(value_id)
         };
 
-        self.func.instructions.push(Instruction::new(
+        let mut instruction = Instruction::new(
             op,
             operands,
             immediate,
@@ -594,7 +594,9 @@ impl<'f> Builder<'f> {
             result_ownership,
             effects,
             span,
-        ));
+        );
+        instruction.strict_types = crate::source::current_strict_types();
+        self.func.instructions.push(instruction);
         self.func.blocks[block_index].instructions.push(inst_id);
         result
     }
