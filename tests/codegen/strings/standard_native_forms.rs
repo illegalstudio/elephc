@@ -63,6 +63,92 @@ echo bin2hex(hebrev("\xF9\xEC\xE5\xED world 2026!")), "|", bin2hex(hebrev("a\nb 
     assert_eq!(output.stdout, "4|88.8889|89\n0|0|0|0\n3:27.273|4:80|2:66.667\na/b/c|string(4) \"path\"\nstring(2) \"to\"\nbool(false)\nbool(false)\nbool(false)\nstring(3) \"one\"\nstring(3) \"two\"\nbool(false)\n1,234.57/1,235|9,876.25/9,876|-1,234.57/-1,235|7.00/7\nRFT|SFR|NM|WX|SXMTT|B|empty\n21776f726c64203230323620ede5ecf9|610a620ae1e0\n");
 }
 
+/// Verifies `number_format()` separator arguments in every form PHP accepts them: `null`
+/// selects the parameter default (never the empty string), an empty string suppresses that
+/// separator, scalars coerce weakly, and multi-byte separator strings are copied whole —
+/// for literals, `mixed` variables, and `?string` parameters alike (#3146).
+#[test]
+fn test_number_format_nullable_and_multi_byte_separators() {
+    let output = compile_and_run_capture(
+        r##"<?php
+echo number_format(1234567.891, 2, null, null), "\n";
+echo number_format(1234567.891, 2, null), "\n";
+echo number_format(1234567.891, 2, ",", null), "\n";
+echo number_format(1234567.891, 2, null, "_"), "\n";
+echo number_format(1234567.891, 2, "", ","), "\n";
+echo number_format(1234567.891, 2, ",", ""), "\n";
+echo number_format(1234567.891, 2, "ab", "cde"), "\n";
+echo number_format(1234567.891, 2, 5, 7), "\n";
+echo number_format(1234567.891, 2, true, false), "\n";
+$d = null;
+echo number_format(1234567.891, 2, $d, $d), "\n";
+$s = ",";
+echo number_format(1234567.891, 2, $s, "_"), "\n";
+function f(mixed $x): void { echo number_format(1234567.891, 2, $x, $x), "\n"; }
+f(null); f(","); f(5); f(true); f(""); f(1.5);
+function g(?string $x): void { echo number_format(5555.5, 1, $x, $x), "\n"; }
+g(null); g("Q"); g("");
+echo number_format(-1234567.891, 2, null, " "), "\n";
+"##,
+    );
+    assert!(output.success, "stderr: {}", output.stderr);
+    assert_eq!(output.stdout, "1,234,567.89\n1,234,567.89\n1,234,567,89\n1_234_567.89\n1,234,56789\n1234567,89\n1cde234cde567ab89\n172347567589\n1234567189\n1,234,567.89\n1_234_567,89\n1,234,567.89\n1,234,567,89\n152345567589\n112341567189\n123456789\n11.52341.55671.589\n5,555.5\n5Q555Q5\n55555\n-1 234 567.89\n");
+}
+
+/// Verifies every storage form a `number_format()` separator reaches the backend in: nullable
+/// int, float, bool and string parameters, `mixed` cells, array elements, named and spread
+/// arguments, and callable forms, with separators long enough to outgrow the raw digits (#3146).
+#[test]
+fn test_number_format_separator_storage_forms() {
+    let output = compile_and_run_capture(
+        r##"<?php
+function i(?int $x, ?int $y): void { echo number_format(1234567.891, 2, $x, $y), "\n"; }
+i(null, null); i(5, null); i(null, 123); i(-5, 0);
+function fb(?float $x, ?bool $y): void { echo number_format(1234567.891, 2, $x, $y), "\n"; }
+fb(null, null); fb(1.5, true); fb(null, false);
+function s(?string $x, ?string $y): void { echo number_format(-1234567.891, 3, $x, $y), "\n"; }
+s("", null); s(null, ""); s("€", "’"); s(str_repeat("é", 3), str_repeat("ü", 2));
+function m(mixed $x, mixed $y): void { echo number_format(1234567.891, 2, $x, $y), "\n"; }
+m("", ""); m("€", "::"); m(1.5, 2.25); m(null, "abcdefghijklmnop"); m("abcdefghijklmnop", null);
+echo number_format(1234567.5, 0, "€", "’"), "|", number_format(-1234567.5, -3, null, "’"), "\n";
+echo number_format(999, 2, "ab", "cd"), "|", number_format(0, 2, "", ""), "\n";
+echo strlen(number_format(1e300, 2, "€€", "’’")), "\n";
+echo number_format(num: 1234.5, thousands_separator: "xx", decimals: 1), "\n";
+echo number_format(num: 1234.5, decimals: 1, decimal_separator: null, thousands_separator: null), "\n";
+echo number_format(1234567.891, 2, ...[null, "€"]), "\n";
+$f = number_format(...);
+echo $f(1234567.891, 2, null, "€"), "|", $f(1234567.891, 2, "€", null), "\n";
+echo call_user_func('number_format', 1234567.891, 2, null, "’"), "\n";
+$a = ["a" => null, "b" => "__", "c" => 3];
+echo number_format(1234567.891, 2, $a["a"], $a["b"]), "|", number_format(1234567.891, 2, $a["c"], $a["a"]), "\n";
+"##,
+    );
+    assert!(output.success, "stderr: {}", output.stderr);
+    assert_eq!(output.stdout, "1,234,567.89\n1,234,567589\n1123234123567.89\n102340567-589\n1,234,567.89\n1123415671.589\n1234567.89\n-1,234,567891\n-1234567.891\n-1’234’567€891\n-1üü234üü567ééé891\n123456789\n1::234::567€89\n12.252342.255671.589\n1abcdefghijklmnop234abcdefghijklmnop567.89\n1,234,567abcdefghijklmnop89\n1’234’568|-1’235’000\n999ab00|000\n909\n1xx234.5\n1,234.5\n1€234€567.89\n1€234€567.89|1,234,567€89\n1’234’567.89\n1__234__567.89|1,234,567389\n");
+}
+
+/// Verifies a `mixed` separator holding a `Stringable` is rendered through `__toString()`, and
+/// that the strings the conversion allocates are freed for every payload kind (#3146).
+#[test]
+fn test_number_format_mixed_separator_conversion_does_not_leak() {
+    let output = compile_and_run_with_heap_debug(
+        r##"<?php
+class Sep {
+    public function __construct(private string $s) {}
+    public function __toString(): string { return "<" . $this->s . ">"; }
+}
+function show(mixed $x, mixed $y): string { return number_format(1234567.891, 2, $x, $y); }
+for ($i = 0; $i < 3; $i++) {
+    echo show(new Sep("d" . $i), new Sep("t")), "|", show(new Sep("d"), null), "|", show(null, new Sep("t")), "\n";
+    echo show("d" . $i, "t" . $i), "|", show($i, 1.5), "|", show(true, "€"), "|", show(null, null), "\n";
+}
+"##,
+    );
+    assert!(output.success, "stderr: {}", output.stderr);
+    assert_eq!(output.stdout, "1<t>234<t>567<d0>89|1,234,567<d>89|1<t>234<t>567.89\n1t0234t0567d089|11.52341.5567089|1€234€567189|1,234,567.89\n1<t>234<t>567<d1>89|1,234,567<d>89|1<t>234<t>567.89\n1t1234t1567d189|11.52341.5567189|1€234€567189|1,234,567.89\n1<t>234<t>567<d2>89|1,234,567<d>89|1<t>234<t>567.89\n1t2234t2567d289|11.52341.5567289|1€234€567189|1,234,567.89\n");
+    assert!(output.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", output.stderr);
+}
+
 /// Verifies the ported functions as callbacks: builtin names, `Class::method` strings,
 /// callable arrays, first-class callables and a `callable` parameter as keyed set
 /// comparators, builtin names (one with an optional third parameter) as sort comparators,

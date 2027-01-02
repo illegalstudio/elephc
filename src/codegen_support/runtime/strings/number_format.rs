@@ -32,11 +32,6 @@ use crate::codegen_support::platform::Arch;
 /// truncating.
 const RAW_BUFFER_BYTES: i64 = 384;
 
-/// Bytes reserved through `__rt_concat_reserve` for the grouped result.
-///
-/// The widest raw render plus one thousands separator per three integer digits.
-const GROUPED_RESULT_BYTES: i64 = 512;
-
 /// Highest `$decimals` value `snprintf` is asked for.
 ///
 /// Two ASCII precision digits allow `0..=99`; the cap keeps the widest possible render
@@ -50,12 +45,16 @@ const MAX_FORMAT_PRECISION: i64 = 40;
 /// writing the result into storage reserved through `__rt_concat_reserve` and publishing the
 /// written length through `__rt_concat_publish`. Dispatches to target-specific implementations.
 ///
-/// Input registers (ARM64): `d0` = number, `x1` = decimals, `x2` = dec_point char, `x3` = thousands_sep (0=none)
+/// Separators are whole strings, not single bytes: php-src copies `ZSTR_LEN` bytes of each
+/// (an empty string suppresses that separator entirely, `null` selects the parameter default
+/// before the helper is called). Input registers (ARM64): `d0` = number, `x1` = decimals,
+/// `x2`/`x3` = decimal separator ptr/len, `x4`/`x5` = thousands separator ptr/len.
 /// Output registers (ARM64): `x1` = string pointer, `x2` = string length
-/// Input registers (x86_64 SysV): `xmm0` = number, `rdi` = decimals, `rsi` = dec_point, `rdx` = thousands_sep
+/// Input registers (x86_64 SysV): `xmm0` = number, `rdi` = decimals, `rsi`/`rdx` = decimal
+/// separator ptr/len, `rcx`/`r8` = thousands separator ptr/len.
 /// Output registers (x86_64 SysV): `rax` = string pointer, `rdx` = string length
 ///
-/// Stack frame layout (ARM64, 512 bytes):
+/// Stack frame layout (ARM64, 576 bytes):
 ///   `[sp+48]`     pre-round magnitude scratch (negative `$decimals` only)
 ///   `[sp+56]`     pre-round sign flag (negative `$decimals` only)
 ///   `[sp+64..69]` format string `"%.NNf\0"`
@@ -63,17 +62,19 @@ const MAX_FORMAT_PRECISION: i64 = 40;
 ///   `[sp+80]`     raw snprintf length
 ///   `[sp+88]`     number (double)
 ///   `[sp+96]`     decimals
-///   `[sp+104]`    dec_point char (one byte)
-///   `[sp+105]`    thousands_sep char (one byte)
-///   `[sp+112]`    saved x29, x30
-///   `[sp+128..511]` snprintf buffer (`RAW_BUFFER_BYTES`)
+///   `[sp+104]`    decimal separator ptr
+///   `[sp+112]`    decimal separator len
+///   `[sp+120]`    thousands separator ptr
+///   `[sp+128]`    thousands separator len
+///   `[sp+136]`    saved x29, x30 (occupies 136..151)
+///   `[sp+152..535]` snprintf buffer (`RAW_BUFFER_BYTES`)
 pub fn emit_number_format(emitter: &mut Emitter) {
     if emitter.target.arch == Arch::X86_64 {
         emit_number_format_linux_x86_64(emitter);
         return;
     }
 
-    // Stack frame layout (512 bytes):
+    // Stack frame layout (576 bytes):
     //   [sp+48]     pre-round magnitude / scale scratch (negative $decimals only)
     //   [sp+56]     pre-round sign flag (negative $decimals only)
     //   [sp+64..69] format string "%.NNf\0"
@@ -81,24 +82,28 @@ pub fn emit_number_format(emitter: &mut Emitter) {
     //   [sp+80]     raw_len
     //   [sp+88]     number (d0)
     //   [sp+96]     decimals
-    //   [sp+104]    dec_point char (one byte)
-    //   [sp+105]    thousands_sep char (one byte)
-    //   [sp+112]    saved x29, x30
-    //   [sp+128..511] snprintf buffer (RAW_BUFFER_BYTES)
+    //   [sp+104]    decimal separator ptr
+    //   [sp+112]    decimal separator len
+    //   [sp+120]    thousands separator ptr
+    //   [sp+128]    thousands separator len
+    //   [sp+136]    saved x29, x30 (occupies 136..151)
+    //   [sp+152..535] snprintf buffer (RAW_BUFFER_BYTES)
     emitter.blank();
     emitter.comment("--- runtime: number_format ---");
     emitter.label_global("__rt_number_format");
 
     // -- set up stack frame (512 bytes) --
-    emitter.instruction("sub sp, sp, #512");                                    // allocate the number_format() frame: metadata low, raw snprintf buffer high
-    emitter.instruction("stp x29, x30, [sp, #112]");                            // save frame pointer and return address
-    emitter.instruction("add x29, sp, #112");                                   // establish new frame pointer
+    emitter.instruction("sub sp, sp, #576");                                    // allocate the number_format() frame: metadata low, raw snprintf buffer high
+    emitter.instruction("stp x29, x30, [sp, #136]");                            // save frame pointer and return address
+    emitter.instruction("add x29, sp, #136");                                   // establish new frame pointer
 
     // -- save input arguments --
     emitter.instruction("str x1, [sp, #96]");                                   // save decimals count
     emitter.instruction("str d0, [sp, #88]");                                   // save the floating-point number
-    emitter.instruction("strb w2, [sp, #104]");                                 // save decimal point character as a byte so it cannot overlap the decimals slot
-    emitter.instruction("strb w3, [sp, #105]");                                 // save thousands separator character as its own byte
+    emitter.instruction("str x2, [sp, #104]");                                  // save the decimal separator pointer
+    emitter.instruction("str x3, [sp, #112]");                                  // save the decimal separator length
+    emitter.instruction("str x4, [sp, #120]");                                  // save the thousands separator pointer
+    emitter.instruction("str x5, [sp, #128]");                                  // save the thousands separator length
 
     // -- negative $decimals: pre-round the magnitude to that power of ten, then use no decimals --
     emitter.instruction("ldr x9, [sp, #96]");                                   // load the requested decimals count
@@ -155,7 +160,7 @@ pub fn emit_number_format(emitter: &mut Emitter) {
     emitter.instruction("strb wzr, [sp, #69]");                                 // null-terminate the format string
 
     // -- call snprintf(buf, 48, fmt, d0) --
-    emitter.instruction("add x0, sp, #128");                                    // x0 = the raw snprintf buffer above the frame metadata
+    emitter.instruction("add x0, sp, #152");                                    // x0 = the raw snprintf buffer above the frame metadata
     emitter.instruction(&format!("mov x1, #{}", RAW_BUFFER_BYTES));             // bound the raw snprintf buffer
     emitter.instruction("add x2, sp, #64");                                     // x2 = format string pointer
     emitter.instruction("ldr d0, [sp, #88]");                                   // reload the float value
@@ -169,13 +174,20 @@ pub fn emit_number_format(emitter: &mut Emitter) {
     emitter.instruction("str x0, [sp, #80]");                                   // save raw string length
 
     // -- reserve bounded destination storage (48 raw bytes plus grouping separators) --
-    emitter.instruction(&format!("mov x0, #{}", GROUPED_RESULT_BYTES));         // the raw snprintf buffer plus its thousands separators can never exceed this
+    emitter.instruction("ldr x9, [sp, #128]");                                  // load the thousands separator length for the reserve bound
+    emitter.instruction("mov x14, #3");                                         // the fixed thousands-group width
+    emitter.instruction("udiv x10, x0, x14");                                   // raw_len / 3 bounds the number of inserted groups
+    emitter.instruction("add x10, x10, #1");                                    // one extra group covers the leading partial group
+    emitter.instruction("mul x10, x10, x9");                                    // every group can insert the full thousands separator
+    emitter.instruction("add x0, x0, x10");                                     // raw_len plus all inserted thousands separators
+    emitter.instruction("ldr x9, [sp, #112]");                                  // the decimal point is replaced by the decimal separator
+    emitter.instruction("add x0, x0, x9");                                      // add the decimal separator length to the reserve bound
     emitter.instruction("bl __rt_concat_reserve");                              // reserve scratch or heap storage for the grouped number
     emitter.instruction("mov x10, x0");                                         // compute destination pointer
     emitter.instruction("str x10, [sp, #72]");                                  // save result start pointer
 
     // -- scan raw string to find integer part length --
-    emitter.instruction("add x11, sp, #128");                                   // x11 = source ptr (snprintf output)
+    emitter.instruction("add x11, sp, #152");                                   // x11 = source ptr (snprintf output)
     emitter.instruction("ldr x12, [sp, #80]");                                  // x12 = raw string length
     emitter.instruction("mov x13, #0");                                         // x13 = integer part digit count
 
@@ -222,9 +234,14 @@ pub fn emit_number_format(emitter: &mut Emitter) {
     emitter.instruction("cbz x16, __rt_nf_no_sep");                             // skip separator before first digit
     emitter.instruction("cmp x14, #0");                                         // check if current group is exhausted
     emitter.instruction("b.ne __rt_nf_no_sep");                                 // group not done, no separator yet
-    emitter.instruction("ldrb w9, [sp, #105]");                                 // load thousands separator char
-    emitter.instruction("cbz x9, __rt_nf_no_sep_reset");                        // skip if separator is 0 (none)
-    emitter.instruction("strb w9, [x10], #1");                                  // write separator to output, advance dest
+    emitter.instruction("ldr x9, [sp, #128]");                                  // load the thousands separator length
+    emitter.instruction("cbz x9, __rt_nf_no_sep_reset");                        // a zero length means no thousands separator at all
+    emitter.instruction("ldr x11, [sp, #120]");                                 // load the thousands separator pointer
+    emitter.label("__rt_nf_thou_loop");
+    emitter.instruction("ldrb w17, [x11], #1");                                 // load the next thousands separator byte
+    emitter.instruction("strb w17, [x10], #1");                                 // write it to the output, advancing the destination cursor
+    emitter.instruction("sub x9, x9, #1");                                      // consume one separator byte
+    emitter.instruction("cbnz x9, __rt_nf_thou_loop");                          // copy the whole multi-byte thousands separator
     emitter.label("__rt_nf_no_sep_reset");
     emitter.instruction("mov x14, #3");                                         // reset group counter for next 3 digits
 
@@ -243,9 +260,18 @@ pub fn emit_number_format(emitter: &mut Emitter) {
     emitter.instruction("ldrb w9, [x15], #1");                                  // load next decimal char, advance source
     emitter.instruction("cmp w9, #46");                                         // check if it's '.' (snprintf decimal point)
     emitter.instruction("b.ne __rt_nf_dec_store");                              // if not '.', store as-is
-    emitter.instruction("ldrb w9, [sp, #104]");                                 // replace with custom decimal point char
+    emitter.instruction("ldr x9, [sp, #112]");                                  // load the decimal separator length
+    emitter.instruction("cbz x9, __rt_nf_dec_next");                            // a zero length suppresses the decimal point entirely
+    emitter.instruction("ldr x11, [sp, #104]");                                 // load the decimal separator pointer
+    emitter.label("__rt_nf_dec_sep_loop");
+    emitter.instruction("ldrb w17, [x11], #1");                                 // load the next decimal separator byte
+    emitter.instruction("strb w17, [x10], #1");                                 // write it to the output, advancing the destination cursor
+    emitter.instruction("sub x9, x9, #1");                                      // consume one separator byte
+    emitter.instruction("cbnz x9, __rt_nf_dec_sep_loop");                       // copy the whole multi-byte decimal separator
+    emitter.instruction("b __rt_nf_dec_next");                                  // the raw '.' is replaced, not copied
     emitter.label("__rt_nf_dec_store");
     emitter.instruction("strb w9, [x10], #1");                                  // write char to output, advance dest
+    emitter.label("__rt_nf_dec_next");
     emitter.instruction("sub x12, x12, #1");                                    // decrement remaining chars
     emitter.instruction("b __rt_nf_copy_dec");                                  // continue copying decimal part
 
@@ -256,8 +282,8 @@ pub fn emit_number_format(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_concat_publish");                              // advance the concat scratch offset only for scratch-backed results
 
     // -- restore frame and return --
-    emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #512");                                    // deallocate stack frame
+    emitter.instruction("ldp x29, x30, [sp, #136]");                            // restore frame pointer and return address
+    emitter.instruction("add sp, sp, #576");                                    // deallocate stack frame
     emitter.instruction("ret");                                                 // return to caller
 }
 
@@ -274,8 +300,10 @@ fn emit_number_format_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("push r13");                                            // preserve one more callee-saved register so the frame stays 16-byte aligned for the SysV snprintf call
     emitter.instruction("sub rsp, 488");                                        // reserve local storage; the four 8-byte saves above plus this sub leave rsp 0-mod-16 before the SysV snprintf call below
     emitter.instruction("mov QWORD PTR [rbp - 56], rdi");                       // preserve the requested decimal count across the intermediate formatting and copy loops
-    emitter.instruction("mov QWORD PTR [rbp - 48], rsi");                       // preserve the decimal-separator byte across the intermediate formatting and copy loops
-    emitter.instruction("mov QWORD PTR [rbp - 40], rdx");                       // preserve the thousands-separator byte across the intermediate formatting and copy loops
+    emitter.instruction("mov QWORD PTR [rbp - 80], rsi");                       // preserve the decimal-separator pointer across the intermediate formatting and copy loops
+    emitter.instruction("mov QWORD PTR [rbp - 88], rdx");                       // preserve the decimal-separator length across the intermediate formatting and copy loops
+    emitter.instruction("mov QWORD PTR [rbp - 96], rcx");                       // preserve the thousands-separator pointer across the intermediate formatting and copy loops
+    emitter.instruction("mov QWORD PTR [rbp - 104], r8");                       // preserve the thousands-separator length across the intermediate formatting and copy loops
     emitter.instruction("movsd QWORD PTR [rbp - 128], xmm0");                   // park the caller's number so the pre-round libm calls cannot lose it
 
     // -- negative $decimals: pre-round the magnitude to that power of ten, then use no decimals --
@@ -348,7 +376,15 @@ fn emit_number_format_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction(&format!("mov rax, {}", RAW_BUFFER_BYTES - 1));         // never scan past the raw buffer for a truncated result
     emitter.label("__rt_nf_raw_len_ok_linux_x86_64");
     emitter.instruction("mov QWORD PTR [rbp - 64], rax");                       // preserve the raw snprintf byte count before the thousands-separator pass consumes caller-saved registers
-    emitter.instruction(&format!("mov rax, {}", GROUPED_RESULT_BYTES));         // the raw snprintf buffer plus its thousands separators can never exceed this
+    emitter.instruction("mov rax, QWORD PTR [rbp - 64]");                       // reload the raw length to bound the grouped result size
+    emitter.instruction("xor rdx, rdx");                                        // clear the high dividend half before dividing the raw length by the group width
+    emitter.instruction("mov r9, 3");                                           // the fixed thousands-group width
+    emitter.instruction("div r9");                                              // rax = raw_len / 3 bounds the number of inserted groups
+    emitter.instruction("add rax, 1");                                          // one extra group covers the leading partial group
+    emitter.instruction("mov r9, QWORD PTR [rbp - 104]");                       // load the thousands separator length for the reserve bound
+    emitter.instruction("mul r9");                                              // every group can insert the full thousands separator
+    emitter.instruction("add rax, QWORD PTR [rbp - 64]");                       // raw_len plus all inserted thousands separators
+    emitter.instruction("add rax, QWORD PTR [rbp - 88]");                       // the decimal point is replaced by the decimal separator
     emitter.instruction("call __rt_concat_reserve");                            // reserve scratch or heap storage for the grouped number
     emitter.instruction("mov rbx, rax");                                        // compute the destination cursor where the formatted output will begin
     emitter.instruction("mov r12, rbx");                                        // preserve the reserved start pointer for the final x86_64 string return pair
@@ -393,11 +429,17 @@ fn emit_number_format_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_nf_no_sep_linux_x86_64");                      // skip separator insertion before the first emitted integer digit
     emitter.instruction("test r8, r8");                                         // has the current thousands group been exhausted exactly at this copy position?
     emitter.instruction("jnz __rt_nf_no_sep_linux_x86_64");                     // skip separator insertion until the current thousands group has been exhausted
-    emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                        // reload the configured thousands-separator byte before deciding whether to emit it
-    emitter.instruction("test r9, r9");                                         // is thousands grouping disabled because the configured separator byte is zero?
+    emitter.instruction("mov r9, QWORD PTR [rbp - 104]");                       // reload the thousands-separator length before deciding whether to emit it
+    emitter.instruction("test r9, r9");                                         // is thousands grouping disabled because the separator length is zero?
     emitter.instruction("jz __rt_nf_no_sep_reset_linux_x86_64");                // skip emitting a separator when the caller requested no thousands separator
-    emitter.instruction("mov BYTE PTR [rbx], r9b");                             // append the configured thousands-separator byte to the concat buffer
-    emitter.instruction("add rbx, 1");                                          // advance the concat-buffer destination cursor after inserting one thousands separator byte
+    emitter.instruction("mov r10, QWORD PTR [rbp - 96]");                       // load the thousands-separator pointer for the copy loop
+    emitter.label("__rt_nf_thou_loop_linux_x86_64");
+    emitter.instruction("movzx eax, BYTE PTR [r10]");                           // load the next thousands-separator byte
+    emitter.instruction("mov BYTE PTR [rbx], al");                              // append it to the concat buffer
+    emitter.instruction("add r10, 1");                                          // advance the separator source cursor
+    emitter.instruction("add rbx, 1");                                          // advance the concat-buffer destination cursor after inserting one separator byte
+    emitter.instruction("sub r9, 1");                                           // consume one separator byte
+    emitter.instruction("jnz __rt_nf_thou_loop_linux_x86_64");                  // copy the whole multi-byte thousands separator
     emitter.label("__rt_nf_no_sep_reset_linux_x86_64");
     emitter.instruction("mov r8, 3");                                           // reset the remaining width of the next thousands group after crossing a group boundary
 
@@ -418,11 +460,22 @@ fn emit_number_format_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add r11, 1");                                          // advance the raw formatted cursor after loading one decimal-part byte
     emitter.instruction("cmp al, 46");                                          // is the current decimal-part byte the '.' decimal-point separator emitted by snprintf?
     emitter.instruction("jne __rt_nf_store_dec_linux_x86_64");                  // copy non-decimal-point bytes directly into the concat buffer without translation
-    emitter.instruction("mov r9, QWORD PTR [rbp - 48]");                        // reload the configured decimal-separator byte before replacing the snprintf decimal point
-    emitter.instruction("mov eax, r9d");                                        // replace the raw snprintf decimal-point byte with the configured decimal-separator byte
+    emitter.instruction("mov r9, QWORD PTR [rbp - 88]");                        // reload the decimal-separator length before replacing the snprintf decimal point
+    emitter.instruction("test r9, r9");                                         // a zero length suppresses the decimal point entirely
+    emitter.instruction("jz __rt_nf_next_dec_linux_x86_64");                    // skip the store when the caller requested no decimal point
+    emitter.instruction("mov r10, QWORD PTR [rbp - 80]");                       // load the decimal-separator pointer for the copy loop
+    emitter.label("__rt_nf_dec_sep_loop_linux_x86_64");
+    emitter.instruction("movzx eax, BYTE PTR [r10]");                           // load the next decimal-separator byte
+    emitter.instruction("mov BYTE PTR [rbx], al");                              // append it to the concat buffer, replacing the raw '.'
+    emitter.instruction("add r10, 1");                                          // advance the separator source cursor
+    emitter.instruction("add rbx, 1");                                          // advance the concat-buffer destination cursor after copying one separator byte
+    emitter.instruction("sub r9, 1");                                           // consume one separator byte
+    emitter.instruction("jnz __rt_nf_dec_sep_loop_linux_x86_64");               // copy the whole multi-byte decimal separator
+    emitter.instruction("jmp __rt_nf_next_dec_linux_x86_64");                   // the raw '.' is replaced, not copied
     emitter.label("__rt_nf_store_dec_linux_x86_64");
     emitter.instruction("mov BYTE PTR [rbx], al");                              // append the current decimal-part byte to the concat buffer after any separator translation
     emitter.instruction("add rbx, 1");                                          // advance the concat-buffer destination cursor after copying one decimal-part byte
+    emitter.label("__rt_nf_next_dec_linux_x86_64");
     emitter.instruction("sub rcx, 1");                                          // decrement the remaining raw decimal-part byte count after copying one byte
     emitter.instruction("jmp __rt_nf_copy_dec_linux_x86_64");                   // continue copying the decimal part until every remaining raw byte has been emitted
 

@@ -149,6 +149,32 @@ return function_exists("round");"#,
     assert_eq!(values.output, "4:3.14:double:3:1.6");
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
+/// Verifies eval `number_format()` reads a `null` separator as the parameter default, an empty
+/// one as no separator, and copies multi-byte separators whole, directly and by callable.
+#[test]
+fn execute_program_number_format_null_and_multi_byte_separators() {
+    let program = parse_fragment(
+        r#"echo number_format(1234567.891, 2, null, null); echo ":";
+echo number_format(1234567.891, 2, null, "_"); echo ":";
+echo number_format(1234567.891, 2, "", null); echo ":";
+echo number_format(1234567.891, 2, "€", "’’"); echo ":";
+echo call_user_func("number_format", 1234567.891, 2, null, ""); echo ":";
+return number_format(num: 1234.5, decimals: 1, thousands_separator: null);"#
+            .as_bytes(),
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(
+        values.output,
+        "1,234,567.89:1_234_567.89:1,234,56789:1’’234’’567€89:1234567.89:"
+    );
+    assert_eq!(values.get(result), FakeValue::String("1,234.5".to_string()));
+}
+
 /// Verifies eval `number_format()` groups and rounds numbers through callable paths.
 #[test]
 fn execute_program_dispatches_number_format_builtin() {
