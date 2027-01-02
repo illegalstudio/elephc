@@ -112,7 +112,7 @@ pub(super) fn lower_isatty(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     }
     if let PhpType::Resource(_) = raw_type {
         ctx.load_value_to_result(operand)?;
-        emit_reject_closed_stream(ctx);
+        emit_reject_closed_stream(ctx, elephc_pcntl::POSIX_ISATTY_CLOSED_STREAM_MESSAGE);
     } else if raw_type.codegen_repr() == PhpType::Mixed {
         // Only a boxed `Mixed` cell can hold a resource; `?int` keeps its union metadata but is
         // stored inline as a `TaggedScalar`, which the weak integer conversion handles.
@@ -138,7 +138,7 @@ pub(super) fn lower_isatty(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
             ctx.emitter.instruction(&format!("jge {done}"));                    // terminal and non-terminal results are already booleans
         }
     }
-    emit_fd_range_warning(ctx);
+    emit_fd_range_warning(ctx, elephc_pcntl::POSIX_ISATTY_FD_RANGE_WARNING);
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     ctx.emitter.label(&done);
     store_if_result(ctx, inst)
@@ -176,7 +176,7 @@ fn emit_boxed_descriptor(
             ctx.emitter.instruction("mov rax, rdi");                            // the resource payload is its native descriptor
         }
     }
-    emit_reject_closed_stream(ctx);
+    emit_reject_closed_stream(ctx, elephc_pcntl::POSIX_ISATTY_CLOSED_STREAM_MESSAGE);
     abi::emit_jump(ctx.emitter, &loaded);
     ctx.emitter.label(&float);
     match ctx.emitter.target.arch {
@@ -210,8 +210,8 @@ fn emit_float_descriptor(ctx: &mut FunctionContext<'_>, done: &str) {
 ///
 /// `fclose()` stamps a negative release sentinel into the resource payload, so a negative
 /// descriptor here can only be a closed stream, never a caller-supplied integer.
-fn emit_reject_closed_stream(ctx: &mut FunctionContext<'_>) {
-    let open = ctx.next_label("posix_isatty_stream_open");
+pub(super) fn emit_reject_closed_stream(ctx: &mut FunctionContext<'_>, message: &str) {
+    let open = ctx.next_label("posix_stream_open");
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             // -- let open streams through; closed ones fall into the TypeError --
@@ -224,13 +224,13 @@ fn emit_reject_closed_stream(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction(&format!("jge {open}"));                    // open streams keep their native descriptor
         }
     }
-    super::super::exceptions::emit_type_error(ctx, elephc_pcntl::POSIX_ISATTY_CLOSED_STREAM_MESSAGE);
+    super::super::exceptions::emit_type_error(ctx, message);
     ctx.emitter.label(&open);
 }
 
 /// Emits PHP's out-of-range descriptor warning through the shared diagnostic channel.
-fn emit_fd_range_warning(ctx: &mut FunctionContext<'_>) {
-    let (label, len) = ctx.data.add_string(elephc_pcntl::POSIX_ISATTY_FD_RANGE_WARNING.as_bytes());
+pub(super) fn emit_fd_range_warning(ctx: &mut FunctionContext<'_>, warning: &str) {
+    let (label, len) = ctx.data.add_string(warning.as_bytes());
     let (pointer_reg, length_reg) = match ctx.emitter.target.arch {
         Arch::AArch64 => ("x1", "x2"),
         Arch::X86_64 => ("rdi", "rsi"),

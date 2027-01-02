@@ -1146,3 +1146,15 @@ expect_builtin_arity_error!(
     "<?php getopt();",
     "getopt() takes 1 to 3 arguments"
 );
+
+expect_builtin_arity_error!(
+    test_error_posix_pathconf_wrong_arity,
+    "<?php posix_pathconf('/tmp');",
+    "posix_pathconf() takes exactly 2 arguments"
+);
+
+expect_builtin_arity_error!(
+    test_error_posix_pathconf_descriptor_wrong_arity,
+    "<?php posix_fpathconf();",
+    "posix_fpathconf() takes exactly 2 arguments"
+);

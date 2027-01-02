@@ -95,6 +95,7 @@ use super::*;
             RuntimeFeatures { sodium: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { ffi: true, ..RuntimeFeatures::none() },
             RuntimeFeatures { mb_case: true, ..RuntimeFeatures::none() },
+            RuntimeFeatures { posix_pathconf: true, ..RuntimeFeatures::none() },
         ];
 
         let mut keys = std::collections::HashSet::from([baseline]);

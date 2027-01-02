@@ -9,6 +9,17 @@
 
 /// Integer constants exposed by `ext/pcntl` when targeting macOS.
 pub const MACOS_PCNTL_INT_CONSTANTS: &[(&str, i64)] = &[
+    // Keep the PHP 8.3 filesystem selectors together before the older constants.
+    ("POSIX_PC_LINK_MAX", 1),
+    ("POSIX_PC_MAX_CANON", 2),
+    ("POSIX_PC_MAX_INPUT", 3),
+    ("POSIX_PC_NAME_MAX", 4),
+    ("POSIX_PC_PATH_MAX", 5),
+    ("POSIX_PC_PIPE_BUF", 6),
+    ("POSIX_PC_CHOWN_RESTRICTED", 7),
+    ("POSIX_PC_NO_TRUNC", 8),
+    ("POSIX_PC_ALLOC_SIZE_MIN", 16),
+    ("POSIX_PC_SYMLINK_MAX", 24),
     ("PCNTL_E2BIG", 7), ("PCNTL_EACCES", 13), ("PCNTL_EAGAIN", 35),
     ("PCNTL_ECHILD", 10), ("PCNTL_EFAULT", 14), ("PCNTL_EINTR", 4),
     ("PCNTL_EINVAL", 22), ("PCNTL_EIO", 5), ("PCNTL_EISDIR", 21),
@@ -38,6 +49,17 @@ pub const MACOS_PCNTL_INT_CONSTANTS: &[(&str, i64)] = &[
 
 /// Integer constants exposed by `ext/pcntl` when targeting Linux.
 pub const LINUX_PCNTL_INT_CONSTANTS: &[(&str, i64)] = &[
+    // Keep the PHP 8.3 filesystem selectors together before the older constants.
+    ("POSIX_PC_LINK_MAX", 0),
+    ("POSIX_PC_MAX_CANON", 1),
+    ("POSIX_PC_MAX_INPUT", 2),
+    ("POSIX_PC_NAME_MAX", 3),
+    ("POSIX_PC_PATH_MAX", 4),
+    ("POSIX_PC_PIPE_BUF", 5),
+    ("POSIX_PC_CHOWN_RESTRICTED", 6),
+    ("POSIX_PC_NO_TRUNC", 7),
+    ("POSIX_PC_ALLOC_SIZE_MIN", 18),
+    ("POSIX_PC_SYMLINK_MAX", 19),
     ("BUS_ADRALN", 1), ("BUS_ADRERR", 2), ("BUS_OBJERR", 3),
     ("CLD_CONTINUED", 6), ("CLD_DUMPED", 3), ("CLD_EXITED", 1),
     ("CLD_KILLED", 2), ("CLD_STOPPED", 5), ("CLD_TRAPPED", 4),

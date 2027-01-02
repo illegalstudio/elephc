@@ -30,6 +30,30 @@ return function_exists("posix_getpid");"#,
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
 
+/// Exercises file-backed streams and selector constants through the interpreter itself.
+#[test]
+fn execute_program_dispatches_posix_pathconf() {
+    let program = parse_fragment(
+        br#"$path = tempnam(sys_get_temp_dir(), 'pathconf');
+$stream = fopen($path, 'r');
+$limit = posix_pathconf($path, POSIX_PC_NAME_MAX);
+echo is_int($limit) && $limit > 0 ? 'path' : 'bad';
+echo posix_fpathconf($stream, POSIX_PC_NAME_MAX) === $limit ? '|stream' : '|bad';
+fclose($stream);
+unlink($path);
+echo posix_fpathconf(2147483647, POSIX_PC_NAME_MAX) === false ? '|fd' : '|bad';
+return posix_get_last_error();"#,
+    )
+    .expect("parse eval fragment");
+    let mut scope = ElephcEvalScope::new();
+    let mut values = FakeOps::default();
+
+    let result = execute_program(&program, &mut scope, &mut values).expect("execute eval ir");
+
+    assert_eq!(values.output, "path|stream|fd");
+    assert_eq!(values.get(result), FakeValue::Int(i64::from(libc::EBADF)));
+}
+
 /// Verifies eval zero-argument system builtins return native-compatible values.
 #[test]
 fn execute_program_dispatches_zero_arg_system_builtins() {

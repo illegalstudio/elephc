@@ -612,6 +612,54 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
         TypeSpec::Int,
         "Returns the process group id of the current process.",
     ),
+    {
+        let mut contract = posix_contract(
+            "posix_fpathconf",
+            &[
+                ParamSpec {
+                    name: "file_descriptor",
+                    ty: TypeSpec::Untyped,
+                    default: None,
+                    by_ref: false,
+                },
+                ParamSpec {
+                    name: "name",
+                    ty: TypeSpec::Int,
+                    default: None,
+                    by_ref: false,
+                },
+            ],
+            TypeSpec::Union(&[TypeSpec::Int, TypeSpec::False]),
+            "Queries a filesystem limit for a descriptor or stream.",
+        );
+        contract.since = Some(crate::PhpVersion::Php83);
+        contract.php_manual = Some("https://www.php.net/manual/en/function.posix-fpathconf.php");
+        contract
+    },
+    {
+        let mut contract = posix_contract(
+            "posix_pathconf",
+            &[
+                ParamSpec {
+                    name: "path",
+                    ty: TypeSpec::Str,
+                    default: None,
+                    by_ref: false,
+                },
+                ParamSpec {
+                    name: "name",
+                    ty: TypeSpec::Int,
+                    default: None,
+                    by_ref: false,
+                },
+            ],
+            TypeSpec::Union(&[TypeSpec::Int, TypeSpec::False]),
+            "Queries a filesystem limit for a path.",
+        );
+        contract.since = Some(crate::PhpVersion::Php83);
+        contract.php_manual = Some("https://www.php.net/manual/en/function.posix-pathconf.php");
+        contract
+    },
     posix_contract(
         "posix_isatty",
         &[ParamSpec {

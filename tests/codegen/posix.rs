@@ -12,6 +12,17 @@
 
 use crate::support::*;
 
+/// Links a runtime-selected callable in a program that does not use POSIX.
+#[test]
+fn test_posix_runtime_callable_links_without_posix() {
+    let out = compile_and_run(
+        r#"<?php
+        $name = $argv[1] ?? "strtoupper";
+        echo call_user_func($name, "abc");"#,
+    );
+    assert_eq!(out, "ABC");
+}
+
 /// Delivers SIGTERM to a forked child and observes it through the wait status.
 #[test]
 fn test_posix_kill_terminates_forked_child() {
@@ -579,4 +590,58 @@ echo eval($strict), "\n", eval($weak), "\n";"#,
             out.stderr
         );
     }
+}
+
+/// Compares both POSIX queries on one file and checks extension-local errno on failures.
+#[test]
+fn test_posix_pathconf_queries_path_and_descriptors() {
+    let out = compile_and_run(
+        r#"<?php
+        $path = tempnam(sys_get_temp_dir(), 'pathconf');
+        $stream = fopen($path, 'r');
+        $nameMax = posix_pathconf(path: $path, name: POSIX_PC_NAME_MAX);
+        echo is_int($nameMax) && $nameMax > 0 ? 'path' : 'bad';
+        echo posix_fpathconf($stream, POSIX_PC_NAME_MAX) === $nameMax ? '|stream' : '|bad';
+        $query = 'posix_pathconf';
+        echo $query($path, POSIX_PC_NAME_MAX) === $nameMax ? '|callable' : '|bad';
+        fclose($stream);
+        unlink($path);
+        echo posix_pathconf($path, POSIX_PC_NAME_MAX) === false ? '|missing:' : '|bad:';
+        echo posix_get_last_error(), ':', pcntl_get_last_error();
+        echo posix_fpathconf(2147483647, POSIX_PC_NAME_MAX) === false ? '|fd:' : '|bad:';
+        echo posix_get_last_error();
+        echo posix_pathconf(sys_get_temp_dir(), -1) === false ? '|selector:' : '|bad:';
+        echo posix_get_last_error();"#,
+    );
+    assert_eq!(out, "path|stream|callable|missing:2:0|fd:9|selector:22");
+}
+
+/// Exercises the PHP diagnostics, including when runtime values reach a typed callable.
+#[test]
+fn test_posix_pathconf_rejects_bad_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+        declare(strict_types=1);
+        function check_path(mixed $path): string {
+            try { posix_pathconf($path, POSIX_PC_NAME_MAX); }
+            catch (ValueError $e) { return $e->getMessage(); }
+            return 'no error';
+        }
+        function check_descriptor(mixed $descriptor): string {
+            try { posix_fpathconf($descriptor, POSIX_PC_NAME_MAX); }
+            catch (TypeError $e) { return $e->getMessage(); }
+            return 'no error';
+        }
+        $file = fopen('/dev/null', 'r');
+        fclose($file);
+        echo check_path(''), '|', check_path("a\0b"), '|';
+        echo check_descriptor($file), '|', check_descriptor('0'), '|';
+        echo posix_get_last_error();"#,
+    );
+    assert_eq!(out, concat!(
+        "posix_pathconf(): Argument #1 ($path) must not be empty|",
+        "posix_pathconf(): Argument #1 ($path) must not contain any null bytes|",
+        "posix_fpathconf(): supplied resource is not a valid stream resource|",
+        "posix_fpathconf(): Argument #1 ($file_descriptor) must be of type int|resource, string given|0",
+    ));
 }

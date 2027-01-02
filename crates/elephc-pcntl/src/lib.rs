@@ -14,6 +14,7 @@
 mod constants;
 mod exec;
 mod posix;
+mod posix_pathconf;
 mod process;
 mod signals;
 
@@ -23,6 +24,7 @@ pub use constants::{
 };
 pub use exec::*;
 pub use posix::*;
+pub use posix_pathconf::*;
 pub use process::*;
 pub use signals::*;
 

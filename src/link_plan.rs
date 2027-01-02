@@ -18,7 +18,7 @@ use std::path::PathBuf;
 
 const EMBEDDED_BRIDGE_RELATIONSHIPS: &[(&str, &[&str])] = &[(
     "elephc_magician",
-    &["elephc_crypto", "elephc_iconv", "elephc_phar"],
+    &["elephc_crypto", "elephc_iconv", "elephc_pcntl", "elephc_phar"],
 )];
 
 /// Reports whether linking `library` provides the C exports of the bridge `bridge`: the
@@ -393,10 +393,11 @@ mod tests {
 
     /// Verifies Magician's embedded Rust dependencies replace duplicate standalone bridge inputs.
     #[test]
-    fn magician_suppresses_embedded_crypto_and_phar_archives() {
+    fn magician_suppresses_embedded_bridge_archives() {
         let plan = LinkPlan::from_items(vec![
             LinkItem::named_runtime("elephc_crypto"),
             LinkItem::bridge_archive("libelephc_phar.a", "elephc_phar", false),
+            LinkItem::bridge_archive("libelephc_pcntl.a", "elephc_pcntl", false),
             LinkItem::named_runtime("elephc_magician"),
             LinkItem::named_user("sqlite3"),
         ]);
@@ -421,12 +422,13 @@ mod tests {
         assert_eq!(names, vec!["elephc_magician", "sqlite3"]);
     }
 
-    /// Verifies standalone crypto and Phar bridges remain when Magician is not requested.
+    /// Verifies standalone bridges remain when Magician is not requested.
     #[test]
     fn embedded_dependencies_remain_without_their_container() {
         let plan = LinkPlan::from_items(vec![
             LinkItem::named_runtime("elephc_crypto"),
             LinkItem::named_runtime("elephc_phar"),
+            LinkItem::named_runtime("elephc_pcntl"),
         ]);
 
         assert_eq!(plan.without_redundant_embedded_bridges(), plan);

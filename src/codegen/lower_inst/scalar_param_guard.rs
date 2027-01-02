@@ -577,7 +577,25 @@ pub(in crate::codegen::lower_inst) fn emit_builtin_int_argument(
     value: crate::ir::ValueId,
     param: &BuiltinScalarParam<'_>,
 ) -> Result<()> {
-    let prefix = param.refusal_prefix("int");
+    emit_builtin_int_like_argument(ctx, value, param, "int")
+}
+
+/// Binds a non-resource operand of a builtin parameter that also admits resources.
+pub(super) fn emit_builtin_descriptor_argument(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    param: &BuiltinScalarParam<'_>,
+) -> Result<()> {
+    emit_builtin_int_like_argument(ctx, value, param, "int|resource")
+}
+
+fn emit_builtin_int_like_argument(
+    ctx: &mut FunctionContext<'_>,
+    value: crate::ir::ValueId,
+    param: &BuiltinScalarParam<'_>,
+    type_name: &str,
+) -> Result<()> {
+    let prefix = param.refusal_prefix(type_name);
     if matches!(ctx.raw_value_php_type(value)?, PhpType::Resource(_)) {
         super::exceptions::emit_type_error(ctx, &format!("{prefix}resource given"));
         return Ok(());

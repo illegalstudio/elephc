@@ -40,6 +40,8 @@ pub(super) fn eval_posix_result(
             eval_posix_no_args(args)?;
             values.int(i64::from(std::process::id()))?
         }
+        "posix_pathconf" => super::posix_pathconf::evaluate(args, context, values)?,
+        "posix_fpathconf" => super::posix_fpathconf::evaluate(args, context, values)?,
         "posix_isatty" => eval_posix_isatty(args, context, values)?,
         "posix_kill" => {
             // Both operands are validated before the bridge runs: a refused value must throw,
@@ -79,17 +81,7 @@ fn eval_posix_isatty(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let operand = eval_pcntl_required_arg(args, 0)?.value;
     let fd = if values.type_tag(operand)? == EVAL_TAG_RESOURCE {
-        let fd = if eval_resource_is_closed(operand, context, values)? {
-            None
-        } else {
-            let payload = eval_resource_payload(operand, values)?;
-            if payload >= EVAL_RESOURCE_PAYLOAD_BASE {
-                context.stream_resources().raw_fd(payload).map(i64::from)
-            } else {
-                Some(payload)
-            }
-        };
-        match fd {
+        match eval_posix_stream_fd(operand, context, values)? {
             Some(fd) => fd,
             None => {
                 return eval_throw_type_error(
@@ -119,5 +111,34 @@ fn eval_posix_isatty(
             values.bool_value(false)
         }
         status => values.bool_value(status == 1),
+    }
+}
+
+/// Resolves an open eval or AOT stream to its host descriptor.
+pub(super) fn eval_posix_stream_fd(
+    stream: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<i64>, EvalStatus> {
+    if eval_resource_is_closed(stream, context, values)? {
+        return Ok(None);
+    }
+    let payload = eval_resource_payload(stream, values)?;
+    Ok(if payload >= EVAL_RESOURCE_PAYLOAD_BASE {
+        context.stream_resources().raw_fd(payload).map(i64::from)
+    } else {
+        Some(payload)
+    })
+}
+
+/// Converts the shared bridge result to the PHP `int|false` value.
+pub(super) fn eval_pathconf_result(
+    result: i64,
+    values: &mut impl RuntimeValueOps,
+) -> Result<RuntimeCellHandle, EvalStatus> {
+    if result == elephc_pcntl::PATHCONF_FAILED {
+        values.bool_value(false)
+    } else {
+        values.int(result)
     }
 }

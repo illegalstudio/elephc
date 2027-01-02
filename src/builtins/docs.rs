@@ -447,6 +447,8 @@ mod tests {
             "posix_get_last_error",
             "posix_geteuid",
             "posix_getpgrp",
+            "posix_fpathconf",
+            "posix_pathconf",
             "posix_isatty",
             "posix_kill",
             "posix_setpgid",

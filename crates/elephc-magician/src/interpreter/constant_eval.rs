@@ -242,7 +242,9 @@ pub(in crate::interpreter) fn eval_predefined_constant_value(
     name: &str,
 ) -> Option<EvalPredefinedConstant> {
     let name = name.trim_start_matches('\\');
-    if let Some(value) = elephc_pcntl::host_pcntl_int_constant(name) {
+    let posix_selector_unavailable =
+        name.starts_with("POSIX_PC_") && crate::eval_php_profile::eval_php_version_id() < 80300;
+    if let Some(value) = elephc_pcntl::host_pcntl_int_constant(name).filter(|_| !posix_selector_unavailable) {
         return Some(EvalPredefinedConstant::Int(value));
     }
     if let Some(value) = eval_target_dependent_constant(name) {

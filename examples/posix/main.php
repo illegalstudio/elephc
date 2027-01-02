@@ -12,6 +12,11 @@ echo 'Effective user id: ' . posix_geteuid() . "\n";
 echo 'Process group id: ' . posix_getpgrp() . "\n";
 echo 'Process id: ' . posix_getpid() . "\n";
 
+$nameMax = posix_pathconf(sys_get_temp_dir(), POSIX_PC_NAME_MAX);
+if ($nameMax !== false && $nameMax >= 0) {
+    echo "Temporary directory filename limit: {$nameMax} bytes\n";
+}
+
 $worker = pcntl_fork();
 if ($worker === -1) {
     // posix_kill(-1, ...) would signal every process this user may signal.
