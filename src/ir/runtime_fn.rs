@@ -2579,8 +2579,9 @@ impl RuntimeFnId {
                 )
             }
             // `dir()` binds its `string` by PHP's rules, which may run `__toString()`, and opens
-            // through a user stream wrapper's `dir_opendir()`: both are user code.
-            RuntimeFnId::Dir => crate::ir::Effects::from_bits_retain(
+            // through a user stream wrapper's `dir_opendir()`: both are user code. `copy()` warns,
+            // and the handler of that warning is user code too.
+            RuntimeFnId::Dir | RuntimeFnId::Copy => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()

@@ -24,8 +24,8 @@ use crate::codegen_support::{emit::Emitter, platform::Arch};
 /// Two entry points share one body. `__rt_file_put_contents` keeps the original
 /// two-argument ABI and writes with no PHP flags; `__rt_file_put_contents_flagged` takes
 /// PHP's `$flags` word in an extra register. Splitting them this way leaves the internal
-/// callers of the original label — the phar archive writer and `copy()`, four across the two
-/// targets — untouched (issue #506).
+/// callers of the original label, the phar archive writer on each target, untouched
+/// (issue #506).
 ///
 /// `FILE_APPEND` (8) selects `O_APPEND` over `O_TRUNC`; `LOCK_EX` (2) takes an exclusive
 /// `flock` on the open descriptor, which `close()` then releases.

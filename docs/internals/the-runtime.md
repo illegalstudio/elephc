@@ -1803,7 +1803,8 @@ The first table covers the file/filesystem core; the subsections after it cover 
 | `__rt_filetype` / `__rt_is_executable` / `__rt_is_link` | File type and permission predicates; `filetype()` uses `lstat()` so symlinks report `"link"` and missing paths box as `false`. |
 | `__rt_stat_array` / `__rt_lstat_array` / `__rt_fstat_array` | Build PHP-compatible stat arrays with numeric and string keys, returning a null pointer for codegen to box as `false` on failure |
 | `__rt_unlink` / `__rt_mkdir` / `__rt_rmdir` / `__rt_chdir` | Filesystem path operations via libc/syscalls |
-| `__rt_rename` / `__rt_copy` | Two-path filesystem helpers using dual C-string scratch buffers |
+| `__rt_rename` | Two-path filesystem helper using dual C-string scratch buffers |
+| `__rt_copy` | `copy()`: refuses a directory and a file copied onto itself, opens the source and only then the destination, and copies through an 8192-byte buffer. A path that does not open raises php's warning (without the path in the PHP 8.6 profile) |
 | `__rt_symlink` / `__rt_link` | Create symbolic or hard links through libc |
 | `__rt_readlink` | Read a symbolic-link target into a heap-backed string, with null output for PHP `false` on failure |
 | `__rt_linkinfo` | Return `lstat()` device metadata for a link path, or PHP's `-1` failure sentinel |

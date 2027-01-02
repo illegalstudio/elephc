@@ -988,7 +988,7 @@ wrappers are documented in [Streams](streams.md).
 | `disk_free_space()` | `disk_free_space($directory): float\|false` | Free bytes of the filesystem holding `$directory`; `false` when the path cannot be stat'ed. A full filesystem reports `0.0`, which is a success |
 | `diskfreespace()` | `diskfreespace($directory): float\|false` | Alias of `disk_free_space()` |
 | `disk_total_space()` | `disk_total_space($directory): float\|false` | Total bytes of the filesystem holding `$directory`; `false` when the path cannot be stat'ed |
-| `copy()` | `copy($source, $dest): bool` | Copy file |
+| `copy()` | `copy($source, $dest): bool` | Copy a local file of any size. Returns `false` and leaves `$dest` alone, with PHP's warning, when `$source` does not open or either path is a directory, and `false` when both paths name the same file |
 | `rename()` | `rename($old, $new): bool` | Rename/move |
 | `unlink()` | `unlink($filename): bool` | Delete file |
 | `mkdir()` | `mkdir($directory, $permissions = 0777, $recursive = false): bool` | Create a directory. `$permissions` is masked by the process umask, as in PHP, so the default still yields `0755` under the usual `umask 022`. `$recursive` creates every missing parent, which receive the same `$permissions`; without it a missing parent fails, as in PHP. A registered stream wrapper's `mkdir()` receives both arguments as PHP passes them — the mode, and an options word carrying `STREAM_REPORT_ERRORS` plus `STREAM_MKDIR_RECURSIVE` when requested. Only the final component decides the result, so creating a directory that already exists returns `false` either way. The stream-context parameter is not supported. |
