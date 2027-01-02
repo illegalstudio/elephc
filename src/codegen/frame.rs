@@ -917,6 +917,10 @@ pub(super) fn emit_main_epilogue(ctx: &mut FunctionContext<'_>) {
     // still reach C code that calls a callback.
     if module_binds_extern_callbacks(ctx.module) {
         abi::emit_call_label(ctx.emitter, EXTERN_CALLBACK_RELEASE_LABEL);
+        // Dropping a native callback slot can turn a reference cycle into garbage whose only
+        // remaining owner was that callback: collect once more so those destructors run too,
+        // as PHP's shutdown does (#3296).
+        emit_shutdown_cycle_collection(ctx.emitter);
     }
     if module_uses_resource_inventory_cleanup(ctx.module) {
         abi::emit_call_label(ctx.emitter, "__rt_resource_inventory_reset");
