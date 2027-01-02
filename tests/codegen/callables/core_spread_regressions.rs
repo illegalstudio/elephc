@@ -223,3 +223,25 @@ echo ':', userExtra(...$names);
 "#);
     assert_eq!(out, "DCAFS:SpreadArity");
 }
+
+/// A runtime spread source into a user variadic rejects an integer key that follows a string
+/// key within the same unpacked array, exactly like the regular-parameter path (issue #3235).
+#[test]
+fn test_variadic_runtime_spread_rejects_positional_after_named() {
+    let source = r#"<?php
+function f(...$args) { echo "f got ", count($args), ":", json_encode($args), "|"; }
+function g($a = null, $b = null) {}
+$late = $argc > 5 ? [] : ["b" => 1, 2];
+try { g(...$late); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "|"; }
+try { f(...$late); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "|"; }
+$namedOnly = $argc > 5 ? [] : ["b" => 1];
+f(...$namedOnly);
+$posFirst = $argc > 5 ? [] : [0 => "x", "b" => 1];
+f(...$posFirst);
+"#;
+    let expected = "Error: Cannot use positional argument after named argument during unpacking|\
+Error: Cannot use positional argument after named argument during unpacking|\
+f got 1:{\"b\":1}|f got 2:{\"0\":\"x\",\"b\":1}|";
+    assert_eq!(compile_and_run(source), expected);
+    assert_eq!(compile_and_run_tagged(source), expected);
+}
