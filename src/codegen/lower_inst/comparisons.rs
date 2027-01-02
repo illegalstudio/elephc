@@ -22,7 +22,7 @@ use crate::ir::{Instruction, ValueId};
 use crate::types::PhpType;
 
 use super::super::context::FunctionContext;
-use super::{expect_operand, secondary_float_reg, store_if_result};
+use super::{expect_operand, require_float, secondary_float_reg, store_if_result};
 use crate::codegen::{CodegenIrError, Result};
 
 mod mixed_loose;
@@ -145,6 +145,30 @@ pub(super) fn lower_strict_eq(
     ) {
         emit_pointer_compare(ctx, lhs, rhs, is_equal)?;
         return store_if_result(ctx, inst);
+    }
+    // A float slot can carry the in-band null marker from a missed typed-array read (#3287):
+    // `=== null` must test those bits instead of folding on the static type mismatch.
+    for (float, other_ty) in [(lhs, &rhs_ty), (rhs, &lhs_ty)] {
+        if matches!(*other_ty, PhpType::Void | PhpType::Never) && ctx.value_php_type(float)?.codegen_repr() == PhpType::Float {
+            let float_reg = abi::float_result_reg(ctx.emitter);
+            require_float(ctx.load_value_to_result(float)?, inst)?;
+            let scratch = abi::secondary_scratch_reg(ctx.emitter);
+            crate::codegen::sentinels::emit_float_result_bits_to_int_result(ctx.emitter);
+            abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::sentinels::NULL_SENTINEL);
+            match ctx.emitter.target.arch {
+                Arch::AArch64 => {
+                    ctx.emitter.instruction(&format!("cmp {}, {}", abi::int_result_reg(ctx.emitter), scratch));
+                    ctx.emitter.instruction(&format!("cset x0, {}", if is_equal { "eq" } else { "ne" }));
+                }
+                Arch::X86_64 => {
+                    ctx.emitter.instruction(&format!("cmp {}, {}", abi::int_result_reg(ctx.emitter), scratch));
+                    ctx.emitter.instruction(&format!("set{} al", if is_equal { "e" } else { "ne" }));
+                    ctx.emitter.instruction("movzx rax, al");
+                }
+            }
+            let _ = float_reg;
+            return store_if_result(ctx, inst);
+        }
     }
     if lhs_ty != rhs_ty {
         emit_bool_literal(ctx, !is_equal);
@@ -395,6 +419,31 @@ pub(super) fn lower_loose_eq(
         emit_numeric_string_loose_eq(ctx, lhs, &lhs_ty, rhs, &rhs_ty, is_equal)?;
     } else if float_numeric_comparable(&lhs_ty, &rhs_ty) {
         emit_float_compare(ctx, lhs, &lhs_ty, rhs, &rhs_ty, is_equal)?;
+    } else if matches!((&lhs_ty, &rhs_ty), (PhpType::Float, PhpType::Void | PhpType::Never) | (PhpType::Void | PhpType::Never, PhpType::Float)) {
+        // PHP compares null against a number as 0; a missed typed-array float read carries
+        // the in-band null marker, normalized to 0.0 below (#3287). Equality is symmetric,
+        // so the float operand can stay in the left register.
+        let float = if lhs_ty == PhpType::Float { lhs } else { rhs };
+        let float_reg = secondary_float_reg(ctx.emitter.target.arch);
+        let zero_reg = abi::float_result_reg(ctx.emitter);
+        require_float(ctx.load_value_to_reg(float, float_reg)?, inst)?;
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => ctx.emitter.instruction("movi d0, #0"),           // null loads as 0.0
+            Arch::X86_64 => ctx.emitter.instruction("xorpd xmm0, xmm0"),         // null loads as 0.0
+        }
+        let fnull = ctx.next_label("float_vs_null_zero");
+        crate::codegen::sentinels::emit_float_null_sentinel_to_zero(ctx.emitter, float_reg, &fnull);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction("fcmp d1, d0");                         // float == 0.0
+                ctx.emitter.instruction(&format!("cset x0, {}", equality_cond(is_equal, ctx.emitter.target.arch)));
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction("ucomisd xmm1, xmm0");
+                emit_x86_64_float_equality_result(ctx, is_equal);
+                ctx.emitter.instruction("movzx rax, al");
+            }
+        }
     } else if mixed_numeric_comparable(&lhs_ty, &rhs_ty) {
         emit_mixed_numeric_compare(ctx, lhs, &lhs_ty, rhs, &rhs_ty, is_equal)?;
     } else if loose_intish_comparable(&lhs_ty, &rhs_ty) {
@@ -1585,6 +1634,12 @@ fn emit_float_compare(
     let rhs_reg = abi::float_result_reg(ctx.emitter);
     load_numeric_to_float_reg(ctx, lhs, lhs_ty, lhs_reg)?;
     load_numeric_to_float_reg(ctx, rhs, rhs_ty, rhs_reg)?;
+    // A missed typed-array float read carries the in-band null marker; null compares as
+    // 0 against a number in PHP (#3287), so normalize the marker on both operands first.
+    let lhs_null = ctx.next_label("float_eq_lhs_null");
+    let rhs_null = ctx.next_label("float_eq_rhs_null");
+    crate::codegen::sentinels::emit_float_null_sentinel_to_zero(ctx.emitter, lhs_reg, &lhs_null);
+    crate::codegen::sentinels::emit_float_null_sentinel_to_zero(ctx.emitter, rhs_reg, &rhs_null);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             ctx.emitter.instruction("fcmp d1, d0");                             // compare strict float equality operands

@@ -81,6 +81,23 @@ pub fn emit_ftoa(emitter: &mut Emitter) {
     // so a body reached through a local label inside another entry's atom disappears with it.
     // -- call snprintf(scratch, 48, "%.14G", double) --
     emitter.label_global("__rt_ftoa_body");
+    emitter.instruction("fmov x9, d0");                                         // raw IEEE-754 bits of the value
+    abi::emit_load_int_immediate(emitter, "x10", crate::codegen_support::sentinels::NULL_SENTINEL); // the in-band float null marker
+    emitter.instruction("cmp x9, x10");                                          // a missed typed-array float read carries the null marker
+    emitter.instruction("b.ne __rt_ftoa_real");                                  // ordinary float: format it
+    // PHP null stringifies to the empty string
+    emitter.instruction("ldr x13, [sp, #56]");                                   // caller destination, or 0
+    emitter.instruction("cbnz x13, __rt_ftoa_null_dest");                       // write where the caller reserved room
+    emitter.instruction("bl __rt_float_window");                                // any window works for a zero-length result
+    emitter.instruction("mov x13, x0");                                          // result start = the window
+    emitter.label("__rt_ftoa_null_dest");
+    emitter.instruction("mov x1, x13");                                          // result pointer
+    emitter.instruction("mov x2, #0");                                             // result length = 0
+    emitter.instruction("ldr x9, [sp, #56]");                                    // reload caller destination
+    emitter.instruction("cbnz x9, __rt_ftoa_published");                       // __rt_ftoa_into never touches _concat_off
+    emitter.instruction("bl __rt_concat_publish");                               // publish the zero-length slice
+    emitter.instruction("b __rt_ftoa_published");
+    emitter.label("__rt_ftoa_real");
     emitter.instruction("add x0, sp, #8");                                      // snprintf destination = stack scratch buffer
     emitter.instruction("mov x1, #48");                                         // scratch buffer size limit
     abi::emit_symbol_address(emitter, "x2", "_fmt_g");
@@ -208,6 +225,24 @@ fn emit_ftoa_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the formatting helper
     emitter.instruction("sub rsp, 64");                                         // reserve aligned scratch space for the snprintf result
     emitter.instruction("mov QWORD PTR [rbp - 64], rsi");                       // remember the caller destination (or 0) across snprintf
+    emitter.instruction("movq r9, xmm0");                                       // raw IEEE-754 bits of the value
+    emitter.instruction(&format!("movabs r10, {:#x}", crate::codegen_support::sentinels::NULL_SENTINEL as u64)); // the in-band float null marker
+    emitter.instruction("cmp r9, r10");                                        // a missed typed-array float read carries the null marker
+    emitter.instruction("jne __rt_ftoa_real_x");                               // ordinary float: format it
+    // PHP null stringifies to the empty string
+    emitter.instruction("mov r10, QWORD PTR [rbp - 64]");                       // caller destination, or 0
+    emitter.instruction("test r10, r10");
+    emitter.instruction("jnz __rt_ftoa_null_dest_x");                          // write where the caller reserved room
+    emitter.instruction("call __rt_float_window");                            // any window works for a zero-length result
+    emitter.instruction("mov r10, rax");                                      // result start = the window
+    emitter.label("__rt_ftoa_null_dest_x");
+    emitter.instruction("mov rax, r10");                                      // result pointer
+    emitter.instruction("xor edx, edx");                                      // result length = 0
+    emitter.instruction("cmp QWORD PTR [rbp - 64], 0");                       // did the caller supply its own window?
+    emitter.instruction("jne __rt_ftoa_published_x");                           // __rt_ftoa_into never touches _concat_off
+    emitter.instruction("call __rt_concat_publish");                          // publish the zero-length slice
+    emitter.instruction("jmp __rt_ftoa_published_x");
+    emitter.label("__rt_ftoa_real_x");
     emitter.instruction("lea rdi, [rbp - 56]");                                 // snprintf destination = stack scratch buffer
     emitter.instruction("mov esi, 48");                                         // scratch buffer size limit
     abi::emit_symbol_address(emitter, "rdx", "_fmt_g");

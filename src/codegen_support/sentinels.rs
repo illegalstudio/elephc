@@ -379,9 +379,9 @@ pub(crate) fn emit_tagged_scalar_to_int_null_as_zero(emitter: &mut Emitter) {
 /// Reusing `NULL_SENTINEL` keeps float slots on the same in-band marker word that every other
 /// unboxed scalar slot already uses instead of inventing a third null mechanism.
 ///
-/// Only *silent* element reads (the ones behind `??`, `isset()` and `empty()`) may emit this;
-/// a warned read keeps materializing `0.0` so a plain `$a[$missing]` does not start rendering
-/// as `NAN` in value position. Clobbers the secondary scratch register.
+/// Both silent and warned element reads emit this: a missed read is PHP null in every
+/// context (#3287), and float renderers/coercers check the marker so a plain `$a[$missing]`
+/// renders as null rather than `NAN`. Clobbers the secondary scratch register.
 pub(crate) fn emit_float_null_sentinel(emitter: &mut Emitter) {
     let scratch = super::abi::secondary_scratch_reg(emitter);
     super::abi::emit_load_int_immediate(emitter, scratch, NULL_SENTINEL);
@@ -391,6 +391,32 @@ pub(crate) fn emit_float_null_sentinel(emitter: &mut Emitter) {
         }
         Arch::X86_64 => {
             emitter.instruction(&format!("movq xmm0, {}", scratch));            // reinterpret the in-band null sentinel word as the float miss marker
+        }
+    }
+}
+
+/// Coerces the in-band float null marker in `float_reg` to `0.0`, the way PHP coerces null
+/// to a number in arithmetic (#3287). Genuine `NAN` values are left alone: the comparison is
+/// on exact bits. Clobbers the secondary scratch and a temporary integer register.
+pub(crate) fn emit_float_null_sentinel_to_zero(emitter: &mut Emitter, float_reg: &str, skip_label: &str) {
+    let scratch = super::abi::secondary_scratch_reg(emitter);
+    let tmp = super::abi::tertiary_scratch_reg(emitter); // distinct from the bits register on both archs
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("fmov {}, {}", scratch, float_reg));   // raw bits of the float operand
+            super::abi::emit_load_int_immediate(emitter, tmp, NULL_SENTINEL);
+            emitter.instruction(&format!("cmp {}, {}", scratch, tmp));
+            emitter.instruction(&format!("b.ne {}", skip_label));
+            emitter.instruction(&format!("movi {}, #0", float_reg));            // marker matched: coerce to 0.0
+            emitter.label(skip_label);
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("movq {}, {}", scratch, float_reg));   // raw bits of the float operand
+            emitter.instruction(&format!("movabs {}, {:#x}", tmp, NULL_SENTINEL as u64));
+            emitter.instruction(&format!("cmp {}, {}", scratch, tmp));
+            emitter.instruction(&format!("jne {}", skip_label));
+            emitter.instruction(&format!("xorpd {}, {}", float_reg, float_reg)); // marker matched: coerce to 0.0
+            emitter.label(skip_label);
         }
     }
 }

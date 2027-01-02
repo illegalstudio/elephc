@@ -196,7 +196,26 @@ pub(super) fn emit_loaded_value_to_stdout(ctx: &mut FunctionContext<'_>, ty: &Ph
         | PhpType::Resource(_)
         | PhpType::Pointer(_) => {
             if matches!(ty, PhpType::Float) {
+                // A missed typed-array float read carries the in-band null marker (#3287):
+                // echo null prints nothing, and the NAN probe must not fire on the marker.
+                let skip_label = ctx.next_label("echo_skip_float_null");
+                let sentinel_reg = abi::symbol_scratch_reg(ctx.emitter);
+                crate::codegen::sentinels::emit_float_result_bits_to_int_result(ctx.emitter);
+                abi::emit_load_int_immediate(ctx.emitter, sentinel_reg, crate::codegen::sentinels::NULL_SENTINEL);
+                match ctx.emitter.target.arch {
+                    Arch::AArch64 => {
+                        ctx.emitter.instruction(&format!("cmp {}, {}", abi::int_result_reg(ctx.emitter), sentinel_reg));
+                        ctx.emitter.instruction(&format!("b.eq {}", skip_label));
+                    }
+                    Arch::X86_64 => {
+                        ctx.emitter.instruction(&format!("cmp {}, {}", abi::int_result_reg(ctx.emitter), sentinel_reg));
+                        ctx.emitter.instruction(&format!("je {}", skip_label));
+                    }
+                }
                 super::predicates::emit_nan_string_coercion_probe(ctx);
+                abi::emit_write_stdout(ctx.emitter, ty);
+                ctx.emitter.label(&skip_label);
+                return Ok(());
             }
             abi::emit_write_stdout(ctx.emitter, ty);
             Ok(())

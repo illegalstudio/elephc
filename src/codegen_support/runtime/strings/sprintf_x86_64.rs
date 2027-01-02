@@ -669,6 +669,11 @@ fn emit_float_conversion(emitter: &mut Emitter) {
     emitter.instruction("movq r10, xmm0");                                      // keep the double bits in the record payload register
     emitter.instruction("movzx r8d, BYTE PTR [rbp - 104]");                     // reload the conversion character clobbered by the helper call
     emitter.label("__rt_sprintf_flt_bits_x64");
+    emitter.instruction("movabs rax, 0x7ffffffffffffffe");                     // in-band float null marker
+    emitter.instruction("cmp r10, rax");                                      // a missed typed-array float read carries the null marker
+    emitter.instruction("jne __rt_sprintf_flt_nz_skip_x64");                   // real float: keep its bits
+    emitter.instruction("xor r10d, r10d");                                     // null formats as 0.0 (#3287)
+    emitter.label("__rt_sprintf_flt_nz_skip_x64");
     emitter.instruction("cmp r8b, 103");                                        // 'g' keeps PHP's negative-zero sign
     emitter.instruction("je __rt_sprintf_flt_nz_x64");                          // skip the negative-zero normalization
     emitter.instruction("cmp r8b, 71");                                         // 'G' keeps PHP's negative-zero sign

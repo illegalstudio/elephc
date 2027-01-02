@@ -679,6 +679,9 @@ fn emit_float_conversion(emitter: &mut Emitter) {
     emitter.instruction("fmov x3, d0");                                         // keep the double bits in the record payload register
     emitter.instruction("ldrb w12, [sp, #128]");                                // reload the conversion character clobbered by the helper call
     emitter.label("__rt_sprintf_flt_bits");
+    abi::emit_load_int_immediate(emitter, "x9", crate::codegen_support::sentinels::NULL_SENTINEL); // in-band float null marker
+    emitter.instruction("cmp x3, x9");                                          // a missed typed-array float read carries the null marker
+    emitter.instruction("csel x3, xzr, x3, eq");                                 // null formats as 0.0 (#3287)
     emitter.instruction("cmp w12, #103");                                       // 'g' keeps PHP's negative-zero sign
     emitter.instruction("b.eq __rt_sprintf_flt_nz");                            // skip the negative-zero normalization
     emitter.instruction("cmp w12, #71");                                        // 'G' keeps PHP's negative-zero sign

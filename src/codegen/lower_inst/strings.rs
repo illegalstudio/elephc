@@ -390,8 +390,31 @@ pub(super) fn lower_float_to_string(
 ) -> Result<()> {
     let value = expect_operand(inst, 0)?;
     require_float(ctx.load_value_to_result(value)?, inst)?;
+    // A missed typed-array float read carries the in-band null marker (#3287): null
+    // converts to the empty string, and the NAN probe must not fire on the marker.
+    let null_label = ctx.next_label("float_to_string_null");
+    let done_label = ctx.next_label("float_to_string_done");
+    let scratch = abi::secondary_scratch_reg(ctx.emitter);
+    crate::codegen::sentinels::emit_float_result_bits_to_int_result(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, scratch, crate::codegen::sentinels::NULL_SENTINEL);
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("cmp {}, {}", abi::int_result_reg(ctx.emitter), scratch));
+            ctx.emitter.instruction(&format!("b.eq {}", null_label));
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("cmp {}, {}", abi::int_result_reg(ctx.emitter), scratch));
+            ctx.emitter.instruction(&format!("je {}", null_label));
+        }
+    }
     super::predicates::emit_nan_string_coercion_probe(ctx);
     abi::emit_call_label(ctx.emitter, "__rt_ftoa");
+    abi::emit_jump(ctx.emitter, &done_label);
+    ctx.emitter.label(&null_label);
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_load_int_immediate(ctx.emitter, ptr_reg, crate::codegen::sentinels::NULL_SENTINEL);
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, 0);
+    ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
 
