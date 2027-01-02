@@ -1033,9 +1033,9 @@ mod tests {
     /// Callable wrappers expose only the accepted prefix of a capped builtin declaration.
     #[test]
     fn first_class_callable_sig_stops_at_the_enforced_arity_cap() {
-        for name in ["str_replace", "str_ireplace"] {
+        for name in ["hash", "hash_file"] {
             assert_eq!(function_sig(name).unwrap().params.len(), 4, "{name} declaration");
-            assert_eq!(enforced_arity_bounds(name), Some((3, Some(3))), "{name} cap");
+            assert_eq!(enforced_arity_bounds(name), Some((2, Some(3))), "{name} cap");
             let sig = first_class_callable_sig(name).expect("callable signature");
             assert_eq!(sig.params.len(), 3, "{name} callable arity");
             assert!(sig.variadic.is_none());
@@ -1045,7 +1045,7 @@ mod tests {
             ] {
                 assert_eq!(field, 3, "{name} parameter metadata stays aligned");
             }
-            assert!(sig.defaults.iter().all(Option::is_none), "{name} prefix is required");
+            assert!(sig.defaults[..2].iter().all(Option::is_none), "{name} prefix is required");
         }
     }
 

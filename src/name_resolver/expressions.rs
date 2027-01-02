@@ -215,6 +215,14 @@ pub(super) fn resolve_expr(
             {
                 function_name = resolved_name("__elephc_intl_ini_set".to_string());
             }
+            // A `$count` written back to the caller is a by-reference parameter of the prelude
+            // helper.
+            if let Some(helper) = crate::str_replace_prelude::counted_call_helper(
+                function_name.as_canonical().trim_start_matches('\\'),
+                args,
+            ) {
+                function_name = resolved_name(helper.to_string());
+            }
             if function_name
                 .as_canonical()
                 .trim_start_matches('\\')

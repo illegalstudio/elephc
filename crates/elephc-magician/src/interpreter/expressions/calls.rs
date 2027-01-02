@@ -80,6 +80,27 @@ fn eval_call_with_error_name(
     if name == "preg_match_all" {
         return eval_builtin_preg_match_all_call(args, context, scope, values);
     }
+    if matches!(name, "str_replace" | "str_ireplace")
+        && (args.len() > 3 || !eval_call_args_are_plain_positional(args))
+    {
+        // A literal `$count` has nothing to write back to, which php refuses.
+        let literal_count = args.iter().enumerate().any(|(position, arg)| {
+            (arg.name() == Some("count") || (arg.name().is_none() && position == 3))
+                && !arg.is_spread()
+                && matches!(
+                    arg.value(),
+                    EvalExpr::Const(_) | EvalExpr::ConstFetch(_) | EvalExpr::Unary { .. }
+                )
+        });
+        if literal_count {
+            return eval_throw_error(
+                &format!("{name}(): Argument #4 ($count) could not be passed by reference"),
+                context,
+                values,
+            );
+        }
+        return eval_bound_str_replace_call(name, args, context, scope, values);
+    }
     if name == "openssl_encrypt" {
         return eval_builtin_openssl_encrypt_call(args, context, scope, values);
     }

@@ -78,6 +78,11 @@ echo "strrev: " . strrev("desserts") . "\n";
 echo "str_rot13: " . str_rot13("Hello, PHP!") . "\n";
 echo "grapheme_strrev: " . grapheme_strrev("A\u{0065}\u{0301}\u{1F469}\u{1F3FD}\u{200D}\u{1F4BB}") . "\n";
 echo "str_replace: " . str_replace("World", "PHP", $str) . "\n";
+// Arrays pair searches with replacements by position; the fourth argument counts them
+echo "str_replace(arrays): " . str_replace(["Hello", "World"], ["Bonjour", "le monde"], $str, $replaced) . "\n";
+echo "replacements: " . $replaced . "\n";
+// An array subject answers an array with the same keys
+echo "str_replace(list): " . implode(" ", str_replace("o", "0", ["foo", "bob"])) . "\n";
 
 // Wrapping (word-aware; cut_long_words breaks over-long words)
 echo "\n--- Wrap ---\n";
@@ -90,6 +95,9 @@ echo "\n--- Chunk/Escape ---\n";
 echo "chunk_split(3): " . chunk_split("abcdefgh", 3, "-") . "\n";
 // quotemeta() backslash-escapes the regular-expression metacharacters
 echo "quotemeta: " . quotemeta('cost: $5 (approx.) [net]') . "\n";
+
+// preg_quote() escapes a value before it is placed inside a PCRE pattern
+echo "preg_quote: " . preg_quote('path/to/file.txt (v1.0)', '/') . "\n";
 // A $length below 1 is a catchable \ValueError
 try {
     chunk_split("abc", 0);
@@ -128,6 +136,7 @@ echo "strtr(pairwise): " . strtr("abcd", "abc", "xy") . "\n";
 // Two arguments apply replacement pairs longest-match-first, in one left-to-right pass
 echo "strtr(pairs): " . strtr("foo bar", ["foo" => "bar", "bar" => "baz"]) . "\n";
 echo "strtr(longest): " . strtr("abc", ["a" => "b", "ab" => "X"]) . "\n";
+echo "strtr(numbers): " . strtr("%n of %t", ["%n" => 3, "%t" => 10]) . "\n";
 
 // Split and join
 echo "\n--- Split/Join ---\n";

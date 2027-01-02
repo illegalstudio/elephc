@@ -84,6 +84,9 @@ pub(super) fn lower_function_call_unviewed(ctx: &mut LoweringContext<'_, '_>, na
         }
         super::forward_static_calls::ForwardStaticCall::NotForwarding => (canonical, args),
     };
+    if let Some(value) = super::str_replace_forms::lower_str_replace_forms(ctx, canonical, args, expr) {
+        return value;
+    }
     if let Some(value) = lower_class_introspection(ctx, canonical, args, expr) {
         return value;
     }

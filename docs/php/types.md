@@ -415,6 +415,8 @@ constrains the *incoming argument*, not the local afterwards, so
 `function format(float $v): string { $v = (string) $v; return $v; }` compiles with the ordinary
 retype warning. The hint still governs the call boundary; only the local's later type is free.
 
+Locals bound to one another by an unconditional `$t = &$s` share one value. When the values stored through those names differ in type, or `str_replace()` writes its `$count` through one of them, all of them are compiled as boxed mixed storage with a warning, so each name reads what was last stored. When the reference is bound inside a loop or a branch, or one of the names is a parameter, a by-value capture or is also reached by `global`, `$GLOBALS`, `static`, `unset()` or a by-reference argument, the type change is still refused at compile time.
+
 None of this touches a **declared** type: a typed local (`int $x = 1;`) and a class property never change type in any mode; a store into one is converted to the declared type or refused (see [Typed local declarations](#typed-local-declarations)). `--strict-locals` turns the two warning shapes back into hard errors; see [Strict locals mode](../compiling/cli-reference.md#strict-locals-mode) for the flag and for which names are eligible.
 
 ### Parameter type coercion

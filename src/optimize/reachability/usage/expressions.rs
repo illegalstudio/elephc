@@ -1449,6 +1449,11 @@ impl Scanner<'_> {
             self.usage.functions.insert(helper.to_string());
             self.usage.externs.insert(helper.to_string());
         }
+        // Lowering routes the array and `$count` forms of the replacement builtins to prelude
+        // helpers, which only the argument types can decide, so any reference keeps them.
+        for helper in crate::str_replace_prelude::helpers_for(&key) {
+            self.usage.functions.insert(helper.to_string());
+        }
         key
     }
 

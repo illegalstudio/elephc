@@ -61,6 +61,7 @@ pub(crate) use merge_temps::fallback_expr_type;
 pub(in crate::ir_lower) use merge_temps::step_result_type;
 use integer_destinations::lower_expr_for_parameter;
 pub(crate) mod object_operators;
+mod str_replace_forms;
 mod string_concat;
 mod comparisons;
 mod unary_logic;

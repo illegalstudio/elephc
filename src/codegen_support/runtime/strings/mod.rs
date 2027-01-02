@@ -103,6 +103,7 @@ mod chunk_split_len;
 mod count_chars;
 mod count_chars_distinct;
 mod strtr;
+mod preg_quote;
 mod quotemeta;
 mod quoted_printable_encode;
 mod wordwrap;
@@ -334,6 +335,8 @@ pub use count_chars::emit_count_chars;
 pub use count_chars_distinct::emit_count_chars_distinct;
 /// Emit the strtr pairwise and replacement-pair translators.
 pub use strtr::emit_strtr;
+/// Emit the `preg_quote()` PCRE metacharacter escaper.
+pub use preg_quote::emit_preg_quote;
 /// Emit the quotemeta regular-expression metacharacter escaper.
 pub use quotemeta::emit_quotemeta;
 /// Emit the quoted_printable_encode MIME transfer encoder.

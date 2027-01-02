@@ -39,6 +39,9 @@ use crate::types::PhpType;
 
 use super::{infer_expr_type_syntactic, is_unset_call, Checker};
 
+mod aliases;
+use aliases::AliasBind;
+
 /// One statement-form assignment to a candidate local.
 struct AssignSite {
     /// The value's syntactic type. Only recorded for values this scan can type EXACTLY
@@ -48,6 +51,8 @@ struct AssignSite {
     depth: u32,
     /// The assignment STATEMENT's span, which is what EIR lowering looks the decision up by.
     span: Span,
+    /// Position of the statement in the walk, used to order stores against reference bindings.
+    seq: usize,
     /// The [`GuardRegion`] that GOVERNS this assignment: the INNERMOST still-open guard whose
     /// subject is this same name (`if (is_string($a)) { $a = "x"; }`), or `None` outside any.
     ///
@@ -90,6 +95,11 @@ struct NameFacts {
     assigns: Vec<AssignSite>,
     /// Set by any write or aliasing shape that is not a plain statement-form assignment.
     disqualified: bool,
+    /// Stores whose value the scan cannot type exactly. Such a name is never marked on its own
+    /// evidence, but a marked alias group still has to box these stores.
+    inexact_spans: Vec<Span>,
+    /// Set when the bare local receives the `$count` of `str_replace()` / `str_ireplace()`.
+    count_write: bool,
     /// Set when the bare local is an argument of a call that may bind it BY REFERENCE. Such a
     /// name is never marked for branch divergence, but a local that only ever holds `null` gets
     /// boxed storage so the callee can write any value through the reference (see
@@ -100,6 +110,10 @@ struct NameFacts {
 /// Everything one scan of one body collects.
 #[derive(Default)]
 struct Facts {
+    /// `$target = &$source` statements between two plain locals.
+    aliases: Vec<AliasBind>,
+    /// Counter ordering stores and reference bindings within the body.
+    seq: usize,
     /// Per-name evidence for the body being scanned, ordered so warnings are deterministic.
     names: BTreeMap<String, NameFacts>,
     /// Whether an `eval()` call appears ANYWHERE in this body, above or below any other
@@ -212,8 +226,9 @@ impl Checker {
         // checks against the node tally exactly as it checks a live one — see the field's own
         // documentation for why the kill and retype maps do not need the same treatment.
         for (name, name_facts) in &facts.names {
-            for site in &name_facts.assigns {
-                let Some(recorded) = self.mixed_storage_store_sites.get_mut(&site.span) else {
+            let spans = name_facts.assigns.iter().map(|site| site.span);
+            for span in spans.chain(name_facts.inexact_spans.iter().copied()) {
+                let Some(recorded) = self.mixed_storage_store_sites.get_mut(&span) else {
                     continue;
                 };
                 if !recorded.remove(name) {
@@ -223,16 +238,16 @@ impl Checker {
                 // map so `local_binding_decision_spans` and lowering's consult never see an
                 // empty entry.
                 if recorded.is_empty() {
-                    self.mixed_storage_store_sites.remove(&site.span);
+                    self.mixed_storage_store_sites.remove(&span);
                 }
                 self.retired_mixed_storage_store_sites
-                    .insert((site.span, name.clone()));
+                    .insert((span, name.clone()));
                 // The mark's WARNING is filed against one of these very site keys, so retiring
                 // them retracts it. A walk that re-marks the name re-files it below; a walk that
                 // does not leaves no warning for a decision that is no longer there. See
                 // `Checker::binding_decision_warnings`.
                 self.binding_decision_warnings
-                    .remove(&(site.span, name.clone()));
+                    .remove(&(span, name.clone()));
             }
         }
 
@@ -243,6 +258,33 @@ impl Checker {
         // Collected before pushing so the warnings come out in source order regardless of the
         // name ordering the evidence map imposes. The flag is "say it out loud".
         let mut marks: Vec<(Span, String, String, bool)> = Vec::new();
+        for group in self.alias_group_marks(&mut facts, pre_bound_own_storage) {
+            let (existing, new) = &group.types;
+            self.binding_decision_warnings.insert(
+                (group.warn_span, group.warn_name.clone()),
+                CompileWarning::new(
+                    group.warn_span,
+                    &format!(
+                        "${} is assigned incompatible types ({} and {}) through a reference; \
+                         it is compiled as boxed mixed storage (compile with --strict-locals \
+                         to make this an error)",
+                        group.warn_name, existing, new
+                    ),
+                ),
+            );
+            for name in &group.members {
+                if let Some(name_facts) = facts.names.get(name) {
+                    let spans = name_facts.assigns.iter().map(|site| site.span);
+                    for span in spans.chain(name_facts.inexact_spans.iter().copied()) {
+                        self.mixed_storage_store_sites
+                            .entry(span)
+                            .or_default()
+                            .insert(name.clone());
+                    }
+                }
+                self.mixed_storage_locals.insert(name.clone());
+            }
+        }
         for (name, name_facts) in &facts.names {
             // Eligibility first, so the transparency vector below — O(regions x sites) — is only
             // built for names that can still be marked.
@@ -340,8 +382,9 @@ impl Checker {
     /// write needs no conversion. Marked silently — nothing about the program is incompatible.
     fn mark_null_reference_outputs(&mut self, facts: &Facts) {
         for (name, name_facts) in &facts.names {
-            if !name_facts.passed_by_ref
+            if !(name_facts.passed_by_ref || name_facts.count_write)
                 || name_facts.disqualified
+                || !name_facts.inexact_spans.is_empty()
                 || name_facts.assigns.is_empty()
                 || !name_facts.assigns.iter().all(|site| matches!(site.ty, PhpType::Void))
                 || !name_facts.assigns.iter().all(|site| site.span.identifies_a_node())
@@ -394,7 +437,12 @@ impl Checker {
     /// Separated from the replay so the caller can answer it BEFORE building the per-name
     /// transparency vector, which walks every guard region in the body.
     fn name_is_markable(&self, name: &str, facts: &NameFacts) -> bool {
-        if facts.disqualified || facts.passed_by_ref || facts.assigns.len() < 2 {
+        if facts.disqualified
+            || !facts.inexact_spans.is_empty()
+            || facts.passed_by_ref
+            || facts.count_write
+            || facts.assigns.len() < 2
+        {
             return false;
         }
         // A reference-aliased name is NEVER markable: the mark gives the local one boxed `Mixed`
@@ -655,6 +703,8 @@ fn record_assign(
         .rev()
         .find(|(guarded, _)| guarded == name)
         .map(|(_, region)| *region);
+    facts.seq += 1;
+    let seq = facts.seq;
     let entry = facts.names.entry(name.to_string()).or_default();
     // A value this scan cannot type EXACTLY is not evidence, it is a guess.
     // `infer_expr_type_syntactic` answers `Int` for everything it does not recognise — a plain
@@ -663,7 +713,7 @@ fn record_assign(
     // inexact value therefore disqualifies the name outright, which keeps the marking confined to
     // programs the checker rejects without it.
     let Some(ty) = exact_assignment_type(checker, value) else {
-        entry.disqualified = true;
+        entry.inexact_spans.push(span);
         return;
     };
     let site = entry.assigns.len();
@@ -671,6 +721,7 @@ fn record_assign(
         ty,
         depth,
         span,
+        seq,
         guard_region,
     });
     // The region has to know which of the name's assignments it governs, because transparency is
@@ -957,8 +1008,18 @@ fn collect_stmt_in_current_source_mode(checker: &Checker, stmt: &Stmt, depth: u3
             collect_expr(checker, value, depth, facts);
         }
         StmtKind::RefAssign { target, source } => {
-            disqualify(facts, target);
-            disqualify_root(facts, source);
+            if let ExprKind::Variable(source_name) = &source.kind {
+                facts.seq += 1;
+                facts.aliases.push(AliasBind {
+                    target: target.clone(),
+                    source: source_name.clone(),
+                    seq: facts.seq,
+                    depth,
+                });
+            } else {
+                disqualify(facts, target);
+                disqualify_root(facts, source);
+            }
             collect_expr(checker, source, depth, facts);
         }
         StmtKind::ArrayAssign { array, index, value } => {
@@ -1195,6 +1256,10 @@ fn collect_expr(checker: &Checker, expr: &Expr, depth: u32, facts: &mut Facts) {
                 for arg in args {
                     disqualify_root(facts, arg);
                 }
+            } else if is_replace_call(name.as_str())
+                && !args.iter().any(|arg| matches!(arg.kind, ExprKind::Spread(_)))
+            {
+                record_count_write(facts, args);
             } else if callee_binds_pointer_by_ref(checker, name) {
                 // `?ptr<T> &$p` gives a null local POINTER storage instead (see
                 // `record_boxed_reference_output`), so such a local is never boxed here.
@@ -1429,6 +1494,32 @@ fn disqualify_call_arguments(facts: &mut Facts, args: &[Expr]) {
             continue;
         }
         disqualify_root(facts, arg);
+    }
+}
+
+/// Returns whether `name` is a builtin whose only by-reference parameter is `$count`.
+fn is_replace_call(name: &str) -> bool {
+    let name = name.trim_start_matches('\\');
+    name.eq_ignore_ascii_case("str_replace") || name.eq_ignore_ascii_case("str_ireplace")
+}
+
+/// Records the write `str_replace()` makes through its `$count` argument. The other arguments
+/// are read by value.
+fn record_count_write(facts: &mut Facts, args: &[Expr]) {
+    for (index, arg) in args.iter().enumerate() {
+        let (is_count, value) = match &arg.kind {
+            ExprKind::NamedArg { name, value } => (name == "count", value.as_ref()),
+            _ => (index == 3, arg),
+        };
+        if !is_count {
+            continue;
+        }
+        match &value.kind {
+            ExprKind::Variable(name) => {
+                facts.names.entry(name.clone()).or_default().count_write = true;
+            }
+            _ => disqualify_root(facts, value),
+        }
     }
 }
 

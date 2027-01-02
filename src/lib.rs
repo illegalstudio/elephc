@@ -99,6 +99,8 @@ pub mod password_prelude;
 #[doc(hidden)]
 pub mod parse_str_prelude;
 #[doc(hidden)]
+pub mod str_replace_prelude;
+#[doc(hidden)]
 pub mod proc_prelude;
 #[doc(hidden)]
 pub mod random_prelude;

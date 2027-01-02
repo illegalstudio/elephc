@@ -44,6 +44,9 @@ pub(in crate::interpreter) fn eval_mutating_builtin_with_call_array_args(
         }
         "preg_match" => eval_dynamic_preg_match_call(evaluated_args, context, values)?,
         "preg_match_all" => eval_dynamic_preg_match_all_call(evaluated_args, context, values)?,
+        "str_replace" | "str_ireplace" => {
+            eval_dynamic_str_replace_call(name, evaluated_args, context, values)?
+        }
         "is_callable" => {
             Some(eval_is_callable_call_with_evaluated_args(
                 evaluated_args,
@@ -574,6 +577,45 @@ fn optional_dynamic_ref_target(
         Some(arg) => arg.ref_target.as_ref().map(Some).ok_or(EvalStatus::RuntimeFatal),
         None => Ok(None),
     }
+}
+
+/// Evaluates a dynamic `str_replace()`/`str_ireplace()` call when `$count` is writable.
+///
+/// Named and callable spellings of the call reach here with the by-reference target the caller
+/// captured; without it the three-argument value hook refused the fourth argument outright.
+pub(in crate::interpreter) fn eval_dynamic_str_replace_call(
+    name: &str,
+    evaluated_args: &[EvaluatedCallArg],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<RuntimeCellHandle>, EvalStatus> {
+    let (bound, _) = bind_evaluated_ref_builtin_args(
+        &["search", "replace", "subject", "count"],
+        evaluated_args,
+        false,
+    )?;
+    let search = required_evaluated_ref_arg(&bound, 0)?;
+    let replace = required_evaluated_ref_arg(&bound, 1)?;
+    let subject = required_evaluated_ref_arg(&bound, 2)?;
+    let Some(count) = optional_evaluated_ref_arg(&bound, 3) else {
+        return Ok(None);
+    };
+    let Some(target) = count.ref_target.as_ref() else {
+        return Ok(None);
+    };
+    let mut replacements = 0usize;
+    let result = eval_str_replace_result_counted(
+        name,
+        search.value,
+        replace.value,
+        subject.value,
+        &mut replacements,
+        context,
+        values,
+    )?;
+    let replacements = values.int(replacements as i64)?;
+    eval_write_preg_matches_target(target, replacements, context, values)?;
+    Ok(Some(result))
 }
 
 /// Binds already evaluated arguments while preserving by-reference target metadata.

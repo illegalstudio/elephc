@@ -46,17 +46,17 @@ fn test_error_first_class_builtin_non_literal_arguments() {
     );
 }
 
-/// An unsupported fourth replacement argument stays rejected through callable syntax.
+/// A fifth replacement argument stays rejected through direct and callable syntax.
 #[test]
-fn test_error_capped_string_replace_callable_rejects_fourth_argument() {
+fn test_error_string_replace_callable_rejects_fifth_argument() {
     for name in ["str_replace", "str_ireplace"] {
         expect_error(
-            &format!("<?php {name}('a', 'b', 'aAa', 0);"),
-            "3 arguments",
+            &format!("<?php $n = 0; {name}('a', 'b', 'aAa', $n, 1);"),
+            "3 or 4 arguments",
         );
         expect_error(
-            &format!("<?php $callback = {name}(...); $callback('a', 'b', 'aAa', 0);"),
-            "3 arguments",
+            &format!("<?php $n = 0; $callback = {name}(...); $callback('a', 'b', 'aAa', $n, 1);"),
+            "4 arguments",
         );
     }
 }
@@ -1346,5 +1346,38 @@ fn test_property_ref_argument_to_incompatible_typed_parameter_is_a_runtime_error
     }
     expect_no_error(
         "<?php class C { public array $a = []; public static function set(int &$n): void {} } $c = new C(); C::set($c->a);",
+    );
+}
+
+/// A replacement call that cannot be rewritten for `$count` keeps the public function's name.
+#[test]
+fn test_error_string_replace_count_call_names_the_public_function() {
+    expect_error(
+        "<?php str_replace(serch: 'a', replace: 'b', subject: 'a', count: $n);",
+        "str_replace",
+    );
+    expect_error("<?php str_replace('a', 'b', count: $n);", "str_replace");
+}
+
+/// A dynamic property receives `$count` only when its object and name are plain variables or a
+/// literal, which can be read again after the call.
+#[test]
+fn test_error_string_replace_count_rejects_computed_dynamic_property() {
+    for name in ["str_replace", "str_ireplace"] {
+        expect_error(
+            &format!(
+                "<?php function f(): object {{ return new stdClass; }} $p = 'c'; {name}('a', 'b', 'aa', f()->$p);"
+            ),
+            "needs a variable object and name",
+        );
+    }
+}
+
+/// A `$count` that is a reference to a string cannot take the int.
+#[test]
+fn test_error_string_replace_count_rejects_a_conditional_string_alias() {
+    expect_error(
+        "<?php $a = 'x'; if ($argc > 0) { $b = &$a; str_replace('a', 'b', 'aa', $b); }",
+        "reference to a variable that cannot hold an int",
     );
 }

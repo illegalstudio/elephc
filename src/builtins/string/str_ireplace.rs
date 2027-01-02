@@ -6,13 +6,21 @@
 //!   `crate::builtins::registry`.
 //!
 //! Key details:
-//! - The declared signature includes an optional `count` param, but `max_args: 3`
-//!   caps arity so only three arguments are accepted, matching PHP's practical use.
+//! - Shares the array and `$count` forms, result type and effects of `str_replace`; those calls
+//!   are lowered to `crate::str_replace_prelude` helpers.
 
+use crate::builtins::semantics::{runtime_fn_semantics, BuiltinSemantics};
 
 builtin! {
     contract: "str_ireplace",
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::StrIreplace,
-    ),
+    semantics: str_ireplace_semantics(),
+}
+
+/// Builds the case-insensitive runtime semantics with `str_replace()`'s result and effects.
+const fn str_ireplace_semantics() -> BuiltinSemantics {
+    let mut semantics = runtime_fn_semantics(crate::ir::RuntimeFnId::StrIreplace);
+    semantics.result_type = super::str_replace::RESULT_TYPE;
+    semantics.effects = super::str_replace::EFFECTS;
+    semantics.validation = super::str_replace::VALIDATION;
+    semantics
 }

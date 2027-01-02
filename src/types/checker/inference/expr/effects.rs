@@ -438,6 +438,7 @@ impl Checker {
                             || pcntl_output_type(builtin_name, arg, idx).is_some()
                             || prelude_output_type(builtin_name, arg, idx).is_some()
                             || scalar_output_type(builtin_name, arg, idx).is_some()
+                            || is_replace_count_variable(builtin_name, arg, idx)
                             || (builtin_name.eq_ignore_ascii_case("openssl_encrypt")
                                 && is_openssl_encrypt_tag_arg(arg, idx))
                         {
@@ -499,6 +500,19 @@ impl Checker {
                             self.definitely_bound_locals.insert(name.clone());
                             env.insert(name.clone(), output_ty);
                         }
+                    }
+                    if is_replace_count_variable(builtin_name, arg, idx) {
+                        if let Some(name) = output_variable(arg) {
+                            self.assign_replace_count(builtin_name, name, expr.span, env)?;
+                        }
+                    }
+                    // A dynamic property `$count` is an int write like `$o->$name = 0`, which
+                    // widens the untyped slots the run-time name can reach.
+                    if let Some((object, property)) =
+                        replace_count_dynamic_property(builtin_name, arg, idx)
+                    {
+                        let count = Expr::new(ExprKind::IntLiteral(0), expr.span);
+                        self.check_dynamic_property_assignment_expression(object, property, &count, None, expr.span, env)?;
                     }
                     if let Some(output_ty) = scalar_output_type(builtin_name, arg, idx) {
                         if let Some(name) = output_variable(arg) {
@@ -1058,6 +1072,40 @@ fn scalar_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType
         _ => index == position,
     };
     is_output.then_some(output)
+}
+
+/// Returns whether an argument is the variable `str_replace()`/`str_ireplace()` assigns its
+/// `$count` to. A property, array element or dynamic property is inferred like any operand.
+fn is_replace_count_variable(builtin: &str, arg: &Expr, index: usize) -> bool {
+    if !matches!(php_symbol_key(builtin).as_str(), "str_replace" | "str_ireplace") {
+        return false;
+    }
+    match &arg.kind {
+        ExprKind::NamedArg { name, value } => {
+            name == "count" && matches!(value.kind, ExprKind::Variable(_))
+        }
+        kind => index == 3 && matches!(kind, ExprKind::Variable(_)),
+    }
+}
+
+/// Returns the object and name of a dynamic property `str_replace()`/`str_ireplace()` assigns
+/// its `$count` to.
+fn replace_count_dynamic_property<'a>(
+    builtin: &str,
+    arg: &'a Expr,
+    index: usize,
+) -> Option<(&'a Expr, &'a Expr)> {
+    if !matches!(php_symbol_key(builtin).as_str(), "str_replace" | "str_ireplace") {
+        return None;
+    }
+    let value = match &arg.kind {
+        ExprKind::NamedArg { name, value } => (name == "count").then_some(value.as_ref())?,
+        _ => (index == 3).then_some(arg)?,
+    };
+    match &value.kind {
+        ExprKind::DynamicPropertyAccess { object, property } => Some((object, property)),
+        _ => None,
+    }
 }
 
 /// Returns true when one source-order argument is OpenSSL encrypt's by-reference tag.

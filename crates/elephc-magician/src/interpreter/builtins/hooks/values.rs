@@ -225,6 +225,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     Pi,
     /// Dispatches `mt_rand(...)`.
     MtRand,
+    /// Dispatches `preg_quote(...)`.
+    PregQuote,
     /// Dispatches `quotemeta(...)`.
     QuoteMeta,
     /// Dispatches `quoted_printable_encode(...)`.
@@ -621,6 +623,7 @@ impl EvalValuesHook {
                 eval_pi_result(values)
             }
             Self::Printf => eval_printf_result(evaluated_args, context, values),
+            Self::PregQuote => eval_preg_quote_values(evaluated_args, values),
             Self::QuoteMeta => one_arg(evaluated_args, values, eval_quotemeta_result),
             Self::QuotedPrintableEncode => {
                 one_arg(evaluated_args, values, eval_quoted_printable_encode_result)
@@ -783,17 +786,19 @@ impl EvalValuesHook {
                 _ => Err(EvalStatus::RuntimeFatal),
             },
             Self::StrReplace => {
-                three_args(evaluated_args, values, |search, replace, subject, values| {
-                    match name {
-                        "str_ireplace" => {
-                            eval_str_ireplace_result(search, replace, subject, values)
-                        }
-                        "str_replace" => {
-                            eval_str_replace_result(name, search, replace, subject, values)
-                        }
-                        _ => Err(EvalStatus::RuntimeFatal),
+                let [search, replace, subject] = evaluated_args else {
+                    return Err(EvalStatus::RuntimeFatal);
+                };
+                let (search, replace, subject) = (*search, *replace, *subject);
+                match name {
+                    "str_ireplace" => {
+                        eval_str_ireplace_result(search, replace, subject, context, values)
                     }
-                })
+                    "str_replace" => {
+                        eval_str_replace_result(name, search, replace, subject, context, values)
+                    }
+                    _ => Err(EvalStatus::RuntimeFatal),
+                }
             }
             Self::StrSplit => match evaluated_args {
                 [value] => eval_str_split_result(*value, None, values),

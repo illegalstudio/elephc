@@ -302,6 +302,15 @@ pub(in crate::codegen) fn runtime_builtin_wrapper_sig(name: &str, sig: &Function
     sig
 }
 
+/// Whether a wrapper of this builtin must lower as a direct call, which routes its array and
+/// `$count` operands to the `str_replace` prelude helpers.
+fn replaces_through_prelude(name: &str) -> bool {
+    matches!(
+        crate::names::php_symbol_key(name.trim_start_matches('\\')).as_str(),
+        "str_replace" | "str_ireplace"
+    )
+}
+
 /// Emits an EIR extern wrapper inline so descriptors can point at PHP-ABI code.
 pub(in crate::codegen) fn emit_runtime_extern_wrapper_inline(
     ctx: &mut FunctionContext<'_>,
@@ -409,6 +418,7 @@ fn build_runtime_call_wrapper_function(
         // The boxed proc wrappers reuse it too, so the helper sees the caller's strict_types,
         // and so does every runtime target whose wrapper binds by the caller's mode.
         if prepared_eir_lowering
+            || replaces_through_prelude(name)
             || crate::builtins::proc::callable_takes_boxed_operands(name)
             || crate::builtins::registry::lookup(name).is_some_and(|def| matches!(
             def.spec.semantics.argument_lowering,

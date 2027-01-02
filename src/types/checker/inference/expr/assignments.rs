@@ -168,7 +168,7 @@ impl Checker {
     /// Dynamic property writes use runtime dispatch, so the checker validates the
     /// receiver and property-name expression shapes and leaves value coercion to
     /// the existing property-store lowerers for the matched runtime target.
-    fn check_dynamic_property_assignment_expression(
+    pub(super) fn check_dynamic_property_assignment_expression(
         &mut self,
         object: &Expr,
         property: &Expr,

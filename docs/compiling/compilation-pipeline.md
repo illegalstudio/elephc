@@ -35,6 +35,7 @@ Physical source (.php or .lfc)
   -> var-export-prelude inject the var_export prelude when used
   -> opcache-prelude     inject OPcache declarations and a placeholder script manifest when used
   -> image-prelude      inject the image (GD/Exif/Imagick) prelude when used
+  -> str-replace-prelude inject the array and object forms of str_replace/str_ireplace/strtr when named
   -> hash-prelude       inject the incremental HashContext/hash_* prelude when used
   -> testing-prelude    inject the Elephc\Testing runtime when used (forced by elephc test)
   -> curl-prelude       inject the curl prelude when used
