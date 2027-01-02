@@ -219,6 +219,7 @@ pub(super) mod deep_cleanup;
 mod object_free_deep;
 mod native_reference_source_retirement;
 mod range;
+mod range_size_error;
 mod incref;
 mod foreach_non_iterable_warning;
 mod float_key_to_int;
@@ -606,7 +607,7 @@ pub use natsort::emit_natsort;
 /// Emit natural sort helper.
 pub use min_max_container::{emit_min_max_hash, emit_min_max_mixed, emit_min_max_str};
 /// Emit the single-array `min()` / `max()` reductions for Mixed, string, and hash containers.
-pub use mixed_abs::emit_mixed_abs;
+pub use mixed_abs::{emit_abs_str, emit_mixed_abs};
 pub(crate) use mixed_bit_not::{emit_mixed_bit_not, BIT_NOT_PREFIX, BIT_NOT_TYPE_ROWS};
 /// Emit boxed-Mixed-to-array cast helper.
 pub use mixed_cast_array::emit_mixed_cast_array;

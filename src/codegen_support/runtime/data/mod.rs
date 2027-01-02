@@ -158,6 +158,35 @@ pub(crate) const MIXED_SORT_NON_SCALAR_MSG: &str =
 /// PHP's `ValueError: The supplied range exceeds the maximum array size`.
 pub(crate) const RANGE_SIZE_MSG: &str =
     "Fatal error: The supplied range exceeds the maximum array size\n";
+/// `snprintf` format of php-src's integer oversized-range `ValueError`
+/// (`RANGE_CHECK_LONG_INIT_ARRAY`): excess, start, end, step, calculated size.
+pub(crate) const RANGE_SIZE_INT_FMT: &str = "The supplied range exceeds the maximum array size by %llu elements: start=%lld, end=%lld, step=%lld. Calculated size: %llu. Maximum size: 1073741824.";
+/// `snprintf` format of php-src's float oversized-range `ValueError`
+/// (`RANGE_CHECK_DOUBLE_INIT_ARRAY`): excess, start, end, step. php-src writes no final period.
+pub(crate) const RANGE_SIZE_FLOAT_FMT: &str = "The supplied range exceeds the maximum array size by %.1f elements: start=%.1f, end=%.1f, step=%.1f. Max size: 1073741824";
+/// `TypeError` raised when `abs()` receives a non-numeric string through a `mixed` or
+/// string-typed operand. Matches PHP's `int|float` parameter wording.
+pub(crate) const ABS_NON_NUMERIC_STRING_MSG: &str =
+    "abs(): Argument #1 ($num) must be of type int|float, string given";
+/// `ValueError` raised by `range()` for an infinite `$step` of either sign. Verbatim php-src wording.
+pub(crate) const RANGE_INF_STEP_MSG: &str =
+    "range(): Argument #3 ($step) must be a finite number, INF provided";
+/// `ValueError` raised by `range()` for a `NAN` `$step`. Verbatim php-src wording.
+pub(crate) const RANGE_NAN_STEP_MSG: &str =
+    "range(): Argument #3 ($step) must be a finite number, NAN provided";
+/// `ValueError` raised by `range()` for a zero `$step`. Verbatim php-src wording.
+pub(crate) const RANGE_ZERO_STEP_MSG: &str = "range(): Argument #3 ($step) cannot be 0";
+/// `ValueError` raised by `range()` for a negative `$step` on an increasing range.
+/// Verbatim php-src wording.
+pub(crate) const RANGE_NEGATIVE_STEP_MSG: &str =
+    "range(): Argument #3 ($step) must be greater than 0 for increasing ranges";
+/// `ValueError` raised by `range()` for a `$step` wider than the spanned interval.
+/// Verbatim php-src wording.
+pub(crate) const RANGE_STEP_TOO_WIDE_MSG: &str = "range(): Argument #3 ($step) must be less than the range spanned by argument #1 ($start) and argument #2 ($end)";
+/// `TypeError` raised when `range()`'s `$step` is a non-numeric string. Matches PHP's
+/// `int|float` parameter wording.
+pub(crate) const RANGE_STEP_TYPE_STRING_MSG: &str =
+    "range(): Argument #3 ($step) must be of type int|float, string given";
 /// Fatal error message when `buffer_new<T>()` receives a negative length or a
 /// length whose `len * stride` payload size does not fit in the machine word.
 /// `buffer_new` is an elephc extension with no PHP equivalent, so the wording is

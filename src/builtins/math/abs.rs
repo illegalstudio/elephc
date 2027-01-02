@@ -40,6 +40,10 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             PhpType::Mixed
         }
         PhpType::Int => int_abs_result_type(&cx.args[0]),
+        // A numeric string coerces to int when integral (`abs("3")` is `int(3)`) and to
+        // float otherwise (`abs("-3.5")` is `float(3.5)`), so the result is decided at
+        // runtime and the static type must stay `Mixed` (#3138).
+        PhpType::Str => PhpType::Mixed,
         _ => PhpType::Int,
     })
 }

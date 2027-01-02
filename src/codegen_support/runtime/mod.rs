@@ -38,7 +38,7 @@ mod eval_tostring_tests;
 mod bcmath;
 mod eval_bridge;
 mod eval_scope;
-mod exceptions;
+pub(crate) mod exceptions;
 pub(crate) use exceptions::deep_cleanup::Scope as CleanupScope;
 mod fibers;
 /// Runtime helpers for generator state management (yield, resume, stack frames).

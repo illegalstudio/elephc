@@ -34,10 +34,28 @@ pub(crate) fn lower_range(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
     let step = inst.operands.get(2).copied();
     require_range_endpoint(ctx.value_php_type(start)?, "start")?;
     require_range_endpoint(ctx.value_php_type(end)?, "end")?;
+    let step_ty = match step {
+        Some(step) => {
+            let ty = ctx.value_php_type(step)?.codegen_repr();
+            require_range_step(ty.clone())?;
+            Some(ty)
+        }
+        None => None,
+    };
+    // A step that may be a float at runtime (float/string/mixed/tagged scalar) goes through
+    // `__rt_range_mixed`, which applies PHP's int|float coercion and emits the ValueError
+    // guards itself; the result is an array of boxed Mixed cells, so require exactly that
+    // storage type on this path (#3138). The int-step path keeps raw int64 cells instead.
     if let Some(step) = step {
-        require_range_endpoint(ctx.value_php_type(step)?, "step")?;
+        if matches!(
+            step_ty,
+            Some(PhpType::Float | PhpType::Str | PhpType::TaggedScalar | PhpType::Mixed | PhpType::Union(_))
+        ) {
+            require_range_mixed_result_type(&inst.result_php_type.codegen_repr())?;
+            return lower_range_mixed_step(ctx, inst, start, end, step);
+        }
     }
-    require_range_result_type(&inst.result_php_type.codegen_repr())?;
+    require_range_int_result_type(&inst.result_php_type.codegen_repr())?;
     // Resolve each argument to a plain integer, unboxing a Mixed cell read from a heterogeneous
     // array. Each resolution may call __rt_mixed_cast_int, which clobbers caller-saved registers,
     // so already-resolved values are spilled across it instead of being staged in argument registers.
@@ -77,6 +95,61 @@ pub(crate) fn lower_range(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
     }
     emit_range_guards(ctx, step.is_some());
     abi::emit_call_label(ctx.emitter, "__rt_range");
+    store_if_result(ctx, inst)
+}
+
+/// Lowers `range()` whose `$step` may be a float at runtime through `__rt_range_mixed`.
+///
+/// The endpoints still resolve to plain integers (PHP's supported endpoint shape here); the
+/// step is boxed as a Mixed cell — directly for `Mixed`/`Union`, via the value boxer for
+/// `Float`/`Str`/tagged scalars — and handed over as the helper's third argument. The helper
+/// coerces it with PHP's `int|float` rules, raises the `ValueError`/`TypeError` guards, and
+/// builds an indexed array of boxed Mixed cells, matching the `Array(Mixed)` result type (#3138).
+fn lower_range_mixed_step(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    start: crate::ir::ValueId,
+    end: crate::ir::ValueId,
+    step: crate::ir::ValueId,
+) -> Result<()> {
+    let (arg0, arg1, arg2, arg3) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x0", "x1", "x2", "x3"),
+        Arch::X86_64 => ("rdi", "rsi", "rdx", "rcx"),
+    };
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    // Resolve the endpoints to plain integers, spilling across each other's resolution calls.
+    resolve_int_operand_to_result(ctx, start, "range start")?;
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    resolve_int_operand_to_result(ctx, end, "range end")?;
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    // Stage the step as the third argument: a Mixed/Union operand is already boxed (the
+    // helper must NOT release it), any other scalar is boxed here and ownership transfers
+    // to the helper, which releases the box on every path (flag in the fourth argument).
+    let owns_step_box = match ctx.value_php_type(step)?.codegen_repr() {
+        PhpType::Mixed | PhpType::Union(_) => {
+            ctx.load_value_to_reg(step, arg2)?;
+            false
+        }
+        step_ty => {
+            ctx.load_value_to_result(step)?;
+            crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &step_ty);
+            ctx.emitter.instruction(&format!("mov {}, {}", arg2, result_reg));  // stage the boxed step as the third runtime argument
+            true
+        }
+    };
+    abi::emit_load_int_immediate(ctx.emitter, arg3, i64::from(owns_step_box)); // fourth argument: does the helper own (and release) the step box?
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            abi::emit_pop_reg(ctx.emitter, "x1"); // restore the resolved range end into the second runtime argument
+            abi::emit_pop_reg(ctx.emitter, "x0"); // restore the resolved range start into the first runtime argument
+        }
+        Arch::X86_64 => {
+            abi::emit_pop_reg(ctx.emitter, "rsi"); // restore the resolved range end into the second runtime argument
+            abi::emit_pop_reg(ctx.emitter, "rdi"); // restore the resolved range start into the first runtime argument
+        }
+    }
+    let _ = (arg0, arg1);
+    abi::emit_call_label(ctx.emitter, "__rt_range_mixed");
     store_if_result(ctx, inst)
 }
 

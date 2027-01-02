@@ -234,6 +234,7 @@ arrays::emit_hash_sort_require_scalars(emitter);
     arrays::emit_mixed_from_owned_string(emitter);
     arrays::emit_mixed_cast_array(emitter);
     arrays::emit_mixed_abs(emitter);
+    arrays::emit_abs_str(emitter);
     arrays::emit_mixed_bit_not(emitter);
     arrays::emit_mixed_instanceof(emitter);
     arrays::emit_iterable_unsupported_kind(emitter);
