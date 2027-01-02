@@ -60,6 +60,7 @@ fn lower_reference_property_bind(
     if ctx.is_ref_bound_local(source) {
         let receiver = crate::ir_lower::expr::lower_property_write_receiver(ctx, object);
         let receiver = crate::ir_lower::expr::refine_member_receiver_at_span(ctx, receiver, span);
+        let receiver = crate::ir_lower::expr::box_opaque_property_receiver(ctx, receiver, span);
         let property_ty = object_property_type(ctx, receiver.value, property)
             .unwrap_or(PhpType::Mixed)
             .codegen_repr();
@@ -96,10 +97,31 @@ fn lower_reference_property_bind(
     }
     // Plain source: detach the old cell, let the ordinary typed property write coerce the
     // value, then bind the local to the fresh property cell.
+    widen_source_of_boxed_property(ctx, object, property, source);
     crate::ir_lower::expr::lower_unset_property_access(ctx, object, property, &target);
     let source_expr = Expr::new(ExprKind::Variable(source.to_string()), span);
     lower_property_assign(ctx, object, property, &source_expr, span);
     crate::ir_lower::expr::lower_ref_assign_property(ctx, source, &target, span);
+}
+
+/// Boxes the storage of a string or callable local about to share the cell of a boxed property.
+///
+/// The binding makes the local an alias with a boxed payload, which widens its frame slot. The read
+/// that seeds the property has to know that already: it takes its own copy out of a boxed slot.
+fn widen_source_of_boxed_property(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: &Expr,
+    property: &str,
+    source: &str,
+) {
+    let boxed = crate::ir_lower::expr::property_access_expr_type_for_ir(ctx, object, property)
+        .is_none_or(|ty| ty.codegen_repr() == PhpType::Mixed);
+    if !boxed || !matches!(ctx.local_type(source).codegen_repr(), PhpType::Str | PhpType::Callable) {
+        return;
+    }
+    if let Some(slot) = ctx.local_slots.get(source).copied() {
+        ctx.builder.widen_local_storage_type(slot, PhpType::Mixed);
+    }
 }
 
 /// Lowers an object property write.
@@ -177,6 +199,8 @@ pub(super) fn lower_property_assign(
     } else {
         let object = crate::ir_lower::expr::lower_property_write_receiver(ctx, object);
         let object = crate::ir_lower::expr::refine_member_receiver_at_span(ctx, object, span);
+        // `object` names no class, so the store finds the slot from the run-time one.
+        let object = crate::ir_lower::expr::box_opaque_property_receiver(ctx, object, span);
         let receiver = property_write_receiver::PropertyWriteReceiver::new(ctx, object, span);
         let rhs = match object_property_type(ctx, object.value, property) {
             Some(property_ty) => {
@@ -299,6 +323,12 @@ fn reflection_receiver_has_public_mirror_handler(
     receiver: LoweredValue,
     property: &str,
 ) -> bool {
+    // The reflectors' own PHP bodies are the engine's initialization, not a user write.
+    if crate::reflection_prelude::active()
+        && ctx.current_class.as_deref().and_then(|class| ctx.classes.get(class)).is_some_and(|class| class.is_internal)
+    {
+        return false;
+    }
     let ty = ctx.builder.value_php_type(receiver.value);
     let class = match &ty {
         PhpType::Object(class) => Some(class.as_str()),

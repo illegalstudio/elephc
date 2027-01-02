@@ -408,14 +408,36 @@ pub(super) fn lower_magic_property_isset(
     if value_is_nullable(ctx, object.value) {
         return lower_nullable_magic_property_isset(ctx, object, property, arg);
     }
+    lower_known_magic_property_isset(ctx, object, property, arg)
+}
+
+/// Lowers `__isset` for a receiver that is an object, whatever its static type says.
+fn lower_known_magic_property_isset(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    property: &str,
+    arg: &Expr,
+) -> LoweredValue {
     let args = vec![Expr::new(
         ExprKind::StringLiteral(property.to_string()),
         arg.span,
     )];
     let method = native_property_method_for_value(ctx, object.value, property,
         elephc_builtin_contract::ObjectProperty::Isset).unwrap_or("__isset");
-    let result = lower_method_call_with_receiver(ctx, object, method, &args, Op::MethodCall, arg);
-    ctx.truthy_consuming(result, Some(arg.span))
+    if method != "__isset" {
+        let result = lower_method_call_with_receiver(ctx, object, method, &args, Op::MethodCall, arg);
+        return ctx.truthy_consuming(result, Some(arg.span));
+    }
+    let answer = ctx.declare_hidden_temp(PhpType::Bool);
+    let absent = emit_bool_literal(ctx, false, Some(arg.span));
+    store_value_into_temp(ctx, &answer, PhpType::Bool, absent, arg.span);
+    super::magic_guards::lower_guarded_magic_call(ctx, object, property,
+        crate::codegen_support::runtime::MagicGuardKind::Isset, arg, |ctx| {
+            let result = lower_method_call_with_receiver(ctx, object, method, &args, Op::MethodCall, arg);
+            let result = ctx.truthy_consuming(result, Some(arg.span));
+            store_value_into_temp(ctx, &answer, PhpType::Bool, result, arg.span);
+        });
+    ctx.load_local(&answer, Some(arg.span))
 }
 
 /// Lowers `__isset` for nullable receivers, returning false instead of calling on null.
@@ -457,14 +479,7 @@ pub(super) fn lower_nullable_magic_property_isset(
     branch_to(ctx, merge);
 
     ctx.builder.position_at_end(call_block);
-    let args = vec![Expr::new(
-        ExprKind::StringLiteral(property.to_string()),
-        arg.span,
-    )];
-    let method = native_property_method_for_value(ctx, object.value, property,
-        elephc_builtin_contract::ObjectProperty::Isset).unwrap_or("__isset");
-    let result = lower_method_call_with_receiver(ctx, object, method, &args, Op::MethodCall, arg);
-    let result = ctx.truthy_consuming(result, Some(arg.span));
+    let result = lower_known_magic_property_isset(ctx, object, property, arg);
     store_value_into_temp(ctx, &temp_name, PhpType::Bool, result, arg.span);
     branch_to(ctx, merge);
 

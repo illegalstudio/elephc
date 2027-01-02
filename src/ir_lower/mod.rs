@@ -10,6 +10,7 @@
 //!   source order and emitting high-level EIR operations.
 //! - EIR is the only production backend; unsupported lowering must fail explicitly.
 
+mod anonymous_class_names;
 mod array_pointer_scan;
 pub(crate) mod assert_resolvers;
 mod boxed_array_appends;
@@ -31,6 +32,7 @@ mod initializer_evaluation;
 mod initializer_reads;
 pub(crate) use initializer_reads::visit_constant_reads;
 mod integer_local_contracts;
+pub(crate) mod lazy_objects;
 mod loop_closures;
 mod numeric_storage;
 /// The padding-thunk symbol codegen calls for a dynamic `new` that omits defaulted arguments.
@@ -51,6 +53,7 @@ pub use reference_property_validators::enable_native_reference_validation;
 mod property_initializers;
 mod property_default_errors;
 mod reflection_deprecations;
+pub(crate) mod reflection_metadata;
 mod reflection;
 mod static_local_references;
 mod stmt;

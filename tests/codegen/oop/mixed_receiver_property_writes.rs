@@ -145,7 +145,8 @@ function write(mixed $o): void { $o->u = "z"; }
 
 /// A runtime value of an UNRELATED class must be refused, not stored and then read back through
 /// the refined class's offsets (#1319 review). The slot's layout belongs to the refined class
-/// alone, so a foreign object would read the wrong words.
+/// alone, so a foreign object would read the wrong words. The method is checked after the
+/// constructor has refined the slot.
 #[test]
 fn test_mixed_receiver_write_refuses_a_mismatched_refined_untyped_object_property() {
     let out = compile_and_run_capture(
@@ -153,9 +154,9 @@ fn test_mixed_receiver_write_refuses_a_mismatched_refined_untyped_object_propert
 class A { public $x = 10; public $n = 3; }
 class B { public $n = 2; }
 class H { public $o; function __construct() { $this->o = new A(); } }
-function w(mixed $h, mixed $v): void { $h->o = $v; }
+class W { function w(mixed $h, mixed $v): void { $h->o = $v; } }
 $h = new H();
-w($h, new B());
+(new W())->w($h, new B());
 var_dump($h->o->n);
 "#,
     );
@@ -169,6 +170,35 @@ var_dump($h->o->n);
         "output: {}",
         diagnostic
     );
+}
+
+/// A function whose write is checked while the slot has only held null opens the slot to any
+/// value, so an unrelated class, a scalar and an array are stored and read back as in PHP.
+#[test]
+fn test_mixed_receiver_write_from_a_function_stores_any_value_in_a_null_slot() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class A { public $x = 10; public $n = 3; }
+class B { public $n = 2; }
+class H { public $o; function __construct() { $this->o = new A(); } }
+function w(mixed $h, mixed $v): void { $h->o = $v; }
+$h = new H(); var_dump($h->o->x);
+w($h, new B()); var_dump($h->o->n);
+w($h, new A()); var_dump($h->o->n, $h->o->x);
+w($h, 5); var_dump($h->o); w($h, 'abc'); var_dump($h->o); w($h,[1]); echo count($h->o),"\n"; w($h,null); var_dump($h->o);
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert_eq!(out.stdout, r#"int(10)
+int(2)
+int(3)
+int(10)
+int(5)
+string(3) "abc"
+1
+NULL
+"#);
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// A same-class or subclass runtime value still lands in the refined untyped object slot: the
@@ -410,4 +440,24 @@ var_dump($counter->n);
         out,
         "object(Plain)#1 (2) {\n  [\"id\"]=>\n  string(1) \"7\"\n  [\"untouched\"]=>\n  NULL\n}\narray(1) {\n  [0]=>\n  int(1)\n}\nstring(5) \"hello\"\n"
     );
+}
+
+/// A runtime name on a receiver declared `object` reaches declared slots and dynamic entries, for
+/// reads and writes alike: the declared type names no class layout to select a slot from.
+#[test]
+fn test_object_typed_receiver_reads_and_writes_runtime_property_names() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class ObjectTypedReceiver { public $a = 1; public string $s = "x"; }
+function writeName(object $o, string $n, mixed $v): void { $o->$n = $v; }
+function readName(object $o, string $n): mixed { return $o->$n; }
+$p = new ObjectTypedReceiver;
+writeName($p, 'a', $argc + 4);
+writeName($p, 's', 'y' . $argc);
+$q = new stdClass;
+writeName($q, 'z', [$argc]);
+var_dump(readName($p, 'a'), readName($p, 's'), readName($q, 'z'));
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "int(5)\nstring(2) \"y1\"\narray(1) {\n  [0]=>\n  int(1)\n}\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }

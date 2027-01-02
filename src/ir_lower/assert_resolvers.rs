@@ -220,6 +220,7 @@ pub(crate) fn lower(
         crate::ir_lower::function::lower_scoped_synthetic_function(
             &resolver_name(class_id),
             &[],
+            crate::types::PhpType::Void,
             scope.as_deref(),
             &[],
             module,

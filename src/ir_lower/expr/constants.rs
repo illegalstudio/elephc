@@ -512,6 +512,10 @@ pub(super) fn lower_const_ref(
             Some(expr.span),
         );
     }
+    if crate::reflection_prelude::active() {
+        let message = format!("Undefined constant \"{}\"", name.as_str().trim_start_matches('\\'));
+        return crate::ir_lower::stmt::lower_throw_access_error_expr_as(ctx, &message, expr.span, PhpType::Mixed);
+    }
     let data = ctx.intern_global_name(name.as_str());
     ctx.emit_value(
         Op::LoadGlobal,

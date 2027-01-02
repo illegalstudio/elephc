@@ -15,6 +15,7 @@ mod planner;
 mod static_spread;
 
 pub(crate) use matching::{
+    boxed_variadic_scalar,
     named_param_index, positional_param_type, regular_param_count, required_param_count,
     required_argument_binding_signature,
     variadic_element_type,

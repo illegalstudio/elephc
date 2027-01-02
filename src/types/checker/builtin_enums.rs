@@ -65,38 +65,41 @@ pub(crate) fn inject_builtin_enums(
         next_class_id,
     )?;
 
-    ensure_builtin_enum_name_available(program, checker, PROPERTY_HOOK_TYPE)?;
-    insert_enum_metadata(
-        PROPERTY_HOOK_TYPE,
-        Some(PhpType::Str),
-        vec![
-            EnumCaseInfo {
-                name: "Get".to_string(),
-                value: Some(EnumCaseValue::Str("get".to_string())),
-                span: None,
-                deprecated_mt_rand_php: false,
-                attribute_names: Vec::new(),
-                attribute_args: Vec::new(),
-            },
-            EnumCaseInfo {
-                name: "Set".to_string(),
-                value: Some(EnumCaseValue::Str("set".to_string())),
-                span: None,
-                deprecated_mt_rand_php: false,
-                attribute_names: Vec::new(),
-                attribute_args: Vec::new(),
-            },
-        ],
-        &[],
-        &[],
-        &[],
-        &[],
-        &[],
-        crate::span::Span::dummy(),
-        true,
-        checker,
-        next_class_id,
-    )?;
+    // The reflection prelude declares this enum next to the classes that take it.
+    if !crate::reflection_prelude::active() {
+        ensure_builtin_enum_name_available(program, checker, PROPERTY_HOOK_TYPE)?;
+        insert_enum_metadata(
+            PROPERTY_HOOK_TYPE,
+            Some(PhpType::Str),
+            vec![
+                EnumCaseInfo {
+                    name: "Get".to_string(),
+                    value: Some(EnumCaseValue::Str("get".to_string())),
+                    span: None,
+                    deprecated_mt_rand_php: false,
+                    attribute_names: Vec::new(),
+                    attribute_args: Vec::new(),
+                },
+                EnumCaseInfo {
+                    name: "Set".to_string(),
+                    value: Some(EnumCaseValue::Str("set".to_string())),
+                    span: None,
+                    deprecated_mt_rand_php: false,
+                    attribute_names: Vec::new(),
+                    attribute_args: Vec::new(),
+                },
+            ],
+            &[],
+            &[],
+            &[],
+            &[],
+            &[],
+            crate::span::Span::dummy(),
+            true,
+            checker,
+            next_class_id,
+        )?;
+    }
 
     if pcntl_qos_class_is_builtin(checker) {
         ensure_builtin_enum_name_available(program, checker, PCNTL_QOS_CLASS)?;

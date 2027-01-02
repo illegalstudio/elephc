@@ -184,6 +184,14 @@ fn load_accepted_property_store_value_to_result(
                 emit_mixed_iterable_for_property_store(ctx);
                 release_adopted_mixed_source(ctx, value, &PhpType::Iterable)?;
             }
+            // A `Closure` slot stores the descriptor pointer; the guard let no other tag through.
+            PhpType::Callable => {
+                abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+                let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
+                abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), payload_reg);
+                callable_descriptor::emit_retain_current_descriptor(ctx.emitter);
+                release_adopted_mixed_source(ctx, value, &PhpType::Callable)?;
+            }
             _ => {}
         }
         return Ok(());

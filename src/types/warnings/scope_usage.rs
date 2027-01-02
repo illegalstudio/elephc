@@ -133,7 +133,9 @@ pub(super) fn analyze_closure_scope(
 /// program calling one printed an "Unused variable" warning pointing at a
 /// prelude line number the user cannot see.
 ///
-/// A name declared by compiler-built code is never reported either, for the same reason.
+/// A function the compiler wrote is exempt for the same reason, whatever its body.
+///
+/// Nor is a name that compiler-built code declares inside the program's own functions.
 fn analyze_function_like_scope_with_reads(
     params: &[(String, Option<crate::parser::ast::TypeExpr>, Option<Expr>, bool)],
     variadic: Option<&String>,
@@ -142,7 +144,7 @@ fn analyze_function_like_scope_with_reads(
     preset_reads: &[String],
     warnings: &mut Vec<CompileWarning>,
 ) {
-    if body.is_empty() {
+    if body.is_empty() || declaration_span.line >= crate::span::SYNTHETIC_LINE_BASE {
         return;
     }
     let mut scope = ScopeUsage::default();

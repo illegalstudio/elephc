@@ -283,8 +283,7 @@ fn expr_refs_listid(expr: &Expr) -> bool {
 fn stmt_refs_listid(stmt: &Stmt) -> bool {
     match &stmt.kind {
         // Statements with no call position and no child expr/stmt.
-        StmtKind::RefAssign { .. }
-        | StmtKind::IncludeOnceMark { .. }
+        StmtKind::IncludeOnceMark { .. }
         | StmtKind::Break(_)
         | StmtKind::Goto(_)
         | StmtKind::GotoLabel(_)
@@ -301,7 +300,7 @@ fn stmt_refs_listid(stmt: &Stmt) -> bool {
         StmtKind::Echo(expr) | StmtKind::Throw(expr) | StmtKind::ExprStmt(expr) => {
             expr_refs_listid(expr)
         }
-        StmtKind::Assign { value, .. } => expr_refs_listid(value),
+        StmtKind::Assign { value, .. } | StmtKind::RefAssign { source: value, .. } => expr_refs_listid(value),
         StmtKind::If {
             condition,
             then_body,

@@ -31,7 +31,7 @@ guardXmlProbe(new SimpleXMLElement('<r/>'));
 /// Both direct and visibility-bypassing static stores retain their catchable refusal effects.
 #[test]
 fn native_static_stores_keep_throw_effects() {
-    let module = lower_source(r#"<?php
+    let module = super::lower_source_with_checker_reflection(r#"<?php
 class XmlEffectBox { public static SimpleXMLElement $node; }
 function directXmlStore(SimpleXMLElement $root): void { XmlEffectBox::$node = $root->missing->child; }
 function reflectedXmlStore(SimpleXMLElement $root): void {
@@ -41,7 +41,7 @@ function reflectedXmlStore(SimpleXMLElement $root): void {
 $root = new SimpleXMLElement('<r/>');
 try { directXmlStore($root); } catch (TypeError $error) {}
 try { reflectedXmlStore($root); } catch (TypeError $error) {}
-"#);
+"#, crate::codegen::platform::Target::detect_host());
     for (name, op) in [("directXmlStore", Op::StoreStaticProperty), ("reflectedXmlStore", Op::StoreReflectionStaticProperty)] {
         let function = module.functions.iter().find(|function| function.name == name).unwrap();
         let store = function.instructions.iter().find(|instruction| instruction.op == op).unwrap();

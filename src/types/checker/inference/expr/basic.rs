@@ -137,6 +137,7 @@ impl Checker {
                     expr.span,
                     &increment_type_error(name, other),
                 )),
+                None if crate::reflection_prelude::active() => Ok(PhpType::Int),
                 None => Err(CompileError::new(
                     expr.span,
                     &format!("Undefined variable: ${}", name),
@@ -178,7 +179,7 @@ impl Checker {
                     expr.span,
                     &increment_type_error(name, other),
                 )),
-                None if self.eval_barrier_active => Ok(PhpType::Int),
+                None if self.eval_barrier_active || crate::reflection_prelude::active() => Ok(PhpType::Int),
                 None => Err(CompileError::new(
                     expr.span,
                     &format!("Undefined variable: ${}", name),

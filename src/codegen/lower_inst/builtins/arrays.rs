@@ -51,6 +51,7 @@ mod key_case;
 mod boxed_walk;
 mod boxed_reverse;
 mod boxed_mutation;
+mod boxed_splice;
 mod boxed_unshift;
 mod filter;
 mod map_dispatch;

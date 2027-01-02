@@ -36,7 +36,7 @@ echo ":" . (new ReflectionClass(ReflectValueAccessTarget::class))->getProperty("
 (new ReflectionClass(ReflectValueAccessTarget::class))->getProperty("count")->setValue($target, 11);
 echo ":" . $target->count;
 echo ":" . (new ReflectionProperty(ReflectValueAccessTarget::class, "count"))->getValue(object: $target);
-(new ReflectionClass(ReflectValueAccessTarget::class))->getProperty("count")->setValue(value: 13, object: $target);
+(new ReflectionClass(ReflectValueAccessTarget::class))->getProperty("count")->setValue($target, 13);
 echo ":" . $target->count;
 "#,
     );
@@ -62,7 +62,7 @@ echo ":" . (new ReflectionProperty(ReflectStaticValueAccessTarget::class, "count
 echo ":" . (new ReflectionClass(ReflectStaticValueAccessTarget::class))->getProperty("label")->getValue(null);
 (new ReflectionClass(ReflectStaticValueAccessTarget::class))->getProperty("label")->setValue(null, "new");
 echo ":" . ReflectStaticValueAccessTarget::$label;
-(new ReflectionClass(ReflectStaticValueAccessTarget::class))->getProperty("count")->setValue(object: null, value: 23);
+(new ReflectionClass(ReflectStaticValueAccessTarget::class))->getProperty("count")->setValue(null, 23);
 echo ":" . ReflectStaticValueAccessTarget::$count;
 "#,
     );
@@ -149,7 +149,7 @@ echo ":" . ReflectHiddenStaticValueAccessTarget::count();
 
 $label = (new ReflectionClass(ReflectHiddenStaticValueAccessTarget::class))->getProperty("label");
 echo ":" . $label->getValue(null);
-$label->setValue(object: null, value: "new");
+$label->setValue(null, "new");
 echo ":" . ReflectHiddenStaticValueAccessTarget::label();
 "#,
     );
@@ -503,7 +503,7 @@ echo (new ReflectionClass(ReflectPropertyStringTarget::class))->getProperty("lab
     );
     assert_eq!(
         out,
-        "Property [ public int $id = 7 ]|Property [ protected static string $label = 'ok' ]|Property [ private $implicit = NULL ]|Property [ public string|int $union ]|Property [ protected static string $label = 'ok' ]"
+        "Property [ public int $id = 7 ]\n|Property [ protected static string $label = 'ok' ]\n|Property [ private $implicit = NULL ]\n|Property [ public string|int $union ]\n|Property [ protected static string $label = 'ok' ]\n"
     );
 }
 
@@ -559,6 +559,20 @@ echo ($plain->hasHooks() ? "bad" : "plain") . ":" . count($plain->getHooks());
         out,
         "2:get:Set:T:H:2:$doubled::get:$doubled::set:ReflectPropertyHookMetadataTarget:0:1:value:G:S:$doubled::get:$doubled::set:R:1:$readonlyHook::get:RG:RS:N:plain:0"
     );
+}
+
+/// Reflecting a property through an object target uses that object's class, like PHP.
+#[test]
+fn test_reflection_property_constructor_accepts_an_object_target() {
+    let out = compile_and_run(
+        r#"<?php
+class ReflectObjectPropertyTarget { public int $x = 5; }
+$object = new ReflectObjectPropertyTarget();
+$property = new ReflectionProperty($object, 'x');
+echo $property->getDeclaringClass()->getName(), ":", $property->getValue($object);
+"#,
+    );
+    assert_eq!(out, "ReflectObjectPropertyTarget:5");
 }
 
 /// `ReflectionClass::getDefaultProperties()` lists the static properties first, then the
@@ -648,4 +662,36 @@ echo implode(",", array_keys((new ReflectionClass('C3'))->getDefaultProperties()
 "#,
     );
     assert_eq!(out, "s,a,tabove\nb,tbelow\nfirst,promoted,last\n");
+}
+
+/// A reflected method runs the declaration it names on any receiver, while `$o->m(...)` and
+/// `[$o, 'm']` select the receiver's own override. Expected output measured on PHP 8.5.10.
+#[test]
+fn test_reflection_method_invokes_the_reflected_body_not_an_override() {
+    let out = compile_and_run(
+        r#"<?php
+class Foo { public function t(string ...$r) { return "Foo:" . implode(",", $r); } protected function p() { return "Foo::p"; } }
+class Bar extends Foo { public function t(string ...$r) { return "Bar:" . implode(",", $r); } protected function p() { return "Bar::p"; } }
+interface I { function z(); }
+class Z implements I { function z() { return "Z"; } }
+class Y extends Z { function z() { return "Y"; } }
+$b = new Bar;
+$m = new ReflectionMethod('Foo', 't');
+echo $m->invoke($b, "a"), " ", $m->invokeArgs($b, ["a", "b"]), " ", $m->getClosure($b)("c"), "\n";
+$p = new ReflectionMethod('Foo', 'p'); echo $p->invoke($b), " ", $p->getClosure($b)(), "\n";
+try { echo (new ReflectionMethod('I', 'z'))->invoke(new Y), "\n"; } catch (ReflectionException $e) { echo $e->getMessage(), "\n"; }
+echo (new ReflectionMethod('Z', 'z'))->invoke(new Y), "\n";
+function user(Foo $f) { $c = $f->t(...); return $c("u") . " " . call_user_func([$f, 't'], "v"); }
+echo user($b), " ", user(new Foo), "\n";
+function ui(I $i) { $c = $i->z(...); return $c(); }
+echo ui(new Y), ui(new Z), "\n";
+"#,
+    );
+    assert_eq!(out, r#"Foo:a Foo:a,b Foo:c
+Foo::p Foo::p
+Trying to invoke abstract method I::z()
+Z
+Bar:u Bar:v Foo:u Foo:v
+YZ
+"#);
 }

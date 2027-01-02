@@ -253,8 +253,12 @@ fn emit_capture(emitter: &mut Emitter) {
         emitter.instruction("jz __rt_throwable_capture_restore");               // no function frame is live: keep the shared trace
     }
 
-    // -- close the trace with its `#<n> {main}` line --
+    // -- keep the same frames as arrays for a program that calls `getTrace()` --
     abi::store_at_offset(emitter, result, TEXT.0);
+    abi::load_at_offset(emitter, result, OBJECT);
+    abi::emit_call_label(emitter, "__rt_throwable_frames_capture");
+
+    // -- close the trace with its `#<n> {main}` line --
     write_symbol(emitter, "_uncaught_exc_hash", 1);
     abi::load_at_offset(emitter, result, TEXT.0);
     abi::emit_call_label(emitter, "__rt_itoa");

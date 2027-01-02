@@ -319,6 +319,18 @@ pub(super) fn emit_reflection_exception_at(
     );
 }
 
+/// Throws a catchable PHP `ReflectionException` whose message already sits in the string-result
+/// registers.
+///
+/// The runtime class-name lookup composes `Class "<name>" does not exist` at run time, so it
+/// cannot use [`emit_reflection_exception_at`]'s static message path.
+pub(super) fn emit_reflection_exception_from_string_result(ctx: &mut FunctionContext<'_>) {
+    let (message_ptr_reg, message_len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_push_reg_pair(ctx.emitter, message_ptr_reg, message_len_reg);
+    emit_uncaught_dynamic_throwable_fatal_if_no_handler(ctx, "ReflectionException");
+    emit_dynamic_throwable_object(ctx, "_spl_reflection_exception_class_id");
+}
+
 /// Throws a catchable PHP `Error` whose message is a runtime string value.
 pub(super) fn emit_error_value(ctx: &mut FunctionContext<'_>, message: ValueId) -> Result<()> {
     let (message_ptr_reg, message_len_reg) = abi::string_result_regs(ctx.emitter);

@@ -90,6 +90,7 @@ pub(super) fn emit_web_reset(emitter: &mut Emitter, module: &Module, data: &Data
     // reset is the final backstop for non-Throwable request escapes, before the retired request
     // stack can be reused and before any reset destructor performs another property write.
     abi::emit_store_zero_to_symbol(emitter, "_magic_set_guard_head", 0);
+    abi::emit_store_zero_to_symbol(emitter, "_magic_guard_head", 0);
     abi::emit_store_zero_to_symbol(emitter, "_fiber_main_saved_magic_set_guard", 0);
     // The remaining transient owners point into the request heap. Clear them before the static
     // and global cleanup below can run user destructors: a destructor that echoes, throws, or

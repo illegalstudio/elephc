@@ -1795,13 +1795,13 @@ fn initialization_may_report(
     false
 }
 
-/// Reports whether `expr` reads a deprecated global constant or any class constant.
+/// Reports whether `expr` reads a global constant that may report, or any class constant.
 fn reads_reporting_constant(expr: &Expr) -> bool {
     let mut found = false;
     crate::ir_lower::visit_constant_reads(expr, &mut |read| {
         found = found
             || match &read.kind {
-                ExprKind::ConstRef(name) => elephc_builtin_contract::global_constant_deprecation(name.as_str()).is_some(),
+                ExprKind::ConstRef(name) => super::effects::constant_read_may_report(name.as_str()),
                 _ => true,
             };
     });

@@ -114,6 +114,9 @@ pub(super) fn emit_x86_64_object_clone_shallow_wrapper(emitter: &mut Emitter, na
     emitter.instruction("jmp __rt_object_clone_shallow_boxed_next_x86");        // continue after reference-aware slot cloning
 
     emitter.label("__rt_object_clone_shallow_boxed_string_x86");
+    emitter.instruction("mov r11, rdx");                                        // inspect the string length word of the source slot
+    emitter.instruction("shr r11, 48");                                         // only the uninitialized and null markers set the top bits
+    emitter.instruction("jnz __rt_object_clone_shallow_boxed_next_x86");        // a slot without a string keeps the marker already copied
     emitter.instruction("mov QWORD PTR [rbp - 40], r10");                       // preserve property index across string persistence
     emitter.instruction("mov QWORD PTR [rbp - 64], rcx");                       // preserve the low-word slot offset across the helper
     emitter.instruction("call __rt_str_persist");                               // duplicate the string payload for clone ownership

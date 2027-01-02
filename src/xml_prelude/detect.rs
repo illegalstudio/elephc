@@ -149,6 +149,7 @@ fn type_refs_xml(type_expr: &TypeExpr) -> bool {
         | TypeExpr::Float
         | TypeExpr::Bool
         | TypeExpr::False
+        | TypeExpr::True
         | TypeExpr::Str
         | TypeExpr::Void
         | TypeExpr::Never
@@ -478,8 +479,7 @@ impl Detector {
             // Statements with no xml-name position and no child expr/stmt.
             StmtKind::Break(levels) => self.record_exit(*levels, false),
             StmtKind::Continue(levels) => self.record_exit(*levels, true),
-            StmtKind::RefAssign { .. }
-            | StmtKind::Goto(_)
+            StmtKind::Goto(_)
             | StmtKind::GotoLabel(_)
             | StmtKind::IncludeOnceMark { .. }
             | StmtKind::NamespaceDecl { .. }
@@ -502,7 +502,7 @@ impl Detector {
             StmtKind::Echo(expr) | StmtKind::Throw(expr) | StmtKind::ExprStmt(expr) => {
                 self.expr_refs_xml(expr)
             }
-            StmtKind::Assign { value, .. } => self.expr_refs_xml(value),
+            StmtKind::Assign { value, .. } | StmtKind::RefAssign { source: value, .. } => self.expr_refs_xml(value),
             StmtKind::If { condition, then_body, elseif_clauses, else_body } => {
                 self.if_refs_xml(condition, then_body, elseif_clauses, else_body.as_deref())
             }

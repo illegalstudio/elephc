@@ -119,6 +119,8 @@ mod eir_constant_propagation;
 mod eir_licm;
 #[path = "optimizer/effects_v2.rs"]
 mod effects_v2;
+#[path = "optimizer/undefined_constants.rs"]
+mod undefined_constants;
 #[path = "optimizer/mbstring.rs"]
 mod mbstring;
 #[path = "optimizer/identity_arithmetic.rs"]

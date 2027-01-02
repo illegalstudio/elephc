@@ -204,7 +204,7 @@ pub(super) enum PropertyRuntimeAction {
         /// The per-instance hash that must be probed before the accessors, when the class has one.
         hash_offset: Option<usize>,
     },
-    /// A literal `??` probe on a class that declares `__get`.
+    /// A literal `??` probe on a class that declares `__get` or `__isset`.
     ///
     /// php's coalesce fetch answers a stored hash entry first. A miss asks `__isset` only when
     /// the class declares it, and reads `__get` unless `__isset` said no: the same accessor order
@@ -396,7 +396,8 @@ pub(super) fn resolve_property_runtime_action(
         // `$o->p ?? d` keeps php's accessor order: hash entry, then `__isset` when declared,
         // then `__get`. A get-only class still reads the getter on a miss.
         if matches!(kind, PropertyAccessKind::DirectRead(PropertyFetchMode::Probe))
-            && class_declares_method(ctx, class_name, "__get")
+            && (class_declares_method(ctx, class_name, "__get")
+                || class_declares_method(ctx, class_name, "__isset"))
         {
             return Ok(PropertyRuntimeAction::MagicProbe {
                 hash_offset: dynamic_property_hash_offset_for_class(
@@ -1082,10 +1083,8 @@ fn class_declares_property_magic(
 /// slot at all: php creates a distinct dynamic property and binds the reference to THAT, so the
 /// one answer that must never be given is the strict ancestor's physical slot.
 ///
-/// Binding a reference INTO the per-instance hash is a capability this compiler does not have
-/// yet, for any class: `$r = &$o->d` on a plain `stdClass` is already an `unsupported` backend
-/// diagnostic. `None` therefore surfaces as that same diagnostic, which is a refusal to compile
-/// rather than a silent read of storage this scope may not see.
+/// `None` is that answer: the callers bind into the per-instance hash
+/// (`dynamic_property_references`) or refuse.
 pub(super) fn resolve_property_reference_arm(
     ctx: &FunctionContext<'_>,
     class_name: &str,

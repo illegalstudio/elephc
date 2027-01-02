@@ -81,6 +81,11 @@ pub(super) fn helper_label(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
         helper.scope.as_deref() == scope && helper.mode == fetch_mode(inst)).map(|helper| helper.label.clone())
 }
 
+/// Whether `ctx` emits a shared read, whose diagnostics belong to the site its caller published.
+pub(super) fn reports_caller_site(ctx: &FunctionContext<'_>) -> bool {
+    ctx.function.name.starts_with(PREFIX)
+}
+
 /// Calls the ordinary PHP ABI after staging operands without re-evaluating either expression.
 pub(super) fn emit_call(ctx: &mut FunctionContext<'_>, object: ValueId, name: ValueId, label: &str) -> Result<()> {
     let result = abi::int_result_reg(ctx.emitter);

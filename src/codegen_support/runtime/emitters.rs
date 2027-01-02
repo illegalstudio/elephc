@@ -222,6 +222,10 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     callables::emit_throw_positional_after_named(emitter);
     callables::emit_closure_bind(emitter);
     callables::emit_callable_closure_copy(emitter);
+    callables::emit_closure_part(emitter);
+    if features.lazy_objects {
+        super::objects::lazy::emit_lazy_objects(emitter);
+    }
     callables::emit_callable_closure_from_owned(emitter);
 
     // System runtime functions
@@ -272,6 +276,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     system::emit_json_encode_float(emitter);
     system::emit_json_ftoa(emitter);
     system::emit_json_encode_object(emitter);
+    system::emit_json_object_view(emitter);
     system::emit_json_pretty_helpers(emitter);
     system::emit_json_throw_error(emitter);
     system::emit_json_depth_enter(emitter);
@@ -314,6 +319,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     exceptions::emit_location(emitter);
     exceptions::emit_report_uncaught_exception(emitter, features.eval_bridge);
     exceptions::emit_throwable_trace(emitter);
+    exceptions::emit_throwable_frames(emitter);
     exceptions::emit_memory_fatal_report(emitter);
     exceptions::emit_fatal_site_trace(emitter);
     exceptions::emit_fatal_route(emitter);

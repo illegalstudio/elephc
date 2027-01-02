@@ -112,6 +112,7 @@ pub(super) fn lower_runtime_dynamic_declared_prop_get(
                     lower_runtime_allow_dynamic_prop_get(ctx, inst, *hash_offset, 16, 0, 32)
                 }
                 _ => {
+                    super::magic_calls::emit_staged_miss_report(ctx, inst, 16, 0);
                     abi::emit_release_temporary_stack(ctx.emitter, 32);
                     emit_dynamic_property_miss_result(ctx, inst);
                     Ok(())
@@ -119,6 +120,7 @@ pub(super) fn lower_runtime_dynamic_declared_prop_get(
             },
         )?,
         None => {
+            super::magic_calls::emit_staged_miss_report(ctx, inst, 16, 0);
             abi::emit_release_temporary_stack(ctx.emitter, 32);
             emit_dynamic_property_miss_result(ctx, inst);
         }

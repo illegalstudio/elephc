@@ -10,7 +10,6 @@
 use crate::codegen::platform::Target;
 use crate::ir::Op;
 use crate::types::PhpType;
-use std::path::Path;
 
 /// Guarded named and runtime-name mutations emit valid assembly with unchanged local storage.
 #[test]
@@ -94,8 +93,8 @@ set_static_holder(new LockedLabel());
 try { locked_static(); } catch (Error $error) { echo "locked"; }
 "#;
     for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
-        let mut module = super::lower_source_at_for_target(
-            source, Path::new("main.php"), Path::new("."), Target::parse(target).unwrap(),
+        let mut module = super::lower_source_with_checker_reflection(
+            source, Target::parse(target).unwrap(),
         );
         let reflected = module.functions.iter().find(|function| function.name == "invoke_reflected").unwrap();
         let call = reflected.instructions.iter().find(|inst| inst.op == Op::MethodCall

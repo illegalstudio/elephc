@@ -616,3 +616,52 @@ string(3) "aaa"
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Verifies a `#[ReturnTypeWillChange]` override of a builtin static method whose return type
+/// has no conversion to the builtin's: calls through the override's class return its value, and
+/// a `static::` call compiled against the builtin's `array` throws instead of misreading it.
+#[test]
+fn test_tentative_static_override_without_conversion_throws_through_ancestor() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class Mid extends DateTimeZone {
+    public static function via(): int { return count(static::listIdentifiers()); }
+}
+class Leaf extends Mid {
+    #[ReturnTypeWillChange]
+    public static function listIdentifiers(int $timezoneGroup = DateTimeZone::ALL, ?string $countryCode = null): string {
+        return str_repeat("x", 3);
+    }
+}
+echo Leaf::listIdentifiers(), "\n";
+echo Mid::via() > 10 ? "list" : "bad", "\n";
+try { echo Leaf::via(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(
+        out.stdout,
+        "xxx\nlist\nLeaf::listIdentifiers(): Return value must be of type array, string returned\n"
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Verifies that a static date/time method inherited by a user class is emitted when only that
+/// class names it: through `static::`, `self::`, or the class itself.
+#[test]
+fn test_inherited_builtin_static_methods_are_emitted_for_subclass_calls() {
+    let out = compile_and_run(
+        r#"<?php
+class Zone extends DateTimeZone {
+    public static function late(): int { return count(static::listIdentifiers()); }
+}
+class Day extends DateTime {
+    public static function own(): string { return self::createFromFormat("Y-m-d", "2020-01-02")->format("Y/m/d"); }
+}
+class Fixed extends DateTimeImmutable {}
+echo Zone::late() > 10 ? "list" : "bad", "\n", Day::own(), "\n";
+echo Fixed::createFromFormat("Y-m-d", "2021-03-04")->format("Y/m/d"), "\n";
+"#,
+    );
+    assert_eq!(out, "list\n2020/01/02\n2021/03/04\n");
+}

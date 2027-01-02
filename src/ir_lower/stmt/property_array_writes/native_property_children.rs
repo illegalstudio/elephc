@@ -66,7 +66,7 @@ pub(super) fn fetch(
         let next = ctx.builder.create_named_block("xml.property_child.next_class", vec![]);
         let current = ctx.load_local(&name, Some(span));
         ctx.builder.set_value_ownership(current.value, Ownership::Borrowed);
-        let data = ctx.intern_string(class.trim_start_matches('\\'));
+        let data = ctx.intern_runtime_class_name(&class);
         let expected = ctx.emit_value(Op::ConstStr, vec![], Some(Immediate::Data(data)), PhpType::Str,
             Op::ConstStr.default_effects(), Some(span));
         let condition = ctx.emit_value(Op::StrictEq, vec![current.value, expected.value], None,
@@ -107,7 +107,7 @@ pub(super) fn fetch(
             let next = ctx.builder.create_named_block("xml.property_child.dynamic_next", vec![]);
             let current = ctx.load_local(&name, Some(span));
             ctx.builder.set_value_ownership(current.value, Ownership::Borrowed);
-            let data = ctx.intern_string(class.trim_start_matches('\\'));
+            let data = ctx.intern_runtime_class_name(&class);
             let expected = ctx.emit_value(Op::ConstStr, vec![], Some(Immediate::Data(data)), PhpType::Str,
                 Op::ConstStr.default_effects(), Some(span));
             let condition = ctx.emit_value(Op::StrictEq, vec![current.value, expected.value], None,

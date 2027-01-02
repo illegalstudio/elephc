@@ -272,6 +272,7 @@ impl Scanner<'_> {
             }
             ExprKind::StringLiteral(name) => {
                 if let Some((class, method)) = name.rsplit_once("::") {
+                    self.record_callable(crate::magic_callable_prelude::HELPER);
                     let class = self.record_class(class);
                     self.usage
                         .methods
@@ -298,6 +299,12 @@ impl Scanner<'_> {
         if matches!(key.as_str(), "debug_backtrace" | "debug_print_backtrace") {
             let class = self.record_class("SensitiveParameterValue");
             self.usage.instantiated_classes.insert(class);
+        }
+        if key == "__elephc_refl_op_alloc" {
+            if let Some(ExprKind::StringLiteral(class)) = args.first().map(|arg| &arg.kind) {
+                let class = self.record_class(class);
+                self.usage.instantiated_classes.insert(class);
+            }
         }
         self.record_builtin_requirements(name, args);
         self.scan_builtin_callback_arguments(&key, args);
@@ -356,6 +363,9 @@ impl Scanner<'_> {
             "array_map" => self.scan_array_map_class_introspection(&normalized),
             "is_callable" | "call_user_func" | "call_user_func_array" | "forward_static_call"
             | "forward_static_call_array" => {
+                if key == "is_callable" {
+                    self.record_callable(crate::magic_callable_prelude::REFUSES);
+                }
                 self.callable_or_hazard(first);
                 self.scan_call_user_func_class_introspection(
                     crate::builtins::call_user_func_equivalent(&key),
@@ -946,6 +956,10 @@ impl Scanner<'_> {
 
     /// Scans one first-class callable target.
     pub(super) fn scan_callable_target(&mut self, target: &CallableTarget) {
+        // A method the class does not declare is answered by `__call`, through this helper.
+        if !matches!(target, CallableTarget::Function(_)) {
+            self.record_callable(crate::magic_callable_prelude::HELPER);
+        }
         match target {
             CallableTarget::Function(name) => {
                 self.record_callable(name.as_str());
@@ -959,6 +973,7 @@ impl Scanner<'_> {
     /// Recognizes a two-element literal callable array and records its method target.
     pub(super) fn scan_array_callable(&mut self, values: &[Expr]) {
         if values.len() != 2 { return; }
+        self.record_callable(crate::magic_callable_prelude::HELPER);
         // Inside a literal fragment the interpreter resolves `[$argv[1], $argv[2]]`, `[$c, 'm']`
         // or a receiver only partly known (`[$x ?: 'Missing', 'm']`) against every class, so a
         // pair that is not a literal class name or a variable of known class widens the class
@@ -1499,6 +1514,7 @@ impl Scanner<'_> {
             .rsplit('\\')
             .next()
             .is_some_and(|name| name.starts_with("reflection"))
+            && !crate::reflection_prelude::active()
         {
             self.usage.hazards.dynamic_function = true;
             self.usage.hazards.dynamic_method = true;

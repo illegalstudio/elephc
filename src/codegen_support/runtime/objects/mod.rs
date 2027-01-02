@@ -13,6 +13,9 @@ mod dump_dynamic_props;
 mod enum_debug;
 mod export_props;
 mod handles;
+pub(crate) mod lazy;
+pub(crate) mod user_call_scope;
+pub(crate) mod magic_guard;
 mod magic_set_guard;
 mod mixed_array_append;
 mod mixed_array_fetch_for_write;
@@ -25,8 +28,9 @@ mod new_by_name;
 mod native_debug;
 pub(crate) use native_debug::emit_native_debug;
 mod debug_info;
-mod object_vars;
+pub(crate) mod object_vars;
 mod print_r_object;
+mod property_reference;
 mod stdclass;
 mod weak_reference;
 mod weak_map;
@@ -45,7 +49,7 @@ pub(crate) use export_props::{emit_obj_prop_count, emit_obj_prop_name, emit_obj_
 pub(crate) use debug_info::{
     emit_obj_debuginfo_fetch, emit_pr_debuginfo_object, emit_vd_debuginfo_object,
 };
-pub(crate) use print_r_object::{emit_pr_obj_desc, emit_print_r_object};
+pub(crate) use print_r_object::{emit_cut_class_name_at_nul, emit_pr_obj_desc, emit_print_r_object};
 pub(crate) use handles::{
     emit_acquire_object_handle, emit_object_handles, object_handle_free_slots,
     object_handle_index_slots,
@@ -62,6 +66,7 @@ pub(crate) use mixed_array_set::emit_mixed_array_set;
 pub(crate) use mixed_cell_autovivify::emit_mixed_cell_autovivify_array;
 pub(crate) use new_by_name::emit_new_by_name;
 pub(crate) use object_vars::emit_object_to_hash;
+pub(crate) use property_reference::emit_property_hash_entry;
 pub(crate) use stdclass::{
     emit_json_encode_stdclass, emit_mixed_property_get, emit_mixed_property_set,
     emit_stdclass_from_hash, emit_stdclass_get, emit_stdclass_new, emit_stdclass_set,

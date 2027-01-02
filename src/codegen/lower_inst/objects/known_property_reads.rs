@@ -7,7 +7,9 @@
 //! Key details:
 //! - Reference cells, magic getters, stdClass, and dynamic-property routes stay distinct.
 
+use super::magic_calls::{emit_boxed_magic_get, emit_guarded_magic_call, emit_stored_magic_get};
 use super::*;
+use crate::codegen_support::runtime::MagicGuardKind;
 
 /// Wording of the catchable `Error` a runtime-dispatched by-reference return raises when the
 /// receiver's actual class stores the property with a representation the declared result cannot
@@ -270,10 +272,8 @@ pub(super) fn typed_receiver_reference_slot(
             super::super::exceptions::emit_error(ctx, &message);
             Ok(None)
         }
-        // php binds the reference to a DISTINCT dynamic property here, never to the ancestor's
-        // slot. Binding into the per-instance hash is not a capability this backend has yet, for
-        // any class, so the honest answer is the same `unsupported` diagnostic `stdClass` already
-        // produces rather than a slot this scope may not see.
+        // The callers take a property the object keeps in its hash before they ask for a slot, so
+        // only a class without that storage reaches this.
         Some(PropertyNameArm::ScopeDynamic)
         | Some(PropertyNameArm::MagicDeferred)
         | None => Err(CodegenIrError::unsupported(format!(
@@ -297,6 +297,9 @@ pub(in crate::codegen::lower_inst) fn lower_load_prop_ref_cell(
     let property = property_name_immediate(ctx, inst)?.to_string();
     if matches!(ctx.value_php_type(object)?.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
         return lower_mixed_load_prop_ref_cell(ctx, inst, object, &property);
+    }
+    if let Some(reference) = typed_receiver_dynamic_reference(ctx, object, &property)? {
+        return lower_dynamic_load_prop_ref_cell(ctx, inst, object, &reference, &property);
     }
     let Some(slot) = typed_receiver_reference_slot(ctx, object, &property, inst)? else {
         return Ok(());
@@ -341,6 +344,15 @@ pub(in crate::codegen::lower_inst) fn lower_load_prop_ref_cell_checked(
     if matches!(ctx.value_php_type(object)?.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
         return lower_mixed_load_prop_ref_cell_checked(ctx, inst, object, &property, &expected);
     }
+    if let Some(reference) = typed_receiver_dynamic_reference(ctx, object, &property)? {
+        if !PhpType::Mixed.reference_payload_compatible(&expected) {
+            return Err(CodegenIrError::unsupported(format!(
+                "by-reference return of the dynamic property {}::${} as {:?}",
+                reference.class_name, property, expected
+            )));
+        }
+        return lower_dynamic_load_prop_ref_cell(ctx, inst, object, &reference, &property);
+    }
     let Some(slot) = typed_receiver_reference_slot(ctx, object, &property, inst)? else {
         return Ok(());
     };
@@ -379,6 +391,9 @@ pub(in crate::codegen::lower_inst) fn lower_bind_property_ref_cell(
     let object = expect_operand(inst, 0)?;
     let cell = expect_operand(inst, 1)?;
     let property = property_name_immediate(ctx, inst)?.to_string();
+    if matches!(ctx.value_php_type(object)?.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+        return lower_mixed_bind_property_ref_cell(ctx, inst, object, cell, &property);
+    }
     let Some(slot) = typed_receiver_reference_slot(ctx, object, &property, inst)? else {
         return Ok(());
     };
@@ -415,13 +430,16 @@ fn lower_mixed_load_prop_ref_cell_checked(
     expected: &PhpType,
 ) -> Result<()> {
     let candidates = declared_mixed_reference_property_candidates(ctx, property, inst)?;
-    if candidates.is_empty() {
+    let dispatch = mixed_reference_dispatch_candidates(&candidates);
+    let dynamic = dynamic_references(ctx, property, &dispatch)?;
+    if candidates.is_empty() && dynamic.is_empty() {
         return Err(CodegenIrError::unsupported(format!(
             "load_prop_ref_cell_checked on Mixed receiver for property ${} with no \
              reference-property class",
             property
         )));
     }
+    let line = inst.span.map_or(0, |span| span.reported_line());
     let done_label = ctx.next_label("mixed_propref_checked_done");
     let null_label = ctx.next_label("mixed_propref_checked_null");
     let mismatch_label = ctx.next_label("mixed_propref_checked_mismatch");
@@ -438,12 +456,13 @@ fn lower_mixed_load_prop_ref_cell_checked(
     ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     emit_mixed_object_payload_or_null(ctx, &null_label);
-    // stdClass and classes without this reference property have no matching cell.
-    let dispatch = mixed_reference_dispatch_candidates(&candidates);
+    // A class without this reference property and without a hash for it has no matching cell.
+    let (dynamic_labels, arm_ids, arm_labels) =
+        reference_dispatch_arms(ctx, &dispatch, &match_labels, &dynamic);
     emit_mixed_property_class_dispatch(
         ctx,
-        &dispatch,
-        &match_labels,
+        &arm_ids,
+        &arm_labels,
         &null_label,
         &null_label,
     );
@@ -473,6 +492,17 @@ fn lower_mixed_load_prop_ref_cell_checked(
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
+    for (reference, label) in dynamic.iter().zip(&dynamic_labels) {
+        ctx.emitter.label(label);
+        if PhpType::Mixed.reference_payload_compatible(expected) {
+            emit_dynamic_reference_cell(ctx, reference, property, line)?;
+            abi::emit_jump(ctx.emitter, &done_label);
+        } else {
+            any_mismatch = true;
+            abi::emit_jump(ctx.emitter, &mismatch_label);
+        }
+    }
+
     if any_mismatch {
         ctx.emitter.label(&mismatch_label);
         // No pointer has been published yet, so the throw leaves the caller with no cell at all
@@ -486,6 +516,110 @@ fn lower_mixed_load_prop_ref_cell_checked(
 
     ctx.emitter.label(&done_label);
     store_ref_cell_pointer_result(ctx, inst)
+}
+
+/// Returns the hash an object of a statically known class keeps `property` in, or `None` when the
+/// class has a slot this scope sees or forbids.
+fn typed_receiver_dynamic_reference(
+    ctx: &FunctionContext<'_>,
+    object: ValueId,
+    property: &str,
+) -> Result<Option<MixedClassHashArm>> {
+    let PhpType::Object(class_name) = ctx.value_php_type(object)?.codegen_repr() else {
+        return Ok(None);
+    };
+    dynamic_reference(ctx, &class_name, property)
+}
+
+/// Loads the cell of a dynamic property of a receiver whose class is known.
+fn lower_dynamic_load_prop_ref_cell(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    object: ValueId,
+    reference: &MixedClassHashArm,
+    property: &str,
+) -> Result<()> {
+    let line = inst.span.map_or(0, |span| span.reported_line());
+    ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
+    emit_dynamic_reference_cell(ctx, reference, property, line)?;
+    store_ref_cell_pointer_result(ctx, inst)
+}
+
+/// Returns a label per dynamic arm, then the class ids and labels of every arm of the dispatch.
+fn reference_dispatch_arms(
+    ctx: &mut FunctionContext<'_>,
+    declared_ids: &[u64],
+    declared_labels: &[String],
+    dynamic: &[MixedClassHashArm],
+) -> (Vec<String>, Vec<u64>, Vec<String>) {
+    let labels: Vec<String> = dynamic
+        .iter()
+        .map(|arm| ctx.next_label(&format!("mixed_propref_dynamic_{}", label_fragment(&arm.class_name))))
+        .collect();
+    let ids = declared_ids.iter().copied().chain(dynamic.iter().map(|arm| arm.class_id)).collect();
+    let all = declared_labels.iter().chain(&labels).cloned().collect();
+    (labels, ids, all)
+}
+
+/// Binds a live cell that holds a boxed value to the property of a receiver whose class is only
+/// known at run time.
+///
+/// A class whose slot stores another representation cannot share that cell, so it raises the
+/// `Error` a reference load raises for it.
+fn lower_mixed_bind_property_ref_cell(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    object: ValueId,
+    cell: ValueId,
+    property: &str,
+) -> Result<()> {
+    let candidates = declared_mixed_reference_property_candidates(ctx, property, inst)?;
+    let dispatch = mixed_reference_dispatch_candidates(&candidates);
+    let dynamic = dynamic_references(ctx, property, &dispatch)?;
+    let line = inst.span.map_or(0, |span| span.reported_line());
+    let done_label = ctx.next_label("mixed_propbind_done");
+    let null_label = ctx.next_label("mixed_propbind_null");
+    let match_labels: Vec<String> =
+        candidates.iter().map(|_| ctx.next_label("mixed_propbind_slot")).collect();
+    let (dynamic_labels, arm_ids, arm_labels) =
+        reference_dispatch_arms(ctx, &dispatch, &match_labels, &dynamic);
+
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_reg(object, result_reg)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    emit_mixed_object_payload_or_null(ctx, &null_label);
+    emit_mixed_property_class_dispatch(ctx, &arm_ids, &arm_labels, &null_label, &null_label);
+    for (candidate, label) in candidates.iter().zip(&match_labels) {
+        ctx.emitter.label(label);
+        let slot = &candidate.candidate.slot;
+        if let Some(message) = &candidate.refusal {
+            super::super::exceptions::emit_error(ctx, message);
+        } else if !slot.php_type.reference_payload_compatible(&PhpType::Mixed) {
+            super::super::exceptions::emit_error(ctx, REFERENCE_RETURN_PAYLOAD_MISMATCH_MESSAGE);
+        } else {
+            let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+            abi::emit_push_reg(ctx.emitter, result_reg);
+            ctx.load_value_to_reg(cell, result_reg)?;
+            abi::emit_pop_reg(ctx.emitter, base_reg);
+            super::property_stores::emit_reference_property_bind_pointer(ctx, slot, base_reg)?;
+            abi::emit_jump(ctx.emitter, &done_label);
+        }
+    }
+    for (reference, label) in dynamic.iter().zip(&dynamic_labels) {
+        ctx.emitter.label(label);
+        let base_reg = abi::symbol_scratch_reg(ctx.emitter);
+        abi::emit_push_reg(ctx.emitter, result_reg);
+        ctx.load_value_to_reg(cell, result_reg)?;
+        abi::emit_pop_reg(ctx.emitter, base_reg);
+        abi::emit_push_reg(ctx.emitter, result_reg);
+        abi::emit_reg_move(ctx.emitter, result_reg, base_reg);
+        emit_dynamic_reference_bind(ctx, reference, property, line)?;
+        abi::emit_jump(ctx.emitter, &done_label);
+    }
+    ctx.emitter.label(&null_label);
+    super::super::exceptions::emit_error(ctx, REFERENCE_WITHOUT_CELL_MESSAGE);
+    ctx.emitter.label(&done_label);
+    Ok(())
 }
 
 /// Projects the reference arms onto the class-id dispatch shape the shared ladder expects.
@@ -531,12 +665,15 @@ pub(super) fn lower_mixed_load_prop_ref_cell(
     property: &str,
 ) -> Result<()> {
     let candidates = declared_mixed_reference_property_candidates(ctx, property, inst)?;
-    if candidates.is_empty() {
+    let dispatch = mixed_reference_dispatch_candidates(&candidates);
+    let dynamic = dynamic_references(ctx, property, &dispatch)?;
+    if candidates.is_empty() && dynamic.is_empty() {
         return Err(CodegenIrError::unsupported(format!(
             "load_prop_ref_cell on Mixed receiver for property ${} with no reference-property class",
             property
         )));
     }
+    let line = inst.span.map_or(0, |span| span.reported_line());
     let done_label = ctx.next_label("mixed_propref_done");
     let null_label = ctx.next_label("mixed_propref_null");
     let match_labels = candidates
@@ -552,12 +689,13 @@ pub(super) fn lower_mixed_load_prop_ref_cell(
     ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     emit_mixed_object_payload_or_null(ctx, &null_label);
-    // stdClass and classes without this reference property have no matching cell.
-    let dispatch = mixed_reference_dispatch_candidates(&candidates);
+    // A class without this reference property and without a hash for it has no matching cell.
+    let (dynamic_labels, arm_ids, arm_labels) =
+        reference_dispatch_arms(ctx, &dispatch, &match_labels, &dynamic);
     emit_mixed_property_class_dispatch(
         ctx,
-        &dispatch,
-        &match_labels,
+        &arm_ids,
+        &arm_labels,
         &null_label,
         &null_label,
     );
@@ -576,6 +714,11 @@ pub(super) fn lower_mixed_load_prop_ref_cell(
             emit_reference_fetch_initialization(ctx, &candidate.candidate.slot, int_reg);
         }
         promote_mixed_property_reference(ctx, &candidate.candidate.slot);
+        abi::emit_jump(ctx.emitter, &done_label);
+    }
+    for (reference, label) in dynamic.iter().zip(&dynamic_labels) {
+        ctx.emitter.label(label);
+        emit_dynamic_reference_cell(ctx, reference, property, line)?;
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
@@ -732,8 +875,7 @@ pub(super) fn lower_magic_get_prop(
         )));
     }
     emit_magic_get_args(ctx, object, property)?;
-    super::super::emit_resolved_method_call(ctx, &target)?;
-    store_method_call_result(ctx, inst, &target)
+    emit_stored_magic_get(ctx, inst, &target)
 }
 
 /// Lowers a magic property read whose receiver pointer is already in a register.
@@ -757,8 +899,7 @@ pub(super) fn lower_magic_get_prop_from_reg(
         )));
     }
     emit_magic_get_args_from_reg(ctx, object_reg, property);
-    super::super::emit_resolved_method_call(ctx, &target)?;
-    store_method_call_result(ctx, inst, &target)
+    emit_stored_magic_get(ctx, inst, &target)
 }
 
 /// Loads `$this` from a register and the static property name into ABI registers for `__get`.
@@ -1019,7 +1160,7 @@ pub(super) fn emit_hash_or_magic_isset_read(
 
     ctx.emitter.label(&magic_label);
     emit_magic_get_args(ctx, object, property)?;
-    super::super::emit_resolved_method_call(ctx, &target)?;
+    emit_guarded_magic_call(ctx, &target, MagicGuardKind::Isset, None)?;
     if target.by_ref_return {
         super::runtime_magic_reads::preserve_and_release_reference_bool(ctx);
     }
@@ -1087,7 +1228,7 @@ pub(super) fn emit_hash_or_magic_empty_read(
 
     ctx.emitter.label(&magic_label);
     emit_magic_get_args(ctx, object, property)?;
-    super::super::emit_resolved_method_call(ctx, &isset)?;
+    emit_guarded_magic_call(ctx, &isset, MagicGuardKind::Isset, None)?;
     if isset.by_ref_return {
         super::runtime_magic_reads::preserve_and_release_reference_bool(ctx);
     }
@@ -1097,8 +1238,7 @@ pub(super) fn emit_hash_or_magic_empty_read(
     match &get {
         Some(get) => {
             emit_magic_get_args(ctx, object, property)?;
-            super::super::emit_resolved_method_call(ctx, get)?;
-            super::mixed_property_reads::box_magic_result(ctx, get);
+            emit_boxed_magic_get(ctx, get, None)?;
         }
         None => emit_boxed_null(ctx),
     }
@@ -1220,6 +1360,23 @@ pub(super) fn emit_refused_read_or_eval_child_property(
     Ok(())
 }
 
+/// Retains a typed value just loaded from a slot when the instruction owns its result, as it does
+/// when the static class answers the name with `__get()`. Boxed results are already retained.
+fn retain_owned_slot_result(ctx: &mut FunctionContext<'_>, inst: &Instruction) {
+    let owned = inst
+        .result
+        .and_then(|result| ctx.function.value(result))
+        .is_some_and(|value| value.ownership == crate::ir::Ownership::Owned);
+    if !owned {
+        return;
+    }
+    match inst.result_php_type.codegen_repr() {
+        PhpType::Mixed => {}
+        PhpType::Str => abi::emit_call_label(ctx.emitter, "__rt_str_persist"),
+        ty => abi::emit_incref_if_refcounted(ctx.emitter, &ty),
+    }
+}
+
 /// Emits one runtime-class arm of a read whose name php answers dynamically on the static class.
 ///
 /// Every arm publishes the instruction's own result representation and stores it, so the arms
@@ -1249,6 +1406,7 @@ pub(super) fn emit_dynamic_plan_read(
             )?;
             emit_property_load(ctx, slot, base_reg)?;
             materialize_loaded_property_result(ctx, inst, &slot.php_type)?;
+            retain_owned_slot_result(ctx, inst);
             if let Some(read_done) = read_done {
                 ctx.emitter.label(&read_done);
             }
@@ -1350,6 +1508,10 @@ fn emit_hash_or_magic_probe_read(
     // Without a callable accessor arm (a getter whose result cannot be boxed, or a by-reference
     // name), keep the previous hash-then-getter lowering rather than answering null.
     let Some(magic) = magic_property_arm(ctx, class_name, mode)? else {
+        if !class_declares_method(ctx, class_name, "__get") {
+            emit_dynamic_property_miss_result(ctx, inst);
+            return store_if_result(ctx, inst);
+        }
         return emit_hash_or_magic_get_read(ctx, inst, object, class_name, property, hash_offset);
     };
     let done = ctx.next_label("hash_magic_probe_done");
@@ -1357,11 +1519,11 @@ fn emit_hash_or_magic_probe_read(
         Some(hash_offset) => {
             let base_reg = abi::symbol_scratch_reg(ctx.emitter);
             ctx.load_value_to_reg(object, base_reg)?;
-            emit_hash_property_read(ctx, class_name, property, base_reg, hash_offset, mode, &done)?;
+            emit_hash_property_read(ctx, inst, class_name, property, base_reg, hash_offset, mode, &done)?;
         }
         None => {
             ctx.load_value_to_reg(object, abi::int_result_reg(ctx.emitter))?;
-            emit_magic_property_arm(ctx, &magic, property, &done)?;
+            emit_magic_property_arm(ctx, inst, &magic, property, &done)?;
         }
     }
     ctx.emitter.label(&done);

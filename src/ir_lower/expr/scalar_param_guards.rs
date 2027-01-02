@@ -609,16 +609,69 @@ pub(super) fn guard_scalar_param(
         PhpType::Int => param_decl_site(&callable, index).unwrap_or(span),
         _ => span,
     };
-    emit_scalar_guard(
-        ctx, value, &declared, &prefix, &suffix, span,
-        ScalarGuardEmit {
-            release_on_refusal,
-            also_release: also_release.to_vec(),
-            diagnostic_span,
-            complete: false,
-            dispatch_receiver,
-        },
-    )
+    let options = ScalarGuardEmit {
+        release_on_refusal,
+        also_release: also_release.to_vec(),
+        diagnostic_span,
+        complete: false,
+        dispatch_receiver,
+    };
+    if !crate::source::current_strict_types() && crate::reflection_prelude::engine_method(&callable).is_some() {
+        let parameter = &sig.params[index].0;
+        let deprecation = format!(
+            "{}(): Passing null to parameter #{} (${parameter}) of type {} is deprecated",
+            guard_callee_label(ctx, &callable), index + 1, crate::types::diagnostic_names::php_type_name(&declared),
+        );
+        return guard_engine_scalar(ctx, value, &declared, &deprecation, &prefix, &suffix, span, options);
+    }
+    emit_scalar_guard(ctx, value, &declared, &prefix, &suffix, span, options)
+}
+
+/// Checks an engine method's scalar argument, for which null is deprecated rather than refused.
+///
+/// The guard refuses null, so null goes around it: it converts to the empty value of `declared`,
+/// here for a number and in the conversion that follows for the other scalars.
+fn guard_engine_scalar(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: LoweredValue,
+    declared: &PhpType,
+    deprecation: &str,
+    prefix: &str,
+    suffix: &str,
+    span: Span,
+    options: ScalarGuardEmit,
+) -> Option<LoweredValue> {
+    let is_null = ctx.emit_value(Op::IsNull, vec![value.value], None, PhpType::Bool, Op::IsNull.default_effects(), Some(span));
+    let null = ctx.builder.create_named_block("engine.arg.null", Vec::new());
+    let present = ctx.builder.create_named_block("engine.arg.present", Vec::new());
+    let done = ctx.builder.create_named_block("engine.arg.done", Vec::new());
+    ctx.builder.terminate(Terminator::CondBr {
+        cond: is_null.value,
+        then_target: null,
+        then_args: Vec::new(),
+        else_target: present,
+        else_args: Vec::new(),
+    });
+    let number = matches!(declared, PhpType::Int | PhpType::Float).then(|| ctx.declare_hidden_temp(declared.clone()));
+    ctx.builder.position_at_end(null);
+    super::constants::emit_constant_deprecation(ctx, deprecation, span);
+    if let Some(slot) = &number {
+        let kind = if *declared == PhpType::Int { ExprKind::IntLiteral(0) } else { ExprKind::FloatLiteral(0.0) };
+        let zero = lower_expr(ctx, &Expr::new(kind, span));
+        store_value_into_temp(ctx, slot, declared.clone(), zero, span);
+        if ctx.value_is_owning_temporary(value) {
+            crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+        }
+    }
+    ctx.builder.terminate(Terminator::Br { target: done, args: Vec::new() });
+    ctx.builder.position_at_end(present);
+    let converted = emit_scalar_guard(ctx, value, declared, prefix, suffix, span, options);
+    if let (Some(slot), Some(converted)) = (&number, converted) {
+        store_value_into_temp(ctx, slot, declared.clone(), converted, span);
+    }
+    ctx.builder.terminate(Terminator::Br { target: done, args: Vec::new() });
+    ctx.builder.position_at_end(done);
+    number.map(|slot| ctx.load_local(&slot, Some(span)))
 }
 
 /// Per-site options of [`emit_scalar_guard`].

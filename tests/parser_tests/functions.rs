@@ -621,6 +621,7 @@ fn test_parse_union_return_types_with_literal_types() {
         ret("<?php function f(): int|false { return 1; }"),
         Some(TypeExpr::Union(vec![TypeExpr::Int, TypeExpr::False]))
     );
+    assert_eq!(ret("<?php function f(): TRUE { return true; }"), Some(TypeExpr::True));
     assert_eq!(
         ret("<?php function f(): A|null { return null; }"),
         Some(TypeExpr::Nullable(Box::new(TypeExpr::Named(
@@ -687,15 +688,14 @@ fn test_parse_t_or_false_preserves_literal_union_member() {
 }
 
 #[test]
-/// Verifies that the `true` literal type also widens to `bool`, so `int|true` parses as
-/// `Union([Int, Bool])`.
-fn test_parse_t_or_true_widens_to_bool_union() {
+/// Verifies that the `true` literal type stays distinct from `bool`, as reflection reports it.
+fn test_parse_t_or_true_keeps_the_literal_type() {
     let stmts = parse_source("<?php function f(int|true $x): int { return 0; }");
     match &stmts[0].kind {
         StmtKind::FunctionDecl { params, .. } => {
             assert_eq!(
                 params[0].1,
-                Some(TypeExpr::Union(vec![TypeExpr::Int, TypeExpr::Bool]))
+                Some(TypeExpr::Union(vec![TypeExpr::Int, TypeExpr::True]))
             );
         }
         other => panic!("Expected FunctionDecl, got {:?}", other),
@@ -1132,4 +1132,27 @@ fn test_issue_828_dynamic_first_class_callable_invalid_syntax() {
     }
     let stmts = parse_source("<?php $f(...$args);");
     assert!(matches!(&stmts[0].kind, StmtKind::ExprStmt(Expr { kind: ExprKind::ClosureCall { .. }, .. })));
+}
+
+/// `parent::$p::get()` and `parent::$p::set($v)` call the parent's hook; other names stay dynamic.
+#[test]
+fn test_parse_parent_property_hook_calls() {
+    for (source, expected, count) in [
+        ("parent::$p::get()", elephc::names::property_hook_get_method("p"), 0),
+        ("parent::$p::SET(1)", elephc::names::property_hook_set_method("p"), 1),
+    ] {
+        let stmts = parse_source(&format!("<?php {source};"));
+        let StmtKind::ExprStmt(Expr { kind: ExprKind::StaticMethodCall { receiver, method, args }, .. }) =
+            &stmts[0].kind
+        else {
+            panic!("expected a parent call: {:?}", stmts[0].kind);
+        };
+        assert!(matches!(receiver, StaticReceiver::Parent), "{source}");
+        assert_eq!((method, args.len()), (&expected, count), "{source}");
+    }
+    let stmts = parse_source("<?php parent::$p::other();");
+    assert!(!matches!(
+        &stmts[0].kind,
+        StmtKind::ExprStmt(Expr { kind: ExprKind::StaticMethodCall { receiver: StaticReceiver::Parent, .. }, .. })
+    ));
 }

@@ -1794,6 +1794,12 @@ fn declared_names(ctx: &FunctionContext<'_>, name: &str) -> Result<Vec<String>> 
         // A class template's marker interface is not an interface php-src would declare.
         names.retain(|interface| !super::class_relations::reflection_hidden_interface(ctx, interface));
     }
+    if name == "get_declared_classes" {
+        // An anonymous class is listed under the name PHP gives it, not its compiled one.
+        for class in &mut names {
+            *class = crate::types::visible_class_name(&ctx.module.class_infos, class).to_string();
+        }
+    }
     Ok(names)
 }
 

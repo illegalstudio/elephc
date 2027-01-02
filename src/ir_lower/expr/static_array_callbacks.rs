@@ -690,7 +690,7 @@ fn scalar_single_param_closure(expr: &Expr, allow_bool_return: bool) -> Option<(
     }
     let declared_return_ok = match return_type {
         None => true,
-        Some(TypeExpr::Bool) => allow_bool_return,
+        Some(TypeExpr::Bool | TypeExpr::True) => allow_bool_return,
         Some(_) => false,
     };
     if !declared_return_ok {

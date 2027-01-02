@@ -43,6 +43,8 @@ pub(super) fn lower_push_call_operand_owner(ctx: &mut FunctionContext<'_>, inst:
             return Err(crate::codegen::CodegenIrError::invalid_module("reference argument owner is not a managed cell lease"));
         }
         abi::emit_push_call_reference_argument_owner(ctx.emitter, address);
+    } else if ctx.function.locals[slot.as_raw() as usize].is_constructed_object {
+        abi::emit_push_constructed_object_owner(ctx.emitter, address);
     } else if ctx.local_kind(slot)? == crate::ir::LocalKind::ReturnRefCell {
         let record = ctx.return_owner_guard_offset(slot)?;
         abi::emit_link_call_operand_owner_in_frame(ctx.emitter, address, record);

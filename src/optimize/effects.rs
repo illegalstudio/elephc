@@ -384,6 +384,10 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
         ExprKind::IncludeValue { .. } => unreachable!(
             "ExprKind::IncludeValue must be expanded by the resolver"
         ),
+        // `$this` outside any class throws when it runs.
+        ExprKind::This if crate::reflection_prelude::active() && !calls::inside_class() => {
+            Effect::PURE.with_side_effects().with_may_throw()
+        }
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)
         | ExprKind::FloatLiteral(_)
@@ -394,8 +398,9 @@ pub(super) fn expr_effect(expr: &Expr) -> Effect {
         // A deprecated constant read raises E_DEPRECATED, which reaches the user error handler
         // (output, globals, a throw), so it must survive like a call. Profiles that do not
         // deprecate it only lose a dead-read elimination.
+        // A constant that may be undefined throws when it is read.
         ExprKind::ConstRef(name) => {
-            if elephc_builtin_contract::global_constant_deprecation(name.as_str()).is_some() {
+            if constant_read_may_report(name.as_str()) {
                 Effect::PURE.with_side_effects().with_may_throw().with_writes_globals()
             } else {
                 Effect::PURE
@@ -768,13 +773,23 @@ fn collect_class_constants(program: &[Stmt], out: &mut Vec<(String, Expr)>) {
     }
 }
 
-/// Reports whether a constant initializer reads a deprecated global or builtin class constant,
+/// Reports whether reading a global constant can raise a deprecation or an "Undefined constant"
+/// error.
+///
+/// Programs using Reflection leave an unknown name to run time, and one the program defines may
+/// be read before its definition runs: only PHP's own constants are certain to exist there.
+pub(super) fn constant_read_may_report(name: &str) -> bool {
+    elephc_builtin_contract::global_constant_deprecation(name).is_some()
+        || (crate::reflection_prelude::active() && elephc_builtin_contract::lookup_constant(name).is_none())
+}
+
+/// Reports whether a constant initializer reads a reporting global or builtin class constant,
 /// or a user class constant already known to.
 fn initializer_may_deprecate(expr: &Expr, reading: &HashSet<String>) -> bool {
     let mut found = false;
     crate::ir_lower::visit_constant_reads(expr, &mut |read| match &read.kind {
         ExprKind::ConstRef(name) => {
-            found |= elephc_builtin_contract::global_constant_deprecation(name.as_str()).is_some();
+            found |= constant_read_may_report(name.as_str());
         }
         ExprKind::ScopedConstantAccess { name, .. } => {
             found |= elephc_builtin_contract::is_deprecated_class_constant_name(name) || reading.contains(name);

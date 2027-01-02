@@ -36,6 +36,7 @@ mod array_diff_refcounted;
 mod array_diff_key;
 mod array_edge_key;
 mod array_edge_value;
+mod array_reference_id;
 mod array_ensure_unique;
 mod array_take_boxed;
 mod array_fill;
@@ -187,6 +188,7 @@ mod hash_set_reference_layout;
 mod hash_entry_reference;
 mod hash_flip;
 mod hash_slice;
+mod hash_splice;
 mod hash_insert_owned;
 mod hash_reindex_dense;
 mod hash_map;
@@ -297,6 +299,7 @@ pub use array_diff_key::emit_array_diff_key;
 pub use array_edge_key::emit_array_edge_key;
 /// Emit array first/last key helper (array_key_first / array_key_last).
 pub use array_edge_value::emit_array_edge_value;
+pub use array_reference_id::emit_array_reference_id;
 /// Emit array first/last value helper (array_first / array_last).
 pub use array_internal_pointer::emit_array_ptr_key;
 /// Emit the internal-array-pointer key boxing helper (key()).
@@ -328,6 +331,7 @@ pub use array_flip_string::emit_array_flip_string;
 /// Emit string-only array flip helper.
 pub use hash_flip::{emit_hash_flip, ARRAY_FLIP_SKIPPED_MESSAGES};
 pub use hash_slice::emit_hash_slice;
+pub use hash_splice::emit_hash_splice;
 /// Emit associative (hash) array flip helper and its skipped-entry warning table.
 pub use hash_map::{emit_hash_map, HashMapResultKind};
 /// Emit associative (hash) array map helper and its callback result-kind selector.

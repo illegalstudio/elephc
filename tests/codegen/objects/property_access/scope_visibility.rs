@@ -384,24 +384,17 @@ echo "done";
     assert_eq!(out, "isset:boom zz;empty:boom zz;done");
 }
 
-/// Verifies a class that declares a magic accessor gets php's answer withheld, never its storage.
+/// Verifies a class that declares a magic accessor answers a runtime name through it, never from
+/// its storage.
 ///
 /// php consults `__get` and `__isset` BEFORE it reports anything: on a class that declares them a
 /// private property reached from an unrelated scope answers the accessor, never
 /// `Cannot access private property`, and a name php resolves to a dynamic property answers the
-/// accessor rather than warning `Undefined property`. This compiler cannot dispatch an accessor
-/// for a RUNTIME property name yet, so a read of such a name has three wrong answers available and
-/// exactly one safe one:
-///   - raising or warning would invent a diagnostic php never reports;
-///   - reading the declared slot would hand an unrelated scope the private storage php is hiding;
-///   - php `null` is wrong in VALUE only, and exposes nothing.
-/// `PropertyNameArm::MagicDeferred` takes the third. The php-correct value (`magic:secret` and
-/// `inherited:n`, measured on php 8.5.10) arrives with the dedicated runtime-name magic dispatch
-/// phase, which is when this test's expectations change.
+/// accessor rather than warning `Undefined property`.
 ///
 /// The two declaring scopes below prove the storage is intact and still readable from inside.
 #[test]
-fn test_magic_accessor_class_withholds_its_answer_without_exposing_the_slot() {
+fn test_magic_accessor_answers_a_runtime_name_without_exposing_the_slot() {
     let out = compile_and_run_capture(
         r#"<?php
 class M {
@@ -426,9 +419,9 @@ echo "inside:" . $m->readSecret() . ":" . $b->readA();
     // The private payloads are 5 and 1. Neither may appear in an out-of-scope runtime-name read.
     assert_eq!(
         out.stdout,
-        "NULL\nbool(false)\nNULL\ninside:5:1",
-        "out-of-scope runtime reads must answer NULL and the declaring methods must still read \
-         their own slots"
+        "string(12) \"magic:secret\"\nbool(true)\nstring(11) \"inherited:n\"\ninside:5:1",
+        "out-of-scope runtime reads must ask the accessors and the declaring methods must still \
+         read their own slots"
     );
     assert!(
         !out.stdout.contains("int(5)") && !out.stdout.contains("int(1)"),
@@ -1544,16 +1537,11 @@ echo $o->q, "\n";
 
 /// Verifies a `Mixed`-receiver reference binding never publishes a zero pointer as a live cell.
 ///
-/// Both Mixed ref-cell lowerings answered a non-object receiver, and any runtime class the
-/// candidate set had quietly OMITTED, by loading the immediate zero and publishing it through
-/// `store_ref_cell_pointer_result`. Everything downstream treats that as a live alias and
-/// dereferences it on the next read or write. A class this scope resolves dynamically is exactly
-/// such an omitted class, so the safe answer is to refuse the whole lowering: php binds the
-/// reference to a distinct dynamic property in the per-instance hash, which this compiler cannot
-/// alias for any class yet.
+/// The child class cannot see its parent's private `$p`, so PHP binds the reference to a dynamic
+/// property of the same name. The write must reach that property and leave the private one alone.
 #[test]
 fn test_mixed_receiver_reference_binding_never_publishes_a_null_cell() {
-    let failure = compile_source_expect_backend_error(
+    let out = compile_and_run_with_heap_debug(
         r#"<?php
 class MRefAnc {
     private $p = 'anc-p';
@@ -1564,21 +1552,12 @@ function mrefbox(): mixed { return new MRefKid(); }
 $o = mrefbox();
 $r = &$o->p;
 $r = 'via-ref';
-echo $o->readP(), "\n";
+echo $o->readP(), "|", $o->p, "\n";
 "#,
     );
-    assert!(
-        failure.contains(
-            "for a Mixed receiver whose class MRefKid resolves $p to a dynamic property"
-        ),
-        "expected the exact Mixed reference refusal naming MRefKid::$p, got: {}",
-        failure
-    );
-    assert!(
-        failure.contains("load_prop_ref_cell"),
-        "the refusal must name the reference-cell opcode, got: {}",
-        failure
-    );
+    assert!(out.success, "program failed: {}", out.stderr);
+    assert_eq!(out.stdout, "anc-p|via-ref\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
 
 /// Verifies the runtime-class dispatch survives probing MORE THAN ONE subclass id.

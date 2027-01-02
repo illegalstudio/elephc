@@ -26,6 +26,7 @@ pub(super) fn parse_function_decl(
     pos: &mut usize,
     span: Span,
 ) -> Result<Stmt, CompileError> {
+    let function_start = tokens[*pos].1.span;
     *pos += 1;
 
     // PHP `function &f()` returns a reference (alias) to the returned lvalue.
@@ -88,11 +89,9 @@ pub(super) fn parse_function_decl(
         let _body = crate::syntax::parser::ticks::body_start();
         parse_block(tokens, pos)?
     };
-    let span = if crate::syntax::parser::runtime_fragment() {
-        Span::with_end_from(span, tokens[*pos - 1].1.span)
-    } else {
-        span
-    };
+    // Reflection reports the `function` line through the closing brace, including a signature
+    // split across lines and any attributes above it.
+    let span = Span::with_end_from(function_start, tokens[*pos - 1].1.span);
 
     Ok(Stmt::new(
         StmtKind::FunctionDecl {
@@ -802,7 +801,7 @@ fn parse_atomic_type_expr(
         }
         // Preserve `false` as a literal subtype so `$x === false` can remove only the false
         // member from `T|false` without incorrectly removing a full `bool` member. Its runtime
-        // representation remains identical to bool. `true` is conservatively widened to bool.
+        // representation remains identical to bool, as is that of `true`.
         Some(Token::False) => {
             *pos += 1;
             Ok(TypeExpr::False)
@@ -813,7 +812,7 @@ fn parse_atomic_type_expr(
             if crate::syntax::parser::runtime_fragment() {
                 Ok(TypeExpr::Named(Name::unqualified(name)))
             } else {
-                Ok(TypeExpr::Bool)
+                Ok(TypeExpr::True)
             }
         }
         // `self`, `static`, and `parent` are relative class types. They are kept symbolic here

@@ -733,6 +733,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_serialize_invoke_modern");
     emitter.instruction("str x0, [sp, #32]");                                   // save the names array pointer
     emit_hook_guard_exit_aarch64(emitter, 24);
+    emit_lazy_receiver_aarch64(emitter);
     emitter.instruction("ldr x0, [sp, #32]");                                   // reload the names array pointer
     emitter.instruction("ldr x1, [sp, #0]");                                    // borrow the object while its selected properties are serialized
     emitter.instruction("ldr x2, [sp, #56]");                                   // pass the provisional object prefix start
@@ -742,6 +743,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return with the object appended
 
     emitter.label("__rt_serialize_object_default");
+    emit_lazy_receiver_aarch64(emitter);
     emitter.instruction("ldr x1, [sp, #8]");                                    // reload the class id
     emit_symbol_address(emitter, "x9", "_class_serprop_ptrs");
     emitter.instruction("ldr x13, [x9, x1, lsl #3]");                           // property-info table pointer
@@ -760,6 +762,9 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.label("__rt_serialize_object_count");
     emitter.instruction("cmp x4, x3");                                          // counted every property row?
     emitter.instruction("b.ge __rt_serialize_object_counted");                  // the count is complete
+    crate::codegen_support::runtime::objects::object_vars::emit_branch_if_virtual_row(
+        emitter, "x7", "x4", ("x9", "x10"), "__rt_serialize_count_row", "__rt_serialize_count_next",
+    );
     emitter.instruction("add x14, x13, #8");                                    // skip the count to the first row
     emitter.instruction("add x14, x14, x4, lsl #5");                            // row = rows + cursor*32
     emitter.instruction("ldr x9, [x14, #16]");                                  // property byte offset
@@ -769,6 +774,7 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x9, x15");                                         // compare the marker selected for the physical storage
     emitter.instruction("cmp x9, x16");                                         // is this property still uninitialized?
     emitter.instruction("cinc x0, x0, ne");                                     // count it only when it holds a value
+    emitter.label("__rt_serialize_count_next");
     emitter.instruction("add x4, x4, #1");                                      // advance to the next row
     emitter.instruction("b __rt_serialize_object_count");                       // continue counting
     emitter.label("__rt_serialize_object_counted");
@@ -780,6 +786,10 @@ fn emit_serialize_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x3, [sp, #24]");                                   // reload the property count
     emitter.instruction("cmp x4, x3");                                          // processed every property?
     emitter.instruction("b.ge __rt_serialize_object_close");                    // close the body when done
+    emitter.instruction("ldr x7, [sp, #0]");                                    // take the object whose row is written
+    crate::codegen_support::runtime::objects::object_vars::emit_branch_if_virtual_row(
+        emitter, "x7", "x4", ("x9", "x10"), "__rt_serialize_loop_row", "__rt_serialize_object_next",
+    );
     emitter.instruction("ldr x13, [sp, #16]");                                  // reload the property-info pointer
     emitter.instruction("add x14, x13, #8");                                    // skip the count to the first row
     emitter.instruction("add x14, x14, x4, lsl #5");                            // row = rows + cursor*32
@@ -1054,6 +1064,21 @@ fn emit_hook_guard_exit_aarch64(emitter: &mut Emitter, slot: usize) {
     emitter.instruction(&format!("ldr x10, [sp, #{}]", slot));                  // reload the parked stream descriptor
     emit_symbol_address(emitter, "x9", "_ser_stream");
     emitter.instruction("str x10, [x9]");                                       // reinstate it as the active stream
+}
+
+/// Takes the object whose properties a payload lists: a lazy one is initialized unless it was made
+/// with SKIP_INITIALIZATION_ON_SERIALIZE, under the same guard as a user hook.
+fn emit_lazy_receiver_aarch64(emitter: &mut Emitter) {
+    if !emitter.lazy_objects {
+        return;
+    }
+    emit_hook_guard_enter_aarch64(emitter, 24);
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object pointer
+    emitter.instruction("bl __rt_lazy_serialize");                              // x0 = the object that holds the properties
+    emitter.instruction("str x0, [sp, #0]");                                    // list the properties of that object
+    emitter.instruction("ldr x1, [x0]");                                        // its class may be a parent of the proxy's
+    emitter.instruction("str x1, [sp, #8]");                                    // select the rows that describe its slots
+    emit_hook_guard_exit_aarch64(emitter, 24);
 }
 
 /// Emits the AArch64 digit-copy run shared by the integer and string-length paths.
@@ -1712,6 +1737,7 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     abi::emit_call_label(emitter, "__rt_serialize_invoke_modern");
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the names array pointer
     emit_hook_guard_exit_x86_64(emitter, 32);
+    emit_lazy_receiver_x86_64(emitter);
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // reload the names array pointer
     emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // borrow the object while its selected properties are serialized
     emitter.instruction("mov rsi, QWORD PTR [rbp - 64]");                       // pass the provisional object prefix start
@@ -1721,6 +1747,7 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return with the object appended
 
     emitter.label("__rt_serialize_object_default");
+    emit_lazy_receiver_x86_64(emitter);
     emit_symbol_address(emitter, "r10", "_class_serprop_ptrs");
     emitter.instruction("mov rcx, QWORD PTR [rbp - 16]");                       // class id
     emitter.instruction("shl rcx, 3");                                          // class_id * 8 (pointer stride)
@@ -1741,6 +1768,9 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.label("__rt_serialize_object_count");
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 32]");                       // counted every property row?
     emitter.instruction("jae __rt_serialize_object_counted");                   // the count is complete
+    crate::codegen_support::runtime::objects::object_vars::emit_branch_if_virtual_row(
+        emitter, "rdi", "rcx", ("r10", "rdx"), "__rt_serialize_count_row", "__rt_serialize_object_count_skip",
+    );
     emitter.instruction("mov rdx, rcx");                                        // copy the row cursor for scaling
     emitter.instruction("shl rdx, 5");                                          // cursor * 32 (row stride)
     emitter.instruction("mov r8, QWORD PTR [r11 + rdx + 24]");                  // property byte offset (after the count word)
@@ -1761,6 +1791,10 @@ fn emit_serialize_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rcx, QWORD PTR [rbp - 40]");                       // reload the property cursor
     emitter.instruction("cmp rcx, QWORD PTR [rbp - 32]");                       // processed every property?
     emitter.instruction("jae __rt_serialize_object_close");                     // close the body when done
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // take the object whose row is written
+    crate::codegen_support::runtime::objects::object_vars::emit_branch_if_virtual_row(
+        emitter, "rdi", "rcx", ("r10", "rdx"), "__rt_serialize_loop_row", "__rt_serialize_object_next",
+    );
     emitter.instruction("mov r11, QWORD PTR [rbp - 24]");                       // reload the property-info pointer
     emitter.instruction("mov rax, QWORD PTR [rbp - 40]");                       // reload the property cursor
     emitter.instruction("shl rax, 5");                                          // cursor * 32 (row stride)
@@ -2032,6 +2066,20 @@ fn emit_hook_guard_enter_x86_64(emitter: &mut Emitter, slot: usize) {
 fn emit_hook_guard_exit_x86_64(emitter: &mut Emitter, slot: usize) {
     emitter.instruction(&format!("mov r10, QWORD PTR [rbp - {}]", slot));       // reload the parked stream descriptor
     abi::emit_store_reg_to_symbol(emitter, "r10", "_ser_stream", 0);
+}
+
+/// Does the same for x86_64.
+fn emit_lazy_receiver_x86_64(emitter: &mut Emitter) {
+    if !emitter.lazy_objects {
+        return;
+    }
+    emit_hook_guard_enter_x86_64(emitter, 32);
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the object pointer
+    emitter.instruction("call __rt_lazy_serialize");                            // rax = the object that holds the properties
+    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // list the properties of that object
+    emitter.instruction("mov rax, QWORD PTR [rax]");                            // its class may be a parent of the proxy's
+    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // select the rows that describe its slots
+    emit_hook_guard_exit_x86_64(emitter, 32);
 }
 
 /// Emits the x86_64 digit-copy run shared by the integer and string-length paths.

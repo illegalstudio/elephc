@@ -155,11 +155,11 @@ pub(super) fn lower_null_coalesce_value(ctx: &mut LoweringContext<'_, '_>, value
             value.span,
         );
         let result = match (&value.kind, lazy_empty_magic_property_calls(ctx, &rebuilt)) {
-            // A literal `??` probe reaches the hash-aware Empty action: a stored dynamic
+            // A literal `??` probe reaches the hash-aware Probe action: a stored dynamic
             // entry wins over `__isset()`, and only a miss consults the accessor pair.
             (ExprKind::PropertyAccess { property, .. }, _) => {
                 let receiver = lower_member_receiver(ctx, &receiver, value);
-                super::property_access::lower_property_empty_probe_from_value(
+                super::property_access::lower_property_probe_from_value(
                     ctx, receiver, property, value,
                 )
             }

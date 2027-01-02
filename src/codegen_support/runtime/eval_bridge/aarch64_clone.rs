@@ -119,6 +119,9 @@ pub(super) fn emit_aarch64_object_clone_shallow_wrapper(emitter: &mut Emitter, n
     emitter.instruction("b __rt_object_clone_shallow_boxed_next");              // continue after reference-aware slot cloning
 
     emitter.label("__rt_object_clone_shallow_boxed_string");
+    emitter.instruction("ldr x14, [x9, x10]");                                  // inspect the string length word of the source slot
+    emitter.instruction("lsr x14, x14, #48");                                   // only the uninitialized and null markers set the top bits
+    emitter.instruction("cbnz x14, __rt_object_clone_shallow_boxed_next");      // a slot without a string keeps the marker already copied
     emitter.instruction("str x12, [sp, #32]");                                  // preserve property index across string persistence
     emitter.instruction("str x10, [sp, #40]");                                  // preserve the high-word slot offset across the helper
     emitter.instruction("mov x1, x15");                                         // pass the source string pointer to the persistence helper

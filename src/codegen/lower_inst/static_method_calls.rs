@@ -378,6 +378,7 @@ pub(super) fn emit_dynamic_static_method_call_with_abi(
 
 /// Lowers static `Fiber::suspend($value = null)` through the shared runtime helper.
 pub(super) fn lower_static_fiber_suspend(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    record_coroutine_site(ctx, inst, 1);
     let value = fiber_single_optional_arg(ctx, &inst.operands, "Fiber::suspend")?;
     emit_optional_mixed_arg(ctx, value)?;
     abi::emit_push_reg(ctx.emitter, abi::int_result_reg(ctx.emitter)); // preserve the boxed suspend value for target-specific argument loading

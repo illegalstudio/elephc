@@ -44,6 +44,7 @@ pub(super) fn resolve_type_expr_with_type_params(
         TypeExpr::Float => TypeExpr::Float,
         TypeExpr::Bool => TypeExpr::Bool,
         TypeExpr::False => TypeExpr::False,
+        TypeExpr::True => TypeExpr::True,
         TypeExpr::Str => TypeExpr::Str,
         TypeExpr::Void => TypeExpr::Void,
         TypeExpr::Never => TypeExpr::Never,
@@ -161,12 +162,11 @@ pub(super) fn resolve_type_expr_with_type_params(
             {
                 TypeExpr::Named(name.clone())
             } else {
-                TypeExpr::Named(resolved_name(resolve_special_or_class_name(
-                    name,
-                    current_namespace,
-                    imports,
-                    symbols,
-                )))
+                let written = class_name_candidate(name, current_namespace, imports);
+                TypeExpr::Named(
+                    resolved_name(resolve_special_or_class_name(name, current_namespace, imports, symbols))
+                        .with_written_case(&written),
+                )
             }
         }
     }
@@ -354,45 +354,12 @@ pub(super) fn resolved_class_name(
     imports: &Imports,
     symbols: &Symbols,
 ) -> String {
-    if name.is_fully_qualified() {
-        let candidate = name.as_canonical();
-        return symbols
-            .canonical_class_like(&candidate)
-            .unwrap_or(candidate);
-    }
-    if name.is_unqualified() {
-        if let Some(alias) = name
-            .last_segment()
-            .and_then(|segment| imports.classes.get(&php_symbol_key(segment)))
-        {
-            return symbols
-                .canonical_class_like(alias)
-                .unwrap_or_else(|| alias.clone());
-        }
-    } else if let Some(candidate) = expand_qualified_namespace_alias(name, imports) {
-        return symbols
-            .canonical_class_like(&candidate)
-            .unwrap_or(candidate);
-    }
-    let candidate = if let Some(namespace) = current_namespace {
-        if !namespace.is_empty() {
-            format!("{}\\{}", namespace, name.as_canonical())
-        } else {
-            name.as_canonical()
-        }
-    } else {
-        name.as_canonical()
-    };
+    let candidate = class_name_candidate(name, current_namespace, imports);
     symbols.canonical_class_like(&candidate).unwrap_or(candidate)
 }
 
-/// Resolves a class constant name to its canonical form using imports and current namespace.
-/// Unlike `resolved_class_name`, this does not consult the symbol table for canonicalization.
-pub(super) fn resolved_class_constant_name(
-    name: &Name,
-    current_namespace: Option<&str>,
-    imports: &Imports,
-) -> String {
+/// Applies imports and the current namespace to a class name, keeping the case it was written in.
+fn class_name_candidate(name: &Name, current_namespace: Option<&str>, imports: &Imports) -> String {
     if name.is_fully_qualified() {
         return name.as_canonical();
     }
@@ -412,6 +379,16 @@ pub(super) fn resolved_class_constant_name(
         }
     }
     name.as_canonical()
+}
+
+/// Resolves a class constant name to its canonical form using imports and current namespace.
+/// Unlike `resolved_class_name`, this does not consult the symbol table for canonicalization.
+pub(super) fn resolved_class_constant_name(
+    name: &Name,
+    current_namespace: Option<&str>,
+    imports: &Imports,
+) -> String {
+    class_name_candidate(name, current_namespace, imports)
 }
 
 /// Resolves a function reference while preserving deferred PHP namespace fallback.

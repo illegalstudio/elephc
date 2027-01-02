@@ -276,17 +276,17 @@ pub fn e_bool(value: bool) -> Expr {
 
 /// An integer literal.
 pub fn e_int(value: i64) -> Expr {
-    Expr::int_lit(value)
+    Expr::new(ExprKind::IntLiteral(value), node_span())
 }
 
 /// A string literal.
 pub fn e_str(value: &str) -> Expr {
-    Expr::string_lit(value)
+    Expr::new(ExprKind::StringLiteral(value.to_string()), node_span())
 }
 
 /// A variable read, written WITHOUT the leading `$`.
 pub fn e_var(name: &str) -> Expr {
-    Expr::var(name)
+    Expr::new(ExprKind::Variable(name.to_string()), node_span())
 }
 
 /// `$this`.
@@ -314,6 +314,12 @@ pub fn e_new_fq(class_name: &str, args: Vec<Expr>) -> Expr {
         },
         node_span(),
     )
+}
+
+/// Builds `name(...)`, a closure over a function.
+pub fn e_function_closure(name: &str) -> Expr {
+    let target = crate::parser::ast::CallableTarget::Function(Name::unqualified(name));
+    Expr::new(ExprKind::FirstClassCallable(target), node_span())
 }
 
 /// `new $var(args)` — the class is named by a runtime string expression.
@@ -490,12 +496,12 @@ pub fn e_const(name: &str) -> Expr {
 
 /// A float literal.
 pub fn e_float(value: f64) -> Expr {
-    Expr::float_lit(value)
+    Expr::new(ExprKind::FloatLiteral(value), node_span())
 }
 
 /// A binary operation `left op right`.
 pub fn e_binop(left: Expr, op: BinOp, right: Expr) -> Expr {
-    Expr::binop(left, op, right)
+    Expr::new(ExprKind::BinaryOp { left: Box::new(left), op, right: Box::new(right) }, node_span())
 }
 
 /// `left . right` — PHP string concatenation.
@@ -697,6 +703,16 @@ pub fn s_assign(name: &str, value: Expr) -> Stmt {
         },
         node_span(),
     )
+}
+
+/// `$<target> =& <source>`.
+pub fn s_ref_assign(target: &str, source: Expr) -> Stmt {
+    Stmt::new(StmtKind::RefAssign { target: target.to_string(), source }, node_span())
+}
+
+/// `&<place>` as an array element or a stored value.
+pub fn e_reference(place: Expr) -> Expr {
+    Expr::new(ExprKind::Reference(Box::new(place)), node_span())
 }
 
 /// `callable $name = <value>;` — an assignment carrying an explicit type on the LOCAL.
@@ -943,6 +959,11 @@ pub fn e_self_class() -> Expr {
 /// `static::class` — the CALLED class, not the declaring one.
 pub fn e_static_class() -> Expr {
     e_class_name_of(StaticReceiver::Static)
+}
+
+/// `name: value`, one named argument.
+pub fn e_named_arg(name: &str, value: Expr) -> Expr {
+    Expr::new(ExprKind::NamedArg { name: name.to_string(), value: Box::new(value) }, node_span())
 }
 
 /// `Foo::class`.
@@ -1646,6 +1667,8 @@ pub struct MethodBuilder {
     /// `param_attr`. Left empty when no parameter carries one, so the common method pays
     /// nothing; `build` pads it back out to the parameter count the parser would produce.
     param_attributes: Vec<Vec<AttributeGroup>>,
+    /// Attributes of the method itself.
+    attributes: Vec<AttributeGroup>,
 }
 
 /// Starts a `public` instance method named `name`.
@@ -1657,10 +1680,17 @@ pub fn method(name: &str) -> MethodBuilder {
         is_final: false,
         signature: Signature::default(),
         param_attributes: Vec::new(),
+        attributes: Vec::new(),
     }
 }
 
 impl MethodBuilder {
+    /// Attaches an attribute to the method.
+    pub fn attributed(mut self, group: AttributeGroup) -> Self {
+        self.attributes.push(group);
+        self
+    }
+
     /// Attaches a PHP 8 attribute to the parameter added LAST (`#[\SensitiveParameter] $pw`).
     ///
     /// Written as a separate call rather than an argument to every `param*` because a
@@ -1671,7 +1701,12 @@ impl MethodBuilder {
     /// `name` is spelled as it appears in source, leading `\` included: the parser keeps the
     /// qualification (`NameKind`), and `\SensitiveParameter` is a different node from
     /// `SensitiveParameter` — inside a `namespace Pdo` block it is also a different CLASS.
-    pub fn param_attr(mut self, name: &str) -> Self {
+    pub fn param_attr(self, name: &str) -> Self {
+        self.param_attr_with(name, Vec::new())
+    }
+
+    /// Attaches an attribute with arguments to the parameter added last.
+    pub fn param_attr_with(mut self, name: &str, args: Vec<Expr>) -> Self {
         assert!(
             !self.signature.params.is_empty(),
             "param_attr on {}: an attribute attaches to the parameter added before it",
@@ -1684,7 +1719,7 @@ impl MethodBuilder {
         self.param_attributes[index].push(AttributeGroup {
             attributes: vec![Attribute {
                 name: class_name(name),
-                args: Vec::new(),
+                args,
                 span: node_span(),
             }],
             span: node_span(),
@@ -1863,7 +1898,7 @@ impl MethodBuilder {
     }
 
     /// Builds the method, prepending the `$_unused` consumption when it is needed.
-    fn build(mut self) -> ClassMethod {
+    pub(crate) fn build(mut self) -> ClassMethod {
         let param_attributes = std::mem::take(&mut self.param_attributes);
         let variadic = self.signature.variadic.take();
         let variadic_by_ref = self.signature.variadic_by_ref;
@@ -1898,7 +1933,7 @@ impl MethodBuilder {
             by_ref_return: false,
             body,
             span: node_span(),
-            attributes: Vec::new(),
+            attributes: self.attributes,
         }
     }
 }
@@ -2107,10 +2142,6 @@ fn audit_stmt(stmt: &Stmt, out: &mut Vec<String>) {
             audit_expr(value, out);
         }
         StmtKind::ArrayPush { value, .. } => audit_expr(value, out),
-        StmtKind::NestedArrayAssign { target, value } => {
-            audit_expr(target, out);
-            audit_expr(value, out);
-        }
         StmtKind::PropertyArrayPush { object, value, .. } => {
             audit_expr(object, out);
             audit_expr(value, out);
@@ -2607,6 +2638,12 @@ impl ClassBuilder {
         self
     }
 
+    /// Gives the most recently added constant a declared type. Panics when none was added yet.
+    pub fn constant_type(mut self, ty: TypeExpr) -> Self {
+        self.constants.last_mut().expect("constant_type() needs a constant").type_expr = Some(ty);
+        self
+    }
+
     /// Marks the most recently added property as promoted from a constructor parameter.
     ///
     /// The parameter and its assignment stay in the constructor, as the parser leaves them.
@@ -2634,6 +2671,7 @@ impl ClassBuilder {
             set,
             get_by_ref: false,
             uses_backing_slot,
+            set_type: None,
         };
         self
     }

@@ -160,6 +160,7 @@ fn needs_eir_call_adapter(caller: &FunctionSig, physical: &FunctionSig) -> bool 
         }
         if !added_reference && source.len() == target.len()
             && !has_promoted_variadic_transport(caller, physical, &source, &target)
+            && !gains_actual_count(caller, physical)
             && !adds_null_tag && !boxes_fixed_slot
         {
             return false;
@@ -220,6 +221,25 @@ fn has_promoted_variadic_transport(
             if element.codegen_repr() != PhpType::Mixed)
         && matches!(&physical.params[target].1, PhpType::Array(element)
             if element.codegen_repr() == PhpType::Mixed)
+}
+
+/// Requires an EIR call for an implementation that counts its arguments behind a contract that
+/// does not transmit the count: only a call that unpacks the collector again can supply it. The
+/// implementation's collector must hold the contract's elements, or boxed ones.
+fn gains_actual_count(caller: &FunctionSig, physical: &FunctionSig) -> bool {
+    let container = |sig: &FunctionSig| {
+        let name = sig.variadic.as_deref()?;
+        let index = sig.params.iter().position(|(param, _)| param == name)?;
+        let by_ref = sig.ref_params.get(index).copied().unwrap_or(false);
+        match &sig.params[index].1 {
+            PhpType::Array(element) if !by_ref => Some(element.codegen_repr()),
+            _ => None,
+        }
+    };
+    crate::func_args::sig_has_hidden_argc_param(physical)
+        && !crate::func_args::sig_has_hidden_argc_param(caller)
+        && container(caller).zip(container(physical))
+            .is_some_and(|(source, target)| target == PhpType::Mixed || source == target)
 }
 
 /// Routes fixed source parameters absorbed by a shorter implementation variadic through EIR.
@@ -491,6 +511,9 @@ pub(crate) fn emit_method_adapter(
     if plan.appends_collector() {
         abi::emit_store_zero_to_local_slot(emitter, owner_offset);
         emit_empty_collector_owner(emitter, owner_offset);
+        if crate::func_args::sig_collects_optional_arg_count(physical) {
+            emit_collector_actual_count(emitter, owner_offset, caller.params.len());
+        }
     }
 
     let mut outgoing_refs = incoming_refs.clone();
@@ -605,9 +628,22 @@ fn physical_method_symbol(class_name: &str, method_name: &str, kind: MethodKind)
     }
 }
 
+/// Starts the rooted collector with the actual argument count its callee reads at index 0.
+///
+/// The source-visible entry receives every declared parameter, so that is the count.
+fn emit_collector_actual_count(emitter: &mut Emitter, owner_offset: usize, count: usize) {
+    abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), count as i64);
+    super::value_boxing::emit_box_current_value_as_mixed(emitter, &PhpType::Int);
+    let collector = abi::symbol_scratch_reg(emitter);
+    abi::load_at_offset(emitter, collector, owner_offset);
+    abi::emit_store_to_address(emitter, abi::int_result_reg(emitter), collector, 24);
+    abi::emit_load_int_immediate(emitter, abi::int_result_reg(emitter), 1);
+    abi::emit_store_to_address(emitter, abi::int_result_reg(emitter), collector, 0);
+}
+
 /// Registers an initially empty hidden collector slot for call-operand cleanup.
 fn emit_empty_collector_owner(emitter: &mut Emitter, owner_offset: usize) {
-    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), 0);
+    abi::emit_load_int_immediate(emitter, abi::int_arg_reg_name(emitter.target, 0), 1);
     abi::emit_load_int_immediate(
         emitter,
         abi::int_arg_reg_name(emitter.target, 1),
@@ -763,6 +799,35 @@ mod tests {
                 assert!(asm.contains("_test_forwarded_tail_callee"), "{target}: {asm}");
                 assert!(!asm.contains("__rt_array_new"), "{target}: {asm}");
                 assert!(asm.contains("__rt_mixed_from_value"), "{target}: {asm}");
+            }
+        }
+    }
+
+    /// A source-visible entry tells a counting callee how many arguments it received.
+    #[test]
+    fn empty_collector_starts_with_the_actual_count_of_an_optional_signature() {
+        let hidden = crate::func_args::HIDDEN_ARGS_PARAM.to_string();
+        let source = signature(vec![("label".into(), PhpType::Str)], None);
+        let mut source_optional = source.clone();
+        source_optional.defaults[0] = Some(crate::parser::ast::Expr::new(
+            crate::parser::ast::ExprKind::StringLiteral("default".into()), crate::span::Span::dummy(),
+        ));
+        for target in ["macos-aarch64", "ios-arm64", "ios-sim-arm64", "linux-aarch64", "linux-x86_64"] {
+            for (source, counts) in [(&source, false), (&source_optional, true)] {
+                let mut physical = source.clone();
+                physical.params.push((hidden.clone(), PhpType::Array(Box::new(PhpType::Mixed))));
+                physical.param_type_exprs.push(None);
+                physical.param_attributes.push(Vec::new());
+                physical.defaults.push(None);
+                physical.ref_params.push(false);
+                physical.declared_params.push(false);
+                physical.variadic = Some(hidden.clone());
+                let mut emitter = Emitter::new(crate::codegen_support::platform::Target::parse(target).unwrap());
+                emit_method_adapter(&mut emitter, "_test_counted", "_test_counted_callee",
+                    MethodKind::Instance, source, &physical, false).unwrap();
+                let asm = emitter.output();
+                assert!(asm.contains("__rt_array_new"), "{target}: {asm}");
+                assert_eq!(asm.contains("__rt_mixed_from_value"), counts, "{target}: {asm}");
             }
         }
     }

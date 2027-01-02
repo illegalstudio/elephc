@@ -18,7 +18,7 @@ use crate::parser::ast::{
 use crate::span::Span;
 use crate::types::{normalized_array_key_type, PhpType, TypeEnv};
 
-use super::super::super::{Checker, GuardedLocalStorage};
+use super::super::super::{scope_dynamic_storage, Checker, GuardedLocalStorage};
 use super::super::narrowing::type_is_definitely_non_null;
 
 /// Binds an otherwise-unbound local as `Mixed` after its assignment fails.
@@ -467,37 +467,27 @@ pub(super) fn check_ref_assign(
         }
         ExprKind::PropertyAccess { object, property } => {
             let object_ty = checker.infer_type_with_assignment_effects(object, env)?;
+            let known_class = crate::types::checker::single_object_class_name(&object_ty)
+                .filter(|class| checker.classes.contains_key(class));
+            if let Some(class) = &known_class {
+                allow_dynamic_property_reference(checker, class, property, source.span)?;
+            }
             let target_ty = checker.infer_type(source, env)?;
             checker.record_operation_exception_flow(source, env);
-            if let Some(class) =
-                crate::types::checker::single_object_class_name(&object_ty)
-            {
-                // Native property handlers (SimpleXML's selection path) own undeclared names
-                // through their runtime accessor, so only a plain dynamic property is refused.
-                let native_reference = crate::types::builtin_classes::native_property_method(
-                    &class,
-                    property,
-                    elephc_builtin_contract::ObjectProperty::ReferenceSelect,
-                    &checker.classes,
-                )
-                .is_some();
-                if !native_reference
-                    && checker
-                        .classes
-                        .get(&class)
-                        .is_some_and(|info| info.visible_property_index(property).is_none())
-                {
-                    return Err(CompileError::new(
-                        source.span,
-                        "Reference assignment to a dynamic property is not supported; declare the property on the class",
-                    ));
-                }
+            let target_ty = if let Some(class) = known_class {
                 checker
                     .reference_property_promotions
                     .insert((class, property.clone()));
-            } else if matches!(object_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+                target_ty
+            } else if matches!(
+                object_ty.codegen_repr(),
+                PhpType::Mixed | PhpType::Union(_) | PhpType::Object(_)
+            ) {
                 promote_unknown_receiver_reference_property(checker, property);
-            }
+                PhpType::Mixed
+            } else {
+                target_ty
+            };
             env.insert(target.to_string(), target_ty);
             checker.active_ref_params.insert(target.to_string());
             checker
@@ -631,12 +621,48 @@ pub(super) fn check_ref_assign(
     Ok(())
 }
 
+/// Lets a reference be taken of a property `class` does not declare.
+///
+/// An accessor answers such a name, native ones included. Otherwise PHP creates the property, so
+/// the class needs a hash for it, which a class that refuses dynamic properties never has.
+fn allow_dynamic_property_reference(
+    checker: &mut Checker,
+    class: &str,
+    property: &str,
+    span: Span,
+) -> Result<(), CompileError> {
+    let Some(info) = checker.classes.get(class) else {
+        return Ok(());
+    };
+    let native = crate::types::builtin_classes::native_property_method(
+        class,
+        property,
+        elephc_builtin_contract::ObjectProperty::ReferenceSelect,
+        &checker.classes,
+    )
+    .is_some();
+    if native || info.visible_property_index(property).is_some() {
+        return Ok(());
+    }
+    if scope_dynamic_storage::class_forbids_dynamic_properties(checker, class) {
+        return Err(CompileError::new(
+            span,
+            "Reference assignment to a dynamic property is not supported; declare the property on the class",
+        ));
+    }
+    scope_dynamic_storage::record_scope_dynamic_runtime_name_mutation(checker, class);
+    scope_dynamic_storage::record_dynamic_property_creation(checker, class, property);
+    Ok(())
+}
+
 /// Gives `$property` a reference cell on every user class that declares it.
 ///
 /// `$x = &$o->prop` with an unknown receiver class is resolved by runtime class, and the alias
 /// is `mixed`. An untyped property accepts any value, so its storage is boxed to match; a typed
 /// one keeps its own representation.
-fn promote_unknown_receiver_reference_property(checker: &mut Checker, property: &str) {
+pub(super) fn promote_unknown_receiver_reference_property(checker: &mut Checker, property: &str) {
+    // The object may have no such property: PHP then creates a dynamic one.
+    scope_dynamic_storage::record_scope_dynamic_mixed_receiver_mutation(checker, property);
     let owners: Vec<String> = checker
         .classes
         .iter()
@@ -968,6 +994,9 @@ fn reflection_class_assignment_target(
     source: &Expr,
     env: &TypeEnv,
 ) -> Option<String> {
+    if crate::reflection_prelude::active() {
+        return None;
+    }
     let ExprKind::NewObject { class_name, args } = &source.kind else {
         return None;
     };

@@ -35,6 +35,14 @@ fn reflection_declaring_function_dump(
                 ctx, signature, "", None, None, None, &[], Some(&function.source_defaults),
             )
             .ok()?;
+            let source_file = function
+                .declaration_span
+                .and_then(|span| ctx.module.source_paths.get(&span.source_id()).cloned());
+            let source = function.declaration_span.and_then(|span| {
+                source_file
+                    .as_deref()
+                    .map(|file| (file, span.line, span.end_line))
+            });
             return Some(reflection_function_to_string(
                 name,
                 false,
@@ -44,6 +52,7 @@ fn reflection_declaring_function_dump(
                 reflection_owner_return_type_metadata(name)
                     .or_else(|| reflection_return_type_metadata(signature))
                     .as_ref(),
+                source,
             ));
         }
 
@@ -61,6 +70,7 @@ fn reflection_declaring_function_dump(
             reflection_owner_return_type_metadata(name)
                 .or_else(|| reflection_return_type_metadata(&signature))
                 .as_ref(),
+            None,
         ));
     };
 

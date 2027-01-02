@@ -73,8 +73,10 @@ pub(super) fn runtime_cache_key_with_build_identity_and_boundary(
     // select a different runtime object even when the reservation is unchanged.
     let memory_limit = crate::codegen_support::memory_limit_bytes()
         .map_or(heap_size, |limit| limit.min(heap_size));
+    // So is whether the trace helpers record argument values.
+    let ignore_args = crate::codegen_support::exception_ignore_args();
     let mut identity = format!(
-        "{}:{php_version_id}:{heap_size}:{memory_limit}:{feature_bits}:",
+        "{}:{php_version_id}:{heap_size}:{memory_limit}:{feature_bits}:{ignore_args}:",
         target.as_str()
     )
     .into_bytes();

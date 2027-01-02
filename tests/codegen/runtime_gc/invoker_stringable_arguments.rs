@@ -125,6 +125,25 @@ for ($i = 0; $i < 3; $i++) {
 "#, &"boom;boom;boom;method\n".repeat(3));
 }
 
+/// Named tails fill a hash that reallocates as it grows: a late throwing element still releases it.
+#[test]
+fn test_invoker_growing_named_variadic_tail_unwinds_heap_clean() {
+    assert_clean(r#"
+function attempt($class, array $args) {
+    try { echo strlen(make($class, $args)->v), ";"; }
+    catch (Exception $e) { echo $e->getMessage(), ";"; }
+}
+$many = [];
+for ($i = 0; $i < 40; $i++) { $many["k$i"] = new Text("v$i"); }
+for ($i = 0; $i < 3; $i++) {
+    attempt("Tail", $many);
+    attempt("Tail", $many + ["z" => new Failing]);
+    attempt("Tail", ["x" => new Text("a"), "y" => new Failing, "z" => new Text("never")]);
+    echo method(new Receiver, "tail", [new Text("a")]) === "" ? "" : "method", "\n";
+}
+"#, &"340;boom;boom;method\n".repeat(3));
+}
+
 /// Non-string raw tails read the same indexed storage instead of the container's hash.
 #[test]
 fn test_invoker_dynamic_constructor_scalar_variadics_keep_indexed_storage() {

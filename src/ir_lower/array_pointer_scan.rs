@@ -64,7 +64,7 @@ fn scan_stmt(stmt: &Stmt, receivers: &mut Vec<String>) {
                 scan_expr(expr, receivers);
             }
         }
-        StmtKind::Assign { value, .. } | StmtKind::TypedAssign { value, .. } => {
+        StmtKind::Assign { value, .. } | StmtKind::TypedAssign { value, .. } | StmtKind::RefAssign { source: value, .. } => {
             scan_expr(value, receivers)
         }
         StmtKind::ArrayAssign { index, value, .. } => {

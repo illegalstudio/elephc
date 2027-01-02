@@ -136,6 +136,12 @@ pub struct RuntimeFeatures {
     /// the mbstring bridge. Selects `__rt_mb_case_utf8`, `__rt_mb_stripos_utf8` and the
     /// Unicode case tables they read, about 58 KiB of data.
     pub mb_case: bool,
+    /// True when the program can make an object lazy through a reflector. Every helper that walks
+    /// an object then initializes a lazy one first.
+    pub lazy_objects: bool,
+    /// True when a class of the program has property hooks. Helpers that walk an object then read
+    /// such a property through its getter, and pass over one that stores no value.
+    pub property_hooks: bool,
 }
 
 impl RuntimeFeatures {
@@ -179,6 +185,8 @@ impl RuntimeFeatures {
             | ((self.pgsql_legacy_resources as u64) << 21)
             | ((self.ffi as u64) << 22)
             | ((self.mb_case as u64) << 23)
+            | ((self.lazy_objects as u64) << 24)
+            | ((self.property_hooks as u64) << 25)
     }
 
     /// Returns an empty feature set for programs that need only the base runtime.
@@ -208,6 +216,8 @@ impl RuntimeFeatures {
             user_stream_wrapper: false,
             ffi: false,
             mb_case: false,
+            lazy_objects: false,
+            property_hooks: false,
         }
     }
 
@@ -239,6 +249,8 @@ impl RuntimeFeatures {
             user_stream_wrapper: true,
             ffi: true,
             mb_case: true,
+            lazy_objects: true,
+            property_hooks: true,
         }
     }
 }
@@ -450,6 +462,7 @@ fn stmt_has_regex_call(stmt: &Stmt) -> bool {
         | StmtKind::ExprStmt(expr)
         | StmtKind::ConstDecl { value: expr, .. }
         | StmtKind::Assign { value: expr, .. }
+        | StmtKind::RefAssign { source: expr, .. }
         | StmtKind::TypedAssign { value: expr, .. }
         | StmtKind::StaticVar { init: expr, .. }
         | StmtKind::ListUnpack { value: expr, .. }
@@ -543,7 +556,6 @@ fn stmt_has_regex_call(stmt: &Stmt) -> bool {
                 || finally_body.as_deref().is_some_and(body_has_regex_call)
         }
         StmtKind::Return(None)
-        | StmtKind::RefAssign { .. }
         | StmtKind::Break(_)
         | StmtKind::Goto(_)
         | StmtKind::GotoLabel(_)
@@ -957,6 +969,7 @@ fn stmt_needs_descriptor_invoker(stmt: &Stmt) -> bool {
         | StmtKind::ExprStmt(expr)
         | StmtKind::ConstDecl { value: expr, .. }
         | StmtKind::Assign { value: expr, .. }
+        | StmtKind::RefAssign { source: expr, .. }
         | StmtKind::TypedAssign { value: expr, .. }
         | StmtKind::StaticVar { init: expr, .. }
         | StmtKind::ListUnpack { value: expr, .. }
@@ -1056,7 +1069,6 @@ fn stmt_needs_descriptor_invoker(stmt: &Stmt) -> bool {
                     .is_some_and(body_needs_descriptor_invoker)
         }
         StmtKind::Return(None)
-        | StmtKind::RefAssign { .. }
         | StmtKind::Break(_)
         | StmtKind::Goto(_)
         | StmtKind::GotoLabel(_)

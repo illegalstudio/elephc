@@ -89,9 +89,8 @@ fn materialize_boxed_array_splice_replacement(
         span,
         None,
     );
-    // The hash was only the stepping stone to the indexed copy; the copy itself is an owning
-    // operand the call lowering releases after the splice, like any other temporary argument.
-    crate::ir_lower::ownership::release_if_owned(ctx, unpacked, Some(span));
+    // The call above released the hash, which was only the stepping stone to the indexed copy.
+    // The copy itself is an owning operand that the splice call releases the same way.
     operands[3] = values.value;
 }
 

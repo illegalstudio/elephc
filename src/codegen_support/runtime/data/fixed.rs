@@ -80,6 +80,9 @@ pub(crate) fn emit_runtime_data_fixed(
         .map_or(heap_size, |limit| limit.min(heap_size));
     let mut out = String::new();
     out.push_str(".data\n");
+    if features.lazy_objects {
+        out.push_str(&crate::codegen_support::runtime::objects::lazy::lazy_data());
+    }
     out.push_str(&format!("_native_debug_info_fatal:\n    .ascii {:?}\n", elephc_builtin_contract::NATIVE_DEBUG_INFO_FATAL));
     // The scratch arena is bounded by the same capacity the runtime publishes: a
     // `--heap-size` above 1 GiB must not reserve a second giant buffer, or the link
@@ -608,6 +611,7 @@ pub(crate) fn emit_runtime_data_fixed(
         let label = format!("_ctype_prefix_{kind}");
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {prefix:?}\n"));
     }
+    out.push_str(&crate::codegen_support::runtime::objects::magic_guard::magic_guard_text());
     out.push_str(".p2align 3\n.globl _ctype_deprecated_prefix_table\n_ctype_deprecated_prefix_table:\n");
     for (kind, prefix) in crate::codegen_support::runtime::strings::ctype::PREFIXES.iter().enumerate() {
         out.push_str(&format!("    .quad _ctype_prefix_{kind}\n    .quad {}\n", prefix.len()));
@@ -615,6 +619,7 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_exc_value", 8, target));
     out.push_str(&comm_directive("_fiber_current", 8, target));
     out.push_str(&comm_directive("_magic_set_guard_head", 8, target));
+    out.push_str(&crate::codegen_support::runtime::objects::magic_guard::magic_guard_data(target));
     out.push_str(&comm_directive("_fiber_main_saved_sp", 8, target));
     out.push_str(&comm_directive("_fiber_main_saved_exc", 8, target));
     out.push_str(&comm_directive("_fiber_main_saved_call_frame", 8, target));
@@ -868,6 +873,14 @@ pub(crate) fn emit_runtime_data_fixed(
         crate::codegen_support::runtime::object_handle_index_slots(heap_size) * 8,
         target,
     ));
+    // One owned array per object handle, for the exceptions whose frames `getTrace()` can return.
+    // See `runtime::exceptions::throwable_frames`.
+    out.push_str(&comm_directive(
+        "_throwable_frames",
+        crate::codegen_support::runtime::object_handle_free_slots(heap_size) * 8,
+        target,
+    ));
+    out.push_str(&comm_directive("_throwable_frames_live", 8, target));
     out.push_str(&comm_directive(
         "_obj_handle_free",
         crate::codegen_support::runtime::object_handle_free_slots(heap_size) * 4,
@@ -2392,6 +2405,8 @@ fn emit_builtin_callable_data(target: Target) -> String {
         ));
     }
     out.push_str(".p2align 3\n");
+    out.push_str(".globl _callable_callstatic_name\n_callable_callstatic_name:\n");
+    out.push_str("    .ascii \"__callStatic\"\n");
     out.push_str(".globl _callable_invoke_name\n_callable_invoke_name:\n");
     out.push_str("    .ascii \"__invoke\"\n");
     out.push_str(".p2align 3\n");

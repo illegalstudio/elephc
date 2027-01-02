@@ -22,11 +22,32 @@ pub(crate) fn emit_magic_set_guard(emitter: &mut Emitter) {
     }
 }
 
+/// Refuses the guard when a guarded write on an initialized proxy led to this receiver: its
+/// instance counts as guarded for that one write. Only programs with lazy objects ask.
+fn emit_forwarded_check(emitter: &mut Emitter) {
+    if !emitter.lazy_objects {
+        return;
+    }
+    let arm = emitter.target.arch == Arch::AArch64;
+    let (mark, symbol) = if arm { ("x12", "x11") } else { ("r11", "r10") };
+    crate::codegen_support::abi::emit_symbol_address(emitter, symbol, "_magic_guard_forwarded");
+    crate::codegen_support::abi::emit_load_from_address(emitter, mark, symbol, 0);
+    crate::codegen_support::abi::emit_store_zero_to_address(emitter, symbol, 0);
+    if arm {
+        emitter.instruction("cmp x12, x0");                                     // is this the instance the write goes on to?
+        emitter.instruction("b.eq __rt_magic_set_guard_push_found");            // then the setter already runs for it
+    } else {
+        emitter.instruction("cmp r11, rdi");                                    // is this the instance the write goes on to?
+        emitter.instruction("je __rt_magic_set_guard_push_found");              // then the setter already runs for it
+    }
+}
+
 /// Emits AArch64 receiver/property reentrancy-guard push and pop helpers.
 fn emit_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: magic __set reentrancy guard ---");
     emitter.label_global("__rt_magic_set_guard_push");
+    emit_forwarded_check(emitter);
     crate::codegen_support::abi::emit_load_symbol_to_reg(
         emitter,
         "x9",
@@ -95,6 +116,7 @@ fn emit_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: magic __set reentrancy guard ---");
     emitter.label_global("__rt_magic_set_guard_push");
+    emit_forwarded_check(emitter);
     crate::codegen_support::abi::emit_load_symbol_to_reg(
         emitter,
         "r8",

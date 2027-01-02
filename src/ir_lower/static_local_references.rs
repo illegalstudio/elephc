@@ -21,6 +21,12 @@ use crate::types::PhpType;
 
 use super::context::{value_ir_type, LoweringContext};
 
+/// Names the storage slot of the referenced static `variable`. `#` cannot appear in a PHP
+/// variable name, which keeps the symbol distinct from the one of any inline static.
+pub(super) fn cell_slot_name(variable: &str) -> String {
+    format!("{variable}#static")
+}
+
 impl LoweringContext<'_, '_> {
     /// Returns whether the `static` local `name` keeps its value in a managed reference cell.
     ///
@@ -37,17 +43,20 @@ impl LoweringContext<'_, '_> {
     /// the name while the symbol keeps the cell for the next call.
     pub(crate) fn bind_static_local_ref_cell(&mut self, name: &str, init: &Expr, span: Span) {
         let slot = crate::ir_lower::stmt::lower_static_initializer_once(self, span, |ctx| {
-            let value = crate::ir_lower::expr::lower_expr(ctx, init);
-            let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
-            // The storage is not the PHP variable, so it is registered under no local name. `#`
-            // cannot appear in one, which keeps the symbol distinct as well.
+            // The storage is not the PHP variable, so it is registered under no local name.
             let slot = ctx.builder.add_local(
-                Some(format!("{name}#static")),
+                Some(cell_slot_name(name)),
                 value_ir_type(&PhpType::Mixed),
                 PhpType::Mixed,
                 LocalKind::StaticLocalCell,
             );
-            (slot, boxed)
+            // Reflection reads a static it does not own, and may not run every initializer.
+            if crate::ir_lower::reflection_metadata::borrowed_static(name).is_some_and(|borrowed| !borrowed.constant) {
+                return (slot, None);
+            }
+            let value = crate::ir_lower::expr::lower_expr(ctx, init);
+            let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
+            (slot, Some(crate::ir_lower::stmt::own_static_initializer(ctx, boxed, span)))
         });
         let cell = self.emit_value(
             Op::LoadStaticLocalRefCell,

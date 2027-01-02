@@ -351,7 +351,13 @@ fn emit_runtime_callable_invoker_impl(
         &mut ctx,
         data,
     );
-    if invoker.sig.by_ref_return {
+    if invoker.sig.is_generator {
+        // PHP's generator holds the closure it was created by, which reflection can ask for.
+        abi::load_at_offset(emitter, abi::int_arg_reg_name(emitter.target, 1), INVOKER_DESCRIPTOR_OFFSET);
+        abi::emit_call_label(emitter, "__rt_generator_keep_closure");
+    }
+    // A by-reference generator yields references, but the call still answers the plain object.
+    if invoker.sig.by_ref_return && !invoker.sig.is_generator {
         reference_return::emit_boxed_reference_return(emitter, &ret_ty);
     } else {
         emit_boxed_invoker_return(emitter, &ret_ty);
@@ -776,6 +782,7 @@ fn emit_loaded_indexed_array_callback_call(
 
     if sig.variadic.is_some() {
         let variadic_elem_ty = invoker_variadic_elem_ty(sig, &elem_ty);
+        let declared_elem_ty = crate::types::call_args::boxed_variadic_scalar(sig);
         let source_base = shape.visible_regular;
         let prefix = shape.collector_prefix();
         let owner_index = shape.variadic_owner_index();
@@ -844,13 +851,29 @@ fn emit_loaded_indexed_array_callback_call(
         emit_scale_index_to_offset(emitter, offset_reg, index_reg, elem_size);
         emit_add_reg(emitter, data_reg, offset_reg);
         load_array_element_to_result(emitter, &elem_ty, data_reg, 0);
-        // A raw string slot is released with the array, so it must hold its own buffer: a scalar's
-        // concat scratch is detached here and a `__toString` result keeps its single owner.
-        let (stored_ty, owns_stored) =
-            owned_value_args::coerce(emitter, ctx, data, &elem_ty, Some(&variadic_elem_ty));
-        if !owns_stored {
-            abi::emit_incref_if_refcounted(emitter, &stored_ty);
-        }
+        let stored_ty = if let Some(declared) = &declared_elem_ty {
+            // -- bind to the declared element type before the container boxes the value --
+            let bound = if matches!(elem_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+                owned_value_args::coerce_borrowed_box(emitter, ctx, data, declared)
+            } else {
+                owned_value_args::coerce(emitter, ctx, data, &elem_ty, Some(declared)).0
+            };
+            emit_box_current_owned_value_as_mixed(emitter, &bound);
+            PhpType::Mixed
+        } else if collects_borrowed_boxes(sig, &elem_ty, &variadic_elem_ty) {
+            // -- a by-value collector holds values, never the caller's storage --
+            owned_value_args::own_borrowed_box(emitter, ctx);
+            PhpType::Mixed
+        } else {
+            // A raw string slot is released with the array, so it must hold its own buffer: a scalar's
+            // concat scratch is detached here and a `__toString` result keeps its single owner.
+            let (stored_ty, owns_stored) =
+                owned_value_args::coerce(emitter, ctx, data, &elem_ty, Some(&variadic_elem_ty));
+            if !owns_stored {
+                abi::emit_incref_if_refcounted(emitter, &stored_ty);
+            }
+            stored_ty
+        };
         abi::emit_load_temporary_stack_slot(emitter, peek_reg, 0);
         emitter.instruction(&format!("mov {}, {}", index_reg, tail_index_reg)); // dest index starts after the synthesized count prefix
         emit_add_usize_if_nonzero(emitter, index_reg, prefix);
@@ -1041,6 +1064,14 @@ fn variadic_param_is_by_ref(sig: &FunctionSig) -> bool {
             .get(sig.params.len().saturating_sub(1))
             .copied()
             .unwrap_or(false)
+}
+
+/// Returns whether a by-value variadic receives boxes that may still name the caller's storage.
+///
+/// PHP copies the value of a reference into such a collector.
+fn collects_borrowed_boxes(sig: &FunctionSig, source: &PhpType, collected: &PhpType) -> bool {
+    let is_boxed = |ty: &PhpType| matches!(ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_));
+    is_boxed(source) && is_boxed(collected) && !variadic_param_is_by_ref(sig)
 }
 
 /// Returns the declared target PHP type for a parameter.
@@ -3484,9 +3515,17 @@ fn emit_loaded_assoc_variadic_array_arg(
     if shape.collector_needs_count {
         public_args::insert_assoc_count_prefix(emitter, count_reg, &variadic_elem_ty);
     }
+    let declared_elem_ty = crate::types::call_args::boxed_variadic_scalar(sig);
+    // A conversion can throw between two entries: the unwinder must find the partial hash.
+    let owner_index = declared_elem_ty.is_some().then(|| shape.variadic_owner_index());
+    if let Some(index) = owner_index {
+        ctx.argument_owners.record_pushed(index, &variadic_ty, emitter);
+    }
     emit_loaded_assoc_variadic_entries(
         source_hash_reg,
         sig,
+        declared_elem_ty.as_ref(),
+        owner_index,
         shape.visible_regular,
         shape.visible_regular,
         shape.collector_prefix(),
@@ -3503,6 +3542,8 @@ fn emit_loaded_assoc_variadic_array_arg(
 fn emit_loaded_assoc_variadic_entries(
     source_hash_reg: &str,
     sig: &FunctionSig,
+    declared_elem_ty: Option<&PhpType>,
+    owner_index: Option<usize>,
     skip_numeric_before: usize,
     skip_param_names_before: usize,
     first_numeric_key: usize,
@@ -3521,6 +3562,12 @@ fn emit_loaded_assoc_variadic_entries(
     const VALUE_TAG_OFF: usize = 48;
     const NUMERIC_KEY_OFF: usize = 56;
 
+    // A conversion reads the referenced value: the reference cell itself is no scalar.
+    let iterator = if preserve_references && declared_elem_ty.is_none() {
+        "__rt_hash_iter_next"
+    } else {
+        "__rt_hash_iter_next_value"
+    };
     let loop_label = ctx.next_label("assoc_variadic_loop");
     let done_label = ctx.next_label("assoc_variadic_done");
     let skip_label = ctx.next_label("assoc_variadic_skip");
@@ -3559,11 +3606,7 @@ fn emit_loaded_assoc_variadic_entries(
         Arch::AArch64 => {
             abi::emit_load_temporary_stack_slot(emitter, "x0", SOURCE_HASH_OFF);
             abi::emit_load_temporary_stack_slot(emitter, "x1", CURSOR_OFF);
-            abi::emit_call_label(emitter, if preserve_references {
-                "__rt_hash_iter_next"
-            } else {
-                "__rt_hash_iter_next_value"
-            });
+            abi::emit_call_label(emitter, iterator);
             emitter.instruction("cmn x0, #1");                                  // did the iterator return the -1 end sentinel?
             emitter.instruction(&format!("b.eq {}", done_label));               // stop once the source hash is exhausted
             abi::emit_store_to_address(emitter, "x0", "sp", CURSOR_OFF);
@@ -3579,11 +3622,7 @@ fn emit_loaded_assoc_variadic_entries(
         Arch::X86_64 => {
             abi::emit_load_temporary_stack_slot(emitter, "rdi", SOURCE_HASH_OFF);
             abi::emit_load_temporary_stack_slot(emitter, "rsi", CURSOR_OFF);
-            abi::emit_call_label(emitter, if preserve_references {
-                "__rt_hash_iter_next"
-            } else {
-                "__rt_hash_iter_next_value"
-            });
+            abi::emit_call_label(emitter, iterator);
             emitter.instruction("cmp rax, -1");                                 // did the iterator return the -1 end sentinel?
             emitter.instruction(&format!("je {}", done_label));                 // stop once the source hash is exhausted
             abi::emit_store_to_address(emitter, "rax", "rsp", CURSOR_OFF);
@@ -3612,6 +3651,9 @@ fn emit_loaded_assoc_variadic_entries(
 
     // -- insert the surviving entry into the variadic hash --
     emitter.label(&insert_label);
+    let bound = declared_elem_ty.map(|declared| {
+        emit_bind_assoc_variadic_value(declared, [VALUE_LO_OFF, VALUE_HI_OFF, VALUE_TAG_OFF], emitter, ctx, data)
+    });
     emit_insert_assoc_variadic_entry(
         SCRATCH_BYTES,
         KEY_PTR_OFF,
@@ -3619,6 +3661,9 @@ fn emit_loaded_assoc_variadic_entries(
         VALUE_LO_OFF,
         VALUE_HI_OFF,
         VALUE_TAG_OFF,
+        bound.is_some(),
+        !preserve_references,
+        owner_index,
         &loop_label,
         emitter,
         ctx,
@@ -3628,6 +3673,57 @@ fn emit_loaded_assoc_variadic_entries(
     abi::emit_jump(emitter, &loop_label);
     emitter.label(&done_label);
     abi::emit_release_temporary_stack(emitter, SCRATCH_BYTES);
+}
+
+/// Replaces the saved entry value (`[low, high, tag]` slots) by its conversion to `declared`.
+///
+/// The slots then hold a value the variadic hash can take over without retaining it.
+fn emit_bind_assoc_variadic_value(
+    declared: &PhpType,
+    [low, high, tag]: [usize; 3],
+    emitter: &mut Emitter,
+    ctx: &mut InvokerEmitContext,
+    data: &mut DataSection,
+) {
+    let (tag_reg, low_reg, high_reg, stack) = match emitter.target.arch {
+        Arch::AArch64 => ("x9", "x10", "x11", "sp"),
+        Arch::X86_64 => ("r9", "r10", "r11", "rsp"),
+    };
+    abi::emit_load_temporary_stack_slot(emitter, tag_reg, tag);
+    abi::emit_load_temporary_stack_slot(emitter, low_reg, low);
+    abi::emit_load_temporary_stack_slot(emitter, high_reg, high);
+    let boxed = ctx.next_label("assoc_variadic_boxed_value");
+    let converted = ctx.next_label("assoc_variadic_converted_value");
+    emit_branch_if_hash_value_tag(tag_reg, 7, &boxed, emitter);
+    emit_box_runtime_payload_as_mixed(emitter, tag_reg, low_reg, high_reg);
+    ctx.argument_owners.record_coercion_source(emitter);
+    abi::emit_push_reg(emitter, abi::int_result_reg(emitter));
+    let (bound, _) = owned_value_args::coerce(emitter, ctx, data, &PhpType::Mixed, Some(declared));
+    ctx.argument_owners.clear_coercion_source(emitter);
+    release_preserved_mixed_after_arg_coercion(emitter, &bound);
+    abi::emit_jump(emitter, &converted);
+    // -- a boxed entry may still name the caller's storage --
+    emitter.label(&boxed);
+    abi::emit_reg_move(emitter, abi::int_result_reg(emitter), low_reg);
+    owned_value_args::coerce_borrowed_box(emitter, ctx, data, declared);
+    emitter.label(&converted);
+    match &bound {
+        PhpType::Str => {
+            let (pointer, length) = abi::string_result_regs(emitter);
+            abi::emit_store_to_address(emitter, pointer, stack, low);
+            abi::emit_store_to_address(emitter, length, stack, high);
+        }
+        PhpType::Float => {
+            let float = abi::float_result_reg(emitter);
+            abi::emit_store_to_address(emitter, float, stack, low);
+        }
+        _ => {
+            let result = abi::int_result_reg(emitter);
+            abi::emit_store_to_address(emitter, result, stack, low);
+        }
+    }
+    abi::emit_load_int_immediate(emitter, tag_reg, i64::from(crate::codegen::runtime_value_tag(&bound)));
+    abi::emit_store_to_address(emitter, tag_reg, stack, tag);
 }
 
 /// Skips numeric keys consumed by fixed parameters.
@@ -3718,6 +3814,9 @@ fn emit_insert_assoc_variadic_entry(
     value_lo_off: usize,
     value_hi_off: usize,
     value_tag_off: usize,
+    value_is_owned: bool,
+    copies_boxes: bool,
+    owner_index: Option<usize>,
     loop_label: &str,
     emitter: &mut Emitter,
     ctx: &mut InvokerEmitContext,
@@ -3726,6 +3825,29 @@ fn emit_insert_assoc_variadic_entry(
     let value_ref_label = ctx.next_label("assoc_variadic_value_ref");
     let value_scalar_label = ctx.next_label("assoc_variadic_value_scalar");
     let insert_call_label = ctx.next_label("assoc_variadic_insert_call");
+
+    if value_is_owned {
+        // -- a bound value already belongs to the hash --
+        abi::emit_jump(emitter, &value_scalar_label);
+    } else if copies_boxes {
+        // -- a boxed entry may name the caller's storage: the hash takes a box of its value --
+        let plain_label = ctx.next_label("assoc_variadic_plain_value");
+        let boxed_label = ctx.next_label("assoc_variadic_copy_box");
+        let (tag_reg, stack) = match emitter.target.arch {
+            Arch::AArch64 => ("x5", "sp"),
+            Arch::X86_64 => ("r9", "rsp"),
+        };
+        let result = abi::int_result_reg(emitter);
+        abi::emit_load_temporary_stack_slot(emitter, tag_reg, value_tag_off);
+        emit_branch_if_hash_value_tag(tag_reg, 7, &boxed_label, emitter);
+        abi::emit_jump(emitter, &plain_label);
+        emitter.label(&boxed_label);
+        abi::emit_load_temporary_stack_slot(emitter, result, value_lo_off);
+        owned_value_args::own_borrowed_box(emitter, ctx);
+        abi::emit_store_to_address(emitter, result, stack, value_lo_off);
+        abi::emit_jump(emitter, &value_scalar_label);
+        emitter.label(&plain_label);
+    }
 
     match emitter.target.arch {
         Arch::AArch64 => {
@@ -3769,6 +3891,9 @@ fn emit_insert_assoc_variadic_entry(
             abi::emit_load_temporary_stack_slot(emitter, "x2", key_len_off);
             abi::emit_call_label(emitter, "__rt_hash_set");
             abi::emit_store_to_address(emitter, "x0", "sp", hash_slot_off);
+            if let Some(index) = owner_index {
+                ctx.argument_owners.replace_recorded(index, "x0", emitter);
+            }
             emitter.instruction(&format!("b {}", loop_label));                  // continue with the next source entry
         }
         Arch::X86_64 => {
@@ -3812,6 +3937,9 @@ fn emit_insert_assoc_variadic_entry(
             abi::emit_load_temporary_stack_slot(emitter, "rdx", key_len_off);
             abi::emit_call_label(emitter, "__rt_hash_set");
             abi::emit_store_to_address(emitter, "rax", "rsp", hash_slot_off);
+            if let Some(index) = owner_index {
+                ctx.argument_owners.replace_recorded(index, "rax", emitter);
+            }
             emitter.instruction(&format!("jmp {}", loop_label));                // continue with the next source entry
         }
     }

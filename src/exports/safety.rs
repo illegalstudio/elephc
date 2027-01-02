@@ -151,7 +151,9 @@ fn validate_call_graph(
                     if instruction.op == Op::ObjectNew {
                         if let Some(class) = immediate_class_name(module, instruction.immediate.as_ref()) {
                             let exported = crate::phpext::class_helpers::is_exported_class(module, class);
-                            if !exported && !matches!(class, "Exception" | "RuntimeException" | "Error" | "TypeError"
+                            // `new` parks an object number in an empty object of its own, gone before the call returns.
+                            let holds_number = class == "stdClass" && instruction.span.is_none();
+                            if !exported && !holds_number && !matches!(class, "Exception" | "RuntimeException" | "Error" | "TypeError"
                                 | "ValueError" | "ArithmeticError" | "DivisionByZeroError" | "ArgumentCountError"
                                 | "JsonException") {
                                 return Err(CompileError::new(instruction.span.unwrap_or(export.span),

@@ -80,7 +80,12 @@ pub(crate) fn build_method_sig(
             method.span,
             &format!("Method '{}'", method.name),
         )?,
-        None => super::super::infer_return_type_syntactic(&method.body),
+        None => match super::super::infer_return_type_syntactic(&method.body) {
+            // `int` is the guess for an unknown place, and a caller checked before the body can
+            // store any value through the reference.
+            PhpType::Int if method.by_ref_return && !method.body.is_empty() => PhpType::Mixed,
+            guess => guess,
+        },
     };
     if method.variadic.is_some() {
         ref_params.push(method.variadic_by_ref);
@@ -835,12 +840,14 @@ pub(crate) fn validate_override_signature(
     let omits_to_string_return = method.name == "__toString"
         && matches!(child_sig.return_type, PhpType::Void);
     // SimpleXMLElement::count() carries a tentative return type, so an internal subclass may
-    // replace it under `#[ReturnTypeWillChange]` exactly as php-src's own fixtures do.
-    let tentative_simplexml_count = class
+    // replace it under `#[ReturnTypeWillChange]` exactly as php-src's own fixtures do. A static
+    // method is called through its own class, so its result never crosses the parent's contract.
+    let extends_simplexml = class
         .extends
         .as_deref()
-        .is_some_and(|parent| parent.trim_start_matches('\\').eq_ignore_ascii_case("SimpleXMLElement"))
-        && method.name.eq_ignore_ascii_case("count")
+        .is_some_and(|parent| parent.trim_start_matches('\\').eq_ignore_ascii_case("SimpleXMLElement"));
+    let tentative_return = (extends_simplexml && method.name.eq_ignore_ascii_case("count")
+        || is_static && !parent_declaration_is_source)
         && method.attributes.iter().any(|group| {
             group.attributes.iter().any(|attribute| {
                 attribute.name.as_str().trim_start_matches('\\')
@@ -848,7 +855,7 @@ pub(crate) fn validate_override_signature(
             })
         });
     let return_compatible = omits_to_string_return
-        || tentative_simplexml_count
+        || tentative_return
         || is_pdo_exception_get_code_contract(
             class_name,
             &method.name,

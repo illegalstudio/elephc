@@ -73,6 +73,15 @@ pub struct Hazards {
     pub reflection_invoke_name: bool,
 }
 
+impl Hazards {
+    /// Drops the hazards of calls and constructions whose possible targets are rooted elsewhere.
+    pub(super) fn clear_dynamic(&mut self) {
+        self.dynamic_function = false;
+        self.dynamic_method = false;
+        self.dynamic_class = false;
+    }
+}
+
 impl Usage {
     /// Unions another subtree summary into this one.
     pub(crate) fn merge(&mut self, other: Self) {
@@ -883,7 +892,7 @@ impl Scanner<'_> {
             TypeExpr::Union(types) | TypeExpr::Intersection(types) => {
                 for ty in types { self.scan_type(ty); }
             }
-            TypeExpr::Int | TypeExpr::Float | TypeExpr::Bool | TypeExpr::False | TypeExpr::Str
+            TypeExpr::Int | TypeExpr::Float | TypeExpr::Bool | TypeExpr::False | TypeExpr::True | TypeExpr::Str
             | TypeExpr::Void | TypeExpr::Never | TypeExpr::Iterable | TypeExpr::Ptr(None) => {}
         }
     }
@@ -900,6 +909,7 @@ fn type_is_definitely_non_object(ty: &TypeExpr) -> bool {
         | TypeExpr::Float
         | TypeExpr::Bool
         | TypeExpr::False
+        | TypeExpr::True
         | TypeExpr::Str
         | TypeExpr::Void
         | TypeExpr::Never

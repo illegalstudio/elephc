@@ -120,6 +120,7 @@ pub fn parse_stmt(tokens: &[SpannedToken], pos: &mut usize) -> Result<Stmt, Comp
         crate::syntax::parser::ticks::reopen_body_start();
     }
     let stmt = parse_stmt_dispatch(tokens, pos, span)?;
+    let stmt = crate::syntax::parser::expr::flatten_literal_assignment(stmt);
     let stmt = attach_attributes_to_stmt(stmt, attributes, span)?;
     let file_level = crate::syntax::parser::at_file_or_namespace_level();
     Ok(crate::syntax::parser::ticks::insert(stmt, &first, ticks_before, file_level, body_start))

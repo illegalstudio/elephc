@@ -9,6 +9,8 @@
 //! - Default expressions and reference arguments use ordinary method-call lowering.
 //! - The adapter has the interface ABI and returns through ordinary ownership cleanup.
 //! - Reference results are forwarded through a managed local cell, never as payload values.
+//! - `#[ReturnTypeWillChange]` lets an override of a builtin method return a type its ancestor's
+//!   callers cannot hold at all; such an adapter runs the override, then throws a `TypeError`.
 
 use super::*;
 use crate::codegen_support::source_method_adapters::{plan_method_abi, MethodAbiPlan};
@@ -92,7 +94,18 @@ pub(super) fn lower_method_adapter(
             method: method.to_string(), args: forwarded,
         }
     }, span);
-    let mut body = adapter_return_body(caller, call.clone(), span);
+    let source_name = module.class_infos.get(owner)
+        .and_then(|info| info.method_decls.iter().find(|decl| crate::names::php_symbol_key(&decl.name) == method))
+        .map_or(method, |decl| decl.name.as_str());
+    let mismatch = physical
+        .filter(|physical| !caller.by_ref_return && result_has_no_conversion(caller, physical))
+        .map(|physical| format!(
+            "{owner}::{source_name}(): Return value must be of type {}, {} returned",
+            crate::types::diagnostic_names::php_type_name(&caller.return_type),
+            crate::types::diagnostic_names::php_type_name(&physical.return_type),
+        ));
+    let mismatch = mismatch.as_deref();
+    let mut body = adapter_return_body(caller, call.clone(), mismatch, span);
     // The caller already filled its own defaults. When it also says how many arguments were
     // really passed, forward only those, so the callee applies its defaults and counts right.
     let actual_count = if crate::func_args::sig_collects_optional_arg_count(caller) {
@@ -144,7 +157,7 @@ pub(super) fn lower_method_adapter(
                     right: Box::new(Expr::new(ExprKind::Not(Box::new(named)), span)),
                 }, span);
             }
-            branches.push((condition, adapter_return_body(caller, supplied_call, span)));
+            branches.push((condition, adapter_return_body(caller, supplied_call, mismatch, span)));
             if forwards_collector || !counts_source_variadic { continue; }
             // The branch above took an empty collector, so this one holds names.
             let Some(defaults) = &override_defaults else { continue; };
@@ -154,7 +167,7 @@ pub(super) fn lower_method_adapter(
             let (ExprKind::MethodCall { args: forwarded, .. } | ExprKind::StaticMethodCall { args: forwarded, .. }) =
                 &mut named_call.kind else { unreachable!() };
             forwarded.splice(supplied..regular, omitted);
-            branches.push((equals(count.clone(), supplied), adapter_return_body(caller, named_call, span)));
+            branches.push((equals(count.clone(), supplied), adapter_return_body(caller, named_call, mismatch, span)));
         }
         let (condition, then_body) = branches.remove(0);
         body = vec![Stmt::new(StmtKind::If {
@@ -246,9 +259,33 @@ fn override_sig<'a>(
     if is_static { &class.static_methods } else { &class.methods }.get(method)
 }
 
+/// Returns true when the override's result has no representation in the caller's return type:
+/// one is a container and the other a plain scalar.
+///
+/// Ordinary override checks reject such a pair, so only a tentative builtin return type
+/// replaced under `#[ReturnTypeWillChange]` reaches it.
+fn result_has_no_conversion(caller: &FunctionSig, physical: &FunctionSig) -> bool {
+    let is_array = |ty: &PhpType| matches!(ty, PhpType::Array(_) | PhpType::AssocArray { .. });
+    let is_scalar = |ty: &PhpType| {
+        matches!(ty, PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str | PhpType::Void)
+    };
+    let expected = caller.return_type.codegen_repr();
+    let returned = physical.return_type.codegen_repr();
+    (is_array(&expected) && is_scalar(&returned))
+        || (is_scalar(&expected) && expected != PhpType::Void && is_array(&returned))
+}
+
 /// Returns one concrete call through the adapter's existing value or managed-reference contract.
-fn adapter_return_body(caller: &FunctionSig, call: Expr, span: Span) -> Vec<Stmt> {
-    if matches!(caller.return_type, PhpType::Void | PhpType::Never) {
+fn adapter_return_body(
+    caller: &FunctionSig, call: Expr, mismatch: Option<&str>, span: Span,
+) -> Vec<Stmt> {
+    if let Some(message) = mismatch {
+        let error = Expr::new(ExprKind::NewObject {
+            class_name: crate::names::Name::unqualified("TypeError"),
+            args: vec![Expr::string_lit(message.to_string())],
+        }, span);
+        vec![Stmt::new(StmtKind::ExprStmt(call), span), Stmt::new(StmtKind::Throw(error), span)]
+    } else if matches!(caller.return_type, PhpType::Void | PhpType::Never) {
         vec![Stmt::new(StmtKind::ExprStmt(call), span), Stmt::new(StmtKind::Return(None), span)]
     } else if caller.by_ref_return {
         let result = crate::names::generated_local_name("__elephc_interface_result");

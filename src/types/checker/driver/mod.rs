@@ -169,7 +169,14 @@ fn check_types_pass(
     // inspect does not count.
     checker.callbacks_reach_from_unseen_code = reach_usage.hazards.unseen_callers
         || (reach_usage.hazards.reflection_callable_class
-            && reach_usage.hazards.reflection_invoke_name);
+            && reach_usage.hazards.reflection_invoke_name
+            && crate::reflection_prelude::program_invokes_through_reflection(program));
+    // A callable, method or class only named at run time is entered through the descriptor
+    // invoker, which collects a variadic tail into the same boxed container as `eval()` does.
+    let runtime_names = reach_usage.hazards.dynamic_function
+        || reach_usage.hazards.dynamic_method
+        || reach_usage.hazards.dynamic_class;
+    checker.eval_native_callables_reachable = reach_usage.hazards.enumerates_functions;
     checker.indirect_function_names = reach_usage.indirect_functions;
     let mut errors = Vec::new();
 
@@ -662,6 +669,10 @@ fn check_types_pass(
         if let Err(error) = checker.promote_eval_native_variadic_containers() {
             errors.extend(error.flatten());
         }
+    } else if runtime_names {
+        if let Err(error) = checker.promote_runtime_named_variadic_containers() {
+            errors.extend(error.flatten());
+        }
     }
     // After every function has a signature and every direct call has been seen, so the pass can
     // tell a function the program only ever reaches dynamically from one a call site taught real
@@ -672,7 +683,7 @@ fn check_types_pass(
     // into method-checkable units here — their signatures already live in `checker.classes`.
     let mut methods_to_check = flattened_classes.clone();
     methods_to_check.extend(flatten_enum_methods(program, &flattened_enums));
-    checker.type_check_methods_until_stable(&methods_to_check, &mut errors)?;
+    checker.check_methods_and_refresh_callers(&methods_to_check, &mut errors)?;
     patch_builtin_spl_storage_signatures(&mut checker);
     apply_implicit_stringable_interfaces(&mut checker.classes);
     let failed_body_errors = checker.recheck_failed_function_bodies(&initial_top_level_errors);

@@ -67,6 +67,7 @@
 //!   around its internal calls, matching the rest of the var_dump walkers; the
 //!   leaf helpers (`__rt_vd_seen_*`, `__rt_vd_obj_desc`, `__rt_vd_obj_count`)
 //!   make no calls at all and touch caller-saved scratch only.
+//! - A reference property whose cell has no other owner left renders without `&`, as in PHP.
 //! - A reference property's count for `debug_zval_dump()` comes from `__rt_vd_owner_count`:
 //!   a constructor-promoted by-reference property can hold a borrowed address with no heap
 //!   header, which reports `BORROWED_REFERENCE_COUNT` instead.
@@ -437,6 +438,59 @@ fn emit_vd_obj_count_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("ret");                                                 // return to caller
 }
 
+/// Chooses the prefix of the header of a lazy object, which the object's frame slot names.
+fn emit_lazy_prefix(emitter: &mut Emitter) {
+    use crate::codegen_support::runtime::objects::lazy::emit_dump_prefix;
+    if !emitter.lazy_objects {
+        return;
+    }
+    if emitter.target.arch == Arch::AArch64 {
+        emitter.instruction("ldr x9, [sp, #0]");                                // reload the object pointer
+        emit_dump_prefix(emitter, "x9", "x1", "x2");
+    } else {
+        emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                     // reload the object pointer
+        emit_dump_prefix(emitter, "r9", "rsi", "rdx");
+    }
+}
+
+/// Skips a row PHP does not list: one without a value whose property has no type, as `unset()`
+/// and laziness leave it, and every own row of an initialized proxy.
+///
+/// On entry and exit the row pointer is in `x11` or `r11` and the slot address in `x13` or `r10`.
+fn emit_lazy_row_filter(emitter: &mut Emitter, next: &str) {
+    use crate::codegen_support::runtime::objects::lazy::emit_branch_if_delegating;
+    if !emitter.lazy_objects {
+        return;
+    }
+    if emitter.target.arch == Arch::AArch64 {
+        emitter.instruction("ldr x9, [sp, #0]");                                // reload the object pointer
+        emit_branch_if_delegating(emitter, "x9", "x12", next);
+        emitter.instruction("ldr x9, [x11, #40]");                              // load the declared type-name length
+        emitter.instruction("cbnz x9, __rt_vd_obj_listed");                     // a typed property is always listed
+        emitter.instruction("ldr x0, [x11, #24]");                              // load the logical tag and native storage flags
+        crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "x13", "x0", "x14", "__rt_vd_obj_unset");
+        emit_uninit_sentinel_aarch64(emitter, "x15");                           // materialize the uninitialized-property marker
+        emitter.instruction("cmp x14, x15");                                    // does the untyped property hold a value?
+        emitter.instruction(&format!("b.eq {next}"));                           // no: PHP does not list it
+        emitter.label("__rt_vd_obj_listed");
+        emitter.instruction("ldr x11, [sp, #32]");                              // restore the row pointer
+        emitter.instruction("ldr x13, [sp, #40]");                              // restore the slot pointer
+    } else {
+        emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                     // reload the object pointer
+        emit_branch_if_delegating(emitter, "r9", "rcx", next);
+        emitter.instruction("cmp QWORD PTR [r11 + 40], 0");                     // does the property declare a type?
+        emitter.instruction("jne __rt_vd_obj_listed_x86");                      // a typed property is always listed
+        emitter.instruction("mov rcx, QWORD PTR [r11 + 24]");                   // load the logical tag and native storage flags
+        crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "r10", "rcx", "rax", "__rt_vd_obj_unset");
+        emitter.instruction("movabs r11, 0x7ffffffffffffffd");                  // materialize the uninitialized-property marker
+        emitter.instruction("cmp rax, r11");                                    // does the untyped property hold a value?
+        emitter.instruction(&format!("je {next}"));                             // no: PHP does not list it
+        emitter.label("__rt_vd_obj_listed_x86");
+        emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                   // restore the row pointer
+        emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                   // restore the slot pointer
+    }
+}
+
 /// `__rt_var_dump_open_object`: emit `<indent>object(NAME) (COUNT) {\n`.
 ///
 /// The class name comes from the shared `_class_name_entries` `(ptr, len)` table
@@ -481,6 +535,7 @@ pub fn emit_var_dump_open_object(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_vd_pad");                                      // indent the object header line
     abi::emit_symbol_address(emitter, "x1", "_vd_object_prefix");               // load the `object(` prefix
     emitter.instruction("mov x2, #7");                                          // len("object(") = 7
+    emit_lazy_prefix(emitter);
     emitter.instruction("bl __rt_vd_write");                                    // write `object(`
 
     // -- class name from the shared class-id → (name ptr, name len) table --
@@ -533,6 +588,7 @@ pub fn emit_var_dump_open_object(emitter: &mut Emitter) {
     abi::emit_local_symbol_address(emitter, "x1", "_incomplete_class_name");    // __PHP_Incomplete_Class
     emitter.instruction("mov x2, #22");                                         // byte length of __PHP_Incomplete_Class
     emitter.label("__rt_vd_open_obj_name");
+    crate::codegen_support::runtime::objects::emit_cut_class_name_at_nul(emitter, "__rt_vd_open_obj_name");
     emitter.instruction("bl __rt_vd_write");                                    // write the class name
 
     abi::emit_symbol_address(emitter, "x1", "_vd_object_mid");                  // load the `)#` handle separator
@@ -593,6 +649,7 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_vd_pad");                                    // indent the object header line
     abi::emit_symbol_address(emitter, "rsi", "_vd_object_prefix");              // load the `object(` prefix
     emitter.instruction("mov edx, 7");                                          // len("object(") = 7
+    emit_lazy_prefix(emitter);
     emitter.instruction("call __rt_vd_write");                                  // write `object(`
 
     emitter.instruction("mov r9, QWORD PTR [rbp - 8]");                         // reload the object pointer
@@ -647,6 +704,7 @@ fn emit_var_dump_open_object_linux_x86_64(emitter: &mut Emitter) {
     abi::emit_local_symbol_address(emitter, "rsi", "_incomplete_class_name");   // __PHP_Incomplete_Class
     emitter.instruction("mov edx, 22");                                         // byte length of __PHP_Incomplete_Class
     emitter.label("__rt_vd_open_obj_name_x86");
+    crate::codegen_support::runtime::objects::emit_cut_class_name_at_nul(emitter, "__rt_vd_open_obj_name");
     emitter.instruction("call __rt_vd_write");                                  // write the class name
 
     abi::emit_symbol_address(emitter, "rsi", "_vd_object_mid");                 // load the `)#` handle separator
@@ -918,6 +976,8 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("add x13, x14, x13");                                   // resolve the absolute property slot address
     emitter.instruction("str x13, [sp, #40]");                                  // save the slot pointer across the calls
 
+    emit_lazy_row_filter(emitter, "__rt_vd_obj_next");
+
     // -- emit `<indent>[KEY]=>\n` --
     emitter.instruction("ldr x1, [x11]");                                       // load the pre-rendered key pointer
     emitter.instruction("ldr x2, [x11, #8]");                                   // load the pre-rendered key length
@@ -949,10 +1009,14 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_vd_zval");
     emitter.instruction("ldr x9, [x9]");                                        // load the debug_zval_dump() mode word
     emitter.instruction("cbnz x9, __rt_vd_obj_zval_ref");                       // debug_zval_dump() wraps the value instead
+    emitter.instruction("ldr x0, [x13]");                                       // the slot holds a reference cell, or a borrowed constructor address
+    emitter.instruction("bl __rt_vd_owner_count");                              // x0 = the cell's owner count, 0 for borrowed storage
+    emitter.instruction("cmp x0, #1");                                          // is the property the only member of its reference set left?
+    emitter.instruction("b.eq __rt_vd_obj_ref_ready");                          // PHP shows such a property as a plain value
     crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_vd_ref_prefix");
     emitter.instruction("mov x10, #1");                                         // request the `&` prefix on the next pad
     emitter.instruction("str x10, [x9]");                                       // publish the one-shot prefix request
-    emitter.instruction("b __rt_vd_obj_no_ref_pending");                        // the slot resolves below
+    emitter.instruction("b __rt_vd_obj_ref_ready");                             // the slot resolves below
     emitter.label("__rt_vd_obj_zval_ref");
     emitter.instruction("ldr x0, [x13]");                                       // the slot holds a reference cell, or a borrowed constructor address
     emitter.instruction("bl __rt_vd_owner_count");                              // x0 = the cell's owner count, 0 for borrowed storage
@@ -961,6 +1025,7 @@ pub fn emit_var_dump_object(emitter: &mut Emitter) {
     emitter.instruction("csel x9, x9, x0, eq");                                 // keep the cell's own count when it has one
     crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_vd_zref");
     emitter.instruction("str x9, [x10]");                                       // request `reference refcount(N) {` around the value
+    emitter.label("__rt_vd_obj_ref_ready");
     emitter.instruction("ldr x11, [sp, #32]");                                  // reload the descriptor row pointer
     emitter.instruction("ldr x13, [sp, #40]");                                  // reload the property slot pointer
     emitter.instruction("ldr x0, [x11, #24]");                                  // reload the property value tag
@@ -1059,6 +1124,8 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add r10, QWORD PTR [rbp - 8]");                        // resolve the absolute property slot address
     emitter.instruction("mov QWORD PTR [rbp - 48], r10");                       // save the slot pointer across the calls
 
+    emit_lazy_row_filter(emitter, "__rt_vd_obj_next_x86");
+
     emitter.instruction("mov rdi, QWORD PTR [r11]");                            // load the pre-rendered key pointer
     emitter.instruction("mov rsi, QWORD PTR [r11 + 8]");                        // load the pre-rendered key length
     emitter.instruction("call __rt_var_dump_emit_object_key");                  // emit `<indent>[KEY]=>\n`
@@ -1087,9 +1154,13 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_vd_zval");
     emitter.instruction("cmp QWORD PTR [r9], 0");                               // is debug_zval_dump() rendering?
     emitter.instruction("jne __rt_vd_obj_zval_ref_x86");                        // debug_zval_dump() wraps the value instead
+    emitter.instruction("mov rdi, QWORD PTR [r10]");                            // the slot holds a reference cell, or a borrowed constructor address
+    emitter.instruction("call __rt_vd_owner_count");                            // rax = the cell's owner count, 0 for borrowed storage
+    emitter.instruction("cmp rax, 1");                                          // is the property the only member of its reference set left?
+    emitter.instruction("je __rt_vd_obj_ref_ready_x86");                        // PHP shows such a property as a plain value
     crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_vd_ref_prefix");
     emitter.instruction("mov QWORD PTR [r9], 1");                               // publish the one-shot prefix request
-    emitter.instruction("jmp __rt_vd_obj_no_ref_pending_x86");                  // the slot resolves below
+    emitter.instruction("jmp __rt_vd_obj_ref_ready_x86");                       // the slot resolves below
     emitter.label("__rt_vd_obj_zval_ref_x86");
     emitter.instruction("mov rdi, QWORD PTR [r10]");                            // the slot holds a reference cell, or a borrowed constructor address
     emitter.instruction("call __rt_vd_owner_count");                            // rax = the cell's owner count, 0 for borrowed storage
@@ -1098,6 +1169,7 @@ fn emit_var_dump_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("cmovz rax, r9");                                       // keep the cell's own count when it has one
     crate::codegen_support::abi::emit_symbol_address(emitter, "r8", "_vd_zref");
     emitter.instruction("mov QWORD PTR [r8], rax");                             // request `reference refcount(N) {` around the value
+    emitter.label("__rt_vd_obj_ref_ready_x86");
     emitter.instruction("mov r11, QWORD PTR [rbp - 40]");                       // reload the descriptor row pointer
     emitter.instruction("mov r10, QWORD PTR [rbp - 48]");                       // reload the property slot pointer
     emitter.instruction("mov rdi, QWORD PTR [r11 + 24]");                       // reload the property value tag

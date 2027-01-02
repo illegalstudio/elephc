@@ -473,6 +473,34 @@ fn test_hash_slice_is_emitted_for_every_supported_target() {
     }
 }
 
+/// `__rt_hash_splice` is emitted for every supported target, cuts the source with the slice helper
+/// and joins what stays with the merge helper, so both follow the key rules of those two.
+#[test]
+fn test_hash_splice_is_emitted_for_every_supported_target() {
+    let targets = [
+        Target::new(Platform::MacOS, Arch::AArch64),
+        Target::new_apple(Arch::AArch64, AppleVariant::IOS),
+        Target::new_apple(Arch::AArch64, AppleVariant::IOSSimulator),
+        Target::new(Platform::Linux, Arch::AArch64),
+        Target::new(Platform::Linux, Arch::X86_64),
+    ];
+    for target in targets {
+        let mut emitter = Emitter::new(target);
+        emit_runtime(&mut emitter, RuntimeFeatures::all());
+        let asm = emitter.output();
+        let start = asm
+            .find(".globl __rt_hash_splice\n")
+            .unwrap_or_else(|| panic!("{}: no __rt_hash_splice body", target.as_str()));
+        let rest = &asm[start + ".globl __rt_hash_splice\n".len()..];
+        let body = rest.find(".globl ").map_or(rest, |end| &rest[..end]);
+        for (callee, calls) in
+            [("__rt_hash_slice", 3), ("__rt_array_merge_boxed", 2), ("__rt_decref_hash", 3)]
+        {
+            assert_eq!(body.matches(callee).count(), calls, "{}: {callee}", target.as_str());
+        }
+    }
+}
+
 
 /// `__rt_array_slice_str` is emitted for EVERY supported target, with the 16-byte slot the
 /// string layout needs.

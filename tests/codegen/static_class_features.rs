@@ -239,3 +239,22 @@ echo $t->tag(), "\n";
         )
     );
 }
+
+/// A static local initialized with `[]` keeps what earlier calls stored, whatever the types of
+/// the keys and values: the empty initializer decides neither.
+#[test]
+fn test_static_local_empty_array_memoizes_across_calls() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+function memo(string $key): mixed {
+    static $cache = [];
+    if (array_key_exists($key, $cache)) { return $cache[$key]; }
+    echo "miss $key\n";
+    $cache[$key] = $key === 'null' ? null : [$key, strlen($key)];
+    return $cache[$key];
+}
+memo('a' . $argc); memo('null');
+var_dump(memo('a1')[1], memo('null'));
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "miss a1\nmiss null\nint(2)\nNULL\n");
+}

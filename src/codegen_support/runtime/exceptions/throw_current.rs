@@ -112,6 +112,9 @@ pub fn emit_throw_current_for(emitter: &mut Emitter, web: bool) {
     }
     emitter.instruction("cbz x19, __rt_throw_current_uncaught");                // fall back to a fatal uncaught-exception path when no handler exists
     emitter.instruction("bl __rt_pcntl_abort_dispatch");                        // restore PCNTL mask/guard state before a handler exception longjmps
+    emitter.instruction("mov x0, sp");                                          // the frames from this one
+    emitter.instruction("mov x1, x19");                                         // up to the handler are left
+    emitter.instruction("bl __rt_magic_guard_drop");                            // so are the magic methods they were running
     emitter.instruction("ldr x0, [x19, #8]");                                   // x0 = activation record that should survive this catch
     emitter.instruction("bl __rt_exception_cleanup_frames");                    // run cleanup callbacks for every unwound activation frame
     abi::emit_store_reg_to_symbol(emitter, "xzr", "_concat_off", 0);
@@ -159,6 +162,9 @@ fn emit_throw_current_linux_x86_64(emitter: &mut Emitter, web: bool) {
     emitter.instruction("test r12, r12");                                       // is there an active exception handler to receive this throw?
     emitter.instruction("jz __rt_throw_current_uncaught");                      // fall back to a fatal uncaught-exception path when no handler exists
     emitter.instruction("call __rt_pcntl_abort_dispatch");                      // restore PCNTL mask/guard state before a handler exception longjmps
+    emitter.instruction("mov rdi, rsp");                                        // the frames from this one
+    emitter.instruction("mov rsi, r12");                                        // up to the handler are left
+    emitter.instruction("call __rt_magic_guard_drop");                          // so are the magic methods they were running
     emitter.instruction("mov rdi, QWORD PTR [r12 + 8]");                        // rdi = activation record that should survive this catch
     emitter.instruction("call __rt_exception_cleanup_frames");                  // run cleanup callbacks for every unwound activation frame
     abi::emit_store_zero_to_symbol(emitter, "_concat_off", 0);

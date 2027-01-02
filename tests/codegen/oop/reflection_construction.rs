@@ -112,3 +112,42 @@ echo "compiled\n";
 "#);
     assert_eq!(out, "compiled\n");
 }
+
+/// A class whose `get_constructor` handler refuses it throws that `Error`; one positional argument,
+/// or any element given to `newInstanceArgs()`, makes it the previous of a `ReflectionException`.
+#[test]
+fn test_reflection_new_instance_chains_the_refusal_of_unconstructible_classes() {
+    let out = compile_and_run(r#"<?php
+foreach (['Closure', 'Generator', 'Directory'] as $name) {
+    $class = new ReflectionClass($name);
+    $calls = [
+        fn() => $class->newInstance(),
+        fn() => $class->newInstance(named: 1),
+        fn() => $class->newInstance(1, named: 1),
+        fn() => $class->newInstanceArgs(['named' => 1]),
+    ];
+    foreach ($calls as $call) {
+        try {
+            $call();
+        } catch (Throwable $e) {
+            echo get_class($e), ": ", $e->getMessage(), " <- ", $e->getPrevious()?->getMessage() ?? "none", "\n";
+        }
+    }
+}
+echo get_class((new ReflectionClass('Directory'))->newInstanceWithoutConstructor()), "\n";
+"#);
+    assert_eq!(out, r#"Error: Instantiation of class Closure is not allowed <- none
+Error: Instantiation of class Closure is not allowed <- none
+ReflectionException: Class Closure does not have a constructor, so you cannot pass any constructor arguments <- Instantiation of class Closure is not allowed
+ReflectionException: Class Closure does not have a constructor, so you cannot pass any constructor arguments <- Instantiation of class Closure is not allowed
+Error: The "Generator" class is reserved for internal use and cannot be manually instantiated <- none
+Error: The "Generator" class is reserved for internal use and cannot be manually instantiated <- none
+ReflectionException: Class Generator does not have a constructor, so you cannot pass any constructor arguments <- The "Generator" class is reserved for internal use and cannot be manually instantiated
+ReflectionException: Class Generator does not have a constructor, so you cannot pass any constructor arguments <- The "Generator" class is reserved for internal use and cannot be manually instantiated
+Error: Cannot directly construct Directory, use dir() instead <- none
+Error: Cannot directly construct Directory, use dir() instead <- none
+ReflectionException: Class Directory does not have a constructor, so you cannot pass any constructor arguments <- Cannot directly construct Directory, use dir() instead
+ReflectionException: Class Directory does not have a constructor, so you cannot pass any constructor arguments <- Cannot directly construct Directory, use dir() instead
+Directory
+"#);
+}

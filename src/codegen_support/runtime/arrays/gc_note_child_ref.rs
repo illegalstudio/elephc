@@ -68,7 +68,7 @@ pub fn emit_gc_note_child_ref(emitter: &mut Emitter) {
     emitter.instruction("b.eq __rt_gc_note_child_ref_record");                  // select callable traversal or ownership dispatch
     emitter.instruction(&format!("cmp x13, #{REFERENCE_CELL_HEAP_KIND}"));      // owned reference cells participate in incoming-edge accounting
     emitter.instruction("b.eq __rt_gc_note_child_ref_record");                  // count the cell owner rather than shortcutting its payload
-    emitter.instruction("cmp x13, #5");                                         // include boxed Mixed nodes as well as arrays, hashes, and objects
+    emitter.instruction("cmp x13, #6");                                         // arrays, hashes, objects, Mixed cells and native Throwables
     emitter.instruction("b.hi __rt_gc_note_child_ref_done");                    // ignore unknown/raw heap kinds
 
     // -- bump the transient incoming-edge counter stored in the high 32 bits of the kind word --
@@ -125,7 +125,7 @@ fn emit_gc_note_child_ref_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("je __rt_gc_note_child_ref_record");                    // select callable traversal or ownership dispatch
     emitter.instruction(&format!("cmp r11d, {REFERENCE_CELL_HEAP_KIND}"));      // independently owned reference cells are graph nodes
     emitter.instruction("je __rt_gc_note_child_ref_record");                    // record the edge to the cell rather than its payload
-    emitter.instruction("cmp r11d, 5");                                         // arrays, hashes, objects, and Mixed cells are supported
+    emitter.instruction("cmp r11d, 6");                                         // kinds up to native Throwables are supported
     emitter.instruction("ja __rt_gc_note_child_ref_done");                      // ignore resources and other non-graph kinds
 
     // -- saturate instead of allowing a count to carry into the heap marker --
