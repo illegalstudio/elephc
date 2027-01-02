@@ -291,6 +291,25 @@ fn test_error_disk_total_space_wrong_args() {
     );
 }
 
+/// Verifies that the path builtins refuse an array at a path, by position and by name, before a
+/// `$context` that cannot bind either.
+#[test]
+fn test_error_path_builtins_array_path() {
+    for (call, function, position, parameter) in [
+        ("copy($a, 'b')", "copy", 1, "from"),
+        ("copy('a', $a, 'x')", "copy", 2, "to"),
+        ("mkdir($a)", "mkdir", 1, "directory"),
+        ("rename('a', to: $a)", "rename", 2, "to"),
+        ("rmdir($a)", "rmdir", 1, "directory"),
+        ("unlink($a)", "unlink", 1, "filename"),
+    ] {
+        expect_error(
+            &format!("<?php function f(array $a): void {{ {call}; }}"),
+            &format!("{function}(): Argument #{position} (${parameter}) must be of type string, array given"),
+        );
+    }
+}
+
 /// Verifies that the path builtins refuse a `$context` whose static type cannot bind.
 #[test]
 fn test_error_path_builtins_context_type() {

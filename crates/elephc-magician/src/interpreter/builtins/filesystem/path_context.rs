@@ -8,7 +8,8 @@
 //! Key details:
 //! - php-src refuses a value that is no resource while it parses the arguments. A resource of
 //!   another kind raises its `TypeError` inside the operation, which goes on without a context:
-//!   `unlink($file, STDIN)` deletes the file, then throws.
+//!   `unlink($file, STDIN)` deletes the file, then throws. Only a user stream wrapper is not
+//!   called then.
 //! - A resource compiled code created is in none of this interpreter's tables, so it is taken on
 //!   trust. An accepted context is not used: user wrappers do not see one yet.
 
@@ -51,7 +52,8 @@ pub(in crate::interpreter) fn eval_context_refusal(
 }
 
 /// Runs `operation` over the arguments before the `$context` at `position`, and raises the two
-/// refusals of that context where php does: one before the operation, the other after it.
+/// refusals of that context where php does: one before the operation, the other after it, or
+/// before the method of a user stream wrapper.
 pub(in crate::interpreter) fn eval_with_path_context<V: RuntimeValueOps>(
     name: &str,
     position: usize,
@@ -66,6 +68,12 @@ pub(in crate::interpreter) fn eval_with_path_context<V: RuntimeValueOps>(
     };
     if let Some(ContextRefusal::Type(message)) = &refusal {
         return eval_throw_type_error(message, context, values);
+    }
+    if let Some(ContextRefusal::Kind(message)) = &refusal {
+        let path = eval_path_string(evaluated_args[0], values)?;
+        if context.stream_resources().user_stream_wrapper_class_for_path(&path).is_some() {
+            return eval_throw_type_error(message, context, values);
+        }
     }
     let operands = evaluated_args.len().min(position - 1);
     let result = operation(&evaluated_args[..operands], context, values)?;

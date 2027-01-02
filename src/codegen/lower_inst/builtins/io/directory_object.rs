@@ -52,7 +52,8 @@ impl ContextParam {
 ///
 /// php-src refuses a value that is no resource while it parses the arguments, before the
 /// operation. A resource of another kind raises its `TypeError` inside the operation, which goes
-/// on without a context: `unlink($file, STDIN)` deletes the file, then throws.
+/// on without a context: `unlink($file, STDIN)` deletes the file, then throws. Only a user stream
+/// wrapper is not called then.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ContextCheck {
     /// Both, before the operation.
@@ -77,6 +78,20 @@ pub(super) fn check_context_type(
     check_runtime_context(ctx, context, param, ContextCheck::Type)
 }
 
+/// Refuses the `$context` of `inst`, when it has one, that is a resource of another kind than a
+/// stream context. php creates no user stream wrapper after that refusal, so the wrapper routes
+/// run this before they call the wrapper's method. It clobbers the caller-saved registers.
+pub(super) fn check_context_kind(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    param: &ContextParam,
+) -> Result<()> {
+    match inst.operands.get(param.position - 1).copied() {
+        Some(context) => check_runtime_context(ctx, context, param, ContextCheck::Kind),
+        None => Ok(()),
+    }
+}
+
 /// Stores the integer result of an operation that ran, after refusing a `$context` that is a
 /// resource of another kind than a stream context.
 pub(super) fn store_result_with_context(
@@ -84,10 +99,10 @@ pub(super) fn store_result_with_context(
     inst: &Instruction,
     param: &ContextParam,
 ) -> Result<()> {
-    if let Some(context) = inst.operands.get(param.position - 1).copied() {
+    if inst.operands.len() >= param.position {
         let result = abi::int_result_reg(ctx.emitter);
         abi::emit_push_reg(ctx.emitter, result);
-        check_runtime_context(ctx, context, param, ContextCheck::Kind)?;
+        check_context_kind(ctx, inst, param)?;
         abi::emit_pop_reg(ctx.emitter, result);
     }
     store_if_result(ctx, inst)

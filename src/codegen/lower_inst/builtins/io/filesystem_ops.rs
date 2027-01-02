@@ -33,9 +33,9 @@ pub(crate) fn lower_unlink(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     }
     load_string_to_result(ctx, path, "unlink")?;
     if can_be_phar {
-        emit_unlink_maybe_phar_dispatch(ctx);
+        emit_unlink_maybe_phar_dispatch(ctx, inst, &context)?;
     } else {
-        emit_single_path_wrapper_dispatch(ctx, "__rt_unlink", STREAM_WRAPPER_UNLINK_SLOT);
+        emit_single_path_wrapper_dispatch(ctx, inst, &context, "__rt_unlink", STREAM_WRAPPER_UNLINK_SLOT)?;
     }
     directory_object::store_result_with_context(ctx, inst, &context)
 }
@@ -51,7 +51,7 @@ pub(crate) fn lower_rmdir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
     let context = directory_object::ContextParam { function: "rmdir", position: 2 };
     directory_object::check_context_type(ctx, inst, &context)?;
     load_string_to_result(ctx, expect_operand(inst, 0)?, "rmdir")?;
-    emit_single_path_wrapper_dispatch(ctx, "__rt_rmdir", STREAM_WRAPPER_RMDIR_SLOT);
+    emit_single_path_wrapper_dispatch(ctx, inst, &context, "__rt_rmdir", STREAM_WRAPPER_RMDIR_SLOT)?;
     directory_object::store_result_with_context(ctx, inst, &context)
 }
 

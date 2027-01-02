@@ -1083,7 +1083,7 @@ wrappers are documented in [Streams](streams.md).
 | `tempnam()` | `tempnam($dir, $prefix): string` | Create a temporary file and return its absolute, resolved path. If creation in the supplied directory fails, emit a notice and retry in the system temporary directory. |
 | `sys_get_temp_dir()` | `sys_get_temp_dir(): string` | System temp directory |
 
-The `$context` of `copy()`, `dir()`, `mkdir()`, `rename()`, `rmdir()`, `scandir()` and `unlink()` is checked as in PHP: a value that is neither a resource nor `null` throws a `TypeError`, and so does a resource that is not a stream context. In the second case `copy()`, `mkdir()`, `rename()`, `rmdir()` and `unlink()` have already run when the error is thrown, as in PHP. An accepted context is not used: a user stream wrapper does not see it in its `context` property.
+The `$context` of `copy()`, `dir()`, `mkdir()`, `rename()`, `rmdir()`, `scandir()` and `unlink()` is checked as in PHP: a value that is neither a resource nor `null` throws a `TypeError`, and so does a resource that is not a stream context. In the second case `copy()`, `mkdir()`, `rename()`, `rmdir()` and `unlink()` have already run when the error is thrown, as in PHP, except that a user stream wrapper is not called. An accepted context is not used: a user stream wrapper does not see it in its `context` property.
 
 `dir()` reads a directory through an object:
 

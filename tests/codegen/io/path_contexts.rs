@@ -8,7 +8,7 @@
 //! Key details:
 //! - Every expectation is the output of PHP 8.5.10.
 //! - A value that is no resource is refused before the operation. A resource of another kind is
-//!   refused after it, so the file is gone although the call threw.
+//!   refused after it, so the file is gone although the call threw. A user wrapper is not called.
 
 use super::*;
 
@@ -133,4 +133,48 @@ var_dump(rmdir("logged://a", $context));
         "unlink logged://a\nbool(true)\nrename logged://a logged://b\nbool(true)\n\
 mkdir logged://a 448 9\nbool(true)\nrmdir logged://a\nbool(false)\n"
     );
+}
+
+/// A resource that is no stream context, passed for a path of a user stream wrapper.
+const REFUSED_WRAPPER: &str = r###"class Refused {
+    public $context;
+    public function unlink(string $path): bool { echo "called\n"; return true; }
+    public function rename(string $from, string $to): bool { echo "called\n"; return true; }
+    public function mkdir(string $path, int $mode, int $options): bool { echo "called\n"; return true; }
+    public function rmdir(string $path, int $options): bool { echo "called\n"; return true; }
+}
+stream_wrapper_register("refused", "Refused");
+touch("plain");
+$file = fopen("plain", "r");
+function refused(callable $call): void { try { var_dump($call()); } catch (Error $e) { echo $e->getMessage(), "\n"; } }
+refused(function () use ($file) { return unlink("refused://a", $file); });
+refused(function () use ($file) { return rename("refused://a", "refused://b", $file); });
+refused(function () use ($file) { return mkdir("refused://a", 0700, true, $file); });
+refused(function () use ($file) { return rmdir("refused://a", $file); });
+refused(function () { return unlink("refused://a", null); });
+refused(function () { return mkdir("refused://a", context: null); });
+"###;
+
+/// What [`REFUSED_WRAPPER`] prints: the wrapper is called only without the refused resource.
+const REFUSED_WRAPPER_EXPECTED: &str = "unlink(): supplied resource is not a valid Stream-Context resource\n\
+rename(): supplied resource is not a valid Stream-Context resource\n\
+mkdir(): supplied resource is not a valid Stream-Context resource\n\
+rmdir(): supplied resource is not a valid Stream-Context resource\n\
+called\n\
+bool(true)\n\
+called\n\
+bool(true)\n";
+
+/// Verifies that a user wrapper is not called when its context is refused, unlike the native
+/// operations.
+#[test]
+fn test_path_builtins_context_refused_before_a_user_wrapper() {
+    assert_eq!(compile_and_run(&format!("<?php\n{REFUSED_WRAPPER}")), REFUSED_WRAPPER_EXPECTED);
+}
+
+/// Verifies the same inside `eval()`.
+#[test]
+fn test_path_builtins_context_refused_before_a_user_wrapper_inside_eval() {
+    let out = compile_and_run(&format!("<?php\neval(<<<'CODE'\n{REFUSED_WRAPPER}CODE);\n"));
+    assert_eq!(out, REFUSED_WRAPPER_EXPECTED);
 }
