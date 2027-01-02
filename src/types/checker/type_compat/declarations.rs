@@ -415,6 +415,14 @@ impl Checker {
                 ),
             ));
         }
+        // A program global already lives in a boxed `mixed` cell, whatever type this scope last
+        // saw it hold, so the parameter shares that cell.
+        if expected_ty.codegen_repr() == PhpType::Mixed
+            && matches!(&by_ref_storage_place(arg).kind, ExprKind::Variable(name)
+                if self.name_is_program_global(name))
+        {
+            return Ok(());
+        }
         if requires_by_ref_boxed_storage(expected_ty)
             && !supports_by_ref_boxed_storage(&storage_ty)
         {

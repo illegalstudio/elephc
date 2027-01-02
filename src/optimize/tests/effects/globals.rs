@@ -55,6 +55,28 @@ fn test_global_declaring_function_writes_globals() {
     );
 }
 
+/// A body holding only `global $g;` is observable: the declaration creates the global, so a
+/// call to it must not be removed.
+#[test]
+fn test_bare_global_declaration_is_observable() {
+    let program = vec![function_decl(
+        "f",
+        vec![Stmt::new(
+            StmtKind::Global {
+                vars: vec!["g".to_string()],
+            },
+            Span::dummy(),
+        )],
+    )];
+
+    let (function_effects, _, _) = compute_program_callable_effects(&program);
+
+    assert!(
+        function_effects.get("f").unwrap().has_side_effects,
+        "a bare `global` declaration creates the global and must stay observable"
+    );
+}
+
 /// The flag propagates transitively: a wrapper calling a global-writing
 /// function is itself flagged.
 #[test]

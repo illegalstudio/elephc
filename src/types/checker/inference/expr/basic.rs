@@ -91,7 +91,10 @@ impl Checker {
                 self.infer_type(inner, env)?;
                 Ok(PhpType::Int)
             }
-            ExprKind::PreIncrement(name) | ExprKind::PreDecrement(name) => match env.get(name) {
+            ExprKind::PreIncrement(name) | ExprKind::PreDecrement(name) => match self
+                .binding_or_program_global(name, env)
+                .as_ref()
+            {
                 Some(ty) if crate::types::object_operators::binary_plan_with_classes(
                     &crate::parser::ast::BinOp::Add, ty, &PhpType::Int, &self.classes,
                 ).is_some() => {
@@ -142,7 +145,10 @@ impl Checker {
                     &format!("Undefined variable: ${}", name),
                 )),
             },
-            ExprKind::PostIncrement(name) | ExprKind::PostDecrement(name) => match env.get(name) {
+            ExprKind::PostIncrement(name) | ExprKind::PostDecrement(name) => match self
+                .binding_or_program_global(name, env)
+                .as_ref()
+            {
                 Some(ty) if crate::types::object_operators::binary_plan_with_classes(
                     &crate::parser::ast::BinOp::Add, ty, &PhpType::Int, &self.classes,
                 ).is_some() => {

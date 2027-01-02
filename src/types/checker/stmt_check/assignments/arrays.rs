@@ -59,6 +59,7 @@ pub(super) fn check_array_assign(
     // PHP auto-vivifies an undefined variable on `$a[$k] = ...`: the write creates an
     // array (associative for a string key, indexed for an integer key). Mirror that
     // instead of rejecting the target, exactly as the append form already does.
+    checker.bind_program_global_for_update(array, env);
     if !env.contains_key(array) {
         let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
         let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
@@ -564,6 +565,7 @@ pub(super) fn check_array_push(
     // PHP 8 auto-vivifies an undefined variable on `$a[] = ...`: the append creates an
     // empty array and stores the value. Mirror that here instead of rejecting the write;
     // the generic Mixed element keeps subsequent pushes of other types representable.
+    checker.bind_program_global_for_update(array, env);
     if !env.contains_key(array) {
         let _ = checker.infer_type_with_assignment_effects(value, env)?;
         env.insert(array.to_string(), PhpType::Array(Box::new(PhpType::Mixed)));

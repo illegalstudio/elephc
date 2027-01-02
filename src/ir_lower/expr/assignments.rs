@@ -146,7 +146,12 @@ fn lower_ordinary_assignment_expr(
     let value = bound_literal.as_ref().unwrap_or(value);
     if let Some(name) = assigned_name {
         crate::ir_lower::entry_locals::prepare_process_local_for_write(ctx, name);
-        if is_compound_assignment_self_read(value, name, expr.span) && !ctx.has_local_slot(name) {
+        // A program global another body created already holds the old value; see
+        // `top_level_global_may_be_unwritten` for the read that decides whether it exists.
+        if is_compound_assignment_self_read(value, name, expr.span)
+            && !ctx.has_local_slot(name)
+            && !ctx.top_level_global_may_be_unwritten(name)
+        {
             let null_value = ctx.builder.emit_const_null();
             let null_lowered = LoweredValue { value: null_value, ir_type: IrType::I64 };
             ctx.store_local(name, null_lowered, PhpType::Void, Some(expr.span));
@@ -836,6 +841,7 @@ pub(super) fn lower_inc_dec(
     expr: &Expr,
 ) -> LoweredValue {
     crate::ir_lower::entry_locals::prepare_process_local_for_write(ctx, name);
+    super::warn_if_top_level_global_unwritten(ctx, name, expr.span);
     let old = ctx.load_local(name, Some(expr.span));
     let existing_type = ctx.local_type(name);
     let op = if increment { BinOp::Add } else { BinOp::Sub };

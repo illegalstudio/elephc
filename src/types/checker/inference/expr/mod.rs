@@ -118,13 +118,14 @@ impl Checker {
     }
     /// Returns a variable type, allowing dynamic eval-created locals after an eval barrier.
     fn variable_type_or_eval_dynamic(
-        &self,
+        &mut self,
         name: &str,
         span: Span,
         env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
         env.get(name)
             .map(|ty| self.binding_read_type(name, ty, env))
+            .or_else(|| self.binding_or_program_global(name, env))
             .or_else(|| self.eval_barrier_active.then_some(PhpType::Mixed))
             .ok_or_else(|| CompileError::new(span, &format!("Undefined variable: ${}", name)))
     }

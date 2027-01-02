@@ -197,6 +197,12 @@ pub(super) fn lower_closure_with_context(
     let mut by_value_capture_views = Vec::with_capacity(captures.len());
     for capture in captures {
         let by_ref = capture_refs.iter().any(|name| name == capture);
+        // An explicit by-value `use ($x)` reads `$x` here and warns when it is undefined; an
+        // arrow function captures silently and a by-reference capture creates the variable.
+        if !by_ref && matches!(&expr.kind, ExprKind::Closure { is_arrow: false, .. }) {
+            super::warn_if_top_level_global_unwritten(ctx, capture, expr.span);
+        }
+        let mut global_alias = None;
         let (captured, php_type) = if capture == "this" && !ctx.local_slots.contains_key("this") {
             // Top-level closure: no enclosing `$this`. Start with a null receiver
             // that `Closure::bind` overwrites; `Mixed` so members dispatch at
@@ -216,6 +222,14 @@ pub(super) fn lower_closure_with_context(
                 ctx.box_value_as_mixed(enclosing, PhpType::Mixed, Some(expr.span)),
                 PhpType::Mixed,
             )
+        } else if let Some(alias) = by_ref
+            .then(|| ctx.stage_global_reference(capture, PhpType::Mixed, expr.span))
+            .flatten()
+        {
+            // The closure shares the global's own cell, which outlives every descriptor.
+            let captured = ctx.load_local(&alias, Some(expr.span));
+            global_alias = Some(alias);
+            (captured, PhpType::Mixed)
         } else {
             // A raw by-reference variadic holds its argument array, not a cell (see
             // `is_raw_reference_variadic`). Its slot is part of the ABI, so it cannot be widened
@@ -280,7 +294,7 @@ pub(super) fn lower_closure_with_context(
         let immediate = by_ref.then_some(Immediate::I64(1));
         ctx.emit_void(Op::ClosureCapture, vec![captured.value], immediate, Op::ClosureCapture.default_effects(), Some(expr.span));
         if by_ref {
-            ctx.mark_ref_bound_local(capture);
+            if global_alias.is_none() { ctx.mark_ref_bound_local(capture); }
             if ctx.value_is_owning_temporary(captured) { by_value_capture_views.push(captured); }
         } else {
             by_value_capture_views.push(captured);
@@ -290,7 +304,7 @@ pub(super) fn lower_closure_with_context(
             by_ref_local: by_ref.then(|| capture.clone()),
         });
         let physical_php_type = if by_ref {
-            ctx.local_reference_payload_type(capture)
+            ctx.local_reference_payload_type(global_alias.as_deref().unwrap_or(capture))
         } else {
             php_type.clone()
         };
@@ -446,7 +460,11 @@ pub(super) fn lower_closure_with_context(
     // A later store can widen a captured local to Mixed, making its narrower load an owned
     // unbox. Retire that view after the descriptor retains it. Ownership finalization prunes
     // borrowed-load releases, and explicit releases prevent ClosureNew from stealing a view.
+    // A global load lends the global's own cell, so releasing it would free the global.
     for view in by_value_capture_views {
+        if ctx.builder.value_defining_op(view.value) == Some(Op::LoadGlobal) {
+            continue;
+        }
         crate::ir_lower::ownership::release_if_owned(ctx, view, Some(expr.span));
     }
     if let Some(capture) = self_ref_callable_capture {
