@@ -547,6 +547,11 @@ pub(super) fn lower_static_callable_call(
                     return Some(call);
                 }
             }
+            if let Some(call) = super::str_replace_forms::lower_str_replace_forms(
+                ctx, &function_name, callback_args, expr,
+            ) {
+                return Some(call);
+            }
             if let Some(call) = lower_packed_builtin_call(
                 ctx, &function_name, sig.as_ref(), callback_args, expr,
             ) {

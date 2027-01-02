@@ -338,7 +338,7 @@ function position(): int {
 fn test_error_str_replace_wrong_args() {
     expect_error(
         "<?php str_replace(\"a\", \"b\");",
-        "str_replace() takes exactly 3 arguments",
+        "str_replace() takes 3 or 4 arguments",
     );
 }
 
@@ -878,22 +878,5 @@ fn test_error_mbstring_text_contracts() {
         ("<?php mb_strimwidth('a', 0, 1, []);", "mb_strimwidth() trim_marker argument must be string"),
     ] {
         expect_error(source, message);
-    }
-}
-
-/// Array-search forms must not reach the string-only backend without the literal rewrite.
-#[test]
-fn test_simplexml_followup_str_replace_rejects_unlowerable_array_search() {
-    for source in [
-        r#"<?php function replace_runtime(string $replacement): string {
-            return str_replace(["a", "b"], $replacement, "ab");
-        }"#,
-        r#"<?php echo str_replace(search: ["a", "b"], replace: "x", subject: "ab");"#,
-        r#"<?php echo str_replace(...[["a", "b"], "x", "ab"]);"#,
-    ] {
-        expect_error(
-            source,
-            "str_replace(): Argument #1 ($search) must be of type string, array given",
-        );
     }
 }

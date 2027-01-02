@@ -101,6 +101,27 @@ impl Checker {
         span: crate::span::Span,
         caller_env: &TypeEnv,
     ) -> Result<PhpType, CompileError> {
+        let result = self.check_named_function_call(name, args, span, caller_env);
+        // A diagnostic about a replacement helper names the builtin the program called.
+        match (result, crate::str_replace_prelude::public_name(name)) {
+            (Err(mut error), Some(public)) => {
+                error.message = error
+                    .message
+                    .replace(&format!("Function '{name}'"), &format!("{public}()"));
+                Err(error)
+            }
+            (result, _) => result,
+        }
+    }
+
+    /// Checks a call to the user-declared function `name`.
+    fn check_named_function_call(
+        &mut self,
+        name: &str,
+        args: &[Expr],
+        span: crate::span::Span,
+        caller_env: &TypeEnv,
+    ) -> Result<PhpType, CompileError> {
         if !self.can_name_function_at(name, span) {
             return Err(self.unresolved_function_call_error(name, span));
         }

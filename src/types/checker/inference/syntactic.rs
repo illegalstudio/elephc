@@ -346,8 +346,17 @@ pub fn infer_expr_type_syntactic(expr: &Expr) -> PhpType {
         } => crate::types::array_cast_result_type(&infer_expr_type_syntactic(expr)),
         ExprKind::FunctionCall { name, args } => match name.as_str() {
             "eval" => PhpType::Mixed,
+            // `str_replace()` answers an array for an array subject.
+            "str_replace" | "str_ireplace" => match args.get(2).map(|arg| &arg.kind) {
+                Some(
+                    ExprKind::StringLiteral(_)
+                    | ExprKind::BinaryOp { op: BinOp::Concat, .. }
+                    | ExprKind::Cast { target: CastType::String, .. },
+                ) => PhpType::Str,
+                _ => PhpType::Mixed,
+            },
             "substr" | "strtolower" | "strtoupper" | "trim" | "ltrim" | "rtrim" | "str_repeat"
-            | "strrev" | "chr" | "str_replace" | "str_ireplace" | "ucfirst" | "lcfirst"
+            | "strrev" | "chr" | "ucfirst" | "lcfirst"
             | "ucwords" | "str_pad" | "implode" | "sprintf" | "vsprintf" | "nl2br" | "wordwrap" | "md5"
             | "sha1" | "hash" | "substr_replace" | "addslashes" | "stripslashes"
             | "htmlspecialchars" | "htmlentities" | "html_entity_decode" | "urlencode" | "urldecode"

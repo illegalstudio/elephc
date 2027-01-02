@@ -563,6 +563,7 @@ src/
 ├── object_cast_prelude.rs     `__elephc_cast_object*` helpers behind the `(object)` cast
 ├── pack_prelude.rs            `pack()` built from synthetic AST when referenced
 ├── parse_str_prelude.rs       `parse_str` as a native call plus the configured `filter.default` post-pass
+├── str_replace_prelude.rs     Array, `$count` and object forms of `str_replace()`/`str_ireplace()`/`strtr()`
 ├── tokenizer_prelude.rs       Tokenizer usage detection and injection
 ├── tokenizer_prelude/         Tokenizer functions and `PhpToken` declarations, built as AST
 ├── version_prelude.rs         PHP version/environment functions and the shared INI restore wrapper

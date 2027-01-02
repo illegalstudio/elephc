@@ -219,7 +219,7 @@ expect_builtin_arity_error!(
 expect_builtin_arity_error!(
     test_error_str_ireplace_wrong_args,
     "<?php str_ireplace(\"a\", \"b\");",
-    "str_ireplace() takes exactly 3 arguments"
+    "str_ireplace() takes 3 or 4 arguments"
 );
 
 // Tests str_split() arity error when called with too many arguments (accepts 1 or 2).
@@ -470,4 +470,12 @@ fn test_error_html_entity_decode_non_utf8_encoding() {
         "<?php echo html_entity_decode(\"&quot;x&quot;\", ENT_QUOTES, \"ISO-8859-1\");",
         "html_entity_decode() currently supports only the UTF-8 encoding",
     );
+}
+
+/// Verifies `preg_quote()` refuses a call without a subject and one with a third argument.
+#[test]
+fn test_error_preg_quote_wrong_args() {
+    for source in ["<?php preg_quote();", "<?php preg_quote('a', '/', 1);"] {
+        expect_error(source, "preg_quote() takes 1 or 2 arguments");
+    }
 }

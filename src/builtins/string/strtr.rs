@@ -12,28 +12,75 @@
 //! - `$from` is declared `Mixed` because it is `array|string` in php-src; the check hook
 //!   enforces php-src's own `TypeError` wording at compile time, where elephc can already see
 //!   the argument's type.
-//! - The two-argument form needs string replacement VALUES: elephc reads them straight out of
-//!   the runtime hash instead of converting each one, so an array of non-string values is
-//!   rejected with an explicit diagnostic rather than silently mis-rendered.
+//! - The native pair path reads string values straight out of the runtime hash; a call with
+//!   other or gradual values is lowered to `crate::str_replace_prelude`, which converts them.
 
+use crate::builtins::semantics::{
+    runtime_fn_semantics, BuiltinEffects, BuiltinSemanticInput, BuiltinSemantics,
+};
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
-use crate::parser::ast::ExprKind;
+use crate::parser::ast::{Expr, ExprKind};
 use crate::types::PhpType;
 
 builtin! {
     contract: "strtr",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::Strtr,
-    ),
+    semantics: strtr_semantics(),
+}
+
+/// Builds runtime semantics whose effects depend on the pair values the call can hand over.
+const fn strtr_semantics() -> BuiltinSemantics {
+    let mut semantics = runtime_fn_semantics(crate::ir::RuntimeFnId::Strtr);
+    semantics.effects = BuiltinEffects::Shared(strtr_effects);
+    semantics
+}
+
+/// Keeps the native effects only when no operand can run PHP code. A `__toString()` operand or
+/// pair value can do anything, and an array pair value warns.
+fn strtr_effects(input: &BuiltinSemanticInput<'_>) -> crate::ir::Effects {
+    let scalar = |ty: &PhpType| {
+        matches!(
+            ty,
+            PhpType::Str | PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Void
+        )
+    };
+    let string_pairs = |ty: &PhpType| {
+        matches!(
+            ty,
+            PhpType::Array(value) | PhpType::AssocArray { value, .. }
+                if matches!(value.codegen_repr(), PhpType::Str | PhpType::Never)
+        )
+    };
+    // With source arguments (the AST optimizer) `arg_types` are declared types, which say
+    // nothing about the value, so only literals are trusted. EIR hands over operand types.
+    let literal = |arg: &Expr| {
+        matches!(
+            arg.kind,
+            ExprKind::StringLiteral(_) | ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_)
+        )
+    };
+    let quiet = if input.args.is_empty() {
+        match input.arg_types {
+            [string, pairs] => scalar(string) && string_pairs(pairs),
+            [string, from, to] => scalar(string) && scalar(from) && scalar(to),
+            _ => false,
+        }
+    } else {
+        input.args.iter().all(literal)
+    };
+    if quiet {
+        crate::ir::RuntimeFnId::Strtr.effects()
+    } else {
+        crate::ir::RuntimeFnId::Sprintf.effects()
+    }
 }
 
 /// Validates the `strtr` call shape and returns its `string` result type.
 ///
 /// Argument types are inferred by the common registry dispatch path before this hook fires,
 /// and arity is pre-validated by the registry. The two-argument form requires an array
-/// `$from` whose values are strings, and the three-argument form requires a string `$from`;
+/// `$from`, and the three-argument form requires a string `$from`;
 /// both mismatches carry php-src's own `TypeError` wording.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let from = cx.checker.infer_type(from_argument(cx.args), cx.env)?;
@@ -46,20 +93,21 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         }
         return Ok(PhpType::Str);
     }
-    let values = match &from {
-        PhpType::Array(values) => values.as_ref().clone(),
-        PhpType::AssocArray { value, .. } => value.as_ref().clone(),
-        _ => {
-            return Err(CompileError::new(
-                cx.span,
-                "strtr(): Argument #2 ($from) must be of type array, string given",
-            ))
-        }
+    // A gradual `$from` is converted and checked by the helper the call is lowered to.
+    let may_be_pairs = match &from {
+        PhpType::Array(_)
+        | PhpType::AssocArray { .. }
+        | PhpType::Iterable
+        | PhpType::Mixed => true,
+        PhpType::Union(members) => members
+            .iter()
+            .any(|member| matches!(member, PhpType::Array(_) | PhpType::AssocArray { .. })),
+        _ => false,
     };
-    if !matches!(values, PhpType::Str | PhpType::Never) {
+    if !may_be_pairs {
         return Err(CompileError::new(
             cx.span,
-            "strtr() replacement values must be strings in AOT mode",
+            "strtr(): Argument #2 ($from) must be of type array, string given",
         ));
     }
     Ok(PhpType::Str)

@@ -2765,3 +2765,71 @@ echo scan_instance_storage(new StorageInheritedTarget()), '|', scan_static_stora
 "#);
     assert_eq!(out, "instance|static");
 }
+
+/// A value of another type stored through either name of `$t = &$s` reaches both, as in PHP.
+/// The names share one cell, so the whole alias group is boxed.
+#[test]
+fn test_reference_alias_takes_a_value_of_another_type() {
+    let out = compile_and_run(
+        r#"<?php
+$s = "x"; $t = &$s; $t = 5; echo gettype($s), $s, "|";
+$a = "x"; $b = &$a; $a = 6; echo gettype($b), $b, "|";
+$c = "x"; $d = &$c; $e = &$d; $e = 2; echo $c + $d + $e, "|";
+$f = "x"; $g = &$f; if ($argc > 0) { $g = 1.5; } echo gettype($f), $f, "|";
+$h = "x"; $i = &$h; $i = [1, 2]; $i = 7; echo $h, "|";
+$j = "x"; $n = 1; $n = &$j; echo $n, $j;
+"#,
+    );
+    assert_eq!(out, "integer5|integer6|6|double1.5|7|xx");
+}
+
+/// `str_replace()` writes its int `$count` into a cell that a reference alias declared with
+/// another type, whether the count is passed by the alias or by the original name.
+#[test]
+fn test_reference_alias_receives_a_replacement_count() {
+    let out = compile_and_run(
+        r#"<?php
+$s = "x"; $t = &$s; echo str_replace("a", "b", "aa", $t), gettype($s), $s, "|";
+$f = 1.5; $g = &$f; echo str_ireplace("A", "b", "aaa", count: $f), gettype($g), $g, "|";
+$n = "abc"; $m = &$n; echo str_replace("a", "z", $m, $count), $count; $m = 3; echo $n + $count;
+"#,
+    );
+    assert_eq!(out, "bbinteger2|bbbinteger3|zbc14");
+}
+
+/// A store that changes a scalar's type through an alias keeps that type for every name,
+/// instead of converting the value to the type first stored.
+#[test]
+fn test_reference_alias_keeps_the_stored_scalar_type() {
+    let out = compile_and_run(
+        r#"<?php
+$a = null; $b = &$a; $b = "x"; var_dump($a);
+$s = 1; $t = &$s; $t = 2.5; var_dump($s);
+$x = true; $y = &$x; $y = 5; var_dump($x);
+"#,
+    );
+    assert_eq!(out, "string(1) \"x\"\nfloat(2.5)\nint(5)\n");
+}
+
+/// A reference bound inside a loop or a branch leaves the names unboxed, so a program that only
+/// rebinds there keeps the value it had.
+#[test]
+fn test_conditional_reference_binding_does_not_box_the_names() {
+    let out = compile_and_run(
+        r#"<?php
+$total = 0; $ref = ""; for ($i = 0; $i < 3; $i++) { $ref = &$total; } var_dump($total);
+"#,
+    );
+    assert_eq!(out, "int(0)\n");
+}
+
+/// A branch-divergent store through a pair bound by `$r = &$a` reaches both names.
+#[test]
+fn test_reference_alias_branch_divergent_store_reaches_both_names() {
+    let out = compile_and_run(
+        r#"<?php
+$a = 0; $r = &$a; if ($argc > 0) { $a = "x"; } else { $a = 1; } var_dump($a, $r);
+"#,
+    );
+    assert_eq!(out, "string(1) \"x\"\nstring(1) \"x\"\n");
+}

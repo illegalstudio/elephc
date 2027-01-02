@@ -1137,6 +1137,7 @@ pub enum RuntimeFnId {
     PregLastErrorMsg,
     PregMatch,
     PregMatchAll,
+    PregQuote,
     /// Internal `__elephc_preg_compile`: resets the error state and compiles a pattern handle.
     PregCompile,
     /// Internal `__elephc_preg_match_compiled`: matches a subject against a pattern handle.
@@ -2089,6 +2090,7 @@ impl RuntimeFnId {
             RuntimeFnId::Strcasecmp |
             RuntimeFnId::Strcmp |
             RuntimeFnId::Stristr |
+            RuntimeFnId::PregQuote |
             RuntimeFnId::Levenshtein |
             RuntimeFnId::Hebrev |
             RuntimeFnId::SimilarText |
@@ -2663,7 +2665,8 @@ impl RuntimeFnId {
             // handing a non-string payload to the ordinary integer cast.
             RuntimeFnId::IntvalBase => crate::ir::Effects::READS_HEAP,
             // `strtr()` reads the replacement-pair hash and materializes its result through
-            // the shared concat reservation front end; it never throws or warns.
+            // the shared concat reservation front end. The builtin descriptor widens the
+            // calls whose pair values the prelude helper has to convert.
             RuntimeFnId::Strtr => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_HEAP.bits()
                     | crate::ir::Effects::ALLOC_CONCAT.bits(),
@@ -4405,6 +4408,7 @@ impl RuntimeFnId {
                 // temporary alive for the result's whole lifetime, leaking one block per
                 // `chunk_split(build())` call.
                 | RuntimeFnId::ChunkSplit
+                | RuntimeFnId::PregQuote
                 | RuntimeFnId::Decbin
                 | RuntimeFnId::Dechex
                 | RuntimeFnId::Decoct
@@ -5289,6 +5293,7 @@ impl RuntimeFnId {
             RuntimeFnId::PregMatch => "preg_match",
             RuntimeFnId::PregMatchAll => "preg_match_all",
             RuntimeFnId::PregReplace => "preg_replace",
+            RuntimeFnId::PregQuote => "preg_quote",
             RuntimeFnId::PregSplit => "preg_split",
             RuntimeFnId::PregCompile => "__elephc_preg_compile",
             RuntimeFnId::PregMatchCompiled => "__elephc_preg_match_compiled",

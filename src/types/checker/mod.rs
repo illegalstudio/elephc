@@ -1561,6 +1561,56 @@ impl Checker {
         self.record_store_over_flow_narrowing(name);
     }
 
+    /// Types the variable `str_replace()`/`str_ireplace()` writes its `$count` to.
+    ///
+    /// A variable whose storage this frame owns becomes `mixed` unless it already holds an int:
+    /// the count is assigned after the call, so a call that throws or never runs must leave the
+    /// previous value, and later assignments of other types stay legal. Shared storage
+    /// (reference, `global`, `static`, typed local) follows the rules of `$name = <int>`, and a
+    /// reference alias must already be able to hold an int.
+    ///
+    /// # Errors
+    /// Returns the refusal the plain assignment would give, or one naming `$name` when a
+    /// reference alias holds another type.
+    pub(crate) fn assign_replace_count(
+        &mut self,
+        builtin: &str,
+        name: &str,
+        span: Span,
+        env: &mut TypeEnv,
+    ) -> Result<(), CompileError> {
+        let referenced =
+            self.non_builtin_ref_aliased_locals.contains(name) || self.active_ref_params.contains(name);
+        let shared = referenced
+            || self.active_globals.contains(name)
+            || self.static_local_names.contains(name)
+            || self.typed_local_names.contains_key(name);
+        if shared {
+            if referenced
+                && !matches!(
+                    env.get(name),
+                    None | Some(PhpType::Int | PhpType::Mixed | PhpType::Union(_))
+                )
+            {
+                return Err(CompileError::new(
+                    span,
+                    &format!(
+                        "{builtin}(): Argument #4 ($count) is a reference to a variable that cannot hold an int"
+                    ),
+                ));
+            }
+            let count = Expr::new(ExprKind::IntLiteral(0), span);
+            self.check_local_assignment_expression(name, &count, span, env)?;
+            return Ok(());
+        }
+        if !matches!(env.get(name), Some(PhpType::Int)) {
+            self.record_local_storage_effect(name, &PhpType::Mixed);
+            env.insert(name.to_string(), PhpType::Mixed);
+        }
+        self.definitely_bound_locals.insert(name.to_string());
+        Ok(())
+    }
+
     /// Restores read-fact provenance after a conditional region when its storage did not change.
     pub(crate) fn restore_guarded_storage_provenance(&mut self, saved: &HashMap<String, GuardedLocalStorage>) {
         for (name, previous) in saved {

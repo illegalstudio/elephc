@@ -362,6 +362,7 @@ fn try_lower_source_at_for_target_with_reachability(
         &mut prelude_inventory,
     );
     let ast = crate::pcre_prelude::inject_if_used(ast, false, &mut prelude_inventory);
+    let ast = crate::str_replace_prelude::inject_if_used(ast, &mut prelude_inventory);
     let ast = if needs_pgsql {
         let ast = crate::pgsql_prelude::inject_if_used(ast, true, &mut prelude_inventory);
         crate::pgsql_prelude::ini::route(ast, &mut prelude_inventory)

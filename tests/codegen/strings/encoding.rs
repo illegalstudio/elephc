@@ -1525,3 +1525,124 @@ echo "\n";
     assert_eq!(out.stdout, "12|5|13|\n");
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// Verifies `preg_quote()` escapes exactly php's PCRE metacharacter set.
+///
+/// The expected text is what `php -n` prints for the same input. Note the two bytes that are
+/// deliberately NOT escaped here: `/` is a metacharacter only when it is the delimiter, and `~`
+/// never is.
+#[test]
+fn test_preg_quote() {
+    let out = compile_and_run(
+        r#"<?php echo preg_quote("a.b\\c+d*e?f[g^h]i\$j(k)l{m}n=o!p>q<r|s:t-u#v/w~x");"#,
+    );
+    assert_eq!(
+        out,
+        r#"a\.b\\c\+d\*e\?f\[g\^h\]i\$j\(k\)l\{m\}n\=o\!p\>q\<r\|s\:t\-u\#v/w~x"#
+    );
+}
+
+/// Verifies the optional delimiter is escaped on top of the metacharacter set, and that only its
+/// FIRST byte participates -- php escapes `a` and not `b` when handed the delimiter `"ab"`.
+#[test]
+fn test_preg_quote_delimiter() {
+    let out = compile_and_run(
+        r#"<?php echo preg_quote("a/b", "/"), "|", preg_quote("a~b", "~"), "|",
+             preg_quote("a.b", "ab"), "|", preg_quote("a.b", "."), "|", preg_quote("////", "/");"#,
+    );
+    assert_eq!(out, r#"a\/b|a\~b|\a\.b|a\.b|\/\/\/\/"#);
+}
+
+/// Verifies an omitted, null, and empty delimiter all behave identically, which is why the
+/// runtime carries no separate presence flag.
+#[test]
+fn test_preg_quote_absent_null_and_empty_delimiter_agree() {
+    let out = compile_and_run(
+        r#"<?php echo preg_quote("a.b"), "|", preg_quote("a.b", null), "|", preg_quote("a.b", "");"#,
+    );
+    assert_eq!(out, r#"a\.b|a\.b|a\.b"#);
+}
+
+/// Verifies NUL is spelled as the four-character sequence `\000`, php's one escape that is not
+/// simply a backslash-prefixed byte.
+#[test]
+fn test_preg_quote_nul_becomes_four_characters() {
+    let out = compile_and_run(
+        r#"<?php echo bin2hex(preg_quote("a\0b")), "|", bin2hex(preg_quote("\0"));"#,
+    );
+    assert_eq!(out, "615c30303062|5c303030");
+}
+
+/// Verifies an empty subject and a subject with nothing to escape pass through untouched.
+#[test]
+fn test_preg_quote_empty_and_plain() {
+    let out = compile_and_run(
+        r#"<?php echo "|", preg_quote(""), "|", preg_quote("no specials here"), "|";"#,
+    );
+    assert_eq!(out, "||no specials here|");
+}
+
+/// Verifies `preg_quote()` resolves through case-insensitive and namespaced call forms.
+#[test]
+fn test_preg_quote_case_insensitive_and_namespaced() {
+    let out = compile_and_run(r#"<?php echo Preg_Quote("A.B"), "|", \preg_quote("C*D");"#);
+    assert_eq!(out, "A\\.B|C\\*D");
+}
+
+/// Sweeps every byte `1..=255` and pins the digest `php -n` produces for the same sweep.
+///
+/// A per-character assertion would restate the implementation; a digest of the whole sweep
+/// fails on any single wrong byte and cannot be satisfied by copying the escape table.
+#[test]
+fn test_preg_quote_matches_php_over_every_byte() {
+    let out = compile_and_run(
+        r#"<?php
+$sweep = "";
+for ($i = 1; $i < 256; $i++) {
+    $sweep .= chr($i);
+}
+$quoted = preg_quote($sweep);
+echo strlen($quoted), "|", md5($quoted);"#,
+    );
+    assert_eq!(out, "276|b80e12d7dd7f7bc4f2d22ae99551b95f");
+}
+
+/// Verifies a result whose worst-case 4x expansion exceeds the 64 KiB concat scratch buffer
+/// keeps every escape intact through the bounded heap fallback.
+#[test]
+fn test_preg_quote_result_larger_than_concat_scratch() {
+    let out = compile_and_run(
+        r#"<?php
+$big = str_repeat("a.b/", 20000);
+$quoted = preg_quote($big, "/");
+echo strlen($quoted), "|", md5($quoted);"#,
+    );
+    assert_eq!(out, "120000|64aa0923eb317d6813d6f05b097b9187");
+}
+
+/// php-src `ext/pcre/tests/preg_quote_basic.phpt`: a quoted subject with its delimiter matches
+/// itself inside a larger pattern.
+#[test]
+fn test_preg_quote_php_src_basic() {
+    let out = compile_and_run(
+        r#"<?php
+$before = '/this *-has \ metacharacters^ in $';
+echo preg_quote($before, '/'), "\n";
+$subject = 'testing - /this *-has \ metacharacters^ in $ should   work';
+echo preg_match('/^[tT]\w{6} - ' . preg_quote($before, '/') . ' [a-z]*\s*work$/', $subject, $m), "\n";
+echo strlen($m[0]);"#,
+    );
+    assert_eq!(out, "\\/this \\*\\-has \\\\ metacharacters\\^ in \\$\n1\n58");
+}
+
+/// Verifies `eval()` quotes like compiled code, including NUL and the delimiter, and that a
+/// named and a callable-string call reach the same builtin.
+#[test]
+fn test_preg_quote_eval_and_callable_forms() {
+    let out = compile_and_run(
+        r#"<?php
+echo bin2hex(eval('return preg_quote("a.b/c\0d", "/");')), "|";
+echo preg_quote(delimiter: "/", str: "x/y"), "|", implode(",", array_map("preg_quote", ["a.b", "c*d"]));"#,
+    );
+    assert_eq!(out, "615c2e625c2f635c30303064|x\\/y|a\\.b,c\\*d");
+}

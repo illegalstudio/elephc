@@ -59,8 +59,17 @@ pub(in crate::interpreter) fn eval_strtr_result(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let bytes = values.string_bytes(subject)?;
     if values.is_array_like(from)? {
+        if bytes.is_empty() {
+            return values.string_bytes_value(&bytes);
+        }
         let pairs = eval_strtr_pairs(from, bytes.len(), values)?;
-        let output = strtr_replace_pairs(&bytes, &pairs);
+        let output = strtr_replace_pairs(&bytes, &pairs, values);
+        for value in pairs.into_values() {
+            if let EvalStrtrValue::Cell(cell) = value {
+                values.release(cell)?;
+            }
+        }
+        let output = output?;
         return values.string_bytes_value(&output);
     }
     let from = values.string_bytes(from)?;
@@ -72,35 +81,61 @@ pub(in crate::interpreter) fn eval_strtr_result(
     values.string_bytes_value(&output)
 }
 
-/// Collects the usable replacement pairs from a `$pairs` array in insertion order.
+/// One replacement value of a `$pairs` array.
+enum EvalStrtrValue {
+    /// Converted up front: the single pair php hands to `str_replace()`.
+    Bytes(Vec<u8>),
+    /// Converted at each match, so `__toString()` and warnings happen as often as in php.
+    Cell(RuntimeCellHandle),
+}
+
+/// Collects the usable replacement pairs from a `$pairs` array.
 ///
 /// Keys are read through their PHP string spelling so integer keys match the substrings
 /// php-src matches. Empty keys, and keys that cannot fit inside the subject at all, are
-/// skipped just as php-src skips them.
+/// skipped just as php-src skips them. A single pair's value is converted even when its key
+/// never matches, as php does.
 fn eval_strtr_pairs(
     from: RuntimeCellHandle,
     subject_len: usize,
     values: &mut impl RuntimeValueOps,
-) -> Result<HashMap<Vec<u8>, Vec<u8>>, EvalStatus> {
+) -> Result<HashMap<Vec<u8>, EvalStrtrValue>, EvalStatus> {
     let len = values.array_len(from)?;
     let mut pairs = HashMap::with_capacity(len);
     for position in 0..len {
-        let key = values.array_iter_key(from, position)?;
-        let value = values.array_get(from, key)?;
-        let key = values.string_bytes(key)?;
-        if key.is_empty() || key.len() > subject_len {
+        let key_cell = values.array_iter_key(from, position)?;
+        let value = values.array_get(from, key_cell);
+        let key = values.string_bytes(key_cell);
+        values.release(key_cell)?;
+        let (value, key) = (value?, key?);
+        if key.is_empty() {
+            values.release(value)?;
             continue;
         }
-        let value = values.string_bytes(value)?;
-        pairs.insert(key, value);
+        if len == 1 {
+            let bytes = values.string_bytes(value);
+            values.release(value)?;
+            let bytes = bytes?;
+            if key.len() <= subject_len {
+                pairs.insert(key, EvalStrtrValue::Bytes(bytes));
+            }
+        } else if key.len() <= subject_len {
+            pairs.insert(key, EvalStrtrValue::Cell(value));
+        } else {
+            values.release(value)?;
+        }
     }
     Ok(pairs)
 }
 
 /// Applies php-src's longest-match-first single pass over the subject.
-fn strtr_replace_pairs(bytes: &[u8], pairs: &HashMap<Vec<u8>, Vec<u8>>) -> Vec<u8> {
+fn strtr_replace_pairs(
+    bytes: &[u8],
+    pairs: &HashMap<Vec<u8>, EvalStrtrValue>,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<u8>, EvalStatus> {
     let Some(max_len) = pairs.keys().map(Vec::len).max() else {
-        return bytes.to_vec();
+        return Ok(bytes.to_vec());
     };
     let min_len = pairs.keys().map(Vec::len).min().unwrap_or(max_len);
 
@@ -119,7 +154,13 @@ fn strtr_replace_pairs(bytes: &[u8], pairs: &HashMap<Vec<u8>, Vec<u8>>) -> Vec<u
         }
         match matched {
             Some((length, replacement)) => {
-                output.extend_from_slice(replacement);
+                match replacement {
+                    EvalStrtrValue::Bytes(replacement) => output.extend_from_slice(replacement),
+                    EvalStrtrValue::Cell(cell) => {
+                        let replacement = values.string_bytes(*cell)?;
+                        output.extend_from_slice(&replacement);
+                    }
+                }
                 position += length;
             }
             None => {
@@ -128,7 +169,7 @@ fn strtr_replace_pairs(bytes: &[u8], pairs: &HashMap<Vec<u8>, Vec<u8>>) -> Vec<u
             }
         }
     }
-    output
+    Ok(output)
 }
 
 /// Applies php-src's pairwise byte translation, truncated to the shorter byte list.

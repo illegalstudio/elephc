@@ -95,7 +95,7 @@ pub(crate) use standard::{
     lower_version_compare,
 };
 pub(crate) use simple::{
-    lower_binary_string_runtime, lower_bin2hex_len, lower_grapheme_strrev, lower_html_entity_decode,
+    lower_binary_string_runtime, lower_bin2hex_len, lower_preg_quote, lower_grapheme_strrev, lower_html_entity_decode,
     lower_html_escape, lower_lcfirst,
     lower_trim_like, lower_ucfirst,
 };

@@ -164,6 +164,7 @@ pub mod parse_url;
 pub mod printf;
 pub mod quoted_printable_decode;
 pub mod quoted_printable_encode;
+pub mod preg_quote;
 pub mod quotemeta;
 pub mod rawurldecode;
 pub mod rawurlencode;

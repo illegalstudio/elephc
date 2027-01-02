@@ -2266,11 +2266,13 @@ fn test_by_ref_param_retype_follows_declared_storage() {
     );
 }
 
-/// The `$r` side of `$r =& $a` is just as excluded as the `$a` side: a direct retype of the alias
-/// TARGET, with no preceding `unset`, is the hard error too.
+/// A retype of the `$r` side of `$r =& $a` boxes both names, as PHP's shared value needs, and
+/// stays the hard error under `--strict-locals`.
 #[test]
-fn test_ref_alias_target_retype_not_permitted() {
-    expect_error("<?php $a = 1; $r = &$a; $r = \"s\";", "cannot reassign $r from int to string");
+fn test_ref_alias_target_retype_boxes_the_alias_group() {
+    let source = "<?php $a = 1; $r = &$a; $r = \"s\";";
+    expect_warning(source, "through a reference");
+    expect_error_strict(source, "cannot reassign $r from int to string");
 }
 
 /// A local handed to an unresolved callable is promoted to rebindable boxed Mixed storage.
@@ -2686,10 +2688,12 @@ fn test_retype_after_conditional_unset_warns() {
     expect_warning("<?php $a = 1; if ($argc > 1) { unset($a); } $a = \"x\"; echo $a;", "changes type");
 }
 
-/// A ref-aliased local stays an error even in permissive mode.
+/// A retype of the source of `$r =& $a` is accepted in permissive mode only.
 #[test]
-fn test_ref_aliased_retype_still_errors() {
-    expect_error("<?php $a = 0; $r =& $a; $a = \"x\";", "cannot reassign");
+fn test_ref_aliased_retype_errors_under_strict_locals() {
+    let source = "<?php $a = 0; $r =& $a; $a = \"x\";";
+    expect_warning(source, "through a reference");
+    expect_error_strict(source, "cannot reassign");
 }
 
 /// A name used as the VALUE variable of a by-reference `foreach` is reference-aliased, so a
@@ -3156,10 +3160,19 @@ fn test_typed_local_never_mixed() {
     expect_error("<?php int $a = 0; if ($argc > 1) { $a = \"x\"; }", "cannot reassign");
 }
 
-/// Ref-aliased locals are never marked.
+/// Names bound by an unconditional `$r =& $a` are marked together on a branch-divergent store.
 #[test]
-fn test_ref_aliased_never_mixed() {
-    expect_error("<?php $a = 0; $r =& $a; if ($argc > 1) { $a = 1; } else { $a = \"x\"; }", "cannot reassign");
+fn test_ref_aliased_branch_divergence_boxes_the_alias_group() {
+    let source = "<?php $a = 0; $r =& $a; if ($argc > 1) { $a = 1; } else { $a = \"x\"; }";
+    expect_warning(source, "through a reference");
+    expect_error_strict(source, "cannot reassign");
+}
+
+/// A reference bound inside a branch or a loop leaves the names unboxed, so the retype errors.
+#[test]
+fn test_conditionally_ref_aliased_never_mixed() {
+    expect_error("<?php $a = 0; if ($argc > 1) { $r =& $a; } $a = \"x\";", "cannot reassign");
+    expect_error("<?php $a = 0; for ($i = 0; $i < 2; $i++) { $r =& $a; } $r = \"x\";", "cannot reassign");
 }
 
 /// A non-Assign write (++) blocks marking: the divergent assignment stays an error.
@@ -4186,4 +4199,26 @@ echo f(false);
 ",
         "Property access requires an object or typed pointer",
     );
+}
+
+/// A name re-pointed to another reference leaves the two cells independent, so their plain
+/// values never box them, and a store before a name's own binding stays private to it.
+#[test]
+fn test_repointed_reference_does_not_box_independent_cells() {
+    expect_no_error("<?php $n = 3; $s = \"ab\"; $t = &$n; $t = &$s; echo ~$n;");
+    expect_no_error("<?php $x = 1; $u = &$x; $t = \"tmp\"; echo $t; $t = &$x; echo ~$x;");
+}
+
+/// A parameter or a by-value capture in a `$t = &$s` pair keeps its own storage, so the pair is
+/// never boxed and a type change through it is refused.
+#[test]
+fn test_ref_aliased_parameter_or_capture_never_mixed() {
+    for source in [
+        "<?php function f(...$r) { $t = &$r; $t = \"a\"; return $r; }",
+        "<?php function f(string $p) { $q = &$p; $q = 5; return $p; }",
+        "<?php function f(int $i) { $u = &$i; $u = \"z\"; return $i; }",
+        "<?php $x = \"c\"; $g = function () use ($x) { $t = &$x; $t = 5; };",
+    ] {
+        expect_error(source, "cannot reassign");
+    }
 }

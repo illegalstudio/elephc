@@ -32,6 +32,7 @@ mod mbstring_exception;
 mod search;
 #[path = "strings/transform.rs"]
 mod transform;
+mod replacement_forms;
 #[path = "strings/implode_arguments.rs"]
 mod implode_arguments;
 #[path = "strings/implode_boxed.rs"]
