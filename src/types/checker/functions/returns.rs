@@ -70,6 +70,28 @@ fn nullable_return_type(other: &PhpType) -> PhpType {
     }
 }
 
+/// Returns `ty` without its null member: `null` becomes `never`, a union drops its `Void`
+/// member, and any other type is unchanged. Used for the `??` / short-ternary return
+/// contribution when the default branch is a recursive self-call (#3322).
+fn without_void(ty: &PhpType) -> PhpType {
+    match ty {
+        PhpType::Union(members) => {
+            let kept: Vec<PhpType> = members
+                .iter()
+                .filter(|member| !matches!(member, PhpType::Void))
+                .cloned()
+                .collect();
+            match kept.len() {
+                0 => PhpType::Never,
+                1 => kept.into_iter().next().unwrap(),
+                _ => PhpType::Union(kept),
+            }
+        }
+        PhpType::Void => PhpType::Never,
+        other => other.clone(),
+    }
+}
+
 impl Checker {
     /// Recursively collects ReturnInfo from all return statements in `stmt` and its
     /// nested blocks (if/while/try/etc.), appending each to `returns`. Untyped or unresolvable
@@ -91,13 +113,7 @@ impl Checker {
                     .get(&(stmt as *const Stmt as usize))
                     .filter(|(span, _)| *span == stmt.span)
                     .map(|(_, ty)| ty.clone());
-                if let Some(ty) = recorded.or_else(|| self.infer_type(expr, env).ok()) {
-                    returns.push(ReturnInfo {
-                        ty,
-                        has_value: true,
-                        self_call: self.is_call_to_current_body(expr),
-                    });
-                }
+                self.collect_return_expr(expr, env, recorded, returns);
             }
             StmtKind::Return(None) => {
                 returns.push(ReturnInfo {
@@ -698,6 +714,284 @@ impl Checker {
             Some(settled @ (PhpType::Str | PhpType::Float)) => Some(settled),
             _ => fold(true),
         }
+    }
+
+    /// Records the return contributions of one returned expression.
+    ///
+    /// A recursive self-call nested inside a returned ternary or `match` no longer boxes the
+    /// whole return as `mixed` (#3322): the expression is split into one `ReturnInfo` per branch,
+    /// so the branch that is the self-call keeps `self_call: true` (and stays out of the narrow
+    /// `Str`/`Float` fold in `fold_inferred_returns`) while the other branches contribute their own
+    /// types. A `??` / short ternary is NOT split — its value branch may legitimately be nullable
+    /// — but when its default branch is the self-call, the contribution is the value's
+    /// non-null type with `self_call: true`, which is exactly the type the coalesced expression
+    /// has once the recursive call returns the same type (the fixpoint the fold assumes).
+    /// Any other returned expression keeps the historical single contribution, marked `self_call`
+    /// only when the whole expression is the call.
+    fn collect_return_expr(
+        &mut self,
+        expr: &Expr,
+        env: &TypeEnv,
+        recorded: Option<PhpType>,
+        returns: &mut Vec<ReturnInfo>,
+    ) {
+        if self.is_call_to_current_body(expr) {
+            if let Some(ty) = recorded.or_else(|| self.infer_type(expr, env).ok()) {
+                returns.push(ReturnInfo {
+                    ty,
+                    has_value: true,
+                    self_call: true,
+                });
+            }
+            return;
+        }
+        // A `throw` branch of a split ternary/match returns no value: it must not contribute a
+        // bogus null type to the declared-hint check (#3322). Only split branches (recorded is
+        // none) are skipped — a whole `return throw ...` keeps its historical contribution.
+        if recorded.is_none() && matches!(expr.kind, ExprKind::Throw(_)) {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Ternary {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                // Split only when a branch is (or contains) the recursive self-call: otherwise
+                // the whole-expression `recorded` type keeps flow narrowing intact (#3322).
+                if self.expr_contains_call_to_current_body(then_expr)
+                    || self.expr_contains_call_to_current_body(else_expr)
+                {
+                    self.collect_return_expr(then_expr, env, None, returns);
+                    self.collect_return_expr(else_expr, env, None, returns);
+                } else if let Some(ty) = recorded.or_else(|| self.infer_type(expr, env).ok()) {
+                    returns.push(ReturnInfo {
+                        ty,
+                        has_value: true,
+                        self_call: false,
+                    });
+                }
+            }
+            ExprKind::Match { arms, default, .. } => {
+                let mut branches: Vec<&Expr> = arms.iter().map(|(_, arm_expr)| arm_expr).collect();
+                if let Some(default) = default {
+                    branches.push(default);
+                }
+                if branches
+                    .iter()
+                    .any(|branch| self.expr_contains_call_to_current_body(branch))
+                {
+                    for (_, arm_expr) in arms {
+                        self.collect_return_expr(arm_expr, env, None, returns);
+                    }
+                    if let Some(default) = default {
+                        self.collect_return_expr(default, env, None, returns);
+                    }
+                } else if let Some(ty) = recorded.or_else(|| self.infer_type(expr, env).ok()) {
+                    returns.push(ReturnInfo {
+                        ty,
+                        has_value: true,
+                        self_call: false,
+                    });
+                }
+            }
+            ExprKind::NullCoalesce { value, default }
+            | ExprKind::ShortTernary { value, default } => {
+                let value_self = self.expr_contains_call_to_current_body(value);
+                let default_self = self.expr_contains_call_to_current_body(default);
+                if value_self || default_self {
+                    // `$v ?? self(...)`: the coalesced value contributes non-null($v), and the
+                    // default is collected too — an `int` base case under the self-call must
+                    // not be folded into the narrow value type (#3378).
+                    match self.infer_type(value, env) {
+                        Ok(value_ty) => returns.push(ReturnInfo {
+                            ty: without_void(&value_ty),
+                            has_value: true,
+                            self_call: value_self,
+                        }),
+                        Err(_) => {
+                            if let Some(ty) =
+                                recorded.or_else(|| self.infer_type(expr, env).ok())
+                            {
+                                returns.push(ReturnInfo {
+                                    ty,
+                                    has_value: true,
+                                    self_call: value_self || default_self,
+                                });
+                            }
+                        }
+                    }
+                    self.collect_return_expr(default, env, None, returns);
+                } else if let Some(ty) = recorded.or_else(|| self.infer_type(expr, env).ok()) {
+                    returns.push(ReturnInfo {
+                        ty,
+                        has_value: true,
+                        self_call: false,
+                    });
+                }
+            }
+            _ => {
+                let from_split_branch = recorded.is_none();
+                if let Some(ty) = recorded.or_else(|| self.infer_type(expr, env).ok()) {
+                    // A `throw` branch of a split ternary/match returns no value: it must not
+                    // contribute a bogus null type to the declared-hint check (#3322).
+                    if from_split_branch && matches!(ty, PhpType::Never) {
+                        return;
+                    }
+                    returns.push(ReturnInfo {
+                        ty,
+                        has_value: true,
+                        self_call: false,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Returns true when `expr` contains, anywhere outside a nested closure body, a call to the
+    /// function or method whose body is being checked.
+    fn expr_contains_call_to_current_body(&self, expr: &Expr) -> bool {
+        if self.is_call_to_current_body(expr) {
+            return true;
+        }
+        let mut subs: Vec<&Expr> = Vec::new();
+        match &expr.kind {
+            ExprKind::Reference(inner)
+            | ExprKind::Negate(inner)
+            | ExprKind::Not(inner)
+            | ExprKind::BitNot(inner)
+            | ExprKind::Throw(inner)
+            | ExprKind::ErrorSuppress(inner)
+            | ExprKind::Print(inner)
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::Spread(inner)
+            | ExprKind::Clone(inner)
+            | ExprKind::YieldFrom(inner)
+            | ExprKind::IncludeValue { path: inner, .. }
+            | ExprKind::PtrCast { expr: inner, .. } => subs.push(inner),
+            ExprKind::BinaryOp { left, right, .. } => {
+                subs.push(left);
+                subs.push(right);
+            }
+            ExprKind::InstanceOf { value, .. } => subs.push(value),
+            ExprKind::NullCoalesce { value, default }
+            | ExprKind::Pipe { value, callable: default } => {
+                subs.push(value);
+                subs.push(default);
+            }
+            ExprKind::ShortTernary { value, default } => {
+                subs.push(value);
+                subs.push(default);
+            }
+            ExprKind::Assignment {
+                target,
+                value,
+                result_target,
+                ..
+            } => {
+                subs.push(target);
+                subs.push(value);
+                if let Some(result_target) = result_target {
+                    subs.push(result_target);
+                }
+            }
+            ExprKind::FunctionCall { args, .. }
+            | ExprKind::ClosureCall { args, .. }
+            | ExprKind::NewObject { args, .. }
+            | ExprKind::NewGeneric { args, .. }
+            | ExprKind::NewScopedObject { args, .. }
+            | ExprKind::StaticMethodCall { args, .. } => subs.extend(args.iter()),
+            ExprKind::ExprCall { callee, args } => {
+                subs.push(callee);
+                subs.extend(args.iter());
+            }
+            ExprKind::NewDynamic { name_expr, args }
+            | ExprKind::NewDynamicObject {
+                class_name: name_expr,
+                args,
+                ..
+            } => {
+                subs.push(name_expr);
+                subs.extend(args.iter());
+            }
+            ExprKind::ArrayLiteral(items) => subs.extend(items.iter()),
+            ExprKind::ArrayLiteralAssoc(pairs) => {
+                for (key, value) in pairs {
+                    subs.push(key);
+                    subs.push(value);
+                }
+            }
+            ExprKind::ArrayLiteralMixed(entries) => {
+                for entry in entries {
+                    subs.extend(entry.exprs());
+                }
+            }
+            ExprKind::Match {
+                subject,
+                arms,
+                default,
+            } => {
+                subs.push(subject);
+                for (conds, arm_expr) in arms {
+                    subs.extend(conds.iter());
+                    subs.push(arm_expr);
+                }
+                if let Some(default) = default {
+                    subs.push(default);
+                }
+            }
+            ExprKind::ArrayAccess { array, index } => {
+                subs.push(array);
+                subs.push(index);
+            }
+            ExprKind::Ternary {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                subs.push(condition);
+                subs.push(then_expr);
+                subs.push(else_expr);
+            }
+            ExprKind::NamedArg { value, .. } => subs.push(value),
+            ExprKind::PropertyAccess { object, .. }
+            | ExprKind::NullsafePropertyAccess { object, .. } => subs.push(object),
+            ExprKind::DynamicPropertyAccess { object, property }
+            | ExprKind::NullsafeDynamicPropertyAccess { object, property } => {
+                subs.push(object);
+                subs.push(property);
+            }
+            ExprKind::MethodCall { object, args, .. }
+            | ExprKind::NullsafeMethodCall { object, args, .. } => {
+                subs.push(object);
+                subs.extend(args.iter());
+            }
+            ExprKind::NullsafeDynamicMethodCall {
+                object,
+                method,
+                args,
+            } => {
+                subs.push(object);
+                subs.push(method);
+                subs.extend(args.iter());
+            }
+            ExprKind::BufferNew { len, .. } => subs.push(len),
+            ExprKind::ObjectClassName { object } => subs.push(object),
+            ExprKind::Yield { key, value } => {
+                if let Some(key) = key {
+                    subs.push(key);
+                }
+                if let Some(value) = value {
+                    subs.push(value);
+                }
+            }
+            // A nested closure body is a separate function: its calls are not this body's
+            // self-calls. Every leaf variant (literals, variables, `This`, static accesses...)
+            // holds no sub-expression.
+            _ => {}
+        }
+        subs.into_iter()
+            .any(|sub| self.expr_contains_call_to_current_body(sub))
     }
 
     /// Returns true when `expr` calls the function or method whose body is being checked.
