@@ -430,6 +430,18 @@ const EVAL_GLOBAL_SCOPE_LOCAL_NAME: &str = "__eir_eval_global_scope";
 const EVAL_ARGC_LOCAL_NAME: &str = "argc";
 const EVAL_ARGV_LOCAL_NAME: &str = "argv";
 
+/// How the next array read reports a missing scalar element (`crate::types::null_reads`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum MissingElementRead {
+    /// Keep the unboxed read of the element type.
+    #[default]
+    Raw,
+    /// Box a float or bool, whose unboxed read answers zero for a miss.
+    Observed,
+    /// Box a string as well: a stored string keeps no trace of the miss its read reported.
+    Stored,
+}
+
 /// Mutable state for one function body while it is lowered.
 pub(crate) struct LoweringContext<'m, 'f> {
     pub builder: Builder<'f>,
@@ -699,6 +711,12 @@ pub(crate) struct LoweringContext<'m, 'f> {
     /// a fallen-open nested append, which PHP auto-vivifies silently). That read clears it, so
     /// its receiver and key still warn.
     quiet_array_reads: bool,
+    /// Which missing scalar elements the next array read keeps as a boxed `null`. That read resets
+    /// it, so the reads inside its receiver and key stay unboxed.
+    missing_element_read: MissingElementRead,
+    /// The expression depth of a `min`/`max` call whose arguments are being lowered. Its own
+    /// arguments keep raw numeric element reads; a call nested in one of them decides for itself.
+    raw_element_argument_depth: Option<usize>,
     pub return_type: IrType,
     pub return_php_type: PhpType,
     /// `true` when the function SOURCE declares a return type, as opposed to one inferred
@@ -936,6 +954,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             array_conversions: HashMap::new(),
             speculating: false,
             quiet_array_reads: false,
+            missing_element_read: MissingElementRead::Raw,
+            raw_element_argument_depth: None,
             return_type,
             return_php_type,
             return_type_is_declared: false,
@@ -1546,6 +1566,41 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// the setting so the reads inside it (its receiver, its key) warn as usual.
     pub(crate) fn take_quiet_array_read(&mut self) -> bool {
         std::mem::take(&mut self.quiet_array_reads)
+    }
+
+    /// Returns which missing scalar elements the next array read must keep as `null`, and resets
+    /// the setting so the reads inside it stay unboxed.
+    pub(crate) fn take_missing_element_read(&mut self) -> MissingElementRead {
+        std::mem::take(&mut self.missing_element_read)
+    }
+
+    /// Asks the next array read to box a scalar element of any type, so that the container or
+    /// boxed slot it is stored in receives a miss as `null`.
+    pub(crate) fn request_stored_array_read(&mut self) {
+        self.missing_element_read = MissingElementRead::Stored;
+    }
+
+    /// Asks the next array read to keep a missing scalar element as `null`, unless it is an
+    /// argument of a call that only compares numbers.
+    pub(crate) fn request_null_observed_array_read(&mut self) {
+        self.missing_element_read = if self.raw_element_argument_depth == Some(self.expression_depth) {
+            MissingElementRead::Raw
+        } else {
+            MissingElementRead::Observed
+        };
+    }
+
+    /// Lowers the arguments of a call, keeping its direct element reads raw when `raw` is set.
+    pub(crate) fn with_raw_element_arguments<T>(
+        &mut self,
+        raw: bool,
+        lower: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        let depth = raw.then_some(self.expression_depth);
+        let previous = std::mem::replace(&mut self.raw_element_argument_depth, depth);
+        let result = lower(self);
+        self.raw_element_argument_depth = previous;
+        result
     }
 
     /// Sets whether the next array read lowers without the missing-key warning, and returns the

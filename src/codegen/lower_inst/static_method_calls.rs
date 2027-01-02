@@ -455,7 +455,7 @@ pub(super) fn resolve_static_method_receiver(ctx: &FunctionContext<'_>, receiver
                     ))
                 })
         }
-        "static" => current_method_class(ctx).map(str::to_string),
+        "static" => late_bound_lexical_class(ctx).map(str::to_string),
         _ => Ok(receiver.to_string()),
     }
 }
@@ -541,18 +541,40 @@ pub(super) fn is_lexical_instance_static_receiver(receiver: &str) -> bool {
     matches!(receiver.trim_start_matches('\\'), "self" | "parent")
 }
 
-/// Returns the class name encoded in the current EIR class-method function name.
+/// Returns the class whose body lexically contains the current EIR function.
+///
+/// A method names it in its own symbol. A closure declared inside a method does not, so its
+/// recorded lexical class answers there.
 pub(super) fn current_method_class<'a>(ctx: &'a FunctionContext<'_>) -> Result<&'a str> {
     ctx.function
         .name
         .rsplit_once("::")
         .map(|(class_name, _)| class_name)
+        .or_else(|| ctx.lexical_class())
         .ok_or_else(|| {
             CodegenIrError::unsupported(format!(
                 "lexical static method receiver outside class method {}",
                 ctx.function.name
             ))
         })
+}
+
+/// Returns the lexical class of a `static::` receiver whose called class the frame can supply.
+///
+/// A closure created in a static method carries neither `$this` nor the called class. Falling
+/// back to the lexical class there would silently ignore an overriding subclass.
+pub(super) fn late_bound_lexical_class<'a>(ctx: &'a FunctionContext<'_>) -> Result<&'a str> {
+    let in_method = ctx.function.name.contains("::");
+    if !in_method
+        && ctx.local_slot_by_name("this").is_none()
+        && ctx.local_slot_by_name(crate::names::CALLED_CLASS_ID_LOCAL).is_none()
+    {
+        return Err(CodegenIrError::unsupported(format!(
+            "late-bound static:: receiver in a closure without $this ({})",
+            ctx.function.name
+        )));
+    }
+    current_method_class(ctx)
 }
 
 /// Splits an EIR static-method call label into class receiver and method name.

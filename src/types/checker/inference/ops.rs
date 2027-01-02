@@ -39,6 +39,17 @@ impl Checker {
         }
         let lt = self.infer_type(left, env)?;
         let rt = self.infer_type(right, env)?;
+        let (lt, rt) = if crate::types::null_reads::arithmetic_keeps_int(op)
+            && !is_array_operand_type(&lt)
+            && !is_array_operand_type(&rt)
+        {
+            (
+                self.arithmetic_operand_type(left, lt.clone(), Some((right, &rt)), env),
+                self.arithmetic_operand_type(right, rt.clone(), Some((left, &lt)), env),
+            )
+        } else {
+            (lt, rt)
+        };
         if let Some(plan) = crate::types::object_operators::binary_plan_with_classes(op, &lt, &rt, &self.classes) {
             return Ok(plan.result_type(op));
         }
@@ -511,6 +522,14 @@ impl Checker {
             if boxed_snapshot { self.record_local_value_read(capture, expr.span, &PhpType::Mixed, env); }
             let captured = if capture_refs.contains(capture) { physical }
                 else if boxed_snapshot { Some(PhpType::Mixed) } else { read };
+            // `use (&$n)` over a null `$n` sees every later store, whatever its type, so a body
+            // that only reads it sees `mixed`. Lowering boxes the same captures. A body that
+            // stores into the capture keeps the null start its own stores widen, which is what
+            // `byref_capture_writeback` below hands back to the enclosing scope.
+            let captured = if capture_refs.contains(capture)
+                && matches!(env.get(capture), Some(PhpType::Void | PhpType::Never))
+                && !crate::ir_lower::body_writes_local(body, capture)
+            { Some(PhpType::Mixed) } else { captured };
             if let Some(captured) = captured {
                 if env.get(capture) != Some(&captured) { capture_storage.push((capture.clone(), captured)); }
             }

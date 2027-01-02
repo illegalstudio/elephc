@@ -205,7 +205,7 @@ pub(super) fn lower_static_property_array_push(
         receiver: receiver.clone(), property: property.into(),
     }, span);
     if crate::ir_lower::expr::lower_weak_map_denied_append(ctx, &source, value, span) { return; }
-    let value = lower_expr(ctx, value);
+    let value = lower_stored_element(ctx, value);
     if let Some(array) = separate_php_array_static_property(ctx, receiver, property, span) {
         ctx.emit_void(
             Op::MixedArrayAppend,
@@ -223,6 +223,7 @@ pub(super) fn lower_static_property_array_push(
         static_property_type(ctx, receiver, property).filter(is_indexed_array_type)
     {
         let value = ctx.retype_value_for_container_element(&property_ty, value, Some(span));
+        let element_ty = crate::ir_lower::expr::container_element_type(&property_ty);
         let property_value = load_static_property_as(ctx, receiver, property, property_ty, span);
         ctx.emit_void(
             Op::ArrayPush,
@@ -232,6 +233,7 @@ pub(super) fn lower_static_property_array_push(
             Some(span),
         );
         store_static_property(ctx, receiver, property, property_value.value, span);
+        array_write_core::release_indexed_array_write_operand(ctx, element_ty.as_ref(), value, span);
         return;
     }
 
@@ -488,7 +490,7 @@ pub(crate) fn lower_static_property_array_assign_with_diagnosed_key(
         );
         let index =
             coerce_array_key_to_int_at_span(ctx, index, Some(span), key_already_diagnosed);
-        let value = coerce_indexed_array_set_value(ctx, &array_ty, value, Some(span));
+        let value = coerce_property_array_set_value(ctx, &array_ty, value, Some(span));
         ctx.emit_void(
             Op::ArraySet,
             vec![property_value.value, index.value, value.value],
@@ -497,6 +499,8 @@ pub(crate) fn lower_static_property_array_assign_with_diagnosed_key(
             Some(span),
         );
         store_static_property(ctx, receiver, property, property_value.value, span);
+        let element_ty = crate::ir_lower::expr::container_element_type(&array_ty);
+        array_write_core::release_indexed_array_write_operand(ctx, element_ty.as_ref(), value, span);
         return;
     }
 

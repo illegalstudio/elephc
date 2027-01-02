@@ -801,14 +801,14 @@ pub(super) fn indexed_sort_element_type(ty: PhpType, name: &str, allow_strings: 
 /// Returns the indexed-array element type accepted by a user-comparator sort.
 ///
 /// User-comparator sorts (`usort`/`uasort`/`uksort`) permute existing
-/// pointer-sized slots through `__rt_usort`, so integer and object/refcounted
+/// pointer-sized slots through `__rt_usort`, so integer and object/array
 /// handles and boxed `Mixed` cells (each a single 8-byte payload) are sortable;
 /// the comparator decides the ordering and receives each element through an ABI
 /// adapter when the runtime slot type differs from its declared parameters.
 /// String elements are 16-byte `[ptr][len]` descriptors, so they are routed to
-/// the dedicated `__rt_usort_str` slot permuter instead; only `usort` accepts
-/// them because it is the sort that renumbers keys, which an indexed array
-/// without key storage can represent exactly.
+/// the dedicated `__rt_usort_str` slot permuter instead. Only `usort` accepts
+/// strings and nested arrays, because it is the sort that renumbers keys, which
+/// an indexed array without key storage can represent exactly.
 pub(super) fn user_sort_element_type(ty: PhpType, name: &str) -> Result<PhpType> {
     match ty.codegen_repr() {
         PhpType::Array(elem) => {
@@ -820,7 +820,8 @@ pub(super) fn user_sort_element_type(ty: PhpType, name: &str) -> Result<PhpType>
                     | PhpType::Never
                     | PhpType::Mixed
                     | PhpType::Object(_)
-            ) || (elem == PhpType::Str && name == "usort")
+            ) || (name == "usort"
+                && matches!(elem, PhpType::Str | PhpType::Array(_) | PhpType::AssocArray { .. }))
             {
                 return Ok(elem);
             }

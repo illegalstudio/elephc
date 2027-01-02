@@ -55,6 +55,7 @@ impl Checker {
             }
             ExprKind::Negate(inner) => {
                 let ty = self.infer_type(inner, env)?;
+                let ty = self.arithmetic_operand_type(inner, ty, None, env);
                 if let Some(plan) = crate::types::object_operators::binary_plan_with_classes(
                     &crate::parser::ast::BinOp::Sub, &PhpType::Int, &ty, &self.classes,
                 ) {
@@ -197,7 +198,7 @@ impl Checker {
                     let kt = normalized_array_key_type(k, self.infer_type(k, env)?);
                     let vt = self.infer_type(v, env)?;
                     self.record_element_value_view(v, &vt, env);
-                    let vt = self.element_storage_type(v, vt);
+                    let vt = self.element_storage_type(v, vt, env);
                     key_ty = Some(match key_ty {
                         Some(current) if current == kt => current,
                         Some(current) => merge_array_key_types(current, kt),
@@ -238,9 +239,13 @@ impl Checker {
                         }
                         ArrayEntry::Keyed(key, value) => {
                             self.infer_type(key, env)?;
-                            self.infer_type(value, env)?
+                            let ty = self.infer_type(value, env)?;
+                            self.element_storage_type(value, ty, env)
                         }
-                        ArrayEntry::Value(value) => self.infer_type(value, env)?,
+                        ArrayEntry::Value(value) => {
+                            let ty = self.infer_type(value, env)?;
+                            self.element_storage_type(value, ty, env)
+                        }
                         ArrayEntry::Reference(value) | ArrayEntry::KeyReference(_, value) => {
                             self.record_reference_element_local(value);
                             self.infer_type(value, env)?
@@ -353,7 +358,7 @@ impl Checker {
                         _ => {
                             let ty = self.infer_type(elem, env)?;
                             self.record_element_value_view(elem, &ty, env);
-                            self.element_storage_type(elem, ty)
+                            self.element_storage_type(elem, ty, env)
                         }
                     };
                     elem_ty = Some(match elem_ty {

@@ -250,6 +250,18 @@ mod capture_view_owners;
 mod descriptor_reference_args;
 #[path = "runtime_gc/typed_reference_storage.rs"]
 mod typed_reference_storage;
+#[path = "runtime_gc/missing_float_elements.rs"]
+mod missing_float_elements;
+#[path = "runtime_gc/closure_element_returns.rs"]
+mod closure_element_returns;
+#[path = "runtime_gc/keyed_array_storage.rs"]
+mod keyed_array_storage;
+#[path = "runtime_gc/lexical_scope_closures.rs"]
+mod lexical_scope_closures;
+#[path = "runtime_gc/null_by_ref_captures.rs"]
+mod null_by_ref_captures;
+#[path = "runtime_gc/step_literal_elements.rs"]
+mod step_literal_elements;
 #[path = "runtime_gc/null_into_scalar_local.rs"]
 mod null_into_scalar_local;
 mod descriptor_callable_owners;

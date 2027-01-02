@@ -852,7 +852,7 @@ fn lower_nested_array_assign_selected(
             operand
         };
         let value_first = (deferred || key_already_diagnosed).then(|| {
-            let value = lower_expr(ctx, value);
+            let value = lower_stored_element(ctx, value);
             root_operand(ctx, value)
         });
         let parent = if key_already_diagnosed {
@@ -880,7 +880,7 @@ fn lower_nested_array_assign_selected(
         let value = match value_first {
             Some(value) => value,
             None => {
-                let value = lower_expr(ctx, value);
+                let value = lower_stored_element(ctx, value);
                 root_operand(ctx, value)
             }
         };

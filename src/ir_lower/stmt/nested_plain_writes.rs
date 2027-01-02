@@ -29,7 +29,7 @@ fn lower_store_selected(
 ) {
     let mut sources = Vec::new();
     let target = super::nested_write_sources::capture_target(ctx, target, &mut sources);
-    let value = lower_expr(ctx, value);
+    let value = lower_stored_element(ctx, value);
     let (value, value_owner) = super::nested_array_writes::root_static_update_receiver(ctx, value, span);
     if !iterable_property::dispatch(ctx, &target, span, |ctx, target| {
         lower_captured_store(ctx, target, value, span);
@@ -81,7 +81,7 @@ fn lower_append_selected(
 ) {
     let mut sources = Vec::new();
     let target = super::nested_write_sources::capture_target(ctx, target, &mut sources);
-    let value = lower_expr(ctx, value);
+    let value = lower_stored_element(ctx, value);
     let (value, value_owner) = super::nested_array_writes::root_static_update_receiver(ctx, value, span);
     if !iterable_property::dispatch(ctx, &target, span, |ctx, target| {
         lower_captured_append(ctx, target, value, span);

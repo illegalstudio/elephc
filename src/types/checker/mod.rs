@@ -55,6 +55,7 @@ mod numeric_regions;
 mod packed_counter;
 mod promotable_arrays;
 mod array_layout_changes;
+mod null_observed_locals;
 pub(crate) mod null_probe;
 mod schema;
 mod stmt_check;
@@ -813,7 +814,9 @@ pub(crate) struct Checker {
     /// [`Checker::local_binding_is_unaliased`]: the facts kept about a local across code that
     /// may run user code need the local to be unreachable from that code.
     pub reference_element_locals: HashSet<String>,
-    /// Earlier by-reference captures whose native element layout a later push must preserve.
+    /// Earlier by-reference captures in this body, as captured name -> closure spans. A later
+    /// push must preserve their native element layout, and a later store of another scalar type
+    /// boxes their cell (`Checker::record_retyped_ref_capture`).
     pub array_push_capture_sites: HashMap<String, HashSet<Span>>,
     /// Current local bindings that alias a managed container entry whose physical cell payload
     /// is canonical boxed `Mixed`, even when the checker's logical value type is narrower.
@@ -986,6 +989,13 @@ pub(crate) struct Checker {
     /// be authoritative rather than merely initial. Per-body, like every other field in
     /// [`SavedLocalBindingScope`].
     pub mixed_storage_locals: HashSet<String>,
+    /// Locals of the current body that hold an array element read and are later read where a
+    /// missing element's `null` shows. A store of an `array<float>` or `array<bool>` element into
+    /// one is boxed (`Checker::missing_element_store_type`). Per-body, like the set above.
+    pub null_observed_element_locals: HashSet<String>,
+    /// Locals of the current body that hold an element read under `@` and are then stored in an
+    /// element or returned untyped. An `int` or `string` element read into one is boxed too.
+    pub suppressed_stored_locals: HashSet<String>,
     /// Union storage contracts retained while guards narrow reads of a local in the current body.
     pub guarded_union_types: HashMap<String, GuardedLocalStorage>,
     /// Reference captures discovered during immutable inference and awaiting the caller's effects walk.
@@ -1004,6 +1014,9 @@ pub(crate) struct Checker {
     /// local `Mixed` — the compiler then PANICKED (`strlen cannot lower checked operand type Int`)
     /// on valid PHP. Same-name collisions are still ambiguous and still rejected; see
     /// `retired_mixed_storage_store_sites`.
+    ///
+    /// A CLOSURE's span is filed here too, under the by-reference captures whose cell must be
+    /// boxed (`Checker::record_retyped_ref_capture`).
     pub mixed_storage_store_sites: HashMap<Span, HashSet<String>>,
     /// True only when every visit to an indexed-read span used native buffer storage.
     /// Intersecting observations also fails closed when included files share a span.
@@ -1086,6 +1099,8 @@ pub(crate) struct SavedLocalBindingScope {
     boxed_parameters: HashSet<String>,
     typed: HashMap<String, PhpType>,
     mixed_storage: HashSet<String>,
+    null_observed_elements: HashSet<String>,
+    suppressed_stored: HashSet<String>,
     referenced_statics: HashSet<String>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
@@ -1321,6 +1336,8 @@ impl Checker {
             // nothing about a same-named local in the callee, and leaking the set inward would
             // box a callee local the pre-scan never marked.
             mixed_storage: std::mem::take(&mut self.mixed_storage_locals),
+            null_observed_elements: std::mem::take(&mut self.null_observed_element_locals),
+            suppressed_stored: std::mem::take(&mut self.suppressed_stored_locals),
             referenced_statics: std::mem::take(&mut self.referenced_static_locals),
             guarded_unions: std::mem::take(&mut self.guarded_union_types),
             pending_ref_captures: std::mem::take(&mut self.pending_ref_capture_invalidations),
@@ -1370,6 +1387,8 @@ impl Checker {
         self.boxed_parameter_locals = saved.boxed_parameters;
         self.typed_local_names = saved.typed;
         self.mixed_storage_locals = saved.mixed_storage;
+        self.null_observed_element_locals = saved.null_observed_elements;
+        self.suppressed_stored_locals = saved.suppressed_stored;
         self.referenced_static_locals = saved.referenced_statics;
         self.guarded_union_types = saved.guarded_unions;
         self.pending_ref_capture_invalidations = saved.pending_ref_captures;
@@ -1643,6 +1662,30 @@ impl Checker {
         | ExprKind::NamedArg { value: array, .. }
         | ExprKind::ErrorSuppress(array) = &current.kind { current = array; }
         matches!(&current.kind, ExprKind::Variable(name) if self.array_push_capture_sites.contains_key(name))
+    }
+
+    /// Files the earlier `use (&$name)` closures whose cell cannot hold a newly stored type.
+    ///
+    /// `$n = 1; $g = function () use (&$n) { return $n; }; $n = 2.5;` stores a float through a
+    /// cell laid out for `int`. The closure's span enters `mixed_storage_store_sites` under the
+    /// captured name, and lowering boxes that capture's cell. Only scalars qualify: arrays keep
+    /// the native layout their other views depend on.
+    pub(crate) fn record_retyped_ref_capture(
+        &mut self,
+        name: &str,
+        existing: &PhpType,
+        stored: &PhpType,
+    ) {
+        if !matches!(
+            existing,
+            PhpType::Int | PhpType::Float | PhpType::Str | PhpType::Bool | PhpType::False
+        ) || existing.codegen_repr() == stored.codegen_repr()
+        {
+            return;
+        }
+        for site in self.array_push_capture_sites.get(name).into_iter().flatten() {
+            self.mixed_storage_store_sites.entry(*site).or_default().insert(name.to_string());
+        }
     }
 
     /// Returns whether the local at an expression's root belongs to `names`.

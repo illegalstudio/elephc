@@ -1860,13 +1860,22 @@ pub(super) fn lower_array_get_runtime_mixed(
     warn_on_missing: bool,
     for_write: bool,
 ) -> Result<()> {
+    // Some array builders leave the header untagged; the static element type still types the slot.
+    let slot_tag = match ctx.value_php_type(array)?.codegen_repr() {
+        PhpType::Array(element) => match element.codegen_repr() {
+            PhpType::Float => 2,
+            PhpType::Bool | PhpType::False => 3,
+            _ => 0,
+        },
+        _ => 0,
+    };
+    let flags = i64::from(warn_on_missing) | (i64::from(for_write) << 1) | (slot_tag << 8);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
             super::hashes::materialize_hash_key_aarch64(ctx, key)?;
             abi::emit_push_reg_pair(ctx.emitter, "x1", "x2");
             ctx.load_value_to_reg(array, "x0")?;
             abi::emit_pop_reg_pair(ctx.emitter, "x1", "x2");
-            let flags = i64::from(warn_on_missing) | (i64::from(for_write) << 1);
             abi::emit_load_int_immediate(ctx.emitter, "x3", flags);
         }
         Arch::X86_64 => {
@@ -1874,7 +1883,6 @@ pub(super) fn lower_array_get_runtime_mixed(
             abi::emit_push_reg_pair(ctx.emitter, "rsi", "rdx");
             ctx.load_value_to_reg(array, "rdi")?;
             abi::emit_pop_reg_pair(ctx.emitter, "rsi", "rdx");
-            let flags = i64::from(warn_on_missing) | (i64::from(for_write) << 1);
             abi::emit_load_int_immediate(ctx.emitter, "rcx", flags);
         }
     }
@@ -2446,7 +2454,9 @@ fn lower_array_get_aarch64(
         emit_array_offset_on_null_warning_at(ctx, inst);
     }
     ctx.emitter.label(&fallback_label);
-    emit_array_get_null_fallback(ctx, result_ty, !warn_on_missing);
+    if !emit_missing_bool_as_false(ctx, result_ty, warn_on_missing) {
+        emit_array_get_null_fallback(ctx, result_ty, !warn_on_missing);
+    }
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
@@ -2600,7 +2610,9 @@ fn lower_array_get_x86_64(
         emit_array_offset_on_null_warning_at(ctx, inst);
     }
     ctx.emitter.label(&fallback_label);
-    emit_array_get_null_fallback(ctx, result_ty, !warn_on_missing);
+    if !emit_missing_bool_as_false(ctx, result_ty, warn_on_missing) {
+        emit_array_get_null_fallback(ctx, result_ty, !warn_on_missing);
+    }
     ctx.emitter.label(&done_label);
     store_if_result(ctx, inst)
 }
@@ -3201,6 +3213,23 @@ pub(super) fn emit_array_offset_on_null_warning_at(
 ) {
     super::core_builtins::publish_diagnostic_site(ctx, inst);
     emit_array_offset_on_null_warning(ctx);
+}
+
+/// Emits `false` for a warned read of a missing raw bool element, and reports whether it did.
+///
+/// The null sentinel word is not 0 or 1, so a truth test of it answered true and an int cast
+/// printed it. A silent read keeps the sentinel, because `??`, `isset()` and `empty()` compare
+/// against it. A read whose `null` can show is boxed and never gets here.
+pub(super) fn emit_missing_bool_as_false(
+    ctx: &mut FunctionContext<'_>,
+    result_ty: &PhpType,
+    warn_on_missing: bool,
+) -> bool {
+    let raw_bool = warn_on_missing && matches!(result_ty, PhpType::Bool | PhpType::False);
+    if raw_bool {
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
+    }
+    raw_bool
 }
 
 /// Emits the null/miss fallback in the result shape expected by the array element type.

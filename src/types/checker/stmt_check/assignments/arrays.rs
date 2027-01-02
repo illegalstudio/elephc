@@ -64,7 +64,7 @@ pub(super) fn check_array_assign(
         let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
         checker.record_element_value_view(value, &val_ty, env);
         record_reference_element_source(checker, value);
-        let val_ty = checker.element_storage_type(value, val_ty);
+        let val_ty = checker.element_storage_type(value, val_ty, env);
         let key_ty = normalized_array_key_type(index, idx_ty);
         let created = if key_ty == PhpType::Int {
             PhpType::Array(Box::new(val_ty))
@@ -100,7 +100,7 @@ pub(super) fn check_array_assign(
         return check_string_offset_assign(array, index, &idx_ty, value, span);
     }
     // A boxed, volatile source (a global, a by-reference capture) is stored as the box it is.
-    let val_ty = checker.element_storage_type(value, val_ty);
+    let val_ty = checker.element_storage_type(value, val_ty, env);
     if let PhpType::Array(elem_ty) = &arr_ty {
         let normalized_idx_ty = normalized_array_key_type(index, idx_ty.clone());
         // A foreach loop key is a boxed `Mixed` cell at runtime (`Op::IterCurrentKey`)
@@ -588,7 +588,7 @@ pub(super) fn check_array_push(
         record_array_append_element_type(checker, array, &arr_ty, value, &val_ty, span, env);
     // A boxed, volatile source (a global, a by-reference capture) is appended as the box it is;
     // integer arithmetic appended to a declared `array<int>` is converted to its element.
-    let val_ty = if integer_element { PhpType::Int } else { checker.element_storage_type(value, val_ty) };
+    let val_ty = if integer_element { PhpType::Int } else { checker.element_storage_type(value, val_ty, env) };
     if let PhpType::Array(elem_ty) = &arr_ty {
         if **elem_ty != val_ty {
             let merged_ty = checker

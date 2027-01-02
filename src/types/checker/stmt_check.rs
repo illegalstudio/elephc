@@ -232,6 +232,18 @@ impl Checker {
                     if crate::optimize::active_scalar_return_needs_guard(&returned, self.strict_types) {
                         self.record_scalar_guard_arg_site(e.span);
                     }
+                    // `return $floats[$i];` without a declared type hands a missing key on as
+                    // `null`, which only a boxed return carries. An `int` or `string` accessor is
+                    // too common to box on every call, so it needs the `@` that expects a miss.
+                    let returned = if crate::optimize::active_return_is_undeclared()
+                        && !self.current_by_ref_return
+                        && (self.element_read_loses_missing_null(e, env)
+                            || self.suppressed_read_is_nullable(e, env))
+                    {
+                        PhpType::Mixed
+                    } else {
+                        returned
+                    };
                     // Record the type as observed HERE, in flow order, so the later
                     // flow-insensitive return-coverage pass does not apply a narrowing that
                     // only holds further down the body to this return. See

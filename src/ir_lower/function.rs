@@ -3418,6 +3418,10 @@ fn direct_closure_return_array_item_type(
         if let PhpType::Array(element) | PhpType::AssocArray { value: element, .. } =
             direct_closure_return_expr_type(array, captures, params, ctx)
         {
+            // A scalar slot has no room for a missing element, so the literal boxes it.
+            if crate::types::null_reads::element_is_unboxed_scalar(&element) {
+                return PhpType::Mixed;
+            }
             if !matches!(*element, PhpType::Void | PhpType::Never) {
                 return crate::ir_lower::expr::ir_array_storage_type(*element);
             }

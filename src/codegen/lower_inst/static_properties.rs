@@ -370,7 +370,7 @@ fn resolve_static_property_receiver(
                     ctx.function.name
                 )))
         }
-        "static" => super::current_method_class(ctx).map(str::to_string),
+        "static" => super::static_method_calls::late_bound_lexical_class(ctx).map(str::to_string),
         _ => Ok(receiver.to_string()),
     }
 }

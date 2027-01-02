@@ -156,6 +156,8 @@ pub(super) fn check_static_property_array_push(
 ) -> Result<(), CompileError> {
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
     let target = resolve_static_property_assignment_target(checker, receiver, property, span)?;
+    let val_ty =
+        checker.property_element_type(value, val_ty, target.property_has_declared_type, env);
     if target.dynamic_eval_target || target.prop_ty.is_php_array()
         || target.prop_ty == PhpType::Mixed
         || matches!(&target.prop_ty, PhpType::Object(name) if name.eq_ignore_ascii_case("WeakMap")
@@ -232,6 +234,8 @@ pub(super) fn check_static_property_array_assign(
         super::properties::property_write_key_type(normalized_array_key_type(index, idx_ty.clone()));
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
     let target = resolve_static_property_assignment_target(checker, receiver, property, span)?;
+    let val_ty =
+        checker.property_element_type(value, val_ty, target.property_has_declared_type, env);
     let mixed_elements = match target.prop_ty.codegen_repr() {
         PhpType::Array(element) => element.codegen_repr() == PhpType::Mixed,
         PhpType::AssocArray { value, .. } => value.codegen_repr() == PhpType::Mixed,

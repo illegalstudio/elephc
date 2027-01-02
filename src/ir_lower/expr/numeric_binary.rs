@@ -124,9 +124,17 @@ pub(super) fn lower_numeric_binary(
     right: &Expr,
     expr: &Expr,
 ) -> LoweredValue {
-    let lhs = lower_expr(ctx, left);
+    let keeps_int = crate::types::null_reads::arithmetic_keeps_int(op);
+    let lower_operand = |ctx: &mut LoweringContext<'_, '_>, operand: &Expr, other: &Expr| {
+        if keeps_int {
+            lower_arithmetic_operand(ctx, operand, Some(other))
+        } else {
+            lower_expr(ctx, operand)
+        }
+    };
+    let lhs = lower_operand(ctx, left, right);
     let (lhs, left_pins) = object_operators::capture_left_operand(ctx, lhs, right, left.span);
-    let rhs = lower_expr(ctx, right);
+    let rhs = lower_operand(ctx, right, left);
     unpin_in_flight_owners(ctx, left_pins, left.span);
     lower_numeric_binary_from_values(ctx, lhs, op, rhs, left, right, expr)
 }

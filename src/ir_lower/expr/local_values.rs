@@ -64,6 +64,12 @@ fn promotable_array_value_view(
     ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span,
 ) -> LoweredValue {
     let source = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
+    // A later string key retypes the local to a hash, which widens its frame slot to a box. The
+    // load then owns the array it unboxes, so that owner ends here; finalization drops this
+    // release when the load stayed borrowed.
+    if source.value != value.value && ctx.value_needs_release_after_use(value) {
+        crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+    }
     ctx.emit_value(
         Op::ArrayToMixed,
         vec![source.value],
