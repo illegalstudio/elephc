@@ -9,40 +9,21 @@
 
 use super::*;
 
-/// Borrows a boxed global symbol slot without promoting an uninitialized function local.
-pub(super) fn lower_load_global_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    let data = expect_global_name(inst)?;
-    let name = ctx.global_name_data(data)?.to_string();
-    let symbol = ir_global_symbol(&name);
-    // The second word is reserved for the same persistent reference wrapper protocol as statics.
-    ctx.data.add_comm(symbol.clone(), 16);
-    abi::emit_symbol_address(ctx.emitter, abi::int_result_reg(ctx.emitter), &symbol);
-    // Binding a reference to the global creates its symbol-table entry even when the value
-    // stays null, so `$GLOBALS` must list it and a direct read must not warn.
-    emit_global_written_marker(ctx, &name, 1);
-    store_if_result(ctx, inst)
-}
-
 /// Lowers a global storage load into the result register and SSA destination slot.
 pub(super) fn lower_load_global(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let data = expect_global_name(inst)?;
-    let name = ctx.global_name_data(data)?;
-    let symbol = ir_global_symbol(name);
+    let name = ctx.global_name_data(data)?.to_string();
+    let symbol = ir_global_symbol(&name);
     let result = inst
         .result
         .ok_or_else(|| CodegenIrError::invalid_module("load_global missing result value"))?;
     let ty = ctx.value_php_type(result)?;
-    let referenced = ty.codegen_repr() == PhpType::Mixed
-        && ctx.shared.global_has_reference(ctx.module, name);
-    ctx.data.add_comm(
-        symbol.clone(),
-        if referenced { 16 } else { ty.codegen_repr().stack_size().max(8) },
-    );
-    abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
-    if referenced {
-        // A by-value use must see the current value: retaining the persistent wrapper itself
-        // would make the copy another alias of the global.
-        abi::emit_call_label(ctx.emitter, "__rt_mixed_deref");
+    ctx.data
+        .add_comm(symbol.clone(), ty.codegen_repr().stack_size().max(8));
+    if ty.codegen_repr() == PhpType::Mixed && ctx.shared.global_has_reference(ctx.module, &name) {
+        super::global_references::load_referenced_global(ctx, &symbol);
+    } else {
+        abi::emit_load_symbol_to_result(ctx.emitter, &symbol, &ty);
     }
     store_if_result(ctx, inst)
 }
@@ -73,12 +54,11 @@ pub(super) fn lower_store_global(ctx: &mut FunctionContext<'_>, inst: &Instructi
     };
     let referenced = store_ty == PhpType::Mixed
         && ctx.shared.global_has_reference(ctx.module, &name);
-    ctx.data.add_comm(symbol.clone(), if referenced { 16 } else { store_ty.codegen_repr().stack_size().max(8) });
+    ctx.data.add_comm(symbol.clone(), store_ty.codegen_repr().stack_size().max(8));
     if referenced {
-        let prefix = ctx.next_label("global_reference_publish");
-        crate::codegen_support::runtime::reference_cells::publish_mixed_symbol(
-            ctx.emitter, &symbol, true, None, &prefix,
-        );
+        // The value goes through the shared cell; the replaced box is retired only afterwards.
+        super::global_references::exchange_referenced_global(ctx, &symbol);
+        abi::emit_call_label(ctx.emitter, "__rt_decref_any");
     } else {
         abi::emit_store_result_to_symbol(ctx.emitter, &symbol, &store_ty, true);
     }
@@ -309,12 +289,22 @@ fn mixed_box_payload_type(source_ty: PhpType, raw_source_ty: PhpType) -> PhpType
 
 /// Lowers an invoker-only by-reference argument marker for descriptor calls.
 pub(super) fn lower_invoker_ref_arg(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    let slot = expect_local_slot(inst)?;
-    let source_ty = ctx.local_php_type(slot)?.codegen_repr();
     let ref_cell_reg = abi::secondary_scratch_reg(ctx.emitter);
     let marker_tag_reg = abi::tertiary_scratch_reg(ctx.emitter);
     let source_tag_reg = abi::symbol_scratch_reg(ctx.emitter);
-    ctx.materialize_local_storage_address(slot, ref_cell_reg)?;
+    let source_ty = if let Some(Immediate::GlobalName(data)) = inst.immediate {
+        // The symbol owns the cell for the whole call; a callee that keeps the reference
+        // retains it like any other managed cell.
+        let symbol = ir_global_symbol(ctx.global_name_data(data)?);
+        ctx.data.add_comm(symbol.clone(), 8);
+        super::global_references::materialize_global_ref_cell(ctx, &symbol);
+        abi::emit_reg_move(ctx.emitter, ref_cell_reg, abi::int_result_reg(ctx.emitter));
+        PhpType::Mixed
+    } else {
+        let slot = expect_local_slot(inst)?;
+        ctx.materialize_local_storage_address(slot, ref_cell_reg)?;
+        ctx.local_php_type(slot)?.codegen_repr()
+    };
     abi::emit_load_int_immediate(
         ctx.emitter,
         marker_tag_reg,
@@ -338,7 +328,7 @@ fn global_written_symbol(name: &str) -> String {
 }
 
 /// Emits a write of `value` to a program global's written marker.
-fn emit_global_written_marker(ctx: &mut FunctionContext<'_>, name: &str, value: i64) {
+pub(super) fn emit_global_written_marker(ctx: &mut FunctionContext<'_>, name: &str, value: i64) {
     let marker = global_written_symbol(name);
     ctx.data.add_comm(marker.clone(), 8);
     abi::emit_store_imm_to_symbol(ctx.emitter, &marker, 0, value);
@@ -356,7 +346,18 @@ pub(super) fn lower_global_written(
         .ok_or_else(|| CodegenIrError::invalid_module("global_written missing result value"))?;
     let marker = global_written_symbol(&name);
     ctx.data.add_comm(marker.clone(), 8);
-    abi::emit_load_symbol_to_reg(ctx.emitter, abi::int_result_reg(ctx.emitter), &marker, 0);
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    abi::emit_load_symbol_to_reg(ctx.emitter, result_reg, &marker, 0);
+    if ctx.shared.global_has_reference(ctx.module, &name) {
+        // A write through a reference defines the global without passing its marker.
+        let answered = ctx.next_label("global_written_answered");
+        abi::emit_branch_if_int_result_nonzero(ctx.emitter, &answered);
+        super::global_references::load_referenced_global(ctx, &ir_global_symbol(&name));
+        abi::emit_branch_if_int_result_zero(ctx.emitter, &answered);
+        abi::emit_load_from_address(ctx.emitter, result_reg, result_reg, 0);
+        super::global_references::emit_result_is_not(ctx.emitter, crate::codegen::runtime_value_tag(&PhpType::Void));
+        ctx.emitter.label(&answered);
+    }
     ctx.store_result_value(result)
 }
 
@@ -371,41 +372,13 @@ pub(super) fn lower_mark_global_written(
     Ok(())
 }
 
-/// Lowers the `clear_global_written` marker reset after an unset.
-pub(super) fn lower_clear_global_written(
+/// Lowers `unset_global`: removes the binding and leaves other references to its value alone.
+pub(super) fn lower_unset_global(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
     let data = expect_global_name(inst)?;
     let name = ctx.global_name_data(data)?.to_string();
-    emit_global_written_marker(ctx, &name, 0);
-    Ok(())
-}
-
-/// Detaches a program global from its PHP reference set ahead of the null store of an `unset`.
-///
-/// Stores publish through a persistent wrapper, so without this the null would reach every
-/// alias. Only the symbol's share is dropped: other owners keep the wrapper and its value.
-/// The symbol is cleared first, because releasing the last share can run a destructor.
-pub(super) fn lower_detach_global_reference(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-) -> Result<()> {
-    let data = expect_global_name(inst)?;
-    let name = ctx.global_name_data(data)?.to_string();
-    if !ctx.shared.global_has_reference(ctx.module, &name) {
-        return Ok(());
-    }
-    let symbol = ir_global_symbol(&name);
-    ctx.data.add_comm(symbol.clone(), 16);
-    let result = abi::int_result_reg(ctx.emitter);
-    let done = ctx.next_label("global_reference_detached");
-    abi::emit_load_symbol_to_reg(ctx.emitter, result, &symbol, 0);
-    abi::emit_call_label(ctx.emitter, "__rt_reference_is");
-    abi::emit_branch_if_int_result_zero(ctx.emitter, &done);
-    abi::emit_load_symbol_to_reg(ctx.emitter, result, &symbol, 0);
-    abi::emit_store_zero_to_symbol(ctx.emitter, &symbol, 0);
-    abi::emit_call_label(ctx.emitter, "__rt_decref_any");
-    ctx.emitter.label(&done);
+    super::global_references::unset_global_binding(ctx, &name, None);
     Ok(())
 }

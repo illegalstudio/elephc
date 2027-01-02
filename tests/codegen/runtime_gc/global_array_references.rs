@@ -146,3 +146,38 @@ function local() {
 local();
 "#, r#"{"a":1,"b":2,"c":3}|[{"a":1,"b":2,"c":3}]unset|[{"a":1}]unset[{"a":1}]{"b":5}"#);
 }
+
+/// `$a[0] = &$x` binds the element to the global's value, whatever function writes it afterwards.
+#[test]
+fn test_global_reference_element_assignment_shares_the_global() {
+    assert_clean(r#"<?php function set($v) { global $x; $x = $v; }
+$x = "str" . $argc;
+$a = [];
+$a[0] = &$x;
+set("other" . $argc);
+echo $a[0], $x, "|";
+$a[0] = 7;
+echo $x, "|";
+$b = ["k" => 1];
+$b["k"] = &$x;
+unset($x);
+$a[0] = "z" . $argc;
+echo $b["k"], isset($x) ? "set" : "unset", "|";
+set("fresh");
+echo $x, $a[0];
+"#, "other1other1|7|z1unset|freshz1");
+}
+
+/// `$a[0] = &$_GET` shares the superglobal's storage, although no local is bound to it.
+#[test]
+fn test_superglobal_reference_element_assignment_shares_the_superglobal() {
+    assert_clean(r#"<?php
+$_GET = ["a" => 1];
+$a = [0];
+$a[0] = &$_GET;
+$a[0]["c"] = 3;
+echo json_encode($_GET), "|";
+unset($_GET);
+echo json_encode($a), isset($_GET) ? "set" : "unset";
+"#, r#"{"a":1,"c":3}|[{"a":1,"c":3}]unset"#);
+}

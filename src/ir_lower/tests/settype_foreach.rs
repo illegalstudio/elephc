@@ -6,6 +6,7 @@
 //!
 //! Key details:
 //! - All five supported targets use explicit casts and ordinary local stores.
+//! - A converted static writes through its persistent reference cell, which stays boxed.
 
 use std::path::Path;
 

@@ -784,9 +784,11 @@ fn validate_instruction_immediate(
         | ReleaseLocalRefCell | AcquireRefCell
         | ReleaseLocalSlot | ReleaseRawLocalSlot | PushCallOperandOwner | PopCallOperandOwner
         | LoadStaticLocal | StoreStaticLocal | InitStaticLocal | StaticLocalUninitialized
-        | LoadStaticLocalRefCell
-        | InvokerRefArg => require_immediate(inst_id, inst, "local slot", |imm| {
+        | LoadStaticLocalRefCell => require_immediate(inst_id, inst, "local slot", |imm| {
             matches!(imm, Imm::LocalSlot(_))
+        }),
+        InvokerRefArg => require_immediate(inst_id, inst, "local slot or global name", |imm| {
+            matches!(imm, Imm::LocalSlot(_) | Imm::GlobalName(_))
         }),
         BindRefCellPtr => require_immediate(inst_id, inst, "reference alias slot or alias/owner pair", |imm| {
             matches!(imm, Imm::LocalSlot(_) | Imm::LocalSlotPair { .. })
@@ -1057,11 +1059,10 @@ fn validate_opcode_rules(
         | LoadLocalRefCellPtr
         | LoadRefCell
         | LoadGlobal
-        | LoadGlobalRefCell
+        | AcquireGlobalRefCell
         | GlobalWritten
         | MarkGlobalWritten
-        | ClearGlobalWritten
-        | DetachGlobalReference
+        | UnsetGlobal
         | LoadStaticLocal
         | StaticLocalUninitialized
         | LoadStaticLocalRefCell
@@ -1140,7 +1141,7 @@ fn validate_opcode_rules(
             Ok(())
         }
         StoreLocal | StoreGlobal | StoreStaticLocal | InitStaticLocal
-        | ExternGlobalStore | BindRefCellPtr | AdoptRefCellPtr
+        | ExternGlobalStore | BindGlobalRefCell | BindRefCellPtr | AdoptRefCellPtr
         | Acquire | Release | Move | Borrow | EnsureOwned | EchoValue | PrintValue | WriteStdout
         | WriteStrStdout | VarDump | PrintR | ThrowException | GeneratorReturn
         | ThrowNamedParameterOverwrite | PtrCheckNonnull => {

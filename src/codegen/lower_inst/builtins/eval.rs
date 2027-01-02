@@ -358,6 +358,7 @@ pub(in crate::codegen::lower_inst::builtins) use status::emit_eval_status_helper
 pub(crate) use context_registration::configure_eval_opcache;
 pub(in crate::codegen::lower_inst::builtins) use context_registration::register_eval_inventory;
 pub(super) use calls::lower_eval;
+pub(in crate::codegen::lower_inst) use scope_reload::retire_eval_owner_with_entry;
 pub(super) use dynamic_calls::{
     lower_eval_context_free_method_call, lower_eval_function_call, lower_eval_function_call_array,
     lower_eval_method_call, lower_eval_native_frame_static_method_call,

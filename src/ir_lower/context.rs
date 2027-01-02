@@ -669,6 +669,14 @@ pub(crate) struct LoweringContext<'m, 'f> {
     reflection_arg_array_locals: HashMap<String, Vec<Expr>>,
     fiber_start_sigs: HashMap<String, FunctionSig>,
     ref_bound_locals: HashSet<String>,
+    /// Program globals this body binds by reference somewhere (`global_references`).
+    pub(crate) globals_used_by_reference: HashSet<String>,
+    /// Locals of this body bound to their global's reference cell. The binding dominates every
+    /// use of the name, so a snapshot restore keeps it.
+    pub(super) global_cell_locals: HashSet<String>,
+    /// Position of each variable name in main's source, for scope listings. Filled only when main
+    /// binds globals to cells early (`global_references`).
+    pub(super) main_variable_order: HashMap<String, usize>,
     /// Locals widened to the inline tagged cell a `?int &$v` parameter reads. Their frame slot
     /// stays that cell for the rest of the body; a store of another storage class is refused
     /// rather than widening it behind the callee's 16-byte write.
@@ -741,7 +749,7 @@ pub(crate) struct LoweringContext<'m, 'f> {
     quiet_undefined_reads: Vec<Option<(String, Span)>>,
     eval_executed: bool,
     consuming_string_append_enabled: bool,
-    eval_scope_read_param: Option<String>,
+    pub(super) eval_scope_read_param: Option<String>,
     eval_scope_read_names: HashSet<String>,
     eval_scope_write_names: HashSet<String>,
     eval_scope_flush_names: BTreeSet<String>,
@@ -928,6 +936,9 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             reflection_arg_array_locals: HashMap::new(),
             fiber_start_sigs: HashMap::new(),
             ref_bound_locals: HashSet::new(),
+            globals_used_by_reference: HashSet::new(),
+            global_cell_locals: HashSet::new(),
+            main_variable_order: HashMap::new(),
             tagged_ref_locals: HashSet::new(),
             reference_marker_array_locals: HashSet::new(),
             borrowed_element_ref_locals: HashSet::new(),
@@ -1833,7 +1844,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     /// PHP lists a variable at the position of its FIRST binding: reassigning it at another type,
     /// or unsetting and assigning it again, never moves it. Ending a binding gives the name a
     /// newer slot (a retype, an `unset` kill, a storage-only numeric re-bind), so the order key is
-    /// the first slot that ever carried the name rather than the one it holds now.
+    /// the first slot that ever carried the name rather than the one it holds now. Main orders by
+    /// source position instead when it bound globals to cells early (`scope_listing_key`).
     pub(crate) fn visible_local_names(&self) -> Vec<String> {
         let mut first_slots: HashMap<&str, u32> = HashMap::new();
         for local in &self.builder.function().locals {
@@ -1866,11 +1878,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     && !matches!(self.local_types.get(name), Some(PhpType::Never)))
                 .then(|| {
                     let position = first_slots.get(name.as_str()).copied();
-                    (position.unwrap_or(slot.as_raw()), name.clone())
+                    let position = position.unwrap_or(slot.as_raw());
+                    (self.scope_listing_key(name, position), name.clone())
                 })
             })
             .collect::<Vec<_>>();
-        locals.sort_by_key(|(slot, _)| *slot);
+        locals.sort_by_key(|(key, _)| *key);
         locals.into_iter().map(|(_, name)| name).collect()
     }
 
@@ -2903,7 +2916,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns true when a variable read should be sourced from the eval scope handle.
-    fn should_load_from_eval_scope(&self, name: &str) -> bool {
+    pub(super) fn should_load_from_eval_scope(&self, name: &str) -> bool {
         let Some(scope_param) = &self.eval_scope_read_param else {
             return false;
         };
@@ -3242,6 +3255,11 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 ),
             );
         }
+        if self.rebinds_main_global(name) {
+            // The store goes through the shared cell, which does not touch the marker.
+            self.mark_global_written(name, span);
+        }
+        let previous_type = self.local_type(name);
         // A declared object view can sit over a boxed reference payload. PHP validates that
         // view on entry but still permits the function body to replace the shared cell with a
         // different type. Only a physically raw object cell must reject incompatible stores.
@@ -3571,7 +3589,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     }
 
     /// Returns the declared PHP type for an extern global visible as a variable.
-    fn extern_global_type(&self, name: &str) -> Option<PhpType> {
+    pub(super) fn extern_global_type(&self, name: &str) -> Option<PhpType> {
         self.extern_globals.get(name).cloned()
     }
 
@@ -3873,6 +3891,10 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                     .get(&span)
                     .is_some_and(|killed| killed.contains(name))
         }) && self.local_binding_slot_is_abandonable(name);
+        if self.rebinds_main_global(name) {
+            self.unset_main_reference_global(name, span);
+            return null;
+        }
         if !self.is_ref_bound_local(name) {
             if abandons_binding {
                 self.release_and_abandon_local_binding(name, span);
@@ -3884,22 +3906,27 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
                 .copied()
                 .unwrap_or(LocalKind::PhpLocal);
             let uses_global = self.uses_global_storage(name, kind);
-            if uses_global {
-                self.detach_global_reference(name, span);
+            // A typed request superglobal holds a raw hash, which has no box to detach.
+            let holds_box = !crate::superglobals::is_superglobal(name)
+                || self.global_alias_type(name) == PhpType::Mixed;
+            if uses_global
+                && holds_box
+                && self.extern_global_type(name).is_none()
+                && !self.append_update_cell_aliases.contains(name)
+                && !self.should_store_to_eval_scope(name)
+            {
+                self.unset_global_storage(name, span);
+                return null;
             }
             let value = self.store_local(name, null, PhpType::Void, span);
-            // Superglobals have no written marker to clear.
             if uses_global && !crate::superglobals::is_superglobal(name) {
-                self.clear_global_written(name, span);
+                self.unset_program_global(name, span);
             }
             return value;
         }
         // Reference detachment needs its own checker decision. Ordinary binding kills exclude
         // escaped references, and branch-local mapping changes cannot be applied unconditionally.
-        let detaches_reference = span.is_some_and(|span| {
-            span.identifies_a_node()
-                && self.ref_detach_sites.get(&span).is_some_and(|names| names.contains(name))
-        }) && self.local_kinds.get(name) == Some(&LocalKind::PhpLocal)
+        let detaches_reference = span.is_some_and(|span| self.detaches_reference_at(name, span)) && self.local_kinds.get(name) == Some(&LocalKind::PhpLocal)
             && !self.local_uses_global_storage(name)
             && !self.extern_globals.contains_key(name)
             && !self.eval_barrier_active
@@ -3931,6 +3958,19 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         );
         self.unmark_ref_bound_local(name);
         self.clear_reference_marker_array_local(name);
+        if (self.eval_reference_snapshots || self.is_global_cell_local(name)) && !detaches_reference
+            && self.builder.local_php_type(slot).codegen_repr() == PhpType::Mixed
+        {
+            // Eval flushes a boxed slot by address, and the null sentinel is not a box.
+            // A later `$r = &$name` likewise promotes the slot's word as the box it should be.
+            self.emit_void(
+                Op::ZeroLocalSlot,
+                Vec::new(),
+                Some(Immediate::LocalSlot(slot)),
+                Op::ZeroLocalSlot.default_effects(),
+                span,
+            );
+        }
         if detaches_reference {
             // UnsetLocal clears promotion state, but its null sentinel is not an inert raw
             // string pointer. Zero the old storage without widening the capture's payload ABI.
@@ -3943,6 +3983,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             );
             self.reset_array_pointer_cursor(name);
             self.ref_cell_owner_locals.remove(name);
+            self.global_cell_locals.remove(name);
             self.initialized_slots.insert(slot);
             self.abandon_local_binding(name);
             return null;
@@ -3958,6 +3999,12 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         }
         self.initialized_slots.insert(slot);
         null
+    }
+
+    /// Returns whether the checker ended the reference binding of `name` at `span`.
+    pub(super) fn detaches_reference_at(&self, name: &str, span: Span) -> bool {
+        span.identifies_a_node()
+            && self.ref_detach_sites.get(&span).is_some_and(|names| names.contains(name))
     }
 
     /// Returns whether a checker-recorded `unset` kill may abandon this name's frame slot.
@@ -4448,19 +4495,20 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         if target == source {
             return;
         }
+        self.define_referenced_global(source, span);
+        if self.is_global_cell_local(target) && !self.is_ref_bound_local(source) {
+            // The global's symbol and its bound locals can only share a boxed value.
+            self.promote_local_mixed_ref_cell(source, span);
+        }
         // A global declaration has no initialized local payload to promote. Its symbol owns
-        // the boxed value, so a function-local alias borrows that stable writable address.
+        // the reference cell, so a function-local alias takes its own lease on that cell.
         if !self.in_main && self.local_uses_global_storage(source)
             && !self.local_uses_global_storage(target)
             && self.global_alias_type(source) == PhpType::Mixed
             && !self.should_load_from_eval_scope(source)
         {
-            let global = self.intern_global_name(source);
-            let address = self.emit_value(
-                Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
-                PhpType::Pointer(None), Op::LoadGlobalRefCell.default_effects(), span,
-            );
-            self.bind_local_ref_cell_ptr(target, address, PhpType::Mixed, span);
+            self.adopt_global_ref_cell(target, source, span);
+            self.mark_global_written(source, span);
             return;
         }
         // An existing reference can point into an object property whose payload remains raw.
@@ -4474,6 +4522,14 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             self.promote_local_mixed_ref_cell(source, span);
         }
         self.share_boxed_payload_with_static_alias(target, source, span);
+        // A promotion allocates the cell from the slot's storage. A slot that already holds boxes
+        // makes a boxed cell, even while the flow type of its current value is narrower.
+        let boxed_source = !self.is_ref_bound_local(source)
+            && self.local_slots.get(source).is_some_and(|slot|
+                self.builder.local_php_type(*slot).codegen_repr() == PhpType::Mixed);
+        if boxed_source {
+            self.set_local_type(source, PhpType::Mixed);
+        }
         let source_ty = self.local_type(source);
         // `is_ref_bound_local` is intentionally conservative across lowered
         // branches, so a source marked by a conditional predecessor may still
@@ -4527,6 +4583,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             );
             self.initialized_slots.insert(target_owner);
         }
+        self.settle_global_rebinding(target, &source_ty, span);
     }
 
     /// Binds `target` to a borrowed ref-cell pointer without acquiring allocation ownership.
@@ -4542,7 +4599,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         value_type: PhpType,
         span: Option<Span>,
     ) {
-        self.bind_ref_cell_ptr_impl(target, cell_ptr, value_type, false, false, span);
+        self.bind_ref_cell_ptr_impl(target, cell_ptr, value_type.clone(), false, false, span);
+        self.settle_global_rebinding(target, &value_type, span);
     }
 
     /// Retains a property cell before replacing the target, which may own the source object.
@@ -5849,7 +5907,8 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
     fn uses_global_storage(&self, name: &str, kind: LocalKind) -> bool {
         kind == LocalKind::GlobalAlias
             || crate::superglobals::is_superglobal(name)
-            || (self.in_main && self.all_global_var_names.contains(name))
+            || (self.in_main && self.all_global_var_names.contains(name)
+                && !self.global_cell_locals.contains(name))
     }
 
     /// Emits a store to the program-global symbol for a global alias variable.
@@ -5952,63 +6011,36 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         );
     }
 
-    /// Clears a program global's written marker after `unset` removes the binding.    /// Clears a program global's written marker after `unset` removes the binding.
-    pub(crate) fn clear_global_written(&mut self, name: &str, span: Option<Span>) {
-        let data = self.intern_global_name(name);
-        self.emit_void(
-            Op::ClearGlobalWritten,
-            Vec::new(),
-            Some(Immediate::GlobalName(data)),
-            Op::ClearGlobalWritten.default_effects(),
-            span,
-        );
-    }
-
-    /// Drops a program global's share of its reference set before `unset` stores null in it.
-    pub(crate) fn detach_global_reference(&mut self, name: &str, span: Option<Span>) {
-        let data = self.intern_global_name(name);
-        self.emit_void(
-            Op::DetachGlobalReference,
-            Vec::new(),
-            Some(Immediate::GlobalName(data)),
-            Op::DetachGlobalReference.default_effects(),
-            span,
-        );
-    }
-
-    /// Creates a hidden reference variable that shares the storage of a program global.
+    /// Lowers `unset($name)` for a name that addresses its program global directly.
     ///
-    /// The value of a program global lives in its symbol, never in the frame slot declared
-    /// under the same name, so binding or promoting `name` itself would leave the global out
-    /// of the new reference set. The alias owns a managed cell holding a share of the global's
-    /// persistent wrapper; the caller retires it with `release_ref_cell_owner`. Returns `None`
-    /// for a name without boxed global storage.
-    pub(crate) fn stage_global_reference_alias(
-        &mut self, name: &str, span: Option<Span>,
-    ) -> Option<String> {
-        if !self.local_uses_global_storage(name)
-            || self.extern_global_type(name).is_some()
-            || self.should_load_from_eval_scope(name)
-            || self.global_alias_type(name) != PhpType::Mixed
-        {
-            return None;
-        }
-        // PHP creates an undefined variable when a reference binds it, so later reads of the name
-        // must not take the undefined-variable path.
-        self.declare_local(name, PhpType::Mixed);
-        let (alias, _owner) = self.predeclare_returned_ref_cell_staging();
-        let global = self.intern_global_name(name);
-        let address = self.emit_value(
-            Op::LoadGlobalRefCell, Vec::new(), Some(Immediate::GlobalName(global)),
-            PhpType::Pointer(None), Op::LoadGlobalRefCell.default_effects(), span,
+    /// Storing null first would write it through the cell that a function's reference shares.
+    fn unset_global_storage(&mut self, name: &str, span: Option<Span>) {
+        self.clear_static_callable_local(name);
+        self.clear_reflection_class_local(name);
+        self.clear_reflection_function_local(name);
+        self.clear_reflection_property_local(name);
+        self.clear_reflection_method_local(name);
+        self.clear_reflection_arg_array_local(name);
+        self.clear_fiber_start_sig(name);
+        self.reset_array_pointer_cursor(name);
+        let global_type = self.global_alias_type(name);
+        let slot = self.declare_local(name, global_type.clone());
+        self.builder.widen_local_storage_type(slot, global_type.clone());
+        self.unset_program_global(name, span);
+        self.initialized_slots.insert(slot);
+        self.set_local_type(name, global_type);
+    }
+
+    /// Removes a program global's binding for `unset`, leaving other references to its value.
+    pub(crate) fn unset_program_global(&mut self, name: &str, span: Option<Span>) {
+        let data = self.intern_global_name(name);
+        self.emit_void(
+            Op::UnsetGlobal,
+            Vec::new(),
+            Some(Immediate::GlobalName(data)),
+            Op::UnsetGlobal.default_effects(),
+            span,
         );
-        let cell = self.emit_value(
-            Op::RuntimeCall, vec![address.value],
-            Some(Immediate::RuntimeCall(crate::ir::RuntimeCallTarget::ReferenceCellShareStorage)),
-            PhpType::Pointer(None), crate::ir_lower::effects_lookup::runtime_effects(), span,
-        );
-        self.adopt_returned_ref_cell_into(&alias, cell, PhpType::Mixed, span);
-        Some(alias)
     }
 
     /// Reads a program-global symbol as a PHP `mixed` value.

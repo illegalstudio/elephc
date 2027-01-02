@@ -150,6 +150,7 @@ pub(super) fn bind_reference_literal_entry(
     span: Span,
 ) {
     if let ExprKind::Variable(name) = &source.kind {
+        ctx.define_referenced_global(name, Some(span));
         if ctx.is_ref_bound_local(name) {
             // A typed reference can be backed by a borrowed raw frame word (a caller passing a
             // plain local to `int &$x`), which has no managed cell to share with the array.

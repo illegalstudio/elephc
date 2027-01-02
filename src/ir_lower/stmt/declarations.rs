@@ -133,6 +133,11 @@ pub(super) fn lower_global(
     span: crate::span::Span,
 ) {
     for var in vars {
+        if ctx.global_needs_ref_cell(var) {
+            ctx.bind_global_ref_cell(var, Some(span));
+            ctx.mark_global_written(var, Some(span));
+            continue;
+        }
         let php_type = ctx.global_alias_type(var);
         ctx.declare_local_with_kind(var, php_type, LocalKind::GlobalAlias);
         // `global $x` creates the symbol-table entry (with a null payload) even when no

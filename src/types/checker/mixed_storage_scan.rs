@@ -188,6 +188,7 @@ impl Checker {
                 },
                 body,
             );
+        self.repeated_global_names = crate::global_decls::collect_repeated_global_names(body);
         self.program_contains_eval |= facts.contains_eval;
         self.reference_entry_locals = std::mem::take(&mut facts.reference_entry_receivers);
 

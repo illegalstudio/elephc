@@ -82,25 +82,24 @@ follows PHP's accessor order. `isset()` and `empty()` consult `__isset`, while
 reusing the boxed receiver's accessor arm and retiring its owned cell after the
 concrete result cast.
 
-Function-local references to named globals borrow the process symbol address through
-`LoadGlobalRefCell`, rather than promoting an uninitialized GlobalAlias frame slot.
-The boxed symbol owns its payload. A per-emission inventory over all function tables
-selects the existing persistent Mixed publisher for ordinary writes to referenced
-globals, keeping captured wrapper identity and publishing before payload retirement.
-This corrects local alias values, global rebinding, snapshots and destructor ordering.
+References to named globals take a lease on the global's managed reference cell through
+`AcquireGlobalRefCell`. A per-emission inventory over all function tables
+(`global_has_reference`) decides the storage of each symbol: a global that no body binds by
+reference keeps its box in the symbol, and any other symbol owns a `Mixed` reference cell that
+every load, store, container write-back, eval synchronization and web reset goes through
+(`src/codegen/lower_inst/global_references.rs`). A store publishes the new box before it retires
+the old one, so a destructor observes the new value. Before a dynamic `eval`, each referenced
+global the fragment may access moves its box into a persistent PHP reference. The global scope
+and any local still bound to the cell then share that reference, while a name rebound to other
+storage is synchronized as an ordinary local.
 The `$GLOBALS` view is a literal-name projection backed by per-global written markers:
 `unset($GLOBALS['name'])` clears the binding, dynamic keys are rejected, and nested
 element writes through a literal key still do not write back.
 
-Reads of a referenced global look through the wrapper, so a by-value copy never becomes
-another alias.
-
-A `&$x` array literal element whose variable is a program global cannot rebind the name,
-because the value lives in the symbol rather than a frame slot. Lowering stages a hidden
-alias instead: `reference.cell_share_storage` turns the symbol's value into a persistent
-reference and returns a managed cell holding a share of it, which the element then binds.
-`DetachGlobalReference` drops the symbol's share when the global is unset, so the
-remaining aliases keep their value.
+A `&$x` array literal element binds the cell of the local that `global $x` or main bound to it.
+No local is ever bound to a superglobal's cell, so lowering stages a hidden alias that leases it
+instead, and the element binds that. `UnsetGlobal` drops the symbol's share, so the remaining
+aliases keep their value.
 
 Finite string-callable analysis keeps CFG local states sparse. An absent slot
 means unknown; joins retain a finite fact only when both predecessors have it,

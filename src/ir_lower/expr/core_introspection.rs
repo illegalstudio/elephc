@@ -70,7 +70,7 @@ pub(super) fn lower_globals_read(
     );
     for name in &names {
         let program_backed = if ctx.in_main {
-            ctx.local_uses_global_storage(name) && !crate::superglobals::is_superglobal(name)
+            names_main_program_global(ctx, name)
         } else {
             ctx.local_kinds.get(name).copied() == Some(LocalKind::GlobalAlias)
                 && !crate::superglobals::is_superglobal(name)
@@ -98,7 +98,7 @@ pub(super) fn lower_globals_read(
     hash
 }
 
-/// Appends one definitely initialized local (or superglobal) to a `$GLOBALS` projection.
+/// Appends one definitely initialized local (or superglobal) to a scope projection.
 fn append_projected_local(
     ctx: &mut LoweringContext<'_, '_>,
     hash: crate::ir::ValueId,
@@ -117,7 +117,7 @@ fn append_projected_local(
     );
 }
 
-/// Appends one program global to a `$GLOBALS` projection only after its written marker is set.
+/// Appends one program global to a scope projection only after its written marker is set.
 fn append_written_global(
     ctx: &mut LoweringContext<'_, '_>,
     hash: crate::ir::ValueId,
@@ -174,17 +174,22 @@ pub(super) fn lower_visible_defined_vars(
         Op::HashNew.default_effects(),
         Some(expr.span),
     );
-    for name in names {
-        let key = lower_string_literal(ctx, &name, expr);
-        let value = ctx.load_local(&name, Some(expr.span));
-        let value = box_value_as_mixed(ctx, value, expr.span);
-        ctx.emit_void(
-            Op::HashSet,
-            vec![hash.value, key.value, value.value],
-            None,
-            Op::HashSet.default_effects(),
-            Some(expr.span),
-        );
+    for name in &names {
+        if ctx.in_main && names_main_program_global(ctx, name) {
+            append_written_global(ctx, hash.value, name, expr);
+        } else {
+            append_projected_local(ctx, hash.value, name, expr);
+        }
     }
     hash
+}
+
+/// Returns whether main's `name` lives in program-global storage, superglobals excluded.
+///
+/// Such storage is addressable before PHP creates the variable and after `unset()`, because a
+/// by-reference global is bound to its cell ahead of the first statement. Only the written
+/// marker tells whether the variable exists.
+fn names_main_program_global(ctx: &LoweringContext<'_, '_>, name: &str) -> bool {
+    (ctx.local_uses_global_storage(name) || ctx.is_global_cell_local(name))
+        && !crate::superglobals::is_superglobal(name)
 }

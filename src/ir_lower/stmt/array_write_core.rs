@@ -340,6 +340,7 @@ fn lower_array_reference_assignment(
     // cell can reuse it. A concrete reference cell (a typed by-ref parameter, an interior
     // element alias) keeps the established two-step lowering instead of changing a payload
     // layout every other alias of that cell still reads with its concrete type.
+    ctx.define_referenced_global(source_name, Some(span));
     let bindable_source = !ctx.is_borrowed_element_ref_local(source_name)
         && ctx.local_can_own_reference_cell(source_name)
         && (!ctx.is_ref_bound_local(source_name)
@@ -540,10 +541,17 @@ fn lower_array_assign_from_value(
 ) {
     if let ExprKind::Reference(source) = &value.kind {
         if let ExprKind::Variable(source_name) = &source.kind {
+            // No local is bound to a superglobal's cell, so the element binds a staged alias.
+            let staged = ctx.stage_global_reference_alias(source_name, Some(span));
+            let alias = staged.as_ref().map(|alias| Expr::new(ExprKind::Variable(alias.clone()), source.span));
+            let source = alias.as_ref().unwrap_or(source);
             lower_array_reference_assignment(
-                ctx, array, array_value, index, source, source_name, span,
+                ctx, array, array_value, index, source, staged.as_deref().unwrap_or(source_name), span,
                 key_already_diagnosed, incdec, auto_viv,
             );
+            if let Some(alias) = &staged {
+                ctx.release_ref_cell_owner(alias, Some(span));
+            }
             return;
         }
     }

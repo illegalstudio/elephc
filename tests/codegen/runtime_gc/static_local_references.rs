@@ -299,8 +299,8 @@ run(): Return value must be of type Service, null returned
 }
 
 /// A binding between a static's boxed cell and storage of another shape is a compile error,
-/// not a program that loses the write: a typed property, a typed by-reference parameter in
-/// either direction, and a `global` name.
+/// not a program that loses the write: a typed property, and a typed by-reference parameter in
+/// either direction.
 #[test]
 fn test_unsupported_static_bindings_are_refused() {
     for (source, expected) in [
@@ -312,10 +312,6 @@ function g() { static $n = 0; $o = new O; $n = &$o->p; $n .= "!"; return $o->p; 
         (
             r#"<?php function g(string &$x) { static $n = 0; $n = &$x; $n .= "!"; } $s = "s"; g($s); echo $s;"#,
             "$n cannot be bound by reference to this `string` storage",
-        ),
-        (
-            r#"<?php function g() { static $n = 0; global $w; $w = &$n; $w = 5; return $n; } $w = 1; echo g(), g();"#,
-            "The global variable $w cannot be bound by reference to the static variable $n",
         ),
         (
             r#"<?php function inc(int &$x) { $x++; } function g() { static $n = 0; inc($n); return $n; } echo g(), g();"#,

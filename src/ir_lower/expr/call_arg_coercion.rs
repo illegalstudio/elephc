@@ -88,10 +88,36 @@ pub(super) fn lower_arg_with_signature(
     value
 }
 
+/// Defines the global a by-reference parameter is about to address, or refuses a raw one.
+fn settle_global_reference_argument(
+    ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, arg: &Expr,
+) {
+    let place = match &arg.kind {
+        ExprKind::NamedArg { value, .. } => value.as_ref(),
+        _ => arg,
+    };
+    let ExprKind::Variable(name) = &place.kind else { return; };
+    if sig.ref_params.get(index).copied().unwrap_or(false) {
+        ctx.define_referenced_global(name, Some(arg.span));
+    }
+    if ctx.is_global_cell_local(name)
+        && sig.ref_params.get(index).copied().unwrap_or(false)
+        && index < crate::types::call_args::regular_param_count(sig)
+    {
+        if let Some((_, ty)) = sig.params.get(index).filter(|(_, ty)| matches!(ty.codegen_repr(),
+            PhpType::Int | PhpType::Float | PhpType::Bool | PhpType::Str | PhpType::TaggedScalar))
+        {
+            // The checker refuses this first; a flow-typed value must not slip past it here.
+            ctx.refuse_typed_global_reference(name, ty, arg.span);
+        }
+    }
+}
+
 /// Normalizes one argument while allowing recursive rewrites of addressable places.
 fn lower_signature_argument(
     ctx: &mut LoweringContext<'_, '_>, sig: &FunctionSig, index: usize, arg: &Expr,
 ) -> crate::ir::ValueId {
+    settle_global_reference_argument(ctx, sig, index, arg);
     if sig.ref_params.get(index).copied().unwrap_or(false)
         && index < crate::types::call_args::regular_param_count(sig)
         && ctx.call_argument_evaluation_scopes.last().is_some_and(|scope|
