@@ -133,6 +133,14 @@ pub(super) fn dynamic_new_candidate(
             // class here sent the site to the by-name allocator, which never runs a constructor.
             // A builtin constructor refuses surplus arguments with php's ArgumentCountError
             // (`dynamic_new_mixed_refusals`), so only a user-declared one takes this path.
+            if super::dynamic_mixed_candidates::constructor_rejects_surplus_arguments(
+                &ctx.module.class_infos,
+                owner_name,
+                constructor,
+                arg_count,
+            ) {
+                return Ok(None);
+            }
             let builtin_owner = super::dynamic_mixed_candidates::constructor_is_builtin(
                 &ctx.module.class_infos, owner_name,
             );

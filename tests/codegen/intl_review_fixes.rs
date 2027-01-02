@@ -274,6 +274,115 @@ try { $format($formatter); } catch (ArgumentCountError $e) { echo $e->getMessage
     assert_eq!(out, "numfmt_format() expects at least 2 arguments, 1 given\n");
 }
 
+/// Verifies a prelude-provided Intl builtin constructor refuses surplus arguments from
+/// `new $c(...)` with php's `ArgumentCountError`, and resets the global Intl error first.
+#[test]
+fn test_review_dynamic_new_surplus_number_formatter_throws() {
+    if skip_without_intl("test_review_dynamic_new_surplus_number_formatter_throws") { return; }
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c("en_US", NumberFormatter::DECIMAL, null, "extra"); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+numfmt_create("en_US", -1);
+echo intl_get_error_code() === 0 ? "before=zero\n" : "before=error\n";
+f("NumberFormatter");
+echo "after=", intl_get_error_code(), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "before=error\nArgumentCountError: NumberFormatter::__construct() expects at most 3 arguments, 4 given\nafter=0\n"
+    );
+}
+
+/// Verifies `new $c(1)` targeting IntlBreakIterator reaches the guard-only constructor's
+/// private-constructor Error and keeps the preceding Intl error state, as PHP 8.5 does.
+#[test]
+fn test_review_dynamic_new_intl_break_iterator_reports_private_constructor_error() {
+    if skip_without_intl("test_review_dynamic_new_intl_break_iterator_reports_private_constructor_error") { return; }
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c(1); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+numfmt_create("en_US", -1);
+echo intl_get_error_code() === 0 ? "before=zero\n" : "before=error\n";
+f("IntlBreakIterator");
+echo intl_get_error_code() === 0 ? "after=zero\n" : "after=error\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        "before=error\n\
+         Error: Call to private IntlBreakIterator::__construct() from global scope\n\
+         after=error\n"
+    );
+}
+
+/// Verifies `MessageFormatter`'s prelude constructor reports PHP's exact arity for surplus
+/// arguments from `new $c(...)` instead of reading its adapter defaults as optional parameters.
+#[test]
+fn test_review_dynamic_new_surplus_message_formatter_reports_exact_arity() {
+    if skip_without_intl("test_review_dynamic_new_surplus_message_formatter_reports_exact_arity") { return; }
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c(1, 2, 3); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+f("MessageFormatter");
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: MessageFormatter::__construct() expects exactly 2 arguments, 3 given\n"
+    );
+}
+
+/// Verifies Collator's hidden `func_num_args()` collector is not read as a visible variadic,
+/// so a surplus dynamic-new reports PHP's exact arity.
+#[test]
+fn test_review_dynamic_new_surplus_collator_reports_exact_arity() {
+    if skip_without_intl("test_review_dynamic_new_surplus_collator_reports_exact_arity") { return; }
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c("en_US", "extra"); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+f("Collator");
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: Collator::__construct() expects exactly 1 argument, 2 given\n"
+    );
+}
+
+/// Verifies an IntlListFormatter arity refusal preserves the preceding Intl error state.
+#[test]
+fn test_review_dynamic_new_intl_list_formatter_preserves_error_state() {
+    if skip_without_intl("test_review_dynamic_new_intl_list_formatter_preserves_error_state") { return; }
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c(); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), "\n"; }
+}
+numfmt_create("en_US", -1);
+$before = intl_get_error_code();
+echo $before === 0 ? "before=zero\n" : "before=error\n";
+f("IntlListFormatter");
+$after = intl_get_error_code();
+echo $after === $before ? "after=unchanged\n" : "after=changed:$before:$after\n";
+"#,
+    );
+    assert_eq!(out, "before=error\nArgumentCountError\nafter=unchanged\n");
+}
+
 /// Verifies a non-finite `NumberFormatter::parse()` result survives the bridge.
 ///
 /// The shim prints doubles with printf's lowercase `nan`, and PHP's `(float)"nan"`
@@ -970,6 +1079,31 @@ try {
 "#,
     );
     assert_eq!(out, "No variant with 4 arguments (excluding trailing NULLs)\nToo many arguments\n");
+}
+
+/// Dynamic construction of IntlGregorianCalendar keeps both its deprecation and too-many error.
+#[test]
+fn test_review_dynamic_new_intl_gregorian_calendar_keeps_bespoke_surplus_sequence() {
+    if skip_without_intl("test_review_dynamic_new_intl_gregorian_calendar_keeps_bespoke_surplus_sequence") { return; }
+    let out = compile_and_run(
+        r#"<?php
+error_reporting(E_ALL);
+$seen = [];
+set_error_handler(function (int $errno, string $message) use (&$seen) {
+    $seen[] = $errno;
+    return true;
+});
+function make_calendar(string $c) { return new $c(2020, 5, 10, 12, 30, 45, 1); }
+try {
+    make_calendar("IntlGregorianCalendar");
+} catch (Throwable $error) {
+    echo get_class($error), ": ", $error->getMessage(), "\n";
+}
+restore_error_handler();
+echo count($seen), ":", ($seen[0] === E_USER_DEPRECATED ? "deprecated" : "unexpected"), "\n";
+"#,
+    );
+    assert_eq!(out, "ArgumentCountError: Too many arguments\n1:deprecated\n");
 }
 
 /// DateTimeZone accepts PHP's full ±99:59 range and resolves IANA IDs case-insensitively.

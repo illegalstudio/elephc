@@ -753,3 +753,28 @@ eval('$c = "EvalSurplusCtor"; $o = new $c("in-eval", 3); echo get_class($o), "\n
 "#);
     assert_eq!(out, "ctor compiled\nEvalSurplusCtor\nctor in-eval\nEvalSurplusCtor\n");
 }
+
+/// A source subclass that inherits an internal constructor keeps the builtin refusal arm
+/// under an eval context instead of falling through to class-not-found.
+#[test]
+fn test_eval_constructor_dynamic_new_inherited_builtin_constructor_refusal() {
+    if !crate::support::intl_native::host_supported()
+        || crate::support::intl_native::skip("test_eval_constructor_dynamic_new_inherited_builtin_constructor_refusal")
+    {
+        return;
+    }
+    let out = compile_and_run(r#"<?php
+class InheritedFormatter extends MessageFormatter {}
+function evalInheritedNew(string $c) {
+    try {
+        new $c("en_US", "{0}", "extra");
+        echo "ok\n";
+    } catch (Throwable $t) {
+        echo get_class($t), "\n";
+    }
+}
+evalInheritedNew("InheritedFormatter");
+eval('echo "eval\n";');
+"#);
+    assert_eq!(out, "ArgumentCountError\neval\n");
+}

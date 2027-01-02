@@ -6524,6 +6524,45 @@ echo PDO::SQLITE_DETERMINISTIC, ",", \Pdo\Sqlite::SQLITE_OPEN_CREATE, ",", \Pdo\
     );
 }
 
+/// `new $c(...)` with surplus arguments to PDOException reports the constructor PHP
+/// inherits from Exception, not the prelude adapter's own constructor.
+#[test]
+fn test_pdo_exception_dynamic_new_surplus_arguments_report_exception_owner() {
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c("m", 0, null, "extra"); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+echo (new PDOException("ok"))->getMessage(), "|";
+f("PDOException");
+"#,
+    );
+    assert_eq!(
+        out,
+        "ok|ArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\n"
+    );
+}
+
+/// Driver-specific `Pdo\Sqlite` constructor adapters report the inherited `PDO` owner in
+/// surplus-argument diagnostics.
+#[test]
+fn test_pdo_driver_subclass_dynamic_new_surplus_arguments_report_pdo_owner() {
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { new $c("sqlite::memory:", null, null, null, "extra"); echo "ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+f("Pdo\\Sqlite");
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: PDO::__construct() expects at most 4 arguments, 5 given\n"
+    );
+}
+
 /// A column that `FETCH_CLASS` or `fetchObject()` stores as a dynamic property is written by
 /// compiler-built code; PHP reports the deprecation at the user's fetch call, not at that write.
 #[test]

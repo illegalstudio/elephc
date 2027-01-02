@@ -92,8 +92,18 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new(
         CodegenIrError::invalid_module("dynamic_object_new missing class operand")
     })?;
     let candidates = dynamic_new_candidates(ctx, &required_parent, constructor_args.len(), inst)?;
-    let visibility_refusals = dynamic_new_visibility_refusals(ctx, &required_parent);
-    if candidates.is_empty() && visibility_refusals.is_empty() {
+    let matched = candidates
+        .iter()
+        .map(|candidate| candidate.class_name.clone())
+        .collect::<Vec<_>>();
+    let refusals = dynamic_new_constrained_refusals(
+        ctx,
+        &required_parent,
+        constructor_args.len(),
+        inst.span.map_or(0, |span| span.line),
+        &matched,
+    );
+    if candidates.is_empty() && refusals.is_empty() {
         return Err(CodegenIrError::unsupported(format!(
             "dynamic object construction for {} without EIR-lowered candidates",
             required_parent
@@ -121,7 +131,7 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new(
             label
         })
         .collect::<Vec<_>>();
-    let refusal_labels = visibility_refusals
+    let refusal_labels = refusals
         .iter()
         .map(|refusal| {
             let label = ctx.next_label("dynamic_new_refused");
@@ -138,14 +148,42 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new(
     ctx.emitter.label(&invalid_label);
     emit_dynamic_new_fatal(ctx, &required_parent);
 
-    for (refusal, label) in visibility_refusals.iter().zip(refusal_labels.iter()) {
+    for (refusal, label) in refusals.iter().zip(refusal_labels.iter()) {
         ctx.emitter.label(label);
         abi::emit_release_temporary_stack(ctx.emitter, 16);
-        super::super::exceptions::emit_error_at(
-            ctx,
-            &refusal.message,
-            refusal_location.clone(),
-        );
+        if refusal.resets_intl_error {
+            ctx.emitter.bl_c("elephc_intl_reset_error");
+        }
+        match refusal.kind {
+            DynamicNewRefusalKind::ArgumentCount => {
+                super::super::exceptions::emit_argument_count_error(
+                    ctx,
+                    &refusal.message,
+                    refusal_location.clone(),
+                );
+            }
+            DynamicNewRefusalKind::TypeError => {
+                super::super::exceptions::emit_type_error_at(
+                    ctx,
+                    &refusal.message,
+                    refusal_location.clone(),
+                );
+            }
+            DynamicNewRefusalKind::Error => {
+                super::super::exceptions::emit_error_at(
+                    ctx,
+                    &refusal.message,
+                    refusal_location.clone(),
+                );
+            }
+            DynamicNewRefusalKind::Reflection => {
+                super::super::exceptions::emit_reflection_exception_at(
+                    ctx,
+                    &refusal.message,
+                    refusal_location.clone(),
+                );
+            }
+        }
     }
 
     for (candidate, label) in candidates.iter().zip(case_labels.iter()) {
@@ -215,23 +253,38 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_mixed(
     // answered with a half-built object. TWO questions are settled here — too FEW arguments, and
     // an argument the variadic collector cannot TAKE — and each raises its own throwable.
     //
-    // NOT UNDER EVAL. The eval bridge resolves the class itself and raises its own diagnostic, and
-    // these arms sit before the fallback that reaches it, so they would preempt a path measured
-    // to work. NOT UNDER A RUNTIME ARG CONTAINER either, where the site's arity is not a constant.
+    // Under eval, keep the eval bridge's own diagnostics for source-declared classes: those arms
+    // sit before the fallback that reaches the bridge. Internal/prelude classes (for example
+    // MessageFormatter) are not declared by eval, so the fallback cannot resolve them; keep their
+    // native refusal arms so a surplus call throws its arity error instead of class-not-found.
+    // NOT UNDER A RUNTIME ARG CONTAINER either, where the site's arity is not a constant.
     let matched = candidates
         .iter()
         .map(|candidate| candidate.class_name.clone())
         .collect::<Vec<_>>();
+    let refusals = dynamic_new_mixed_refusals(
+        ctx,
+        (!uses_runtime_arg_container).then_some(constructor_args.len()),
+        inst.span.map_or(0, |span| span.reported_line()),
+        &matched,
+        reflection_construction,
+    );
     let refusals = if builtins::has_eval_context(ctx) {
-        Vec::new()
+        refusals
+            .into_iter()
+            .filter(|refusal| {
+                // A source-declared subclass of an internal class inherits the builtin
+                // constructor; its own `is_internal` is false, so check the constructor owner too.
+                ctx.module
+                    .class_infos
+                    .get(&refusal.class_name)
+                    .is_some_and(|class_info| class_info.is_internal)
+                    || crate::types::constructor_owner(&ctx.module.class_infos, &refusal.class_name)
+                        .is_some_and(|(_, constructor_info)| constructor_info.is_internal)
+            })
+            .collect()
     } else {
-        dynamic_new_mixed_refusals(
-            ctx,
-            (!uses_runtime_arg_container).then_some(constructor_args.len()),
-            inst.span.map_or(0, |span| span.reported_line()),
-            &matched,
-            reflection_construction,
-        )
+        refusals
     };
     let refusal_labels = refusals
         .iter()
@@ -267,6 +320,9 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_mixed(
     for (refusal, label) in refusals.iter().zip(refusal_labels.iter()) {
         ctx.emitter.label(label);
         abi::emit_release_temporary_stack(ctx.emitter, 16);
+        if refusal.resets_intl_error {
+            ctx.emitter.bl_c("elephc_intl_reset_error");
+        }
         match refusal.kind {
             DynamicNewRefusalKind::ArgumentCount => {
                 super::super::exceptions::emit_argument_count_error(

@@ -88,6 +88,8 @@ extern "C" {
     fn elephc_icu_intl_data_version(buffer: *mut c_char, capacity: u64, needed: *mut u64) -> i32;
     /// Clears the calling thread's per-request shim state (default locale, last error text).
     fn elephc_icu_intl_request_reset();
+    /// Clears the calling thread's last global Intl error without changing the default locale.
+    fn elephc_icu_intl_reset_error();
 }
 
 /// Converts one shim result, fetching the cached full payload when the fixed buffer overflowed.
@@ -387,6 +389,14 @@ pub extern "C" fn elephc_intl_request_reset() {
     reset_static_error();
     // SAFETY: the shim call takes no arguments and only touches the calling thread's state.
     unsafe { elephc_icu_intl_request_reset() };
+}
+
+/// Clears the class-level Intl error without resetting the default locale.
+#[no_mangle]
+pub extern "C" fn elephc_intl_reset_error() {
+    record_static_error(0);
+    // SAFETY: the shim call takes no arguments and only touches the calling thread's error state.
+    unsafe { elephc_icu_intl_reset_error() };
 }
 
 /// Returns the number of live Intl handles.

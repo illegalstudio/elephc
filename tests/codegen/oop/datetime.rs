@@ -3374,3 +3374,22 @@ DateTimeZone::__construct(): Unknown or bad timezone ()\n\
 Etc/GMT+1|EST5EDT|+03:00|+03:00|Europe/Paris|Z|\n"
     );
 }
+
+/// Verifies DateTimeZone's synthetic `'UTC'` adapter default is not read as an optional PHP
+/// parameter, so a surplus dynamic-new reports PHP's exact arity.
+#[test]
+fn test_review_dynamic_new_surplus_datetime_zone_reports_exact_arity() {
+    let out = compile_and_run(
+        r#"<?php
+function f(string $c) {
+    try { $o = new $c("UTC", "extra"); echo get_class($o), " ok\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+f("DateTimeZone");
+"#,
+    );
+    assert_eq!(
+        out,
+        "ArgumentCountError: DateTimeZone::__construct() expects exactly 1 argument, 2 given\n"
+    );
+}

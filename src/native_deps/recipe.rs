@@ -244,4 +244,11 @@ mod tests {
         assert!(built_in_recipe("nghttp2", 1).is_none());
         assert!(built_in_recipe("libssh2", 1).is_none());
     }
+
+    /// Verifies the ICU shim ABI revision is not reused under its previous identity.
+    #[test]
+    fn icu_recipe_revision_has_dispatcher() {
+        assert!(matches!(built_in_recipe("icu", 52), Some(BuiltInRecipe::Icu)));
+        assert!(built_in_recipe("icu", 51).is_none());
+    }
 }
