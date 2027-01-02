@@ -273,10 +273,14 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_object_new_mixed(
         refusals
             .into_iter()
             .filter(|refusal| {
+                // A source-declared subclass of an internal class inherits the builtin
+                // constructor; its own `is_internal` is false, so check the constructor owner too.
                 ctx.module
                     .class_infos
                     .get(&refusal.class_name)
                     .is_some_and(|class_info| class_info.is_internal)
+                    || crate::types::constructor_owner(&ctx.module.class_infos, &refusal.class_name)
+                        .is_some_and(|(_, constructor_info)| constructor_info.is_internal)
             })
             .collect()
     } else {
