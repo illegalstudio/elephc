@@ -24,6 +24,7 @@ const SPL_FILE_READ_AHEAD: i64 = 2;
 const SPL_FILE_SKIP_EMPTY: i64 = 4;
 const SPL_FILE_READ_CSV: i64 = 8;
 
+const SCANDIR_SORT_NONE: i64 = 2;
 const FS_CURRENT_AS_FILEINFO: i64 = 0;
 const FS_CURRENT_AS_SELF: i64 = 16;
 const FS_CURRENT_AS_PATHNAME: i64 = 32;
@@ -1613,34 +1614,38 @@ fn directory_construct_body(directory: Expr, flags: Expr, filter_dots: bool, ent
     body
 }
 
-/// Builds statements that populate the directory entry snapshot.
+/// Builds statements that populate the directory entry snapshot, in the directory's own order as
+/// php's iterators read it. A directory that cannot be read leaves the snapshot empty, without the
+/// warnings of `scandir()`.
 fn directory_rebuild_entries_body(directory: Expr, flags: Expr, filter_dots: bool) -> Vec<Stmt> {
-    if !filter_dots {
-        return vec![
-            property_assign_stmt(this_expr(), "entries", empty_array_expr()),
-            foreach_stmt(
-                function_call("scandir", vec![string_copy_expr(directory)]),
-                None,
-                "entry",
-                vec![property_array_push_stmt(this_expr(), "entries", var_expr("entry"))],
+    let push = property_array_push_stmt(this_expr(), "entries", var_expr("entry"));
+    let body = if filter_dots {
+        vec![if_stmt(
+            binary_expr(
+                not_expr(flag_enabled_expr(flags, FS_SKIP_DOTS)),
+                BinOp::Or,
+                not_dot_name_expr(var_expr("entry")),
             ),
-        ];
-    }
+            vec![push],
+            None,
+        )]
+    } else {
+        vec![push]
+    };
+    let entries = function_call(
+        "scandir",
+        vec![string_copy_expr(directory.clone()), int_expr(SCANDIR_SORT_NONE)],
+    );
     vec![
         property_assign_stmt(this_expr(), "entries", empty_array_expr()),
-        foreach_stmt(
-            function_call("scandir", vec![string_copy_expr(directory)]),
+        if_stmt(
+            binary_expr(
+                function_call("is_dir", vec![string_copy_expr(directory.clone())]),
+                BinOp::And,
+                function_call("is_readable", vec![string_copy_expr(directory)]),
+            ),
+            vec![foreach_stmt(entries, None, "entry", body)],
             None,
-            "entry",
-            vec![if_stmt(
-                binary_expr(
-                    not_expr(flag_enabled_expr(flags, FS_SKIP_DOTS)),
-                    BinOp::Or,
-                    not_dot_name_expr(var_expr("entry")),
-                ),
-                vec![property_array_push_stmt(this_expr(), "entries", var_expr("entry"))],
-                None,
-            )],
         ),
     ]
 }

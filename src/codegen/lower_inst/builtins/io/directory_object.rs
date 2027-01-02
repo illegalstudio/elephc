@@ -25,12 +25,26 @@ use super::*;
 use crate::codegen::lower_inst::scalar_param_guard::{emit_builtin_string_argument, BuiltinScalarParam};
 use crate::ir::{Immediate, RuntimeCallTarget};
 
-/// php-src's refusal of a `$context` that is neither a resource nor null, before the type name.
-const CONTEXT_REFUSAL: &str = "dir(): Argument #2 ($context) must be of type resource or null, ";
+/// The `?resource $context` parameter of a builtin, as its refusals name it.
+pub(super) struct ContextParam {
+    pub function: &'static str,
+    pub position: usize,
+}
 
-/// php-src's refusal of a resource `$context` that is not a stream context.
-const CONTEXT_NOT_STREAM_CONTEXT: &str =
-    "dir(): supplied resource is not a valid Stream-Context resource";
+impl ContextParam {
+    /// php-src's refusal of a value that is neither a resource nor null, before the type name.
+    fn refusal(&self) -> String {
+        format!(
+            "{}(): Argument #{} ($context) must be of type resource or null, ",
+            self.function, self.position
+        )
+    }
+
+    /// php-src's refusal of a resource that is not a stream context.
+    fn not_stream_context(&self) -> String {
+        format!("{}(): supplied resource is not a valid Stream-Context resource", self.function)
+    }
+}
 
 // The temporary stack area the arguments bind into, in bytes from its base.
 const ARG_TEXT: usize = 0;
@@ -85,7 +99,8 @@ pub(crate) fn lower_dir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
     );
     ctx.emitter.label(&clean);
     if inst.operands.len() == 2 {
-        check_runtime_context(ctx, expect_operand(inst, 1)?)?;
+        let param = ContextParam { function: "dir", position: 2 };
+        check_runtime_context(ctx, expect_operand(inst, 1)?, &param)?;
     }
     abi::emit_load_temporary_stack_slot(ctx.emitter, pointer, ARG_TEXT);
     abi::emit_load_temporary_stack_slot(ctx.emitter, length, ARG_TEXT_LEN);
@@ -108,35 +123,39 @@ pub(crate) fn lower_dir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
 /// its null, and `?int` stays unboxed as a tagged scalar, whose null binds and whose integer is
 /// refused. A context of any other static type was refused by the checker, so it needs no code
 /// here.
-fn check_runtime_context(ctx: &mut FunctionContext<'_>, context: crate::ir::ValueId) -> Result<()> {
+pub(super) fn check_runtime_context(
+    ctx: &mut FunctionContext<'_>,
+    context: crate::ir::ValueId,
+    param: &ContextParam,
+) -> Result<()> {
     let raw = ctx.raw_value_php_type(context)?;
     // -- an unboxed resource (`STDIN`, `stream_context_create()`) carries its payload as an
     // integer, so it is recognized by its PHP type before `codegen_repr()` turns it into `int` --
     if matches!(raw, PhpType::Resource(_)) {
-        let accepted = ctx.next_label("dir_context_accepted");
+        let accepted = ctx.next_label("context_accepted");
         ctx.load_value_to_result(context)?;
         let payload = abi::int_result_reg(ctx.emitter);
-        emit_stream_context_check(ctx, payload, &accepted);
+        emit_stream_context_check(ctx, payload, &accepted, param);
         ctx.emitter.label(&accepted);
         return Ok(());
     }
     match raw.codegen_repr() {
         PhpType::Mixed | PhpType::Union(_) => {}
         PhpType::TaggedScalar => {
-            let accepted = ctx.next_label("dir_context_accepted");
+            let accepted = ctx.next_label("context_accepted");
             ctx.load_value_to_result(context)?;
             crate::codegen::sentinels::emit_branch_if_tagged_scalar_null(ctx.emitter, &accepted);
             crate::codegen::lower_inst::exceptions::emit_type_error(
                 ctx,
-                &format!("{CONTEXT_REFUSAL}int given"),
+                &format!("{}int given", param.refusal()),
             );
             ctx.emitter.label(&accepted);
             return Ok(());
         }
         _ => return Ok(()),
     }
-    let accepted = ctx.next_label("dir_context_accepted");
-    let null_name = ctx.next_label("dir_context_null_name");
+    let accepted = ctx.next_label("context_accepted");
+    let null_name = ctx.next_label("context_null_name");
     ctx.load_value_to_result(context)?;
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
@@ -147,14 +166,14 @@ fn check_runtime_context(ctx: &mut FunctionContext<'_>, context: crate::ir::Valu
             ctx.emitter.instruction(&format!("jz {accepted}"));                 // a null cell pointer is PHP null, which binds
         }
     }
-    let resource = ctx.next_label("dir_context_resource");
+    let resource = ctx.next_label("context_resource");
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let tag = abi::int_result_reg(ctx.emitter);
     crate::codegen::lower_inst::enums::emit_mixed_tag_branch(ctx, tag, 8, &accepted);
     crate::codegen::lower_inst::enums::emit_mixed_tag_branch(ctx, tag, 9, &resource);
     crate::codegen::lower_inst::scalar_param_guard::emit_rejected_type_name(ctx, context, &null_name)?;
     crate::codegen::lower_inst::scalar_param_guard::emit_throw_with_name(
-        ctx, CONTEXT_REFUSAL, " given", &[], false,
+        ctx, &param.refusal(), " given", &[], false,
     )?;
     // -- a resource binds only when its low payload word is a stream context's --
     ctx.emitter.label(&resource);
@@ -162,7 +181,7 @@ fn check_runtime_context(ctx: &mut FunctionContext<'_>, context: crate::ir::Valu
         Arch::AArch64 => "x1",
         Arch::X86_64 => "rdi",
     };
-    emit_stream_context_check(ctx, payload, &accepted);
+    emit_stream_context_check(ctx, payload, &accepted, param);
     ctx.emitter.label(&accepted);
     Ok(())
 }
@@ -175,7 +194,12 @@ fn check_runtime_context(ctx: &mut FunctionContext<'_>, context: crate::ir::Valu
 /// refused at the call line. Eval-owned payloads start right above the reserved one, and compiled
 /// code cannot yet tell an eval context from an eval file handle (#3234), so every eval-owned
 /// resource still binds, through the same signed comparison.
-fn emit_stream_context_check(ctx: &mut FunctionContext<'_>, payload: &str, accepted: &str) {
+fn emit_stream_context_check(
+    ctx: &mut FunctionContext<'_>,
+    payload: &str,
+    accepted: &str,
+    param: &ContextParam,
+) {
     let scratch = match ctx.emitter.target.arch {
         Arch::AArch64 => "x9",
         Arch::X86_64 => "r10",
@@ -195,7 +219,7 @@ fn emit_stream_context_check(ctx: &mut FunctionContext<'_>, payload: &str, accep
             ctx.emitter.instruction(&format!("jge {accepted}"));                // a context, or an eval-owned resource, binds
         }
     }
-    crate::codegen::lower_inst::exceptions::emit_type_error(ctx, CONTEXT_NOT_STREAM_CONTEXT);
+    crate::codegen::lower_inst::exceptions::emit_type_error(ctx, &param.not_stream_context());
 }
 
 /// The index `__rt_directory_handle` names a method by in its closed-handle `TypeError`.

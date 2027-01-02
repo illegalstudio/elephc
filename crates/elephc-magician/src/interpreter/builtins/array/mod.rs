@@ -74,6 +74,7 @@ mod uksort;
 mod usort;
 mod values_dispatch;
 
+pub(in crate::interpreter) use key_sort_flags::eval_strcoll;
 pub(in crate::interpreter) use array_pointer::eval_array_pointer_move;
 pub(in crate::interpreter) use array_pop::eval_array_pop_shift_replacement;
 pub(in crate::interpreter) use array_push::{

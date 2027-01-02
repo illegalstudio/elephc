@@ -578,6 +578,7 @@ pub(crate) fn emit_runtime_data_fixed(
     crate::codegen_support::runtime::io::emit_stream_url_data(&mut out, target);
     // -- the dir() warning and the Directory methods' refusals --
     crate::codegen_support::runtime::io::emit_directory_object_data(&mut out, target);
+    crate::codegen_support::runtime::io::emit_scandir_data(&mut out);
     // -- the assertion directives: their values, owned texts, callback and diagnostic texts --
     crate::codegen_support::runtime::system::emit_assertions_data(&mut out, target);
     crate::codegen_support::runtime::system::emit_highlight_data(&mut out, target);

@@ -6,9 +6,10 @@
 //!
 //! Key details:
 //! - The contract's `path_arguments` entry makes a NUL byte in the declared path/command arguments throw php's `ValueError`, through the shared registry lowering (`crate::builtins::semantics::PathArgument`).
-//! - `check` returns `Array<Str>` (the directory entries). A check hook is required
-//!   because the array return type cannot be expressed through the scalar `returns:`
-//!   field.
+//! - `check` returns `Array<Str>` (the directory entries). PHP's type is `array|false`, but the
+//!   checker refuses such a union where an array is required (`sort()`, `array_diff()`), so a
+//!   directory that does not open answers an empty array after php's warnings.
+//! - `$context` is checked as `dir()` checks it; an accepted one is not used.
 
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
@@ -25,5 +26,6 @@ builtin! {
 /// Returns `Array<Str>` reflecting that `scandir` yields directory entry names.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     cx.checker.infer_type(&cx.args[0], cx.env)?;
+    super::context_support::check_context_argument(cx, 2)?;
     Ok(PhpType::Array(Box::new(PhpType::Str)))
 }

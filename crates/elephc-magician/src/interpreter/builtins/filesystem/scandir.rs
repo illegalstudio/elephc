@@ -5,7 +5,8 @@
 //! - `crate::interpreter::builtins::filesystem`.
 //!
 //! Key details:
-//! - Runtime dispatch is declared here and delegated through the directory listing helper.
+//! - The names are sorted by `strcoll()`, as php-src's `php_stream_scandir()` does.
+//! - User wrappers registered for the path's scheme list their own entries.
 
 eval_builtin! {
     contract: "scandir",
@@ -15,64 +16,170 @@ eval_builtin! {
 }
 
 use super::super::super::*;
-use super::*;
+use super::user_wrapper_directories::*;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
-/// Dispatches direct eval calls for the `scandir` filesystem builtin through the area dispatcher.
+/// `SCANDIR_SORT_ASCENDING`.
+const SORT_ASCENDING: i64 = 0;
+/// `SCANDIR_SORT_NONE`. Any other value sorts in descending order.
+const SORT_NONE: i64 = 2;
+
+/// Evaluates a direct call's arguments in source order and lists the directory.
 pub(in crate::interpreter) fn eval_scandir_declared_call(
     args: &[EvalExpr],
     context: &mut ElephcEvalContext,
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_builtin_scandir(args, context, scope, values)
+    let args = args
+        .iter()
+        .map(|arg| eval_expr(arg, context, scope, values))
+        .collect::<Result<Vec<_>, _>>()?;
+    eval_scandir_declared_values_result(&args, context, values)
 }
 
-/// Dispatches evaluated-argument calls for the `scandir` filesystem builtin through the area dispatcher.
+/// Lists a directory from evaluated arguments: `$directory`, `$sorting_order` and `$context`.
+///
+/// The checks run in php-src's order: the type of `$context`, then the empty path. A directory
+/// that does not open answers `false` after php's two warnings.
 pub(in crate::interpreter) fn eval_scandir_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    _context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    match evaluated_args {
-        [directory] => eval_scandir_result(*directory, values),
-        _ => Err(EvalStatus::RuntimeFatal),
-    }
-}
-
-/// Evaluates PHP `scandir($directory)` over one eval expression.
-pub(in crate::interpreter) fn eval_builtin_scandir(
-    args: &[EvalExpr],
     context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let [directory] = args else {
-        return Err(EvalStatus::RuntimeFatal);
+    let (directory, order, stream_context) = match evaluated_args {
+        [directory] => (*directory, None, None),
+        [directory, order] => (*directory, Some(*order), None),
+        [directory, order, stream_context] => (*directory, Some(*order), Some(*stream_context)),
+        _ => return Err(EvalStatus::RuntimeFatal),
     };
-    let directory = eval_expr(directory, context, scope, values)?;
-    eval_scandir_result(directory, values)
-}
-
-/// Lists one local directory into an indexed string array, or an empty array on failure.
-pub(in crate::interpreter) fn eval_scandir_result(
-    directory: RuntimeCellHandle,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    let path = eval_path_string(directory, values)?;
-    let Ok(entries) = std::fs::read_dir(path) else {
-        return values.array_new(0);
+    let directory = values.string_bytes(directory)?;
+    let order = match order {
+        Some(order) => eval_int_value(order, values)?,
+        None => SORT_ASCENDING,
     };
-    let mut names = vec![".".to_string(), "..".to_string()];
-    for entry in entries {
-        let entry = entry.map_err(|_| EvalStatus::RuntimeFatal)?;
-        names.push(entry.file_name().to_string_lossy().into_owned());
+    if let Some(stream_context) = stream_context {
+        if let Some(refusal) = eval_scandir_context_refusal(stream_context, context, values)? {
+            return eval_throw_type_error(&refusal, context, values);
+        }
     }
-    names.sort();
+    if directory.is_empty() {
+        let message = "scandir(): Argument #1 ($directory) must not be empty";
+        return eval_throw_builtin_value_error(message, context, values);
+    }
+    let mut names = match eval_scandir_names(&directory, context, values)? {
+        Ok(names) => names,
+        Err(errno) => {
+            eval_scandir_warnings(&directory, errno, values)?;
+            return values.bool_value(false);
+        }
+    };
+    match order {
+        SORT_ASCENDING => names.sort_by(|left, right| eval_strcoll(left, right)),
+        SORT_NONE => {}
+        _ => names.sort_by(|left, right| eval_strcoll(right, left)),
+    }
     let mut result = values.array_new(names.len())?;
     for (index, name) in names.iter().enumerate() {
-        result = eval_array_set_indexed_bytes(result, index, name.as_bytes(), values)?;
+        result = eval_array_set_indexed_bytes(result, index, name, values)?;
     }
     Ok(result)
+}
+
+/// Returns the message of php's `TypeError` for a `$context` that is not a stream context or
+/// null. A resource compiled code created is in none of this interpreter's tables and is taken
+/// on trust.
+fn eval_scandir_context_refusal(
+    value: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Option<String>, EvalStatus> {
+    if values.is_null(value)? {
+        return Ok(None);
+    }
+    if values.type_tag(value)? != EVAL_TAG_RESOURCE {
+        let given = eval_given_type_name(value, context, values)?;
+        return Ok(Some(format!(
+            "scandir(): Argument #3 ($context) must be of type resource or null, {given} given"
+        )));
+    }
+    let refused = eval_resource_is_closed(value, context, values)? || {
+        let payload = eval_resource_payload(value, values)?;
+        let resources = context.stream_resources();
+        !resources.has_stream_context(payload)
+            && (resources.is_live(payload) || resources.resource_type(payload).is_some())
+    };
+    Ok(refused.then(|| "scandir(): supplied resource is not a valid Stream-Context resource".to_string()))
+}
+
+/// Reads the entry names of a directory in its own order, through a user wrapper when one is
+/// registered for the path's scheme. The inner error is the `errno` of a failed open.
+fn eval_scandir_names(
+    directory: &[u8],
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Result<Vec<Vec<u8>>, i32>, EvalStatus> {
+    let path = String::from_utf8_lossy(directory);
+    if let Some(handle) = eval_user_wrapper_opendir_result(&path, context, values)? {
+        if values.type_tag(handle)? != EVAL_TAG_RESOURCE {
+            values.release(handle)?;
+            return Ok(Err(0));
+        }
+        let id = eval_resource_payload(handle, values)?;
+        let names = eval_scandir_wrapper_names(id, context, values);
+        if let Some(info) = context.stream_resources_mut().close_user_wrapper_directory(id) {
+            values.release(info.object)?;
+        }
+        values.resource_closed(handle)?;
+        values.release(handle)?;
+        return names.map(Ok);
+    }
+    let entries = match std::fs::read_dir(std::ffi::OsStr::from_bytes(directory)) {
+        Ok(entries) => entries,
+        Err(error) => return Ok(Err(error.raw_os_error().unwrap_or(0))),
+    };
+    let mut names = vec![b".".to_vec(), b"..".to_vec()];
+    // A read error ends the listing and keeps the names already read.
+    names.extend(entries.map_while(Result::ok).map(|entry| entry.file_name().into_vec()));
+    Ok(Ok(names))
+}
+
+/// Reads every name of an open user wrapper directory, then runs its `dir_closedir()`. php does
+/// not run it when `dir_readdir()` throws.
+fn eval_scandir_wrapper_names(
+    id: i64,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<Vec<u8>>, EvalStatus> {
+    let mut names = Vec::new();
+    while let Some(name) = eval_user_wrapper_readdir_result(id, context, values)? {
+        if values.type_tag(name)? == EVAL_TAG_BOOL && !values.truthy(name)? {
+            values.release(name)?;
+            break;
+        }
+        names.push(values.string_bytes(name)?);
+        values.release(name)?;
+    }
+    if let Some(closed) = eval_user_wrapper_closedir_result(id, context, values)? {
+        values.release(closed)?;
+    }
+    Ok(names)
+}
+
+/// Emits php's two warnings for a directory that did not open. The first leaves the path out from
+/// PHP 8.6.
+fn eval_scandir_warnings(
+    directory: &[u8],
+    errno: i32,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    let reason = unsafe { std::ffi::CStr::from_ptr(libc::strerror(errno)) }.to_string_lossy();
+    let named = match crate::eval_php_profile::eval_php_version_id() {
+        version if version < 80_600 => String::from_utf8_lossy(directory),
+        _ => "".into(),
+    };
+    values.warning(&format!("scandir({named}): Failed to open directory: {reason}"))?;
+    values.warning(&format!("scandir(): (errno {errno}): {reason}"))
 }
 
 /// Writes one byte-string value into an indexed runtime array at a zero-based position.
@@ -84,5 +191,8 @@ pub(in crate::interpreter) fn eval_array_set_indexed_bytes(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
     let value = values.string_bytes_value(value)?;
-    values.array_set(array, key, value)
+    let array = values.array_set(array, key, value)?;
+    values.release(key)?;
+    values.release(value)?;
+    Ok(array)
 }

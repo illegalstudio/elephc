@@ -608,7 +608,7 @@ stream writes, supports basic CSV splitting, and exposes
 `php://temp/maxmemory:N`. Contents stay in memory until the configured
 `maxMemory` threshold is exceeded; after that the object spills to an internal
 temporary file while preserving the current stream position.
-`DirectoryIterator` snapshots `scandir()` results. `FilesystemIterator` applies
+`DirectoryIterator` snapshots the entry names in the directory's own order. `FilesystemIterator` applies
 `SKIP_DOTS`, key-mode, and current-mode flags over that snapshot, while
 `GlobIterator` snapshots `glob()` matches and implements `Countable`.
 

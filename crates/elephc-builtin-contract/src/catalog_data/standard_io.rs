@@ -3463,6 +3463,18 @@ pub(crate) static CONTRACTS: &[BuiltinContract] = &[
                 default: None,
                 by_ref: false,
             },
+            ParamSpec {
+                name: "sorting_order",
+                ty: TypeSpec::Int,
+                default: Some(DefaultSpec::Constant("SCANDIR_SORT_ASCENDING")),
+                by_ref: false,
+            },
+            ParamSpec {
+                name: "context",
+                ty: TypeSpec::Mixed,
+                default: Some(DefaultSpec::Null),
+                by_ref: false,
+            },
         ],
         variadic: None,
         variadic_by_ref: false,

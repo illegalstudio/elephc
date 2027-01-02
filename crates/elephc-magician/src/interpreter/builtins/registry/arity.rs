@@ -131,7 +131,6 @@ pub(super) const PHP_ARITY_OVERRIDES: &[(&str, EvalBuiltinArity)] = &[
     ("rewinddir", EvalBuiltinArity::ranged(0, Some(1))),
     ("rmdir", EvalBuiltinArity::ranged(1, Some(2))),
     ("rsort", EvalBuiltinArity::ranged(1, Some(2))),
-    ("scandir", EvalBuiltinArity::ranged(1, Some(3))),
     ("sort", EvalBuiltinArity::ranged(1, Some(2))),
     ("stream_socket_client", EvalBuiltinArity::ranged(1, Some(6))),
     ("stream_socket_server", EvalBuiltinArity::ranged(1, Some(5))),
