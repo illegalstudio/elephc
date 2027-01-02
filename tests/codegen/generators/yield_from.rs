@@ -367,3 +367,99 @@ foreach (g() as $k => $v) { echo "$k=$v "; }
     );
     assert_eq!(out, "p=1 q=2 0=3 ");
 }
+
+/// Verifies `yield from $param` where the parameter carries the bare `array`
+/// typehint. php-src accepts any array-valued operand regardless of expression
+/// kind; the bare `array` contract is a `Union` of `Array(Mixed)`/`AssocArray`,
+/// which the checker now recognises via `is_yield_from_array_source` and the
+/// lowering desugars to the array iterator loop. Cross-checked against php-cli.
+#[test]
+fn test_generator_yield_from_bare_array_param() {
+    let out = compile_and_run(
+        r#"<?php
+function g(array $rows) { yield from $rows; yield "tail"; }
+foreach (g(["p" => 1, "q" => 2]) as $k => $v) { echo "$k=$v "; }
+"#,
+    );
+    assert_eq!(out, "p=1 q=2 0=tail ");
+}
+
+/// Verifies `yield from $obj->method()` where the method returns a Generator.
+/// The operand kind is a MethodCall, which the checker now accepts when the
+/// inferred type is a Generator; the value is a raw Generator object, so
+/// `__rt_gen_delegate` handles it. This is the flow-php `yield from
+/// $this->input->get()` shape. Cross-checked against php-cli.
+#[test]
+fn test_generator_yield_from_method_call_generator() {
+    let out = compile_and_run(
+        r#"<?php
+class Input { public function get(): Generator { yield 2; yield 3; } }
+function run(): Generator { $input = new Input(); yield from $input->get(); }
+foreach (run() as $v) { echo "$v "; }
+"#,
+    );
+    assert_eq!(out, "2 3 ");
+}
+
+/// Verifies `yield from $obj->method()` where the method returns the bare
+/// `array` contract. Instance-call lowering preserves the Union tag, so the
+/// operand routes to the array iterator loop. Cross-checked against php-cli.
+#[test]
+fn test_generator_yield_from_method_call_bare_array() {
+    let out = compile_and_run(
+        r#"<?php
+class Rows { public function all(): array { return ["a" => 1, "b" => 2]; } }
+function run(): Generator { $r = new Rows(); yield from $r->all(); }
+foreach (run() as $k => $v) { echo "$k=$v "; }
+"#,
+    );
+    assert_eq!(out, "a=1 b=2 ");
+}
+
+/// Verifies `yield from Class::method()` where the static method returns the
+/// bare `array` contract. Static-call lowering now preserves the Union tag
+/// (matching function/instance calls) instead of collapsing it to `Mixed`,
+/// which would misroute the operand to `__rt_gen_delegate` and hang.
+/// Cross-checked against php-cli.
+#[test]
+fn test_generator_yield_from_static_call_bare_array() {
+    let out = compile_and_run(
+        r#"<?php
+class Rows { public static function all(): array { return [1, 2]; } }
+function run(): Generator { yield from Rows::all(); }
+foreach (run() as $v) { echo "$v "; }
+"#,
+    );
+    assert_eq!(out, "1 2 ");
+}
+
+/// Verifies `yield from $obj->prop` where the typed property holds the bare
+/// `array` contract. Property-access lowering preserves the Union tag, so the
+/// operand routes to the array iterator loop. Cross-checked against php-cli.
+#[test]
+fn test_generator_yield_from_property_bare_array() {
+    let out = compile_and_run(
+        r#"<?php
+class Bag { public array $items = [3, 4]; }
+function run(): Generator { $b = new Bag(); yield from $b->items; }
+foreach (run() as $v) { echo "$v "; }
+"#,
+    );
+    assert_eq!(out, "3 4 ");
+}
+
+/// Verifies `yield from fn()` where the function returns the bare `array`
+/// contract. Function-call lowering preserves the Union tag via
+/// `caller_visible_return_type`, so the operand routes to the array iterator
+/// loop. Cross-checked against php-cli.
+#[test]
+fn test_generator_yield_from_function_call_bare_array() {
+    let out = compile_and_run(
+        r#"<?php
+function rows(): array { return [5, 6]; }
+function run(): Generator { yield from rows(); }
+foreach (run() as $v) { echo "$v "; }
+"#,
+    );
+    assert_eq!(out, "5 6 ");
+}

@@ -406,10 +406,31 @@ has no prior reference alias; rebinding an already-aliased static slot is reject
 `$GLOBALS` element target, property array elements, nested elements and temporary array bases
 are rejected; alias the source direction with `$value =& $object->property` or
 `$value =& Class::$property` instead.
-Appending a reference (`$array[] = &$value`, including nested appends) is also
-rejected: the writer would have to allocate the new key and bind its cell before
-the source read. Alias an existing element with `$b =& $a[0]` when that is the
-storage you need.
+
+Appending a reference (`$array[] = &$value`) is supported: the appended element
+joins the source's reference set, so writing through either side is observed
+through the other, exactly like php-cli:
+
+```php
+<?php
+$arguments = [];
+$positions = [3, 1, 2];
+$arguments[] = &$positions;   // appends an alias of $positions
+$positions[0] = 9;
+var_dump($arguments[0][0]); // int(9)
+$arguments[0][1] = 7;
+var_dump($positions[1]);    // int(7)
+```
+
+This works for a plain variable, a nested element base (`$a[0][] = &$v`), further
+dimensions (`$e[][0] = &$f`), a declared property array (`$obj->items[] = &$v`) and a
+static property array (`Class::$items[] = &$v`), as well as in expression position
+(`$x = ($a[] = &$b)`, whose value is the referenced value). The source must be a
+valid reference lvalue (a variable, array/property element, or a by-reference call);
+anything else is rejected with a compile-time diagnostic. Append targets with no
+aliasable cell — a nested element base (`$a[0][0][] = &$v`) or a property's element
+(`$obj->items[0][] = &$v`) — are rejected with a clear diagnostic, because aliasing
+those places is not supported yet.
 
 Reference elements also constrain later array operations:
 

@@ -82,6 +82,12 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     arrays::emit_hash_insert_owned(emitter);
     arrays::emit_hash_get(emitter);
     arrays::emit_hash_iter(emitter);
+    if features.eval_scope || features.eval_bridge {
+        // extract() writes the dynamic symbol table, so its helpers reference the eval-scope
+        // symbols that only exist in scope-enabled programs.
+        arrays::emit_extract(emitter);
+        arrays::emit_compact(emitter);
+    }
     arrays::emit_call_argument_unpack(emitter);
     arrays::emit_hash_union(emitter);
     arrays::emit_hash_spread(emitter);
@@ -178,6 +184,7 @@ arrays::emit_hash_shuffle_links(emitter);
     arrays::emit_amr_box_value(emitter);
     arrays::emit_array_merge_recursive(emitter);
     arrays::emit_array_multisort(emitter);
+    arrays::emit_array_multisort_n(emitter);
     arrays::emit_asort(emitter);
     arrays::emit_hash_sort(emitter);
 arrays::emit_hash_reindex_dense(emitter);

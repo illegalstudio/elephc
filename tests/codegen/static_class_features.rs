@@ -101,6 +101,59 @@ fn test_object_class_name_evaluates_receiver_once() {
     assert_eq!(out, "once|Probe");
 }
 
+/// Verifies `$value::class` on a `mixed` receiver is a runtime dynamic fetch, not a compile
+/// error: php-src compiles it and answers the object's runtime class name, so the checker must
+/// not refuse `mixed`. Covers the two shapes the flow-php vendor tree hits — a `mixed`
+/// parameter and a `foreach` array element (inferred `mixed`).
+#[test]
+fn test_object_class_name_accepts_mixed_receiver() {
+    let out = compile_and_run(
+        r#"<?php
+class Base {}
+class Child extends Base {}
+function nameOf(mixed $v): string { return $v::class; }
+echo nameOf(new Base()), "\n";
+echo nameOf(new Child()), "\n";
+$rules = [new Base(), new Child()];
+foreach ($rules as $rule) { echo $rule::class, "\n"; }
+"#,
+    );
+    assert_eq!(out, "Base\nChild\nBase\nChild\n");
+}
+
+/// Verifies `$value::class` on a `mixed` receiver holding a non-object throws PHP's exact
+/// runtime `TypeError`, naming the value's type — and a boolean by its value (`true`/`false`),
+/// never `bool` (verified against php-src 8.5.10). Guards the boxed-Mixed runtime lookup the
+/// checker now reaches for `mixed`, including the boolean arm of `emit_mixed_object_class_name`.
+#[test]
+fn test_object_class_name_mixed_non_object_type_errors() {
+    let out = compile_and_run(
+        r#"<?php
+function nameOf(mixed $v): string { return $v::class; }
+foreach ([42, 1.5, 'str', true, false, null, [1], ['a' => 1]] as $case) {
+    try { echo nameOf($case), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+$res = fopen('php://memory', 'r');
+try { echo nameOf($res), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { echo nameOf(function () {}), "\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        r#"Cannot use "::class" on int
+Cannot use "::class" on float
+Cannot use "::class" on string
+Cannot use "::class" on true
+Cannot use "::class" on false
+Cannot use "::class" on null
+Cannot use "::class" on array
+Cannot use "::class" on array
+Cannot use "::class" on resource
+Closure
+"#
+    );
+}
+
 // --- new self() / new static() / new parent() ---
 
 /// Verifies `new self()` inside a static method returns an instance of the lexical (defining) class `Box` and that fields are accessible.

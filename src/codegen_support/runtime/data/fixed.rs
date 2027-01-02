@@ -1357,6 +1357,27 @@ pub(crate) fn emit_runtime_data_fixed(
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
     }
     out.push_str(".globl _diag_array_offset_on_null\n_diag_array_offset_on_null:\n    .ascii \"Warning: Trying to access array offset on null\\n\"\n");
+    // -- extract()/compact() scope diagnostics, emitted by `__rt_extract` / `__rt_compact_value` --
+    for (label, message) in [
+        ("_diag_undefined_variable_prefix", "Warning: Undefined variable $"),
+        ("_diag_undefined_variable_suffix", "\n"),
+        ("_diag_compact_arg_prefix", "Warning: compact(): Argument #"),
+        ("_diag_compact_arg_mid", " must be string or array of strings, "),
+        ("_diag_compact_arg_suffix", " given\n"),
+        ("_diag_compact_recursion_msg", "Recursion detected"),
+        ("_diag_type_int", "int"),
+        ("_diag_type_float", "float"),
+        ("_diag_type_bool", "bool"),
+        ("_diag_type_null", "null"),
+        ("_diag_type_object", "object"),
+        ("_diag_type_resource", "resource"),
+        ("_diag_type_callable", "callable"),
+        ("_diag_type_unknown", "unknown"),
+        ("_extract_this_name", "this"),
+        ("_extract_globals_name", "GLOBALS"),
+    ] {
+        out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
+    }
     for (label, message) in [
         (
             "_diag_addcslashes_range_left",

@@ -237,6 +237,80 @@ fn test_error_throw_requires_object() {
     expect_error("<?php throw 123;", "throw requires an object value");
 }
 
+/// Verifies a thrown value whose codegen representation is a boxed `Mixed` is accepted at
+/// compile time: php-src compiles `throw <expr>` on any expression and validates the runtime
+/// value (`Error: Can only throw objects` for a non-object, `Error: Cannot throw objects that
+/// do not implement Throwable` for an object without the interface), and elephc's lowering
+/// emits exactly those checks for boxed-Mixed values on every target. Covers the flow-php
+/// vendor shapes — a `mixed` parameter, an untyped parameter, a `!== null`-narrowed variable,
+/// an array element, static- and instance-method returns typed as unions of Throwable
+/// classes, a ternary of two Throwables, a nullable object, and a scalar union.
+#[test]
+fn test_error_throw_accepts_boxed_mixed_receivers() {
+    for source in [
+        "<?php function f(mixed $v) { throw $v; }",
+        "<?php function f($v) { throw $v; }",
+        "<?php function f(mixed $v) { if ($v !== null) { throw $v; } }",
+        "<?php function f(array $a) { throw $a[0]; }",
+        "<?php class A extends Exception {} class B extends RuntimeException {}\nfunction pick(bool $b): A|B { return $b ? new A() : new B(); }\nfunction f(bool $b) { throw pick($b); }",
+        "<?php class A extends Exception {} class B extends RuntimeException {}\nclass P { public function pick(bool $b): A|B { return $b ? new A() : new B(); } }\nfunction f(P $p, bool $b) { throw $p->pick($b); }",
+        "<?php class A extends Exception {} class B extends RuntimeException {}\nfunction f(bool $b) { throw $b ? new A() : new B(); }",
+        "<?php class A extends Exception {} function f(?A $e) { return $e ?? throw new A(); }",
+        "<?php class Plain {} function f(?Plain $p) { throw $p; }",
+        "<?php function f(int|string $x) { throw $x; }",
+        "<?php function f(callable $c) { throw $c; }",
+        "<?php function f(mixed $v) { return true ? throw $v : null; }",
+        // The bare `array` hint is `php_array()`, a union whose codegen representation
+        // collapses to a boxed `Mixed` cell (see `PhpType::php_array`), so the runtime tag
+        // dispatch honors the throw and answers `Can only throw objects` like php-src.
+        "<?php function f(array $x) { throw $x; }",
+    ] {
+        assert!(check_source(source).is_ok(), "Source: {source}");
+    }
+}
+
+/// Verifies `throw` still refuses receivers whose codegen representation is not a boxed
+/// `Mixed`: statically-typed scalars, array literals with concrete native storage, an
+/// `iterable` (own runtime shape), a statically-known non-Throwable object or bare `object`
+/// hint (their raw object pointer reaches the lowering's unchecked object arm), and the
+/// `int|null` union whose tagged-scalar representation the runtime throw validation
+/// cannot honor. php-src, an interpreter, defers these to a runtime `Error`; elephc is
+/// AOT and rejects what its runtime cannot validate. A bare `array` parameter is NOT in
+/// this list: its hint boxes to `Mixed` (see the acceptance test), which the runtime honors.
+///
+/// The `int|null` probe is representation-dependent: under the legacy `NullRepr::Sentinel`
+/// opt-out that union boxes to `Mixed` and the runtime throw validation honors it, so the
+/// test pins the default `NullRepr::Tagged` (what the pipeline installs at compile entry)
+/// to keep the assertion deterministic regardless of earlier suites on this thread.
+#[test]
+fn test_error_throw_still_rejects_unboxable_receivers() {
+    use elephc::codegen::{set_null_repr, NullRepr};
+    struct Restore;
+    impl Drop for Restore {
+        /// Reinstalls the default representation this suite pins.
+        fn drop(&mut self) { set_null_repr(NullRepr::Tagged); }
+    }
+    let _restore = Restore;
+    set_null_repr(NullRepr::Tagged);
+    for (source, expected) in [
+        ("<?php throw 42;", "throw requires an object value"),
+        ("<?php throw \"s\";", "throw requires an object value"),
+        ("<?php throw 1.5;", "throw requires an object value"),
+        ("<?php throw true;", "throw requires an object value"),
+        ("<?php throw null;", "throw requires an object value"),
+        ("<?php throw [1];", "throw requires an object value"),
+        ("<?php function f(int $x) { throw $x; }", "throw requires an object value"),
+        ("<?php function f(string $x) { throw $x; }", "throw requires an object value"),
+        ("<?php function f(iterable $x) { throw $x; }", "throw requires an object value"),
+        ("<?php function f(int|null $x) { throw $x; }", "throw requires an object value"),
+        ("<?php class Plain {} throw new Plain();", "throw requires an object implementing Throwable"),
+        ("<?php class Plain {} function f(Plain $p) { throw $p; }", "throw requires an object implementing Throwable"),
+        ("<?php function f(object $x) { throw $x; }", "throw requires an object implementing Throwable"),
+    ] {
+        expect_error(source, expected);
+    }
+}
+
 /// Verifies that `new Color()` on a backed enum reports
 /// "Cannot instantiate enum: Color".
 #[test]

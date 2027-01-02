@@ -46,11 +46,11 @@ const EVAL_UNSUPPORTED_MESSAGE: &str =
 const EVAL_RUNTIME_FATAL_MESSAGE: &str = "Fatal error: eval() runtime failed\n";
 const EVAL_ESCAPING_PCNTL_CALLABLE_MESSAGE: &str =
     "Fatal error: PCNTL handler/closure cannot escape its eval context\n";
-const EVAL_STACK_BYTES: usize = 96;
+pub(in crate::codegen::lower_inst::builtins) const EVAL_STACK_BYTES: usize = 96;
 const EVAL_RESULT_VALUE_CELL_OFFSET: usize = 8;
 const EVAL_RESULT_ERROR_OFFSET: usize = 16;
 const EVAL_CONTEXT_HANDLE_OFFSET: usize = 24;
-const EVAL_SCOPE_HANDLE_OFFSET: usize = 32;
+pub(in crate::codegen::lower_inst::builtins) const EVAL_SCOPE_HANDLE_OFFSET: usize = 32;
 const EVAL_TEMP_CELL_OFFSET: usize = 40;
 const EVAL_CODE_PTR_OFFSET: usize = 48;
 const EVAL_CODE_LEN_OFFSET: usize = 56;
@@ -60,10 +60,10 @@ const EVAL_CALLED_CLASS_LEN_OFFSET: usize = 80;
 const EVAL_RELOAD_THROWABLE_OFFSET: usize = 88;
 const EVAL_RELOAD_THROW_OWNER_OFFSET: usize = 96;
 const EVAL_RELOAD_VALUE_OWNER_OFFSET: usize = 144;
-const EVAL_SCOPE_ACCESS_MASK_OFFSET: usize = 192;
+pub(in crate::codegen::lower_inst::builtins) const EVAL_SCOPE_ACCESS_MASK_OFFSET: usize = 192;
 /// Whether catalog registration must resume before scope flush or before interpreter entry.
 const EVAL_CATALOG_PHASE_OFFSET: usize = 200;
-const EVAL_BRIDGE_STACK_BYTES: usize = 208;
+pub(in crate::codegen::lower_inst::builtins) const EVAL_BRIDGE_STACK_BYTES: usize = 208;
 const EVAL_SCOPE_FLAG_PRESENT: i64 = 1;
 const EVAL_SCOPE_FLAG_DIRTY: i64 = 1 << 2;
 const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4;
@@ -116,7 +116,7 @@ const MAX_NATIVE_DEFAULT_CONSTANT_DEPTH: usize = const_default_values::MAX_CONST
 
 /// Local slot metadata needed for conservative eval scope synchronization.
 #[derive(Clone)]
-struct EvalSyncLocal {
+pub(in crate::codegen::lower_inst::builtins) struct EvalSyncLocal {
     name: String,
     slot: LocalSlotId,
     ty: PhpType,
@@ -358,6 +358,9 @@ pub(in crate::codegen::lower_inst::builtins) use status::emit_eval_status_helper
 pub(crate) use context_registration::configure_eval_opcache;
 pub(in crate::codegen::lower_inst::builtins) use context_registration::register_eval_inventory;
 pub(super) use calls::lower_eval;
+pub(in crate::codegen::lower_inst::builtins) use scope_context::{ensure_eval_scope, load_eval_scope_to_arg};
+pub(in crate::codegen::lower_inst::builtins) use sync_inventory::{eval_sync_locals, flush_eval_scope_locals};
+pub(in crate::codegen::lower_inst::builtins) use scope_io::reload_dynamic_eval_scope_locals;
 pub(super) use dynamic_calls::{
     lower_eval_context_free_method_call, lower_eval_function_call, lower_eval_function_call_array,
     lower_eval_method_call, lower_eval_native_frame_static_method_call,

@@ -72,8 +72,15 @@ pub(super) fn lower_yield(ctx: &mut LoweringContext<'_, '_>, key: Option<&Expr>,
 /// reusing the foreach iterator opcodes; its result is PHP null.
 pub(super) fn lower_yield_from(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, expr: &Expr) -> LoweredValue {
     let value = lower_expr(ctx, inner);
-    let source_ty = ctx.builder.value_php_type(value.value).codegen_repr();
-    if matches!(source_ty, PhpType::Array(_) | PhpType::AssocArray { .. }) {
+    // Dispatch on the SAME predicate the checker uses (`is_yield_from_array_source`) so the two
+    // can never disagree about what counts as an array. The bare `array` contract is a `Union`
+    // whose `codegen_repr()` collapses to `Mixed`; matching on `codegen_repr()` alone would
+    // misroute a bare-`array` operand to `Op::GeneratorYieldFrom`, whose `__rt_gen_delegate`
+    // reads generator/fiber offsets with no runtime type check — a miscompile for an array value.
+    // `codegen_repr()` is the identity on `Array`/`AssocArray` and never maps a non-array type to
+    // one, so this only ADDS the bare-`array` contract case over the old `codegen_repr()` match.
+    let source_ty = ctx.builder.value_php_type(value.value);
+    if source_ty.is_yield_from_array_source() {
         return lower_yield_from_array(ctx, value, expr);
     }
     let staging = prepublish_user_call_result(

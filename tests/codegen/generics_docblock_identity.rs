@@ -271,3 +271,204 @@ echo take();
     );
     assert_eq!(out, "Box<int>:5");
 }
+
+/// A PHPDoc interface template is ONE native interface at run time, so an implementor whose
+/// declared parameter and return read as a DIFFERENT instantiation still satisfies the
+/// interface's slots, and a call through such an erased slot dispatches to the implementor's
+/// own method — for every implementor of the template, not just the instantiation the slot
+/// names.
+///
+/// The checker accepts the widened pair by erasing the slot's PHPDoc type arguments
+/// (`Checker::docblock_erased_slot_accepts`), and interface dispatch answers it by scanning a
+/// receiver's runtime metadata for ANY instantiation id of the slot's template family
+/// (`dispatch_interface_ids` in `emit_interface_dispatch_call`): every instantiation is
+/// spliced from the same template body, so they number their method slots identically and the
+/// static slot indexes the matched entry's table. Without that scan agreement the program
+/// compiled and then crashed — the scan looked only for the static instantiation's id, which
+/// the implementor never registers, and fell into the defensive null fallback. php-src has one
+/// interface `Definition`, so each call below is an ordinary interface call.
+#[test]
+fn test_docblock_interface_erased_slot_dispatches_through_the_template_family() {
+    let source = r#"<?php
+declare(strict_types=1);
+/** @template-covariant T */
+interface Definition {
+    public function name(): string;
+    public function merge(self $definition): self;
+}
+/** @implements Definition<int> */
+final class IntegerDefinition implements Definition {
+    public function __construct(private string $n) {}
+    public function name(): string { return $this->n; }
+    public function merge(Definition $definition): Definition {
+        return new IntegerDefinition($this->n . '+merged');
+    }
+}
+/** @implements Definition<string> */
+final class StringDefinition implements Definition {
+    public function __construct(private string $n) {}
+    public function name(): string { return $this->n; }
+    public function merge(Definition $definition): Definition {
+        return new StringDefinition($this->n . '+merged');
+    }
+}
+$int = new IntegerDefinition('int');
+$str = new StringDefinition('str');
+echo $int->merge($int)->name(), "\n";
+echo $int->merge($str)->name(), "\n";
+echo $str->merge($int)->name(), "\n";
+"#;
+    assert_eq!(
+        compile_cli_file_and_run_with_flags(source, &[]),
+        "int+merged\nint+merged\nstr+merged\n"
+    );
+}
+
+/// A method call on an instantiation-typed receiver inside a specialized generic function body
+/// resolves to the method's native return type, never the phantom `Int` fallback.
+///
+/// php-src ignores `@template`, so `$type->describe()` on a `Type<TKey>` parameter dispatches on
+/// the erased base interface `Type` and answers `string` — the native hint `describe(): string`
+/// declares — for every implementor. The checker formerly typed the receiver `Type<mixed>`, a
+/// name registered in neither the interface nor the class table, so the lookup missed and the
+/// call fell through to `Ok(PhpType::Int)`, rejecting valid PHP with "return type expects string,
+/// got int". `method_dispatch_receiver_name` now erases such a receiver to the base interface and
+/// `docblock_interface_family_method_sig` reads the erased native signature from a registered
+/// family instantiation (`Type<string>`), which is what php-src enforces. Class instantiations
+/// and native templates keep their per-instantiation signatures and stay strict.
+#[test]
+fn test_docblock_interface_instantiation_receiver_keeps_native_return_type() {
+    let source = r#"<?php
+declare(strict_types=1);
+/** @template-covariant T */
+interface Type { public function describe(): string; }
+/** @implements Type<string> */
+final class StringType implements Type {
+    public function describe(): string { return 'string'; }
+}
+/** @implements Type<int> */
+final class IntegerType implements Type {
+    public function describe(): string { return 'int'; }
+}
+/**
+ * @template TKey
+ * @param Type<TKey> $type
+ */
+function describeType(Type $type): string { return $type->describe(); }
+echo describeType(new StringType()), "\n";
+echo describeType(new IntegerType()), "\n";
+"#;
+    for flags in [&[][..], &["--strict-php"][..]] {
+        assert_eq!(
+            compile_cli_file_and_run_with_flags(source, flags),
+            "string\nint\n",
+            "{flags:?}"
+        );
+    }
+}
+
+/// An `instanceof` guard against a T-independent generic CLASS template narrows the receiver
+/// to the template's default instantiation, so the guarded method resolves and the program
+/// runs as php-src runs it (bead elephc-b7o0.13 increments 5-6; /tmp/narrow-flow.php). Before
+/// the narrowing the receiver stayed `Type<mixed>` and the call was refused as
+/// `Undefined method: Type<mixed>::element` even though php-src runs the program fine.
+#[test]
+fn test_instanceof_narrows_t_independent_class_template_receiver() {
+    let source = r#"<?php
+/** @template-covariant T */
+interface Type { public function describe(): string; }
+/** @template-covariant T @implements Type<list<T>> */
+final class ListType implements Type {
+    public function __construct(private Type $element) {}
+    public function describe(): string { return 'list'; }
+    /** @return Type<T> */
+    public function element(): Type { return $this->element; }
+}
+/** @template TKey @param Type<TKey> $array */
+function firstElement(Type $array): Type {
+    $value = fn(): Type => match (true) {
+        $array instanceof ListType => $array->element(),
+        default => $array,
+    };
+    return $value();
+}
+echo firstElement(new ListType(new class implements Type { public function describe(): string { return 'x'; } }))->describe(), "\n";
+"#;
+    for flags in [&[][..], &["--strict-php"][..]] {
+        assert_eq!(
+            compile_cli_file_and_run_with_flags(source, flags),
+            "x\n",
+            "{flags:?}"
+        );
+    }
+}
+
+/// A method call whose receiver is a return-type instantiation no round has spliced yet —
+/// `typeInstanceOf(Type::class)` reads `@return InstanceOfType<T>` with `T` as `mixed`, and
+/// nothing ever constructs `InstanceOfType<mixed>` — must NOT fall through to the phantom
+/// `Int` fallback: the call defers to the next monomorphization round, the instantiation is
+/// spliced, and the call resolves against the ordinary class (bead elephc-b7o0.13 increment 6;
+/// the flow-php Comparator.php:38 shape). Before the deferral the phantom `int` reached the
+/// strict `Type<mixed>` parameter and the compile was refused with "expects Type<mixed>,
+/// got int" where php-src prints `ok`.
+#[test]
+fn test_method_call_on_unspliced_return_instantiation_resolves_next_round() {
+    let source = r#"<?php
+/** @template-covariant T */
+interface Type { public function describe(): string; }
+/** @template T of object @implements Type<T> */
+final class InstanceOfType implements Type {
+    /** @param class-string<T> $class */
+    public function __construct(public string $class) {}
+    public function describe(): string { return 'io'; }
+    public function assert(Type $type): Type { return $type; }
+}
+/**
+ * @template T of object
+ * @param class-string<T> $class
+ * @return InstanceOfType<T>
+ */
+function typeInstanceOf(string $class): InstanceOfType { return new InstanceOfType($class); }
+/** @param Type<mixed> $t */
+function describeProduced(Type $t): string { return $t->describe(); }
+echo describeProduced(typeInstanceOf(Type::class)->assert(new class implements Type { public function describe(): string { return 'ok'; } })), "\n";
+"#;
+    for flags in [&[][..], &["--strict-php"][..]] {
+        assert_eq!(
+            compile_cli_file_and_run_with_flags(source, flags),
+            "ok\n",
+            "{flags:?}"
+        );
+    }
+}
+
+/// The deferral never waves a call through: a method that does not exist on the spliced
+/// instantiation is still refused, in the round that sees the ordinary class (bead
+/// elephc-b7o0.13 increment 6, no-wave-through contract of the method-call deferral).
+#[test]
+fn test_method_call_on_unspliced_return_instantiation_still_refuses_undefined_method() {
+    let source = r#"<?php
+/** @template-covariant T */
+interface Type { public function describe(): string; }
+/** @template T of object @implements Type<T> */
+final class InstanceOfType implements Type {
+    /** @param class-string<T> $class */
+    public function __construct(public string $class) {}
+    public function describe(): string { return 'io'; }
+}
+/**
+ * @template T of object
+ * @param class-string<T> $class
+ * @return InstanceOfType<T>
+ */
+function typeInstanceOf(string $class): InstanceOfType { return new InstanceOfType($class); }
+echo typeInstanceOf(Type::class)->undefinedMethod(), "\n";
+"#;
+    for flags in [&[][..], &["--strict-php"][..]] {
+        let stderr = compile_cli_file_with_flags_expect_failure(source, flags);
+        assert!(
+            stderr.contains("Undefined method"),
+            "expected an Undefined method refusal, got: {stderr}"
+        );
+    }
+}

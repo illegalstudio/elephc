@@ -272,3 +272,20 @@ fn test_question_vs_question_question() {
 }
 
 // --- Heredoc / Nowdoc ---
+
+/// Verifies `=&` lexes as `Assign` followed by `Ampersand` (no fused token), `&=` as `AmpAssign`,
+/// and that a reference append `$a[] = &$b;` keeps both tokens in order.
+#[test]
+fn test_reference_assign_ampersand_tokenization() {
+    let t = tokens("<?php $a[] = &$b;");
+    let assign = t.iter().position(|token| token == &Token::Assign).expect("assign");
+    assert_eq!(t[assign + 1], Token::Ampersand);
+    assert_eq!(t[assign + 2], Token::Variable("b".to_string()));
+    let t = tokens("<?php $a[] &= $b;");
+    assert!(t.contains(&Token::AmpAssign));
+    assert!(!t.contains(&Token::Ampersand));
+    let t = tokens("<?php $x =& $y; $z = $a & $b;");
+    let first_assign = t.iter().position(|token| token == &Token::Assign).expect("assign");
+    assert_eq!(t[first_assign + 1], Token::Ampersand);
+    assert!(t.contains(&Token::Ampersand)); // the bitwise `&` in `$a & $b` stays Ampersand
+}

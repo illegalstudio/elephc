@@ -171,7 +171,14 @@ pub(super) fn resolve_decl_stmt(
                         .collect(),
                     variadic: variadic.clone(),
                     variadic_by_ref: *variadic_by_ref,
-                    variadic_type: variadic_type.clone(),
+                    // A variadic parameter's type hint (`Rows ...$rows`) is a NAME like any
+                    // other parameter or return type: it resolves through the same namespace
+                    // and imports. Leaving it unresolved sent the bare spelling (e.g. `Rows`)
+                    // to the checker, which reported `Unknown type: Rows` although the class
+                    // exists — class methods already resolve their `variadic_type` below.
+                    variadic_type: variadic_type
+                        .as_ref()
+                        .map(|ty| resolve_type_expr(ty, namespace, imports, symbols)),
                     return_type: return_type
                         .as_ref()
                         .map(|ty| resolve_type_expr(ty, namespace, imports, symbols)),

@@ -2373,6 +2373,24 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
         self.declare_eval_scope_local();
         self.declare_eval_global_scope_local();
         self.declare_eval_main_superglobals();
+        self.widen_php_locals_to_mixed();
+    }
+
+    /// Applies the scope-write barrier used by `extract()`: like the eval barrier it widens
+    /// every visible PHP local to boxed `Mixed` and declares the dynamic symbol-table handles,
+    /// but it does NOT declare the eval bridge context, so a scope-only program never links the
+    /// Magician interpreter staticlib.
+    pub(crate) fn apply_scope_write_barrier(&mut self) {
+        self.eval_barrier_active = true;
+        self.invalidate_static_callable_locals();
+        self.declare_eval_scope_local();
+        self.declare_eval_global_scope_local();
+        self.declare_eval_main_superglobals();
+        self.widen_php_locals_to_mixed();
+    }
+
+    /// Widens every visible PHP local that the barrier may widen to boxed `Mixed` storage.
+    fn widen_php_locals_to_mixed(&mut self) {
         let local_names = self
             .local_slots
             .iter()

@@ -1,0 +1,9 @@
+{
+    "name": "elephc/dom-stubs-fixture",
+    "description": "Reference fixture: minimal Dom\\ stub set for flow-php/flow type-hint resolution via the PSR-4 fallthrough (bead elephc-b7o0.4). Resolution-only stubs — real HTML parsing is a separate deferred feature.",
+    "autoload": {
+        "psr-4": {
+            "Dom\\": "src/"
+        }
+    }
+}

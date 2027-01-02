@@ -133,6 +133,12 @@ pub(super) fn lower(
         RuntimeFnId::ArraySearch => Some({
             crate::codegen::lower_inst::builtins::arrays::lower_array_search(ctx, inst)
         }),
+        RuntimeFnId::Compact => Some({
+            crate::codegen::lower_inst::builtins::scope_builtins::lower_compact(ctx, inst)
+        }),
+        RuntimeFnId::Extract => Some({
+            crate::codegen::lower_inst::builtins::scope_builtins::lower_extract(ctx, inst)
+        }),
         _ => None,
     }
 }

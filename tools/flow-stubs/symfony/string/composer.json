@@ -1,0 +1,14 @@
+{
+    "name": "elephc-flow-stubs/symfony-string",
+    "description": "elephc AOT shim mirroring symfony/string 8.2.3 (flow-php scalar function dependency). Not the real library.",
+    "type": "library",
+    "license": "MIT",
+    "autoload": {
+        "psr-4": {
+            "Symfony\\Component\\String\\": ""
+        },
+        "files": [
+            "functions.php"
+        ]
+    }
+}

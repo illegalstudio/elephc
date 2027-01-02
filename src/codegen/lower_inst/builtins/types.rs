@@ -1399,12 +1399,13 @@ fn emit_mixed_object_class_name(ctx: &mut FunctionContext<'_>, name: &str, class
 }
 
 /// Throws the TypeError for a non-object `Mixed` payload: get_class()'s argument error, or, for
-/// `$value::class`, `Cannot use "::class" on <type>`, where PHP names a boolean `bool`.
+/// `$value::class`, `Cannot use "::class" on <type>`. PHP names a boolean payload by its value
+/// (`true`/`false`), not by the `bool` type, in both messages — verified against php-src 8.5.10
+/// (`$v = true; $v::class` throws `Cannot use "::class" on true`).
 fn emit_mixed_class_lookup_type_error(
     ctx: &mut FunctionContext<'_>, name: &str, type_name: &str, class_constant: bool,
 ) {
     if class_constant {
-        let type_name = if matches!(type_name, "true" | "false") { "bool" } else { type_name };
         super::super::exceptions::emit_type_error(ctx, &format!("Cannot use \"::class\" on {type_name}"));
     } else {
         emit_class_lookup_type_error(ctx, name, type_name);

@@ -240,6 +240,8 @@ pub(in crate::interpreter) enum EvalDirectHook {
     PregMatch,
     /// Dispatches `preg_match_all(...)`.
     PregMatchAll,
+    /// Dispatches `preg_quote(...)`.
+    PregQuote,
     /// Dispatches `preg_replace(...)`.
     PregReplace,
     /// Dispatches `preg_replace_callback(...)`.
@@ -533,6 +535,7 @@ impl EvalDirectHook {
             Self::Round => eval_builtin_round(args, context, scope, values),
             Self::PregMatch => eval_builtin_preg_match(args, context, scope, values),
             Self::PregMatchAll => eval_builtin_preg_match_all(args, context, scope, values),
+            Self::PregQuote => eval_builtin_preg_quote(args, context, scope, values),
             Self::PregReplace => eval_builtin_preg_replace(args, context, scope, values),
             Self::PregReplaceCallback => {
                 eval_builtin_preg_replace_callback(args, context, scope, values)

@@ -183,7 +183,11 @@ pub enum RuntimeFnId {
     ArrayWalkRecursive,
     Arsort,
     Asort,
+    /// `compact()`: builds an array of caller-scope variables named by its arguments.
+    Compact,
     Count,
+    /// `extract()`: imports array entries into the current scope's dynamic symbol table.
+    Extract,
     InArray,
     Krsort,
     Ksort,
@@ -1143,6 +1147,8 @@ pub enum RuntimeFnId {
     PregMatchCompiled,
     /// Internal `__elephc_preg_free`: releases a pattern handle.
     PregFree,
+    /// Escapes regex metacharacters plus an optional delimiter byte into a fresh string.
+    PregQuote,
     PregReplace,
     PregSplit,
     Putenv,
@@ -1878,6 +1884,10 @@ impl RuntimeFnId {
                         | crate::ir::Effects::MAY_THROW.bits(),
                 )
             }
+            // `preg_quote()` escapes only bytes of its own arguments and, like php-src,
+            // validates nothing: no delimiter check throws and no warning fires, so the
+            // call is removable when its result is unused, exactly like `quotemeta()`.
+            RuntimeFnId::PregQuote => crate::ir::Effects::PURE,
             RuntimeFnId::MbDetectOrderSingle => RuntimeFnId::MbDetectOrder.effects(),
             // Persistent web requests retire the preceding ambient context owner on replacement.
             // Captured objects can run destructors, mutate globals, and throw during that release.
@@ -2764,6 +2774,21 @@ impl RuntimeFnId {
                     & !crate::ir::Effects::BLOCKING_IO.bits()
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
+            // `extract()` imports array entries into the current scope's symbol table: it
+            // reads and writes locals/heap, allocates name copies and boxed cells, moves
+            // refcounts, and can throw a ValueError for invalid flags or "Cannot re-assign
+            // $this". `compact()` reads the current scope and can warn about undefined names.
+            // Neither touches the filesystem, the process table, or the network.
+            RuntimeFnId::Extract | RuntimeFnId::Compact => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::all().bits()
+                    & !crate::ir::Effects::READS_FS.bits()
+                    & !crate::ir::Effects::WRITES_FS.bits()
+                    & !crate::ir::Effects::READS_PROCESS.bits()
+                    & !crate::ir::Effects::WRITES_PROCESS.bits()
+                    & !crate::ir::Effects::BLOCKING_IO.bits()
+                    & !crate::ir::Effects::NETWORK_IO.bits()
+                    & !crate::ir::Effects::MAY_DEOPT.bits(),
+            ),
             _ => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
@@ -3134,6 +3159,8 @@ impl RuntimeFnId {
             | RuntimeFnId::Md5
             | RuntimeFnId::Crypt
             | RuntimeFnId::Sha1
+            | RuntimeFnId::Compact
+            | RuntimeFnId::Extract
             | RuntimeFnId::StreamSocketEnableCrypto => MonitoringPolicy::GenericTiming,
             _ => MonitoringPolicy::Unspecified,
         }
@@ -3777,6 +3804,13 @@ impl RuntimeFnId {
         if matches!(self, RuntimeFnId::MbDetectOrderSingle | RuntimeFnId::ElephcPgLegacyHandle | RuntimeFnId::ElephcPgWeakConnection | RuntimeFnId::ElephcPgRuntimeFetch) {
             return BuiltinResultOwnership::Fresh;
         }
+        // `compact()` builds a fresh result array; `extract()` returns a raw integer count.
+        if matches!(self, RuntimeFnId::Compact) {
+            return BuiltinResultOwnership::Fresh;
+        }
+        if matches!(self, RuntimeFnId::Extract) {
+            return BuiltinResultOwnership::NonHeap;
+        }
         // Decoding always constructs an independent Mixed graph. String payloads are
         // persisted from decoder scratch; no result borrows the source argument pin.
         if matches!(
@@ -4326,6 +4360,9 @@ impl RuntimeFnId {
                 // addcslashes writes into a concat reservation and publishes it, so the result
                 // never aliases the subject or the character list.
                 | RuntimeFnId::Addcslashes
+                // preg_quote writes the escaped copy into its own concat reservation and
+                // publishes it, so the result never aliases the subject or the delimiter.
+                | RuntimeFnId::PregQuote
                 | RuntimeFnId::Stripos
                 | RuntimeFnId::Strpos
                 | RuntimeFnId::Strripos
@@ -4544,7 +4581,9 @@ impl RuntimeFnId {
             RuntimeFnId::ArrayWalkRecursive => "array_walk_recursive",
             RuntimeFnId::Arsort => "arsort",
             RuntimeFnId::Asort => "asort",
+            RuntimeFnId::Compact => "compact",
             RuntimeFnId::Count => "count",
+            RuntimeFnId::Extract => "extract",
             RuntimeFnId::InArray => "in_array",
             RuntimeFnId::Krsort => "krsort",
             RuntimeFnId::Ksort => "ksort",
@@ -5288,6 +5327,7 @@ impl RuntimeFnId {
             RuntimeFnId::PregLastErrorMsg => "preg_last_error_msg",
             RuntimeFnId::PregMatch => "preg_match",
             RuntimeFnId::PregMatchAll => "preg_match_all",
+            RuntimeFnId::PregQuote => "preg_quote",
             RuntimeFnId::PregReplace => "preg_replace",
             RuntimeFnId::PregSplit => "preg_split",
             RuntimeFnId::PregCompile => "__elephc_preg_compile",

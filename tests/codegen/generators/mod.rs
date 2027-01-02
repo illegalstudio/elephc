@@ -19,5 +19,6 @@ mod generator_identity;
 mod interop;
 mod keys;
 mod methods;
+mod name_resolution;
 mod send_throw;
 mod yield_from;

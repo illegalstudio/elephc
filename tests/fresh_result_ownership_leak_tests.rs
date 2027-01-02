@@ -385,3 +385,41 @@ echo $directory, "|", (strlen($path) > strlen($directory) ? "fresh" : "aliased")
     let expected = "abababababababab|\"abababababababab\"|16\n/tmp|fresh\n";
     assert_output_and_clean_heap("elephc_leak_alias", source, expected);
 }
+
+/// Verifies repeated `preg_quote()` calls reclaim every escaped copy.
+///
+/// `preg_quote()` declares `BuiltinResultOwnership::Fresh`: the helper writes the escaped
+/// bytes into its own `__rt_concat_reserve` reservation and publishes them, so the result
+/// never aliases the subject or the delimiter. Without the `Fresh` arm the release of each
+/// iteration's result would be skipped as borrowed concat scratch and the loop would leak
+/// one block per call.
+#[test]
+fn repeated_preg_quote_calls_leave_a_clean_heap() {
+    let source = r#"<?php
+$total = 0;
+for ($i = 0; $i < 50; $i++) {
+    $quoted = preg_quote("a.b/c", "/");
+    $total += strlen($quoted);
+}
+echo $total, "\n";
+"#;
+    assert_output_and_clean_heap("elephc_leak_preg_quote", source, "350\n");
+}
+
+/// Verifies `preg_quote()` leaves its heap-string ARGUMENTS intact after the call.
+///
+/// The safety half of the `Fresh` classification: if the result aliased the subject or the
+/// delimiter, releasing it would free storage the caller still owns and the arguments would
+/// read back corrupt. Both arguments are runtime-built heap strings (never literals) and are
+/// READ AFTER the call. Expected output captured from PHP 8.5.10.
+#[test]
+fn preg_quote_results_do_not_alias_their_heap_string_arguments() {
+    let source = r#"<?php
+$subject = str_repeat("a.b", 4);
+$delimiter = str_repeat("/", 1);
+$quoted = preg_quote($subject, $delimiter);
+echo $subject, "|", $delimiter, "|", $quoted, "\n";
+"#;
+    let expected = "a.ba.ba.ba.b|/|a\\.ba\\.ba\\.ba\\.b\n";
+    assert_output_and_clean_heap("elephc_leak_preg_quote_alias", source, expected);
+}

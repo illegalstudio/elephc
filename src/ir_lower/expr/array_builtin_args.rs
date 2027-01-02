@@ -797,6 +797,35 @@ fn lower_planned_builtin_call_args(
         crate::builtins::semantics::BuiltinArgumentLowering::XmlHandlerSetter => {
             lower_xml_handler_setter_call(ctx, &canonical, sig, args)
         }
+        _ if canonical == "array_multisort"
+            && !crate::types::call_args::has_named_args(args)
+            && !args.iter().any(is_spread_arg) =>
+        {
+            // array_multisort's backend resolves every array receiver's write-back place from
+            // its operand, so no argument may be rooted into a hidden temporary: rooting hides
+            // the place and silently drops the by-reference mutation. The checker requires every
+            // array argument to be an lvalue, so no owned temporary needs rooting's unwind
+            // protection, and integer flag arguments are non-heap, where rooting is a no-op.
+            // Argument 0 keeps its by-reference signature treatment; later arguments lower
+            // plainly, exactly like the legacy signature did when both parameters were
+            // by-reference.
+            match sig {
+                Some(sig) => {
+                    let regular = crate::types::call_args::regular_param_count(sig);
+                    args.iter()
+                        .enumerate()
+                        .map(|(index, arg)| {
+                            if index < regular {
+                                lower_arg_with_signature(ctx, sig, index, arg)
+                            } else {
+                                lower_expr(ctx, arg).value
+                            }
+                        })
+                        .collect()
+                }
+                None => lower_args(ctx, args),
+            }
+        }
         _ if !crate::types::call_args::has_named_args(args)
             && !args.iter().any(is_spread_arg) =>
         {

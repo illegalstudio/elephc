@@ -47,7 +47,22 @@ impl Checker {
         match thrown {
             PhpType::Object(name) if self.object_type_implements_throwable(name)
                 || self.object_type_may_be_eval_declared(name) => Ok(()),
-            PhpType::Mixed if self.eval_barrier_active => Ok(()),
+            // A thrown value whose codegen representation is a boxed `Mixed` is a runtime
+            // dynamic throw, not a compile-time error. php-src compiles `throw <expr>` on any
+            // expression and validates the runtime value: a non-object raises `Error: Can only
+            // throw objects`, and an object not implementing Throwable raises `Error: Cannot
+            // throw objects that do not implement Throwable` (verified against php-cli 8.5.10).
+            // The lowering already emits exactly those checks for a boxed-Mixed value on every
+            // target (`lower_throw_value` in `codegen/lower_term.rs`: tag dispatch plus the
+            // `__rt_class_implements_interface` Throwable probe), so refusing these types here
+            // only rejects programs PHP runs fine. This covers `mixed` itself and any union that
+            // boxes to `Mixed` — including unions of Throwable classes (`self|SchemaMismatchException`)
+            // and nullable objects. Types whose representation is NOT a boxed Mixed stay refused:
+            // statically-typed scalars, arrays, resources, single non-Throwable objects (their raw
+            // object pointer reaches `lower_throw_value`'s unchecked Object arm), `Iterable`, and
+            // the `int|null` / `?ptr<T>` unions (tagged-scalar / raw-pointer representations the
+            // runtime throw validation cannot honor).
+            ty if ty.codegen_repr() == PhpType::Mixed => Ok(()),
             PhpType::Object(_) => Err(CompileError::new(span,
                 "Type error: throw requires an object implementing Throwable")),
             _ => Err(CompileError::new(span, "Type error: throw requires an object value")),

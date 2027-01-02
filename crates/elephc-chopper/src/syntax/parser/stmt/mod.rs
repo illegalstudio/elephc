@@ -40,6 +40,7 @@ pub use params::{
 pub(crate) use params::parameter_error_span;
 pub(in crate::syntax::parser) use params::parse_type_param_list;
 pub use assign::assignment_target_store_stmt;
+pub(in crate::syntax::parser) use assign::{is_valid_reference_source, reference_target_object_is_stable};
 pub(crate) use assign::{
     lower_nested_append_assignment,
     can_replay_assignment_target, lower_postfix_incdec_assignment, lower_scoped_instance_dimension_incdec,

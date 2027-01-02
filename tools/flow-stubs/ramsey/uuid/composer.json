@@ -1,0 +1,11 @@
+{
+    "name": "elephc-flow-stubs/ramsey-uuid",
+    "description": "elephc AOT shim mirroring ramsey/uuid (optional flow-php integration). Not the real library.",
+    "type": "library",
+    "license": "MIT",
+    "autoload": {
+        "psr-4": {
+            "Ramsey\\Uuid\\": "src/"
+        }
+    }
+}

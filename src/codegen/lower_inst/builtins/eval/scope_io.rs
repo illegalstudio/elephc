@@ -118,7 +118,7 @@ pub(super) fn emit_eval_scope_set(ctx: &mut FunctionContext<'_>, local: &EvalSyn
 }
 
 /// Reloads synchronized locals from the eval scope after the eval interpreter returns.
-pub(super) fn reload_eval_scope_locals(
+pub(in crate::codegen::lower_inst::builtins) fn reload_eval_scope_locals(
     ctx: &mut FunctionContext<'_>,
     locals: &[EvalSyncLocal],
     pending_throw: Option<usize>,
@@ -127,7 +127,7 @@ pub(super) fn reload_eval_scope_locals(
 }
 
 /// Reloads only dynamic-eval locals selected by the parsed fragment's access mask.
-pub(super) fn reload_dynamic_eval_scope_locals(
+pub(in crate::codegen::lower_inst::builtins) fn reload_dynamic_eval_scope_locals(
     ctx: &mut FunctionContext<'_>,
     locals: &[EvalSyncLocal],
     pending_throw: Option<usize>,

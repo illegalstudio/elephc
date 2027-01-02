@@ -194,8 +194,12 @@ pub(super) fn lower_throw_value(ctx: &mut FunctionContext<'_>, value: ValueId) -
         return Ok(());
     }
     if matches!(ty.codegen_repr(), PhpType::Mixed) {
-        // After eval, an unknown class instance is represented as Mixed. PHP validates the
-        // runtime object against Throwable before entering the unwinder.
+        // A boxed-Mixed thrown value is validated against PHP's runtime throw contract before
+        // entering the unwinder: a non-object box raises `Error: Can only throw objects`, an
+        // object box whose runtime class does not implement Throwable raises `Error: Cannot
+        // throw objects that do not implement Throwable`, and a validated Throwable is
+        // transferred to the exception slot. This serves every deferred throw the checker
+        // allows (mixed values, boxed unions, eval-produced unknown classes).
         let throwable_interface_id = ctx
             .module
             .interface_infos
@@ -209,6 +213,15 @@ pub(super) fn lower_throw_value(ctx: &mut FunctionContext<'_>, value: ValueId) -
         abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
         match ctx.emitter.target.arch {
             Arch::AArch64 => {
+                // Runtime tag 10 boxes a Closure-semantics value (a closure, a first-class
+                // callable, or a Closure::fromCallable result). php-src sees a Closure object,
+                // which is final and implements nothing, so the throw always raises the
+                // non-Throwable diagnostic. Callable binding and container stores convert
+                // string/array callables and invokable objects to their native tags before a
+                // throw can see them (verified by probe), so no origin-flagged or ObjectInvoke
+                // descriptor reaches this check as tag 10.
+                ctx.emitter.instruction("cmp x0, #10");                         // tag 10 = Closure-semantics box; see note above
+                ctx.emitter.instruction(&format!("b.eq {non_throwable_label}")); // Closure is final and implements nothing
                 ctx.emitter.comment("-- validate the Mixed throw tag and class --");
                 ctx.emitter.instruction("cmp x0, #6");                          // only Mixed's object tag can be checked for Throwable membership
                 ctx.emitter.instruction(&format!("b.ne {invalid_label}"));      // non-object boxes raise PHP Error with the scalar diagnostic
@@ -217,6 +230,8 @@ pub(super) fn lower_throw_value(ctx: &mut FunctionContext<'_>, value: ValueId) -
                 abi::emit_load_int_immediate(ctx.emitter, "x2", 1);            // request interface matching for Throwable
             }
             Arch::X86_64 => {
+                ctx.emitter.instruction("cmp rax, 10");                         // tag 10 boxes a Closure-semantics value; see the AArch64 note
+                ctx.emitter.instruction(&format!("je {non_throwable_label}"));  // branch to the non-Throwable diagnostic
                 ctx.emitter.comment("-- validate the Mixed throw tag and class --");
                 ctx.emitter.instruction("cmp rax, 6");                          // only Mixed's object tag can be checked for Throwable membership
                 ctx.emitter.instruction(&format!("jne {invalid_label}"));       // non-object boxes raise PHP Error with the scalar diagnostic

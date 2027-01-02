@@ -1,0 +1,11 @@
+{
+    "name": "elephc-flow-stubs/composer-runtime-api",
+    "description": "elephc AOT shim mirroring composer-runtime-api 2.2 (Composer\\InstalledVersions). Not the real API.",
+    "type": "library",
+    "license": "MIT",
+    "autoload": {
+        "psr-4": {
+            "Composer\\": "src/"
+        }
+    }
+}

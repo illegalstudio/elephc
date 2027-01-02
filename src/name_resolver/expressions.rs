@@ -401,7 +401,12 @@ pub(super) fn resolve_expr(
             param_attributes: param_attributes.clone(),
             variadic: variadic.clone(),
             variadic_by_ref: *variadic_by_ref,
-            variadic_type: variadic_type.clone(),
+            // A closure's variadic type hint (`Step ...$rest`) names a class and resolves
+            // through the same namespace and imports as its other parameter and return types;
+            // leaving it bare sent the unresolved spelling to the checker as `Unknown type`.
+            variadic_type: variadic_type
+                .as_ref()
+                .map(|ty| resolve_type_expr(ty, current_namespace, imports, symbols)),
             return_type: return_type
                 .as_ref()
                 .map(|ty| resolve_type_expr(ty, current_namespace, imports, symbols)),
@@ -731,6 +736,44 @@ pub(super) fn resolve_expr(
         ExprKind::NamedArg { name, value } => ExprKind::NamedArg {
             name: name.clone(),
             value: Box::new(resolve_expr(value, current_namespace, imports, symbols)),
+        },
+        // A yield wraps its key/value operands — without these arms the operands escaped
+        // resolution entirely, so e.g. `yield Rows::concat()` under `use App\Rows;` left the
+        // imported `Rows` alias unresolved ("Undefined class: Rows") while the identical call
+        // outside a generator resolved. PHP resolves imports uniformly regardless of whether
+        // the enclosing function is a generator, so the operands resolve like any other expr.
+        ExprKind::Yield { key, value } => ExprKind::Yield {
+            key: key
+                .as_ref()
+                .map(|key| Box::new(resolve_expr(key, current_namespace, imports, symbols))),
+            value: value
+                .as_ref()
+                .map(|value| Box::new(resolve_expr(value, current_namespace, imports, symbols))),
+        },
+        ExprKind::YieldFrom(expr) => ExprKind::YieldFrom(Box::new(resolve_expr(
+            expr,
+            current_namespace,
+            imports,
+            symbols,
+        ))),
+        // `clone <expr>` wraps the object expression — without this arm the operand escaped
+        // resolution entirely, so e.g. `clone Rows::factory()` under `use App\Rows;` left the
+        // imported `Rows` alias unresolved ("Undefined class: Rows") while PHP resolves it.
+        ExprKind::Clone(inner) => {
+            ExprKind::Clone(Box::new(resolve_expr(inner, current_namespace, imports, symbols)))
+        }
+        // `new $cls(<args>)` names the class at runtime through `name_expr` and passes ordinary
+        // argument expressions; the checker infers BOTH as ordinary exprs, so both resolve here.
+        // Without this arm the args escaped resolution entirely, so e.g. `new $cls(Rows::concat())`
+        // under `use App\Rows;` left the imported `Rows` alias unresolved ("Undefined class: Rows").
+        // `name_expr` is a sub-expression (not a raw name string), so resolving it is not
+        // over-resolving: variables and string literals pass through resolve_expr unchanged.
+        ExprKind::NewDynamic { name_expr, args } => ExprKind::NewDynamic {
+            name_expr: Box::new(resolve_expr(name_expr, current_namespace, imports, symbols)),
+            args: args
+                .iter()
+                .map(|arg| resolve_expr(arg, current_namespace, imports, symbols))
+                .collect(),
         },
         _ => expr.kind.clone(),
     };

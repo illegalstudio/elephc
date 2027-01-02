@@ -889,7 +889,9 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
     timings.record_since("readline-prelude", phase_started);
     crate::progress::phase("pack-prelude");
     let phase_started = Instant::now();
-    let pack_used = crate::pack_prelude::program_uses_pack(&ast);
+    // The autoload closure is probed for `pack` too: a Composer class file that alone calls
+    // it loads only after this decision (see `crate::autoload::prelude_probe`).
+    let pack_used = crate::pack_prelude::program_uses_pack(&ast, &autoloaded_preludes.functions);
     let ast = crate::pack_prelude::inject_if_used(ast, pack_used);
     timings.record_since("pack-prelude", phase_started);
     crate::progress::phase("locale-prelude");
@@ -1065,6 +1067,28 @@ fn compile_config(mut config: CliConfig, entry: EntryKind<'_>) -> PipelineResult
             }
         };
     timings.record_since("autoload-run", phase_started);
+
+    // Re-run name resolution now that the autoload pass has spliced every
+    // PSR-4/classmap class file into the program. The first pass ran before
+    // those files were loaded, so a reference whose spelling differs from the
+    // declaring file's case (e.g. `Dom\HTMlElement` for a file declaring
+    // `Dom\HTMLElement`) could not be canonicalized and kept its written case.
+    // PHP class names are case-insensitive: once the class is declared, every
+    // case-variant reference denotes it. The resolver's `canonical_class_like`
+    // looks declared names up case-insensitively (`php_symbol_key`), so this
+    // second pass rewrites each case-variant reference to the declared
+    // spelling. Exact-case references resolve to the same name they already
+    // had, making the pass additive; builtin names resolve through the same
+    // contract lookup as before and are unchanged.
+    crate::progress::phase("name-resolve-post-autoload");
+    let phase_started = Instant::now();
+    let ast = match name_resolver::resolve(ast) {
+        Ok(resolved) => resolved,
+        Err(e) => {
+            return Err(PipelineFailure::compile(e));
+        }
+    };
+    timings.record_since("name-resolve-post-autoload", phase_started);
 
     // `elephc test`: discover the test classes now that every class they extend, including
     // the ones autoloading just brought in, is in the AST with resolved names, and append

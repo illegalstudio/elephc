@@ -176,6 +176,38 @@ fn test_error_undefined_class() {
     expect_error("<?php $x = new Missing();", "Undefined class: Missing");
 }
 
+/// Verifies a genuinely-undefined class inside a generator `yield` operand is still reported,
+/// so resolving yield operands does not over-accept unknown names.
+#[test]
+fn test_error_undefined_class_inside_generator_yield() {
+    // A static call on an undefined class within `yield` reports an undefined class error,
+    // exactly like the same call outside a generator.
+    expect_error(
+        "<?php function gen(): \\Generator { yield TotallyMissing::foo(); }",
+        "Undefined class: TotallyMissing",
+    );
+    expect_error(
+        "<?php function gen(): \\Generator { yield from [TotallyMissing::foo()]; }",
+        "Undefined class: TotallyMissing",
+    );
+}
+
+/// Verifies a genuinely-undefined class inside `clone <expr>` / `new $cls(<args>)` operands is
+/// still reported, so resolving those wrapper operands does not over-accept unknown names.
+#[test]
+fn test_error_undefined_class_inside_clone_and_dynamic_new_operands() {
+    // A static call on an undefined class within `clone` reports an undefined class error.
+    expect_error(
+        "<?php function f(): \\stdClass { return clone TotallyMissing::factory(); }",
+        "Undefined class: TotallyMissing",
+    );
+    // A static call on an undefined class within a dynamic-`new` argument reports the same.
+    expect_error(
+        "<?php function f(string $cls): object { return new $cls(TotallyMissing::concat()); }",
+        "Undefined class: TotallyMissing",
+    );
+}
+
 /// Verifies the error diagnostic for undefined property.
 #[test]
 fn test_error_undefined_property() {
@@ -268,6 +300,38 @@ fn test_error_object_class_name_requires_object() {
     );
 }
 
+/// Verifies `::class` on a `mixed` receiver is accepted at compile time: php-src compiles the
+/// dynamic fetch and dispatches on the runtime value (answering an object's class name or
+/// throwing a runtime `TypeError` for a non-object), so the checker must not refuse `mixed`.
+/// Covers a `mixed` parameter, an untyped parameter, and a `foreach` array element.
+#[test]
+fn test_object_class_name_accepts_mixed_receiver() {
+    for source in [
+        "<?php function nameOf(mixed $v): string { return $v::class; }",
+        "<?php function nameOf($v): string { return $v::class; }",
+        "<?php class Base {} class Child extends Base {} $rules = [new Base(), new Child()]; foreach ($rules as $rule) { echo $rule::class; }",
+    ] {
+        assert!(check_source(source).is_ok(), "Source: {source}");
+    }
+}
+
+/// Verifies `::class` still refuses receivers whose static type is a non-object scalar. Those
+/// values are not boxed as `mixed`, so the runtime class-name lookup cannot honor them and the
+/// compile-time refusal stands (php-src, an interpreter, defers these to a runtime `TypeError`;
+/// elephc is AOT and rejects the statically-known non-object).
+#[test]
+fn test_error_object_class_name_still_rejects_static_scalars() {
+    for (source, expected) in [
+        ("<?php $value = 1; echo $value::class;", "Cannot use \"::class\" on int"),
+        ("<?php $value = 1.5; echo $value::class;", "Cannot use \"::class\" on float"),
+        ("<?php $value = \"s\"; echo $value::class;", "Cannot use \"::class\" on string"),
+        ("<?php $value = true; echo $value::class;", "Cannot use \"::class\" on bool"),
+        ("<?php $value = null; echo $value::class;", "Cannot use \"::class\" on null"),
+    ] {
+        expect_error(source, expected);
+    }
+}
+
 /// Verifies that a method call on an object union (`A|B`) is rejected when the
 /// method is absent from one of the member classes: every object member must
 /// provide the method for the runtime class-id dispatch to be sound.
@@ -341,6 +405,77 @@ fn test_error_nullsafe_method_rejects_scalar_receiver() {
         "<?php ?int $value = null; $value?->missing();",
         "Nullsafe method call requires an object or null",
     );
+}
+
+/// Verifies a nullsafe method call on a receiver whose codegen representation is a boxed
+/// `Mixed` cell is accepted: php-src compiles `$value?->method()` on any expression and
+/// dispatches at run time (null short-circuits, objects dispatch on the runtime class,
+/// non-objects raise `Error: Call to a member function <m>() on <type>`), and elephc's
+/// nullsafe chain lowering plus `lower_mixed_method_call` already emit exactly that
+/// behavior. Covers the flow-php vendor shapes — a `mixed` parameter, an untyped
+/// parameter, a `?? null` array element, a property read on `mixed`, boxed scalar unions,
+ /// and chained hops.
+#[test]
+fn test_error_nullsafe_method_accepts_boxed_dynamic_receivers() {
+    for source in [
+        "<?php function f(mixed $v) { return $v?->bar(); }",
+        "<?php function f($v) { return $v?->bar(); }",
+        "<?php class A { private array $acc = []; public function run($i, $c) { return ($this->acc[$i][$c] ?? null)?->value(); } }",
+        "<?php function f(mixed $v) { return $v->ownerDocument?->saveHtml(); }",
+        "<?php function f(int|string $x) { return $x?->bar(); }",
+        "<?php function f(string|null $x) { return $x?->bar(); }",
+        "<?php function f(mixed $v) { return $v?->bar()?->baz(); }",
+        "<?php function f(array $a) { return $a?->bar(); }",
+        "<?php class A { public function label($v): string { return 'a'; } } class B { public function label($v): string { return 'b'; } } function f(A|B|null $x) { return $x?->label('q'); }",
+    ] {
+        assert!(check_source(source).is_ok(), "Source: {source}");
+    }
+}
+
+/// Verifies a nullsafe property read on a union of two or more object classes (with
+/// optional null) is accepted when the property exists on every member: php-src dispatches
+/// on the runtime class, and elephc's chain lowering plus the plain path's class-id
+/// dispatch already emit that behavior (the OfferedFailure `$this->last?->cause` shape).
+#[test]
+fn test_error_nullsafe_property_accepts_multi_object_unions() {
+    for source in [
+        "<?php class A { public $cause = 1; } class B { public $cause = 2; } function f(A|B $x) { return $x?->cause; }",
+        "<?php class A { public $cause = 1; } class B { public $cause = 2; } function f(A|B|null $x) { return $x?->cause; }",
+        "<?php class A { public $cause = 1; } class B { public $cause = 2; } class C { public $cause = 3; } function f(A|B|C|null $x) { return $x?->cause; }",
+    ] {
+        assert!(check_source(source).is_ok(), "Source: {source}");
+    }
+}
+
+/// Verifies nullsafe access still refuses receivers the runtime cannot honor: statically
+/// typed scalars, the `?int` union whose tagged-scalar representation is not a boxed cell
+/// (pinned to the default `NullRepr::Tagged`; under the legacy sentinel repr that union
+/// boxes and would be accepted), unions carrying non-object non-null members (php answers
+ /// those property reads with a warning plus null, which this path does not reproduce), a
+/// property missing on one union member, and the dynamic `$v?->{$name}()` form on a boxed
+/// receiver, whose unresolved-target dispatch faults instead of raising php-src's
+/// `Call to undefined method` (verified by probe).
+#[test]
+fn test_error_nullsafe_still_rejects_unboxable_and_unsupported_receivers() {
+    use elephc::codegen::{set_null_repr, NullRepr};
+    struct Restore;
+    impl Drop for Restore {
+        /// Reinstalls the default representation this suite pins.
+        fn drop(&mut self) { set_null_repr(NullRepr::Tagged); }
+    }
+    let _restore = Restore;
+    set_null_repr(NullRepr::Tagged);
+    for (source, expected) in [
+        ("<?php function f(int $x) { return $x?->bar(); }", "Nullsafe method call requires an object or null"),
+        ("<?php function f(string $x) { return $x?->prop; }", "Nullsafe property access requires an object or null"),
+        ("<?php function f(?int $x) { return $x?->bar(); }", "Nullsafe method call requires an object or null"),
+        ("<?php class A { public $p = 1; } function f(A|false $x) { return $x?->p; }", "Nullsafe property access requires an object or null"),
+        ("<?php class A {} class B {} function f(A|B $x) { return $x?->missing; }", "Undefined property: A::missing"),
+        ("<?php class A { public function label($v): string { return 'a'; } } class B {} function f(A|B $x) { return $x?->label('q'); }", "Undefined method"),
+        ("<?php function f(mixed $v, string $n) { return $v?->{$n}(); }", "Nullsafe method call requires an object or null"),
+    ] {
+        expect_error(source, expected);
+    }
 }
 
 /// `unset()` is a write context, so PHP refuses a nullsafe link anywhere in the chain it writes

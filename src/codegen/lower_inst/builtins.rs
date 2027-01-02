@@ -56,6 +56,7 @@ mod count_empty;
 mod function_queries;
 mod member_queries;
 mod scalar_metadata;
+pub(super) mod scope_builtins;
 mod shared;
 mod type_predicates;
 pub(crate) mod is_numeric;

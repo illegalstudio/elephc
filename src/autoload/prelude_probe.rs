@@ -22,10 +22,11 @@
 //!   include temporaries remain monotonic, preserving identities other threads allocated.
 //! - A probe failure is not reported here: the real pass hits the same error and reports it.
 //! - The web environment group retains process entries when an autoloaded file observes them.
-//! - The OPcache and version preludes decide per FUNCTION (`ini_get`, `ini_set`, `opcache_reset`,
-//!   `ini_restore`, ...), so [`AutoloadedFunctions`] reports, apart from the groups, which of
-//!   their names the closure references, which it declares itself (a user declaration wins, as
-//!   in the entry program), and whether it carries an interpreter-backed `eval`.
+//! - The OPcache, version, and pack preludes decide per FUNCTION (`ini_get`, `ini_set`,
+//!   `opcache_reset`, `ini_restore`, `pack`, ...), so [`AutoloadedFunctions`] reports, apart
+//!   from the groups, which of their names the closure references, which it declares itself
+//!   (a user declaration wins, as in the entry program), and whether it carries an
+//!   interpreter-backed `eval`.
 //!   The closure is name-resolved, so a call matches on its resolved name: a vendor's own
 //!   `Vendor\Util\ini_get()` is not the global `ini_get`.
 
@@ -75,10 +76,12 @@ const PROBED_GROUPS: &[(&str, fn(&[Stmt]) -> bool)] = &[
     ("ffi", crate::ffi_prelude::detect::program_uses_ffi),
 ];
 
-/// Every prelude function decided per name (the OPcache/INI and version preludes' own lists).
+/// Every prelude function decided per name (the OPcache/INI, version, and pack preludes'
+/// own lists).
 const PROBED_FUNCTIONS: &[&[&str]] = &[
     crate::opcache_prelude::PROBED_FUNCTIONS,
     crate::version_prelude::PROBED_FUNCTIONS,
+    crate::pack_prelude::PROBED_FUNCTIONS,
 ];
 
 /// What the probe found in the autoload closure.
@@ -90,8 +93,9 @@ pub struct AutoloadedPreludes {
     pub functions: AutoloadedFunctions,
 }
 
-/// What the autoload closure says about the functions the OPcache/INI and version preludes
-/// inject one by one: those preludes are decided before Composer class files are loaded.
+/// What the autoload closure says about the functions the OPcache/INI, version, and pack
+/// preludes inject one by one: those preludes are decided before Composer class files are
+/// loaded.
 ///
 /// The default value describes a program without an autoload closure, which is what every
 /// caller outside the CLI pipeline passes.

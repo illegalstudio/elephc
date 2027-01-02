@@ -146,6 +146,60 @@ pub(crate) fn lower_binary_string_runtime(
     store_if_result(ctx, inst)
 }
 
+/// Lowers `preg_quote(string $str, ?string $delimiter = null)` to `__rt_preg_quote`.
+///
+/// The subject reaches the helper in the primary string argument pair and the delimiter
+/// in the secondary pair. An absent or `null` delimiter is passed as a zero pointer and
+/// length, which the helper reads as "no extra byte"; an empty-string delimiter arrives
+/// as a zero length too, matching php-src's first-byte rule where `ZSTR_VAL("")[0]` is
+/// the NUL terminator and therefore escapes nothing.
+pub(crate) fn lower_preg_quote(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    if inst.operands.is_empty() || inst.operands.len() > 2 {
+        return Err(CodegenIrError::invalid_module(format!(
+            "preg_quote expected 1 or 2 args, got {}",
+            inst.operands.len()
+        )));
+    }
+    let has_delimiter = if inst.operands.len() == 2 {
+        let value = expect_operand(inst, 1)?;
+        !matches!(ctx.value_php_type(value)?.codegen_repr(), PhpType::Void | PhpType::Never)
+    } else {
+        false
+    };
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            load_string_arg_to_regs(ctx, inst, 0, "preg_quote", "x1", "x2")?;
+            if has_delimiter {
+                ctx.emitter.instruction("stp x1, x2, [sp, #-16]!");             // preserve the subject while materializing the delimiter
+                load_string_arg_to_regs(ctx, inst, 1, "preg_quote", "x1", "x2")?;
+                ctx.emitter.instruction("mov x3, x1");                          // pass the delimiter pointer as the secondary string argument
+                ctx.emitter.instruction("mov x4, x2");                          // pass the delimiter length as the secondary string argument
+                ctx.emitter.instruction("ldp x1, x2, [sp], #16");               // restore the subject into the primary argument pair
+            } else {
+                ctx.emitter.instruction("mov x3, xzr");                         // no delimiter pointer: nothing extra is escaped
+                ctx.emitter.instruction("mov x4, xzr");                         // a zero delimiter length marks the absent delimiter
+            }
+        }
+        Arch::X86_64 => {
+            load_string_arg_to_regs(ctx, inst, 0, "preg_quote", "rax", "rdx")?;
+            if has_delimiter {
+                abi::emit_push_reg_pair(ctx.emitter, "rax", "rdx");
+                load_string_arg_to_regs(ctx, inst, 1, "preg_quote", "rax", "rdx")?;
+                ctx.emitter.instruction("mov rcx, rdx");                        // pass the delimiter length as the fourth SysV string argument
+                ctx.emitter.instruction("mov rdx, rax");                        // pass the delimiter pointer as the third SysV string argument
+                abi::emit_pop_reg_pair(ctx.emitter, "rdi", "rsi");
+            } else {
+                ctx.emitter.instruction("mov rdi, rax");                        // pass the subject pointer as the first SysV string argument
+                ctx.emitter.instruction("mov rsi, rdx");                        // pass the subject length as the second SysV string argument
+                ctx.emitter.instruction("xor edx, edx");                        // no delimiter pointer: nothing extra is escaped
+                ctx.emitter.instruction("xor ecx, ecx");                        // a zero delimiter length marks the absent delimiter
+            }
+        }
+    }
+    abi::emit_call_label(ctx.emitter, "__rt_preg_quote");
+    store_if_result(ctx, inst)
+}
+
 /// Inlines a short constant prefix/suffix comparison for `str_starts_with`/`str_ends_with`.
 ///
 /// A literal needle of at most eight bytes fits in one register. A haystack of at least eight

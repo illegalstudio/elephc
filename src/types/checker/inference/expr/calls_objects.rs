@@ -380,6 +380,13 @@ impl Checker {
                     // callable the way PHP does. A declared `callable` keeps the value it was
                     // given, so the same runtime lookup answers for it.
                     PhpType::Object(_) | PhpType::Callable | PhpType::DeclaredCallable => true,
+                    // A `mixed` receiver is a runtime dynamic fetch, not a compile-time error.
+                    // php-src compiles `$value::class` on any expression and either answers the
+                    // object's runtime class name or throws `Cannot use "::class" on <type>` at
+                    // run time for a non-object. The lowering already emits that lookup (a
+                    // boxed-Mixed `get_class` carrying the `::class` flag, behind a null check),
+                    // so refusing `mixed` here only rejects programs PHP runs fine.
+                    PhpType::Mixed => true,
                     // PHP allows `$value::class` through a nullable object type; a null value
                     // raises the same runtime error `get_class(null)` does, which the lowering
                     // already reaches. A union with any other non-object member stays refused.
@@ -472,23 +479,41 @@ impl Checker {
             }
             ExprKind::YieldFrom(inner) => {
                 let inner_ty = self.infer_type(inner, env)?;
-                // `yield from` over an array is desugared by EIR lowering into an
-                // iterator loop that re-yields every key/value pair, and that loop
-                // handles indexed and keyed literals alike (`lower_yield_from_array`
-                // dispatches on `Array` *and* `AssocArray`). Accept a keyed literal
-                // (`[5 => "x", "s" => "y"]`, `[$i * 10 => "L"]`) the same way an
-                // indexed one is accepted; PHP accepts both.
+                // php-src accepts `yield from <expr>` for ANY expression whose runtime value is
+                // an array or a Traversable; the expression KIND is irrelevant to the language.
+                // We therefore approve by TYPE (an array source or a Generator), but only for
+                // expression KINDS whose EIR lowering tags the operand so that `lower_yield_from`
+                // (src/ir_lower/expr/generators.rs) routes it correctly: array sources must reach
+                // `lower_yield_from_array` and Generators must reach `__rt_gen_delegate` as raw,
+                // unboxed objects. `lower_yield_from` dispatches on the SAME
+                // `is_yield_from_array_source` predicate used here, so checker and lowering never
+                // disagree about what counts as an array.
+                //
+                // The kind allowlist exists because several operand kinds box or collapse the
+                // value's type tag in lowering, which misroutes it: a `Ternary`/`ShortTernary`/
+                // `Match` merge boxes a Generator into a `mixed` cell, and the nullsafe /
+                // static-property accessors tag their result `mixed`. Routing those to
+                // `__rt_gen_delegate` (which reads generator/fiber offsets with no runtime type
+                // check) hangs or crashes. Those kinds stay rejected — a pre-existing lowering
+                // limitation, not a type rule — rather than accepting what codegen gets wrong.
+                //
+                // The Generator arm deliberately uses `type_accepts(Object("Generator"))` —
+                // Generator and its subclasses, but NOT arbitrary Traversable or `mixed` — because
+                // `__rt_gen_delegate` only handles real Generators; accepting a non-Generator
+                // Traversable would miscompile. Array literals of every shape (indexed, keyed,
+                // mixed, empty) infer to `Array`/`AssocArray`, so they stay accepted through the
+                // type check alone, exactly as the old expression-kind allowlist accepted them.
                 let supported = match &inner.kind {
-                    // A mixed literal lowers to the same `AssocArray`, so the loop that
-                    // re-yields its pairs handles it exactly as it handles a keyed one.
                     ExprKind::ArrayLiteral(_)
                     | ExprKind::ArrayLiteralAssoc(_)
                     | ExprKind::ArrayLiteralMixed(_) => true,
-                    ExprKind::FunctionCall { .. } | ExprKind::Variable(_) => {
-                        matches!(inner_ty, PhpType::Array(_) | PhpType::AssocArray { .. })
-                            || self
-                                .type_accepts(&PhpType::Object("Generator".to_string()), &inner_ty)
-                    }
+                    ExprKind::Variable(_)
+                    | ExprKind::FunctionCall { .. }
+                    | ExprKind::MethodCall { .. }
+                    | ExprKind::StaticMethodCall { .. }
+                    | ExprKind::PropertyAccess { .. } => inner_ty.is_yield_from_array_source()
+                        || self
+                            .type_accepts(&PhpType::Object("Generator".to_string()), &inner_ty),
                     _ => false,
                 };
                 if !supported {

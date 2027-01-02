@@ -31,9 +31,9 @@
 //!   own — an un-typeable receiver simply is not narrowed.
 
 use crate::errors::CompileError;
-use crate::names::{php_symbol_key, property_hook_get_method};
+use crate::names::{php_symbol_key, property_hook_get_method, Name};
 use crate::parser::ast::{
-    BinOp, Expr, ExprKind, InstanceOfTarget, StaticReceiver, Stmt, StmtKind,
+    BinOp, Expr, ExprKind, InstanceOfTarget, StaticReceiver, Stmt, StmtKind, TypeExpr,
 };
 use crate::termination::{block_terminal_effect_with_divergence, TerminalEffect};
 use crate::types::{PhpType, TypeEnv};
@@ -116,7 +116,10 @@ impl Checker {
     /// Detects a type-predicate guard in an `if`/ternary condition and computes the then/else
     /// narrowing for the guarded binding against the current environment. Handles the scalar
     /// `is_*` predicates, `is_null`, `instanceof Class`, and `=== false` / `=== null`, each with an
-    /// optional leading `!` that swaps the branches. The guarded receiver may be a variable
+    /// optional leading `!` that swaps the branches. Lexical `instanceof self`/`parent` targets
+    /// are resolved to the current class (or its parent) before narrowing, exactly like
+    /// `infer_instanceof_type` validates them; `instanceof static` is late-static-bound and
+    /// never narrows. The guarded receiver may be a variable
     /// (narrowed under its name) or a simple property access `$var->prop` / `$this->prop`
     /// (narrowed under a synthetic key that `infer_property_access_type` consults). Returns
     /// `Ok(None)` when the condition is not a recognized guard or the receiver's current type is
@@ -134,6 +137,37 @@ impl Checker {
             return Ok(None);
         };
         let negated = prefix_negated ^ comparison_negated;
+        // The name resolver keeps the lexical `self`/`parent`/`static` instanceof targets as
+        // special names (`resolve_special_or_class_name`), and every other consumer resolves
+        // them against the current class before use — the narrowing view must do the same, or
+        // the unresolved `Object("self")` poisons the environment and every member access on
+        // the narrowed binding reports `Undefined class: self`. A special target that cannot
+        // be resolved here skips narrowing: the normal inference path (`infer_instanceof_type`)
+        // owns those diagnostics.
+        let target = match target {
+            GuardTarget::Exact(PhpType::Object(name)) if name == "self" => {
+                let Some(class) = self.current_class.clone() else {
+                    return Ok(None);
+                };
+                GuardTarget::Exact(PhpType::Object(class))
+            }
+            GuardTarget::Exact(PhpType::Object(name)) if name == "parent" => {
+                let Some(parent) = self.current_class.as_deref().and_then(|class| {
+                    self.classes.get(class).and_then(|info| info.parent.clone())
+                }) else {
+                    return Ok(None);
+                };
+                GuardTarget::Exact(PhpType::Object(parent))
+            }
+            // `instanceof static` is late-static-bound: the runtime target is the called
+            // class, which a trait method can see as any using class, so no compile-time class
+            // name is sound for the view. Skip narrowing; the lowered operator still tests the
+            // called class dynamically through `$this`.
+            GuardTarget::Exact(PhpType::Object(name)) if name == "static" => {
+                return Ok(None);
+            }
+            other => other,
+        };
         // `instanceof Coll` where `Coll` is a generic template tests its member-less MARKER
         // interface (`crate::generics::classes`), which every instantiation implements. Narrowing
         // to it would hide every method the value has; see `template_guard_narrowing`.
@@ -141,6 +175,17 @@ impl Checker {
             &target,
             GuardTarget::Exact(PhpType::Object(class)) if self.names_generic_template(class)
         );
+        // A T-independent generic CLASS template is the one exception to the marker rule: its
+        // default instantiation is a real class whose methods resolve, and every instantiation
+        // shares one storage layout, so narrowing the receiver to it is storage-safe (bead
+        // elephc-b7o0.13 GATE 1). Interface templates and T-dependent class templates stay on
+        // the conservative marker path above.
+        let class_template_instantiation = match &target {
+            GuardTarget::Exact(PhpType::Object(class)) => {
+                self.t_independent_class_template_instantiation(class)
+            }
+            _ => None,
+        };
         let Some(key) = self.guard_env_key(receiver) else {
             return Ok(None);
         };
@@ -171,7 +216,15 @@ impl Checker {
             }
             None => return Ok(None),
         };
-        let (matched, complement) = if template_guard {
+        let (matched, complement) = if let Some(instantiated) = class_template_instantiation {
+            // Narrow to the target's default instantiation (a real, method-bearing class) rather
+            // than keeping the receiver against the member-less marker. `narrow_to` keeps a
+            // receiver already more specific than the target (intersection semantics) and falls
+            // back to the target otherwise; the complement keeps the receiver, since "not this
+            // instantiation" is not representable.
+            let resolved = GuardTarget::Exact(PhpType::Object(instantiated));
+            (self.narrow_to(&current, &resolved), current.clone())
+        } else if template_guard {
             (template_guard_narrowing(&current), current.clone())
         } else if current == PhpType::Iterable && self.local_slot_is_boxed_union(receiver, env) {
             // A lone `iterable` read out of a boxed union slot is still that union's member:
@@ -224,6 +277,71 @@ impl Checker {
         self.class_templates
             .iter()
             .any(|template| template.is_class && template.key == key)
+    }
+
+    /// Returns the default instantiation name (`ListType<mixed>`) when `name` is a generic CLASS
+    /// template whose NATIVE property/method types are T-independent, so an `instanceof` guard
+    /// against it may narrow the receiver to that instantiation instead of keeping it unchanged.
+    ///
+    /// This is the storage-safety gate from bead elephc-b7o0.13 (increment 4 GATE 1) applied to
+    /// narrowing. A bare `instanceof ListType` tests the member-less MARKER interface every
+    /// instantiation implements, so narrowing to the bare name would hide every method; but a
+    /// T-independent class template's default instantiation is a real class whose methods
+    /// resolve, and — because no native property type or method signature mentions a type
+    /// parameter — every instantiation shares one storage layout, so a value the marker admits
+    /// (any instantiation) dispatches correctly when viewed as the default one. A T-dependent
+    /// template (`Box<T>` with `private T $value`) is refused: its instantiations store
+    /// different bytes and narrowing between them is memory corruption. Interface and trait
+    /// templates return `None` too, keeping the conservative `template_guard_narrowing`.
+    pub(crate) fn t_independent_class_template_instantiation(&self, name: &str) -> Option<String> {
+        let key = crate::generics::classes::template_key(name);
+        let signature = self
+            .class_templates
+            .iter()
+            .find(|signature| signature.key == key)?;
+        if !signature.is_class || !signature.t_independent || signature.type_params.is_empty() {
+            return None;
+        }
+        // The same default a BARE mention of the template reads as (`Template::bare_arguments`):
+        // each parameter at its native hint, or its bound, or its default, or `mixed`.
+        let bindings: crate::generics::Bindings = signature
+            .type_params
+            .iter()
+            .map(|param| {
+                let argument = param
+                    .native_hint
+                    .as_ref()
+                    .map(|hint| hint.ty.clone())
+                    .or_else(|| param.bound.clone())
+                    .or_else(|| param.default.clone())
+                    .unwrap_or_else(|| TypeExpr::Named(Name::unqualified("mixed")));
+                (param.name.clone(), argument)
+            })
+            .collect();
+        let instantiated = crate::generics::instantiated_name(&signature.declared_name, &bindings);
+        // RESOLVABILITY GATE: only narrow to an instantiation that is a real, resolvable class
+        // right now — already spliced into the class table, or requested this round and therefore
+        // spliced by the next monomorphization round. Narrowing to a name no round has produced
+        // would re-type the receiver to a class that does not exist, turning a method call that
+        // resolved on the receiver's interface into `Undefined class` (observed on flow's
+        // `LiteralValue`/`EnumValue`: `$type instanceof EnumType` re-typed `$type` to
+        // `EnumType<UnitEnum>`, which nothing requested). Keeping the receiver in that case is the
+        // conservative `template_guard_narrowing` behaviour.
+        //
+        // RESOLVED RESIDUAL RISK (bead elephc-b7o0.13 inc5 -> inc6): a method call on a narrowed
+        // instantiation whose class is not yet in the class table used to fall through to the
+        // phantom-`int` resolver fallback (methods.rs `infer_method_call_on_class_type_with_options`),
+        // with no `awaits_generic_instantiation` deferral on that path — on flow this surfaced as
+        // two new `got int` locations (Comparator.php:38:46, :46:46). Increment 6 closed the gap:
+        // that path now requests the receiver's instantiation
+        // ([`Checker::request_receiver_instantiation`]) and defers the call to the next round
+        // instead of fabricating an `int`, so this gate is sufficient together with that deferral.
+        if !self.classes.contains_key(instantiated.as_str())
+            && !self.awaits_generic_instantiation(instantiated.as_str())
+        {
+            return None;
+        }
+        Some(instantiated)
     }
 
     /// Synthetic `TypeEnv` key for a narrowed simple property access `$var->prop` (`None` for a

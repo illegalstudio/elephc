@@ -30,9 +30,12 @@ use crate::codegen::{
     abi, emit_box_current_value_as_mixed,
     emit_box_runtime_payload_as_mixed,
 };
+use crate::generics::classes::template_key;
+use crate::generics::instantiated_type;
 use crate::intrinsics::IntrinsicCall;
 use crate::ir::{Immediate, Instruction, LocalSlotId, Op, ValueDef, ValueId};
 use crate::names::php_symbol_key;
+use crate::parser::ast::TypeExpr;
 use crate::types::PhpType;
 
 use super::super::context::FunctionContext;
@@ -2013,6 +2016,42 @@ fn emit_generator_interface_fast_path(
     done
 }
 
+/// Returns the interface ids a dispatch through the static `normalized` interface may match
+/// in a receiver's runtime metadata: the static interface's own id and, when the static type
+/// is an instantiation of a generic template, the id of every other instantiation of the same
+/// template the module declares.
+///
+/// php-src has ONE interface per template name — it ignores PHPDoc type arguments entirely —
+/// so a value accepted into an instantiation-typed slot, whether by PHPDoc-argument erasure
+/// (`Checker::docblock_erased_slot_accepts`) or by a variance marker
+/// (`Checker::variance_permits`), is an implementor of that one native interface, and calling
+/// the slot's method on it is exactly what php-src does. Monomorphization gives every
+/// instantiation its own interface id, and an implementor registers only the instantiation its
+/// own heritage names, so the metadata scan must accept the whole family: all instantiations
+/// are spliced from the same template body and therefore number their method slots
+/// identically, which lets the static slot index the matched entry's implementation table.
+/// The template's marker interface is deliberately NOT part of the family: it declares no
+/// methods, so its entry's implementation table is empty and must never be dispatched through.
+fn dispatch_interface_ids(ctx: &FunctionContext<'_>, normalized: &str, interface_id: i64) -> Vec<i64> {
+    let mut ids = vec![interface_id];
+    let Some(TypeExpr::GenericClass { name: base, .. }) = instantiated_type(normalized) else {
+        return ids;
+    };
+    let key = template_key(base.as_str());
+    for (name, info) in &ctx.module.interface_infos {
+        let sibling_id = info.interface_id as i64;
+        if sibling_id == interface_id {
+            continue;
+        }
+        if let Some(TypeExpr::GenericClass { name: other_base, .. }) = instantiated_type(name) {
+            if template_key(other_base.as_str()) == key {
+                ids.push(sibling_id);
+            }
+        }
+    }
+    ids
+}
+
 /// Emits the interface table scan and calls the resolved method slot.
 pub(super) fn emit_interface_dispatch_call(
     ctx: &mut FunctionContext<'_>,
@@ -2035,6 +2074,10 @@ pub(super) fn emit_interface_dispatch_call(
         .get(method_key)
         .map(|sig| sig.return_type.clone())
         .unwrap_or(PhpType::Mixed);
+    // The static id plus every sibling instantiation of the same template, so a receiver
+    // whose class registered another instantiation of the family still dispatches — see
+    // `dispatch_interface_ids`.
+    let dispatch_ids = dispatch_interface_ids(ctx, normalized, interface_id);
     let scan_loop = ctx.next_label("interface_dispatch_scan");
     let found = ctx.next_label("interface_dispatch_found");
     let missing = ctx.next_label("interface_dispatch_missing");
@@ -2048,12 +2091,17 @@ pub(super) fn emit_interface_dispatch_call(
             ctx.emitter.instruction("ldr x11, [x11, x10, lsl #3]");             // select this class's interface metadata block
             ctx.emitter.instruction("ldr x10, [x11]");                          // load implemented interface count
             ctx.emitter.instruction("add x11, x11, #8");                        // move to first [interface id, table] pair
-            abi::emit_load_int_immediate(ctx.emitter, "x13", interface_id);
+            abi::emit_load_int_immediate(ctx.emitter, "x13", dispatch_ids[0]);
             ctx.emitter.label(&scan_loop);
             ctx.emitter.instruction(&format!("cbz x10, {}", missing));          // stop when no implemented interface matched
             ctx.emitter.instruction("ldr x12, [x11]");                          // load current implemented interface id
             ctx.emitter.instruction("cmp x12, x13");                            // compare with target interface id
             ctx.emitter.instruction(&format!("b.eq {}", found));                // dispatch through this table when matched
+            for id in &dispatch_ids[1..] {
+                abi::emit_load_int_immediate(ctx.emitter, "x13", *id);
+                ctx.emitter.instruction("cmp x12, x13");                        // compare with a sibling instantiation id
+                ctx.emitter.instruction(&format!("b.eq {}", found));            // dispatch through this table when matched
+            }
             ctx.emitter.instruction("add x11, x11, #16");                       // advance to next interface metadata entry
             ctx.emitter.instruction("sub x10, x10, #1");                        // consume one interface entry
             ctx.emitter.instruction(&format!("b {}", scan_loop));               // continue scanning implemented interfaces
@@ -2077,12 +2125,17 @@ pub(super) fn emit_interface_dispatch_call(
             ctx.emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");      // select this class's interface metadata block
             ctx.emitter.instruction("mov r10, QWORD PTR [r11]");                // load implemented interface count
             ctx.emitter.instruction("add r11, 8");                              // move to first [interface id, table] pair
-            abi::emit_load_int_immediate(ctx.emitter, "rax", interface_id);
+            abi::emit_load_int_immediate(ctx.emitter, "rax", dispatch_ids[0]);
             ctx.emitter.label(&scan_loop);
             ctx.emitter.instruction("test r10, r10");                           // check whether implemented interfaces remain
             ctx.emitter.instruction(&format!("je {}", missing));                // stop when no implemented interface matched
             ctx.emitter.instruction("cmp QWORD PTR [r11], rax");                // compare the current implemented interface id with the target
             ctx.emitter.instruction(&format!("je {}", found));                  // dispatch through this table when matched
+            for id in &dispatch_ids[1..] {
+                abi::emit_load_int_immediate(ctx.emitter, "rax", *id);
+                ctx.emitter.instruction("cmp QWORD PTR [r11], rax");            // compare with a sibling instantiation id
+                ctx.emitter.instruction(&format!("je {}", found));              // dispatch through this table when matched
+            }
             ctx.emitter.instruction("add r11, 16");                             // advance to next interface metadata entry
             ctx.emitter.instruction("sub r10, 1");                              // consume one interface entry
             ctx.emitter.instruction(&format!("jmp {}", scan_loop));             // continue scanning implemented interfaces

@@ -1,0 +1,11 @@
+{
+    "name": "elephc-flow-stubs/symfony-uid",
+    "description": "elephc AOT shim mirroring symfony/uid (optional flow-php integration). Not the real library.",
+    "type": "library",
+    "license": "MIT",
+    "autoload": {
+        "psr-4": {
+            "Symfony\\Component\\Uid\\": ""
+        }
+    }
+}

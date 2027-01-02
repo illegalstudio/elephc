@@ -964,6 +964,19 @@ impl Checker {
 
     /// Returns `Ok(())` if `actual` is compatible with `expected` (via `types_compatible` or
     /// `type_accepts`), otherwise returns a `CompileError` describing the type mismatch.
+    ///
+    /// An instantiation inferred THIS round (a `new Box(5)` whose arguments bound `T`) is not in
+    /// the class table yet — it is spliced by the NEXT monomorphization round — so a plain
+    /// relation against it cannot be decided now. When a side is such a pending instantiation the
+    /// check is DEFERRED: the next round sees an ordinary class and checks the relation properly,
+    /// the same contract [`Checker::awaits_generic_instantiation`] documents for property reads,
+    /// `foreach` and method calls. A pending name was requested this round, which guarantees
+    /// another round, so the relation is always re-checked against the spliced class.
+    ///
+    /// The deferral NEVER fires for a storage-safety refusal ([`Checker::variance_refusal_hint`]
+    /// is `Some`): a covariant widening whose type arguments do not share storage is refused on
+    /// every round, so deferring it would wave a miscompilation through. Only plain mismatches
+    /// against a pending instantiation are deferred.
     pub(crate) fn require_compatible_arg_type(
         &self,
         expected: &PhpType,
@@ -972,14 +985,34 @@ impl Checker {
         context: &str,
     ) -> Result<(), CompileError> {
         if Self::types_compatible(expected, actual) || self.type_accepts(expected, actual) {
-            Ok(())
-        } else {
-            let mut message = format!("{} expects {}, got {}", context, expected, actual);
-            if let Some(hint) = self.variance_refusal_hint(expected, actual) {
-                message.push_str(" — ");
-                message.push_str(&hint);
+            return Ok(());
+        }
+        let hint = self.variance_refusal_hint(expected, actual);
+        if hint.is_none()
+            && (self.type_awaits_generic_instantiation(expected)
+                || self.type_awaits_generic_instantiation(actual))
+        {
+            return Ok(());
+        }
+        let mut message = format!("{} expects {}, got {}", context, expected, actual);
+        if let Some(hint) = hint {
+            message.push_str(" — ");
+            message.push_str(&hint);
+        }
+        Err(CompileError::new(span, &message))
+    }
+
+    /// Whether `ty` names an object instantiation this round asked to splice (see
+    /// [`Checker::awaits_generic_instantiation`]), so a plain type relation against it is deferred
+    /// to the next monomorphization round rather than refused against a class-table entry that
+    /// does not exist yet. Unions defer when any member is pending.
+    fn type_awaits_generic_instantiation(&self, ty: &PhpType) -> bool {
+        match ty {
+            PhpType::Object(name) => self.awaits_generic_instantiation(name),
+            PhpType::Union(members) => {
+                members.iter().any(|member| self.type_awaits_generic_instantiation(member))
             }
-            Err(CompileError::new(span, &message))
+            _ => false,
         }
     }
 

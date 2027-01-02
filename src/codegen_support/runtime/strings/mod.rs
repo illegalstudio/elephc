@@ -104,6 +104,7 @@ mod count_chars;
 mod count_chars_distinct;
 mod strtr;
 mod quotemeta;
+mod preg_quote;
 mod quoted_printable_encode;
 mod wordwrap;
 mod bin2hex;
@@ -336,6 +337,8 @@ pub use count_chars_distinct::emit_count_chars_distinct;
 pub use strtr::emit_strtr;
 /// Emit the quotemeta regular-expression metacharacter escaper.
 pub use quotemeta::emit_quotemeta;
+/// Emit the preg_quote metacharacter and delimiter escaper.
+pub use preg_quote::emit_preg_quote;
 /// Emit the quoted_printable_encode MIME transfer encoder.
 pub use quoted_printable_encode::emit_quoted_printable_encode;
 /// Emit the str_word_count word scanner.

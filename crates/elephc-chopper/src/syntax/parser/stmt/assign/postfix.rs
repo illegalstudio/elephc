@@ -18,7 +18,8 @@ use crate::syntax::parser::expr::{parse_assignment_value_expr, parse_expr};
 use crate::syntax::span::Span;
 
 use super::super::expect_semicolon;
-use super::compound::{assignment_operator, assignment_value, AssignmentOperator};
+use super::compound::{assignment_operator, assignment_value, is_valid_reference_source, AssignmentOperator};
+use crate::syntax::parser::expr::lower_ref_append;
 
 /// Parses a postfix assignment where the target involves property access, array access,
 /// or other complex expressions. Detects `+=` append style via `[]` in the target.
@@ -50,6 +51,12 @@ pub(in crate::syntax::parser::stmt) fn try_parse_postfix_assignment(
             return Err(CompileError::new(span, "Invalid assignment target"));
         }
         *pos = assign_pos + 1;
+        // `$lhs = &$value` (including `$arr[] = &$value`): skip the reference marker.
+        if op == AssignmentOperator::Assign
+            && matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Ampersand))
+        {
+            *pos += 1;
+        }
         let _ = parse_assignment_value_expr(tokens, pos)?;
         expect_semicolon(tokens, pos)?;
         let _ = op;
@@ -124,15 +131,19 @@ pub(in crate::syntax::parser::stmt) fn try_parse_postfix_assignment(
     {
         *pos += 1;
         let source = parse_assignment_value_expr(tokens, pos)?;
-        expect_semicolon(tokens, pos)?;
-        // An append needs a fresh element key before the source cell can be bound. The
-        // reference path only rewrites an existing element, so reject the form instead of
-        // silently rebinding the container itself to the source value.
-        if is_append {
+        if !is_valid_reference_source(&source.kind) {
             return Err(CompileError::new(
-                span,
-                "Reference append (`$array[] = &$value`) is not supported",
+                source.span,
+                "Reference assignment source must be a variable, array/property element, or a by-reference call",
             ));
+        }
+        expect_semicolon(tokens, pos)?;
+        // An append needs a fresh element key before the source cell can be bound: reserve the
+        // slot with a null append, then rebind the new element through the element reference
+        // writer, which joins it to the source's reference set exactly like PHP.
+        if is_append {
+            let (stmts, _) = lower_ref_append(lhs_expr, &[], source, span)?;
+            return Ok(Some(Stmt::new(StmtKind::Synthetic(stmts), span)));
         }
         return lower_postfix_reference_assignment(lhs_expr, source, span).map(Some);
     }
@@ -569,6 +580,24 @@ pub(in crate::syntax::parser::stmt) fn try_parse_scoped_property_assignment(
     }
 
     *pos = assign_pos + 1;
+    // `C::$property[] = &$local` appends a reference into a static property array: reserve the
+    // slot and rebind the new element through the shared reference-append desugar.
+    if is_append
+        && op == AssignmentOperator::Assign
+        && matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Ampersand))
+    {
+        *pos += 1;
+        let source = parse_assignment_value_expr(tokens, pos)?;
+        if !is_valid_reference_source(&source.kind) {
+            return Err(CompileError::new(
+                source.span,
+                "Reference assignment source must be a variable, array/property element, or a by-reference call",
+            ));
+        }
+        expect_semicolon(tokens, pos)?;
+        let (stmts, _) = lower_ref_append(lhs_expr, &[], source, span)?;
+        return Ok(Some(Stmt::new(StmtKind::Synthetic(stmts), span)));
+    }
     // `C::$property =& $local` rebinds the static slot to the local's reference cell. The
     // checker rejects it when the property already has an alias, which the store-then-alias
     // lowering cannot detach.
@@ -1101,7 +1130,7 @@ fn lower_postfix_reference_assignment(
 /// A call or `new` result has no stable cell to alias: the parser desugaring would evaluate it
 /// twice and the local would point into an object the temporary releases. Locals, `$this`,
 /// static properties and element chains rooted in one of those are stable.
-fn reference_target_object_is_stable(object: &Expr) -> bool {
+pub(in crate::syntax::parser) fn reference_target_object_is_stable(object: &Expr) -> bool {
     match &object.kind {
         ExprKind::Variable(_) | ExprKind::This | ExprKind::StaticPropertyAccess { .. } => true,
         ExprKind::PropertyAccess { object, .. } => reference_target_object_is_stable(object),

@@ -1987,3 +1987,180 @@ for ($i = 0; $i < 2; $i++) {
     );
     assert_eq!(out, "int(2)\nNULL\nint(2)\nNULL\n");
 }
+
+/// `$a[] = &$b` appends an element that aliases `$b`'s storage: mutating either side is
+/// visible through the other, exactly like php-cli.
+#[test]
+fn test_reference_append_aliases_source_both_directions() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [];
+$b = [1, 2, 3];
+$a[] = &$b;
+$b[0] = 99;
+var_dump($a[0][0]);
+$a[0][1] = 77;
+var_dump($b[1]);
+"#,
+    );
+    assert_eq!(out, "int(99)\nint(77)\n");
+}
+
+/// The acceptance shape from the bead: scalar appended by reference, then read back.
+#[test]
+fn test_reference_append_scalar_mutation_visible_in_array() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [];
+$b = 7;
+$a[] = &$b;
+$b = 42;
+var_dump($a[0]);
+$a[0] = 100;
+echo $b, "\n";
+"#,
+    );
+    assert_eq!(out, "int(42)\n100\n");
+}
+
+/// A reference append works in expression position and its value is the referenced value.
+#[test]
+fn test_reference_append_in_expression_position() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [];
+$b = 7;
+$x = ($a[] = &$b);
+echo $x, "|";
+$b = 8;
+var_dump($a[0]);
+"#,
+    );
+    assert_eq!(out, "7|int(8)\n");
+}
+
+/// Nested dimensions after the append alias through generated locals: `$e[][0] = &$f`.
+#[test]
+fn test_reference_append_nested_dimensions() {
+    let out = compile_and_run(
+        r#"<?php
+$e = [];
+$f = "x";
+$e[][0] = &$f;
+$f = "y";
+var_dump($e[0][0]);
+$e[0][0] = "z";
+echo $f, "\n";
+"#,
+    );
+    assert_eq!(out, "string(1) \"y\"\nz\n");
+}
+
+/// A non-variable reference source (another array's element) aliases through a temporary.
+#[test]
+fn test_reference_append_non_variable_source() {
+    let out = compile_and_run(
+        r#"<?php
+$c = [1, 2];
+$d = [];
+$d[] = &$c[1];
+$c[1] = 99;
+var_dump($d[0]);
+$d[0] = 55;
+var_dump($c[1]);
+"#,
+    );
+    assert_eq!(out, "int(99)\nint(55)\n");
+}
+
+/// Reference appends to a property array and to a static property array alias through the
+/// property storage in both directions.
+#[test]
+fn test_reference_append_property_and_static_bases() {
+    let out = compile_and_run(
+        r#"<?php
+class C { public array $v = []; public static array $items = []; }
+$o = new C();
+$w = 5;
+$o->v[] = &$w;
+$w = 6;
+var_dump($o->v[0]);
+$o->v[0] = 9;
+echo $w, "\n";
+$q = "s";
+C::$items[] = &$q;
+$q = "t";
+var_dump(C::$items[0]);
+"#,
+    );
+    assert_eq!(out, "int(6)\n9\nstring(1) \"t\"\n");
+}
+
+/// Reference appends into a nested local element (`$a[0][] = &$v`) and into an associative
+/// (hash-stored) array both keep the alias.
+#[test]
+fn test_reference_append_nested_base_and_hash_storage() {
+    let out = compile_and_run(
+        r#"<?php
+$a = [[1]];
+$v = 5;
+$a[0][] = &$v;
+$v = 99;
+var_dump($a[0][1]);
+$h = ["x" => 1];
+$w = 10;
+$h[] = &$w;
+$w = 20;
+var_dump($h[0]);
+"#,
+    );
+    assert_eq!(out, "int(99)\nint(20)\n");
+}
+
+/// Repeated reference appends to the same array keep distinct reference sets, and appending a
+/// source that is itself a reference aliases that variable's storage.
+#[test]
+fn test_reference_append_repeated_and_chained_references() {
+    let out = compile_and_run(
+        r#"<?php
+$d = [];
+$p = 1;
+$q = 2;
+$d[] = &$p;
+$d[] = &$q;
+$p = 11;
+$q = 22;
+var_dump($d[0], $d[1]);
+$r = [];
+$s = 3;
+$t = &$s;
+$r[] = &$t;
+$t = 4;
+var_dump($r[0]);
+"#,
+    );
+    assert_eq!(out, "int(11)\nint(22)\nint(4)\n");
+}
+
+/// Inside a function, a reference append to a typed `array` parameter aliases the appended
+/// element, and the flow RowOrder shape (`$arguments[] = &$positions`) aliases each argument.
+#[test]
+fn test_reference_append_in_function_and_arguments_shape() {
+    let out = compile_and_run(
+        r#"<?php
+function g(array $arr): void {
+    $v = 9;
+    $arr[] = &$v;
+    $v = 10;
+    var_dump($arr[2]);
+}
+g([1, 2]);
+$positions = [3, 1, 2];
+$arguments = [];
+$arguments[] = &$positions;
+$positions[0] = 9;
+var_dump($arguments[0][0]);
+"#,
+    );
+    assert_eq!(out, "int(10)\nint(9)\n");
+}

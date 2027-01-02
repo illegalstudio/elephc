@@ -243,6 +243,8 @@ pub(in crate::interpreter) enum EvalValuesHook {
     PregMatch,
     /// Dispatches `preg_match_all(...)`.
     PregMatchAll,
+    /// Dispatches `preg_quote(...)`.
+    PregQuote,
     /// Dispatches `preg_replace(...)`.
     PregReplace,
     /// Dispatches `preg_replace_callback(...)`.
@@ -638,6 +640,7 @@ impl EvalValuesHook {
             },
             Self::PregMatch => eval_preg_match_values_result(evaluated_args, context, values),
             Self::PregMatchAll => eval_preg_match_all_values_result(evaluated_args, context, values),
+            Self::PregQuote => eval_preg_quote_values_result(evaluated_args, values),
             Self::PregReplace => eval_preg_replace_values_result(evaluated_args, values),
             Self::PregReplaceCallback => {
                 eval_preg_replace_callback_values_result(
