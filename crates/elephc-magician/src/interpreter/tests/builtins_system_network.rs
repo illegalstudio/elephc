@@ -692,11 +692,11 @@ fn execute_program_dispatches_process_builtins() {
     let program = parse_fragment(
         br#"echo shell_exec("printf shell"); echo ":";
 echo exec(command: "printf exec"); echo ":";
-echo system("printf system") === "" ? "empty" : "bad"; echo ":";
+echo system("printf system") === "system" ? "last" : "bad"; echo ":";
 echo passthru(command: "printf pass") === null ? "null" : "bad"; echo ":";
 echo call_user_func("shell_exec", "printf call"); echo ":";
 echo call_user_func_array("exec", ["command" => "printf spread"]); echo ":";
-echo call_user_func("system", "printf dynsys") === "" ? "dyn-empty" : "bad"; echo ":";
+echo call_user_func("system", "printf dynsys") === "dynsys" ? "dyn-last" : "bad"; echo ":";
 echo call_user_func_array("passthru", ["command" => "printf dynpass"]) === null ? "dyn-null" : "bad"; echo ":";
 echo function_exists("exec"); echo function_exists("shell_exec"); echo function_exists("system");
 return function_exists("passthru");"#,
@@ -709,7 +709,7 @@ return function_exists("passthru");"#,
 
     assert_eq!(
         values.output,
-        "shell:exec:systemempty:passnull:call:spread:dynsysdyn-empty:dynpassdyn-null:111",
+        "shell:exec:systemlast:passnull:call:spread:dynsysdyn-last:dynpassdyn-null:111",
         "process warnings: {:?}",
         values.warnings,
     );
@@ -991,6 +991,22 @@ return function_exists("extension_loaded");"#,
     assert_eq!(values.get(result), FakeValue::Bool(true));
 }
 
+/// Maps one runner outcome through the builtin `name`, returning its answer and the exit status
+/// it reports; `shell_exec()` has no status output.
+fn process_outcome(
+    name: &str,
+    outcome: EvalShellOutcome,
+    values: &mut FakeOps,
+) -> (RuntimeCellHandle, Option<i64>) {
+    if name == "shell_exec" {
+        let result = eval_shell_exec_outcome_result(outcome, values);
+        return (result.expect("an outcome is a value, not a fatal"), None);
+    }
+    let (result, _, status) = eval_command_outcome_result(name, b"true", outcome, values)
+        .expect("an outcome is a value, not a fatal");
+    (result, Some(status))
+}
+
 /// REGRESSION (CI flake, `curl-feature-contract` job): a shell command that could not be
 /// SPAWNED must not be reported as a command that ran and printed nothing.
 ///
@@ -1010,9 +1026,12 @@ fn a_failed_spawn_reports_false_rather_than_an_empty_command() {
     for name in ["exec", "shell_exec", "system", "passthru"] {
         let mut values = FakeOps::default();
         let error = std::io::Error::from_raw_os_error(libc::EAGAIN);
-        let expected_warning = format!("{name}(): Unable to start process: {error}");
-        let result = eval_process_outcome_result(name, EvalShellOutcome::SpawnFailed(error), &mut values)
-            .expect("spawn failure must be a value, not a fatal");
+        let expected_warning = match name {
+            "shell_exec" => format!("shell_exec(): Unable to start process: {error}"),
+            _ => format!("{name}(): Unable to fork [true]"),
+        };
+        let (result, status) = process_outcome(name, EvalShellOutcome::SpawnFailed(error), &mut values);
+        assert!(matches!(status, None | Some(-1)), "{name}() must report php's status for a command that never ran");
         assert_eq!(
             values.get(result),
             FakeValue::Bool(false),
@@ -1023,21 +1042,6 @@ fn a_failed_spawn_reports_false_rather_than_an_empty_command() {
             "{name}() must not echo anything for a command that never ran"
         );
         assert_eq!(values.warnings, [expected_warning]);
-    }
-}
-
-/// Reports collection failures separately from launch failures without inventing empty output.
-#[test]
-fn a_failed_process_output_collection_reports_its_original_error() {
-    for name in ["exec", "shell_exec", "system", "passthru"] {
-        let mut values = FakeOps::default();
-        let error = std::io::Error::from_raw_os_error(libc::ECHILD);
-        let expected_warning = format!("{name}(): Unable to collect process output: {error}");
-        let result = eval_process_outcome_result(name, EvalShellOutcome::OutputFailed(error), &mut values)
-            .expect("collection failure must return a PHP value");
-        assert_eq!(values.get(result), FakeValue::Bool(false));
-        assert_eq!(values.warnings, [expected_warning]);
-        assert!(values.output.is_empty());
     }
 }
 
@@ -1058,9 +1062,8 @@ fn a_successful_command_with_no_output_keeps_its_php_return_value() {
     ];
     for (name, expected) in cases {
         let mut values = FakeOps::default();
-        let result =
-            eval_process_outcome_result(name, EvalShellOutcome::Ran(Vec::new()), &mut values)
-                .expect("a successful empty command must be a value");
+        let (result, status) = process_outcome(name, EvalShellOutcome::Ran(Vec::new(), 0), &mut values);
+        assert!(matches!(status, None | Some(0)));
         assert_eq!(
             values.get(result),
             expected,

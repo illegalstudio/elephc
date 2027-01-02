@@ -2,7 +2,7 @@
 //! Adapts native process creation to the application callback's original signal mask.
 //!
 //! Called from:
-//! - Web-mode AOT popen/shell_exec helpers and application system/passthru lowering.
+//! - Web-mode AOT helpers that run a command: `popen()`, `shell_exec()`, `exec()` and its family, `mail()`.
 //!
 //! Key details:
 //! - Only the libc call runs with the original mask; PHP resumes under its deferral guard.
@@ -21,14 +21,4 @@ pub unsafe extern "C" fn elephc_web_application_popen(
 ) -> *mut libc::FILE {
     let _signals = SpawnPermit::new();
     libc::popen(command, mode)
-}
-
-/// Executes a shell command with its normal signal inheritance and libc wait behavior.
-///
-/// # Safety
-/// `command` must be a valid null-terminated C string for libc system.
-#[no_mangle]
-pub unsafe extern "C" fn elephc_web_application_system(command: *const libc::c_char) -> libc::c_int {
-    let _signals = SpawnPermit::new();
-    libc::system(command)
 }

@@ -982,6 +982,15 @@ impl crate::builtins::semantics::BuiltinLoweringContext
     ) -> bool {
         false
     }
+
+    /// Reports that no operand names a variable here: a wrapper's operands are its parameters.
+    fn reload_operand_local(
+        &mut self,
+        _operand: ValueId,
+        _span: Option<crate::span::Span>,
+    ) -> Option<crate::builtins::semantics::LoweredBuiltinValue> {
+        None
+    }
 }
 
 /// Converts callable signature params into EIR function params with matching ABI/local slots.

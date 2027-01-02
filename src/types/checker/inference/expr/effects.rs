@@ -1046,8 +1046,11 @@ fn prelude_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpTyp
 
 /// Returns the post-call type of a write-only scalar output that a builtin's lowering
 /// assigns: `similar_text()`'s `$percent` is a `float` and `getopt()`'s `$rest_index` an
-/// `int` after the call.
+/// `int` after the call. Those of the command builtins are `command_output_type`'s.
 fn scalar_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
+    if let Some(output) = command_output_type(builtin, arg, index) {
+        return Some(output);
+    }
     let (parameter, position, output) = match php_symbol_key(builtin).as_str() {
         "similar_text" => ("percent", 2, PhpType::Float),
         "getopt" => ("rest_index", 2, PhpType::Int),
@@ -1058,6 +1061,26 @@ fn scalar_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType
         _ => index == position,
     };
     is_output.then_some(output)
+}
+
+/// Returns the post-call type of a command builtin's output: `exec()`'s `$output` is an array,
+/// whose keys are the caller's when the variable held one already, and the `$result_code` of
+/// `exec()`, `system()` and `passthru()` an `int`.
+fn command_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
+    let parameters: &[&str] = match php_symbol_key(builtin).as_str() {
+        "exec" => &["command", "output", "result_code"],
+        "system" | "passthru" => &["command", "result_code"],
+        _ => return None,
+    };
+    let parameter = match &arg.kind {
+        ExprKind::NamedArg { name, .. } => php_symbol_key(name),
+        _ => parameters.get(index).copied()?.to_string(),
+    };
+    match parameter.as_str() {
+        "output" => Some(PhpType::php_array()),
+        "result_code" => Some(PhpType::Int),
+        _ => None,
+    }
 }
 
 /// Returns true when one source-order argument is OpenSSL encrypt's by-reference tag.

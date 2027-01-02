@@ -466,6 +466,11 @@ pub trait BuiltinLoweringContext {
         php_type: PhpType,
         span: Option<Span>,
     ) -> bool;
+
+    /// Loads again the PHP variable that `operand` was loaded from, for a lowering that
+    /// stored into it with [`Self::store_operand_local`]. Returns `None`, emitting nothing,
+    /// when the operand is not a variable load.
+    fn reload_operand_local(&mut self, operand: ValueId, span: Option<Span>) -> Option<LoweredBuiltinValue>;
 }
 
 /// Normalized builtin call consumed by backend-neutral EIR lowering.

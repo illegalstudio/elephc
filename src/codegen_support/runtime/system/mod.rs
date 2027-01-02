@@ -19,6 +19,7 @@ mod last_error;
 mod locale_info;
 mod process_info;
 mod process_title;
+pub(crate) mod exec;
 pub(crate) mod mail;
 mod syslog;
 mod time_sleep;
@@ -100,6 +101,7 @@ pub(crate) use getopt::{
 };
 pub(crate) use last_error::{emit_last_error, LAST_ERROR_TEXTS, LAST_ERROR_WORDS};
 pub(crate) use process_title::{emit_process_title, emit_process_title_data};
+pub(crate) use exec::{emit_exec, emit_exec_data};
 pub(crate) use mail::{emit_mail, emit_mail_config_data, emit_mail_data};
 pub(crate) use syslog::{
     emit_filter_reset as emit_syslog_filter_reset, emit_syslog, emit_syslog_config_data, emit_syslog_data,

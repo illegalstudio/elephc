@@ -64,7 +64,7 @@ pub(super) fn lower(
             )
         }),
         RuntimeFnId::System => Some({
-            crate::codegen::lower_inst::builtins::system::lower_system(ctx, inst)
+            crate::codegen::lower_inst::builtins::exec::lower_system(ctx, inst)
         }),
         RuntimeFnId::Time => Some({
             crate::codegen::lower_inst::builtins::system::lower_time(ctx, inst)

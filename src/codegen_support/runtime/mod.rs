@@ -79,6 +79,8 @@ mod system;
 pub(crate) use system::{
     getopt_settle_input_regs, GETOPT_DEFERRED_THROW, GETOPT_LONG_OPTIONS, GETOPT_REST_INDEX,
 };
+/// The modes and result words of the command runner.
+pub(crate) use system::exec;
 /// The layouts and statuses `mail()`'s helpers share with its lowering.
 pub(crate) use system::mail;
 /// The live `syslog.filter` word `ini_set()` moves.
