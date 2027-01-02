@@ -463,6 +463,17 @@ pub(super) fn check_ref_assign(
     checker.record_ref_assign_alias_root(source);
     let result = match &source.kind {
         ExprKind::Variable(source_name) => {
+            // An element bound through this alias shares a typed by-reference parameter's cell.
+            if checker.element_bound_locals.contains(target)
+                && checker.local_parameter_names.contains(source_name)
+                && checker.active_ref_params.contains(source_name)
+            {
+                if let Some(ty) = env.get(source_name) {
+                    if !matches!(ty, PhpType::Mixed | PhpType::Object(_)) {
+                        checker.element_bound_param_types.push(ty.clone());
+                    }
+                }
+            }
             check_ref_assign_variable(checker, target, source_name, span, env)
         }
         ExprKind::PropertyAccess { object, property } => {
@@ -509,6 +520,10 @@ pub(super) fn check_ref_assign(
         ExprKind::StaticPropertyAccess { receiver, property } => {
             if let Some(key) = super::static_properties::static_reference_key(checker, receiver, property) {
                 checker.static_reference_sources.insert(key, span);
+            }
+            // An element shares this static's cell, which therefore has to be boxed.
+            if checker.element_bound_locals.contains(target) {
+                checker.box_static_property(receiver, property, source)?;
             }
             let target_ty = checker.infer_type(source, env)?;
             target_has_boxed_ref_provenance = target_ty.codegen_repr() == PhpType::Mixed;
@@ -731,13 +746,26 @@ fn check_ref_assign_variable(
     span: Span,
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
-    let source_ty = env.get(source).cloned().ok_or_else(|| {
+    let mut source_ty = env.get(source).cloned().ok_or_else(|| {
         CompileError::new(span, &format!("Undefined variable: ${}", source))
     })?;
     if target == source {
         return Ok(());
     }
+    // An alias of a boxed request superglobal names its whole cell, which holds any value.
+    let boxed_superglobal = crate::superglobals::is_boxed_superglobal(source);
+    if boxed_superglobal {
+        source_ty = PhpType::Mixed;
+    }
     env.insert(target.to_string(), source_ty.clone());
+    if (crate::superglobals::is_superglobal(source) && !boxed_superglobal)
+        || checker.superglobal_ref_aliased_locals.contains(source)
+    {
+        checker.superglobal_ref_aliased_locals.insert(target.to_string());
+    }
+    if boxed_superglobal || checker.boxed_superglobal_ref_aliased_locals.contains(source) {
+        checker.boxed_superglobal_ref_aliased_locals.insert(target.to_string());
+    }
     checker.active_ref_params.insert(target.to_string());
     if source_ty.is_callable_like() || is_callable_array_type(&source_ty) {
         copy_callable_metadata(checker, target, source);
@@ -1292,6 +1320,19 @@ fn merge_local_assignment_type(
     env: &mut TypeEnv,
     stmt_form: bool,
 ) -> Result<(), CompileError> {
+    // A superglobal keeps its declared type, through a reference to it too: the assignment stores into the hash every scope reads,
+    // and `ir_lower::stmt::local_assignments` converts the array to it. Any other value has no
+    // place in that storage and goes on to the merge, which refuses it.
+    if (crate::superglobals::is_superglobal(name)
+        || checker.superglobal_ref_aliased_locals.contains(name))
+        && matches!(
+            ty.codegen_repr(),
+            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed
+        )
+    {
+        env.insert(name.to_string(), crate::superglobals::superglobal_type());
+        return Ok(());
+    }
     // This visit RE-DECIDES the site, so any decision a superseded walk recorded for it is
     // dropped first. The checker walks a body more than once (top level twice, method bodies
     // to stability, a function body once per call-site re-specialization) and only the LAST
@@ -1830,6 +1871,15 @@ pub(super) fn check_const_decl(
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
     let ty = checker.infer_type_with_assignment_effects(value, env)?;
+    // A `const` built from a run-time `define()` value is read back from a cell of its own.
+    if checker.define_storage.contains_key(name) {
+        let read = crate::types::define_storage::cell_read_type(&value.kind, &ty);
+        checker.define_types.insert(name.to_string(), read.clone());
+        // Its readers see the cell's type: array elements are `mixed` there.
+        let ty = if read == PhpType::Mixed { ty } else { read };
+        checker.constants.insert(name.to_string(), ty);
+        return Ok(());
+    }
     checker.constants.entry(name.to_string()).or_insert(ty);
     Ok(())
 }

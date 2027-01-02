@@ -79,7 +79,8 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("stp x2, x3, [sp, #16]");                               // save source end and recursion depth
     emitter.instruction("cmp x1, x2");                                          // require a type byte before dispatch
     emitter.instruction("b.hs __rt_unser_validate_at_fail");                    // empty/truncated value
-    emitter.instruction("cmp x3, #512");                                        // enforce the same recursion ceiling as the parser
+    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x9", "_unser_depth_limit", 0);
+    emitter.instruction("cmp x3, x9");                                          // enforce the same recursion ceiling as the parser
     emitter.instruction("b.hs __rt_unser_validate_at_fail");                    // stop hostile nesting before native-stack exhaustion
     emitter.instruction("ldrb w9, [x0, x1]");                                   // load the bounded type byte
     emitter.instruction("cmp w9, #78");                                         // N
@@ -101,7 +102,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp w9, #114");                                        // r
     emitter.instruction("b.eq __rt_unser_validate_ref");                        // r reuses the reference-index check
     emitter.instruction("cmp w9, #82");                                         // R
-    emitter.instruction("b.eq __rt_unser_validate_ref");                        // R reuses the reference-index check
+    emitter.instruction("b.eq __rt_unser_validate_value_ref");                  // R reuses the reference-index check
     emitter.instruction("b __rt_unser_validate_at_fail");                       // reject unsupported wire markers
 
     emitter.label("__rt_unser_validate_null");
@@ -403,6 +404,12 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("add x1, x1, #1");                                      // return after the complete container
     emitter.instruction("b __rt_unser_validate_at_ok");                         // container is fully bounded
 
+    emitter.label("__rt_unser_validate_value_ref");
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x9", "_unser_keeps_values");
+    emitter.instruction("mov x10, #1");                                         // R: can name a scalar
+    emitter.instruction("str x10, [x9]");                                       // so the decoder keeps every value readable
+    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_unser_ref_is_php", 0);
+    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x10", "_unser_ref_is_php", 0);
     emitter.label("__rt_unser_validate_ref");
     emitter.instruction("add x9, x1, #1");                                      // colon after r/R
     emitter.instruction("cmp x9, x2");                                          // colon byte must be in bounds
@@ -415,6 +422,28 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_unser_validate_uint");                         // parse the reference index
     emitter.instruction("cbz x0, __rt_unser_validate_at_fail");                 // propagate numeric failure
     emitter.instruction("cbz x1, __rt_unser_validate_at_fail");                 // reference indices are one-based
+    emitter.instruction("add x12, x1, #0");                                     // parsed one-based index
+    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x10", "_unser_ref_is_php", 0);
+    emitter.instruction("cbz x10, __rt_unser_validate_ref_marked");             // lowercase r shares no reference
+    crate::codegen_support::abi::emit_store_zero_to_symbol(emitter, "_unser_ref_is_php", 0);
+    emitter.instruction("sub x12, x12, #1");                                    // zero-based registry slot
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_unser_cap");
+    emitter.instruction("ldr x10, [x10]");                                      // registry capacity
+    emitter.instruction("cmp x12, x10");                                        // is the target inside the registry?
+    emitter.instruction("b.hs __rt_unser_validate_ref_marked");                 // no slot to mark
+    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x10", "_unser_count", 0);
+    emitter.instruction("cmp x12, x10");                                        // has that value already been decoded?
+    emitter.instruction("b.lt __rt_unser_validate_ref_marked");                 // never overwrite a live slot
+    crate::codegen_support::abi::emit_symbol_address(emitter, "x10", "_unser_values_ptr");
+    emitter.instruction("ldr x10, [x10]");                                      // current values buffer
+    emitter.instruction("mov x11, #1");                                         // 1 marks a future R: target
+    emitter.instruction("str x11, [x10, x12, lsl #3]");                         // the decoder gives that value a reference cell
+    emitter.instruction("add x12, x12, #1");                                    // slots used by marks
+    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "x10", "_unser_max_target", 0);
+    emitter.instruction("cmp x12, x10");                                        // is this the furthest mark?
+    emitter.instruction("b.le __rt_unser_validate_ref_marked");                 // keep the larger bound
+    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "x12", "_unser_max_target", 0);
+    emitter.label("__rt_unser_validate_ref_marked");
     emitter.instruction("add x1, x2, #1");                                      // skip semicolon
 
     emitter.label("__rt_unser_validate_at_ok");

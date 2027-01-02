@@ -294,11 +294,20 @@ fn bind_property_reference_cell(
             .unwrap_or_else(|| boxed_receiver_property_payload(ctx, object.value, property));
         (Op::LoadPropRefCellChecked, payload.clone(), payload)
     } else {
-        (
-            Op::LoadPropRefCell,
-            PhpType::Pointer(None),
-            property_get_result_type(ctx, object.value, property, Op::PropGet, source),
-        )
+        // A receiver fetched from an array may be null, which types an `int` read as nullable.
+        // The cell is not, so that alias takes the type the class lays out.
+        let mut read = property_get_result_type(ctx, object.value, property, Op::PropGet, source);
+        if read.codegen_repr() == PhpType::TaggedScalar {
+            if let PhpType::Object(class) = ctx.builder.value_php_type(object.value).codegen_repr() {
+                let slot = scoped_property_index(ctx, &class, property).and_then(|index| {
+                    let info = ctx.classes.get(class.trim_start_matches('\\'))?;
+                    info.property_slot_is_reference(index, property)
+                        .then(|| normalize_value_php_type(info.properties[index].1.codegen_repr()))
+                });
+                read = slot.unwrap_or(read);
+            }
+        }
+        (Op::LoadPropRefCell, PhpType::Pointer(None), read)
     };
     let owns_cell = match ctx.builder.value_php_type(object.value).codegen_repr() {
         PhpType::Object(class) => {

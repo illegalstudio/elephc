@@ -28,7 +28,7 @@ use super::{
     PHP_UNAME_MODE_LEN_MSG, PHP_UNAME_MODE_VALUE_MSG, SPRINTF_ARGCOUNT_MSG,
     SPRINTF_ARRAY_TO_STRING_WARNING, SPRINTF_OBJECT_NUMERIC_WARNING_PREFIX,
     SPRINTF_OBJECT_TO_FLOAT_WARNING_SUFFIX, SPRINTF_OBJECT_TO_INT_WARNING_SUFFIX,
-    SPRINTF_OVERFLOW_MSG, SPRINTF_UNKNOWN_SPEC_MSG, SPRINTF_WIDTH_MSG, STACK_OVERFLOW_MSG,
+    SPRINTF_OVERFLOW_MSG, SPRINTF_UNKNOWN_SPEC_MSG, SPRINTF_WIDTH_MSG, STACK_FATAL_MIDDLE, STACK_FATAL_PREFIX,
     STR_REPEAT_TIMES_MSG, UNSER_ALLOWED_CLASSES_ENTRY_PREFIX,
     UNSER_ALLOWED_CLASSES_POLICY_PREFIX, UNSER_OBJECT_STRING_ERROR_PREFIX,
     UNSER_OBJECT_STRING_ERROR_SUFFIX, UNSER_OPTIONS_TYPE_PREFIX, UNSER_PROPERTY_ASSIGN_PREFIX,
@@ -147,12 +147,17 @@ pub(crate) fn emit_runtime_data_fixed(
             message.replace('\n', "\\n"),
         ));
     }
+    out.push_str(".globl _superglobal_array_msg\n_superglobal_array_msg:\n    .ascii \"Fatal error: a request superglobal can only hold an array\\n\"\n");
     out.push_str(".globl _unser_depth_msg\n_unser_depth_msg:\n    .ascii \"Fatal error: maximum unserialize depth exceeded\\n\"\n");
     out.push_str(&comm_directive("_unser_allowed_mode", 8, target));
     out.push_str(&comm_directive("_unser_allowed_list", 8, target));
     out.push_str(&comm_directive("_unser_allowed_list_mixed", 8, target));
     out.push_str(&comm_directive("_unser_active", 8, target));
     out.push_str(&comm_directive("_unser_context", 8, target));
+    out.push_str(&comm_directive("_unser_rebound", 8, target));
+    out.push_str(&comm_directive("_unser_place_container", 8, target));
+    out.push_str(&comm_directive("_unser_place_key", 8, target));
+    out.push_str(&comm_directive("_unser_place_key_hi", 8, target));
     out.push_str(&comm_directive("_unser_temporaries", 8, target));
     out.push_str(".globl _unser_allowed_classes_key\n_unser_allowed_classes_key:\n    .ascii \"allowed_classes\"\n");
     out.push_str(&format!(
@@ -249,6 +254,15 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&format!(
         ".globl _unser_property_assign_prefix\n_unser_property_assign_prefix:\n    .ascii {UNSER_PROPERTY_ASSIGN_PREFIX:?}\n"
     ));
+    for (symbol, text) in [
+        ("_reference_source_and", crate::codegen_support::runtime::reference_cells::REFERENCE_SOURCE_AND),
+        ("_reference_source_conflict", crate::codegen_support::runtime::reference_cells::REFERENCE_SOURCE_CONFLICT),
+        ("_reference_widen_prefix", crate::codegen_support::runtime::reference_cells::REFERENCE_WIDEN_PREFIX),
+        ("_reference_widen_held", crate::codegen_support::runtime::reference_cells::REFERENCE_WIDEN_HELD),
+        ("_reference_widen_against", crate::codegen_support::runtime::reference_cells::REFERENCE_WIDEN_AGAINST),
+    ] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii {text:?}\n"));
+    }
     out.push_str(".globl _incomplete_class_name\n_incomplete_class_name:\n    .ascii \"__PHP_Incomplete_Class\"\n");
     // `{pointer, length}` rows naming a rejected SPL offset's type, the shape of
     // `_class_name_entries`; see `runtime::spl::offset_convert`.
@@ -475,11 +489,22 @@ pub(crate) fn emit_runtime_data_fixed(
     // frame of the innermost `__rt_serialize_call_value`, which saves and restores it around itself and
     // every hook call that can re-enter serialize().
     out.push_str(&comm_directive("_ser_stream", 8, target));
-    out.push_str(&comm_directive("_ser_obj_count", 8, target));
-    out.push_str(&comm_directive("_ser_obj_ptrs", 524288, target));
-    out.push_str(&comm_directive("_ser_obj_idxs", 524288, target));
+    out.push_str(&comm_directive("_ser_obj_map", 8, target));
     out.push_str(&comm_directive("_unser_count", 8, target));
+    // One-shot marks that the next serialize() / unserialize() root array takes no reference
+    // slot, as for the entries of a PHP session.
+    out.push_str(&comm_directive("_ser_root_unnumbered", 8, target));
+    out.push_str(&comm_directive("_unser_root_unnumbered", 8, target));
     out.push_str(&comm_directive("_unser_values", 524288, target));
+    out.push_str(&comm_directive("_unser_values_ptr", 8, target));
+    out.push_str(&comm_directive("_unser_homes_ptr", 8, target));
+    out.push_str(&comm_directive("_unser_cap", 8, target));
+    out.push_str(&comm_directive("_unser_reserved", 8, target));
+    out.push_str(&comm_directive("_unser_homes", 2097152, target));
+    out.push_str(&comm_directive("_unser_keeps_values", 8, target));
+    out.push_str(&comm_directive("_unser_ref_pending", 8, target));
+    out.push_str(&comm_directive("_unser_max_target", 8, target));
+    out.push_str(&comm_directive("_unser_ref_is_php", 8, target));
     out.push_str(&comm_directive("_strtotime_clock", 8, target));
     // Scratch copy a one-digit-month/day ISO date (`2020-1-5`) is zero-padded into before the
     // fixed-offset ISO parser reads it (see `system::strtotime::iso_date`).
@@ -536,6 +561,14 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(&comm_directive("_php_backtrace_next_line", 8, target));
     for symbol in ["_rt_diag_pending_ptr", "_rt_diag_pending_len", "_rt_diag_warning_message_len", "_php_diagnostic_file", "_php_diagnostic_file_len", "_php_diagnostic_line"] {
         out.push_str(&comm_directive(symbol, 8, target));
+    }
+    // Whether the response headers are sent, where output started, and the CLI response status.
+    for (symbol, bytes) in [
+        (crate::codegen_support::runtime::io::headers_sent::HEADERS_SENT, 8),
+        (crate::codegen_support::runtime::io::headers_sent::OUTPUT_START, crate::codegen_support::runtime::io::headers_sent::OUTPUT_START_BYTES),
+        (crate::codegen_support::runtime::io::headers_sent::CLI_STATUS, 8),
+    ] {
+        out.push_str(&comm_directive(symbol, bytes, target));
     }
     // A producer sets this word before finishing a `Warning: ` diagnostic that php raises as
     // E_COMPILE_WARNING (a scanner warning of `highlight_*()`); the dispatcher consumes it.
@@ -613,6 +646,9 @@ pub(crate) fn emit_runtime_data_fixed(
         out.push_str(&format!("    .quad _ctype_prefix_{kind}\n    .quad {}\n", prefix.len()));
     }
     out.push_str(&comm_directive("_exc_value", 8, target));
+    out.push_str(&comm_directive("_reference_strict_store", 8, target));
+    out.push_str(&comm_directive("_reference_guard_release", 8, target));
+    out.push_str(&comm_directive("_reference_multi_cell", 8, target));
     out.push_str(&comm_directive("_fiber_current", 8, target));
     out.push_str(&comm_directive("_magic_set_guard_head", 8, target));
     out.push_str(&comm_directive("_fiber_main_saved_sp", 8, target));
@@ -1000,6 +1036,9 @@ pub(crate) fn emit_runtime_data_fixed(
     // and for `php -r`. elephc already renders STDIN/STDOUT/STDERR as 1/2/3, so
     // starting user resources at 5 reproduces reference numbering end to end.
     out.push_str(".globl _resource_id_next\n_resource_id_next:\n    .quad 5\n");
+    // The nesting `unserialize()` accepts before it gives up, so hostile input cannot exhaust
+    // the native stack. A `--web` program raises it with `max_input_nesting_level`.
+    out.push_str(".globl _unser_depth_limit\n_unser_depth_limit:\n    .quad 512\n");
     out.push_str(&format!(".globl _heap_max\n_heap_max:\n    .quad {}\n", heap_size));
     out.push_str(&format!(
         ".globl _heap_limit\n_heap_limit:\n    .quad {}\n",
@@ -1037,9 +1076,16 @@ pub(crate) fn emit_runtime_data_fixed(
     out.push_str(".globl _heap_dbg_double_free_msg\n_heap_dbg_double_free_msg:\n    .ascii \"Fatal error: heap debug detected double free\\n\"\n");
     out.push_str(".globl _heap_dbg_free_list_msg\n_heap_dbg_free_list_msg:\n    .ascii \"Fatal error: heap debug detected free-list corruption\\n\"\n");
     out.push_str(&format!(
-        ".globl _stack_err_msg\n_stack_err_msg:\n    .ascii {:?}\n",
-        STACK_OVERFLOW_MSG
+        ".globl _stack_fatal_prefix\n_stack_fatal_prefix:\n    .ascii {:?}\n",
+        STACK_FATAL_PREFIX
     ));
+    out.push_str(&format!(
+        ".globl _stack_fatal_middle\n_stack_fatal_middle:\n    .ascii {:?}\n",
+        STACK_FATAL_MIDDLE
+    ));
+    out.push_str(".globl _stack_fatal_thrown_in\n_stack_fatal_thrown_in:\n    .ascii \"  thrown in \"\n");
+    out.push_str(&comm_directive("_stack_fatal_active", 8, target));
+    out.push_str(&comm_directive("_stack_limit_bytes", 8, target));
     out.push_str(&format!(
         ".globl _arr_cap_err_msg\n_arr_cap_err_msg:\n    .ascii {:?}\n",
         ARRAY_ALLOC_SIZE_MSG
@@ -1352,8 +1398,14 @@ pub(crate) fn emit_runtime_data_fixed(
         ("_diag_location_in", " in "),
         ("_diag_location_line", " on line "),
         ("_diag_newline", "\n"),
+        ("_diag_header_colon", crate::codegen_support::runtime::io::HEADER_COLON_WARNING),
         ("_diag_sqrt_nan_warning", crate::codegen_support::runtime::numeric::SQRT_NAN_WARNING),
-    ] {
+    ]
+    .iter()
+    .chain(crate::codegen_support::runtime::io::headers_sent::FRAGMENTS)
+    .chain(crate::codegen_support::runtime::io::header_line::TEXTS)
+    .chain(crate::codegen_support::runtime::io::ob_conflict::FRAGMENTS)
+    {
         out.push_str(&format!(".globl {label}\n{label}:\n    .ascii {message:?}\n"));
     }
     out.push_str(".globl _diag_array_offset_on_null\n_diag_array_offset_on_null:\n    .ascii \"Warning: Trying to access array offset on null\\n\"\n");

@@ -1203,3 +1203,20 @@ restore_error_handler();
         assert!(!out.stderr.contains("Warning:"), "{}", out.stderr);
     }
 }
+
+/// Named arguments to `define()` record the constant like positional ones: a bare read,
+/// `constant()`, `defined()` and `get_defined_constants()` all see it, in any argument order.
+#[test]
+fn test_define_with_named_arguments_records_the_constant() {
+    let out = compile_and_run(
+        r#"<?php
+define(constant_name: "K", value: 42);
+define(value: 7, constant_name: "L");
+define("M", value: $argc);
+echo K, "|", constant("L"), "|", M, "|", defined("K") ? "y" : "n";
+$all = get_defined_constants();
+echo "|", $all["K"] + $all["L"] + $all["M"];
+"#,
+    );
+    assert_eq!(out, "42|7|1|y|50");
+}

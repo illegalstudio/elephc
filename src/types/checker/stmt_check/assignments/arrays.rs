@@ -25,16 +25,25 @@ use super::super::super::{Checker, GuardedLocalStorage};
 /// later assignments may rebind it to any payload type, and neither side may be killed or
 /// retyped independently of the other. This mirrors what `$target = &$source` records,
 /// because both spellings create the same managed reference cell.
-fn record_reference_element_source(checker: &mut Checker, value: &Expr) {
+fn record_reference_element_source(checker: &mut Checker, value: &Expr, env: &TypeEnv) {
     let ExprKind::Reference(inner) = &value.kind else {
         return;
     };
     let ExprKind::Variable(name) = &inner.kind else {
         return;
     };
+    // A typed by-reference parameter reads its caller's cell, which the element shares.
+    if checker.local_parameter_names.contains(name) && checker.active_ref_params.contains(name) {
+        if let Some(ty) = env.get(name) {
+            if !matches!(ty, PhpType::Mixed | PhpType::Object(_)) {
+                checker.element_bound_param_types.push(ty.clone());
+            }
+        }
+    }
     checker.record_reference_alias_root(inner);
     checker.record_ref_assign_alias_root(inner);
     checker.active_ref_params.insert(name.clone());
+    checker.binds_element_references = true;
 }
 
 /// Validates and updates the type environment for `$array[$index] = $value` assignments.
@@ -63,7 +72,7 @@ pub(super) fn check_array_assign(
         let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
         let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
         checker.record_element_value_view(value, &val_ty, env);
-        record_reference_element_source(checker, value);
+        record_reference_element_source(checker, value, env);
         let val_ty = checker.element_storage_type(value, val_ty);
         let key_ty = normalized_array_key_type(index, idx_ty);
         let created = if key_ty == PhpType::Int {
@@ -80,7 +89,7 @@ pub(super) fn check_array_assign(
     let idx_ty = checker.infer_type_with_assignment_effects(index, env)?;
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
     checker.record_element_value_view(value, &val_ty, env);
-    record_reference_element_source(checker, value);
+    record_reference_element_source(checker, value, env);
     super::locals::update_callable_assignment_metadata(checker, array, value, &val_ty, env)?;
     // The write selects its container after index/RHS effects, which may rebind it.
     let storage = checker.guarded_local_storage_type(&Expr::var(array), env).cloned()

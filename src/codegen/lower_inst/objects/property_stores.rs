@@ -340,12 +340,34 @@ pub(super) fn emit_reference_property_write(
     }
     let pointer_reg = reference_pointer_reg(ctx, base_reg);
     abi::emit_load_from_address(ctx.emitter, pointer_reg, base_reg, slot.offset);
+    // As in PHP, the value is first converted for the property written to, and the types
+    // sharing its cell then check that converted value.
+    if slot.php_type.codegen_repr() == PhpType::Mixed {
+        emit_shared_reference_check(ctx, pointer_reg);
+    }
     publish_reference_cell_result_then_release_previous(
         ctx,
         pointer_reg,
         &slot.php_type,
         &slot.php_type,
     )
+}
+
+/// Checks the boxed value in the result register against every typed property sharing the cell
+/// in `pointer_reg`, leaving the box to publish in the result register and the cell in place.
+fn emit_shared_reference_check(ctx: &mut FunctionContext<'_>, pointer_reg: &str) {
+    let target = ctx.emitter.target;
+    let result = abi::int_result_reg(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, pointer_reg);
+    abi::emit_push_reg(ctx.emitter, result);
+    // The check converts or refuses by the writing file's `strict_types`.
+    abi::emit_load_int_immediate(ctx.emitter, result, i64::from(ctx.strict_store));
+    abi::emit_store_reg_to_symbol(ctx.emitter, result, "_reference_strict_store", 0);
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 1));
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(target, 0));
+    abi::emit_push_reg(ctx.emitter, abi::int_arg_reg_name(target, 0));
+    abi::emit_call_label(ctx.emitter, "__rt_reference_constraint_store");
+    abi::emit_pop_reg(ctx.emitter, pointer_reg);
 }
 
 /// Publishes a reference-property replacement before retiring the old pointee.

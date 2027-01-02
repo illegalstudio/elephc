@@ -83,7 +83,7 @@ pub(super) fn lower_constant(scope: &Scope<'_>, constant: ClassConst) -> Option<
         constant.name,
         lower_visibility(constant.visibility),
         constant.is_final,
-        lower_expression(scope, constant.value)?,
+        scope.without_lines(|| lower_expression(scope, constant.value))?,
     ).with_attributes(lower_attributes(scope, constant.attributes)))
 }
 
@@ -149,7 +149,7 @@ fn lower_property(scope: &Scope<'_>, property: ClassProperty) -> Option<EvalClas
         return None;
     }
     let default = match property.default {
-        Some(value) => Some(lower_expression(scope, value)?),
+        Some(value) => Some(scope.without_lines(|| lower_expression(scope, value))?),
         None => None,
     };
     let value = EvalClassProperty::with_visibility_static_final_and_readonly(

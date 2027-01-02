@@ -695,6 +695,7 @@ pub(super) fn declared_mixed_reference_property_candidates(
     ctx: &FunctionContext<'_>,
     property: &str,
     inst: &Instruction,
+    skip_dynamic: bool,
 ) -> Result<Vec<MixedReferenceCandidate>> {
     let mut candidates = Vec::new();
     for (class_name, class_info) in &ctx.module.class_infos {
@@ -723,6 +724,7 @@ pub(super) fn declared_mixed_reference_property_candidates(
                 continue;
             }
             Some(PropertyNameArm::Refuse { message, .. }) => message,
+            _ if skip_dynamic => continue,
             _ => {
                 return Err(CodegenIrError::unsupported(format!(
                     "{} for a Mixed receiver whose class {} resolves ${} to a dynamic property; \

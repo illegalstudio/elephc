@@ -133,6 +133,7 @@ mod aarch64_clone;
 mod x86_64_clone;
 mod clone_rejections;
 mod runtime_builtin_dispatch;
+mod response_headers;
 mod serialization;
 mod memory;
 mod resources;
@@ -203,6 +204,7 @@ fn emit_aarch64_wrappers(emitter: &mut Emitter, features: RuntimeFeatures) {
     emit_aarch64_runtime_builtin_dispatch(emitter, features);
     memory::emit_boundaries(emitter);
     serialization::emit_boundaries(emitter);
+    response_headers::emit_boundaries(emitter);
 }
 
 /// Emits Linux x86_64 C-ABI wrappers around the internal mixed value helpers.
@@ -218,6 +220,7 @@ fn emit_x86_64_wrappers(emitter: &mut Emitter, features: RuntimeFeatures) {
     emit_x86_64_runtime_builtin_dispatch(emitter, features);
     memory::emit_boundaries(emitter);
     serialization::emit_boundaries(emitter);
+    response_headers::emit_boundaries(emitter);
 }
 
 /// Emits a global label with platform C-symbol mangling.

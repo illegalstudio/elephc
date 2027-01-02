@@ -75,7 +75,8 @@ pub(super) fn emit_property_unset_helper(
     for slot in &slots {
         emitter.label(&slot_body_label(module, slot, "unset"));
         if slot.is_reference {
-            let owned = slot.is_declared && module.class_infos.get(&slot.class_name)
+            let owned = (slot.is_declared || slot_supports_untyped_unset_marker(slot))
+                && module.class_infos.get(&slot.class_name)
                 .is_some_and(|class| class.property_slot_owns_reference((slot.offset - 8) / 16));
             if owned {
                 let base = match emitter.target.arch {

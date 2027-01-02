@@ -12,6 +12,7 @@
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
 use crate::parser::ast::ExprKind;
+use crate::types::define_storage::{cell_read_type, DefineStorage};
 use crate::types::PhpType;
 
 builtin! {
@@ -38,6 +39,29 @@ fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
         }
     };
     let ty = cx.checker.infer_type(&cx.args[1], cx.env)?;
+    let key = name_str.trim_start_matches('\\').to_string();
+    let ty = match cx.checker.define_storage.get(&key) {
+        Some(DefineStorage::MixedCell) => {
+            cx.checker.define_types.insert(key, PhpType::Mixed);
+            cx.checker.constants.insert(name_str, PhpType::Mixed);
+            return Ok(PhpType::Bool);
+        }
+        Some(DefineStorage::Cell) => {
+            let read = cell_read_type(&cx.args[1].kind, &ty);
+            // A body checked again with wider locals may store a value of another type.
+            let slot = cx.checker.define_types.entry(key).or_insert_with(|| read.clone());
+            if *slot != read {
+                *slot = PhpType::Mixed;
+                cx.checker.constants.insert(name_str, PhpType::Mixed);
+                return Ok(PhpType::Bool);
+            }
+            if read == PhpType::Mixed { ty } else { read }
+        }
+        _ => {
+            cx.checker.define_types.entry(key).or_insert_with(|| ty.clone());
+            ty
+        }
+    };
     cx.checker.constants.entry(name_str).or_insert(ty);
     Ok(PhpType::Bool)
 }

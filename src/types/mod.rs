@@ -63,6 +63,7 @@ mod schema;
 /// three layers must agree on cannot be re-spelled behind a narrow re-export in each of them.
 pub(crate) mod signatures;
 pub(crate) mod static_local_references;
+pub(crate) mod element_reference_sets;
 /// Target-dependent values of `ICONV_IMPL` / `ICONV_VERSION`.
 pub(crate) mod iconv_constants;
 /// The compiler's view over the shared builtin class catalog.
@@ -71,6 +72,7 @@ pub(crate) mod builtin_classes;
 pub(crate) mod predefined_constants;
 /// `defined('Class::CONST')` existence lookup over class/interface/enum metadata.
 mod defined;
+pub(crate) mod define_storage;
 /// Type checker diagnostics and warnings.
 mod warnings;
 
@@ -109,6 +111,7 @@ pub(crate) use result::{
     ElementValueViews, LocalValueReadTypes, LoopStorageTypes, PromotableArrays,
 };
 pub use checker::CheckOptions;
+pub(crate) use checker::shared_cells::widen_by_ref_params;
 // `check_with_target` is superseded by `check_with_target_and_options` on the
 // production compile path; it stays public for tests that don't need `CheckOptions`.
 #[allow(unused_imports)]

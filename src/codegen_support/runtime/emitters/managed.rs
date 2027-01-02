@@ -21,6 +21,7 @@ pub(super) fn emit_managed_runtime(emitter: &mut Emitter, features: RuntimeFeatu
     arrays::emit_heap_grow_tail(emitter);
     arrays::emit_heap_consolidate(emitter);
     super::super::reference_cells::emit_reference_cells(emitter, features.native_reference_validation);
+    super::super::superglobal_slot::emit_superglobal_slot(emitter);
     if features.native_reference_validation {
         super::super::reference_cells::emit_validation_coordinator(emitter);
         super::super::reference_cells::emit_validation_commit(emitter);
@@ -230,6 +231,7 @@ arrays::emit_hash_sort_require_scalars(emitter);
     arrays::emit_mixed_reference(emitter);
     arrays::emit_mixed_clone(emitter);
     arrays::emit_mixed_from_value(emitter);
+    arrays::emit_mixed_box_raw(emitter);
     arrays::emit_mixed_reuse_int_cell(emitter);
     arrays::emit_mixed_from_owned_string(emitter);
     arrays::emit_mixed_cast_array(emitter);

@@ -20,7 +20,9 @@
 //! - Programs without `eval()` keep the native fallback, so they never link the eval bridge.
 
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+use crate::types::PhpType;
 
 /// Program-wide facts consulted by unresolved constant lowering.
 #[derive(Clone, Default)]
@@ -29,6 +31,13 @@ struct ProgramEvalFacts {
     contains_eval: bool,
     /// Literal names passed to a compiled `define()`, including calls inside functions.
     native_defines: HashSet<String>,
+    /// The subset whose existence only the run of their `define()` decides: neither a `const`
+    /// statement nor the language declares them too.
+    runtime_defines: HashSet<String>,
+    /// Runtime defines whose value a read may evaluate in place, because it is one literal.
+    inline_defines: HashSet<String>,
+    /// Constants a read must load from their cell, with the type the read unboxes to.
+    define_types: HashMap<String, PhpType>,
 }
 
 thread_local! {
@@ -36,14 +45,37 @@ thread_local! {
     static PROGRAM_EVAL_FACTS: RefCell<ProgramEvalFacts> = RefCell::new(ProgramEvalFacts::default());
 }
 
+thread_local! {
+    /// By-reference parameter types the program's signatures read boxed.
+    static WIDENED_REF_PARAM_TYPES: RefCell<Vec<PhpType>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Records the checker's widened by-reference parameter types for closure signatures.
+pub(crate) fn set_widened_ref_param_types(types: &[PhpType]) {
+    WIDENED_REF_PARAM_TYPES.with(|slot| *slot.borrow_mut() = types.to_vec());
+}
+
+/// Applies the program's by-reference widening to a signature built from syntax.
+pub(crate) fn widen_ref_params(signature: &mut crate::types::FunctionSig) {
+    WIDENED_REF_PARAM_TYPES.with(|types| {
+        crate::types::widen_by_ref_params(signature, &types.borrow());
+    });
+}
+
 /// Installs the program facts for the duration of the returned scope.
 pub(crate) fn install(
     contains_eval: bool,
     native_defines: &HashSet<String>,
+    runtime_defines: HashSet<String>,
+    inline_defines: HashSet<String>,
+    define_types: &HashMap<String, PhpType>,
 ) -> ProgramEvalScope {
     let facts = ProgramEvalFacts {
         contains_eval,
         native_defines: native_defines.clone(),
+        runtime_defines,
+        inline_defines,
+        define_types: define_types.clone(),
     };
     let previous = PROGRAM_EVAL_FACTS.with(|slot| slot.replace(facts));
     ProgramEvalScope { previous }
@@ -62,6 +94,26 @@ pub(crate) fn contains_eval() -> bool {
 pub(crate) fn has_native_define(name: &str) -> bool {
     let name = name.trim_start_matches('\\');
     PROGRAM_EVAL_FACTS.with(|slot| slot.borrow().native_defines.contains(name))
+}
+
+/// Returns whether only a compiled `define()` at run time decides that `name` exists.
+pub(crate) fn is_runtime_define(name: &str) -> bool {
+    let name = name.trim_start_matches('\\');
+    PROGRAM_EVAL_FACTS.with(|slot| slot.borrow().runtime_defines.contains(name))
+}
+
+/// Returns whether a read of `name` may evaluate the literal its `define()` stores.
+pub(crate) fn reads_define_inline(name: &str) -> bool {
+    let name = name.trim_start_matches('\\');
+    PROGRAM_EVAL_FACTS.with(|slot| slot.borrow().inline_defines.contains(name))
+}
+
+/// Returns the type a read of the `define()`d constant `name` unboxes its cell to.
+pub(crate) fn define_type(name: &str) -> PhpType {
+    let name = name.trim_start_matches('\\');
+    PROGRAM_EVAL_FACTS
+        .with(|slot| slot.borrow().define_types.get(name).cloned())
+        .unwrap_or(PhpType::Mixed)
 }
 
 /// Restores the previous program-eval facts when the enclosing lowering finishes.

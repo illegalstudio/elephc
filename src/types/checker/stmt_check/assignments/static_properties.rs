@@ -119,6 +119,7 @@ pub(super) fn check_static_property_assign(
         return Ok(());
     }
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
+    let val_ty = checker.stored_array_type(value, val_ty);
     let target = resolve_static_property_assignment_target(checker, receiver, property, span)?;
 
     if target.property_has_declared_type {
@@ -155,6 +156,7 @@ pub(super) fn check_static_property_array_push(
     env: &mut TypeEnv,
 ) -> Result<(), CompileError> {
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
+    let val_ty = checker.stored_array_type(value, val_ty);
     let target = resolve_static_property_assignment_target(checker, receiver, property, span)?;
     if target.dynamic_eval_target || target.prop_ty.is_php_array()
         || target.prop_ty == PhpType::Mixed
@@ -231,6 +233,7 @@ pub(super) fn check_static_property_array_assign(
     let normalized_idx_ty =
         super::properties::property_write_key_type(normalized_array_key_type(index, idx_ty.clone()));
     let val_ty = checker.infer_type_with_assignment_effects(value, env)?;
+    let val_ty = checker.stored_array_type(value, val_ty);
     let target = resolve_static_property_assignment_target(checker, receiver, property, span)?;
     let mixed_elements = match target.prop_ty.codegen_repr() {
         PhpType::Array(element) => element.codegen_repr() == PhpType::Mixed,

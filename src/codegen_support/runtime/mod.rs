@@ -54,9 +54,13 @@ mod pointers;
 mod portable;
 mod resource_ids;
 mod resource_inventory;
+pub(crate) use io::headers_sent::{
+    emit_pop_site, emit_push_site, emit_reset as emit_headers_sent_reset, HEADERS_SENT, OUTPUT_START,
+};
 pub(crate) use io::{VARIADIC_BOXED, VARIADIC_NAMED_ONLY, VARIADIC_SENSITIVE};
 pub(crate) use resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
 pub(crate) mod property_ref_cells;
+mod superglobal_slot;
 pub(crate) use strings::PROCESS_RESOURCE_KIND;
 pub(crate) mod reference_cells;
 /// PHP's `round($num, $precision, $mode)` runtime implementation (`__rt_round_mode`).
@@ -111,6 +115,7 @@ pub(crate) fn curl_abi_slots() -> &'static [(&'static str, &'static str)] {
 /// `codegen::lower_inst::exceptions` that report their own synthesized errors without ever
 /// reaching `__rt_report_uncaught_exception`.
 pub(crate) use exceptions::UNCAUGHT_EXIT_STATUS;
+pub(crate) use exceptions::{WEB_PHASE_CLEANUP, WEB_PHASE_HANDLED, WEB_PHASE_SESSION, WEB_PHASE_SHUTDOWN};
 pub(crate) use exceptions::emit_creation_line_load;
 /// Invokes unary cleanup while accumulating destructor exceptions in the caller's frame slot.
 pub(crate) use exceptions::emit_guarded_cleanup_call;

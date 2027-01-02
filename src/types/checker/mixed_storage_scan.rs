@@ -171,6 +171,9 @@ impl Checker {
         // retype both consult and which `--strict-locals` does not switch off (the kill is
         // mode-independent). Installed before the early return below for exactly that reason.
         self.body_contains_eval = facts.contains_eval;
+        self.element_bound_locals = crate::types::element_reference_sets::element_bound_locals(body);
+        self.element_reference_arrays =
+            crate::types::element_reference_sets::element_reference_arrays(body);
         self.referenced_static_locals =
             crate::types::static_local_references::referenced_static_locals(
                 crate::types::static_local_references::KnownCallees {

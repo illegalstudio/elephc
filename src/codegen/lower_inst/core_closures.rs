@@ -391,6 +391,8 @@ fn promote_local_slot_for_ref_cell(
             abi::int_arg_reg_name(ctx.emitter.target, 3),
             type_code as i64,
         );
+        // Local aliases check a single declared type only, so they carry no union callback.
+        abi::emit_load_int_immediate(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 4), 0);
         abi::emit_call_label(ctx.emitter, "__rt_property_reference_cell_new");
     } else {
         abi::emit_call_label(ctx.emitter, "__rt_reference_cell_new");

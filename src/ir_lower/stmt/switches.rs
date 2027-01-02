@@ -357,20 +357,37 @@ pub(super) fn lower_switch_bodies(
     });
     ctx.join_edge_arms.push((exit, Vec::new()));
     let mut fallthrough = None;
+    // Each body entered from the dispatch starts with the bindings the `switch` started with.
+    let split_ref_bindings = ctx.ref_bindings_snapshot();
+    let mut ends = Vec::new();
     for index in 0..=cases.len() {
         if default.is_some() && default_index == index {
             let edge = default_edge.take().expect("the default edge is entered once");
+            if fallthrough.is_none() {
+                ctx.restore_ref_bindings(split_ref_bindings.clone());
+            }
             enter_switch_body(ctx, vec![edge], fallthrough.take(), span);
+            let exits = switch_exit_count(ctx);
             if let Some(default) = default {
                 lower_block(ctx, default);
             }
             fallthrough = leave_switch_body(ctx);
+            if fallthrough.is_some() || switch_exit_count(ctx) > exits {
+                ends.push(ctx.ref_bindings_snapshot());
+            }
         }
         if let Some((_, body)) = cases.get(index) {
             let edges = case_edges.next().expect("the dispatch left edges for every case");
+            if fallthrough.is_none() {
+                ctx.restore_ref_bindings(split_ref_bindings.clone());
+            }
             enter_switch_body(ctx, edges, fallthrough.take(), span);
+            let exits = switch_exit_count(ctx);
             lower_block(ctx, body);
             fallthrough = leave_switch_body(ctx);
+            if fallthrough.is_some() || switch_exit_count(ctx) > exits {
+                ends.push(ctx.ref_bindings_snapshot());
+            }
         }
     }
     let mut exit_edges = take_join_edges(ctx, exit);
@@ -379,9 +396,15 @@ pub(super) fn lower_switch_bodies(
         exit_edges.extend(default_edge.take());
     }
     ctx.loop_stack.pop();
+    ctx.join_ref_bindings(split_ref_bindings, ends);
     join_edges(ctx, exit_edges, exit, span, ContainerJoin::Reconcile);
     ctx.builder.position_at_end(exit);
     ctx.clear_static_callable_locals();
+}
+
+/// Returns how many jumps have left the innermost `switch` so far.
+fn switch_exit_count(ctx: &LoweringContext<'_, '_>) -> usize {
+    ctx.join_edge_arms.last().map_or(0, |(_, arms)| arms.len())
 }
 
 /// Positions the builder at the start of one switch body, joining its incoming edges.

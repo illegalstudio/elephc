@@ -36,6 +36,8 @@ pub(in crate::codegen::lower_inst) fn lower_prop_set(ctx: &mut FunctionContext<'
     let object = expect_operand(inst, 0)?;
     let value = expect_operand(inst, 1)?;
     if let Some(Immediate::ReflectionPropertyRef { class, property }) = inst.immediate {
+        // `ReflectionProperty::setValue()` writes from an internal frame, which is never strict.
+        ctx.strict_store = false;
         let slot = resolve_physical_property_slot(ctx, object, class, property, inst)?;
         let value_ty = ctx.value_php_type(value)?;
         ensure_property_value_supported(ctx, &slot, value, &value_ty, inst)?;

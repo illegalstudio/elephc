@@ -219,7 +219,9 @@ fn emit_sprintf_mixed_to_string_aarch64(emitter: &mut Emitter, eval_bridge: bool
     abi::emit_symbol_address(emitter, "x10", "_class_tostring_ptrs");
     emitter.instruction("ldr x10, [x10, x11, lsl #3]");                         // resolve the concrete or inherited __toString symbol
     emitter.instruction("cbz x10, __rt_sprintf_mixed_string_eval");             // a missing native hook may still be eval-backed
+    crate::codegen_support::runtime::emit_push_site(emitter);
     emitter.instruction("blr x10");                                             // call __toString with the borrowed receiver in x0
+    crate::codegen_support::runtime::emit_pop_site(emitter);
     emitter.instruction("b __rt_sprintf_mixed_string_own");                     // stabilize and own the method result
 
     emitter.label("__rt_sprintf_mixed_string_eval");
@@ -497,7 +499,9 @@ fn emit_sprintf_mixed_to_string_linux_x86_64(emitter: &mut Emitter, eval_bridge:
     emitter.instruction("mov r10, QWORD PTR [r10 + r8 * 8]");                   // resolve the concrete or inherited __toString symbol
     emitter.instruction("test r10, r10");                                       // did the class publish a conversion method?
     emitter.instruction("jz __rt_sprintf_mixed_string_eval_x64");               // a missing native hook may still be eval-backed
+    crate::codegen_support::runtime::emit_push_site(emitter);
     emitter.instruction("call r10");                                            // call __toString with the borrowed receiver in rdi
+    crate::codegen_support::runtime::emit_pop_site(emitter);
     emitter.instruction("jmp __rt_sprintf_mixed_string_own_x64");               // stabilize and own the method result
 
     emitter.label("__rt_sprintf_mixed_string_eval_x64");

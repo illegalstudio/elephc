@@ -32,6 +32,19 @@ pub(super) fn lower(
         }
         RuntimeCallTarget::CallableParameterIsByRef =>
             super::builtins::eval::lower_callable_parameter_is_by_ref(ctx, inst),
+        RuntimeCallTarget::NativeCallableParameterIsByRef => {
+            let callback = expect_operand(inst, 0)?;
+            let name = expect_operand(inst, 1)?;
+            let position = expect_operand(inst, 2)?;
+            let target = ctx.emitter.target;
+            let name_pointer = abi::int_arg_reg_name(target, 1);
+            let name_length = abi::int_arg_reg_name(target, 2);
+            ctx.load_value_to_reg(position, abi::int_arg_reg_name(target, 3))?;
+            ctx.load_string_value_to_regs(name, name_pointer, name_length)?;
+            ctx.load_value_to_reg(callback, abi::int_arg_reg_name(target, 0))?;
+            abi::emit_call_label(ctx.emitter, "__rt_callable_param_by_ref");
+            store_if_result(ctx, inst)
+        }
         RuntimeCallTarget::SplStorageHasAttachedWriteFetch => super::spl_storage_write_fetch::lower(ctx, inst),
         RuntimeCallTarget::PhpextObjectRelease => {
             ctx.load_value_to_result(expect_operand(inst, 0)?)?;

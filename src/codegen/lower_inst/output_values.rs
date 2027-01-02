@@ -94,6 +94,7 @@ pub(super) fn emit_object_tostring_call(
     class_name: &str,
 ) -> Result<PhpType> {
     let target = resolve_method_call_target(ctx, class_name, "__toString", 1)?;
+    let site = super::core_builtins::push_output_site(ctx);
     let args = [value];
     let param_types = [PhpType::Object(class_name.to_string())];
     let ref_params = [false];
@@ -104,6 +105,7 @@ pub(super) fn emit_object_tostring_call(
     abi::emit_release_temporary_stack(ctx.emitter, caller_stack_pad_bytes);
     abi::emit_release_temporary_stack(ctx.emitter, call_args.overflow_bytes);
     emit_ref_arg_writebacks(ctx, &call_args)?;
+    super::core_builtins::pop_output_site(ctx, site);
     Ok(target.return_ty)
 }
 

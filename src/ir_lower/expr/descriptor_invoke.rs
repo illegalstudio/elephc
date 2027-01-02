@@ -695,6 +695,8 @@ pub(super) struct RootedDescriptorCallback {
     result: Option<PrepublishedCallResult>,
     /// Selection cells published outside the argument container and retired after dispatch.
     pub(super) selection_aliases: Vec<(String, Span)>,
+    /// Property arguments whose staged locals are written back and dropped after dispatch.
+    pub(super) property_arguments: Vec<descriptor_property_alias::PropertyArgument>,
 }
 
 /// Publishes a descriptor invocation's result staging and then its callback.
@@ -711,7 +713,8 @@ pub(super) fn root_descriptor_callback(
 ) -> RootedDescriptorCallback {
     let result = prepublish_call_result(ctx, &result_type, span);
     let (value, owner) = root_owned_call_operand(ctx, callback, span);
-    RootedDescriptorCallback { value, owner, result_type, result, selection_aliases: Vec::new() }
+    RootedDescriptorCallback { value, owner, result_type, result, selection_aliases: Vec::new(),
+        property_arguments: Vec::new() }
 }
 
 /// Roots the temporary container owner across a descriptor call and retires every owner on return.
@@ -732,6 +735,7 @@ pub(super) fn emit_callable_descriptor_invoke(
         result_type,
         result: result_staging,
         selection_aliases,
+        property_arguments,
     } = callback;
     // The backend borrows this container and owns either its normalized copy
     // or a separate retain of a prebuilt Mixed box. Root both raw and boxed
@@ -766,5 +770,15 @@ pub(super) fn emit_callable_descriptor_invoke(
     if let Some(slot) = callback_owner {
         retire_owned_call_operand(ctx, slot, span);
     }
-    take_prepublished_call_result(ctx, result_staging, result, span)
+    let result = take_prepublished_call_result(ctx, result_staging, result, span);
+    if property_arguments.is_empty() {
+        return result;
+    }
+    let result_type = ctx.builder.value_php_type(result.value);
+    let staged = ctx.declare_owned_hidden_temp(result_type.clone());
+    store_value_into_temp(ctx, &staged, result_type, result, span);
+    for argument in &property_arguments {
+        argument.finish(ctx);
+    }
+    take_owned_temp(ctx, &staged, span)
 }

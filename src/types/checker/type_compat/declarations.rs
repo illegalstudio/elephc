@@ -489,6 +489,10 @@ impl Checker {
                     {
                         return Ok(());
                     }
+                    // A superglobal has no slot of its own and takes the same rewrite.
+                    ExprKind::Variable(name) if crate::superglobals::is_superglobal(name) => {
+                        return Ok(());
+                    }
                     ExprKind::PropertyAccess { .. } | ExprKind::StaticPropertyAccess { .. } => {
                         return Ok(());
                     }
@@ -1041,6 +1045,8 @@ impl Checker {
         let saved_external_ref_bindings = self.active_external_ref_bindings.clone();
         let saved_globals = self.active_globals.clone();
         let saved_statics = self.active_statics.clone();
+        let saved_element_bound = std::mem::take(&mut self.element_bound_locals);
+        let saved_element_arrays = std::mem::take(&mut self.element_reference_arrays);
         let saved_foreach_keys = self.foreach_key_locals.clone();
         let saved_proven_local_views = std::mem::take(&mut self.proven_local_views);
         let saved_proof_scopes = std::mem::take(&mut self.proof_scope_invalidations);
@@ -1111,6 +1117,8 @@ impl Checker {
         self.active_external_ref_bindings = saved_external_ref_bindings;
         self.active_globals = saved_globals;
         self.active_statics = saved_statics;
+        self.element_bound_locals = saved_element_bound;
+        self.element_reference_arrays = saved_element_arrays;
         self.foreach_key_locals = saved_foreach_keys;
         self.proven_local_views = saved_proven_local_views;
         self.proof_scope_invalidations = saved_proof_scopes;

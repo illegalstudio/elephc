@@ -56,7 +56,8 @@ echo "unreachable";');
 }
 
 /// Verifies freeing a nulled eval local again is a no-op, as in compiled code, and that other
-/// buffers' frees and slot reuse leave a live eval buffer's length and payload intact.
+/// buffers' frees and slot reuse leave a live eval buffer's length and payload intact. The first
+/// free writes its argument on its own line, which must still null the local.
 #[test]
 fn test_eval_buffer_double_free_of_local_is_noop_and_live_buffers_survive() {
     let out = compile_and_run(
@@ -64,7 +65,9 @@ fn test_eval_buffer_double_free_of_local_is_noop_and_live_buffers_survive() {
 echo eval('$keep = buffer_new(3);
 ptr_set(ptr_offset(buffer_ptr($keep), 16), 42);
 $gone = buffer_new(2);
-buffer_free($gone);
+buffer_free(
+    $gone
+);
 buffer_free($gone);
 $other = buffer_new(5);
 $stale = $other;

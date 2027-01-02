@@ -205,7 +205,7 @@ pub(in crate::interpreter) fn eval_array_push_unshift_declared_call(
     let (array, target) = super::mutation::eval_array_mutation_lvalue_arg(&args[0], context, scope, values)?;
     let mut inserted = Vec::with_capacity(args.len() - 1);
     for arg in &args[1..] {
-        inserted.push(eval_expr(arg.value(), context, scope, values)?);
+        inserted.push(eval_located_arg(arg, context, scope, values)?);
     }
 
     let replacement = eval_array_push_unshift_replacement(name, array, &inserted, values)?;

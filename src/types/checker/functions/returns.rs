@@ -25,6 +25,8 @@ pub(crate) struct ReturnInfo {
     /// The statement is `return <this very function or method>(...);`, whose value is by
     /// definition one of the values the other returns produce.
     pub self_call: bool,
+    /// The variable the statement returns, when it returns one.
+    pub variable: Option<String>,
 }
 
 /// Adds one scalar member to an inferred return type, the way [`nullable_return_type`] adds
@@ -71,6 +73,42 @@ fn nullable_return_type(other: &PhpType) -> PhpType {
 }
 
 impl Checker {
+    /// Types the read of an array that receives a reference element as the hash it is held in,
+    /// for a position that keeps the value.
+    pub(crate) fn stored_array_type(&self, value: &Expr, ty: PhpType) -> PhpType {
+        match &value.kind {
+            ExprKind::Variable(name)
+                if matches!(ty, PhpType::Array(_)) && self.element_reference_arrays.contains(name) =>
+            {
+                PhpType::AssocArray { key: Box::new(PhpType::Mixed), value: Box::new(PhpType::Mixed) }
+            }
+            _ => ty,
+        }
+    }
+
+    /// Types a returned array that receives a reference element as the hash lowering holds it in.
+    /// A return type with its own element contract is left alone, and is checked as written.
+    pub(crate) fn widen_element_reference_returns(
+        returns: &mut [ReturnInfo],
+        body: &[Stmt],
+        declared: Option<&PhpType>,
+    ) {
+        if declared.is_some_and(|declared| !Checker::is_generic_array_hint(declared)) {
+            return;
+        }
+        let arrays = crate::types::element_reference_sets::element_reference_arrays(body);
+        for info in returns {
+            if matches!(info.ty, PhpType::Array(_))
+                && info.variable.as_ref().is_some_and(|name| arrays.contains(name))
+            {
+                info.ty = PhpType::AssocArray {
+                    key: Box::new(PhpType::Mixed),
+                    value: Box::new(PhpType::Mixed),
+                };
+            }
+        }
+    }
+
     /// Recursively collects ReturnInfo from all return statements in `stmt` and its
     /// nested blocks (if/while/try/etc.), appending each to `returns`. Untyped or unresolvable
     /// expressions are skipped silently — only well-typed returns contribute to the vector.
@@ -96,6 +134,10 @@ impl Checker {
                         ty,
                         has_value: true,
                         self_call: self.is_call_to_current_body(expr),
+                        variable: match &expr.kind {
+                            ExprKind::Variable(name) => Some(name.clone()),
+                            _ => None,
+                        },
                     });
                 }
             }
@@ -104,6 +146,7 @@ impl Checker {
                     ty: PhpType::Void,
                     has_value: false,
                     self_call: false,
+                    variable: None,
                 });
             }
             StmtKind::If {

@@ -121,11 +121,62 @@ pub(super) fn uninitialized_property_marker_offsets(class_info: &ClassInfo) -> V
         .collect()
 }
 
+/// One object-owned reference property whose cell is allocated with the object.
+#[derive(Clone)]
+pub(in crate::codegen::lower_inst) struct OwnedReferenceProperty {
+    pub(super) offset: usize,
+    pub(super) php_type: PhpType,
+    pub(super) starts_uninitialized: bool,
+    pub(super) guard: Option<PropertyCellGuard>,
+}
+
+/// The declared-type check a property's reference cell applies to writes through any alias.
+#[derive(Clone)]
+pub(in crate::codegen::lower_inst) struct PropertyCellGuard {
+    pub(super) suffix: String,
+    pub(super) type_code: i64,
+    /// Symbol of the callback converting writes to a scalar or union declaration.
+    pub(super) coercer: Option<String>,
+}
+
+/// Returns the check for a property declared with a type a reference cell can enforce.
+pub(super) fn property_cell_guard(
+    module: &crate::ir::Module, class_info: &ClassInfo, index: usize, property: &str,
+) -> Option<PropertyCellGuard> {
+    if !class_info.property_slot_is_declared(index, property) {
+        return None;
+    }
+    let (_, php_type) = class_info.properties.get(index)?;
+    let type_code = if *php_type == PhpType::Mixed {
+        i64::from(crate::types::param_binding::PROPERTY_REF_TYPE_MIXED)
+    } else {
+        crate::types::param_binding::property_cell_code(php_type, |name| {
+            module.class_infos.get(name).map(|info| (info.class_id, false)).or_else(|| {
+                module.interface_infos.get(name).map(|info| (info.interface_id, true))
+            })
+        })?
+    };
+    let class = class_info.property_declaring_classes.get(property)?;
+    let suffix = format!(
+        " to reference held by property {}::${} of type {}",
+        class.trim_start_matches('\\'),
+        property,
+        crate::types::diagnostic_names::php_type_name(php_type),
+    );
+    let coercer = crate::types::param_binding::property_cell_coerces(php_type).then(|| {
+        crate::names::function_symbol(&crate::ir_lower::union_reference_coercer_name(
+            class_info.class_id, index as u32, false,
+        ))
+    });
+    Some(PropertyCellGuard { suffix, type_code, coercer })
+}
+
 /// Collects the slot offsets of object-owned reference properties, whose ref-cells the
 /// object allocates at construction and releases on destruction.
 pub(super) fn owned_reference_property_offsets(
+    module: &crate::ir::Module,
     class_info: &ClassInfo,
-) -> Vec<(usize, PhpType, bool)> {
+) -> Vec<OwnedReferenceProperty> {
     class_info
         .properties
         .iter()
@@ -139,7 +190,12 @@ pub(super) fn owned_reference_property_offsets(
                         .defaults
                         .get(index)
                         .is_some_and(|default| default.is_none());
-                Some((8 + index * 16, php_type.clone(), starts_uninitialized))
+                Some(OwnedReferenceProperty {
+                    offset: 8 + index * 16,
+                    php_type: php_type.clone(),
+                    starts_uninitialized,
+                    guard: property_cell_guard(module, class_info, index, property),
+                })
             } else {
                 None
             }

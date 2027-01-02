@@ -27,11 +27,58 @@ pub(in crate::interpreter) fn eval_native_function(
     caller_scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
+    let function = strict_entry_point(function, context);
     let modes = CallArgumentModes::for_native_function(&function);
     with_eval_call_arguments_with_modes(args, &modes, context, caller_scope, values, |arguments, context, _, values| {
         let bound = bind_evaluated_native_function_args(&function, arguments, context, values)?;
         eval_native_function_with_values(function, bound, context, values)
     })
+}
+
+/// Returns the compiled entry point a `strict_types` fragment calls in place of `function`.
+///
+/// The cookie functions and `ob_gzhandler()` keep nullable parameters for coercive callers, so
+/// their `TypeError` for strict code comes from a wrapper the response prelude compiles beside them. The wrapper keeps
+/// the public name, so argument errors name the function the fragment called.
+fn strict_entry_point(function: NativeFunction, context: &ElephcEvalContext) -> NativeFunction {
+    if !context.strict_types() {
+        return function;
+    }
+    let Some(wrapper) = strict_wrapper_of(function.name()) else {
+        return function;
+    };
+    match context.native_function(wrapper) {
+        Some(wrapper) => wrapper.with_public_name(function.name()),
+        None => function,
+    }
+}
+
+/// Names the compiled `strict_types` entry point of one response function.
+fn strict_wrapper_of(name: &str) -> Option<&'static str> {
+    match name.trim_start_matches('\\').to_ascii_lowercase().as_str() {
+        "setcookie" => Some("__elephc_setcookie_strict"),
+        "setrawcookie" => Some("__elephc_setrawcookie_strict"),
+        "ob_gzhandler" => Some("__elephc_ob_gzhandler_strict"),
+        _ => None,
+    }
+}
+
+/// Returns the callable a `strict_types` fragment invokes in place of `callback`, for the calls
+/// php compiles in the fragment itself: `$send(...)`, `call_user_func()` and
+/// `call_user_func_array()`. A callback an internal function runs stays coercive.
+pub(in crate::interpreter) fn strict_user_callback(
+    callback: &EvaluatedCallable,
+    context: &ElephcEvalContext,
+) -> Option<EvaluatedCallable> {
+    if !context.strict_types() {
+        return None;
+    }
+    let EvaluatedCallable::Named { name, display_name } = callback else {
+        return None;
+    };
+    let wrapper = strict_wrapper_of(name)?;
+    context.native_function(wrapper)?;
+    Some(EvaluatedCallable::Named { name: wrapper.to_string(), display_name: display_name.clone() })
 }
 
 /// Invokes a registered AOT function after its arguments have been bound and staged.

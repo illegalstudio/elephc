@@ -12,6 +12,7 @@ use crate::ir::RuntimeCallTarget;
 
 mod owned_output;
 mod native_reference_store;
+mod union_reference;
 #[cfg(test)]
 mod tests;
 pub(super) use native_reference_store::emit_static_if_managed;
@@ -453,9 +454,12 @@ pub(super) fn lower_acquire_ref_cell(ctx: &mut FunctionContext<'_>, inst: &Instr
     ctx.load_value_to_reg(captured, abi::int_result_reg(ctx.emitter))?;
     abi::emit_call_label(ctx.emitter, "__rt_reference_cell_is_unmanaged_borrow");
     abi::emit_branch_if_int_result_nonzero(ctx.emitter, &borrowed);
+    ctx.load_value_to_reg(captured, abi::int_result_reg(ctx.emitter))?;
+    abi::emit_call_label(ctx.emitter, "__rt_reference_cell_is_symbol");
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &borrowed);
     abi::emit_call_label(ctx.emitter, "__rt_borrowed_reference_return_error");
     ctx.emitter.label(&borrowed);
-    // An active element borrow owns no cell, so this frame leases nothing for it.
+    // An element borrow or a symbol cell owns no lease, so this frame takes none.
     abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 0);
     abi::emit_jump(ctx.emitter, &publish);
     ctx.emitter.label(&owned);
@@ -903,6 +907,7 @@ fn store_value_to_raw_ref_cell_as(
     guard_property_reference_store(ctx, slot, value, &source_ty)?;
     let target_ty = target_ty.codegen_repr();
     reject_multiword_ref_param_local(&target_ty, "store")?;
+    let union_done = union_reference::emit_if_union_cell(ctx, slot, value, &source_ty, &target_ty, previous)?;
     if target_ty == PhpType::Mixed
         && source_ty.codegen_repr() != PhpType::Mixed
         && ctx.value_can_own_mixed_box_source(value)?
@@ -921,7 +926,11 @@ fn store_value_to_raw_ref_cell_as(
     } else {
         previous
     };
-    publish_current_ref_cell_value(ctx, slot, &target_ty, previous)
+    publish_current_ref_cell_value(ctx, slot, &target_ty, previous)?;
+    if let Some(label) = union_done {
+        ctx.emitter.label(&label);
+    }
+    Ok(())
 }
 
 /// Publishes an already owned ABI result through a reference before retiring its previous value.
@@ -1070,6 +1079,10 @@ pub(super) fn coerce_ref_cell_store_value(
         emit_box_current_value_as_mixed(ctx.emitter, declared_source_ty);
         return Ok(());
     }
+    if target_ty == PhpType::TaggedScalar && source_ty == PhpType::Mixed {
+        coerce_mixed_ref_cell_value_to_nullable_int(ctx);
+        return Ok(());
+    }
     if target_ty == PhpType::TaggedScalar {
         coerce_loaded_value_to_tagged_scalar(ctx, &source_ty)?;
         return Ok(());
@@ -1173,7 +1186,21 @@ pub(super) fn coerce_ref_cell_store_value(
                 abi::emit_push_reg(ctx.emitter, result);
                 move_int_result_to_first_arg(ctx);
                 abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_string");
-                // The cast owns its persisted string, while this store still owns the source box.
+                // A number, bool or array renders into borrowed scratch or fixed data, which the
+                // reference must not keep.
+                let owned = ctx.next_label("ref_cell_string_owned");
+                match ctx.emitter.target.arch {
+                    Arch::AArch64 => {
+                        ctx.emitter.instruction(&format!("cbnz x15, {owned}")); // the cast already returned an owned string
+                    }
+                    Arch::X86_64 => {
+                        ctx.emitter.instruction("test r11, r11");               // did the cast return an owned string?
+                        ctx.emitter.instruction(&format!("jnz {owned}"));       // keep the string it already owns
+                    }
+                }
+                abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+                ctx.emitter.label(&owned);
+                // The store now owns the string, and it still owns the source box.
                 abi::emit_push_result_value(ctx.emitter, &PhpType::Str);
                 abi::emit_load_temporary_stack_slot(ctx.emitter, result, 16);
                 abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
@@ -1186,6 +1213,41 @@ pub(super) fn coerce_ref_cell_store_value(
         }
     }
     Ok(())
+}
+
+/// Converts the owned boxed value held in the result register into the inline `?int` pair a
+/// reference cell stores, keeping `null` and casting everything else to int, then releases the box.
+fn coerce_mixed_ref_cell_value_to_nullable_int(ctx: &mut FunctionContext<'_>) {
+    let result = abi::int_result_reg(ctx.emitter);
+    let null = ctx.next_label("ref_cell_nullable_int_null");
+    let join = ctx.next_label("ref_cell_nullable_int_done");
+    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction("cmp x0, #8");                              // does the box hold null?
+            ctx.emitter.instruction(&format!("b.eq {null}"));                   // null stays null
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("cmp rax, 8");                              // does the box hold null?
+            ctx.emitter.instruction(&format!("je {null}"));                     // null stays null
+        }
+    }
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 0);
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_cast_int");
+    crate::codegen::sentinels::emit_tagged_scalar_from_int_result(ctx.emitter);
+    abi::emit_jump(ctx.emitter, &join);
+    ctx.emitter.label(&null);
+    crate::codegen::sentinels::emit_tagged_scalar_null(ctx.emitter);
+    ctx.emitter.label(&join);
+    let tag = crate::codegen::sentinels::tagged_scalar_tag_reg(ctx.emitter);
+    abi::emit_push_reg(ctx.emitter, result);
+    abi::emit_push_reg(ctx.emitter, tag);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, 32);
+    abi::emit_call_label(ctx.emitter, "__rt_decref_mixed");
+    abi::emit_pop_reg(ctx.emitter, tag);
+    abi::emit_pop_reg(ctx.emitter, result);
+    abi::emit_release_temporary_stack(ctx.emitter, 16);
 }
 
 /// Rejects by-reference parameter locals whose frame representation spans multiple words.

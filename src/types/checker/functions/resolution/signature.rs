@@ -330,6 +330,7 @@ impl Checker {
                 decl.span,
                 &format!("Function '{}'", name),
             )?;
+            Self::widen_element_reference_returns(&mut all_return_infos, &decl.body, Some(&declared_ret));
             if !all_return_infos.is_empty() {
                 for return_info in &all_return_infos {
                     self.require_compatible_return_hint(
@@ -349,8 +350,11 @@ impl Checker {
             } else {
                 declared_ret
             };
-        } else if let Some(inferred) = Self::fold_inferred_returns(&all_return_infos) {
-            return_type = inferred;
+        } else {
+            Self::widen_element_reference_returns(&mut all_return_infos, &decl.body, None);
+            if let Some(inferred) = Self::fold_inferred_returns(&all_return_infos) {
+                return_type = inferred;
+            }
         }
 
         let sig = FunctionSig {

@@ -38,6 +38,13 @@ fn dynamic_destructor_contexts() -> &'static Mutex<HashMap<u64, usize>> {
     DYNAMIC_DESTRUCTOR_CONTEXTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Forgets every object identity of a finished web request; its heap is about to be reused.
+pub(crate) fn reset_dynamic_object_contexts() {
+    if let Ok(mut contexts) = dynamic_destructor_contexts().lock() {
+        contexts.clear();
+    }
+}
+
 /// Reports whether a raw object identity belongs to a live eval-declared class.
 /// Native property helpers use this only after ordinary declared-property dispatch misses.
 #[cfg(not(test))]
@@ -100,7 +107,6 @@ pub(crate) fn unregister_dynamic_objects_for_context(context: *mut ElephcEvalCon
 }
 
 /// Looks up the eval context that owns one dynamic object identity.
-#[cfg(not(test))]
 pub(crate) fn dynamic_object_owner_context(identity: u64) -> Option<*mut ElephcEvalContext> {
     let contexts = dynamic_destructor_contexts().lock().ok()?;
     let context = *contexts.get(&identity)?;

@@ -86,8 +86,8 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 32], rcx");                       // recursion depth
     emitter.instruction("cmp rsi, rdx");                                        // require a type byte before dispatch
     emitter.instruction("jae __rt_unser_validate_at_fail_x");                   // truncated input has no value here
-    emitter.instruction("cmp rcx, 512");                                        // enforce parser recursion ceiling
-    emitter.instruction("jae __rt_unser_validate_at_fail_x");                   // nesting past the 512 ceiling
+    crate::codegen_support::abi::emit_cmp_reg_to_symbol(emitter, "rcx", "_unser_depth_limit"); // enforce parser recursion ceiling
+    emitter.instruction("jae __rt_unser_validate_at_fail_x");                   // nesting past the ceiling
     emitter.instruction("movzx r8d, BYTE PTR [rdi + rsi]");                     // bounded type byte
     emitter.instruction("cmp r8d, 78");                                         // null marker (N)?
     emitter.instruction("je __rt_unser_validate_null_x");                       // validate the N; envelope
@@ -108,7 +108,7 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("cmp r8d, 114");                                        // back-reference marker (r)?
     emitter.instruction("je __rt_unser_validate_ref_x");                        // validate the back-reference index
     emitter.instruction("cmp r8d, 82");                                         // by-reference marker (R)?
-    emitter.instruction("je __rt_unser_validate_ref_x");                        // r and R share one index grammar
+    emitter.instruction("je __rt_unser_validate_value_ref_x");                  // r and R share one index grammar
     emitter.instruction("mov rdx, rsi");                                        // unknown type markers report the value start
     emitter.instruction("jmp __rt_unser_validate_at_fail_x");                   // unknown type marker
 
@@ -395,6 +395,10 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("add rdx, 1");                                          // position after complete container
     emitter.instruction("jmp __rt_unser_validate_at_ok_x");                     // container fully bounded
 
+    emitter.label("__rt_unser_validate_value_ref_x");
+    emitter.instruction("mov r8d, 1");                                          // R: can name a scalar
+    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r8", "_unser_keeps_values", 0); // so the decoder keeps every value readable
+    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r8", "_unser_ref_is_php", 0);
     emitter.label("__rt_unser_validate_ref_x");
     emitter.instruction("lea r8, [rsi + 1]");                                   // colon after r/R
     emitter.instruction("cmp r8, rdx");                                         // is the colon in bounds?
@@ -408,6 +412,25 @@ pub(super) fn emit(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_unser_validate_at_fail_x");                    // malformed index field
     emitter.instruction("test rsi, rsi");                                       // reference indices are one-based
     emitter.instruction("jz __rt_unser_validate_at_fail_x");                    // index zero targets no value
+    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r8", "_unser_ref_is_php", 0);
+    emitter.instruction("test r8, r8");                                         // lowercase r shares no reference
+    emitter.instruction("jz __rt_unser_validate_ref_marked_x");                 // nothing to mark
+    crate::codegen_support::abi::emit_store_zero_to_symbol(emitter, "_unser_ref_is_php", 0);
+    emitter.instruction("lea r8, [rsi - 1]");                                   // zero-based registry slot
+    emitter.instruction("cmp r8, QWORD PTR [rip + _unser_cap]");                // is the target inside the registry?
+    emitter.instruction("jae __rt_unser_validate_ref_marked_x");                // no slot to mark
+    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r9", "_unser_count", 0);
+    emitter.instruction("cmp r8, r9");                                          // has that value already been decoded?
+    emitter.instruction("jl __rt_unser_validate_ref_marked_x");                 // never overwrite a live slot
+    crate::codegen_support::abi::emit_symbol_address(emitter, "r9", "_unser_values_ptr");
+    emitter.instruction("mov r9, QWORD PTR [r9]");                              // current values buffer
+    emitter.instruction("mov QWORD PTR [r9 + r8 * 8], 1");                      // mark a future R: target
+    emitter.instruction("add r8, 1");                                           // slots used by marks
+    crate::codegen_support::abi::emit_load_symbol_to_reg(emitter, "r9", "_unser_max_target", 0);
+    emitter.instruction("cmp r8, r9");                                          // is this the furthest mark?
+    emitter.instruction("jle __rt_unser_validate_ref_marked_x");                // keep the larger bound
+    crate::codegen_support::abi::emit_store_reg_to_symbol(emitter, "r8", "_unser_max_target", 0);
+    emitter.label("__rt_unser_validate_ref_marked_x");
     emitter.instruction("add rdx, 1");                                          // skip semicolon
 
     emitter.label("__rt_unser_validate_at_ok_x");

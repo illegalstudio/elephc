@@ -287,7 +287,9 @@ pub(super) fn emit_module(
         let sg_type = crate::superglobals::superglobal_type();
         let sg_size = sg_type.codegen_repr().stack_size().max(8);
         for name in crate::superglobals::SUPERGLOBALS {
-            data.add_comm(crate::names::ir_global_symbol(name), sg_size);
+            // A boxed one also keeps the word that marks a published reference.
+            let size = if crate::superglobals::is_boxed_superglobal(name) { 16 } else { sg_size };
+            data.add_comm(crate::names::ir_global_symbol(name), size);
         }
     }
     // A folded candidate keeps its EIR function — so a caller still resolves its parameter types

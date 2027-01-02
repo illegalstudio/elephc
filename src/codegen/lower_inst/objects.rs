@@ -144,7 +144,7 @@ struct DynamicNewCandidate {
     property_count: usize,
     allow_dynamic_properties: bool,
     uninitialized_marker_offsets: Vec<usize>,
-    owned_reference_property_offsets: Vec<(usize, PhpType, bool)>,
+    owned_reference_property_offsets: Vec<OwnedReferenceProperty>,
     property_initialization: PropertyInitialization,
     constructor_impl: Option<ConstructorCallTarget>,
 }
@@ -220,6 +220,7 @@ mod instanceof_helpers;
 pub(in crate::codegen::lower_inst) use instanceof_helpers::{classify_named_target, emit_match_call};
 mod mixed_property_type_guard;
 pub(super) use mixed_property_type_guard::lower_reference_property_coercion;
+pub(super) use mixed_property_type_guard::emit_static_property_type_guard;
 mod extern_fields;
 pub(super) use mixed_property_type_guard::emit_string_into_int_diagnostics;
 
@@ -298,6 +299,7 @@ pub(super) use instanceof_entry::{
 };
 pub(super) use known_property_reads::{
     lower_bind_property_ref_cell, lower_load_prop_ref_cell, lower_load_prop_ref_cell_checked,
+    lower_load_prop_ref_cell_or_null,
     lower_prop_get, lower_prop_initialized,
 };
 pub(super) use property_fetch_for_write::lower_prop_get_for_write;

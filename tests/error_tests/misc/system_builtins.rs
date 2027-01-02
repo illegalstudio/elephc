@@ -456,6 +456,22 @@ fn test_error_header_wrong_args() {
     expect_error("<?php header();", "header() takes 1 to 3 arguments");
 }
 
+/// Verifies `header_remove()` takes at most one name, and that name converts to a string.
+#[test]
+fn test_error_header_remove_wrong_args() {
+    expect_error(
+        "<?php header_remove('X-A', 'X-B');",
+        "header_remove() takes at most 1 argument",
+    );
+    expect_error("<?php header_remove(['X-A']);", "header_remove");
+}
+
+/// Verifies `headers_list()` takes no argument.
+#[test]
+fn test_error_headers_list_wrong_args() {
+    expect_error("<?php headers_list(1);", "headers_list() takes no arguments");
+}
+
 /// Verifies `http_response_code()` rejects more than one optional status code.
 #[test]
 fn test_error_http_response_code_wrong_args() {

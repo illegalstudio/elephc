@@ -337,24 +337,19 @@ fn lower_array_reference_assignment(
     let storage = array_set_op(array_value.ir_type);
     // A hash entry's tag-11 cell must own a boxed Mixed payload. A source local that is not
     // bound yet can be promoted directly to that layout; one already sharing a boxed-Mixed
-    // cell can reuse it. A concrete reference cell (a typed by-ref parameter, an interior
-    // element alias) keeps the established two-step lowering instead of changing a payload
-    // layout every other alias of that cell still reads with its concrete type.
+    // cell, or a global symbol, can reuse it. A concrete reference cell (a typed by-ref
+    // parameter, an interior element alias) keeps the established two-step lowering instead of
+    // changing a payload layout every other alias of that cell still reads with its concrete type.
     let bindable_source = !ctx.is_borrowed_element_ref_local(source_name)
-        && ctx.local_can_own_reference_cell(source_name)
+        && (ctx.local_uses_global_storage(source_name)
+            || ctx.local_can_own_reference_cell(source_name))
         && (!ctx.is_ref_bound_local(source_name)
             || ctx.local_type(source_name).codegen_repr() == PhpType::Mixed);
     if matches!(storage, Op::HashSet | Op::ArraySet) && bindable_source {
-        lower_concrete_array_reference_bind(
-            ctx,
-            array,
-            array_value,
-            index,
-            source_name,
-            span,
-            auto_viv,
-        );
-        return;
+        if let Some(cell) = ctx.element_reference_cell(source_name, Some(span)) {
+            lower_concrete_array_reference_bind(ctx, array, array_value, index, cell, span, auto_viv);
+            return;
+        }
     }
     // A boxed PHP array stores references through the nested persistent-cell ABI, and an
     // interior element alias owns no cell this frame may hand out. Keep the established
@@ -381,7 +376,7 @@ fn lower_array_reference_assignment(
     ctx.bind_owned_local_ref_cell_ptr(source_name, cell, element_ty, Some(span));
 }
 
-/// Rebinds one concrete hash entry to the source local's managed reference cell.
+/// Rebinds one concrete hash entry to the source's reference cell.
 ///
 /// The hash is widened to Mixed values first, because a reference entry carries runtime tag
 /// 11 instead of a concrete payload. A packed array is converted to a hash of Mixed values;
@@ -391,22 +386,10 @@ fn lower_concrete_array_reference_bind(
     array: &str,
     array_value: LoweredValue,
     index: &Expr,
-    source_name: &str,
+    cell: LoweredValue,
     span: Span,
     auto_viv: Option<PhpType>,
 ) {
-    ctx.promote_local_mixed_ref_cell(source_name, Some(span));
-    let Some(owner_slot) = ctx.ref_cell_owner_slot(source_name) else {
-        return;
-    };
-    let cell = ctx.emit_value(
-        Op::LoadLocalRefCellPtr,
-        Vec::new(),
-        Some(Immediate::LocalSlot(owner_slot)),
-        PhpType::Pointer(None),
-        Op::LoadLocalRefCellPtr.default_effects(),
-        Some(span),
-    );
     let (index_value, (), index_pins) = lower_write_key_then(ctx, index, |_| ());
     // The key expression may have bound the destination. Publish the fresh container only
     // after the key ran, and re-read the slot when the key could have replaced it.

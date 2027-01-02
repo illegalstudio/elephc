@@ -40,6 +40,16 @@ pub(super) fn publish_diagnostic_site(ctx: &mut FunctionContext<'_>, inst: &Inst
     backtrace::publish_diagnostic_site(ctx, inst)
 }
 
+/// Saves the published site around an implicit `__toString()` call.
+pub(super) fn push_output_site(ctx: &mut FunctionContext<'_>) -> bool {
+    backtrace::push_output_site(ctx)
+}
+
+/// Restores the site saved by `push_output_site()`.
+pub(super) fn pop_output_site(ctx: &mut FunctionContext<'_>, pushed: bool) {
+    backtrace::pop_output_site(ctx, pushed)
+}
+
 /// Publishes the deferred call site on the warning branch of a cached runtime dispatch.
 pub(super) fn prepare_deferred_call_site(
     ctx: &mut FunctionContext<'_>,
@@ -94,6 +104,11 @@ pub(super) fn lower_core_builtin(
         CoreBuiltinOp::AssertCallbackRefuse => assert_callback::lower_assert_callback_refuse(ctx, inst)?,
         CoreBuiltinOp::AssertCallbackSettle => assert_callback::lower_assert_callback_settle(ctx),
         CoreBuiltinOp::EchoIfFlagSet => output::lower_echo_if_flag_set(ctx, inst)?,
+        CoreBuiltinOp::HeadersSent => output::lower_headers_sent(ctx),
+        CoreBuiltinOp::OutputStartFile => output::lower_output_start_file(ctx),
+        CoreBuiltinOp::OutputStartLine => output::lower_output_start_line(ctx),
+        CoreBuiltinOp::DeflateSync => super::builtins::strings::lower_deflate_sync(ctx, inst)?,
+        CoreBuiltinOp::ObCompressionStarted => output::lower_ob_compression_started(ctx),
         CoreBuiltinOp::DiagnosticCallerLine => backtrace::lower_diagnostic_caller_line(ctx),
         CoreBuiltinOp::DiagnosticCallerFile => backtrace::lower_diagnostic_caller_file(ctx),
         CoreBuiltinOp::DeprecatedOnceBegin => handlers::lower_deprecated_once_begin(ctx, inst)?,

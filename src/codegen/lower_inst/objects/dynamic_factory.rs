@@ -223,7 +223,7 @@ pub(super) fn dynamic_new_candidate(
         property_count: class_info.properties.len(),
         allow_dynamic_properties: class_name == "stdClass" || class_info.has_property_hash_storage(),
         uninitialized_marker_offsets: uninitialized_property_marker_offsets(class_info),
-        owned_reference_property_offsets: owned_reference_property_offsets(class_info),
+        owned_reference_property_offsets: owned_reference_property_offsets(ctx.module, class_info),
         property_initialization,
         constructor_impl,
     }))
@@ -264,7 +264,7 @@ pub(super) fn dynamic_new_without_constructor_candidate(
         property_count: class_info.properties.len(),
         allow_dynamic_properties: class_name == "stdClass" || class_info.has_property_hash_storage(),
         uninitialized_marker_offsets: uninitialized_property_marker_offsets(class_info),
-        owned_reference_property_offsets: owned_reference_property_offsets(class_info),
+        owned_reference_property_offsets: owned_reference_property_offsets(ctx.module, class_info),
         property_initialization,
         constructor_impl: None,
     }))
