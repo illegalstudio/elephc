@@ -1616,7 +1616,8 @@ fn directory_construct_body(directory: Expr, flags: Expr, filter_dots: bool, ent
 
 /// Builds statements that populate the directory entry snapshot, in the directory's own order as
 /// php's iterators read it. A directory that cannot be read leaves the snapshot empty, without the
-/// warnings of `scandir()`.
+/// warnings of `scandir()`: the test before the call spares a warning handler the usual cases, and
+/// the call is suppressed for the others, such as a process out of file descriptors.
 fn directory_rebuild_entries_body(directory: Expr, flags: Expr, filter_dots: bool) -> Vec<Stmt> {
     let push = property_array_push_stmt(this_expr(), "entries", var_expr("entry"));
     let body = if filter_dots {
@@ -1636,6 +1637,7 @@ fn directory_rebuild_entries_body(directory: Expr, flags: Expr, filter_dots: boo
         "scandir",
         vec![string_copy_expr(directory.clone()), int_expr(SCANDIR_SORT_NONE)],
     );
+    let entries = expr(ExprKind::ErrorSuppress(Box::new(entries)));
     vec![
         property_assign_stmt(this_expr(), "entries", empty_array_expr()),
         if_stmt(

@@ -69,14 +69,16 @@ pub(crate) fn lower_tempnam(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
 }
 
 /// Lowers `scandir(directory, sorting_order = SCANDIR_SORT_ASCENDING, context = null)` to
-/// `__rt_scandir`, refusing a bad context and an empty path first, in php's order.
+/// `__rt_scandir`. The refusals come first, in php's order: a context that is no resource, an
+/// empty path, a resource that is no stream context.
 pub(crate) fn lower_scandir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     ensure_arg_count_between(inst, "scandir", 1, 3)?;
     let path = expect_operand(inst, 0)?;
     crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
-    if let Some(context) = inst.operands.get(2).copied() {
-        let param = directory_object::ContextParam { function: "scandir", position: 3 };
-        directory_object::check_runtime_context(ctx, context, &param)?;
+    let context = inst.operands.get(2).copied();
+    let param = directory_object::ContextParam { function: "scandir", position: 3 };
+    if let Some(context) = context {
+        directory_object::check_runtime_context(ctx, context, &param, directory_object::ContextCheck::Type)?;
     }
     let result = abi::int_result_reg(ctx.emitter);
     match inst.operands.get(1).copied() {
@@ -89,9 +91,8 @@ pub(crate) fn lower_scandir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     }
     abi::emit_push_reg(ctx.emitter, result);
     load_string_to_result(ctx, path, "scandir")?;
-    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0));
     let named = ctx.next_label("scandir_path_given");
-    let (_, length) = abi::string_result_regs(ctx.emitter);
+    let (pointer, length) = abi::string_result_regs(ctx.emitter);
     match ctx.emitter.target.arch {
         Arch::AArch64 => ctx.emitter.instruction(&format!("cbnz {length}, {named}")), // a path was given
         Arch::X86_64 => {
@@ -104,6 +105,12 @@ pub(crate) fn lower_scandir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
         "scandir(): Argument #1 ($directory) must not be empty",
     );
     ctx.emitter.label(&named);
+    if let Some(context) = context {
+        abi::emit_push_reg_pair(ctx.emitter, pointer, length);
+        directory_object::check_runtime_context(ctx, context, &param, directory_object::ContextCheck::Kind)?;
+        abi::emit_pop_reg_pair(ctx.emitter, pointer, length);
+    }
+    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0));
     abi::emit_call_label(ctx.emitter, "__rt_scandir");
     store_if_result(ctx, inst)
 }

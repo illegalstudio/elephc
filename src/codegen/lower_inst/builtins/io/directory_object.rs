@@ -46,6 +46,20 @@ impl ContextParam {
     }
 }
 
+/// Which of the two refusals of a `$context` a check raises.
+///
+/// php-src refuses a value that is no resource while it parses the arguments. A resource of
+/// another kind raises its `TypeError` inside the function, after its own checks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ContextCheck {
+    /// Both.
+    Whole,
+    /// Only the refusal of a value that is no resource.
+    Type,
+    /// Only the refusal of a resource that is no stream context.
+    Kind,
+}
+
 // The temporary stack area the arguments bind into, in bytes from its base.
 const ARG_TEXT: usize = 0;
 const ARG_TEXT_LEN: usize = 8;
@@ -100,7 +114,7 @@ pub(crate) fn lower_dir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
     ctx.emitter.label(&clean);
     if inst.operands.len() == 2 {
         let param = ContextParam { function: "dir", position: 2 };
-        check_runtime_context(ctx, expect_operand(inst, 1)?, &param)?;
+        check_runtime_context(ctx, expect_operand(inst, 1)?, &param, ContextCheck::Whole)?;
     }
     abi::emit_load_temporary_stack_slot(ctx.emitter, pointer, ARG_TEXT);
     abi::emit_load_temporary_stack_slot(ctx.emitter, length, ARG_TEXT_LEN);
@@ -122,16 +136,20 @@ pub(crate) fn lower_dir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
 /// live `?ptr` boxes as its integer address). The checker also lets a nullable type through for
 /// its null, and `?int` stays unboxed as a tagged scalar, whose null binds and whose integer is
 /// refused. A context of any other static type was refused by the checker, so it needs no code
-/// here.
+/// here. `check` selects the refusals to raise.
 pub(super) fn check_runtime_context(
     ctx: &mut FunctionContext<'_>,
     context: crate::ir::ValueId,
     param: &ContextParam,
+    check: ContextCheck,
 ) -> Result<()> {
     let raw = ctx.raw_value_php_type(context)?;
     // -- an unboxed resource (`STDIN`, `stream_context_create()`) carries its payload as an
     // integer, so it is recognized by its PHP type before `codegen_repr()` turns it into `int` --
     if matches!(raw, PhpType::Resource(_)) {
+        if check == ContextCheck::Type {
+            return Ok(());
+        }
         let accepted = ctx.next_label("context_accepted");
         ctx.load_value_to_result(context)?;
         let payload = abi::int_result_reg(ctx.emitter);
@@ -141,6 +159,7 @@ pub(super) fn check_runtime_context(
     }
     match raw.codegen_repr() {
         PhpType::Mixed | PhpType::Union(_) => {}
+        PhpType::TaggedScalar if check == ContextCheck::Kind => return Ok(()),
         PhpType::TaggedScalar => {
             let accepted = ctx.next_label("context_accepted");
             ctx.load_value_to_result(context)?;
@@ -170,20 +189,38 @@ pub(super) fn check_runtime_context(
     abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
     let tag = abi::int_result_reg(ctx.emitter);
     crate::codegen::lower_inst::enums::emit_mixed_tag_branch(ctx, tag, 8, &accepted);
-    crate::codegen::lower_inst::enums::emit_mixed_tag_branch(ctx, tag, 9, &resource);
+    if check == ContextCheck::Type {
+        crate::codegen::lower_inst::enums::emit_mixed_tag_branch(ctx, tag, 9, &accepted);
+    } else {
+        crate::codegen::lower_inst::enums::emit_mixed_tag_branch(ctx, tag, 9, &resource);
+    }
+    if check == ContextCheck::Kind {
+        abi::emit_jump(ctx.emitter, &accepted);
+        ctx.emitter.label(&resource);
+        emit_boxed_context_check(ctx, &accepted, param);
+        ctx.emitter.label(&accepted);
+        return Ok(());
+    }
     crate::codegen::lower_inst::scalar_param_guard::emit_rejected_type_name(ctx, context, &null_name)?;
     crate::codegen::lower_inst::scalar_param_guard::emit_throw_with_name(
         ctx, &param.refusal(), " given", &[], false,
     )?;
-    // -- a resource binds only when its low payload word is a stream context's --
-    ctx.emitter.label(&resource);
+    if check == ContextCheck::Whole {
+        ctx.emitter.label(&resource);
+        emit_boxed_context_check(ctx, &accepted, param);
+    }
+    ctx.emitter.label(&accepted);
+    Ok(())
+}
+
+/// Checks the resource `__rt_mixed_unbox` has just unboxed: it binds only when its low payload
+/// word is a stream context's.
+fn emit_boxed_context_check(ctx: &mut FunctionContext<'_>, accepted: &str, param: &ContextParam) {
     let payload = match ctx.emitter.target.arch {
         Arch::AArch64 => "x1",
         Arch::X86_64 => "rdi",
     };
-    emit_stream_context_check(ctx, payload, &accepted, param);
-    ctx.emitter.label(&accepted);
-    Ok(())
+    emit_stream_context_check(ctx, payload, accepted, param);
 }
 
 /// Branches to `accepted` when `payload` may be a stream context's resource payload, and

@@ -40,8 +40,8 @@ pub(in crate::interpreter) fn eval_scandir_declared_call(
 
 /// Lists a directory from evaluated arguments: `$directory`, `$sorting_order` and `$context`.
 ///
-/// The checks run in php-src's order: the type of `$context`, then the empty path. A directory
-/// that does not open answers `false` after php's two warnings.
+/// The checks run in php-src's order: a `$context` that is no resource, the empty path, then a
+/// resource that is no stream context. A directory that does not open answers `false` after php's two warnings.
 pub(in crate::interpreter) fn eval_scandir_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
     context: &mut ElephcEvalContext,
@@ -58,14 +58,19 @@ pub(in crate::interpreter) fn eval_scandir_declared_values_result(
         Some(order) => eval_int_value(order, values)?,
         None => SORT_ASCENDING,
     };
-    if let Some(stream_context) = stream_context {
-        if let Some(refusal) = eval_scandir_context_refusal(stream_context, context, values)? {
-            return eval_throw_type_error(&refusal, context, values);
-        }
+    let refusal = match stream_context {
+        Some(stream_context) => eval_scandir_context_refusal(stream_context, context, values)?,
+        None => None,
+    };
+    if let Some(ContextRefusal::Type(message)) = &refusal {
+        return eval_throw_type_error(message, context, values);
     }
     if directory.is_empty() {
         let message = "scandir(): Argument #1 ($directory) must not be empty";
         return eval_throw_builtin_value_error(message, context, values);
+    }
+    if let Some(ContextRefusal::Kind(message)) = &refusal {
+        return eval_throw_type_error(message, context, values);
     }
     let mut names = match eval_scandir_names(&directory, context, values)? {
         Ok(names) => names,
@@ -86,22 +91,29 @@ pub(in crate::interpreter) fn eval_scandir_declared_values_result(
     Ok(result)
 }
 
-/// Returns the message of php's `TypeError` for a `$context` that is not a stream context or
-/// null. A resource compiled code created is in none of this interpreter's tables and is taken
+/// Why a `$context` does not bind, with the message of php's `TypeError`.
+enum ContextRefusal {
+    /// It is neither a resource nor null.
+    Type(String),
+    /// It is a resource of another kind than a stream context.
+    Kind(String),
+}
+
+/// Returns why `value` does not bind to `$context`, or `None` for a stream context or null. A resource compiled code created is in none of this interpreter's tables and is taken
 /// on trust.
 fn eval_scandir_context_refusal(
     value: RuntimeCellHandle,
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
-) -> Result<Option<String>, EvalStatus> {
+) -> Result<Option<ContextRefusal>, EvalStatus> {
     if values.is_null(value)? {
         return Ok(None);
     }
     if values.type_tag(value)? != EVAL_TAG_RESOURCE {
         let given = eval_given_type_name(value, context, values)?;
-        return Ok(Some(format!(
+        return Ok(Some(ContextRefusal::Type(format!(
             "scandir(): Argument #3 ($context) must be of type resource or null, {given} given"
-        )));
+        ))));
     }
     let refused = eval_resource_is_closed(value, context, values)? || {
         let payload = eval_resource_payload(value, values)?;
@@ -109,7 +121,9 @@ fn eval_scandir_context_refusal(
         !resources.has_stream_context(payload)
             && (resources.is_live(payload) || resources.resource_type(payload).is_some())
     };
-    Ok(refused.then(|| "scandir(): supplied resource is not a valid Stream-Context resource".to_string()))
+    Ok(refused.then(|| {
+        ContextRefusal::Kind("scandir(): supplied resource is not a valid Stream-Context resource".to_string())
+    }))
 }
 
 /// Reads the entry names of a directory in its own order, through a user wrapper when one is

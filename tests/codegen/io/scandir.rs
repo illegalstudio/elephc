@@ -44,6 +44,12 @@ show(scandir("sdir/sub", context: stream_context_create()));
 show(array_diff(scandir("sdir/sub"), [".", ".."]));
 refused(function () { scandir(""); });
 refused(function () { scandir("sdir/sub", 0, json_decode("5")); });
+refused(function () { scandir("", 0, json_decode("5")); });
+$file = fopen("sdir/a", "r");
+refused(function () use ($file) { scandir("sdir/sub", 0, $file); });
+refused(function () use ($file) { scandir("", 0, $file); });
+fclose($file);
+refused(function () use ($file) { scandir("sdir/sub", 0, $file); });
 "###;
 
 /// What [`ORDERS`] prints.
@@ -58,7 +64,11 @@ const ORDERS_EXPECTED: &str = ".|..|.h|10|9|C|a|b|sub|é\n\
 .|..\n\
 \n\
 ValueError: scandir(): Argument #1 ($directory) must not be empty\n\
-TypeError: scandir(): Argument #3 ($context) must be of type resource or null, int given\n";
+TypeError: scandir(): Argument #3 ($context) must be of type resource or null, int given\n\
+TypeError: scandir(): Argument #3 ($context) must be of type resource or null, int given\n\
+TypeError: scandir(): supplied resource is not a valid Stream-Context resource\n\
+ValueError: scandir(): Argument #1 ($directory) must not be empty\n\
+TypeError: scandir(): supplied resource is not a valid Stream-Context resource\n";
 
 /// Verifies the orders and the arguments in compiled code.
 #[test]
