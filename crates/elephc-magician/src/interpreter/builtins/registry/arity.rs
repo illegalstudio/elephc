@@ -113,8 +113,6 @@ pub(super) const PHP_ARITY_OVERRIDES: &[(&str, EvalBuiltinArity)] = &[
     ("gmmktime", EvalBuiltinArity::ranged(1, Some(6))),
     ("gzcompress", EvalBuiltinArity::ranged(1, Some(3))),
     ("gzdeflate", EvalBuiltinArity::ranged(1, Some(3))),
-    ("htmlentities", EvalBuiltinArity::ranged(1, Some(4))),
-    ("htmlspecialchars", EvalBuiltinArity::ranged(1, Some(4))),
     ("mkdir", EvalBuiltinArity::ranged(1, Some(4))),
     ("mktime", EvalBuiltinArity::ranged(1, Some(6))),
     ("mt_rand", EvalBuiltinArity::zero_or_exactly(2)),

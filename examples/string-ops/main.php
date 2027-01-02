@@ -204,6 +204,9 @@ echo "mb_strlen bytes: " . mb_strlen("héllo", "8bit") . "\n";
 $legacyName = "\x82\xA0\x82\xA2\x82\xA4";
 echo "mb_strlen Shift-JIS: " . mb_strlen($legacyName, "SJIS") . "\n";
 echo "htmlspecialchars: " . htmlspecialchars("<b>bold</b>") . "\n";
+// Text that is already partly escaped keeps its entities.
+echo "htmlspecialchars(double_encode: false): " . htmlspecialchars("Tom &amp; Jerry <3", double_encode: false) . "\n";
+echo "nl2br: " . nl2br("one<two\r\nthree", use_xhtml: false) . "\n";
 echo "strip_tags: " . strip_tags("<p>Hello <b>World</b></p>") . "\n";
 echo "strip_tags(allow): " . strip_tags("<p>Hello <b>World</b></p>", "<p>") . "\n";
 // Weak calls accept a Stringable allow-list; strict callers require the declared union.

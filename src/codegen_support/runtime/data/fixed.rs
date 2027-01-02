@@ -284,7 +284,10 @@ pub(crate) fn emit_runtime_data_fixed(
     {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii {text:?}\n"));
     }
-    for (symbol, table) in crate::codegen_support::runtime::strings::html_translation_tables() {
+    for (symbol, table) in crate::codegen_support::runtime::strings::html_translation_tables()
+        .into_iter()
+        .chain([crate::codegen_support::runtime::strings::html_entity_alias_table()])
+    {
         out.push_str(&format!(".globl {symbol}\n{symbol}:\n"));
         for row in table.chunks(32) {
             let bytes: Vec<String> = row.iter().map(|byte| byte.to_string()).collect();

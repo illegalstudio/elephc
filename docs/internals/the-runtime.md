@@ -242,9 +242,9 @@ instructions for the target of the emitter it wraps.
   as the string pair or the outputs of `__rt_hash_iter_next`.
 - Labels are local to the routine (`label`, `fresh`) and prefixed with its name.
 
-`unpack`, `http_build_query` and `get_html_translation_table` are written this
-way. The x86_64 output goes through the same stack-alignment audit as every
-other routine (`sysv_call_alignment.rs`).
+`unpack`, `http_build_query`, `get_html_translation_table`, `nl2br` and
+`html_entity_length` are written this way. The x86_64 output goes through the
+same stack-alignment audit as every other routine (`sysv_call_alignment.rs`).
 
 ## String routines
 
@@ -504,7 +504,7 @@ Each routine follows the same pattern — inputs in registers, output in standar
 | `__rt_str_ends_with` | Check suffix match | `x1`/`x2` + `x3`/`x4` | `x0` (0 or 1) |
 | `__rt_chr` | ASCII code → char | `x0` | `x1`/`x2` |
 | `__rt_addslashes` | Escape quotes/backslashes | `x1`/`x2` | `x1`/`x2` |
-| `__rt_nl2br` | Insert `<br />` before newlines | `x1`/`x2` | `x1`/`x2` |
+| `__rt_nl2br` | Insert `<br />` or `<br>` before each `\n`, `\r`, `\r\n` and `\n\r` | `x1`/`x2` + `$use_xhtml` in `x3` | `x1`/`x2` |
 | `__rt_bin2hex` | Binary → hex string | `x1`/`x2` | `x1`/`x2` |
 | `__rt_hex2bin` | Hex → binary | `x1`/`x2` | `x1`/`x2` |
 | `__rt_md5` | MD5 hash | `x1`/`x2` | `x1`/`x2` |
@@ -520,7 +520,8 @@ Each routine follows the same pattern — inputs in registers, output in standar
 | `__rt_urlencode` | URL encode | `x1`/`x2` | `x1`/`x2` |
 | `__rt_urldecode` | URL decode (`+` becomes a space) | `x1`/`x2` | `x1`/`x2` |
 | `__rt_rawurldecode` | URL decode (RFC 3986, `+` stays) through the `__rt_urldecode` loop | `x1`/`x2` | `x1`/`x2` |
-| `__rt_htmlspecialchars` | HTML escape honouring the `ENT_*` quote and document-type flags | `x1`/`x2` + flags in `x3` | `x1`/`x2` |
+| `__rt_htmlspecialchars` | HTML escape honouring the `ENT_*` quote and document-type flags; without `$double_encode` it keeps the entities `__rt_html_entity_length` recognizes | `x1`/`x2` + flags in `x3` + `$double_encode` in `x4` | `x1`/`x2` |
+| `__rt_html_entity_length` | Length of the numeric or named entity that follows an `&`, with its `;`, or 0 | C args: text, length, `ENT_*` flags | `x0` |
 | `__rt_html_entity_decode` | Decode HTML entities | `x1`/`x2` | `x1`/`x2` |
 | `__rt_strip_tags` | Strip HTML and PHP tags, preserving allowed HTML tags while always removing comments and PHP tags. Calls without an allow-list use a text-block/quote-aware tag fast path; declarations, PHP tags, comments and nested angle brackets restart the full state machine. Mode `0` publishes and persists the stripped string; mode `1` (`x5`/`r8`) returns the retained byte count without publishing or persisting it | `x1`/`x2` = subject pointer/length, `x3`/`x4` = allow-list pointer/length, `x5`/`r8` = result mode | `x1`/`x2` = stripped string, or `x0`/`rax` = count |
 | `__rt_strip_tags_count` | Allocation-free one-argument `strlen(strip_tags(...))` scanner: counts retained text, skips ordinary tags with the same quote handling, and tail-calls `__rt_strip_tags` for comments, PHP/ASP tags, declarations and nested angle brackets | `x1`/`x2` = subject pointer/length | `x0`/`rax` = retained byte count |
@@ -2475,6 +2476,7 @@ Additionally, the runtime emits static data tables:
 - `_locale_utf8_name`, `_locale_env_name` — locale selectors used by runtime helpers that need host locale fallback
 - `_elephc_c_locale`, `_elephc_c_locale_name` - the process-wide `"C"` locale handle `__rt_locale_strtod` passes to `strtod_l`, so numeric parsing ignores `LC_NUMERIC`
 - `_strtok_ptr`, `_strtok_len`, `_strtok_pos`, `_strtok_active` - the string and position `strtok()` continues from across calls
+- `_html_entity_aliases_html5` - the HTML 5 entity names `get_html_translation_table()` does not return, as `length, name` records, used by `__rt_html_entity_length`
 - `_hebrev_class`, `_hebrev_mirror` - byte-class and bracket-mirror tables used by `hebrev()`
 - `_preg_mark_key` - the `MARK` key `__rt_preg_capture_mark` appends to a compiled `preg_match()` result
 - `_rt_last_error_type`, `_rt_last_error_message`, `_rt_last_error_message_len`, `_rt_last_error_file`, `_rt_last_error_file_len`, `_rt_last_error_line` - the record behind `error_get_last()`; `_rt_last_error_k_*` hold its array keys and `_rt_last_error_unknown` the `Unknown` file name

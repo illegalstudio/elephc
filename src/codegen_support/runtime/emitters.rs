@@ -163,6 +163,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
     strings::emit_inet_pton(emitter);
     strings::emit_hex2bin(emitter);
     strings::emit_htmlspecialchars(emitter);
+    strings::emit_html_entity_length(emitter);
     strings::emit_html_entity_decode(emitter);
     strings::emit_strip_tags(emitter);
     strings::emit_strip_tags_count(emitter);

@@ -31,10 +31,10 @@ use super::html_translation_data::{
 use crate::codegen_support::runtime::portable::{Asm, Cond};
 use crate::codegen_support::{abi, emit::Emitter};
 
-const T_HTML401: &str = "_html_entities_html401";
-const T_HTML5: &str = "_html_entities_html5";
-const T_SPECIAL_HTML401: &str = "_html_special_html401";
-const T_SPECIAL_APOS: &str = "_html_special_apos";
+pub(super) const T_HTML401: &str = "_html_entities_html401";
+pub(super) const T_HTML5: &str = "_html_entities_html5";
+pub(super) const T_SPECIAL_HTML401: &str = "_html_special_html401";
+pub(super) const T_SPECIAL_APOS: &str = "_html_special_apos";
 const T_CHARSET_NAMES: &str = "_html_charset_names";
 const T_CHARSET_MAPS: &str = "_html_charset_maps";
 const W_CHARSET: (&str, &str) = ("_html_w_charset", "Warning: get_html_translation_table(): Charset \"");

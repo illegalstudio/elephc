@@ -18,8 +18,8 @@ const HTML_ESCAPE_DEFAULT_FLAGS: i64 = 3 | 8;
 ///
 /// The `flags` argument (operand 1) reaches `__rt_htmlspecialchars` in the third argument
 /// register: its quote bits choose which quotes are escaped, and its doctype bits choose
-/// `&apos;` over `&#039;` (#645). Omitted, it is PHP's default. `encoding` and `double_encode`
-/// are accepted but not applied.
+/// `&apos;` over `&#039;` (#645). Omitted, it is PHP's default. `double_encode` (operand 3)
+/// follows it as a 0/1 word and is true when omitted. `encoding` is accepted but not applied.
 pub(crate) fn lower_html_escape(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
@@ -34,15 +34,50 @@ pub(crate) fn lower_html_escape(
         abi::emit_load_int_immediate(ctx.emitter, result_reg, HTML_ESCAPE_DEFAULT_FLAGS);
     }
     abi::emit_push_reg(ctx.emitter, result_reg);
+    push_flag_on_by_default(ctx, inst, 3, name)?;
     let ptr_reg = string_ptr_reg(ctx);
     let len_reg = string_len_reg(ctx);
     load_string_arg_to_regs(ctx, inst, 0, name, ptr_reg, len_reg)?;
-    let flags_reg = match ctx.emitter.target.arch {
+    let (flags_reg, double_encode_reg) = match ctx.emitter.target.arch {
+        Arch::AArch64 => ("x3", "x4"),
+        Arch::X86_64 => ("rdi", "rsi"),
+    };
+    abi::emit_pop_reg(ctx.emitter, double_encode_reg);
+    abi::emit_pop_reg(ctx.emitter, flags_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_htmlspecialchars");
+    store_if_result(ctx, inst)
+}
+
+/// Pushes the boolean operand at `index` as a 0/1 word, or 1 when the call omits it.
+fn push_flag_on_by_default(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    index: usize,
+    name: &str,
+) -> Result<()> {
+    let result_reg = abi::int_result_reg(ctx.emitter);
+    if inst.operands.len() > index {
+        materialize_truthy_flag(ctx, inst, index, name)?;
+    } else {
+        abi::emit_load_int_immediate(ctx.emitter, result_reg, 1);
+    }
+    abi::emit_push_reg(ctx.emitter, result_reg);
+    Ok(())
+}
+
+/// Lowers `nl2br()`; `$use_xhtml` (operand 1) is true when omitted and reaches `__rt_nl2br` in
+/// the register after the subject's pair.
+pub(crate) fn lower_nl2br(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    push_flag_on_by_default(ctx, inst, 1, "nl2br")?;
+    let ptr_reg = string_ptr_reg(ctx);
+    let len_reg = string_len_reg(ctx);
+    load_string_arg_to_regs(ctx, inst, 0, "nl2br", ptr_reg, len_reg)?;
+    let xhtml_reg = match ctx.emitter.target.arch {
         Arch::AArch64 => "x3",
         Arch::X86_64 => "rdi",
     };
-    abi::emit_pop_reg(ctx.emitter, flags_reg);
-    abi::emit_call_label(ctx.emitter, "__rt_htmlspecialchars");
+    abi::emit_pop_reg(ctx.emitter, xhtml_reg);
+    abi::emit_call_label(ctx.emitter, "__rt_nl2br");
     store_if_result(ctx, inst)
 }
 

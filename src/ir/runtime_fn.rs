@@ -719,6 +719,8 @@ pub enum RuntimeFnId {
     HtmlEntityDecode,
     Htmlentities,
     Htmlspecialchars,
+    /// `nl2br()`: a break tag before each line end, XHTML's unless `$use_xhtml` is false.
+    Nl2br,
     Implode,
     /// Alias of implode with its own PHP diagnostic name.
     Join,
@@ -2060,6 +2062,7 @@ impl RuntimeFnId {
             RuntimeFnId::HtmlEntityDecode |
             RuntimeFnId::Htmlentities |
             RuntimeFnId::Htmlspecialchars |
+            RuntimeFnId::Nl2br |
             RuntimeFnId::HtmlspecialcharsDecode |
             RuntimeFnId::Hexdec |
             RuntimeFnId::Hypot |
@@ -4425,6 +4428,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::HtmlEntityDecode
                 | RuntimeFnId::Htmlentities
                 | RuntimeFnId::Htmlspecialchars
+                | RuntimeFnId::Nl2br
                 | RuntimeFnId::HtmlspecialcharsDecode
                 // Both network conversions build a fresh boxed string or false; the packed
                 // address or textual address is only read. The default MayAlias bucket kept
@@ -5024,6 +5028,7 @@ impl RuntimeFnId {
             RuntimeFnId::HtmlEntityDecode => "html_entity_decode",
             RuntimeFnId::Htmlentities => "htmlentities",
             RuntimeFnId::Htmlspecialchars => "htmlspecialchars",
+            RuntimeFnId::Nl2br => "nl2br",
             RuntimeFnId::Implode => "implode",
             RuntimeFnId::Join => "join",
             RuntimeFnId::InetNtop => "inet_ntop",
