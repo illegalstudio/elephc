@@ -198,3 +198,61 @@ var_dump(preg_match('/^\w$/', "\xE9"), preg_match("/^\xC9$/i", "\xE9"), preg_mat
     );
     assert_eq!(out, "int(0)\nint(0)\nint(1)\n");
 }
+
+/// Under `declare(strict_types=1)` a builtin's plain `string` parameter refuses an `int`,
+/// `float` or `bool` argument with PHP's `TypeError` — for a literal, a function result, a
+/// union-typed local and a run-time callable name alike (#3250). Coercive mode keeps coercing.
+#[test]
+fn test_strict_types_builtin_string_parameter_refuses_scalar_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function i(): int { return 5; }
+$v = $argc > 5 ? "x" : 5;
+foreach ([
+    'md5(5)' => fn() => md5(5),
+    'strtoupper(1.5)' => fn() => strtoupper(1.5),
+    'escapeshellarg(true)' => fn() => escapeshellarg(true),
+    'md5(i())' => fn() => md5(i()),
+    'md5($v)' => fn() => md5($v),
+] as $label => $call) {
+    try { echo $label, ": ", $call(), "\n"; } catch (\TypeError $e) { echo "TypeError: ", $e->getMessage(), "\n"; }
+}
+$f = $argc > 5 ? 'strlen' : 'escapeshellarg';
+try { var_dump($f(123)); } catch (\TypeError $e) { echo "runtime name: TypeError: ", $e->getMessage(), "\n"; }
+"#,
+    );
+    assert_eq!(
+        out,
+        "md5(5): TypeError: md5(): Argument #1 ($string) must be of type string, int given\n\
+         strtoupper(1.5): TypeError: strtoupper(): Argument #1 ($string) must be of type string, float given\n\
+         escapeshellarg(true): TypeError: escapeshellarg(): Argument #1 ($arg) must be of type string, true given\n\
+         md5(i()): TypeError: md5(): Argument #1 ($string) must be of type string, int given\n\
+         md5($v): TypeError: md5(): Argument #1 ($string) must be of type string, int given\n\
+         runtime name: TypeError: escapeshellarg(): Argument #1 ($arg) must be of type string, int given\n"
+    );
+}
+
+/// The same calls in coercive mode keep PHP's weak conversions, including through a run-time
+/// callable name (#3250 leaves coercive mode untouched).
+#[test]
+fn test_coercive_mode_keeps_coercing_builtin_string_arguments() {
+    let out = compile_and_run(
+        r#"<?php
+function i(): int { return 5; }
+$v = $argc > 5 ? "x" : 5;
+var_dump(md5(5), strtoupper(1.5), escapeshellarg(true), md5(i()), md5($v));
+$f = $argc > 5 ? 'strlen' : 'escapeshellarg';
+var_dump($f(123));
+"#,
+    );
+    assert_eq!(
+        out,
+        "string(32) \"e4da3b7fbbce2345d7772b0674a318d5\"\n\
+         string(3) \"1.5\"\n\
+         string(3) \"'1'\"\n\
+         string(32) \"e4da3b7fbbce2345d7772b0674a318d5\"\n\
+         string(32) \"e4da3b7fbbce2345d7772b0674a318d5\"\n\
+         string(5) \"'123'\"\n"
+    );
+}
