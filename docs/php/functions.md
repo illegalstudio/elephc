@@ -463,11 +463,35 @@ function visits() {
 echo visits(), visits(), visits(); // 123
 ```
 
-A static that its function uses as a reference is stored as a boxed `mixed` value. These uses
-are rejected at compile time:
+A static can also be passed to an `int &`, `float &`, `string &` or `bool &` parameter of a
+function, method or constructor:
+
+```php
+<?php
+function increment(int &$n): void { $n++; }
+function hits(): int {
+    static $count = 0;
+    increment($count);
+    return $count;
+}
+echo hits(), hits(), hits(); // 123
+```
+
+The callee then shares a raw value of that type with the static, so the static must keep the type.
+Its initializer must be a literal of the parameter's type, on a declaration outside any branch or
+loop, and every value the function assigns to it must have that type too: PHP would let `$count = "5"`
+change it, elephc rejects the assignment at compile time. An `int` that overflows in `$count++` or
+`+`, `-`, `*` throws `TypeError: Typed local $count expects int`, where PHP stores a `float`.
+
+Any other static that its function uses as a reference is stored as a boxed `mixed` value. These
+uses are rejected at compile time:
 
 - passing it to a by-reference parameter with a raw scalar type such as `int &$x` or `?int &$x`
-  (see [Pass by reference](#pass-by-reference));
+  (see [Pass by reference](#pass-by-reference)). That includes a static that the same function
+  also aliases (`$r = &$n`), captures by reference, unsets, binds with `foreach` or `list()`, or
+  passes to an untyped or `mixed` by-reference parameter, a call through a closure or another
+  callable value, and a method whose name another class declares with that parameter by value
+  when the function also assigns to the static;
 - rebinding its name to raw typed storage (`$n = &$object->typedProperty`, or to a typed
   by-reference parameter); use another name for that reference;
 - binding a `global` name to it (`global $w; $w = &$n;`).

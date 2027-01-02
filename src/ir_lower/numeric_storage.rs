@@ -127,8 +127,9 @@ pub(crate) fn lower_body(
     ctx.referenced_static_locals =
         crate::types::static_local_references::referenced_static_locals(
             crate::types::static_local_references::KnownCallees {
-                function_ref_params: &|name| {
-                    ctx.functions.get(name).map(|sig| sig.ref_params.as_slice())
+                function_params: &|name| {
+                    ctx.functions.get(name)
+                        .map(crate::types::static_local_references::CalleeParams::of_signature)
                 },
                 classes: ctx.classes,
             },

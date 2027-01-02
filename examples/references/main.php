@@ -143,3 +143,16 @@ function nextTicket(): int
     return $counter;
 }
 echo nextTicket(), ", ", nextTicket(), "\n"; // 101, 102
+
+// --- A typed by-reference parameter writes a static directly ---
+function addPoints(int &$total, int $points): void
+{
+    $total += $points;
+}
+function score(int $points): int
+{
+    static $total = 0;
+    addPoints($total, $points);
+    return $total;
+}
+echo score(5), ", ", score(7), "\n"; // 5, 12

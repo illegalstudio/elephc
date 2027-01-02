@@ -11,8 +11,10 @@
 //! - The symbol owns a managed cell (`LocalKind::StaticLocalCell`) and the name is an ordinary
 //!   local bound to that cell, so every reference operation, `unset` included, works on it as on
 //!   any other reference.
-//! - The cell always holds a boxed `Mixed`: a write through any alias, in any call, can change
-//!   the type that a read above it sees on the next call.
+//! - The cell holds a boxed `Mixed`, because a write through any alias, in any call, can change
+//!   the type that a read above it sees on the next call. A static that is only passed to
+//!   parameters of its own scalar type is the exception: its cell holds the raw scalar those
+//!   parameters address, and the checker refuses every store of another type.
 
 use crate::ir::{Immediate, LocalKind, Op};
 use crate::parser::ast::Expr;
@@ -27,7 +29,13 @@ impl LoweringContext<'_, '_> {
     /// A top-level static the program also reads through `global` already lives in the global
     /// symbol, which has its own reference protocol.
     pub(crate) fn static_local_needs_ref_cell(&self, name: &str) -> bool {
-        self.referenced_static_locals.contains(name) && !self.local_uses_global_storage(name)
+        self.referenced_static_locals.contains_key(name) && !self.local_uses_global_storage(name)
+    }
+
+    /// Returns whether the `static` local `name` keeps a boxed value in its reference cell.
+    fn static_local_cell_is_boxed(&self, name: &str) -> bool {
+        self.static_local_needs_ref_cell(name)
+            && self.referenced_static_locals.get(name) == Some(&PhpType::Mixed)
     }
 
     /// Lowers `static $name = init;` for a static whose storage owns a reference cell.
@@ -36,18 +44,30 @@ impl LoweringContext<'_, '_> {
     /// call then binds `$name` to that cell with an owner of its own, so `unset` and `=&` detach
     /// the name while the symbol keeps the cell for the next call.
     pub(crate) fn bind_static_local_ref_cell(&mut self, name: &str, init: &Expr, span: Span) {
+        // The checker held every store to a raw payload only if it recorded one here. The AST
+        // optimizer runs in between and can remove the use that made it choose a boxed cell.
+        let payload = self.declared_scalar_store(name, init.span)
+            .filter(|declared| self.referenced_static_locals.get(name) == Some(declared))
+            .unwrap_or(PhpType::Mixed);
+        self.referenced_static_locals.insert(name.to_string(), payload.clone());
         let slot = crate::ir_lower::stmt::lower_static_initializer_once(self, span, |ctx| {
             let value = crate::ir_lower::expr::lower_expr(ctx, init);
-            let boxed = ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span));
+            // A raw cell's initializer is a literal of the payload type
+            // (`types::static_local_references::scalar_initializer`).
+            let value = if payload == PhpType::Mixed {
+                ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span))
+            } else {
+                crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span))
+            };
             // The storage is not the PHP variable, so it is registered under no local name. `#`
             // cannot appear in one, which keeps the symbol distinct as well.
             let slot = ctx.builder.add_local(
                 Some(format!("{name}#static")),
-                value_ir_type(&PhpType::Mixed),
-                PhpType::Mixed,
+                value_ir_type(&payload),
+                payload.clone(),
                 LocalKind::StaticLocalCell,
             );
-            (slot, boxed)
+            (slot, value)
         });
         let cell = self.emit_value(
             Op::LoadStaticLocalRefCell,
@@ -57,14 +77,18 @@ impl LoweringContext<'_, '_> {
             Op::LoadStaticLocalRefCell.default_effects(),
             Some(span),
         );
-        self.bind_owned_local_ref_cell_ptr(name, cell, PhpType::Mixed, Some(span));
+        self.bind_owned_local_ref_cell_ptr(name, cell, payload.clone(), Some(span));
+        if payload == PhpType::Int {
+            // An overflowing store throws, like one into a declared `int` local.
+            self.integer_local_declarations.insert(name.to_string());
+        }
         self.clear_static_callable_locals();
     }
 
     /// Returns whether `name` has frame storage for boxed cells because of a referenced static:
     /// it is one, or it is currently bound to a boxed cell in a body that has one.
     fn is_boxed_static_alias(&self, name: &str) -> bool {
-        self.static_local_needs_ref_cell(name)
+        self.static_local_cell_is_boxed(name)
             || (!self.referenced_static_locals.is_empty()
                 && self.is_ref_bound_local(name)
                 && self.local_type(name).codegen_repr() == PhpType::Mixed)

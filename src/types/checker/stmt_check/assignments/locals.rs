@@ -307,6 +307,7 @@ fn check_assign_value_type(
         .flatten();
     checker.record_declared_scalar_store(name, value.span, binding.clone());
     if let Some(declared) = binding {
+        checker.require_exact_static_store(name, &declared, &ty, value, span, env)?;
         checker.bind_declared_scalar_local(name, &declared, &ty, value, span, false)?;
         ty = declared;
     }
@@ -2058,7 +2059,13 @@ pub(super) fn check_static_var(
         }
     };
     checker.active_statics.insert(name.to_string());
-    let ty = if checker.referenced_static_locals.contains(name) {
+    let exact_payload = checker.exact_static_payload(name);
+    checker.record_declared_scalar_store(name, init.span, exact_payload.clone());
+    let ty = if let Some(payload) = exact_payload {
+        // The raw cell is a declared local's storage: every store keeps its type.
+        checker.typed_local_names.insert(name.to_string(), payload.clone());
+        payload
+    } else if checker.referenced_static_locals.contains_key(name) {
         referenced_static_type(ty)
     } else if ty == PhpType::Void {
         PhpType::Mixed

@@ -825,8 +825,9 @@ pub(crate) struct Checker {
     pub static_local_names: HashSet<String>,
     /// The `static` locals of the body being checked that it uses as references
     /// (`types::static_local_references`). A write through another name can store any value in
-    /// them for a later call, so `check_static_var` widens their types.
-    pub referenced_static_locals: HashSet<String>,
+    /// them for a later call, so `check_static_var` widens their types to the payload of the
+    /// cell, which is the mapped type: `Mixed`, or a scalar no store may change.
+    pub referenced_static_locals: HashMap<String, PhpType>,
     /// Every parameter name of the current body (empty at top level). The storage-only numeric
     /// re-bind skips these: backtrace frames read a parameter's argument value from the FIRST
     /// slot of that name, so splitting a parameter's binding would report a stale argument.
@@ -1086,7 +1087,7 @@ pub(crate) struct SavedLocalBindingScope {
     boxed_parameters: HashSet<String>,
     typed: HashMap<String, PhpType>,
     mixed_storage: HashSet<String>,
-    referenced_statics: HashSet<String>,
+    referenced_statics: HashMap<String, PhpType>,
     guarded_unions: HashMap<String, GuardedLocalStorage>,
     pending_ref_captures: HashSet<String>,
     contains_eval: bool,

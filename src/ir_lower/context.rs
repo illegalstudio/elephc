@@ -760,7 +760,7 @@ pub(crate) struct LoweringContext<'m, 'f> {
     pub(crate) final_mixed_locals: HashMap<String, HashSet<usize>>,
     /// `static` locals of this body whose storage is a managed reference cell, found by
     /// `static_local_references` before the body is lowered and fixed for every replay of it.
-    pub(crate) referenced_static_locals: HashSet<String>,
+    pub(crate) referenced_static_locals: HashMap<String, PhpType>,
     /// Explicit integer local declarations whose arithmetic writes are integer sinks.
     pub(crate) integer_local_declarations: HashSet<String>,
     /// Names whose conditional declarations prevent a path-independent integer write contract.
@@ -982,7 +982,7 @@ impl<'m, 'f> LoweringContext<'m, 'f> {
             numeric_closure_sites: HashSet::new(),
             numeric_tracked_locals: HashSet::new(),
             final_mixed_locals: HashMap::new(),
-            referenced_static_locals: HashSet::new(),
+            referenced_static_locals: HashMap::new(),
             integer_local_declarations: HashSet::new(),
             conditional_local_declarations: HashSet::new(),
             numeric_proof_sealed: false,

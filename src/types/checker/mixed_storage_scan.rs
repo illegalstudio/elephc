@@ -35,6 +35,7 @@ use crate::parser::ast::{
     InstanceOfTarget, Stmt, StmtKind,
 };
 use crate::span::Span;
+use crate::types::static_local_references::CalleeParams;
 use crate::types::PhpType;
 
 use super::{infer_expr_type_syntactic, is_unset_call, Checker};
@@ -174,9 +175,10 @@ impl Checker {
         self.referenced_static_locals =
             crate::types::static_local_references::referenced_static_locals(
                 crate::types::static_local_references::KnownCallees {
-                    function_ref_params: &|name| {
-                        self.fn_decls.get(name).map(|decl| decl.ref_params.as_slice())
-                            .or_else(|| self.functions.get(name).map(|sig| sig.ref_params.as_slice()))
+                    function_params: &|name| {
+                        self.fn_decls.get(name)
+                            .map(|decl| CalleeParams::declared(&decl.params, &decl.param_types, &decl.ref_params))
+                            .or_else(|| self.functions.get(name).map(CalleeParams::of_signature))
                     },
                     classes: &self.classes,
                 },

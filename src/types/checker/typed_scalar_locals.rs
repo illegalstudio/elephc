@@ -75,6 +75,48 @@ impl Checker {
         (env.get(name)?.codegen_repr() == *declared).then(|| declared.clone())
     }
 
+    /// Returns the scalar payload of the raw reference cell that the `static` `$name` owns, or
+    /// `None` when it is stored inline or boxed (`types::static_local_references`).
+    pub(crate) fn exact_static_payload(&self, name: &str) -> Option<PhpType> {
+        self.referenced_static_locals.get(name).filter(|ty| binds_like_scalar_param(ty)).cloned()
+    }
+
+    /// Refuses a store that would change the type of a `static` with a raw reference cell.
+    ///
+    /// Unlike a declared local, PHP gives such a variable no type: `$s = 5` must leave an `int`,
+    /// which the cell cannot hold, so the store is refused instead of converted. Integer
+    /// arithmetic is accepted and throws if it overflows, as in a declared `int` local.
+    ///
+    /// # Errors
+    /// Returns the refusal, which names the reason and the declaration that lifts it.
+    pub(crate) fn require_exact_static_store(
+        &mut self,
+        name: &str,
+        payload: &PhpType,
+        actual: &PhpType,
+        value: &Expr,
+        span: Span,
+        env: &TypeEnv,
+    ) -> Result<(), CompileError> {
+        if self.exact_static_payload(name).is_none()
+            || actual == payload
+            || (*payload == PhpType::Bool && *actual == PhpType::False)
+            || (*payload == PhpType::Int && self.static_store_is_integer_arithmetic(value, env))
+        {
+            return Ok(());
+        }
+        Err(CompileError::new(
+            span,
+            &format!(
+                "Type error: cannot reassign ${name} from {payload} to {actual}; the static \
+                 ${name} is passed to a by-reference parameter of type `{payload}`, which reads \
+                 and writes a raw `{payload}`, so every value stored in it must have that type. \
+                 Declare the parameter `mixed`, or add an explicit `{}` cast",
+                explicit_cast(payload)
+            ),
+        ))
+    }
+
     /// Checks a store of `value` (of type `actual`) into `$name`, declared `declared`, with the
     /// scalar parameter rule, recording it for the run-time check when the rule needs one.
     ///

@@ -10,6 +10,8 @@
 //!   `unset` or rebinding must detach the name only.
 //! - Each fixture runs with and without the EIR optimizer and must leave the heap clean: the
 //!   static's symbol owns one share of the cell, and every binding of the name another.
+//! - A static passed to a typed scalar parameter has a raw cell. PHP lets such a variable change
+//!   type; a program that would do so must be refused, never converted.
 
 use crate::support::{
     compile_and_run_with_heap_debug, compile_cli_file_with_flags_expect_failure, without_ir_opt,
@@ -91,6 +93,185 @@ sxyxyxy
 7,1|7,1,2
 "#,
     );
+}
+
+/// `int &`, `float &`, `string &` and `bool &` parameters address the static's own storage, next
+/// to ordinary reads and same-type stores of the name.
+#[test]
+fn test_typed_scalar_reference_arguments_write_the_static() {
+    assert_output(
+        r#"function inc(int &$r) { $r += 2; }
+function app(string &$r) { $r .= "x"; }
+function half(float &$r) { $r /= 2; }
+function flip(bool &$r) { $r = !$r; }
+function i() { static $n = 0; inc($n); echo $n, ","; $n++; inc($n); --$n; $n = $n * 2; $n += 1; return $n; }
+echo i(), " ", i(), " ", i(), "\n";
+function s() { static $s = "s"; app($s); $s .= "y"; app($s); $t = $s; $s = "<" . $s; return $t; }
+echo s(), " ", s(), " ", s(), "\n";
+function f() { static $d = 10.0; half($d); echo $d, " "; $d++; $d = $d + 1.5; var_dump($d); }
+f(); f();
+function b() { static $b = false; flip($b); $c = $b; $b = !$b; flip($b); $b = !$b; return $c; }
+var_dump(b(), b(), b());
+function neg() { static $n = -5, $s = ""; inc($n); app($s); return $n . $s; }
+echo neg(), neg(), neg(), "\n";
+function loop() { static $n = 0; for ($i = 0; $i < 3; $i++) { inc($n); $n++; } while ($n % 5 != 0) { $n++; inc($n); } return $n; }
+echo loop(), " ", loop(), " ", loop(), "\n";
+static $top = 1;
+inc($top);
+echo $top, "\n";
+"#,
+        r#"2,9 11,27 29,63
+sxyx <sxyxxyx <<sxyxxyxxyx
+5 float(7.5)
+3.75 float(6.25)
+bool(true)
+bool(true)
+bool(true)
+-3x-1xx1xxx
+15 30 45
+3
+"#,
+    );
+}
+
+/// Methods, static methods and constructors bind the static like functions do. A builtin method
+/// of the same name (`DateTime::add`) that takes the argument by value does not matter.
+#[test]
+fn test_typed_scalar_method_and_constructor_arguments_write_the_static() {
+    assert_output(
+        r#"class C {
+    private int $k = 3;
+    public function add(int &$v, int $by) { $v += $by; }
+    public static function mark(string &$v) { $v .= "y"; }
+    public function run() { static $n = 1, $s = "s"; $this->add($n, $this->k); self::mark($s); return $n . $s; }
+    public static function twice() { static $s = "q"; self::mark($s); static::mark($s); return $s; }
+}
+class K { public function __construct(int &$z) { $z = $z * 3; } }
+echo (new C)->run(), " ", (new C)->run(), " ", C::twice(), " ", C::twice(), "\n";
+function made() { static $n = 1; new K($n); $k = new K($n); return $n; }
+echo made(), " ", made(), "\n";
+$closure = function () { static $n = 0; $c = new C; $c->add($n, 5); return $n; };
+echo $closure(), " ", $closure(), "\n";
+function to(int $by, int &$to) { $to += $by; }
+function named() { static $n = 0; to(to: $n, by: 4); return $n; }
+echo named(), " ", named(), "\n";
+function two(int &$a, int &$b) { $a++; $b += 10; }
+function same() { static $n = 0; two($n, $n); return $n; }
+echo same(), " ", same(), "\n";
+function gen() { static $n = 0; to(2, $n); yield $n; to(3, $n); yield $n; }
+foreach (gen() as $v) { echo $v, " "; }
+foreach (gen() as $v) { echo $v, " "; }
+"#,
+        r#"4sy 7syy qyy qyyyy
+9 81
+5 10
+4 8
+11 22
+2 5 7 10 "#,
+    );
+}
+
+/// A method name that one class declares with `int &` and another takes by value does not hold the
+/// static to `int`: the call may reach either one, and these programs only reach the second. The
+/// same goes for a class that handles the call with `__call`.
+#[test]
+fn test_by_value_method_does_not_constrain_the_static() {
+    assert_output(
+        r#"class ByRef { public function put(int &$v) { $v++; } }
+class ByValue { public function put($v) { echo $v, ","; } }
+function text($o) { static $n = 0; $o->put($n); $n = "x"; }
+text(new ByValue); text(new ByValue);
+function steps($o) { static $n = PHP_INT_MAX; $o->put($n); $n++; }
+steps(new ByValue); steps(new ByValue);
+$used = new ByRef; $z = 1; $used->put($z); echo $z;
+"#,
+        "0,x,9223372036854775807,9.2233720368548E+18,2",
+    );
+    assert_output(
+        r#"class Magic { public function __call($name, $args) { echo $args[0], ","; } }
+class Named { public function set(int &$v) { $v++; } }
+function magic() { static $n = 0; $o = new Magic; $o->set($n); $n = "y"; }
+magic(); magic();
+$used = new Named; $z = 1; $used->set($z); echo $z;
+"#,
+        "0,y,2",
+    );
+}
+
+/// The parameter is the static, not a copy of it: a call the callee makes back sees its writes, a
+/// throw keeps them, and a closure that captured the parameter still writes the static later.
+#[test]
+fn test_typed_scalar_reference_shares_the_static_during_and_after_the_call() {
+    assert_output(
+        r#"function bump(int &$r, int $d) { $r++; if ($d > 0) { f($d - 1); } $r += 10; }
+function f($d) { static $n = 0; bump($n, $d); echo $n, ","; }
+f(2); f(1); echo "\n";
+function fail(string &$s) { $s .= "!"; throw new Exception("e" . $s); }
+function caught() { static $s = "a"; try { fail($s); } catch (Exception $e) { echo $e->getMessage(), " "; } echo $s, "\n"; }
+caught(); caught();
+function escapes() { static $s = "z"; echo $s, ","; fail($s); }
+try { escapes(); } catch (Exception $e) {}
+try { escapes(); } catch (Exception $e) {}
+try { escapes(); } catch (Exception $e) {}
+echo "\n";
+function keep(int &$r) { return function () use (&$r) { $r += 100; return $r; }; }
+function h() { static $n = 1; $c = keep($n); echo $n, ","; $c(); echo $n, " "; return $c; }
+$c = h(); $c(); h();
+"#,
+        r#"13,23,33,45,55,
+ea! a!
+ea!! a!!
+z,z!,z!!,
+1,101 201,301 "#,
+    );
+}
+
+/// Integer arithmetic that overflows cannot be stored in the raw `int` cell PHP would turn into a
+/// `float`, so the store throws instead of keeping a wrapped value.
+#[test]
+fn test_overflow_of_a_typed_reference_static_throws() {
+    assert_output(
+        r#"function inc(int &$r) { $r += 2; }
+function f() { static $n = 9223372036854775804; inc($n); echo $n, "\n"; $n++; $n++; }
+function g() { static $n = 9223372036854775804; inc($n); $n = $n + 5; }
+try { f(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+try { g(); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+"#,
+        "9223372036854775806\nTyped local $n expects int\nTyped local $n expects int\n",
+    );
+}
+
+/// The raw cell holds one scalar type for the whole program run. A store that PHP would let
+/// change it, or another kind of reference to the static, is refused and never converted.
+#[test]
+fn test_statics_that_do_not_keep_the_parameter_type_are_refused() {
+    let boxed = "cannot bind typed by-reference storage";
+    for (body, expected) in [
+        ("inc($n); $n = '5';", "cannot reassign $n from int to string; the static $n is passed"),
+        ("inc($n); $n = null;", "cannot reassign $n from int to null"),
+        ("inc($n); $n = 1.5;", "cannot reassign $n from int to float"),
+        ("inc($n); $n = true;", "cannot reassign $n from int to bool"),
+        ("inc($n); $n /= 2;", "cannot reassign $n from int to float"),
+        ("inc($n); $n = $c;", "cannot reassign $n from int to mixed"),
+        ("inc($n); $y = ($n = 'q');", "cannot reassign $n from int to string"),
+        ("app($s); $s = 5;", "cannot reassign $s from string to int"),
+        ("app($s); $s++;", boxed),
+        ("inc($n); $r = &$n; $r = 1.5;", boxed),
+        ("inc($n); foreach ([1.5] as $n) {}", boxed),
+        ("inc($n); [$n] = ['a'];", boxed),
+        ("inc($n); any($n);", boxed),
+        ("inc($n); unset($n);", boxed),
+        ("inc($n); $f = function () use (&$n) { $n = 'x'; };", boxed),
+        ("inc($z);", boxed),
+    ] {
+        let source = format!(
+            "<?php function inc(int &$x) {{ $x++; }} function app(string &$x) {{ $x .= 'x'; }} \
+             function any(&$x) {{ $x = 'any'; }} \
+             function g(mixed $c) {{ static $n = 0; static $s = '9'; static $z = null; {body} }} g(1);"
+        );
+        let error = compile_cli_file_with_flags_expect_failure(&source, &[]);
+        assert!(error.contains(expected), "{body}: expected `{expected}` in: {error}");
+    }
 }
 
 /// `unset` drops the name, not the value: the next call binds the name to it again.
@@ -299,8 +480,8 @@ run(): Return value must be of type Service, null returned
 }
 
 /// A binding between a static's boxed cell and storage of another shape is a compile error,
-/// not a program that loses the write: a typed property, a typed by-reference parameter in
-/// either direction, and a `global` name.
+/// not a program that loses the write: a typed property, a typed by-reference parameter as the
+/// source, and a `global` name.
 #[test]
 fn test_unsupported_static_bindings_are_refused() {
     for (source, expected) in [
@@ -316,10 +497,6 @@ function g() { static $n = 0; $o = new O; $n = &$o->p; $n .= "!"; return $o->p; 
         (
             r#"<?php function g() { static $n = 0; global $w; $w = &$n; $w = 5; return $n; } $w = 1; echo g(), g();"#,
             "The global variable $w cannot be bound by reference to the static variable $n",
-        ),
-        (
-            r#"<?php function inc(int &$x) { $x++; } function g() { static $n = 0; inc($n); return $n; } echo g(), g();"#,
-            "Function 'inc' parameter $x cannot bind typed by-reference storage",
         ),
     ] {
         let error = compile_cli_file_with_flags_expect_failure(source, &[]);
