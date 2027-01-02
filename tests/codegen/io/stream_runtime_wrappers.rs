@@ -1063,3 +1063,57 @@ string(4) "mine"
 "##
     );
 }
+
+/// Dropping the last reference to a user wrapper handle closes it like PHP does (#3284):
+/// `dir_closedir()` runs once per handle and the 256-entry handle table never fills up.
+#[test]
+fn test_dropped_user_wrapper_dir_handle_is_closed_and_slot_freed() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class W {
+    public $context;
+    public function dir_opendir(string $p, int $o): bool { return true; }
+    public function dir_readdir(): string|false { return false; }
+    public function dir_rewinddir(): bool { return true; }
+    public function dir_closedir(): bool { global $closed; $closed++; return true; }
+}
+$closed = 0; $fail = 0;
+stream_wrapper_register("wrap", "W");
+for ($i = 0; $i < 300; $i++) { $h = opendir("wrap://a"); if ($h === false) { $fail++; } unset($h); }
+echo "closed=$closed failed=$fail\n";
+"#,
+    );
+    assert!(out.success, "{:?}\n{}", out.status, out.stderr);
+    assert_eq!(out.stdout, "closed=300 failed=0\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+}
+
+/// Same for a stream wrapper handle: `stream_close()` runs when the last reference goes away.
+#[test]
+fn test_dropped_user_wrapper_stream_handle_is_closed_and_slot_freed() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class S {
+    public $context;
+    public function stream_open(string $p, string $m, int $o, &$opened): bool { return true; }
+    public function stream_read(int $n): string { return ""; }
+    public function stream_close(): void { global $closed; $closed++; }
+}
+$closed = 0; $fail = 0;
+stream_wrapper_register("wraps", "S");
+for ($i = 0; $i < 300; $i++) { $h = fopen("wraps://a", "r"); if ($h === false) { $fail++; } unset($h); }
+echo "closed=$closed failed=$fail\n";
+"#,
+    );
+    assert!(out.success, "{:?}\n{}", out.status, out.stderr);
+    assert_eq!(out.stdout, "closed=300 failed=0\n");
+    assert!(
+        out.stderr.contains("HEAP DEBUG: leak summary: clean"),
+        "{}",
+        out.stderr
+    );
+}
