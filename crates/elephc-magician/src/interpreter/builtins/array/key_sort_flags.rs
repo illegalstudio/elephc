@@ -205,7 +205,7 @@ fn eval_clip_nul(bytes: &[u8]) -> &[u8] {
 /// `strcoll` reads NUL-terminated strings, so each operand is clipped at its first NUL and
 /// copied into a C string. Only the sign of the result is contractual, matching PHP's use of
 /// the comparator's `< 0` / `> 0` answer.
-fn eval_strcoll(left: &[u8], right: &[u8]) -> Ordering {
+pub(in crate::interpreter) fn eval_strcoll(left: &[u8], right: &[u8]) -> Ordering {
     let left = eval_c_string(eval_clip_nul(left));
     let right = eval_c_string(eval_clip_nul(right));
     let result = unsafe { libc::strcoll(left.as_ptr().cast(), right.as_ptr().cast()) };

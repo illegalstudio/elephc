@@ -223,7 +223,7 @@ pub(crate) use principal_lookup::emit_principal_lookup;
 pub(crate) use pathinfo_array::emit_pathinfo_array;
 pub(crate) use pathinfo_str::emit_pathinfo_str;
 pub(crate) use realpath::emit_realpath;
-pub(crate) use scandir::emit_scandir;
+pub(crate) use scandir::{emit_scandir, emit_scandir_data, SCANDIR_SORT_ASCENDING};
 pub(crate) use stat::emit_stat;
 pub(crate) use stat_array::emit_stat_array;
 pub(crate) use stat_ext::emit_stat_ext;

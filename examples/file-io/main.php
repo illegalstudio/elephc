@@ -91,6 +91,15 @@ file_put_contents($tmpFile, "temporary\n");
 $entries = scandir(".");
 echo "Entries in cwd: " . count($entries) . "\n";
 
+mkdir("listing");
+file_put_contents("listing/one.txt", "1");
+file_put_contents("listing/two.txt", "2");
+echo "Listing: " . implode(", ", array_diff(scandir("listing"), [".", ".."])) . "\n";
+echo "Reversed: " . implode(", ", scandir("listing", SCANDIR_SORT_DESCENDING)) . "\n";
+unlink("listing/one.txt");
+unlink("listing/two.txt");
+rmdir("listing");
+
 $matches = glob("*.txt");
 echo "TXT matches: " . count($matches) . "\n";
 

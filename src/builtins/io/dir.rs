@@ -34,31 +34,9 @@ builtin! {
 /// nor null.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     cx.checker.infer_type(&cx.args[0], cx.env)?;
-    if cx.args.len() > 1 && !cx.argument_was_omitted(1) {
-        let context = cx.checker.infer_type(&cx.args[1], cx.env)?;
-        if !context_may_bind(&context) {
-            return Err(CompileError::new(
-                cx.args[1].span,
-                &format!(
-                    "{}(): Argument #2 ($context) must be of type resource or null, {} given",
-                    cx.name,
-                    crate::types::diagnostic_names::php_type_name(&context)
-                ),
-            ));
-        }
-    }
+    super::context_support::check_context_argument(cx, 1)?;
     Ok(cx.checker.normalize_union_type(vec![
         PhpType::Object("Directory".to_string()),
         PhpType::False,
     ]))
-}
-
-/// Whether a value of static type `ty` can bind to PHP's `?resource $context`: a resource, null,
-/// or a type whose run-time value is only known then (`mixed`, a union holding one of the two).
-fn context_may_bind(ty: &PhpType) -> bool {
-    match ty {
-        PhpType::Resource(_) | PhpType::Void | PhpType::Mixed => true,
-        PhpType::Union(members) => members.iter().any(context_may_bind),
-        _ => false,
-    }
 }

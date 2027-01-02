@@ -1767,8 +1767,8 @@ impl RuntimeFnId {
             }
             // `cli_get_process_title()` boxes its `?string`.
             RuntimeFnId::CliGetProcessTitle => sig.return_type = PhpType::Mixed,
-            // `openlog()`, `syslog()` and `mail()` bind every parameter the same way.
-            RuntimeFnId::Openlog | RuntimeFnId::Syslog | RuntimeFnId::Mail => {
+            // `openlog()`, `syslog()`, `mail()` and `scandir()` bind every parameter the same way.
+            RuntimeFnId::Openlog | RuntimeFnId::Syslog | RuntimeFnId::Mail | RuntimeFnId::Scandir => {
                 for index in 0..sig.params.len() {
                     set_callable_param_type(sig, index, PhpType::Mixed);
                     if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
@@ -1797,6 +1797,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::TimeSleepUntil
                 | RuntimeFnId::Chroot
                 | RuntimeFnId::Dir
+                | RuntimeFnId::Scandir
                 | RuntimeFnId::CliSetProcessTitle
                 | RuntimeFnId::Openlog
                 | RuntimeFnId::Syslog
@@ -1835,6 +1836,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::Chroot
                 | RuntimeFnId::CliSetProcessTitle
                 | RuntimeFnId::Dir
+                | RuntimeFnId::Scandir
                 | RuntimeFnId::Openlog
                 | RuntimeFnId::Syslog
                 | RuntimeFnId::GetBrowser
@@ -2590,7 +2592,7 @@ impl RuntimeFnId {
             // `dir()` binds its `string` by PHP's rules, which may run `__toString()`, and opens
             // through a user stream wrapper's `dir_opendir()`: both are user code. `mail()` binds
             // its strings the same way, then logs and runs the sendmail command.
-            RuntimeFnId::Dir | RuntimeFnId::Mail => crate::ir::Effects::from_bits_retain(
+            RuntimeFnId::Dir | RuntimeFnId::Scandir | RuntimeFnId::Mail => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::REFCOUNT_OP.bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -4380,6 +4382,8 @@ impl RuntimeFnId {
                 | RuntimeFnId::ElephcZvalUnpack
                 // Parsed values own their storage independently of the wire input and options.
                 | RuntimeFnId::Unserialize
+                // `scandir()` allocates the array and copies every name into it.
+                | RuntimeFnId::Scandir
                 // `dir()` boxes a newly allocated Directory object, or `false` on failure.
                 | RuntimeFnId::Dir
                 // Success copies the owned output buffer into a Mixed string and releases

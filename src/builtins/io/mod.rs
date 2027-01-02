@@ -63,6 +63,7 @@ pub mod clearstatcache;
 pub mod closedir;
 pub mod copy;
 pub mod debug_zval_dump;
+pub(crate) mod context_support;
 pub mod dir;
 pub mod dirname;
 pub mod disk_free_space;

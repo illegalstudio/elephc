@@ -42,6 +42,8 @@ mod paths;
 mod modify;
 #[path = "io/nul_byte_paths.rs"]
 mod nul_byte_paths;
+#[path = "io/scandir.rs"]
+mod scandir;
 #[path = "io/streams_ext.rs"]
 mod streams_ext;
 #[path = "io/stream_runtime_wrappers.rs"]

@@ -1,158 +1,275 @@
 //! Purpose:
-//! Emits the `__rt_scandir`, `__rt_cstr` runtime helper assembly for scandir.
-//! Keeps PHP filesystem/resource behavior, libc calls, and target-specific ABI variants in one focused emitter.
+//! Emits `__rt_scandir`, the directory listing behind `scandir()`, with its comparison thunk and
+//! its cleanup callback.
 //!
 //! Called from:
 //! - `crate::codegen_support::runtime::emitters::emit_runtime()` via `crate::codegen_support::runtime::io`.
+//! - The lowering in `crate::codegen::lower_inst::builtins::io::filesystem_ops`.
 //!
 //! Key details:
-//! - I/O helpers bridge PHP strings, resources, descriptors, and libc calls while returning runtime arrays or pointer/length strings.
+//! - The listing follows php-src's `php_stream_scandir()`: it reads a stream opened as `opendir()`
+//!   opens it, so `glob://` and user wrappers work, then sorts the names by `strcoll()`.
+//! - A directory that does not open warns twice at the call's line, as `PHP_FUNCTION(scandir)`
+//!   does. PHP answers `false` there; this helper answers an empty array, because the checker
+//!   types the result as an array.
+//! - A user wrapper and a warning handler run PHP code: the array and the handle are released by
+//!   a cleanup record when that code throws. php-src does not call `dir_closedir()` then.
+//! - The first warning leaves the path out from PHP 8.6.
 
-use crate::codegen_support::{emit::Emitter, platform::Arch};
+use crate::codegen_support::runtime::io::include_open::{
+    finish, load_errno, send, send_slots, send_strerror, send_symbol,
+};
+use crate::codegen_support::runtime::portable::{Asm, Cond};
+use crate::codegen_support::{abi, compile_php_version, emit::Emitter, platform::Arch};
+use crate::php_version::PhpVersion;
 
-/// Emits the `__rt_scandir` runtime helper for listing directory entries.
-///
-/// Dispatches to `emit_scandir_linux_x86_64` for x86_64; generates inline ARM64
-/// assembly for all other targets.
-///
-/// Input: path string in x1/x2 (ptr/len) following the runtime string convention.
-/// Output: x0 holds an `Array` of `String` filenames, or an empty array on error.
-/// Side effects: calls `opendir`, `readdir`, `closedir` from libc; allocates
-/// runtime memory for filename persistence and result array growth.
-pub fn emit_scandir(emitter: &mut Emitter) {
-    if emitter.target.arch == Arch::X86_64 {
-        emit_scandir_linux_x86_64(emitter);
-        return;
+/// `SCANDIR_SORT_ASCENDING`.
+pub(crate) const SCANDIR_SORT_ASCENDING: i64 = 0;
+/// `SCANDIR_SORT_NONE`. Any other value sorts in descending order.
+const SORT_NONE: i64 = 2;
+/// The first synthetic handle of a user wrapper (`USER_WRAPPER_FD_BASE`).
+const WRAPPER_BASE: i64 = 0x4000_0000;
+/// Bytes of one string slot of an array, and of the header before the first one.
+const SLOT: i64 = 16;
+const HEADER: u32 = 24;
+
+const OPEN_PREFIX: (&str, &str) = ("_scandir_w_open", "Warning: scandir(");
+const OPEN_REASON: (&str, &str) = ("_scandir_w_reason", "): Failed to open directory: ");
+const ERRNO_PREFIX: (&str, &str) = ("_scandir_w_errno", "Warning: scandir(): (errno ");
+const ERRNO_REASON: (&str, &str) = ("_scandir_w_errno_reason", "): ");
+
+/// Emits the warnings' texts.
+pub(crate) fn emit_scandir_data(out: &mut String) {
+    for (symbol, text) in [OPEN_PREFIX, OPEN_REASON, ERRNO_PREFIX, ERRNO_REASON] {
+        out.push_str(&format!(".globl {symbol}\n{symbol}:\n    .ascii \"{text}\"\n"));
     }
-
-    let name_off = emitter.platform.dirent_name_offset();
-
-    emitter.blank();
-    emitter.comment("--- runtime: scandir ---");
-    emitter.label_global("__rt_scandir");
-
-    // The array is allocated BEFORE `opendir`, and a null `DIR*` returns it empty
-    // rather than entering the loop: `readdir(NULL)` is undefined and segfaulted on
-    // a missing directory. The x86_64 emitter below already tested `opendir`, which
-    // is why only one target crashed — the same one-architecture asymmetry the stat
-    // field helpers had. (PHP answers `false` here; that needs the declared return
-    // type to become a union and is tracked with the rest of that family.)
-    // -- set up stack frame --
-    emitter.instruction("sub sp, sp, #48");                                     // allocate 48 bytes on the stack
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #32");                                    // establish new frame pointer
-
-    // -- null-terminate path --
-    emitter.instruction("bl __rt_cstr");                                        // convert path to C string, x0=cstr
-    emitter.instruction("str x0, [sp, #16]");                                   // save the C path across the array allocation
-
-    // -- create a new string array (capacity = 128 entries) --
-    emitter.instruction("mov x0, #128");                                        // initial capacity of 128 elements
-    emitter.instruction("mov x1, #16");                                         // element size = 16 bytes (ptr + len)
-    emitter.instruction("bl __rt_array_new");                                   // create array, x0=array pointer
-    emitter.instruction("str x0, [sp, #8]");                                    // save array pointer on stack
-
-    // -- open directory --
-    emitter.instruction("ldr x0, [sp, #16]");                                   // reload the C path for the directory open
-    emitter.bl_c("opendir");                                         // opendir(cstr), x0=DIR* or NULL
-    emitter.instruction("str x0, [sp, #0]");                                    // save DIR pointer on stack
-    emitter.instruction("cbz x0, __rt_scandir_ret");                            // a missing directory must not reach readdir(NULL), which segfaults
-
-    // -- read directory entries in a loop --
-    emitter.label("__rt_scandir_loop");
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload DIR pointer
-    emitter.bl_c("readdir");                                         // readdir(DIR*), x0=dirent* or NULL
-    emitter.instruction("cbz x0, __rt_scandir_close");                          // if NULL, no more entries
-
-    // -- point at d_name and measure it until the terminating NUL --
-    emitter.instruction(&format!("add x1, x0, #{}", name_off));                 // x1 = pointer to dirent.d_name for this platform
-    emitter.instruction("mov x2, #0");                                          // x2 = filename length
-    emitter.label("__rt_scandir_strlen");
-    emitter.instruction("ldrb w9, [x1, x2]");                                   // load the next byte from d_name
-    emitter.instruction("cbz w9, __rt_scandir_name_ready");                     // stop at the terminating NUL byte
-    emitter.instruction("add x2, x2, #1");                                      // count one more filename byte
-    emitter.instruction("b __rt_scandir_strlen");                               // continue scanning the filename
-    emitter.label("__rt_scandir_name_ready");
-
-    // -- push the name: __rt_array_push_str persists its own copy before the next readdir --
-    // A second `__rt_str_persist` here leaked one heap string per entry (#2932).
-    emitter.instruction("ldr x0, [sp, #8]");                                    // reload array pointer
-    emitter.instruction("bl __rt_array_push_str");                              // persist the borrowed d_name and append it
-    emitter.instruction("str x0, [sp, #8]");                                    // update array pointer after possible realloc
-    emitter.instruction("b __rt_scandir_loop");                                 // continue reading entries
-
-    // -- close directory and return --
-    emitter.label("__rt_scandir_close");
-    emitter.instruction("ldr x0, [sp, #0]");                                    // reload DIR pointer
-    emitter.bl_c("closedir");                                        // closedir(DIR*)
-
-    // -- return array pointer --
-    emitter.label("__rt_scandir_ret");
-    emitter.instruction("ldr x0, [sp, #8]");                                    // return array pointer
-
-    // -- restore frame and return --
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // deallocate stack frame
-    emitter.instruction("ret");                                                 // return to caller
 }
 
-/// Emits the `__rt_scandir` runtime helper for x86_64 Linux targets.
- ///
- /// Uses the System V AMD64 ABI: path in `rax/rdx`, result array returned in `rax`.
- /// Invokes `opendir`, `readdir`, `closedir` from libc; allocates a runtime `Array`
- /// with 128-entry initial capacity; persists each filename via `__rt_str_persist`
- /// before the next `readdir` call clobbers the `dirent` buffer.
-fn emit_scandir_linux_x86_64(emitter: &mut Emitter) {
-    let name_off = emitter.platform.dirent_name_offset();
+// Frame slots of `__rt_scandir`, as distances below the frame pointer.
+const PATH: usize = 8;
+const LENGTH: usize = 16;
+const ORDER: usize = 24;
+const LINE: usize = 32;
+const ERRNO: usize = 40;
+const TEXT: usize = 48;
+const NAME: usize = 56;
+/// The block `__rt_scandir_release` drains: the array and the handle, which is -1 once closed.
+const HANDLE: usize = 64;
+const ARRAY: usize = 72;
+/// The cleanup record takes the bottom of the frame, where the stack pointer is.
+const RECORD: usize = ARRAY + abi::CALL_OPERAND_OWNER_RECORD_BYTES;
+const FRAME: usize = (RECORD + 16).next_multiple_of(16);
 
+/// Emits the three helpers.
+pub fn emit_scandir(emitter: &mut Emitter) {
+    emit_compare(emitter);
+    emit_release(emitter);
+    emit_listing(emitter);
+}
+
+/// Emits `__rt_scandir_compare(left, right, order)`, the merge sort's thunk over two string
+/// slots: `strcoll()` of the names, reversed for a descending order.
+fn emit_compare(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: scandir_compare ---");
+    emitter.label_global("__rt_scandir_compare");
+    abi::emit_frame_prologue(emitter, 32);
+    let mut a = Asm::new(emitter, "__rt_scandir_compare");
+    let [t0, t1, ..] = a.t;
+    let ret = a.ret;
+    let (left, right, order) = (a.arg(0), a.arg(1), a.arg(2));
+    a.store(order, 8);
+    a.mov(t0, left);
+    a.mov(t1, right);
+    let first = usize::from(a.e.target.arch == Arch::AArch64);
+    for (index, (slot, offset)) in [(t0, 0), (t0, 8), (t1, 0), (t1, 8)].into_iter().enumerate() {
+        let operand = a.arg(first + index);
+        a.load_word(operand, slot, offset);
+    }
+    a.call("__rt_strcoll");
+    a.load(t0, 8);
+    a.bri(Cond::Eq, t0, SCANDIR_SORT_ASCENDING, "done");
+    a.mov(t0, ret);
+    a.li(ret, 0);
+    a.sub(ret, t0);
+    a.label("done");
+    abi::emit_frame_restore(a.e, 32);
+    abi::emit_return(a.e);
+}
+
+/// Emits `__rt_scandir_release(block)`, the cleanup callback of a listing a PHP exception ends:
+/// it frees the array and the handle the block holds, without calling `dir_closedir()`.
+fn emit_release(emitter: &mut Emitter) {
+    emitter.blank();
+    emitter.comment("--- runtime: scandir_release ---");
+    emitter.label_global("__rt_scandir_release");
+    abi::emit_frame_prologue(emitter, 32);
+    let mut a = Asm::new(emitter, "__rt_scandir_release");
+    let [t0, t1, t2, ..] = a.t;
+    let ret = a.ret;
+    let argument = a.arg(0);
+    a.store(argument, 8);
+    a.load(t0, 8);
+    a.load_word(ret, t0, 0);
+    a.li(t1, 0);
+    a.store_word(t1, t0, 0);
+    a.bri(Cond::Eq, ret, 0, "array_done");
+    a.call("__rt_decref_array");
+    a.label("array_done");
+    a.load(t0, 8);
+    a.load_word(t1, t0, 8);
+    a.li(t2, -1);
+    a.store_word(t2, t0, 8);
+    a.bri(Cond::Lt, t1, 0, "done");
+    a.li(t2, WRAPPER_BASE);
+    a.br(Cond::Ge, t1, t2, "wrapper");
+    a.mov(argument, t1);
+    a.call("__rt_closedir");
+    a.jmp("done");
+    a.label("wrapper");
+    a.sub(t1, t2);
+    a.shl(t1, 3);
+    a.symbol(t2, "_user_wrapper_handles");
+    a.add(t2, t1);
+    a.li(t0, 0);
+    a.store_word(t0, t2, 0);
+    a.label("done");
+    abi::emit_frame_restore(a.e, 32);
+    abi::emit_return(a.e);
+}
+
+/// Calls the native or the user wrapper's form of a directory operation on the open handle.
+fn on_handle(a: &mut Asm<'_>, native: &str, wrapper: &str) {
+    let [t0, ..] = a.t;
+    let handle = a.arg(0);
+    let (other, done) = (a.fresh("wrapper"), a.fresh("handled"));
+    a.load(handle, HANDLE);
+    a.li(t0, WRAPPER_BASE);
+    a.branch(Cond::Ge, handle, t0, &other);
+    a.call(native);
+    abi::emit_jump(a.e, &done);
+    a.bind(&other);
+    a.call(wrapper);
+    a.bind(&done);
+}
+
+/// Publishes the call's line, which a handler or a wrapper's method may have replaced.
+fn restore_line(a: &mut Asm<'_>) {
+    let [t0, ..] = a.t;
+    a.load(t0, LINE);
+    abi::emit_store_reg_to_symbol(a.e, t0, "_php_diagnostic_line", 0);
+}
+
+/// Emits `__rt_scandir(path, order)`, which answers a new array of the directory's entry names.
+///
+/// Input: the path in the string result registers and the sorting order in the first C argument
+/// register. The path must not be empty.
+fn emit_listing(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: scandir ---");
     emitter.label_global("__rt_scandir");
+    abi::emit_frame_prologue(emitter, FRAME);
+    let mut a = Asm::new(emitter, "__rt_scandir");
+    let [t0, ..] = a.t;
+    let ret = a.ret;
+    let [pointer, length] = a.text;
+    let (first, second) = (a.arg(0), a.arg(1));
+    a.store(pointer, PATH);
+    a.store(length, LENGTH);
+    a.store(first, ORDER);
+    abi::emit_load_symbol_to_reg(a.e, t0, "_php_diagnostic_line", 0);
+    a.store(t0, LINE);
+    a.load(pointer, PATH);
+    a.load(length, LENGTH);
+    a.call("__rt_opendir");
+    a.store(ret, HANDLE);
+    a.bri(Cond::Ge, ret, 0, "opened");
+    emit_warnings(&mut a);
+    a.li(first, 1);
+    a.li(second, SLOT);
+    a.call("__rt_array_new");
+    a.jmp("return");
 
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer while scandir() uses directory and result-array spill slots
-    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the C path, result array, and DIR* locals
-    emitter.instruction("sub rsp, 32");                                         // reserve aligned spill slots for the C path pointer, result array pointer, DIR* handle, and loop scratch
-    emitter.instruction("call __rt_cstr");                                      // convert the elephc directory string in rax/rdx into a null-terminated C path in rax
-    emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // preserve the C directory path pointer across the result-array allocation and opendir() call
-    emitter.instruction("mov rdi, 128");                                        // request an initial result-array capacity of 128 directory entry names
-    emitter.instruction("mov rsi, 16");                                         // request 16-byte payload slots because scandir() returns string ptr/len pairs
-    emitter.instruction("call __rt_array_new");                                 // allocate the destination string array that will collect the directory entry names
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the destination string array pointer across the directory iteration loop
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // reload the C directory path pointer before opening the directory stream
-    emitter.instruction("call opendir");                                        // open the directory stream through libc opendir()
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the DIR* handle across the readdir() loop and the final closedir() call
-    emitter.instruction("test rax, rax");                                       // detect opendir() failure before entering the directory iteration loop
-    emitter.instruction("jz __rt_scandir_ret");                                 // return the empty result array when the directory stream cannot be opened
+    a.label("opened");
+    a.li(first, 32);
+    a.li(second, SLOT);
+    a.call("__rt_array_new");
+    a.store(ret, ARRAY);
+    let owner = abi::tertiary_scratch_reg(a.e);
+    a.area(owner, ARRAY);
+    abi::emit_link_call_operand_custom_cleanup_at_stack(
+        a.e,
+        owner,
+        "__rt_scandir_release",
+        "__rt_gc_operand_frame_owners",
+        0,
+    );
 
-    emitter.label("__rt_scandir_loop");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the DIR* handle before asking libc for the next directory entry
-    emitter.instruction("call readdir");                                        // fetch the next directory entry through libc readdir()
-    emitter.instruction("test rax, rax");                                       // detect the end-of-directory marker before measuring a filename or appending it
-    emitter.instruction("jz __rt_scandir_close");                               // stop iterating once libc readdir() reports that no more directory entries remain
-    emitter.instruction(&format!("lea rsi, [rax + {}]", name_off));             // compute the pointer to dirent.d_name for the current Linux directory entry layout
-    emitter.instruction("xor edx, edx");                                        // start the filename length counter at zero before scanning for the trailing null byte
-    emitter.label("__rt_scandir_strlen");
-    emitter.instruction("mov r8b, BYTE PTR [rsi + rdx]");                       // load the next filename byte from dirent.d_name while measuring its elephc string length
-    emitter.instruction("test r8b, r8b");                                       // stop scanning once the trailing C null terminator is reached
-    emitter.instruction("jz __rt_scandir_push");                                // continue into the append path once the current filename length is known
-    emitter.instruction("add rdx, 1");                                          // advance the measured filename length after consuming one non-null byte
-    emitter.instruction("jmp __rt_scandir_strlen");                             // continue scanning until the current directory entry name is fully measured
+    a.label("read");
+    on_handle(&mut a, "__rt_readdir", "__rt_user_wrapper_dir_readdir");
+    a.bri(Cond::Eq, pointer, 0, "close");
+    a.store(pointer, NAME);
+    a.note("-- the append copies the name, so the one read is freed after it --");
+    if a.e.target.arch == Arch::X86_64 {
+        a.mov(second, pointer);
+    }
+    a.load(first, ARRAY);
+    a.call("__rt_array_push_str");
+    a.store(ret, ARRAY);
+    a.load(ret, NAME);
+    a.call("__rt_heap_free_safe");
+    a.jmp("read");
 
-    emitter.label("__rt_scandir_push");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the destination string array pointer into the x86_64 append-helper receiver register
-    emitter.instruction("call __rt_array_push_str");                            // persist and append the current directory entry name into the destination string array
-    emitter.instruction("mov QWORD PTR [rbp - 16], rax");                       // preserve the possibly-grown destination string array pointer after appending one directory entry
-    emitter.instruction("jmp __rt_scandir_loop");                               // continue iterating until libc readdir() reports end-of-directory
+    a.label("close");
+    on_handle(&mut a, "__rt_closedir", "__rt_user_wrapper_dir_closedir");
+    a.li(t0, -1);
+    a.store(t0, HANDLE);
+    a.load(t0, ORDER);
+    a.bri(Cond::Eq, t0, SORT_NONE, "sorted");
+    let (size, thunk, order) = (a.arg(2), a.arg(3), a.arg(4));
+    a.mov(order, t0);
+    a.load(first, ARRAY);
+    a.load_word(second, first, 0);
+    a.shl(second, SLOT.trailing_zeros());
+    a.addi(first, HEADER);
+    a.li(size, SLOT);
+    a.symbol(thunk, "__rt_scandir_compare");
+    a.call("__rt_merge_sort");
+    a.label("sorted");
+    abi::emit_unlink_call_operand_owner_at_stack(a.e, 0);
+    a.load(ret, ARRAY);
+    a.label("return");
+    abi::emit_frame_restore(a.e, FRAME);
+    abi::emit_return(a.e);
+}
 
-    emitter.label("__rt_scandir_close");
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // reload the DIR* handle before closing the directory stream
-    emitter.instruction("call closedir");                                       // close the directory stream through libc closedir()
-
-    emitter.label("__rt_scandir_ret");
-    emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // return the destination string array pointer in the canonical x86_64 integer result register
-    emitter.instruction("add rsp, 32");                                         // release the temporary scandir() spill slots before returning
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the directory entry array
-    emitter.instruction("ret");                                                 // return the array of directory entry names to the caller
+/// Emits php's two warnings for a directory that did not open. Nothing is owned here, so a
+/// handler may throw.
+fn emit_warnings(a: &mut Asm<'_>) {
+    let [t0, ..] = a.t;
+    load_errno(a, t0);
+    a.store(t0, ERRNO);
+    restore_line(a);
+    send_symbol(a, OPEN_PREFIX.0, OPEN_PREFIX.1.len());
+    if compile_php_version() < PhpVersion::Php86 {
+        send_slots(a, PATH, LENGTH);
+    }
+    send_symbol(a, OPEN_REASON.0, OPEN_REASON.1.len());
+    send_strerror(a, ERRNO, TEXT);
+    finish(a);
+    // -- php reads errno again for the second warning: a handler may have changed it --
+    load_errno(a, t0);
+    a.store(t0, ERRNO);
+    restore_line(a);
+    send_symbol(a, ERRNO_PREFIX.0, ERRNO_PREFIX.1.len());
+    let ret = a.ret;
+    let [pointer, length] = a.text;
+    a.load(ret, ERRNO);
+    a.call("__rt_itoa");
+    send(a, pointer, length);
+    send_symbol(a, ERRNO_REASON.0, ERRNO_REASON.1.len());
+    send_strerror(a, ERRNO, TEXT);
+    finish(a);
 }
 
 #[cfg(test)]
@@ -162,33 +279,21 @@ mod tests {
 
     use super::emit_scandir;
 
-    /// `scandir()` must test `opendir()` before iterating, on BOTH architectures.
-    ///
-    /// The AArch64 emitter opened the directory and went straight into the loop, so a
-    /// missing path reached `readdir(NULL)` and the program died with SIGSEGV where PHP
-    /// answers `false`. x86_64 already tested the handle — which is exactly why a
-    /// behavioural test running on one host could not see it, and why the parity is
-    /// pinned on the EMITTED assembly of each target instead.
+    /// A directory that did not open must not be read, on every architecture: AArch64 once
+    /// reached `readdir(NULL)` and crashed where x86_64 tested the handle.
     #[test]
-    fn scandir_tests_the_directory_handle_before_iterating_on_every_target() {
-        for (platform, arch) in [
-            (Platform::MacOS, Arch::AArch64),
-            (Platform::Linux, Arch::X86_64),
+    fn scandir_tests_the_handle_before_reading_on_every_target() {
+        for (platform, arch, branch) in [
+            (Platform::MacOS, Arch::AArch64, "b.ge __rt_scandir_opened"),
+            (Platform::Linux, Arch::AArch64, "b.ge __rt_scandir_opened"),
+            (Platform::Linux, Arch::X86_64, "jge __rt_scandir_opened"),
         ] {
             let mut emitter = Emitter::new(Target::new(platform, arch));
             emit_scandir(&mut emitter);
             let asm = emitter.output();
-            let open_at = asm.find("opendir").expect("scandir opens the directory");
-            let loop_at = asm
-                .find("__rt_scandir_loop:")
-                .expect("scandir iterates the directory");
-            let guard = &asm[open_at..loop_at];
-            let branches_away = guard.contains("cbz x0, __rt_scandir_ret")
-                || guard.contains("jz __rt_scandir_ret");
-            assert!(
-                branches_away,
-                "{arch:?}: a null DIR* must skip the loop, or readdir(NULL) segfaults:\n{guard}"
-            );
+            let open_at = asm.find("__rt_opendir").expect("scandir opens the directory");
+            let read_at = asm.find("__rt_scandir_read:").expect("scandir reads the directory");
+            assert!(asm[open_at..read_at].contains(branch), "{platform:?}/{arch:?}:\n{asm}");
         }
     }
 

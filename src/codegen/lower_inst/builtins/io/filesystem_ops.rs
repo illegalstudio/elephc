@@ -68,11 +68,6 @@ pub(crate) fn lower_tempnam(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     lower_binary_path_call(ctx, inst, "tempnam", "__rt_tempnam")
 }
 
-/// Lowers `scandir(path)` through the target-aware runtime directory listing helper.
-pub(crate) fn lower_scandir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_unary_path_array(ctx, inst, "scandir", "__rt_scandir")
-}
-
 /// Lowers `glob(pattern)` through the target-aware runtime glob expansion helper.
 pub(crate) fn lower_glob(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     lower_unary_path_array(ctx, inst, "glob", "__rt_glob")
