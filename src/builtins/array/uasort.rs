@@ -36,7 +36,8 @@ builtin! {
 /// Arity (exactly 2) is pre-validated by the registry. Returns `Ok(PhpType::Bool)`.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let arr_ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
-    let cmp_ty = crate::types::checker::builtins::array_element_type(&arr_ty);
+    let hint_ty = cx.checker.callback_source_type(&cx.args[0], &arr_ty);
+    let cmp_ty = crate::types::checker::builtins::array_element_type(&hint_ty);
     let label = format!("{}() callback", cx.name);
     let callback_arg_types = [cmp_ty.clone(), cmp_ty];
     crate::types::checker::builtins::check_array_callback_builtin_call(

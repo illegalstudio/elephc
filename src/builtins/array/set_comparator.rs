@@ -50,6 +50,7 @@ pub(super) fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
             return Err(CompileError::new(argument.span,
                 &format!("{}() argument #{} must be array", cx.name, index + 1)));
         }
+        let array = cx.checker.callback_source_type(argument, &array);
         types.push(crate::types::checker::builtins::array_element_type(&array));
     }
     let (value_comparator, key_comparator) = comparator_positions(cx.name);

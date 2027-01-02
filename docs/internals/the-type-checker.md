@@ -560,6 +560,14 @@ Most entries in the table above come from the builtin signature registry, while 
 - `array_column($rows, $column_key)` requires the first argument to be an indexed array whose element type is `AssocArray`
 - `wordwrap()` accepts 1 to 4 arguments, matching the builtin checker
 
+An `array_push()` or `array_splice()` that puts a value of another type into an indexed local or
+global changes the element type of every later use, as `$a[] = $v` does
+(`src/types/checker/array_element_growth.rs`). An `array_splice()` replacement uses the rule
+that lowering uses (`splice_replacement_keeps_storage`), so both sides agree on whether the
+receiver stays typed. An `array_push()` or `array_splice()` in a loop body also widens the uses
+above it, through the loop storage scan. The array callbacks take the parameter types of an
+inline closure from `callback_source_type`, which reads the receiver's type after those changes.
+
 `array_push()` distinguishes explicit `=&` groups from the broader set of escaped
 reference aliases. Plain values cannot widen a native indexed receiver in an
 explicit alias group; fresh boxed closure captures can widen. Runtime spreads

@@ -187,7 +187,9 @@ fn check_map_callback(
     cx: &mut BuiltinCheckCtx,
     element_ty: &PhpType,
 ) -> Result<PhpType, CompileError> {
-    let callback_arg_types = [element_ty.clone()];
+    let source_ty = PhpType::Array(Box::new(element_ty.clone()));
+    let hint_ty = cx.checker.callback_source_type(&cx.args[1], &source_ty);
+    let callback_arg_types = [crate::types::checker::builtins::array_element_type(&hint_ty)];
     crate::types::checker::builtins::check_array_callback_builtin_call(
         cx.checker,
         &cx.args[0],

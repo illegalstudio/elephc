@@ -26,9 +26,10 @@ builtin! {
 /// Infers each operand and checks a callback whose carry is not restricted to the initial type.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let arr_ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
+    let hint_ty = cx.checker.callback_source_type(&cx.args[0], &arr_ty);
     let callback_arg_types = [
         PhpType::Mixed,
-        crate::types::checker::builtins::array_element_type(&arr_ty),
+        crate::types::checker::builtins::array_element_type(&hint_ty),
     ];
     crate::types::checker::builtins::check_array_callback_builtin_call(
         cx.checker,

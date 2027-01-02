@@ -91,10 +91,25 @@ pub(crate) fn join_array_storage_conversion(previous: &PhpType, next: &PhpType) 
             },
             value: previous_value,
         },
-        _ => PhpType::AssocArray {
-            key: Box::new(PhpType::Mixed),
+        // Values of two layouts are boxed. A list and an int-keyed hash still share integer keys,
+        // which the builtins that renumber a hash (`array_splice`, `usort`) rely on.
+        (previous, next) => PhpType::AssocArray {
+            key: Box::new(if has_int_keys(&previous) && has_int_keys(&next) {
+                PhpType::Int
+            } else {
+                PhpType::Mixed
+            }),
             value: Box::new(PhpType::Mixed),
         },
+    }
+}
+
+/// Reports whether every key of an array stored as `ty` is an integer.
+fn has_int_keys(ty: &PhpType) -> bool {
+    match ty {
+        PhpType::Array(_) => true,
+        PhpType::AssocArray { key, .. } => key.codegen_repr() == PhpType::Int,
+        _ => false,
     }
 }
 

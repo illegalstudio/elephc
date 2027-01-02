@@ -172,9 +172,11 @@ impl Checker {
 
     /// Reports whether only this body reads `name`'s storage with its checked type.
     ///
-    /// Globals, statics, parameters and captures bound by reference, typed locals, and locals
-    /// whose storage contract is wider than a packed list all keep their packed layout. A local
-    /// `=&` alias is fine: the alias scan names every local that shares its cell.
+    /// Names imported by `global`, statics, parameters and captures bound by reference, typed
+    /// locals, and locals whose storage contract is wider than a packed list all keep their packed
+    /// layout. A local `=&` alias is fine: the alias scan names every local that shares its cell.
+    /// So is a top-level variable that functions import: a live one is a boxed cell whose readers
+    /// test the layout it holds, and one that no live function imports is an ordinary local.
     fn local_layout_is_body_private(&self, name: &str) -> bool {
         !self.active_globals.contains(name)
             && !self.active_statics.contains(name)
@@ -185,7 +187,6 @@ impl Checker {
                 .guarded_union_types
                 .get(name)
                 .is_none_or(|storage| matches!(storage.ty.codegen_repr(), PhpType::Array(_)))
-            && !self.top_level_binding_is_program_global(name)
     }
 }
 

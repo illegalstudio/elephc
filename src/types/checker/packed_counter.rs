@@ -363,8 +363,16 @@ fn expr_preserves_counter(expr: &Expr, counter: &str) -> bool {
 }
 
 /// Returns whether a call can pass the counter's storage to a reference parameter.
+///
+/// `array_push()` binds only its receiver by reference, so a pushed counter is read by value.
 fn call_may_alias_counter(expr: &Expr, counter: &str) -> bool {
     let args = match &expr.kind {
+        ExprKind::FunctionCall { name, args }
+            if crate::names::php_symbol_key(name.as_str()) == "array_push"
+                && !args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. })) =>
+        {
+            return args.first().is_some_and(|receiver| argument_names_counter(receiver, counter));
+        }
         ExprKind::FunctionCall { args, .. }
         | ExprKind::ClosureCall { args, .. }
         | ExprKind::ExprCall { args, .. }

@@ -161,7 +161,15 @@ fn capture_place(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> SortPlace {
     match &expr.kind {
         ExprKind::Variable(source) => {
             let alias = ctx.declare_synthetic_php_local(PhpType::Mixed);
-            ctx.alias_local_ref_cell(&alias, source, Some(expr.span));
+            if ctx.local_uses_global_storage(source)
+                && ctx.global_alias_type(source) == PhpType::Mixed
+            {
+                // The global's symbol owns the value. The frame slot of a top-level variable that
+                // a function declares `global` stays empty, so promoting it would sort nothing.
+                property_access::lower_ref_assign_program_global(ctx, &alias, source, expr.span);
+            } else {
+                ctx.alias_local_ref_cell(&alias, source, Some(expr.span));
+            }
             SortPlace {
                 target: Expr::new(ExprKind::Variable(alias.clone()), expr.span),
                 alias: Some(alias), owner: None,

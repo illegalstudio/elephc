@@ -161,12 +161,13 @@ impl ReceiverPlace {
         }
     }
 
-    /// Gives a consuming COW split an extra owner when the receiver is reached through a ref cell.
+    /// Gives a consuming COW split the owner it retires, for `array_pop`, `array_shift` and
+    /// `array_splice`.
     ///
-    /// `array_pop`, `array_shift` and `array_splice` split a ref-cell receiver and publish it with
-    /// `Retire`, so the split and the store-back each need an owner to release. Every other
-    /// receiver kind needs nothing here; `prepare_consuming_storeback` skips the extra owner while
-    /// a dynamic slot is still raw at runtime.
+    /// They split a ref-cell receiver and publish it with `Retire`, so the split and the
+    /// store-back each need an owner to release; `prepare_consuming_storeback` skips the extra
+    /// owner while a dynamic slot is still raw at runtime. A raw local whose slot is boxed drops
+    /// its superseded box here, since the store-back writes a new one over it.
     ///
     /// An array the cell already owns alone needs no split: `__rt_array_ensure_unique` would hand
     /// back the same pointer, and the cell already holds it. Taking the extra owner there would
@@ -180,6 +181,7 @@ impl ReceiverPlace {
         value: ValueId,
     ) -> Result<Option<String>> {
         let Self::RefCell(slot) = self else {
+            self.prepare_consuming_storeback(ctx, value)?;
             return Ok(None);
         };
         let unique = if ref_cell_load_is_stored_container(ctx, *slot, value)? {
@@ -206,6 +208,27 @@ impl ReceiverPlace {
             return ctx.retake_mutated_source_local_owner(*slot, value);
         }
         self.prepare_consuming_storeback(ctx, value)
+    }
+
+    /// Prepares a raw local for the replacement insert that follows `array_splice()`'s removal.
+    ///
+    /// The removal already published the receiver, so a boxed slot holds a new box that the
+    /// store-back after the insert overwrites. Dropping that box first leaves the value its sole
+    /// owner. The publish kept an owner for the value only when a later EIR release retires it;
+    /// otherwise the box took that owner and it has to be taken back. Every other receiver kind
+    /// is balanced by `store_back_after_growth`.
+    pub(super) fn prepare_local_growth_after_publish(
+        &self,
+        ctx: &mut FunctionContext<'_>,
+        value: ValueId,
+    ) -> Result<()> {
+        match self {
+            Self::Local(slot) if ctx.value_is_released_later(value) => {
+                ctx.prepare_mutated_source_local_owner(*slot, value)
+            }
+            Self::Local(slot) => ctx.retake_mutated_source_local_owner(*slot, value),
+            _ => Ok(()),
+        }
     }
 
     /// Publishes a receiver a helper will hand to user code, deferring a raw local's retain.

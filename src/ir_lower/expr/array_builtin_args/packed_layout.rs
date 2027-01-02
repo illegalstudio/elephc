@@ -480,6 +480,56 @@ pub(super) fn lower_array_walk_args(
     operands
 }
 
+/// Boxes every entry of an `array<K, mixed>` receiver before `uasort` compares them.
+///
+/// A hash with `mixed` values stores each entry under its own runtime tag, so an appended string
+/// sits there unboxed. The comparator receives one word per value and reads it as a boxed cell.
+pub(super) fn box_mixed_hash_sort_values(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: Option<&FunctionSig>,
+    args: &[Expr],
+    operands: &mut [crate::ir::ValueId],
+) {
+    let Some(receiver) = visible_array_receiver(sig, args) else {
+        return;
+    };
+    let ExprKind::Variable(name) = &receiver.kind else {
+        return;
+    };
+    let Some(stale_value) = operands.first().copied() else {
+        return;
+    };
+    let hash_ty = ctx.local_type(name);
+    let PhpType::AssocArray { value, .. } = hash_ty.codegen_repr() else {
+        return;
+    };
+    let stale = lowered_value_from_id(ctx, stale_value);
+    if value.codegen_repr() != PhpType::Mixed
+        || !matches!(ctx.builder.value_php_type(stale_value).codegen_repr(), PhpType::AssocArray { .. })
+    {
+        return;
+    }
+    let span = receiver.span;
+    crate::ir_lower::ownership::release_if_owned(ctx, stale, Some(span));
+    let hash = ctx.load_local(name, Some(span));
+    // `HashToMixed` consumes its input owner and a reference-bound local's load is borrowed.
+    let hash = if ctx.is_ref_bound_local(name) {
+        crate::ir_lower::ownership::acquire_if_refcounted(ctx, hash, Some(span))
+    } else {
+        hash
+    };
+    let boxed = ctx.emit_value(
+        Op::HashToMixed,
+        vec![hash.value],
+        None,
+        hash_ty.clone(),
+        Op::HashToMixed.default_effects(),
+        Some(span),
+    );
+    ctx.store_retyped_container_local(name, boxed, hash_ty, Some(span));
+    operands[0] = ctx.load_local(name, Some(span)).value;
+}
+
 /// Promotes a packed local before a sort that must keep its integer keys.
 ///
 /// Packed storage has no independent iteration-order metadata: permuting its slots also
@@ -699,6 +749,20 @@ pub(super) fn coerce_unpacked_sort_flag(
     coerce_to_int_at_span(ctx, lowered_value_from_id(ctx, flag), Some(span)).value
 }
 
+/// Promotes a packed receiver whose operand the shared argument path loads again.
+///
+/// The promotion's own load owns the hash when the local's storage is boxed, so it is released.
+fn promote_receiver_for_later_load(
+    ctx: &mut LoweringContext<'_, '_>,
+    sig: &FunctionSig,
+    receiver: &Expr,
+) {
+    if let Some(promoted) = lower_indexed_array_ref_arg_to_hash(ctx, sig, 0, receiver) {
+        let promoted = lowered_value_from_id(ctx, promoted);
+        crate::ir_lower::ownership::release_if_owned(ctx, promoted, Some(receiver.span));
+    }
+}
+
 /// Promotes the leading packed local of a key-preserving sort before a shared spread lowering.
 pub(super) fn promote_leading_packed_sort_receiver(
     ctx: &mut LoweringContext<'_, '_>,
@@ -714,7 +778,7 @@ pub(super) fn promote_leading_packed_sort_receiver(
     }
     let Some(receiver) = args.first() else { return; };
     if is_indexed_array_ref_arg(ctx, canonical, sig, 0, receiver) {
-        let _ = lower_indexed_array_ref_arg_to_hash(ctx, sig, 0, receiver);
+        promote_receiver_for_later_load(ctx, sig, receiver);
     }
 }
 
@@ -739,7 +803,7 @@ pub(super) fn promote_named_key_sort_receiver(
         return;
     };
     if is_indexed_array_ref_arg(ctx, canonical, sig, 0, receiver) {
-        let _ = lower_indexed_array_ref_arg_to_hash(ctx, sig, 0, receiver);
+        promote_receiver_for_later_load(ctx, sig, receiver);
     }
 }
 

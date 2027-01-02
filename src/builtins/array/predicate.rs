@@ -21,6 +21,7 @@ pub(super) fn check(cx: &mut BuiltinCheckCtx) -> Result<(), CompileError> {
     {
         return Err(CompileError::new(cx.span, &format!("{}() first argument must be array", cx.name)));
     }
+    let array = cx.checker.callback_source_type(&cx.args[0], &array);
     let types = [
         crate::types::checker::builtins::array_element_type(&array),
         crate::types::checker::builtins::array_key_type(&array),
