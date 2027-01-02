@@ -470,22 +470,7 @@ fn emit_file_type_wrapper_dispatch(
     }
 }
 
-/// Lowers a single-path wrapper-aware filesystem mutation.
-pub(super) fn lower_single_path_wrapper_op(
-    ctx: &mut FunctionContext<'_>,
-    inst: &Instruction,
-    name: &str,
-    runtime_label: &str,
-    vtable_slot: usize,
-) -> Result<()> {
-    super::super::ensure_arg_count(inst, name, 1)?;
-    let path = expect_operand(inst, 0)?;
-    load_string_to_result(ctx, path, name)?;
-    emit_single_path_wrapper_dispatch(ctx, runtime_label, vtable_slot);
-    store_if_result(ctx, inst)
-}
-
-/// Lowers `mkdir(directory, permissions = 0777, recursive = false)`.
+/// Lowers `mkdir(directory, permissions = 0777, recursive = false, context = null)`.
 ///
 /// Both optional arguments reach the runtime, and both reach a registered stream wrapper
 /// through the two argument slots its `mkdir` vtable entry already takes: the mode, and an
@@ -499,7 +484,9 @@ pub(super) fn lower_mkdir_wrapper_op(
     ctx: &mut FunctionContext<'_>,
     inst: &Instruction,
 ) -> Result<()> {
-    super::super::ensure_arg_count_between(inst, "mkdir", 1, 3)?;
+    super::super::ensure_arg_count_between(inst, "mkdir", 1, 4)?;
+    let context = directory_object::ContextParam { function: "mkdir", position: 4 };
+    directory_object::check_context_type(ctx, inst, &context)?;
     let path = expect_operand(inst, 0)?;
     let permissions = (inst.operands.len() > 1)
         .then(|| expect_operand(inst, 1))
@@ -534,8 +521,8 @@ pub(super) fn lower_mkdir_wrapper_op(
     } else {
         abi::emit_load_int_immediate(ctx.emitter, mode_reg, 0o777);             // PHP's default $permissions, masked by umask
     }
-    emit_mkdir_wrapper_dispatch(ctx);
-    store_if_result(ctx, inst)
+    emit_mkdir_wrapper_dispatch(ctx, inst, &context)?;
+    directory_object::store_result_with_context(ctx, inst, &context)
 }
 
 /// Emits `mkdir` wrapper dispatch, forwarding the mode and recursive flag to both paths.
@@ -543,7 +530,11 @@ pub(super) fn lower_mkdir_wrapper_op(
 /// The shape mirrors `emit_single_path_wrapper_dispatch`; it exists separately because that
 /// one passes literal zeros for the wrapper's two argument slots and calls a runtime helper
 /// that takes none.
-fn emit_mkdir_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
+fn emit_mkdir_wrapper_dispatch(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    context: &directory_object::ContextParam,
+) -> Result<()> {
     let wrapper = ctx.next_label("mkdir_wrapper");
     let after = ctx.next_label("mkdir_after");
     match ctx.emitter.target.arch {
@@ -564,8 +555,11 @@ fn emit_mkdir_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             abi::emit_call_label(ctx.emitter, "__rt_mkdir_ex");
             ctx.emitter.instruction(&format!("b {}", after));                   // skip wrapper path-op after the native helper
             ctx.emitter.label(&wrapper);
-            ctx.emitter.instruction("mov x0, x1");                              // pass the wrapper path pointer
-            ctx.emitter.instruction("mov x1, x2");                              // pass the wrapper path length
+            directory_object::check_context_kind(ctx, inst, context)?;
+            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // pass the wrapper path pointer
+            ctx.emitter.instruction("ldr x1, [sp, #8]");                        // pass the wrapper path length
+            ctx.emitter.instruction("ldr x3, [sp, #16]");                       // pass the mode
+            ctx.emitter.instruction("ldr x4, [sp, #24]");                       // reload the recursive flag
             ctx.emitter
                 .instruction(&format!("mov x2, #{}", STREAM_WRAPPER_MKDIR_SLOT)); // pass the wrapper vtable slot
             ctx.emitter.instruction("cmp x4, #0");                              // was recursive creation requested?
@@ -593,8 +587,11 @@ fn emit_mkdir_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             abi::emit_call_label(ctx.emitter, "__rt_mkdir_ex");
             ctx.emitter.instruction(&format!("jmp {}", after));                 // skip wrapper path-op after the native helper
             ctx.emitter.label(&wrapper);
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the wrapper path pointer
-            ctx.emitter.instruction("mov rsi, rdx");                            // pass the wrapper path length
+            directory_object::check_context_kind(ctx, inst, context)?;
+            ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 0]");            // pass the wrapper path pointer
+            ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 8]");            // pass the wrapper path length
+            ctx.emitter.instruction("mov rcx, QWORD PTR [rsp + 16]");           // pass the mode
+            ctx.emitter.instruction("mov r8, QWORD PTR [rsp + 24]");            // reload the recursive flag
             ctx.emitter
                 .instruction(&format!("mov rdx, {}", STREAM_WRAPPER_MKDIR_SLOT)); // pass the wrapper vtable slot
             ctx.emitter.instruction("test r8, r8");                             // was recursive creation requested?
@@ -606,14 +603,20 @@ fn emit_mkdir_wrapper_dispatch(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.instruction("add rsp, 32");                             // release the wrapper probe scratch
         }
     }
+    Ok(())
 }
 
 /// Emits wrapper dispatch for a single-path mutation with native fallback.
+///
+/// A resource that is no stream context keeps php from creating the user wrapper, so that refusal
+/// comes before the wrapper's method, while the native helper runs first.
 pub(super) fn emit_single_path_wrapper_dispatch(
     ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    context: &directory_object::ContextParam,
     libc_helper: &str,
     vtable_slot: usize,
-) {
+) -> Result<()> {
     let wrapper = ctx.next_label("path_op_wrapper");
     let after = ctx.next_label("path_op_after");
     match ctx.emitter.target.arch {
@@ -630,8 +633,9 @@ pub(super) fn emit_single_path_wrapper_dispatch(
             abi::emit_call_label(ctx.emitter, libc_helper);
             ctx.emitter.instruction(&format!("b {}", after));                   // skip wrapper path-op after native helper
             ctx.emitter.label(&wrapper);
-            ctx.emitter.instruction("mov x0, x1");                              // pass the wrapper path pointer
-            ctx.emitter.instruction("mov x1, x2");                              // pass the wrapper path length
+            directory_object::check_context_kind(ctx, inst, context)?;
+            ctx.emitter.instruction("ldr x0, [sp, #0]");                        // pass the wrapper path pointer
+            ctx.emitter.instruction("ldr x1, [sp, #8]");                        // pass the wrapper path length
             ctx.emitter.instruction(&format!("mov x2, #{}", vtable_slot));      // pass the wrapper vtable slot
             ctx.emitter.instruction("mov x3, #0");                              // pass default mode/options argument
             ctx.emitter.instruction("mov x4, #0");                              // pass default value/options argument
@@ -653,8 +657,9 @@ pub(super) fn emit_single_path_wrapper_dispatch(
             abi::emit_call_label(ctx.emitter, libc_helper);
             ctx.emitter.instruction(&format!("jmp {}", after));                 // skip wrapper path-op after native helper
             ctx.emitter.label(&wrapper);
-            ctx.emitter.instruction("mov rdi, rax");                            // pass the wrapper path pointer
-            ctx.emitter.instruction("mov rsi, rdx");                            // pass the wrapper path length
+            directory_object::check_context_kind(ctx, inst, context)?;
+            ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 0]");            // pass the wrapper path pointer
+            ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 8]");            // pass the wrapper path length
             ctx.emitter.instruction(&format!("mov rdx, {}", vtable_slot));      // pass the wrapper vtable slot
             ctx.emitter.instruction("xor ecx, ecx");                            // pass default mode/options argument
             ctx.emitter.instruction("xor r8d, r8d");                            // pass default value/options argument
@@ -663,10 +668,15 @@ pub(super) fn emit_single_path_wrapper_dispatch(
             ctx.emitter.instruction("add rsp, 16");                             // release path scratch storage
         }
     }
+    Ok(())
 }
 
 /// Emits PHAR-aware `unlink()` dispatch with wrapper/native fallback.
-pub(super) fn emit_unlink_maybe_phar_dispatch(ctx: &mut FunctionContext<'_>) {
+pub(super) fn emit_unlink_maybe_phar_dispatch(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    context: &directory_object::ContextParam,
+) -> Result<()> {
     let not_phar = ctx.next_label("unlink_not_phar");
     let phar_fail = ctx.next_label("unlink_phar_fail");
     let after = ctx.next_label("unlink_after");
@@ -713,7 +723,7 @@ pub(super) fn emit_unlink_maybe_phar_dispatch(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.label(&not_phar);
             ctx.emitter.instruction("ldr x1, [sp, #0]");                        // restore the path pointer for normal unlink dispatch
             ctx.emitter.instruction("ldr x2, [sp, #8]");                        // restore the path length for normal unlink dispatch
-            emit_single_path_wrapper_dispatch(ctx, "__rt_unlink", STREAM_WRAPPER_UNLINK_SLOT);
+            emit_single_path_wrapper_dispatch(ctx, inst, context, "__rt_unlink", STREAM_WRAPPER_UNLINK_SLOT)?;
             ctx.emitter.label(&after);
             ctx.emitter.instruction("add sp, sp, #16");                         // release path scratch storage
         }
@@ -753,16 +763,19 @@ pub(super) fn emit_unlink_maybe_phar_dispatch(ctx: &mut FunctionContext<'_>) {
             ctx.emitter.label(&not_phar);
             ctx.emitter.instruction("mov rax, QWORD PTR [rsp + 0]");            // restore the path pointer for normal unlink dispatch
             ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 8]");            // restore the path length for normal unlink dispatch
-            emit_single_path_wrapper_dispatch(ctx, "__rt_unlink", STREAM_WRAPPER_UNLINK_SLOT);
+            emit_single_path_wrapper_dispatch(ctx, inst, context, "__rt_unlink", STREAM_WRAPPER_UNLINK_SLOT)?;
             ctx.emitter.label(&after);
             ctx.emitter.instruction("add rsp, 16");                             // release path scratch storage
         }
     }
+    Ok(())
 }
 
 /// Lowers `rename()` through userspace wrapper rename dispatch before libc rename.
 pub(super) fn lower_rename_with_wrapper(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::super::ensure_arg_count(inst, "rename", 2)?;
+    super::super::ensure_arg_count_between(inst, "rename", 2, 3)?;
+    let context = directory_object::ContextParam { function: "rename", position: 3 };
+    directory_object::check_context_type(ctx, inst, &context)?;
     let from = expect_operand(inst, 0)?;
     let to = expect_operand(inst, 1)?;
     let wrapper = ctx.next_label("rename_wrapper");
@@ -787,6 +800,7 @@ pub(super) fn lower_rename_with_wrapper(ctx: &mut FunctionContext<'_>, inst: &In
             abi::emit_call_label(ctx.emitter, "__rt_rename");
             ctx.emitter.instruction(&format!("b {}", after));                   // skip wrapper rename after native helper
             ctx.emitter.label(&wrapper);
+            directory_object::check_context_kind(ctx, inst, &context)?;
             ctx.emitter.instruction("ldr x0, [sp, #0]");                        // pass source path pointer to wrapper rename
             ctx.emitter.instruction("ldr x1, [sp, #8]");                        // pass source path length to wrapper rename
             ctx.emitter.instruction("ldr x2, [sp, #16]");                       // pass destination path pointer to wrapper rename
@@ -815,6 +829,7 @@ pub(super) fn lower_rename_with_wrapper(ctx: &mut FunctionContext<'_>, inst: &In
             abi::emit_call_label(ctx.emitter, "__rt_rename");
             ctx.emitter.instruction(&format!("jmp {}", after));                 // skip wrapper rename after native helper
             ctx.emitter.label(&wrapper);
+            directory_object::check_context_kind(ctx, inst, &context)?;
             ctx.emitter.instruction("mov rdi, QWORD PTR [rsp + 0]");            // pass source path pointer to wrapper rename
             ctx.emitter.instruction("mov rsi, QWORD PTR [rsp + 8]");            // pass source path length to wrapper rename
             ctx.emitter.instruction("mov rdx, QWORD PTR [rsp + 16]");           // pass destination path pointer to wrapper rename
@@ -824,5 +839,5 @@ pub(super) fn lower_rename_with_wrapper(ctx: &mut FunctionContext<'_>, inst: &In
             ctx.emitter.instruction("add rsp, 32");                             // release path scratch storage
         }
     }
-    store_if_result(ctx, inst)
+    directory_object::store_result_with_context(ctx, inst, &context)
 }

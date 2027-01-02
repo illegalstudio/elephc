@@ -22,6 +22,7 @@ eval_builtin! {
     values: Filesystem,
 }
 
+use super::path_context::{eval_path_arguments, eval_with_path_context};
 use super::super::super::*;
 use super::user_wrapper_path_ops::{eval_user_wrapper_mkdir_result, DEFAULT_MKDIR_PERMISSIONS};
 use crate::stream_wrappers;
@@ -33,28 +34,8 @@ pub(in crate::interpreter) fn eval_mkdir_declared_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let (path, permissions, recursive) = match args {
-        [path] => {
-            let _ = path;
-            return super::chdir::eval_builtin_unary_path_bool(
-                "mkdir", args, context, scope, values,
-            );
-        }
-        [path, permissions] => (path, permissions, None),
-        [path, permissions, recursive] => (path, permissions, Some(recursive)),
-        _ => return Err(EvalStatus::RuntimeFatal),
-    };
-    let path = eval_expr(path, context, scope, values)?;
-    let permissions = eval_expr(permissions, context, scope, values)?;
-    let mode = eval_int_value(permissions, values)?;
-    let recursive = match recursive {
-        Some(recursive) => {
-            let recursive = eval_expr(recursive, context, scope, values)?;
-            eval_int_value(recursive, values)? != 0
-        }
-        None => false,
-    };
-    eval_mkdir_with_options(path, mode, recursive, context, values)
+    let args = eval_path_arguments(args, context, scope, values)?;
+    eval_mkdir_declared_values_result(&args, context, values)
 }
 
 /// Dispatches evaluated-argument calls for the `mkdir` filesystem builtin through the area dispatcher.
@@ -63,7 +44,7 @@ pub(in crate::interpreter) fn eval_mkdir_declared_values_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match evaluated_args {
+    eval_with_path_context("mkdir", 4, evaluated_args, context, values, |args, context, values| match args {
         [path] => super::chdir::eval_unary_path_bool_result("mkdir", *path, context, values),
         [path, permissions] => {
             let mode = eval_int_value(*permissions, values)?;
@@ -75,7 +56,7 @@ pub(in crate::interpreter) fn eval_mkdir_declared_values_result(
             eval_mkdir_with_options(*path, mode, recursive, context, values)
         }
         _ => Err(EvalStatus::RuntimeFatal),
-    }
+    })
 }
 
 /// Creates one directory, optionally with its parents, and applies the requested mode.

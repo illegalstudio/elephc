@@ -29,6 +29,7 @@ builtin! {
 /// because the scheme is unknown at compile time. A literal non-`phar://` path
 /// needs no PHAR bridge.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
-    cx.checker.infer_type(&cx.args[0], cx.env)?;
+    crate::types::checker::builtins::reject_hooked_array_args_at_string_params(cx)?;
+    super::context_support::check_context_argument(cx, 1)?;
     Ok(PhpType::Bool)
 }

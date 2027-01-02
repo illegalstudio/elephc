@@ -76,6 +76,7 @@ mod lstat;
 mod mkdir;
 mod opendir;
 mod path;
+mod path_context;
 mod pathinfo;
 mod pclose;
 mod pfsockopen;

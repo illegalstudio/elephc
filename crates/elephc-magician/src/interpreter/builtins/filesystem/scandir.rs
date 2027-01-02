@@ -16,6 +16,7 @@ eval_builtin! {
 }
 
 use super::super::super::*;
+use super::path_context::{eval_context_refusal, eval_path_arguments, ContextRefusal};
 use super::user_wrapper_directories::*;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
@@ -31,10 +32,7 @@ pub(in crate::interpreter) fn eval_scandir_declared_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    let args = args
-        .iter()
-        .map(|arg| eval_expr(arg, context, scope, values))
-        .collect::<Result<Vec<_>, _>>()?;
+    let args = eval_path_arguments(args, context, scope, values)?;
     eval_scandir_declared_values_result(&args, context, values)
 }
 
@@ -64,7 +62,7 @@ pub(in crate::interpreter) fn eval_scandir_declared_values_result(
         None => SORT_ASCENDING,
     };
     let refusal = match stream_context {
-        Some(stream_context) => eval_scandir_context_refusal(stream_context, context, values)?,
+        Some(stream_context) => eval_context_refusal("scandir", 3, stream_context, context, values)?,
         None => None,
     };
     if let Some(ContextRefusal::Type(message)) = &refusal {
@@ -94,41 +92,6 @@ pub(in crate::interpreter) fn eval_scandir_declared_values_result(
         result = eval_array_set_indexed_bytes(result, index, name, values)?;
     }
     Ok(result)
-}
-
-/// Why a `$context` does not bind, with the message of php's `TypeError`.
-enum ContextRefusal {
-    /// It is neither a resource nor null.
-    Type(String),
-    /// It is a resource of another kind than a stream context.
-    Kind(String),
-}
-
-/// Returns why `value` does not bind to `$context`, or `None` for a stream context or null. A resource compiled code created is in none of this interpreter's tables and is taken
-/// on trust.
-fn eval_scandir_context_refusal(
-    value: RuntimeCellHandle,
-    context: &mut ElephcEvalContext,
-    values: &mut impl RuntimeValueOps,
-) -> Result<Option<ContextRefusal>, EvalStatus> {
-    if values.is_null(value)? {
-        return Ok(None);
-    }
-    if values.type_tag(value)? != EVAL_TAG_RESOURCE {
-        let given = eval_given_type_name(value, context, values)?;
-        return Ok(Some(ContextRefusal::Type(format!(
-            "scandir(): Argument #3 ($context) must be of type resource or null, {given} given"
-        ))));
-    }
-    let refused = eval_resource_is_closed(value, context, values)? || {
-        let payload = eval_resource_payload(value, values)?;
-        let resources = context.stream_resources();
-        !resources.has_stream_context(payload)
-            && (resources.is_live(payload) || resources.resource_type(payload).is_some())
-    };
-    Ok(refused.then(|| {
-        ContextRefusal::Kind("scandir(): supplied resource is not a valid Stream-Context resource".to_string())
-    }))
 }
 
 /// Reads the entry names of a directory in its own order, through a user wrapper when one is

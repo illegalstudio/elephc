@@ -17,9 +17,11 @@ pub(crate) fn lower_file_exists(
     lower_file_exists_with_wrapper(ctx, inst)
 }
 
-/// Lowers `unlink(path)` through the target-aware runtime helper.
+/// Lowers `unlink(path, context = null)` through the target-aware runtime helper.
 pub(crate) fn lower_unlink(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::super::ensure_arg_count(inst, "unlink", 1)?;
+    ensure_arg_count_between(inst, "unlink", 1, 2)?;
+    let context = directory_object::ContextParam { function: "unlink", position: 2 };
+    directory_object::check_context_type(ctx, inst, &context)?;
     let path = expect_operand(inst, 0)?;
     let path_literal = optional_const_string_operand(ctx, path)?;
     let can_be_phar = path_literal
@@ -31,21 +33,26 @@ pub(crate) fn lower_unlink(ctx: &mut FunctionContext<'_>, inst: &Instruction) ->
     }
     load_string_to_result(ctx, path, "unlink")?;
     if can_be_phar {
-        emit_unlink_maybe_phar_dispatch(ctx);
+        emit_unlink_maybe_phar_dispatch(ctx, inst, &context)?;
     } else {
-        emit_single_path_wrapper_dispatch(ctx, "__rt_unlink", STREAM_WRAPPER_UNLINK_SLOT);
+        emit_single_path_wrapper_dispatch(ctx, inst, &context, "__rt_unlink", STREAM_WRAPPER_UNLINK_SLOT)?;
     }
-    store_if_result(ctx, inst)
+    directory_object::store_result_with_context(ctx, inst, &context)
 }
 
-/// Lowers `mkdir(path)` through the target-aware runtime helper.
+/// Lowers `mkdir(path, permissions, recursive, context = null)` through the target-aware runtime helper.
 pub(crate) fn lower_mkdir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     lower_mkdir_wrapper_op(ctx, inst)
 }
 
-/// Lowers `rmdir(path)` through the target-aware runtime helper.
+/// Lowers `rmdir(path, context = null)` through the target-aware runtime helper.
 pub(crate) fn lower_rmdir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_single_path_wrapper_op(ctx, inst, "rmdir", "__rt_rmdir", STREAM_WRAPPER_RMDIR_SLOT)
+    ensure_arg_count_between(inst, "rmdir", 1, 2)?;
+    let context = directory_object::ContextParam { function: "rmdir", position: 2 };
+    directory_object::check_context_type(ctx, inst, &context)?;
+    load_string_to_result(ctx, expect_operand(inst, 0)?, "rmdir")?;
+    emit_single_path_wrapper_dispatch(ctx, inst, &context, "__rt_rmdir", STREAM_WRAPPER_RMDIR_SLOT)?;
+    directory_object::store_result_with_context(ctx, inst, &context)
 }
 
 /// Lowers `chdir(path)` through the target-aware runtime helper.
@@ -53,12 +60,16 @@ pub(crate) fn lower_chdir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
     lower_unary_path_predicate(ctx, inst, "chdir", "__rt_chdir")
 }
 
-/// Lowers `copy(source, dest)` through the target-aware runtime helper.
+/// Lowers `copy(from, to, context = null)` through the target-aware runtime helper.
 pub(crate) fn lower_copy(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    lower_binary_path_call(ctx, inst, "copy", "__rt_copy")
+    ensure_arg_count_between(inst, "copy", 2, 3)?;
+    let context = directory_object::ContextParam { function: "copy", position: 3 };
+    directory_object::check_context_type(ctx, inst, &context)?;
+    emit_binary_path_call(ctx, inst, "copy", "__rt_copy")?;
+    directory_object::store_result_with_context(ctx, inst, &context)
 }
 
-/// Lowers `rename(from, to)` through the target-aware runtime helper.
+/// Lowers `rename(from, to, context = null)` through the target-aware runtime helper.
 pub(crate) fn lower_rename(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     lower_rename_with_wrapper(ctx, inst)
 }
