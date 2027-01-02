@@ -854,6 +854,48 @@ caught Error: Invalid callback nope, function "nope" not found or invalid functi
     );
 }
 
+/// Verifies the `Invalid callback NAME, REASON` text php-src raises for an `assert.callback`
+/// it cannot call, and the matching `register_shutdown_function()` TypeError, report method
+/// visibility (`cannot access private/protected method C::m()`, `non-static method C::m()
+/// cannot be called statically`) and the `self`/`parent`/`static` keywords outside a class
+/// (`cannot access "self" when no class scope is active`), instead of the generic
+/// `class C does not have a method "m"` / `class "self" not found` (#3151).
+#[test]
+fn test_core_assert_invalid_callback_reason_visibility_and_scope_words() {
+    let out = compile_and_run(
+        r##"<?php
+set_error_handler(function (int $no, string $message): bool { return true; });
+class A {
+    private function priv() {}
+    protected static function prot() {}
+}
+$a = new A;
+foreach ([[$a, 'priv'], ['A', 'prot'], 'A::prot', 'self::x', 'parent::x', 'static::x'] as $cb) {
+    @assert_options(ASSERT_CALLBACK, $cb);
+    try { assert(false, "d"); } catch (Throwable $e) { $p = $e->getPrevious(); echo "assert: ", $p ? $p->getMessage() : $e->getMessage(), "\n"; }
+    try { register_shutdown_function($cb); } catch (Error $e) { echo "shutdown: ", $e->getMessage(), "\n"; }
+}
+restore_error_handler();
+"##,
+    );
+    assert_eq!(
+        out,
+        r##"assert: Invalid callback A::priv, cannot access private method A::priv()
+shutdown: register_shutdown_function(): Argument #1 ($callback) must be a valid callback, cannot access private method A::priv()
+assert: Invalid callback A::prot, cannot access protected method A::prot()
+shutdown: register_shutdown_function(): Argument #1 ($callback) must be a valid callback, cannot access protected method A::prot()
+assert: Invalid callback A::prot, cannot access protected method A::prot()
+shutdown: register_shutdown_function(): Argument #1 ($callback) must be a valid callback, cannot access protected method A::prot()
+assert: Invalid callback self::x, cannot access "self" when no class scope is active
+shutdown: register_shutdown_function(): Argument #1 ($callback) must be a valid callback, cannot access "self" when no class scope is active
+assert: Invalid callback parent::x, cannot access "parent" when no class scope is active
+shutdown: register_shutdown_function(): Argument #1 ($callback) must be a valid callback, cannot access "parent" when no class scope is active
+assert: Invalid callback static::x, cannot access "static" when no class scope is active
+shutdown: register_shutdown_function(): Argument #1 ($callback) must be a valid callback, cannot access "static" when no class scope is active
+"##
+    );
+}
+
 /// Verifies the startup `assert.callback` of `--ini` is called from `{main}`, a run-time value
 /// replaces it, and an empty value or null falls back to it, as PHP 8.5.12 does with `-d`.
 #[test]

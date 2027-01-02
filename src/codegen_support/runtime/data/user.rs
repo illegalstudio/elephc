@@ -1311,6 +1311,8 @@ pub(crate) fn emit_runtime_data_user(
     out.push_str(".p2align 3\n");
     emit_static_callable_method_data(&mut out, &sorted_classes);
     out.push_str(".p2align 3\n");
+    emit_callback_method_visibility_data(&mut out, &sorted_classes, classes);
+    out.push_str(".p2align 3\n");
     emit_script_source_file_data(&mut out, source_path);
     if emit_eval_reflection_metadata {
         out.push_str(".p2align 3\n");
@@ -3916,6 +3918,175 @@ fn emit_static_callable_method_data(out: &mut String, sorted_classes: &[(&String
             mangle_fqn(method_name)
         ));
         out.push_str(&format!("    .quad {}\n", method_name.len()));
+    }
+}
+
+/// Emits the lookup tables the invalid-callback reason helper
+/// `__elephc_callback_method_visibility` scans at run time: one row per method visible on a
+/// class (instance and static, inherited entries included) with its visibility flags and its
+/// declaring class, plus one row per class naming its parent. With those, the helper answers
+/// php-src's `non-static method ... cannot be called statically` and `cannot access private /
+/// protected method ...` reasons, which `method_exists()`-style probes cannot express.
+/// Interns one class or method name into the `_cbmvis_name_*` label pool.
+fn intern_cbmvis_name(
+    name_index: &mut HashMap<String, usize>,
+    names: &mut Vec<String>,
+    name: &str,
+) -> String {
+    if let Some(&index) = name_index.get(name) {
+        return format!("_cbmvis_name_{index}");
+    }
+    let index = names.len();
+    names.push(name.to_string());
+    name_index.insert(name.to_string(), index);
+    format!("_cbmvis_name_{index}")
+}
+
+/// Emits the lookup tables the invalid-callback reason helper
+/// `__elephc_callback_method_visibility` scans at run time: one row per method visible on a
+/// class (instance and static, inherited entries included) with its visibility flags and its
+/// declaring class, plus one row per class naming its parent. All names are NUL-terminated
+/// strings, matching the `char*` ABI the extern probe parameters use. With those, the helper
+/// answers php-src's `non-static method ... cannot be called statically` and `cannot access
+/// private / protected method ...` reasons, which `method_exists()`-style probes cannot
+/// express.
+fn emit_callback_method_visibility_data(
+    out: &mut String,
+    sorted_classes: &[(&String, &ClassInfo)],
+    classes: &HashMap<String, ClassInfo>,
+) {
+    let mut name_index: HashMap<String, usize> = HashMap::new();
+    let mut names: Vec<String> = Vec::new();
+    let visibility_flags = |visibility: &Visibility| match visibility {
+        Visibility::Public => 0u64,
+        Visibility::Protected => 1,
+        Visibility::Private => 2,
+    };
+    // Row: class label, method label, flags (visibility | static bit 2), declaring class
+    // label. Four words per row.
+    let mut method_rows: Vec<(String, String, u64, String)> = Vec::new();
+    let mut parent_rows: Vec<(String, String)> = Vec::new();
+    for (class_name, class_info) in sorted_classes {
+        let class_label = intern_cbmvis_name(&mut name_index, &mut names, class_name);
+        let mut instance_methods: Vec<&String> = class_info.methods.keys().collect();
+        instance_methods.sort();
+        for method_name in instance_methods {
+            let visibility = class_info
+                .method_visibilities
+                .get(method_name)
+                .unwrap_or(&Visibility::Public);
+            let declaring = class_info
+                .method_declaring_classes
+                .get(method_name)
+                .map(String::as_str)
+                .unwrap_or(class_name.as_str());
+            let method_label = intern_cbmvis_name(&mut name_index, &mut names, method_name);
+            let declaring_label = intern_cbmvis_name(&mut name_index, &mut names, declaring);
+            method_rows.push((
+                class_label.clone(),
+                method_label,
+                visibility_flags(visibility),
+                declaring_label,
+            ));
+        }
+        let mut static_methods: Vec<&String> = class_info.static_methods.keys().collect();
+        static_methods.sort();
+        for method_name in static_methods {
+            let visibility = class_info
+                .static_method_visibilities
+                .get(method_name)
+                .unwrap_or(&Visibility::Public);
+            let declaring = class_info
+                .static_method_declaring_classes
+                .get(method_name)
+                .map(String::as_str)
+                .unwrap_or(class_name.as_str());
+            let method_label = intern_cbmvis_name(&mut name_index, &mut names, method_name);
+            let declaring_label = intern_cbmvis_name(&mut name_index, &mut names, declaring);
+            method_rows.push((
+                class_label.clone(),
+                method_label,
+                visibility_flags(visibility) | 4,
+                declaring_label,
+            ));
+        }
+        if let Some(parent) = &class_info.parent {
+            let parent_label = intern_cbmvis_name(&mut name_index, &mut names, parent);
+            parent_rows.push((class_label.clone(), parent_label));
+        }
+        // A parent's PRIVATE methods are not in this class's own `methods` map (PHP keeps
+        // their slots shadowed), yet `method_exists()` on the child still sees them, so the
+        // walk up the parent chain adds one row per inherited method the child does not
+        // redeclare, with the ancestor as declaring class.
+        let mut ancestor = class_info.parent.clone();
+        while let Some(ancestor_name) = ancestor {
+            let Some(ancestor_info) = classes.get(&ancestor_name) else { break };
+            let mut inherited: Vec<&String> = ancestor_info.methods.keys().collect();
+            inherited.sort();
+            for method_name in inherited {
+                if class_info.methods.contains_key(method_name) {
+                    continue;
+                }
+                let visibility = ancestor_info
+                    .method_visibilities
+                    .get(method_name)
+                    .unwrap_or(&Visibility::Public);
+                let method_label = intern_cbmvis_name(&mut name_index, &mut names, method_name);
+                let declaring_label =
+                    intern_cbmvis_name(&mut name_index, &mut names, &ancestor_name);
+                method_rows.push((
+                    class_label.clone(),
+                    method_label,
+                    visibility_flags(visibility),
+                    declaring_label,
+                ));
+            }
+            let mut inherited_static: Vec<&String> = ancestor_info.static_methods.keys().collect();
+            inherited_static.sort();
+            for method_name in inherited_static {
+                if class_info.static_methods.contains_key(method_name) {
+                    continue;
+                }
+                let visibility = ancestor_info
+                    .static_method_visibilities
+                    .get(method_name)
+                    .unwrap_or(&Visibility::Public);
+                let method_label = intern_cbmvis_name(&mut name_index, &mut names, method_name);
+                let declaring_label =
+                    intern_cbmvis_name(&mut name_index, &mut names, &ancestor_name);
+                method_rows.push((
+                    class_label.clone(),
+                    method_label,
+                    visibility_flags(visibility) | 4,
+                    declaring_label,
+                ));
+            }
+            ancestor = ancestor_info.parent.clone();
+        }
+    }
+    out.push_str(".p2align 3\n");
+    for (index, name) in names.iter().enumerate() {
+        out.push_str(&format!(
+            ".globl _cbmvis_name_{0}\n_cbmvis_name_{0}:\n    .asciz \"{1}\"\n",
+            index,
+            escaped_ascii(name)
+        ));
+    }
+    out.push_str(".p2align 3\n");
+    out.push_str(".globl _cbmvis_method_count\n_cbmvis_method_count:\n");
+    out.push_str(&format!("    .quad {}\n", method_rows.len()));
+    out.push_str(".globl _cbmvis_method_table\n_cbmvis_method_table:\n");
+    for (class_label, method_label, flags, declaring_label) in &method_rows {
+        out.push_str(&format!(
+            "    .quad {class_label}\n    .quad {method_label}\n    .quad {flags}\n    .quad {declaring_label}\n"
+        ));
+    }
+    out.push_str(".p2align 3\n");
+    out.push_str(".globl _cbmvis_parent_count\n_cbmvis_parent_count:\n");
+    out.push_str(&format!("    .quad {}\n", parent_rows.len()));
+    out.push_str(".globl _cbmvis_parent_table\n_cbmvis_parent_table:\n");
+    for (class_label, parent_label) in &parent_rows {
+        out.push_str(&format!("    .quad {class_label}\n    .quad {parent_label}\n"));
     }
 }
 

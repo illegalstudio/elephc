@@ -9,11 +9,11 @@
 //! - Real method bodies follow the shared AST to EIR path on every supported target.
 //! - Introspection and opaque eval retain the complete Core class surface.
 
-use crate::parser::ast::{BinOp, CastType, Program, Stmt, StmtKind, TypeExpr};
+use crate::parser::ast::{BinOp, CastType, CType, Program, Stmt, StmtKind, TypeExpr};
 mod weak_map;
 use crate::synthetic_class::{
     attr, class, e_array, e_array_assoc, e_binop, e_cast, e_index, e_int, e_method_call, e_new_fq, e_null, e_parent_call, e_str, e_this_prop, e_var,
-    internal_declarations, method, s_assign, s_expr, s_if, s_prop_assign, s_throw, t_class, t_mixed, t_nullable,
+    extern_fn_unbound, internal_declarations, method, s_assign, s_expr, s_if, s_prop_assign, s_throw, t_class, t_mixed, t_nullable,
 };
 
 /// Builds Core's predefined attributes and the value wrapper used in sensitive traces.
@@ -72,6 +72,61 @@ pub(crate) fn core_declarations() -> Program {
         // `mixed` return keeps the appended element opaque so the checker cannot prove it
         // is null and fold the following property write into a terminating throw; arrays
         // still raise PHP's catchable "on null" Error at run time.
+        // The invalid-callback reason probes (`Invalid callback C::m, REASON` and the
+        // `register_shutdown_function()` TypeError) read the program's `_cbmvis_*` tables
+        // through these helpers; `scope` is the empty string outside any class. They are PHP
+        // functions wrapping a raw extern, because a bare extern declaration is not visible
+        // to calls lowered inside a class method's body.
+        declarations.push(
+            extern_fn_unbound("__elephc_callback_method_visibility_raw")
+                .param("class", CType::Str)
+                .param("method", CType::Str)
+                .param("scope", CType::Str)
+                .returns(CType::Int)
+                .build(),
+        );
+        declarations.push(
+            extern_fn_unbound("__elephc_callback_object_method_visibility_raw")
+                .param("class", CType::Str)
+                .param("method", CType::Str)
+                .param("scope", CType::Str)
+                .returns(CType::Int)
+                .build(),
+        );
+        // The raw extern calls carry `Span::dummy()`, not `Span::synthetic()`: these two wrappers
+        // are recorded as required prelude functions, so they survive into every program's EIR,
+        // and the process-global synthetic-line counter would otherwise hand each compilation
+        // different spans for the same nodes (leaking state between compilations in one process).
+        // A dummy span is safe here because the target is a raw extern, not a registry builtin:
+        // `CheckResult::builtin_call_types` is keyed by span only for registry builtins.
+        let mut visibility_probe_call = crate::synthetic_class::e_call(
+            "__elephc_callback_method_visibility_raw",
+            vec![e_var("class"), e_var("method"), e_var("scope")],
+        );
+        visibility_probe_call.span = crate::span::Span::dummy();
+        declarations.push(
+            crate::synthetic_class::function("__elephc_callback_method_visibility")
+                .param("class", TypeExpr::Str)
+                .param("method", TypeExpr::Str)
+                .param("scope", TypeExpr::Str)
+                .returns(TypeExpr::Int)
+                .body(vec![crate::synthetic_class::s_return(visibility_probe_call)])
+                .build(),
+        );
+        let mut object_visibility_probe_call = crate::synthetic_class::e_call(
+            "__elephc_callback_object_method_visibility_raw",
+            vec![e_var("class"), e_var("method"), e_var("scope")],
+        );
+        object_visibility_probe_call.span = crate::span::Span::dummy();
+        declarations.push(
+            crate::synthetic_class::function("__elephc_callback_object_method_visibility")
+                .param("class", TypeExpr::Str)
+                .param("method", TypeExpr::Str)
+                .param("scope", TypeExpr::Str)
+                .returns(TypeExpr::Int)
+                .body(vec![crate::synthetic_class::s_return(object_visibility_probe_call)])
+                .build(),
+        );
         declarations.push(crate::synthetic_class::function("__elephc_append_element")
             .param("container", t_mixed())
             .param("key", t_mixed())
@@ -257,7 +312,19 @@ pub fn inject_if_used(
         declarations.retain(|stmt| {
             if let StmtKind::FunctionDecl { name, .. } = &stmt.kind {
                 return name == "__elephc_append_element"
-                    || name == "__elephc_append_property_root_append";
+                    || name == "__elephc_append_property_root_append"
+                    || name == "__elephc_callback_method_visibility"
+                    || name == "__elephc_callback_object_method_visibility";
+            }
+            // The invalid-callback reason probes are called only by lowering-synthesized
+            // code, so the usage walk never names them; keep their declarations unconditionally
+            // (an uncalled extern emits nothing, and the helpers are always in the runtime).
+            if let StmtKind::ExternFunctionDecl { name, .. } = &stmt.kind {
+                return matches!(
+                    name.as_str(),
+                    "__elephc_callback_method_visibility_raw"
+                        | "__elephc_callback_object_method_visibility_raw"
+                );
             }
             let StmtKind::ClassDecl { name, .. } = &stmt.kind else { return false };
             if name == "WeakMap" || name == "__ElephcWeakMapIterator" { return weak_map; }
@@ -267,6 +334,10 @@ pub fn inject_if_used(
             true
         });
         inventory.record_program("core", &declarations);
+        // The invalid-callback probes are called only from lowering-synthesized code, which no
+        // AST walk can see; root them so the reachability prune keeps their bodies.
+        inventory.record_required_function("core", "__elephc_callback_method_visibility");
+        inventory.record_required_function("core", "__elephc_callback_object_method_visibility");
         declarations.extend(program);
         declarations
     })

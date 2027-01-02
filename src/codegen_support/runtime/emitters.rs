@@ -212,6 +212,7 @@ pub(crate) fn emit_runtime(emitter: &mut Emitter, features: RuntimeFeatures) {
 
     // Callable introspection runtime functions
     callables::emit_is_callable_runtime(emitter);
+    callables::emit_callback_method_visibility(emitter);
     callables::emit_function_exists_lookup(emitter);
     callables::emit_callable_descriptor_release(emitter);
     callables::emit_callable_invoke_owned_args(emitter);

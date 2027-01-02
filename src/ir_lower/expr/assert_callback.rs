@@ -180,7 +180,7 @@ fn bind_staged(ctx: &mut LoweringContext<'_, '_>, name: &str, which: i64, span: 
         e_str("Invalid callback "),
         callable_name(&value),
         e_str(", "),
-        invalid_callback_reason(&value),
+        invalid_callback_reason(&value, callback_call_site_scope(ctx)),
     ]));
     let entry = lower_expr(ctx, &e_int(which));
     let operation = crate::ir::CoreBuiltinOp::AssertCallbackRefuse;
