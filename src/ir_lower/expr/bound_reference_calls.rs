@@ -139,11 +139,23 @@ fn override_arms(
     let mut arms = ctx.classes.iter()
         .filter(|(name, _)| name.as_str() != root)
         .filter(|(name, _)| std::iter::once(root).chain(siblings.iter().copied())
-            .any(|base| is_same_or_descendant_class(ctx, name, base)))
+            .any(|base| crate::types::receiver_methods::class_is_a(
+                ctx.classes, ctx.interfaces, name, base,
+            )))
         .filter_map(|(name, info)| {
             let signature = class_method_signature(ctx, name, method_key)?;
             // A sibling is no descendant of `root`, whose branch it takes unless it is listed.
-            let base = if siblings.contains(&name.as_str()) { root } else { info.parent.as_deref()? };
+            // Neither is a class whose parent does not implement the interface `root`.
+            let below_root = |parent: &&str| crate::types::receiver_methods::class_is_a(
+                ctx.classes, ctx.interfaces, parent, root,
+            );
+            let base = if siblings.contains(&name.as_str()) {
+                root
+            } else if ctx.interfaces.contains_key(root) {
+                info.parent.as_deref().filter(below_root).unwrap_or(root)
+            } else {
+                info.parent.as_deref()?
+            };
             let parent = class_method_signature(ctx, base, method_key)?;
             (!binds_arguments_alike(signature, parent))
                 .then(|| (ancestor_count(ctx, name), info.class_id, name.clone(), signature.clone()))

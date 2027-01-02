@@ -23,6 +23,57 @@ pub(super) enum StaticCallbackOperandKind {
     FirstClassCallable,
 }
 
+/// Returns whether only a descriptor resolved from the receiver's class can run a recovered
+/// callback: an interface names no body, and an override that accepts more arguments than the
+/// static type's method must receive the ones the helper supplies, such as a walk's key.
+pub(super) fn callback_needs_receiver_descriptor(
+    ctx: &FunctionContext<'_>,
+    callback: &StaticCallbackName,
+) -> Result<bool> {
+    let (Some(("object", method)), Some(receiver)) =
+        (callback.name.rsplit_once("::"), callback.receiver)
+    else {
+        return Ok(false);
+    };
+    let PhpType::Object(class_name) = ctx.value_php_type(receiver)?.codegen_repr() else {
+        return Ok(false);
+    };
+    let class_name = class_name.trim_start_matches('\\');
+    if ctx.module.interface_infos.contains_key(class_name) {
+        return Ok(true);
+    }
+    let method_key = php_symbol_key(method);
+    let param_count = |class: &str| {
+        ctx.module.class_infos.get(class)
+            .and_then(|info| info.methods.get(&method_key))
+            .map_or(0, |sig| sig.params.len())
+    };
+    let own = param_count(class_name);
+    Ok(crate::codegen::lower_inst::instance_method_overrides(ctx, class_name, &method_key)
+        .iter()
+        .any(|selected| param_count(&selected.impl_class) > own))
+}
+
+/// Returns whether a callback is a `[$object, 'method']` literal that needs a descriptor
+/// resolved from the object's class.
+pub(super) fn callable_array_needs_receiver_descriptor(
+    ctx: &FunctionContext<'_>,
+    callback: ValueId,
+    owner: &str,
+) -> Result<bool> {
+    let is_callable_array = matches!(
+        ctx.value_php_type(callback)?.codegen_repr(),
+        PhpType::Array(elem) if matches!(elem.codegen_repr(), PhpType::Mixed | PhpType::Str)
+    );
+    if !is_callable_array {
+        return Ok(false);
+    }
+    match static_callable_array_callback_name(ctx, callback, owner)? {
+        Some(callback) => callback_needs_receiver_descriptor(ctx, &callback),
+        None => Ok(false),
+    }
+}
+
 /// Returns a static callback name from a string literal or `foo(...)` descriptor instruction.
 pub(super) fn static_callback_name_operand(
     ctx: &FunctionContext<'_>,
@@ -87,7 +138,8 @@ pub(super) fn static_callback_source_instruction<'a>(
 
 /// Returns whether a callback operand can use the static callback binding path.
 pub(super) fn static_callback_operand_is_recoverable(ctx: &FunctionContext<'_>, value: ValueId) -> bool {
-    static_callback_source_instruction(ctx, value, "static callback probe").is_ok()
+    static_callback_name_operand(ctx, value, "static callback probe")
+        .is_ok_and(|callback| !callback_needs_receiver_descriptor(ctx, &callback).unwrap_or(true))
 }
 
 /// Returns true when a callback operand is a dynamic callable local, such as a parameter.

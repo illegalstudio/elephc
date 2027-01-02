@@ -591,7 +591,10 @@ pub(crate) fn validate_signature_compatibility(
             .zip(&child.declared_params)
             .enumerate()
         {
-            if !parent_declared && child_declared && child.param_types[index] != PhpType::Mixed {
+            // A collector is compared by its element, so `mixed ...$xs` may replace `...$xs`.
+            if !parent_declared && child_declared
+                && child.parameter_at(index).is_some_and(|(ty, _)| *ty != PhpType::Mixed)
+            {
                 return Err(CompileError::new(
                     span,
                     &format!(
@@ -632,7 +635,10 @@ pub(crate) fn validate_signature_compatibility(
         ));
     }
 
-    if child.variadic != parent.variadic {
+    // PHP lets the collector be renamed: only its presence is part of the shape. Whether its
+    // element type still accepts the inherited one is decided once every class is registered,
+    // by `classes::validate_variadic_contracts`.
+    if child.variadic.is_some() != parent.variadic.is_some() {
         return Err(CompileError::new(
             span,
             &format!(
@@ -690,6 +696,49 @@ pub(crate) fn validate_abstract_trait_signature(
         }
     }
     Ok(())
+}
+
+/// How a child's declared collector element relates to the one its contract declares.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum VariadicElement {
+    /// It accepts every inherited value, in storage the child can read or an adapter converts.
+    Accepts,
+    /// It accepts every inherited value, but one shared `array<mixed>` storage is preferable.
+    PrefersSharedStorage,
+    /// It accepts every inherited value, but reads elements the caller stores differently, as
+    /// `object` does with a `Closure` descriptor.
+    NeedsSharedStorage,
+    /// It refuses a value the contract admits.
+    Narrows,
+}
+
+/// Compares the child's declared collector element with the parent's.
+///
+/// `Accepts` when either signature is not variadic. An undeclared element is `mixed`. Class
+/// metadata must be complete, because an object element is compared through the class hierarchy.
+pub(super) fn compare_variadic_element(
+    checker: &Checker, span: crate::span::Span, child: &FunctionSig, parent: &FunctionSig,
+) -> Result<VariadicElement, CompileError> {
+    // Caller cells are always stored as `mixed`, whatever element the collector declares.
+    let by_ref = child.params.iter().zip(&child.ref_params)
+        .any(|((name, _), by_ref)| *by_ref && child.variadic.as_ref() == Some(name));
+    let child = SourceVisibleShape::of(&with_by_ref_variadic_element(checker, span, child)?);
+    let parent = SourceVisibleShape::of(&with_by_ref_variadic_element(checker, span, parent)?);
+    if child.variadic.is_none() || parent.variadic.is_none() { return Ok(VariadicElement::Accepts); }
+    let Some(((actual, _), (required, _))) = child.parameter_at(child.regular_param_count())
+        .zip(parent.parameter_at(parent.regular_param_count()))
+    else { return Ok(VariadicElement::Accepts); };
+    Ok(if !super::class_constants::strict_type_accepts(checker, actual, required, false) {
+        VariadicElement::Narrows
+    } else if by_ref || required.reference_payload_compatible(actual) {
+        VariadicElement::Accepts
+    } else if actual.codegen_repr() != PhpType::Mixed {
+        VariadicElement::NeedsSharedStorage
+    } else if required.codegen_repr() == PhpType::Callable {
+        VariadicElement::PrefersSharedStorage
+    } else {
+        VariadicElement::Accepts
+    })
 }
 
 /// `build_method_sig` leaves a by-reference variadic as `array<mixed>`, its reference storage,
@@ -769,7 +818,7 @@ pub(crate) fn late_static_return_compatible(
 ///
 /// Unknown owners stay strict. Only a symbol proven compiler-injected may suppress comparison of
 /// the generated `func_args` ABI slots.
-pub(super) fn declaration_is_source(checker: &Checker, owner: &str) -> bool {
+pub(crate) fn declaration_is_source(checker: &Checker, owner: &str) -> bool {
     checker
         .classes
         .get(owner)

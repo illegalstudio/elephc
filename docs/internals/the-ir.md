@@ -2904,7 +2904,7 @@ instructions, but they must be represented in metadata or consumed by lowering.
 | `InstanceOfTarget::Expr` | Dynamic target expression; emits runtime class-string/object target checks. |
 | `CallableTarget::Function` | First-class callable or callable-array metadata for a function. |
 | `CallableTarget::StaticMethod` | First-class callable or callable-array metadata for a static method and receiver. |
-| `CallableTarget::Method` | First-class callable metadata for an object-bound method. |
+| `CallableTarget::Method` | First-class callable metadata for an object-bound method. The receiver's runtime class selects the descriptor when the callable is created (`src/codegen/lower_inst/callables/receiver_targets.rs`); `src/types/receiver_methods.rs` owns the selection rules shared by lowering and codegen. |
 | `UseKind::Class`, `Function`, `Const` | Name resolver consumes these before EIR; residual `UseDecl` is metadata/no-op. |
 | `AttributeGroup` / `Attribute` | Carried on declaration metadata for reflection/attribute builtins; attribute argument expressions lower as metadata values where needed. |
 | `EnumCaseDecl` | Enum metadata plus optional scalar/object case value. |
@@ -2966,7 +2966,7 @@ instructions, but they must be represented in metadata or consumed by lowering.
 | `MethodCall` | Lower receiver and args; emit method dispatch/vtable/descriptor path. |
 | `NullsafeMethodCall` | Null-check receiver; null path returns null, object path emits method call. |
 | `StaticMethodCall` | Resolve receiver metadata or late-static dispatch; emit static method call. |
-| `FirstClassCallable` | Emit descriptor/wrapper metadata for function, static method, or method target; object-method targets carry the evaluated receiver as the `FirstClassCallableNew` operand. |
+| `FirstClassCallable` | Emit descriptor/wrapper metadata for function, static method, or method target; object-method targets carry the evaluated receiver as the `FirstClassCallableNew` operand. The backend emits one descriptor per overriding method and selects it by the receiver's runtime class (`method_callable_overrides.rs`); direct calls recovered from the instruction use the vtable. |
 | `This` | Load current object receiver. |
 | `PtrCast` | Lower expression; preserve pointer bits and change `php_type` metadata. |
 | `BufferNew` | Lower length and emit `BufferNew`. |

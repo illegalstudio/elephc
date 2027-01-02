@@ -537,6 +537,11 @@ pub(super) fn lower_static_callable_call(
             {
                 return Some(value);
             }
+            if let Some(value) =
+                composed_array_builtins::lower_composed_call(ctx, &function_name, callback_args, expr)
+            {
+                return Some(value);
+            }
             if let Some(sig) = sig.as_ref() {
                 // A callable reaching `array_unshift` binds its property receiver at argument
                 // position, exactly like the direct call.
@@ -759,6 +764,9 @@ pub(super) fn resolve_instance_method_callable(
     direct_call: bool,
 ) -> Option<StaticCallableBinding> {
     let class_name = instance_callable_object_class(ctx, object)?;
+    let class_name = super::scoped_values::private_callable_scope(ctx, &class_name, &method)
+        .filter(|_| !direct_call)
+        .unwrap_or(class_name);
     let method_key = php_symbol_key(&method);
     let signature = class_method_signature(ctx, &class_name, &method_key)?.clone();
     Some(StaticCallableBinding::InstanceMethod {

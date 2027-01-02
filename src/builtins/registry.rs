@@ -1253,8 +1253,11 @@ mod tests {
     /// Verifies source-order argument strategies are registry metadata rather than name dispatch.
     #[test]
     fn specialized_argument_lowering_is_registry_owned() {
-        use crate::builtins::semantics::BuiltinArgumentLowering;
+        use crate::builtins::semantics::{BuiltinArgumentLowering, ExactArrayOp};
         for (name, expected) in [
+            ("array_unique", BuiltinArgumentLowering::ExactArrayLocal(ExactArrayOp::Unique)),
+            ("array_fill_keys", BuiltinArgumentLowering::ExactArrayLocal(ExactArrayOp::FillKeys)),
+            ("array_pad", BuiltinArgumentLowering::ExactArrayLocal(ExactArrayOp::Pad)),
             ("count", BuiltinArgumentLowering::Count),
             ("date", BuiltinArgumentLowering::Date),
             ("json_decode", BuiltinArgumentLowering::JsonSource),

@@ -984,7 +984,7 @@ impl Checker {
                     .copied()
                     .unwrap_or(false);
                 if !variadic_is_declared
-                    && method_variadic_tail_needs_iterable(
+                    && method_variadic_tail_keeps_keys(
                         &normalized_args,
                         sig,
                         regular_param_count,
@@ -993,7 +993,7 @@ impl Checker {
                     && !method_variadic_param_is_by_ref(sig)
                 {
                     if let Some((_, variadic_ty)) = sig.params.last_mut() {
-                        *variadic_ty = PhpType::Iterable;
+                        *variadic_ty = crate::types::signatures::descriptor_variadic_container();
                     }
                 } else if !variadic_is_declared
                     && sig.variadic.is_some()
@@ -1751,7 +1751,7 @@ impl Checker {
                     .copied()
                     .unwrap_or(false);
                 if !variadic_is_declared
-                    && method_variadic_tail_needs_iterable(
+                    && method_variadic_tail_keeps_keys(
                         &normalized_args,
                         sig,
                         regular_param_count,
@@ -1760,7 +1760,7 @@ impl Checker {
                     && !method_variadic_param_is_by_ref(sig)
                 {
                     if let Some((_, variadic_ty)) = sig.params.last_mut() {
-                        *variadic_ty = PhpType::Iterable;
+                        *variadic_ty = crate::types::signatures::descriptor_variadic_container();
                     }
                 } else if !variadic_is_declared
                     && sig.variadic.is_some()
@@ -1943,7 +1943,7 @@ impl Checker {
 }
 
 /// Returns true when a method variadic parameter must keep runtime key information.
-fn method_variadic_tail_needs_iterable(
+fn method_variadic_tail_keeps_keys(
     args: &[Expr],
     sig: &FunctionSig,
     regular_param_count: usize,

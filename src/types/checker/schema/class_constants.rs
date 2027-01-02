@@ -345,6 +345,11 @@ pub(super) fn strict_type_accepts(
     match (expected, actual) {
         (PhpType::Bool, PhpType::False) => true,
         (PhpType::Float, PhpType::Int) => allow_int_to_float,
+        // A declared `Closure` resolves to the descriptor type; PHP 8.5 makes it a subtype of
+        // `callable`, and not the reverse.
+        (PhpType::DeclaredCallable, PhpType::Callable) => true,
+        // Every `Closure` is an object; an empty class name is the bare `object` type.
+        (PhpType::Object(name), PhpType::Callable) if name.is_empty() => true,
         (PhpType::Union(expected_members), PhpType::Union(actual_members)) => actual_members
             .iter()
             .all(|actual_member| {

@@ -247,6 +247,21 @@ pub enum BuiltinArgumentLowering {
     /// receiver to a plain local and pairs it with a compiler-allocated cursor slot
     /// instead of passing the array alone.
     ArrayInternalPointer(ArrayPointerOp),
+    /// Compose the builtin from EIR statements when its array argument is a local holding an
+    /// exact PHP `array`, whose layout is known only at run time and which the typed runtime
+    /// cannot read. Every other argument shape binds as `Standard`.
+    ExactArrayLocal(ExactArrayOp),
+}
+
+/// The builtins `BuiltinArgumentLowering::ExactArrayLocal` composes. Their array comes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExactArrayOp {
+    /// `array_unique($array)`
+    Unique,
+    /// `array_fill_keys($keys, $value)`
+    FillKeys,
+    /// `array_pad($array, $length, $value)`
+    Pad,
 }
 
 /// One PHP internal-array-pointer operation, selected by the registry declaration.

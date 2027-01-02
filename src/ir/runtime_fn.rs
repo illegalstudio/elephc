@@ -1994,6 +1994,8 @@ impl RuntimeFnId {
             // I/O inside those callbacks is monitored at its own runtime boundary;
             // the join itself does not perform a network or blocking operation.
             RuntimeFnId::Implode | RuntimeFnId::Join | RuntimeFnId::ArrayFlip | RuntimeFnId::StripTags
+            // Comparing elements as strings, or using them as keys, converts objects too.
+            | RuntimeFnId::ArrayUnique | RuntimeFnId::ArrayFillKeys
             | RuntimeFnId::ArrayChangeKeyCase => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::all().bits()
                     & !crate::ir::Effects::BLOCKING_IO.bits()
@@ -2006,7 +2008,6 @@ impl RuntimeFnId {
             RuntimeFnId::ArrayDiff |
             RuntimeFnId::ArrayDiffAssoc |
             RuntimeFnId::ArrayDiffKey |
-            RuntimeFnId::ArrayFillKeys |
             RuntimeFnId::ArrayIntersect |
             RuntimeFnId::ArrayIntersectAssoc |
             RuntimeFnId::ArrayIntersectKey |
@@ -2017,7 +2018,6 @@ impl RuntimeFnId {
             RuntimeFnId::ArrayReplaceRecursive |
             RuntimeFnId::ArraySearch |
             RuntimeFnId::ArraySlice |
-            RuntimeFnId::ArrayUnique |
             RuntimeFnId::Asin |
             RuntimeFnId::Asinh |
             RuntimeFnId::Atan |

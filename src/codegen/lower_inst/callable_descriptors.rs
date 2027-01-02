@@ -317,18 +317,19 @@ pub(super) fn emit_instance_method_first_class_callable(
     };
     let normalized_class = class_name.trim_start_matches('\\').to_string();
     let method_key = php_symbol_key(method_name);
-    let class_info = ctx
-        .module
-        .class_infos
-        .get(normalized_class.as_str())
+    let class_info = ctx.module.class_infos.get(normalized_class.as_str());
+    let methods = class_info
+        .map(|info| &info.methods)
+        .or_else(|| {
+            ctx.module.interface_infos.get(normalized_class.as_str()).map(|info| &info.methods)
+        })
         .ok_or_else(|| {
             CodegenIrError::unsupported(format!(
                 "instance first-class callable '{}' with unknown receiver class '{}'",
                 target, normalized_class
             ))
         })?;
-    let sig = class_info
-        .methods
+    let sig = methods
         .get(&method_key)
         .ok_or_else(|| {
             CodegenIrError::unsupported(format!(
@@ -338,8 +339,7 @@ pub(super) fn emit_instance_method_first_class_callable(
         })?
         .clone();
     let impl_class = class_info
-        .method_impl_classes
-        .get(&method_key)
+        .and_then(|info| info.method_impl_classes.get(&method_key))
         .cloned()
         .unwrap_or_else(|| normalized_class.clone());
     emit_receiver_bound_method_descriptor(
@@ -373,19 +373,26 @@ pub(super) struct InstanceMethodOverride {
 /// The list is empty for a private method, which PHP binds to the declaring class whatever the
 /// receiver is, and for a method no emitted subclass overrides. Object-argument variance lets a
 /// generic receiver hold a sibling instantiation, so those siblings count as subclasses too.
+/// An interface has no body of its own, so every implementing class is listed.
 pub(super) fn instance_method_overrides(
     ctx: &FunctionContext<'_>,
     class_name: &str,
     method_key: &str,
 ) -> Vec<InstanceMethodOverride> {
     let class_name = class_name.trim_start_matches('\\');
-    let Some(static_info) = ctx.module.class_infos.get(class_name) else {
-        return Vec::new();
-    };
-    if static_info.method_visibilities.get(method_key) == Some(&Visibility::Private) {
+    let static_info = ctx.module.class_infos.get(class_name);
+    let is_interface = static_info.is_none() && ctx.module.interface_infos.contains_key(class_name);
+    if static_info.is_none() && !is_interface {
         return Vec::new();
     }
-    let own_impl = static_info.method_impl_classes.get(method_key).map_or(class_name, String::as_str);
+    if static_info.is_some_and(|info| {
+        info.method_visibilities.get(method_key) == Some(&Visibility::Private)
+    }) {
+        return Vec::new();
+    }
+    let own_impl = static_info
+        .and_then(|info| info.method_impl_classes.get(method_key))
+        .map_or(class_name, String::as_str);
     let generic_base = (!crate::generics::dispatch::has_fixed_instantiation(class_name))
         .then(|| class_name.split('<').next())
         .flatten();
@@ -398,7 +405,10 @@ pub(super) fn instance_method_overrides(
             continue;
         };
         let compatible = super::method_dispatch::class_is_same_or_subclass(ctx, candidate, class_name)
-            || generic_base.is_some_and(|base| descends_from_instantiation(ctx, candidate, base));
+            || generic_base.is_some_and(|base| descends_from_instantiation(ctx, candidate, base))
+            || (is_interface && crate::types::receiver_methods::class_is_a(
+                &ctx.module.class_infos, &ctx.module.interface_infos, candidate, class_name,
+            ));
         if compatible && impl_class != own_impl && class_method_body_exists(ctx, impl_class, method_key) {
             selected.entry(impl_class.as_str()).or_default().push(info.class_id);
         }
@@ -430,8 +440,8 @@ fn descends_from_instantiation(ctx: &FunctionContext<'_>, class_name: &str, base
 /// PHP resolves the method from the receiver's runtime class when the callable is created, so
 /// each override contributes its own descriptor: its signature, defaults and return ownership
 /// belong to the body that runs. `impl_class` and `sig` describe the static class's method,
-/// which every other receiver binds; without a body (an abstract declaration) no other
-/// receiver can exist.
+/// which every other receiver binds. Without a body (an abstract or interface declaration) no
+/// other compiled receiver can exist, and an object of an `eval()` class aborts.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn emit_receiver_bound_method_descriptor(
     ctx: &mut FunctionContext<'_>,
@@ -449,7 +459,9 @@ pub(super) fn emit_receiver_bound_method_descriptor(
     let has_own_entry = class_method_body_exists(ctx, impl_class, method_key)
         || IntrinsicCall::instance_method(impl_class, method_key)
             .is_some_and(|intrinsic| intrinsic.kind() == IntrinsicCallKind::FiberResume);
-    if !has_own_entry && overrides.is_empty() {
+    let declares_no_body = ctx.module.interface_infos.contains_key(class_name)
+        || ctx.module.class_infos.get(class_name).is_some_and(|info| info.is_abstract);
+    if !has_own_entry && overrides.is_empty() && !declares_no_body {
         return Err(CodegenIrError::unsupported(format!("{} without emitted method body", owner)));
     }
     let own_template = if has_own_entry {

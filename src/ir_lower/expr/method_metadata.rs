@@ -205,7 +205,8 @@ pub(super) fn instance_method_is_overridden(
 ) -> bool {
     let class_name = class_name.trim_start_matches('\\');
     let Some(info) = ctx.classes.get(class_name) else {
-        return false;
+        // An interface declares no body, so the runtime class always selects one.
+        return ctx.interfaces.contains_key(class_name);
     };
     if info.method_visibilities.get(method_key) == Some(&Visibility::Private) {
         return false;
