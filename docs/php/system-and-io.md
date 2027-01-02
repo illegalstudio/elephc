@@ -1066,11 +1066,11 @@ wrappers are documented in [Streams](streams.md).
 | `disk_free_space()` | `disk_free_space($directory): float\|false` | Free bytes of the filesystem holding `$directory`; `false` when the path cannot be stat'ed. A full filesystem reports `0.0`, which is a success |
 | `diskfreespace()` | `diskfreespace($directory): float\|false` | Alias of `disk_free_space()` |
 | `disk_total_space()` | `disk_total_space($directory): float\|false` | Total bytes of the filesystem holding `$directory`; `false` when the path cannot be stat'ed |
-| `copy()` | `copy($source, $dest): bool` | Copy file |
-| `rename()` | `rename($old, $new): bool` | Rename/move |
-| `unlink()` | `unlink($filename): bool` | Delete file |
-| `mkdir()` | `mkdir($directory, $permissions = 0777, $recursive = false): bool` | Create a directory. `$permissions` is masked by the process umask, as in PHP, so the default still yields `0755` under the usual `umask 022`. `$recursive` creates every missing parent, which receive the same `$permissions`; without it a missing parent fails, as in PHP. A registered stream wrapper's `mkdir()` receives both arguments as PHP passes them — the mode, and an options word carrying `STREAM_REPORT_ERRORS` plus `STREAM_MKDIR_RECURSIVE` when requested. Only the final component decides the result, so creating a directory that already exists returns `false` either way. The stream-context parameter is not supported. |
-| `rmdir()` | `rmdir($pathname): bool` | Remove directory |
+| `copy()` | `copy($from, $to, $context = null): bool` | Copy file |
+| `rename()` | `rename($from, $to, $context = null): bool` | Rename/move |
+| `unlink()` | `unlink($filename, $context = null): bool` | Delete file |
+| `mkdir()` | `mkdir($directory, $permissions = 0777, $recursive = false, $context = null): bool` | Create a directory. `$permissions` is masked by the process umask, as in PHP, so the default still yields `0755` under the usual `umask 022`. `$recursive` creates every missing parent, which receive the same `$permissions`; without it a missing parent fails, as in PHP. A registered stream wrapper's `mkdir()` receives both arguments as PHP passes them — the mode, and an options word carrying `STREAM_REPORT_ERRORS` plus `STREAM_MKDIR_RECURSIVE` when requested. Only the final component decides the result, so creating a directory that already exists returns `false` either way |
+| `rmdir()` | `rmdir($directory, $context = null): bool` | Remove directory |
 | `scandir()` | `scandir($directory, $sorting_order = SCANDIR_SORT_ASCENDING, $context = null): array` | List the entry names of a directory, sorted as `strcoll()` orders them. `SCANDIR_SORT_DESCENDING` reverses the order and `SCANDIR_SORT_NONE` keeps the directory's own. An accepted `$context` is not used. A directory that does not open raises PHP's two warnings; PHP then returns `false`, which `eval()` does too, while compiled code returns an empty array |
 | `opendir()` | `opendir($directory): resource\|false` | Open a directory stream for iteration with `readdir()`; returns a stream resource, or `false` on failure |
 | `readdir()` | `readdir($dir_handle): string\|false` | Read the next entry name from a directory handle (including `.` and `..`); returns `false` once every entry has been read |
@@ -1082,6 +1082,8 @@ wrappers are documented in [Streams](streams.md).
 | `chdir()` | `chdir($directory): bool` | Change directory |
 | `tempnam()` | `tempnam($dir, $prefix): string` | Create a temporary file and return its absolute, resolved path. If creation in the supplied directory fails, emit a notice and retry in the system temporary directory. |
 | `sys_get_temp_dir()` | `sys_get_temp_dir(): string` | System temp directory |
+
+The `$context` of `copy()`, `dir()`, `mkdir()`, `rename()`, `rmdir()`, `scandir()` and `unlink()` is checked as in PHP: a value that is neither a resource nor `null` throws a `TypeError`, and so does a resource that is not a stream context. In the second case `copy()`, `mkdir()`, `rename()`, `rmdir()` and `unlink()` have already run when the error is thrown, as in PHP. An accepted context is not used: a user stream wrapper does not see it in its `context` property.
 
 `dir()` reads a directory through an object:
 

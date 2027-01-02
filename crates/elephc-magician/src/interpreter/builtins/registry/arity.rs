@@ -101,7 +101,6 @@ pub(super) const PHP_ARITY_OVERRIDES: &[(&str, EvalBuiltinArity)] = &[
     ("arsort", EvalBuiltinArity::ranged(1, Some(2))),
     ("asort", EvalBuiltinArity::ranged(1, Some(2))),
     ("closedir", EvalBuiltinArity::ranged(0, Some(1))),
-    ("copy", EvalBuiltinArity::ranged(2, Some(3))),
     ("define", EvalBuiltinArity::ranged(2, Some(3))),
     ("exec", EvalBuiltinArity::ranged(1, Some(3))),
     ("fgets", EvalBuiltinArity::ranged(1, Some(2))),
@@ -115,7 +114,6 @@ pub(super) const PHP_ARITY_OVERRIDES: &[(&str, EvalBuiltinArity)] = &[
     ("gzdeflate", EvalBuiltinArity::ranged(1, Some(3))),
     ("htmlentities", EvalBuiltinArity::ranged(1, Some(4))),
     ("htmlspecialchars", EvalBuiltinArity::ranged(1, Some(4))),
-    ("mkdir", EvalBuiltinArity::ranged(1, Some(4))),
     ("mktime", EvalBuiltinArity::ranged(1, Some(6))),
     ("mt_rand", EvalBuiltinArity::zero_or_exactly(2)),
     ("opendir", EvalBuiltinArity::ranged(1, Some(2))),
@@ -127,16 +125,13 @@ pub(super) const PHP_ARITY_OVERRIDES: &[(&str, EvalBuiltinArity)] = &[
     ("rand", EvalBuiltinArity::zero_or_exactly(2)),
     ("readdir", EvalBuiltinArity::ranged(0, Some(1))),
     ("readfile", EvalBuiltinArity::ranged(1, Some(3))),
-    ("rename", EvalBuiltinArity::ranged(2, Some(3))),
     ("rewinddir", EvalBuiltinArity::ranged(0, Some(1))),
-    ("rmdir", EvalBuiltinArity::ranged(1, Some(2))),
     ("rsort", EvalBuiltinArity::ranged(1, Some(2))),
     ("sort", EvalBuiltinArity::ranged(1, Some(2))),
     ("stream_socket_client", EvalBuiltinArity::ranged(1, Some(6))),
     ("stream_socket_server", EvalBuiltinArity::ranged(1, Some(5))),
     ("strtr", EvalBuiltinArity::exact(2, 3)),
     ("system", EvalBuiltinArity::ranged(1, Some(2))),
-    ("unlink", EvalBuiltinArity::ranged(1, Some(2))),
 ];
 
 /// The OPcache functions: prelude-provided natively and plain runtime handlers in eval, so no

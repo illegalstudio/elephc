@@ -95,17 +95,17 @@ fn test_error_file_exists_wrong_args() {
 /// issue #506, so the accepted count is a range now.
 #[test]
 fn test_error_mkdir_wrong_args() {
-    expect_error("<?php mkdir();", "mkdir() takes 1 to 3 arguments");
+    expect_error("<?php mkdir();", "mkdir() takes 1 to 4 arguments");
     expect_error(
-        r#"<?php mkdir("a", 0777, true, null);"#,
-        "mkdir() takes 1 to 3 arguments",
+        r#"<?php mkdir("a", 0777, true, null, 1);"#,
+        "mkdir() takes 1 to 4 arguments",
     );
 }
 
 /// Verifies `copy()` rejects one argument (requires 2) with arity error.
 #[test]
 fn test_error_copy_wrong_args() {
-    expect_error(r#"<?php copy("x");"#, "copy() takes exactly 2 arguments");
+    expect_error(r#"<?php copy("x");"#, "copy() takes 2 or 3 arguments");
 }
 
 /// Verifies `link()` rejects one argument (requires 2) with arity error.
@@ -140,7 +140,7 @@ fn test_error_linkinfo_wrong_args() {
 fn test_error_rename_wrong_args() {
     expect_error(
         r#"<?php rename("x");"#,
-        "rename() takes exactly 2 arguments",
+        "rename() takes 2 or 3 arguments",
     );
 }
 
@@ -243,13 +243,13 @@ fn test_error_extended_stat_builtins_wrong_args() {
 /// Verifies `unlink()` rejects zero arguments with arity error.
 #[test]
 fn test_error_unlink_wrong_args() {
-    expect_error("<?php unlink();", "unlink() takes exactly 1 argument");
+    expect_error("<?php unlink();", "unlink() takes 1 or 2 arguments");
 }
 
 /// Verifies `rmdir()` rejects zero arguments with arity error.
 #[test]
 fn test_error_rmdir_wrong_args() {
-    expect_error("<?php rmdir();", "rmdir() takes exactly 1 argument");
+    expect_error("<?php rmdir();", "rmdir() takes 1 or 2 arguments");
 }
 
 /// Verifies `chdir()` rejects zero arguments with arity error.
@@ -289,4 +289,21 @@ fn test_error_disk_total_space_wrong_args() {
         "<?php disk_total_space();",
         "disk_total_space() takes exactly 1 argument",
     );
+}
+
+/// Verifies that the path builtins refuse a `$context` whose static type cannot bind.
+#[test]
+fn test_error_path_builtins_context_type() {
+    for (call, function, position) in [
+        ("copy('a', 'b', 'x')", "copy", 3),
+        ("mkdir('a', 0777, false, 'x')", "mkdir", 4),
+        ("rename('a', 'b', context: 'x')", "rename", 3),
+        ("rmdir('a', 'x')", "rmdir", 2),
+        ("unlink('a', 'x')", "unlink", 2),
+    ] {
+        expect_error(
+            &format!("<?php {call};"),
+            &format!("{function}(): Argument #{position} ($context) must be of type resource or null, string given"),
+        );
+    }
 }

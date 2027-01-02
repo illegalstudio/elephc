@@ -1,8 +1,8 @@
 //! Purpose:
-//! The static check of the `?resource $context` parameter that directory builtins share.
+//! The static check of the `?resource $context` parameter that path builtins share.
 //!
 //! Called from:
-//! - The `check` hooks of `dir()` and `scandir()` in `crate::builtins::io`.
+//! - The `check` hooks in `crate::builtins::io` of the builtins that take one.
 //!
 //! Key details:
 //! - A value of a type that can be neither a resource nor null is refused here with php's

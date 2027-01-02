@@ -14,6 +14,7 @@ eval_builtin! {
     values: Filesystem,
 }
 
+use super::path_context::{eval_path_arguments, eval_with_path_context};
 use super::super::super::*;
 use crate::stream_wrappers;
 use super::*;
@@ -25,7 +26,8 @@ pub(in crate::interpreter) fn eval_copy_declared_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_builtin_binary_path_bool("copy", args, context, scope, values)
+    let args = eval_path_arguments(args, context, scope, values)?;
+    eval_copy_declared_values_result(&args, context, values)
 }
 
 /// Dispatches evaluated-argument calls for the `copy` filesystem builtin through the area dispatcher.
@@ -34,10 +36,10 @@ pub(in crate::interpreter) fn eval_copy_declared_values_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match evaluated_args {
+    eval_with_path_context("copy", 3, evaluated_args, context, values, |args, context, values| match args {
         [from, to] => eval_binary_path_bool_result("copy", *from, *to, context, values),
         _ => Err(EvalStatus::RuntimeFatal),
-    }
+    })
 }
 
 /// Evaluates a two-path filesystem operation that returns a PHP boolean.

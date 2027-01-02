@@ -30,5 +30,6 @@ builtin! {
 /// needs no PHAR bridge.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     cx.checker.infer_type(&cx.args[0], cx.env)?;
+    super::context_support::check_context_argument(cx, 1)?;
     Ok(PhpType::Bool)
 }

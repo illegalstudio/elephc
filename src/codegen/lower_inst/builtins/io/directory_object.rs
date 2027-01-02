@@ -50,16 +50,47 @@ impl ContextParam {
 
 /// Which of the two refusals of a `$context` a check raises.
 ///
-/// php-src refuses a value that is no resource while it parses the arguments. A resource of
-/// another kind raises its `TypeError` inside the function, after its own checks.
+/// php-src refuses a value that is no resource while it parses the arguments, before the
+/// operation. A resource of another kind raises its `TypeError` inside the operation, which goes
+/// on without a context: `unlink($file, STDIN)` deletes the file, then throws.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ContextCheck {
-    /// Both.
+    /// Both, before the operation.
     Whole,
     /// Only the refusal of a value that is no resource.
     Type,
     /// Only the refusal of a resource that is no stream context.
     Kind,
+}
+
+/// Refuses the `$context` of `inst`, when it has one, that is neither a resource nor null. It
+/// runs before the operation; [`store_result_with_context`] completes the check after it.
+pub(super) fn check_context_type(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    param: &ContextParam,
+) -> Result<()> {
+    let Some(context) = inst.operands.get(param.position - 1).copied() else {
+        return Ok(());
+    };
+    crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
+    check_runtime_context(ctx, context, param, ContextCheck::Type)
+}
+
+/// Stores the integer result of an operation that ran, after refusing a `$context` that is a
+/// resource of another kind than a stream context.
+pub(super) fn store_result_with_context(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    param: &ContextParam,
+) -> Result<()> {
+    if let Some(context) = inst.operands.get(param.position - 1).copied() {
+        let result = abi::int_result_reg(ctx.emitter);
+        abi::emit_push_reg(ctx.emitter, result);
+        check_runtime_context(ctx, context, param, ContextCheck::Kind)?;
+        abi::emit_pop_reg(ctx.emitter, result);
+    }
+    store_if_result(ctx, inst)
 }
 
 // The temporary stack area the arguments bind into, in bytes from its base.

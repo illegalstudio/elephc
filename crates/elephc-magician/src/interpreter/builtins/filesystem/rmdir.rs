@@ -14,6 +14,7 @@ eval_builtin! {
     values: Filesystem,
 }
 
+use super::path_context::{eval_path_arguments, eval_with_path_context};
 use super::super::super::*;
 
 /// Dispatches direct eval calls for the `rmdir` filesystem builtin through the area dispatcher.
@@ -23,7 +24,8 @@ pub(in crate::interpreter) fn eval_rmdir_declared_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    super::chdir::eval_builtin_unary_path_bool("rmdir", args, context, scope, values)
+    let args = eval_path_arguments(args, context, scope, values)?;
+    eval_rmdir_declared_values_result(&args, context, values)
 }
 
 /// Dispatches evaluated-argument calls for the `rmdir` filesystem builtin through the area dispatcher.
@@ -32,8 +34,8 @@ pub(in crate::interpreter) fn eval_rmdir_declared_values_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match evaluated_args {
+    eval_with_path_context("rmdir", 2, evaluated_args, context, values, |args, context, values| match args {
         [path] => super::chdir::eval_unary_path_bool_result("rmdir", *path, context, values),
         _ => Err(EvalStatus::RuntimeFatal),
-    }
+    })
 }

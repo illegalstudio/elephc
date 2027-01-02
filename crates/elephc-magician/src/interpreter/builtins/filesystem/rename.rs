@@ -14,6 +14,7 @@ eval_builtin! {
     values: Filesystem,
 }
 
+use super::path_context::{eval_path_arguments, eval_with_path_context};
 use super::super::super::*;
 
 /// Dispatches direct eval calls for the `rename` filesystem builtin through the area dispatcher.
@@ -23,7 +24,8 @@ pub(in crate::interpreter) fn eval_rename_declared_call(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    super::copy::eval_builtin_binary_path_bool("rename", args, context, scope, values)
+    let args = eval_path_arguments(args, context, scope, values)?;
+    eval_rename_declared_values_result(&args, context, values)
 }
 
 /// Dispatches evaluated-argument calls for the `rename` filesystem builtin through the area dispatcher.
@@ -32,8 +34,8 @@ pub(in crate::interpreter) fn eval_rename_declared_values_result(
     context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match evaluated_args {
+    eval_with_path_context("rename", 3, evaluated_args, context, values, |args, context, values| match args {
         [from, to] => super::copy::eval_binary_path_bool_result("rename", *from, *to, context, values),
         _ => Err(EvalStatus::RuntimeFatal),
-    }
+    })
 }

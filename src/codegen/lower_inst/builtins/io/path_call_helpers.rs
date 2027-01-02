@@ -115,6 +115,18 @@ pub(super) fn lower_binary_path_call(
     runtime_label: &str,
 ) -> Result<()> {
     super::super::ensure_arg_count(inst, name, 2)?;
+    emit_binary_path_call(ctx, inst, name, runtime_label)?;
+    store_if_result(ctx, inst)
+}
+
+/// Loads the first two operands as path strings and calls a helper, whose result stays in the
+/// integer result register.
+pub(super) fn emit_binary_path_call(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    name: &str,
+    runtime_label: &str,
+) -> Result<()> {
     let first = expect_operand(inst, 0)?;
     let second = expect_operand(inst, 1)?;
     match ctx.emitter.target.arch {
@@ -136,5 +148,5 @@ pub(super) fn lower_binary_path_call(
         }
     }
     abi::emit_call_label(ctx.emitter, runtime_label);
-    store_if_result(ctx, inst)
+    Ok(())
 }
