@@ -277,6 +277,10 @@ impl<'f> Builder<'f> {
     /// coercions, including concrete-to-Mixed boxing and Mixed-to-concrete unboxing.
     /// Same-storage Callable and Mixed captures only borrow their local: releasing
     /// the view would cancel the descriptor's retain and leave a dangling capture.
+    ///
+    /// A program-global load has no such conversion: `load_global` always returns the value its
+    /// symbol still owns, so its release is dropped whatever the type. Keeping it would leave a
+    /// by-value closure capture dangling as soon as the global is stored again.
     pub fn prune_borrowed_local_load_release_ops(&mut self) {
         let mut prune = Vec::new();
         for (index, inst) in self.func.instructions.iter().enumerate() {
@@ -298,6 +302,10 @@ impl<'f> Builder<'f> {
             let Some(source_inst) = self.func.instructions.get(source_inst.as_raw() as usize) else {
                 continue;
             };
+            if source_inst.op == Op::LoadGlobal {
+                prune.push(index);
+                continue;
+            }
             if !matches!(source_inst.op, Op::LoadLocal | Op::LoadStaticLocal | Op::LoadRefCell) {
                 continue;
             }

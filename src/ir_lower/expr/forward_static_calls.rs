@@ -187,7 +187,7 @@ fn callback_reads_nothing(callback: &Expr) -> bool {
 
 /// Returns whether evaluating an expression only reads: literals, variables, class names,
 /// first-class callables, and arrays of those.
-fn has_no_side_effects(expr: &Expr) -> bool {
+pub(super) fn has_no_side_effects(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::StringLiteral(_)
         | ExprKind::IntLiteral(_)

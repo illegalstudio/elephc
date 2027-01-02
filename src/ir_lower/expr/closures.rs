@@ -423,6 +423,10 @@ pub(super) fn lower_closure_with_context(
         None,
         body,
     );
+    // Nothing can throw between these copies and `closure_new`, which adopts them.
+    for capture in captured_values.iter_mut().filter(|capture| capture.by_ref_local.is_none()) {
+        capture.value = snapshot_string_capture(ctx, capture.value, expr.span);
+    }
     let closure_operands = captured_values
         .iter()
         .map(|capture| capture.value)
@@ -453,6 +457,32 @@ pub(super) fn lower_closure_with_context(
         ctx.set_local_logical_type(capture, PhpType::Callable);
     }
     closure
+}
+
+/// Copies a by-value string capture into the payload the closure descriptor adopts.
+///
+/// Other heap captures share one payload with the descriptor, which retains it. A string is
+/// copied instead, so a direct call that passed the loaded view would read the local's own
+/// bytes, which the next store to that local frees. `closure_new` takes this owned copy without
+/// copying again, so the descriptor and every direct call use the same bytes, and they live as
+/// long as the closure.
+fn snapshot_string_capture(
+    ctx: &mut LoweringContext<'_, '_>,
+    captured: ValueId,
+    span: Span,
+) -> ValueId {
+    if ctx.builder.value_php_type(captured).codegen_repr() != PhpType::Str {
+        return captured;
+    }
+    ctx.emit_owned_value(
+        Op::StrPersist,
+        vec![captured],
+        None,
+        PhpType::Str,
+        Op::StrPersist.default_effects(),
+        Some(span),
+    )
+    .value
 }
 
 /// Returns true when `body` can STORE into the local named `name`.
