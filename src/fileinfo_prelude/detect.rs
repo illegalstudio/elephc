@@ -118,6 +118,7 @@ fn type_refs_fileinfo(type_expr: &TypeExpr) -> bool {
         | TypeExpr::Float
         | TypeExpr::Bool
         | TypeExpr::False
+        | TypeExpr::True
         | TypeExpr::Str
         | TypeExpr::Void
         | TypeExpr::Never
@@ -363,8 +364,7 @@ fn expr_refs_fileinfo(expr: &Expr) -> bool {
 /// bypass detection.
 fn stmt_refs_fileinfo(stmt: &Stmt) -> bool {
     match &stmt.kind {
-        StmtKind::RefAssign { .. }
-        | StmtKind::IncludeOnceMark { .. }
+        StmtKind::IncludeOnceMark { .. }
         | StmtKind::Break(_)
         | StmtKind::Goto(_)
         | StmtKind::GotoLabel(_)
@@ -384,7 +384,7 @@ fn stmt_refs_fileinfo(stmt: &Stmt) -> bool {
         StmtKind::Echo(expr) | StmtKind::Throw(expr) | StmtKind::ExprStmt(expr) => {
             expr_refs_fileinfo(expr)
         }
-        StmtKind::Assign { value, .. } => expr_refs_fileinfo(value),
+        StmtKind::Assign { value, .. } | StmtKind::RefAssign { source: value, .. } => expr_refs_fileinfo(value),
         StmtKind::If {
             condition,
             then_body,

@@ -37,13 +37,16 @@ fn check_reference_property_bind(
     let obj_ty = checker.infer_type_with_assignment_effects(object, env)?;
     checker.record_member_receiver_type(span, &obj_ty);
     let source_ty = checker.infer_type_with_assignment_effects(source, env)?;
-    let Some(class) = crate::types::checker::single_object_class_name(&obj_ty)
-        .filter(|class| !class.trim_start_matches('\\').is_empty())
-    else {
-        return Err(CompileError::new(
-            source.span,
-            "Reference assignment to a property requires an object of a known class",
-        ));
+    let class = crate::types::checker::single_object_class_name(&obj_ty)
+        .filter(|class| checker.classes.contains_key(class));
+    let Some(class) = class else {
+        if !matches!(obj_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_) | PhpType::Object(_)) {
+            return Err(CompileError::new(
+                source.span,
+                "Reference assignment to a property requires an object",
+            ));
+        }
+        return bind_unknown_receiver_reference(checker, property, source, env);
     };
     if checker
         .classes
@@ -97,6 +100,30 @@ fn check_reference_property_bind(
     checker
         .property_ref_aliased_locals
         .insert(name.clone());
+    Ok(())
+}
+
+/// Type-checks `$object->property =& $local` for an object whose class is known at run time.
+///
+/// Every class that declares the property keeps it in a reference cell, and the local joins the
+/// cell as `mixed`.
+fn bind_unknown_receiver_reference(
+    checker: &mut Checker,
+    property: &str,
+    source: &Expr,
+    env: &mut TypeEnv,
+) -> Result<(), CompileError> {
+    let crate::parser::ast::ExprKind::Variable(name) = &source.kind else {
+        return Err(CompileError::new(
+            source.span,
+            "Reference assignment source must be a local variable",
+        ));
+    };
+    super::locals::promote_unknown_receiver_reference_property(checker, property);
+    open_null_slots_to_unknown_receivers(checker, property);
+    env.insert(name.clone(), PhpType::Mixed);
+    checker.active_ref_params.insert(name.clone());
+    checker.property_ref_aliased_locals.insert(name.clone());
     Ok(())
 }
 
@@ -168,6 +195,10 @@ pub(super) fn check_property_assign(
         || untyped_parameter
     {
         scope_dynamic_storage::record_scope_dynamic_mixed_receiver_mutation(checker, property);
+    }
+    let opaque_object = matches!(&obj_ty, PhpType::Object(name) if name.is_empty());
+    if opaque_object || untyped_parameter || matches!(obj_ty.codegen_repr(), PhpType::Mixed) {
+        open_null_slots_to_unknown_receivers(checker, property);
     }
     if let PhpType::Pointer(Some(class_name)) | PhpType::Packed(class_name) = &obj_ty {
         check_pointer_property_write(checker, class_name, property, &val_ty, span)?;
@@ -817,6 +848,21 @@ pub(super) fn refined_untyped_property_assignment_type(
             }
             (!checker.type_accepts(current, val_ty)).then_some(PhpType::Mixed)
         }
+    }
+}
+
+/// Gives every slot that has only held null (`public $id;`) storage for the value a receiver of
+/// unknown class writes. Without it the class has no field the write can use, and loses the value.
+fn open_null_slots_to_unknown_receivers(checker: &mut Checker, property: &str) {
+    let classes: Vec<String> = checker
+        .classes
+        .iter()
+        .filter(|(_, info)| !info.is_internal && !info.visible_property_is_declared(property))
+        .filter(|(_, info)| info.visible_property_index(property).is_some_and(|slot| info.properties[slot].1 == PhpType::Void))
+        .map(|(name, _)| name.clone())
+        .collect();
+    for class_name in classes {
+        update_inherited_property_slot_type(checker, &class_name, property, PhpType::Mixed);
     }
 }
 

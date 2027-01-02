@@ -248,6 +248,9 @@ fn lower_function_declarations_inner(
                 if declaration_origin(stmt, name, module).is_some_and(|origin| !seen.insert(origin)) {
                     continue;
                 }
+                if crate::reflection_prelude::is_placeholder(name) {
+                    continue;
+                }
                 function::lower_user_function(
                     name,
                     stmt.source_mode == crate::source::SourceMode::Internal,
@@ -255,6 +258,7 @@ fn lower_function_declarations_inner(
                     return_type.as_ref(),
                     &stmt.attributes,
                     body,
+                    stmt.span,
                     module,
                     check_result,
                     constants,

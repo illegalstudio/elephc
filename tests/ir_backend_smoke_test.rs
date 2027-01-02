@@ -5632,6 +5632,7 @@ echo "[" . $guardArgs[0] . "]";
 #[test]
 fn ir_backend_handles_reflection_attribute_new_instance() {
     let source = r#"<?php
+#[Attribute(Attribute::TARGET_ALL)]
 class EirRoute {
     public function __construct(string $path, int $code) {
         echo "ctor:" . $path . ":" . $code . ":";
@@ -5655,6 +5656,7 @@ echo ($instance instanceof EirRoute) ? "instance" : "bad";
 #[test]
 fn ir_backend_handles_reflection_owner_get_attributes() {
     let source = r#"<?php
+#[Attribute(Attribute::TARGET_ALL)]
 class EirRoute {
     public function __construct(string $name) {
         echo "ctor:" . $name . ":";

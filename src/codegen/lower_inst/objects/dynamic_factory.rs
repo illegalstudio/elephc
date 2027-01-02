@@ -136,6 +136,12 @@ pub(super) fn dynamic_new_candidate(
             let builtin_owner = super::dynamic_mixed_candidates::constructor_is_builtin(
                 &ctx.module.class_infos, owner_name,
             );
+            if builtin_owner
+                && arg_count > crate::types::call_args::regular_param_count(constructor)
+                && !super::dynamic_mixed_candidates::constructor_takes_surplus(constructor, true)
+            {
+                return Ok(None);
+            }
             let surplus = arg_count > constructor.params.len()
                 && constructor.variadic.is_none()
                 && !builtin_owner;
@@ -240,11 +246,13 @@ pub(super) fn dynamic_new_without_constructor_candidate(
     if (class_info.is_abstract && !native_factory) || ctx.module.enum_infos.contains_key(class_name) {
         return Ok(None);
     }
+    let fixed_class = matches!(inst.immediate, Some(Immediate::FixedClass(_)));
     // `ArrayIterator` and `RecursiveArrayIterator` are plain synthetic PHP classes whose
     // storage lives in ordinary properties, so `ArrayObject::getIterator()` can allocate them
     // by name exactly like a user subclass and then load their storage.
     let synthetic_array_iterator = matches!(class_name, "ArrayIterator" | "RecursiveArrayIterator");
     if class_name != "stdClass"
+        && !fixed_class
         && !synthetic_array_iterator
         && known_dynamic_new_builtin_class_names().contains(&class_name)
     {
@@ -257,14 +265,30 @@ pub(super) fn dynamic_new_without_constructor_candidate(
         && class_interfaces_require_missing_method_symbols(ctx, class_name, class_info) {
         return Ok(None);
     }
-    let property_initialization = collect_property_initialization(ctx.module, class_info, inst);
+    // `Bool(false)` asks for an object without defaults, each slot as `unset()` leaves it.
+    let blank = matches!(inst.immediate, Some(Immediate::Bool(false)));
+    let property_initialization = if blank {
+        PropertyInitialization::Inline(Vec::new())
+    } else {
+        collect_property_initialization(ctx.module, class_info, inst)
+    };
+    let mut owned_references = owned_reference_property_offsets(class_info);
+    let mut markers = uninitialized_property_marker_offsets(class_info);
+    if blank {
+        owned_references.iter_mut().for_each(|(_, _, uninitialized)| *uninitialized = true);
+        markers = (0..class_info.properties.len())
+            .map(|index| 8 + index * 16)
+            .filter(|offset| owned_references.iter().all(|(owned, _, _)| owned != offset))
+            .map(|offset| offset + 8)
+            .collect();
+    }
     Ok(Some(DynamicNewCandidate {
         class_name: class_name.to_string(),
         class_id: class_info.class_id,
         property_count: class_info.properties.len(),
         allow_dynamic_properties: class_name == "stdClass" || class_info.has_property_hash_storage(),
-        uninitialized_marker_offsets: uninitialized_property_marker_offsets(class_info),
-        owned_reference_property_offsets: owned_reference_property_offsets(class_info),
+        uninitialized_marker_offsets: markers,
+        owned_reference_property_offsets: owned_references,
         property_initialization,
         constructor_impl: None,
     }))
@@ -380,9 +404,15 @@ pub(super) fn emit_compare_dynamic_new_class_id(
     abi::emit_load_temporary_stack_slot(ctx.emitter, scratch, 0);
     match ctx.emitter.target.arch {
         Arch::AArch64 => {
+            let trampoline = ctx.next_label("dynamic_factory_match");
+            let after = ctx.next_label("dynamic_factory_match_continue");
             ctx.emitter
                 .instruction(&format!("cmp {}, #{}", scratch, class_id)); // compare the requested factory class with this candidate class id
-            ctx.emitter.instruction(&format!("b.eq {}", matched_label));        // branch when the runtime class-string selected this constructor
+            ctx.emitter.instruction(&format!("b.eq {}", trampoline));           // route the match through a long-range trampoline
+            ctx.emitter.instruction(&format!("b {}", after));                   // no match: continue the candidate chain
+            ctx.emitter.label(&trampoline);
+            ctx.emitter.instruction(&format!("b {}", matched_label));           // branch when the runtime class-string selected this constructor
+            ctx.emitter.label(&after);
         }
         Arch::X86_64 => {
             ctx.emitter

@@ -9,6 +9,35 @@
 
 use super::*;
 
+/// Normalizes a `ReflectionClass` object argument to its reflected class name.
+///
+/// PHP's relation predicates accept `ReflectionClass|string`; the synthetic bodies operate on
+/// names, so an object argument is replaced by its public `name` slot before name checks.
+fn normalize_reflection_class_object_argument(name: &str, span: crate::span::Span) -> Stmt {
+    let value = Expr::new(ExprKind::Variable(name.to_string()), span);
+    Stmt::new(
+        StmtKind::If {
+            condition: function_call("is_object", vec![value.clone()], span),
+            then_body: vec![Stmt::new(
+                StmtKind::Assign {
+                    name: name.to_string(),
+                    value: Expr::new(
+                        ExprKind::PropertyAccess {
+                            object: Box::new(value),
+                            property: "name".to_string(),
+                        },
+                        span,
+                    ),
+                },
+                span,
+            )],
+            elseif_clauses: Vec::new(),
+            else_body: None,
+        },
+        span,
+    )
+}
+
 /// Returns `ReflectionClass::implementsInterface()` backed by interface-name metadata.
 pub(super) fn builtin_reflection_class_implements_interface_method() -> ClassMethod {
     let dummy_span = crate::span::Span::dummy();
@@ -118,6 +147,7 @@ pub(super) fn builtin_reflection_class_implements_interface_method() -> ClassMet
         return_type: Some(bool_type()),
         by_ref_return: false,
         body: vec![
+            normalize_reflection_class_object_argument("interface", dummy_span),
             missing_interface_check,
             Stmt::new(
                 StmtKind::Foreach {
@@ -252,6 +282,7 @@ pub(super) fn builtin_reflection_class_is_subclass_of_method() -> ClassMethod {
         return_type: Some(bool_type()),
         by_ref_return: false,
         body: vec![
+            normalize_reflection_class_object_argument("class", dummy_span),
             missing_target_check,
             Stmt::new(
                 StmtKind::Assign {

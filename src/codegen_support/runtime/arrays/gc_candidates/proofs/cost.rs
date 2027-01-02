@@ -21,7 +21,7 @@ pub(super) fn emit(e: &mut Emitter) {
     save(e, 0);
     // -- use the same physical kinds and payload descriptors as child discovery --
     op(e, "ldrb w9, [x0, #-8]", "movzx r10d, BYTE PTR [rax - 8]", "select the current allocation's typed child layout");
-    for (kind, label) in [(2, "array"), (3, "hash"), (4, "object"), (5, "box"), (REFERENCE_CELL_HEAP_KIND as u64, "reference"), (CALLABLE_HEAP_KIND as u64, "callable")] {
+    for (kind, label) in [(2, "array"), (3, "hash"), (4, "object"), (6, "object"), (5, "box"), (REFERENCE_CELL_HEAP_KIND as u64, "reference"), (CALLABLE_HEAP_KIND as u64, "callable")] {
         op(e, &format!("cmp x9, #{kind}"), &format!("cmp r10d, {kind}"), "classify scan work without interpreting pointer-shaped scalar data");
         abi::emit_branch_if_equal_wide(e, &format!("__rt_gc_scan_cost_{label}"));
     }

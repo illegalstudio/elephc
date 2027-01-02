@@ -38,6 +38,7 @@ pub(crate) fn emit_load_dump_dyn_hash(
     scratch_reg: &str,
     miss_label: &str,
 ) {
+    super::lazy::emit_branch_if_uninitialized(emitter, object_reg, scratch_reg, miss_label);
     match emitter.target.arch {
         Arch::AArch64 => {
             abi::emit_symbol_address(emitter, scratch_reg, "_class_dump_dyn_prop_flags");

@@ -65,22 +65,198 @@ pub(crate) fn emit_object_to_hash(emitter: &mut Emitter) {
     } else {
         emit_object_to_hash_aarch64(emitter);
     }
+    emit_hook_read(emitter);
+}
+
+/// Takes the object behind a lazy one: `get_object_vars()` initializes it, a cast does not.
+fn emit_lazy_object(emitter: &mut Emitter) {
+    use crate::codegen_support::runtime::objects::lazy::emit_walk_entry;
+    if !emitter.lazy_objects {
+        return;
+    }
+    let object = abi::int_result_reg(emitter);
+    let mode = if emitter.target.arch == Arch::AArch64 { "x1" } else { "rdx" };
+    abi::emit_branch_if_zero_wide(emitter, mode, "__rt_object_to_hash_vars");
+    emit_walk_entry(emitter, object, "behind", "__rt_object_to_hash_cast");
+    abi::emit_jump(emitter, "__rt_object_to_hash_start");
+    emitter.label("__rt_object_to_hash_vars");
+    emit_walk_entry(emitter, object, "force", "__rt_object_to_hash_vars");
+    emitter.label("__rt_object_to_hash_start");
+}
+
+/// Emits the test for a property hook in front of a row that is about to be read.
+///
+/// A row without hooks falls through. A cast passes over a property that stores no value; the
+/// other projections read a hooked one through its getter, which the exception chain sees as the
+/// borrower of the unfinished hash.
+fn emit_hooked_row(emitter: &mut Emitter) {
+    if !emitter.property_hooks {
+        return;
+    }
+    let plain = "__rt_object_to_hash_unhooked";
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("ldr x0, [sp, #0]");                            // take the object that is being projected
+            emitter.instruction("ldr x9, [x0]");                                // load its class id
+            abi::emit_symbol_address(emitter, "x10", "_class_hook_rows_ptrs");
+            emitter.instruction("ldr x10, [x10, x9, lsl #3]");                  // find the hook rows of its class
+            emitter.instruction(&format!("cbz x10, {plain}"));                  // the class has no hooks
+            emitter.instruction("ldr x9, [sp, #32]");                           // take the current row
+            emitter.instruction("add x10, x10, x9, lsl #4");                    // hook rows are parallel to property rows
+            emitter.instruction("ldp x1, x11, [x10]");                          // load the getter and the no-value mark
+            emitter.instruction("ldr x9, [sp, #8]");                            // is this a cast?
+            emitter.instruction("cbnz x9, __rt_object_to_hash_stored");         // it never calls a getter
+            emitter.instruction("cbz x1, __rt_object_to_hash_stored");          // there is no getter to call
+            emitter.instruction("ldr x9, [sp, #112]");                          // does a walker own the hash?
+            emitter.instruction("cmp x9, #0");                                  // compare its one-row request
+            emitter.instruction("add x2, sp, #16");                             // the hash must not leak when the getter throws
+            emitter.instruction("csel x2, x2, xzr, eq");                        // a walker releases its own hash
+            emitter.instruction("bl __rt_hook_read");                           // read the property through its getter
+            emitter.instruction("b __rt_object_to_hash_value_ready");           // add the result under the property's name
+            emitter.label("__rt_object_to_hash_stored");
+            emitter.instruction("cbnz x11, __rt_object_to_hash_next");          // the property stores no value
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                // take the object that is being projected
+            emitter.instruction("mov r9, QWORD PTR [rdi]");                     // load its class id
+            abi::emit_symbol_address(emitter, "r10", "_class_hook_rows_ptrs");
+            emitter.instruction("mov r10, QWORD PTR [r10 + r9 * 8]");           // find the hook rows of its class
+            emitter.instruction("test r10, r10");                               // does the class have hooks?
+            emitter.instruction(&format!("jz {plain}"));                        // no: read the slot
+            emitter.instruction("mov r9, QWORD PTR [rbp - 40]");                // take the current row
+            emitter.instruction("shl r9, 4");                                   // a hook row has two words
+            emitter.instruction("add r10, r9");                                 // hook rows are parallel to property rows
+            emitter.instruction("mov rsi, QWORD PTR [r10]");                    // load the getter
+            emitter.instruction("cmp QWORD PTR [rbp - 16], 0");                 // is this a cast?
+            emitter.instruction("jne __rt_object_to_hash_stored_x");            // it never calls a getter
+            emitter.instruction("test rsi, rsi");                               // is there a getter?
+            emitter.instruction("jz __rt_object_to_hash_stored_x");             // no: only a stored value can be read
+            emitter.instruction("lea rdx, [rbp - 24]");                         // the hash must not leak when the getter throws
+            emitter.instruction("xor eax, eax");                                // prepare the absence of an owned slot
+            emitter.instruction("cmp QWORD PTR [rbp - 136], 0");                // does a walker own the hash?
+            emitter.instruction("cmovne rdx, rax");                             // it releases the hash itself
+            emitter.instruction("call __rt_hook_read");                         // read the property through its getter
+            emitter.instruction("jmp __rt_object_to_hash_value_ready_x");       // add the result under the property's name
+            emitter.label("__rt_object_to_hash_stored_x");
+            emitter.instruction("cmp QWORD PTR [r10 + 8], 0");                  // does the property store a value?
+            emitter.instruction("jne __rt_object_to_hash_next_x");              // no: pass over it
+        }
+    }
+    emitter.label(plain);
+}
+
+/// Branches to `skipped` when row `row` of the object's class is a property that stores no value.
+///
+/// Clobbers the two scratch registers. Emits nothing for a program without
+/// property hooks.
+pub(crate) fn emit_branch_if_virtual_row(
+    emitter: &mut Emitter,
+    object: &str,
+    row: &str,
+    scratch: (&str, &str),
+    label: &str,
+    skipped: &str,
+) {
+    if !emitter.property_hooks {
+        return;
+    }
+    let (rows, class) = scratch;
+    let stored = format!("{label}_stored");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction(&format!("ldr {class}, [{object}]"));           // load the object's class id
+            abi::emit_symbol_address(emitter, rows, "_class_hook_rows_ptrs");
+            emitter.instruction(&format!("ldr {rows}, [{rows}, {class}, lsl #3]")); // find the hook rows of its class
+            emitter.instruction(&format!("cbz {rows}, {stored}"));              // every property of the class has a slot
+            emitter.instruction(&format!("add {rows}, {rows}, {row}, lsl #4")); // hook rows are parallel to property rows
+            emitter.instruction(&format!("ldr {rows}, [{rows}, #8]"));          // does this property store a value?
+            emitter.instruction(&format!("cbnz {rows}, {skipped}"));            // no: pass over it
+        }
+        Arch::X86_64 => {
+            emitter.instruction(&format!("mov {class}, QWORD PTR [{object}]")); // load the object's class id
+            abi::emit_symbol_address(emitter, rows, "_class_hook_rows_ptrs");
+            emitter.instruction(&format!("mov {rows}, QWORD PTR [{rows} + {class} * 8]")); // find the hook rows of its class
+            emitter.instruction(&format!("test {rows}, {rows}"));               // does the class have hooks?
+            emitter.instruction(&format!("jz {stored}"));                       // no: every property has a slot
+            emitter.instruction(&format!("mov {class}, {row}"));                // take the row
+            emitter.instruction(&format!("shl {class}, 4"));                    // a hook row has two words
+            emitter.instruction(&format!("cmp QWORD PTR [{rows} + {class} + 8], 0")); // does this property store a value?
+            emitter.instruction(&format!("jne {skipped}"));                     // no: pass over it
+        }
+    }
+    emitter.label(&stored);
+}
+
+/// Emits `__rt_hook_read(object, getter adapter, address of an owned slot)`.
+///
+/// The slot, if its address is not zero, is released when the getter throws. Output: the owned Mixed result of the getter.
+fn emit_hook_read(emitter: &mut Emitter) {
+    if !emitter.property_hooks {
+        return;
+    }
+    let target = emitter.target;
+    let (getter, owner) = match target.arch {
+        Arch::AArch64 => ("x12", "x11"),
+        Arch::X86_64 => ("rax", "r11"),
+    };
+    emitter.blank();
+    emitter.comment("--- runtime: hook_read ---");
+    emitter.label_global("__rt_hook_read");
+    let scope = super::user_call_scope::ScratchScope {
+        prefix: 40,
+        length: 48,
+        record: 48,
+        label: "__rt_hook_read",
+    };
+    abi::emit_frame_prologue(emitter, 176);
+    for index in 0..3 {
+        abi::store_at_offset(emitter, abi::int_arg_reg_name(target, index), 8 + index * 8);
+    }
+    super::lazy::emit_zero(emitter, owner);
+    abi::store_at_offset(emitter, owner, 32);
+    abi::load_at_offset(emitter, owner, 24);
+    let linked = "__rt_hook_read_linked";
+    let absent = "__rt_hook_read_absent";
+    abi::emit_branch_if_zero_wide(emitter, owner, absent);
+    abi::emit_jump(emitter, linked);
+    emitter.label(absent);
+    abi::emit_frame_slot_address(emitter, owner, 32);
+    emitter.label(linked);
+    abi::emit_link_call_operand_owner_at_stack(emitter, owner, false, 0);
+    super::user_call_scope::emit_keep_scratch(emitter, &scope);
+    abi::load_at_offset(emitter, abi::int_arg_reg_name(target, 0), 8);
+    abi::load_at_offset(emitter, getter, 16);
+    abi::emit_call_reg(emitter, getter);
+    abi::store_at_offset(emitter, abi::int_result_reg(emitter), 8);
+    super::user_call_scope::emit_put_scratch_back(emitter, &scope);
+    abi::emit_unlink_call_operand_owner_at_stack(emitter, 0);
+    abi::load_at_offset(emitter, abi::int_result_reg(emitter), 8);
+    abi::emit_frame_restore(emitter, 176);
+    abi::emit_return(emitter);
 }
 
 /// Emits the AArch64 object projection helper.
 fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: object_to_hash ---");
+    // -- one row: x3 = row to start from, x4 = hash that receives it --
+    emitter.label_global("__rt_object_row_to_hash");
+    emitter.instruction("mov x5, #1");                                          // stop after the first row that has a value
+    emitter.instruction("b __rt_object_to_hash_body");                          // the walker has initialized the object already
     emitter.label_global("__rt_object_to_hash");
+    emit_lazy_object(emitter);
+    emitter.instruction("mov x5, #0");                                          // visit every row
+    emitter.label_shared("__rt_object_to_hash_body");
 
     // Frame slots: object, mode, result, descriptor, index, count, scope,
     // key pointer/length, slot offset, tag, low/high payload, fp/lr.
-    emitter.instruction("sub sp, sp, #128");                                    // reserve the object-projection helper frame
-    emitter.instruction("stp x29, x30, [sp, #112]");                            // preserve the caller frame before nested runtime calls
-    emitter.instruction("add x29, sp, #112");                                   // establish a stable frame for projection spill slots
+    emitter.instruction("sub sp, sp, #144");                                    // reserve the object-projection helper frame
+    emitter.instruction("stp x29, x30, [sp, #128]");                            // preserve the caller frame before nested runtime calls
+    emitter.instruction("add x29, sp, #128");                                   // establish a stable frame for projection spill slots
     emitter.instruction("str x0, [sp, #0]");                                    // save the object pointer slot across nested runtime calls
     emitter.instruction("str x1, [sp, #8]");                                    // save the cast-mode slot across nested runtime calls
     emitter.instruction("str x2, [sp, #48]");                                   // save the lexical class id or global -1 sentinel
+    emitter.instruction("str x5, [sp, #112]");                                  // save whether one row is enough
     emitter.instruction("cbz x0, __rt_object_to_hash_empty");                   // use `__rt_object_to_hash_empty` when the object or metadata is absent
     emitter.instruction("ldr x9, [x0]");                                        // load the current object/descriptor operand for `ldr x9, [x0]`
     emitter.instruction("cmn x9, #2");                                          // evaluate `cmn x9, #2` before selecting the projection branch
@@ -107,6 +283,11 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("ldr x12, [x11]");                                      // load the current object/descriptor operand for `ldr x12, [x11]`
     emitter.instruction("str x11, [sp, #24]");                                  // save the descriptor-pointer slot across nested runtime calls
     emitter.instruction("str x12, [sp, #40]");                                  // save the declared-property count slot across nested runtime calls
+    emitter.instruction("cbz x5, __rt_object_to_hash_fresh");                   // a whole projection starts an empty hash
+    emitter.instruction("str x4, [sp, #16]");                                   // add to the walker's own hash
+    emitter.instruction("str x3, [sp, #32]");                                   // continue where the walker stopped
+    emitter.instruction("b __rt_object_to_hash_loop");                          // visit the next row
+    emitter.label("__rt_object_to_hash_fresh");
     emitter.instruction("lsl x0, x12, #1");                                     // derive the current descriptor/property offset with `lsl x0, x12, #1`
     emitter.instruction("add x0, x0, #16");                                     // derive the current descriptor/property offset with `add x0, x0, #16`
     emitter.instruction("mov x1, #7");                                          // prepare the projection argument or result with `mov x1, #7`
@@ -216,6 +397,9 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("str x14, [sp, #64]");                                  // save the property-key length slot across nested runtime calls
     emitter.instruction("str x15, [sp, #72]");                                  // save the property-storage offset slot across nested runtime calls
     emitter.instruction("str x16, [sp, #80]");                                  // save the property runtime-tag slot across nested runtime calls
+    emit_hooked_row(emitter);
+    emitter.instruction("ldr x15, [sp, #72]");                                  // recover the storage offset after the hook test
+    emitter.instruction("ldr x16, [sp, #80]");                                  // recover the storage tag after the hook test
     emitter.instruction("ldr x17, [sp, #0]");                                   // load the object pointer slot for `ldr x17, [sp, #0]`
     emitter.instruction("add x17, x17, x15");                                   // derive the current descriptor/property offset with `add x17, x17, x15`
     crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "x17", "x16", "x11", "__rt_object_to_hash_slot");
@@ -306,6 +490,11 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x5, #7");                                          // prepare the projection argument or result with `mov x5, #7`
     emitter.instruction("bl __rt_hash_set");                                    // call `__rt_hash_set` with the prepared projection arguments
     emitter.instruction("str x0, [sp, #16]");                                   // save the result-hash slot across nested runtime calls
+    emitter.instruction("ldr x9, [sp, #112]");                                  // does the caller want one row only?
+    emitter.instruction("cbz x9, __rt_object_to_hash_next");                    // no: go on with the other rows
+    emitter.instruction("ldr x1, [sp, #32]");                                   // take the row that was just added
+    emitter.instruction("add x1, x1, #1");                                      // the walker continues after it
+    emitter.instruction("b __rt_object_to_hash_return");                        // hand the hash and the next row back
     emitter.label("__rt_object_to_hash_next");
     emitter.instruction("ldr x9, [sp, #32]");                                   // load the descriptor-row index slot for `ldr x9, [sp, #32]`
     emitter.instruction("add x9, x9, #1");                                      // derive the current descriptor/property offset with `add x9, x9, #1`
@@ -313,7 +502,11 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_object_to_hash_loop");                          // continue the descriptor scan at `__rt_object_to_hash_loop`
 
     emitter.label("__rt_object_to_hash_dynamic");
+    emitter.instruction("ldr x9, [sp, #112]");                                  // does the caller want one row only?
+    emitter.instruction("mov x1, #-1");                                         // no declared row is left for it
+    emitter.instruction("cbnz x9, __rt_object_to_hash_return");                 // the walker visits dynamic properties itself
     emitter.instruction("ldr x9, [sp, #0]");                                    // load the object pointer slot for `ldr x9, [sp, #0]`
+    super::lazy::emit_branch_if_uninitialized(emitter, "x9", "x10", "__rt_object_to_hash_done");
     emitter.instruction("ldr x10, [x9]");                                       // load the current object/descriptor operand for `ldr x10, [x9]`
     abi::emit_symbol_address(emitter, "x11", "_class_object_dynamic_prop_flags");
     emitter.instruction("ldr x11, [x11, x10, lsl #3]");                         // load the current object/descriptor operand for `ldr x11, [x11, x10, lsl #3]`
@@ -362,9 +555,10 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
     emitter.instruction("bl __rt_hash_new");                                    // call `__rt_hash_new` with the prepared projection arguments
     emitter.instruction("str x0, [sp, #16]");                                   // save the result-hash slot across nested runtime calls
     emitter.label("__rt_object_to_hash_done");
+    emitter.label("__rt_object_to_hash_return");
     emitter.instruction("ldr x0, [sp, #16]");                                   // load the result-hash slot for `ldr x0, [sp, #16]`
-    emitter.instruction("ldp x29, x30, [sp, #112]");                            // restore the caller frame before returning
-    emitter.instruction("add sp, sp, #128");                                    // release the object-projection helper frame
+    emitter.instruction("ldp x29, x30, [sp, #128]");                            // restore the caller frame before returning
+    emitter.instruction("add sp, sp, #144");                                    // release the object-projection helper frame
     emitter.instruction("ret");                                                 // return the fresh associative property table
 }
 
@@ -372,10 +566,17 @@ fn emit_object_to_hash_aarch64(emitter: &mut Emitter) {
 fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: object_to_hash ---");
+    // -- one row: rsi = row to start from, rdi = hash that receives it --
+    emitter.label_global("__rt_object_row_to_hash");
+    emitter.instruction("mov r8d, 1");                                          // stop after the first row that has a value
+    emitter.instruction("jmp __rt_object_to_hash_body_x");                      // the walker has initialized the object already
     emitter.label_global("__rt_object_to_hash");
+    emit_lazy_object(emitter);
+    emitter.instruction("xor r8d, r8d");                                        // visit every row
+    emitter.label_shared("__rt_object_to_hash_body_x");
     emitter.instruction("push rbp");                                            // preserve the caller frame before nested runtime calls
     emitter.instruction("mov rbp, rsp");                                        // establish a stable frame for projection spill slots
-    emitter.instruction("sub rsp, 128");                                        // reserve the object-projection helper frame
+    emitter.instruction("sub rsp, 144");                                        // reserve the object-projection helper frame
     emitter.instruction("mov QWORD PTR [rbp - 96], r12");                       // save the saved r12 slot across nested runtime calls
     emitter.instruction("mov QWORD PTR [rbp - 104], r13");                      // save the saved r13 slot across nested runtime calls
     emitter.instruction("mov QWORD PTR [rbp - 112], r14");                      // save the saved r14 slot across nested runtime calls
@@ -383,6 +584,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 8], rax");                        // save the object pointer slot across nested runtime calls
     emitter.instruction("mov QWORD PTR [rbp - 16], rdx");                       // save the cast-mode slot across nested runtime calls
     emitter.instruction("mov QWORD PTR [rbp - 56], rcx");                       // save the lexical class id or global -1 sentinel
+    emitter.instruction("mov QWORD PTR [rbp - 136], r8");                       // save whether one row is enough
     emitter.instruction("test rax, rax");                                       // evaluate `test rax, rax` before selecting the projection branch
     emitter.instruction("jz __rt_object_to_hash_empty_x");                      // use `__rt_object_to_hash_empty_x` when the object or metadata is absent
     emitter.instruction("mov r9, QWORD PTR [rax]");                             // load the current object/descriptor operand for `mov r9, QWORD PTR [rax]`
@@ -409,6 +611,12 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r11, QWORD PTR [r10]");                            // load the current object/descriptor operand for `mov r11, QWORD PTR [r10]`
     emitter.instruction("mov QWORD PTR [rbp - 32], r10");                       // save the descriptor-pointer slot across nested runtime calls
     emitter.instruction("mov QWORD PTR [rbp - 48], r11");                       // save the declared-property count slot across nested runtime calls
+    emitter.instruction("test r8, r8");                                         // does the walker bring its own hash?
+    emitter.instruction("jz __rt_object_to_hash_fresh_x");                      // a whole projection starts an empty one
+    emitter.instruction("mov QWORD PTR [rbp - 24], rdi");                       // add to the walker's own hash
+    emitter.instruction("mov QWORD PTR [rbp - 40], rsi");                       // continue where the walker stopped
+    emitter.instruction("jmp __rt_object_to_hash_loop_x");                      // visit the next row
+    emitter.label("__rt_object_to_hash_fresh_x");
     emitter.instruction("lea rdi, [r11 * 2 + 16]");                             // derive the fresh hash capacity with `lea rdi, [r11 * 2 + 16]`
     emitter.instruction("mov rsi, 7");                                          // prepare the projection argument or result with `mov rsi, 7`
     emitter.instruction("call __rt_hash_new");                                  // call `__rt_hash_new` with the prepared projection arguments
@@ -518,6 +726,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 72], r13");                       // save the property-key length slot across nested runtime calls
     emitter.instruction("mov QWORD PTR [rbp - 80], r14");                       // save the property-storage offset slot across nested runtime calls
     emitter.instruction("mov QWORD PTR [rbp - 88], r15");                       // save the property runtime-tag slot across nested runtime calls
+    emit_hooked_row(emitter);
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // load the object pointer slot for `mov r10, QWORD PTR [rbp - 8]`
     emitter.instruction("add r10, r14");                                        // derive the current descriptor/property offset with `add r10, r14`
     crate::codegen_support::runtime::reference_cells::resolve_property_payload(emitter, "r10", "r15", "r11", "__rt_object_to_hash_slot");
@@ -604,12 +813,21 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov r9, 7");                                           // prepare the projection argument or result with `mov r9, 7`
     emitter.instruction("call __rt_hash_set");                                  // call `__rt_hash_set` with the prepared projection arguments
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the result-hash slot across nested runtime calls
+    emitter.instruction("cmp QWORD PTR [rbp - 136], 0");                        // does the caller want one row only?
+    emitter.instruction("je __rt_object_to_hash_next_x");                       // no: go on with the other rows
+    emitter.instruction("mov rdx, QWORD PTR [rbp - 40]");                       // take the row that was just added
+    emitter.instruction("add rdx, 1");                                          // the walker continues after it
+    emitter.instruction("jmp __rt_object_to_hash_return_x");                    // hand the hash and the next row back
     emitter.label("__rt_object_to_hash_next_x");
     emitter.instruction("add QWORD PTR [rbp - 40], 1");                         // derive the current descriptor/property offset with `add QWORD PTR [rbp - 40], 1`
     emitter.instruction("jmp __rt_object_to_hash_loop_x");                      // continue the descriptor scan at `__rt_object_to_hash_loop_x`
 
     emitter.label("__rt_object_to_hash_dynamic_x");
+    emitter.instruction("mov rdx, -1");                                         // no declared row is left for a walker
+    emitter.instruction("cmp QWORD PTR [rbp - 136], 0");                        // does the caller want one row only?
+    emitter.instruction("jne __rt_object_to_hash_return_x");                    // the walker visits dynamic properties itself
     emitter.instruction("mov r10, QWORD PTR [rbp - 8]");                        // load the object pointer slot for `mov r10, QWORD PTR [rbp - 8]`
+    super::lazy::emit_branch_if_uninitialized(emitter, "r10", "r11", "__rt_object_to_hash_done_x");
     emitter.instruction("mov r11, QWORD PTR [r10]");                            // load the current object/descriptor operand for `mov r11, QWORD PTR [r10]`
     emitter.instruction("lea r12, [rip + _class_object_dynamic_prop_flags]");   // materialize the metadata symbol used by `lea r12, [rip + _class_object_dynamic_prop_flags]`
     emitter.instruction("cmp QWORD PTR [r12 + r11 * 8], 0");                    // evaluate `cmp QWORD PTR [r12 + r11 * 8], 0` before selecting the projection branch
@@ -660,6 +878,7 @@ fn emit_object_to_hash_x86_64(emitter: &mut Emitter) {
     emitter.instruction("call __rt_hash_new");                                  // call `__rt_hash_new` with the prepared projection arguments
     emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // save the result-hash slot across nested runtime calls
     emitter.label("__rt_object_to_hash_done_x");
+    emitter.label("__rt_object_to_hash_return_x");
     emitter.instruction("mov rax, QWORD PTR [rbp - 24]");                       // load the result-hash slot for `mov rax, QWORD PTR [rbp - 24]`
     emitter.instruction("mov r12, QWORD PTR [rbp - 96]");                       // load the saved r12 slot for `mov r12, QWORD PTR [rbp - 96]`
     emitter.instruction("mov r13, QWORD PTR [rbp - 104]");                      // load the saved r13 slot for `mov r13, QWORD PTR [rbp - 104]`

@@ -95,17 +95,43 @@ pub(super) fn validate_reflection_subclass_constructor_forwarding(
             })
             .collect::<Option<Vec<_>>>()
             .ok_or_else(|| reflection_constructor_forwarding_error(class_name, owner_class))?;
-        if call
+        let forwarded_names = function
+            .params
+            .iter()
+            .skip(1)
+            .take(required_parent_params)
+            .map(|param| param.name.as_str())
+            .collect::<Vec<_>>();
+        let all_checks = call
             .operands
             .iter()
             .take(required_parent_params)
-            .zip(forwarded_slots.iter())
-            .any(|(operand, expected)| {
-                reflection_forwarded_local(function, *operand) != Some(*expected)
+            .zip(forwarded_slots.iter().zip(forwarded_names.iter()))
+            .map(|(operand, (expected, expected_name))| {
+                let Some(slot) = reflection_forwarded_local(function, *operand) else {
+                    return true;
+                };
+                if slot == *expected {
+                    return false;
+                }
+                // Mixed arguments are copied into COW temporaries named `<param>#cow` before
+                // the parent call; those still forward the original parameter unchanged.
+                !function
+                    .locals
+                    .iter()
+                    .find(|local| local.id == slot)
+                    .and_then(|local| local.name.as_deref())
+                    .is_some_and(|name| name.starts_with(&format!("{expected_name}#")))
             })
-        {
+            .collect::<Vec<_>>();
+        if all_checks.iter().copied().any(|failed| failed) {
             return Err(reflection_constructor_forwarding_error(class_name, owner_class));
         }
+        let this_slot = function
+            .locals
+            .iter()
+            .find(|local| local.name.as_deref() == Some("this"))
+            .map(|local| local.id);
         for inst_id in block.instructions.iter().take_while(|inst_id| **inst_id != *call_id) {
             let Some(instruction) = function.instruction(*inst_id) else {
                 return Err(reflection_constructor_forwarding_error(class_name, owner_class));
@@ -117,17 +143,29 @@ pub(super) fn validate_reflection_subclass_constructor_forwarding(
             {
                 return Err(reflection_constructor_forwarding_error(class_name, owner_class));
             }
-            if !matches!(
-                instruction.op,
-                Op::ConcatReset
-                    | Op::LoadLocal
-                    | Op::Acquire
-                    | Op::Borrow
-                    | Op::Move
-                    | Op::StoreLocal
-                    | Op::PushCallOperandOwner
-                    | Op::Nop
+            // The object's metadata slots are only trustworthy after the parent constructor runs.
+            // Statements before that point are allowed (php-src subclasses print from them), but
+            // the constructor must not inspect or mutate the half-built receiver.
+            if matches!(
+                instruction.immediate,
+                Some(Immediate::LocalSlot(slot)) if Some(slot) == this_slot
             ) {
+                return Err(reflection_constructor_forwarding_error(class_name, owner_class));
+            }
+            if instruction.operands.iter().any(|operand| {
+                function.value(*operand).is_some_and(|value| {
+                    let ValueDef::Instruction { inst, .. } = value.def else {
+                        return false;
+                    };
+                    function.instruction(inst).is_some_and(|def| {
+                        def.op == Op::LoadLocal
+                            && matches!(
+                                def.immediate,
+                                Some(Immediate::LocalSlot(slot)) if Some(slot) == this_slot
+                            )
+                    })
+                })
+            }) {
                 return Err(reflection_constructor_forwarding_error(class_name, owner_class));
             }
         }
@@ -143,6 +181,16 @@ pub(super) fn validate_reflection_subclass_constructor_forwarding(
             .ok_or_else(|| reflection_constructor_forwarding_error(class_name, owner_class))?;
         if next_impl == impl_class {
             return Err(reflection_constructor_forwarding_error(class_name, owner_class));
+        }
+        // Intermediate compiler-provided bases (`ReflectionFunctionAbstract`) have a private
+        // no-op constructor and never forward metadata; only userland constructors must.
+        if ctx
+            .module
+            .class_infos
+            .get(next_impl.as_str())
+            .is_some_and(|info| info.is_internal)
+        {
+            return Ok(());
         }
         impl_class = next_impl;
     }

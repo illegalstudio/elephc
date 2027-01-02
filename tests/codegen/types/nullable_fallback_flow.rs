@@ -189,22 +189,23 @@ retireR52Reference();
     assert_nullable_flow_cli_heap_output(source, "7\n7\nint(7)\n7:v\n3:v\n9\nint(9)\n");
 }
 
-/// The production CLI refuses a stale subclass contract before native property access.
+/// A subclass contract that a loop made stale is checked before native property access.
 #[test]
-fn test_nullable_fallback_flow_r51_foreach_retirement_cli_refusal() {
-    /// Owns compiler artifacts from this source-level refusal regression.
-    struct FixtureDirectory(crate::support::TestDir);
-    let directory = FixtureDirectory(make_cli_test_dir("elephc_foreach_retirement_refusal"));
-    let path = directory.0.join("main.php");
-    std::fs::write(&path, "<?php class Base {} class D extends Base { public int $n = 5; public function __destruct() { throw new Exception('d'); } } function needD(D $x): void { echo $x->n; } function run(): void { $e = new D(); try { foreach ([new Base()] as $e) { break; } } catch (Exception $c) { needD($e); } } run();").unwrap();
-    for mode in ["on", "off"] {
-        let output = elephc_cli_command(&directory.0).arg(format!("--ir-opt={mode}"))
-            .arg(&path).output().unwrap();
-        let error = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success(), "stale subclass property access was accepted");
-        assert!(error.contains("expects D") && error.contains("Base"), "{error}");
-        assert!(!error.contains("EIR backend error"), "{error}");
-    }
+fn test_nullable_fallback_flow_r51_foreach_retirement_checks_the_object_at_run_time() {
+    let source = r#"<?php
+class Base {}
+class D extends Base { public int $n = 5; public function __destruct() { throw new Exception('d'); } }
+function needD(D $x): void { echo $x->n; }
+function run(): void {
+    $e = new D();
+    try { foreach ([new Base()] as $e) { break; } } catch (Exception $c) { needD($e); }
+}
+try { run(); } catch (TypeError $error) { echo get_class($error), "|", strtok($error->getMessage(), ","); }
+"#;
+    assert_nullable_flow_cli_heap_output(
+        source,
+        "TypeError|needD(): Argument #1 ($x) must be of type D",
+    );
 }
 
 /// A first catch binding in a loop publishes before retiring the previous iteration's value.

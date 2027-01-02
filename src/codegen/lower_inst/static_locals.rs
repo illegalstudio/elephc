@@ -163,7 +163,13 @@ pub(super) fn lower_init_static_local(ctx: &mut FunctionContext<'_>, inst: &Inst
         } else {
             loaded_ty.clone()
         };
-        crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
+        // The slot takes over an owned initializer, as it does when both sides agree on the
+        // type; a second reference would make the first write copy the container.
+        if ctx.value_ownership(value)?.may_require_release() {
+            crate::codegen::emit_box_current_owned_value_as_mixed(ctx.emitter, &box_ty);
+        } else {
+            crate::codegen::emit_box_current_value_as_mixed(ctx.emitter, &box_ty);
+        }
     }
     let store_ty = slot.php_type.codegen_repr();
     if slot.is_ref_cell {
@@ -229,9 +235,11 @@ fn resolve_static_local_slot(
         CodegenIrError::invalid_module(format!("{} static local is missing a source name", inst.op.name()))
     })?;
     let php_type = local.php_type.codegen_repr();
+    // Reflection reads a static through the storage of the function that declares it.
+    let (function, variable) = crate::ir_lower::reflection_metadata::static_storage_owner(&ctx.function.name, &name);
+    let symbol = crate::names::static_local_symbol(function, variable);
+    let init_symbol = crate::names::static_local_init_symbol(function, variable);
     let is_ref_cell = local.kind == LocalKind::StaticLocalCell;
-    let symbol = crate::names::static_local_symbol(&ctx.function.name, &name);
-    let init_symbol = crate::names::static_local_init_symbol(&ctx.function.name, &name);
     ctx.data.add_comm(symbol.clone(), 16);
     ctx.data.add_comm(init_symbol.clone(), 8);
     // Record this static so the `--web` `__rt_web_reset` routine can release and
@@ -309,7 +317,7 @@ fn static_local_value_type_matches(value_ty: &PhpType, slot_ty: &PhpType) -> boo
         return true;
     }
     // PHP coercive mode: Mixed (from checked arithmetic) can be narrowed to Int,
-    // and scalars, objects and arrays can be boxed into a Mixed slot.
+    // and scalars, strings, objects and containers are boxed for a slot a later write widened.
     if matches!(slot_ty, PhpType::Int) && matches!(value_ty, PhpType::Mixed) {
         return true;
     }
@@ -320,6 +328,7 @@ fn static_local_value_type_matches(value_ty: &PhpType, slot_ty: &PhpType) -> boo
                 | PhpType::Bool
                 | PhpType::Void
                 | PhpType::Float
+                | PhpType::Str
                 | PhpType::Pointer(_)
                 | PhpType::Object(_)
                 | PhpType::Array(_)

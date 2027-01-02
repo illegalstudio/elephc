@@ -459,7 +459,9 @@ fn referenced_builtin_datetime_methods(module: &Module) -> Vec<(String, String)>
                         push_constructor_and_interface_methods(&mut methods, module, class_name);
                     }
                 }
-                Op::MethodCall | Op::NullsafeMethodCall => {
+                Op::MethodCall | Op::NullsafeMethodCall | Op::FirstClassCallableNew | Op::CallableValueNew
+                    if !inst.operands.is_empty() =>
+                {
                     let Some(receiver) = inst.operands.first().copied() else {
                         continue;
                     };
@@ -478,21 +480,22 @@ fn referenced_builtin_datetime_methods(module: &Module) -> Vec<(String, String)>
                     let Some(method_name) = string_data_name(module, inst) else {
                         continue;
                     };
-                    let method_key = php_method_key(method_name);
+                    let method_key = php_method_key(method_name.trim_start_matches("object::"));
                     let impl_class = method_impl_class(module, &normalized, &method_key);
                     methods.push((impl_class, method_key));
                 }
-                Op::StaticMethodCall => {
+                Op::StaticMethodCall | Op::FirstClassCallableNew | Op::CallableValueNew => {
                     if let Some(name) = string_data_name(module, inst) {
                         if let Some((class_name, method_name)) = name.split_once("::") {
                             let normalized = class_name.trim_start_matches('\\');
                             if is_builtin_datetime_class(normalized) {
                                 methods.push((normalized.to_string(), php_method_key(method_name)));
                             } else if let Some(target) =
-                                lexical_static_call_class(module, function, normalized)
+                                static_call_class(module, function, normalized)
                             {
-                                // `parent::modify()` in a user subclass reaches the synthetic
-                                // body, which nothing else may reference.
+                                // `parent::modify()` in a user subclass, or a static method
+                                // called through one, reaches the synthetic body, which nothing
+                                // else may reference.
                                 let method_key = php_method_key(method_name);
                                 let impl_class = method_impl_class(module, &target, &method_key);
                                 if is_builtin_datetime_class(&impl_class) {
@@ -509,14 +512,14 @@ fn referenced_builtin_datetime_methods(module: &Module) -> Vec<(String, String)>
     methods
 }
 
-/// Resolves the class a `parent::` / `self::` / `static::` call names from inside `function`,
-/// when that class is (or descends from) a synthetic date/time class.
-fn lexical_static_call_class(module: &Module, function: &Function, receiver: &str) -> Option<String> {
-    let lexical = function.lexical_class.as_deref()?;
+/// Resolves the class a `parent::` / `self::` / `static::` call names from inside `function`, or
+/// the subclass a `Sub::` call names, when it is (or descends from) a synthetic date/time class.
+fn static_call_class(module: &Module, function: &Function, receiver: &str) -> Option<String> {
+    let lexical = function.lexical_class.as_deref();
     let target = match crate::names::php_symbol_key(receiver).as_str() {
-        "parent" => class_info_by_php_name(module, lexical)?.parent.clone()?,
-        "self" | "static" => lexical.to_string(),
-        _ => return None,
+        "parent" => class_info_by_php_name(module, lexical?)?.parent.clone()?,
+        "self" | "static" => lexical?.to_string(),
+        _ => receiver.to_string(),
     };
     class_is_or_descends_from_builtin_datetime(module, &target).then_some(target)
 }
@@ -567,7 +570,13 @@ fn push_constructor_and_interface_methods(
 /// Falls back to `class_name` when no implementing-class metadata is recorded.
 fn method_impl_class(module: &Module, class_name: &str, method_key: &str) -> String {
     class_info_by_php_name(module, class_name)
-        .and_then(|class_info| class_info.method_impl_classes.get(method_key).cloned())
+        .and_then(|class_info| {
+            class_info
+                .method_impl_classes
+                .get(method_key)
+                .or_else(|| class_info.static_method_impl_classes.get(method_key))
+                .cloned()
+        })
         .unwrap_or_else(|| class_name.to_string())
 }
 
@@ -603,6 +612,7 @@ fn lower_builtin_datetime_method(
         &method.params,
         method.return_type.as_ref(),
         &method.body,
+        method.span,
         module,
         check_result,
         constants,
@@ -643,7 +653,7 @@ fn datetime_class_data_name<'a>(
 
 /// Returns the string immediate attached to an instruction.
 fn string_data_name<'a>(module: &'a Module, inst: &crate::ir::Instruction) -> Option<&'a str> {
-    let Some(Immediate::Data(data)) = inst.immediate else {
+    let Some(Immediate::Data(data) | Immediate::ProfiledData { data, .. }) = inst.immediate else {
         return None;
     };
     module

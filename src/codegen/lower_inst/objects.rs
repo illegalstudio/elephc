@@ -56,6 +56,7 @@ use crate::codegen::literal_defaults::{
 use crate::codegen::{CodegenIrError, Result};
 
 mod reflection;
+pub(crate) use reflection::reflection_default_text;
 
 const RUNTIME_NULL_SENTINEL: i64 = 0x7fff_ffff_ffff_fffe;
 const ITERATOR_ITERATOR_DOWNCAST_MESSAGE: &str =
@@ -195,9 +196,12 @@ pub(super) use dynamic_factory::emit_fatal_message;
 mod dynamic_pdo;
 mod dynamic_class_flags;
 mod property_defaults;
+mod dynamic_property_references;
 mod known_property_reads;
 mod mixed_property_reads;
 mod runtime_magic_reads;
+mod runtime_magic_unset;
+mod magic_calls;
 mod dynamic_property_read_entry;
 mod unset_property_reads;
 mod dynamic_property_read_resolution;
@@ -243,6 +247,7 @@ pub(in crate::codegen::lower_inst) use dynamic_class_flags::*;
 #[allow(unused_imports)]
 use property_defaults::*;
 #[allow(unused_imports)]
+use dynamic_property_references::*;
 use known_property_reads::*;
 #[allow(unused_imports)]
 use mixed_property_reads::*;

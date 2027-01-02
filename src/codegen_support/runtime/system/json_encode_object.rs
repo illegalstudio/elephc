@@ -235,6 +235,24 @@ pub(crate) fn emit_json_encode_object(emitter: &mut Emitter) {
 
     // -- walk public properties from the descriptor --
     emitter.label("__rt_json_obj_walk_props");
+    if emitter.lazy_objects {
+        emitter.instruction("ldr x0, [sp, #0]");                                // reload the object pointer
+        emitter.instruction("bl __rt_lazy_json");                               // initialize a lazy object and take the one behind a proxy
+        emitter.instruction("str x0, [sp, #0]");                                // walk the properties of that object
+        emitter.instruction("ldr x12, [x0]");                                   // its class may be a parent of the proxy's
+        abi::emit_symbol_address(emitter, "x13", "_class_json_desc_ptrs");
+        emitter.instruction("ldr x13, [x13, x12, lsl #3]");                     // select the descriptor that describes its slots
+        emitter.instruction("str x13, [sp, #24]");                              // walk with that descriptor
+    }
+    // -- an object its class descriptor does not describe completely --
+    emitter.instruction("ldr x0, [sp, #0]");                                    // reload the object whose properties are encoded
+    emitter.instruction("bl __rt_json_encode_view");                            // encode it from its visible properties if it has others
+    emitter.instruction("cbz x1, __rt_json_obj_described");                     // the descriptor tells every property
+    emitter.instruction("add x0, sp, #128");                                    // address of the output-buffer descriptor
+    emitter.instruction("bl __rt_json_buf_append");                             // take the encoded object as this encoder's output
+    emitter.instruction("ldr x11, [sp, #136]");                                 // continue at the end of that output
+    emitter.instruction("b __rt_json_obj_finalize");                            // leave through the shared finalization tail
+    emitter.label("__rt_json_obj_described");
     emitter.instruction("ldr x13, [sp, #24]");                                  // reload the descriptor pointer
     emitter.instruction("ldr x14, [x13, #16]");                                 // load the public property count
     emitter.instruction("str x14, [sp, #40]");                                  // save the public property count for the loop guard
@@ -732,6 +750,26 @@ fn emit_json_encode_object_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_json_obj_finalize_x");                        // jump to the shared finalization tail
 
     emitter.label("__rt_json_obj_walk_props_x");
+    if emitter.lazy_objects {
+        emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                    // reload the object pointer
+        emitter.instruction("call __rt_lazy_json");                             // initialize a lazy object and take the one behind a proxy
+        emitter.instruction("mov QWORD PTR [rbp - 8], rax");                    // walk the properties of that object
+        emitter.instruction("mov r10, QWORD PTR [rax]");                        // its class may be a parent of the proxy's
+        abi::emit_symbol_address(emitter, "r11", "_class_json_desc_ptrs");
+        emitter.instruction("mov r11, QWORD PTR [r11 + r10 * 8]");              // select the descriptor that describes its slots
+        emitter.instruction("mov QWORD PTR [rbp - 32], r11");                   // walk with that descriptor
+    }
+    // -- an object its class descriptor does not describe completely --
+    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the object whose properties are encoded
+    emitter.instruction("call __rt_json_encode_view");                          // encode it from its visible properties if it has others
+    emitter.instruction("test rax, rax");                                       // was it encoded?
+    emitter.instruction("jz __rt_json_obj_described_x");                        // the descriptor tells every property
+    emitter.instruction("mov rsi, rax");                                        // pass the encoded object
+    emitter.instruction("lea rdi, [rbp - 128]");                                // address of the output-buffer descriptor
+    emitter.instruction("call __rt_json_buf_append");                           // take the encoded object as this encoder's output
+    emitter.instruction("mov r11, QWORD PTR [rbp - 120]");                      // continue at the end of that output
+    emitter.instruction("jmp __rt_json_obj_finalize_x");                        // leave through the shared finalization tail
+    emitter.label("__rt_json_obj_described_x");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // reload the descriptor pointer
     emitter.instruction("mov rcx, QWORD PTR [rdi + 16]");                       // load the public property count
     emitter.instruction("mov QWORD PTR [rbp - 48], rcx");                       // save the public property count for the loop guard

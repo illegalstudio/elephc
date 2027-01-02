@@ -146,11 +146,16 @@ pub(super) fn lower_global(
 /// A static the body uses as a reference keeps its value in a managed reference cell
 /// (`static_local_references`); any other one is stored inline in its symbol.
 pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, init: &Expr, span: Span) {
-    if ctx.static_local_needs_ref_cell(name) {
+    let borrowed = crate::ir_lower::reflection_metadata::borrowed_static(name);
+    if borrowed.as_ref().map_or_else(|| ctx.static_local_needs_ref_cell(name), |borrowed| borrowed.is_ref_cell) {
         ctx.bind_static_local_ref_cell(name, init, span);
         return;
     }
     let slot = lower_static_initializer_once(ctx, span, |ctx| {
+        if let Some(borrowed) = borrowed.as_ref().filter(|borrowed| !borrowed.constant) {
+            let slot = ctx.declare_local_with_kind(name, borrowed.storage.clone(), LocalKind::StaticLocal);
+            return (slot, None);
+        }
         let value = lower_expr(ctx, init);
         // The initializer runs once; subsequent calls may enter with an object or another value.
         // A null initializer therefore requires boxed persistent storage and no null-only flow fact.
@@ -162,13 +167,18 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
             &initialized_type,
             PhpType::Array(element) if matches!(**element, PhpType::Never)
         );
-        let value = if empty_array { ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span)) } else { value };
+        let value = if empty_array {
+            ctx.box_value_as_mixed(value, PhpType::Mixed, Some(span))
+        } else {
+            own_static_initializer(ctx, value, span)
+        };
         let storage_type = if initialized_type == PhpType::Void || empty_array {
             PhpType::Mixed
         } else {
             initialized_type
         };
-        (ctx.declare_local_with_kind(name, storage_type, LocalKind::StaticLocal), value)
+        let storage_type = borrowed.map_or(storage_type, |borrowed| borrowed.storage);
+        (ctx.declare_local_with_kind(name, storage_type, LocalKind::StaticLocal), Some(value))
     });
     ctx.set_local_type(name, ctx.builder.local_php_type(slot));
     ctx.clear_static_callable_locals();
@@ -177,6 +187,10 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
 /// Lowers a static's initializer so that it runs only until the static holds a value, and
 /// returns the storage slot `init` declared. Lowering continues after the guarded block.
 ///
+/// `init` answers no value for a static borrowed from the function that owns it when only that
+/// function may run the initializer, which can use what only the owner has: the current function
+/// then returns null.
+///
 /// PHP evaluates the initializer only until the static holds a value, so it is lowered in
 /// its own block behind a `static_local_uninitialized` branch: `static $c = new C();` runs
 /// the constructor once, not on every call. The initializer is lowered first, out of line,
@@ -184,7 +198,7 @@ pub(super) fn lower_static_var(ctx: &mut LoweringContext<'_, '_>, name: &str, in
 pub(in crate::ir_lower) fn lower_static_initializer_once<'m, 'f>(
     ctx: &mut LoweringContext<'m, 'f>,
     span: Span,
-    init: impl FnOnce(&mut LoweringContext<'m, 'f>) -> (LocalSlotId, LoweredValue),
+    init: impl FnOnce(&mut LoweringContext<'m, 'f>) -> (LocalSlotId, Option<LoweredValue>),
 ) -> LocalSlotId {
     let entry_block = ctx
         .builder
@@ -195,19 +209,63 @@ pub(in crate::ir_lower) fn lower_static_initializer_once<'m, 'f>(
 
     ctx.builder.position_at_end(init_block);
     let (slot, value) = init(ctx);
-    ctx.builder.emit_with_effects(
-        Op::InitStaticLocal,
-        vec![value.value],
-        Some(Immediate::LocalSlot(slot)),
-        IrType::Void,
-        PhpType::Void,
-        Ownership::NonHeap,
-        Op::InitStaticLocal.default_effects(),
-        Some(span),
-    );
-    branch_to(ctx, after_block);
+    if let Some(value) = value {
+        ctx.builder.emit_with_effects(
+            Op::InitStaticLocal,
+            vec![value.value],
+            Some(Immediate::LocalSlot(slot)),
+            IrType::Void,
+            PhpType::Void,
+            Ownership::NonHeap,
+            Op::InitStaticLocal.default_effects(),
+            Some(span),
+        );
+        branch_to(ctx, after_block);
+    } else {
+        super::control_exit::lower_return(ctx, Some(&Expr::new(ExprKind::Null, span)), span);
+    }
 
     ctx.builder.position_at_end(entry_block);
+    branch_unless_initialized(ctx, slot, init_block, after_block, span);
+    slot
+}
+
+/// Gives a static its own lease on an initializer that something else owns.
+///
+/// The slot outlives the call, so it cannot borrow a parameter, a property or the scratch
+/// storage a concatenation leaves its result in.
+pub(in crate::ir_lower) fn own_static_initializer(ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span) -> LoweredValue {
+    let op = ctx.builder.value_defining_op(value.value);
+    let owning = ctx.value_is_owning_temporary(value);
+    match ctx.builder.value_php_type(value.value).codegen_repr() {
+        // A concatenation counts as an owner, but its bytes are scratch storage.
+        PhpType::Str if matches!(op, Some(Op::ConstStr | Op::StrPersist | Op::Acquire)) => value,
+        PhpType::Str => crate::ir_lower::expr::persist_pending_string(ctx, value, span),
+        PhpType::Mixed | PhpType::Union(_) if !owning => {
+            crate::ir_lower::ownership::copy_assignment_value(ctx, value, Some(span))
+        }
+        // The slot of a loaded variable stays an owner. The release balances a load that had to
+        // unbox; finalization removes it from any other one.
+        _ if !owning || matches!(op, Some(Op::LoadLocal | Op::LoadStaticLocal)) => {
+            let own = crate::ir_lower::ownership::acquire_if_refcounted(ctx, value, Some(span));
+            if owning {
+                crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
+            }
+            own
+        }
+        _ => value,
+    }
+}
+
+/// Ends the current block with a jump to `init` while the static `slot` holds no value, or to
+/// `after`, where lowering continues.
+fn branch_unless_initialized(
+    ctx: &mut LoweringContext<'_, '_>,
+    slot: LocalSlotId,
+    init: BlockId,
+    after: BlockId,
+    span: Span,
+) {
     let uninitialized = ctx
         .builder
         .emit_with_effects(
@@ -223,11 +281,10 @@ pub(in crate::ir_lower) fn lower_static_initializer_once<'m, 'f>(
         .expect("static_local_uninitialized produces a branch condition");
     ctx.builder.terminate(Terminator::CondBr {
         cond: uninitialized,
-        then_target: init_block,
+        then_target: init,
         then_args: Vec::new(),
-        else_target: after_block,
+        else_target: after,
         else_args: Vec::new(),
     });
-    ctx.builder.position_at_end(after_block);
-    slot
+    ctx.builder.position_at_end(after);
 }

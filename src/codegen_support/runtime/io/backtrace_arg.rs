@@ -1,5 +1,6 @@
 //! Purpose:
-//! Emits the compact PHP value formatter used by AOT `debug_print_backtrace()`.
+//! Emits the compact PHP value formatter used by AOT `debug_print_backtrace()`, and the routine
+//! that turns a frame's collected surplus arguments into a list.
 //!
 //! Called from:
 //! - Per-call-site AOT backtrace frame readers emitted by `crate::codegen`.
@@ -14,11 +15,109 @@ use crate::codegen_support::platform::Arch;
 
 /// Emits `__rt_backtrace_print_arg` for the active target.
 pub(crate) fn emit_backtrace_print_arg(emitter: &mut Emitter) {
+    emit_backtrace_arg_list(emitter);
     if emitter.target.arch == Arch::X86_64 {
         emit_backtrace_print_arg_x86_64(emitter);
         return;
     }
     emit_backtrace_print_arg_aarch64(emitter);
+}
+
+/// Emits `__rt_backtrace_arg_list`, which returns an owned indexed list of a collector's values.
+///
+/// A call through a callable that unpacks a runtime container collects surplus arguments in a
+/// hash, while the frame readers index a list. An indexed collector is only retained. The
+/// collector arrives, and the list returns, in the integer result register.
+fn emit_backtrace_arg_list(emitter: &mut Emitter) {
+    const LIST: usize = 8;
+    const SOURCE: usize = 16;
+    const CURSOR: usize = 24;
+    const VALUE: usize = 32;
+    let result = abi::int_result_reg(emitter);
+    let [first, second] = [0, 1].map(|index| abi::int_arg_reg_name(emitter.target, index));
+    let (indexed, next, scalar, done) = (
+        "__rt_backtrace_arg_list_indexed", "__rt_backtrace_arg_list_next",
+        "__rt_backtrace_arg_list_scalar", "__rt_backtrace_arg_list_done",
+    );
+    emitter.blank();
+    emitter.comment("--- runtime: backtrace_arg_list ---");
+    emitter.label_global("__rt_backtrace_arg_list");
+    abi::emit_frame_prologue(emitter, 48);
+    abi::store_at_offset(emitter, result, SOURCE);
+    abi::emit_call_label(emitter, "__rt_heap_kind");
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("cmp x0, #3");                                  // is the collector a hash?
+            emitter.instruction(&format!("b.ne {indexed}"));                    // the readers index any other collector directly
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp rax, 3");                                  // is the collector a hash?
+            emitter.instruction(&format!("jne {indexed}"));                     // the readers index any other collector directly
+        }
+    }
+    abi::emit_load_int_immediate(emitter, first, 4);
+    abi::emit_load_int_immediate(emitter, second, 8);
+    abi::emit_call_label(emitter, "__rt_array_new");
+    crate::codegen_support::arrays::emit_array_value_type_stamp(emitter, result, &crate::types::PhpType::Mixed);
+    abi::store_at_offset(emitter, result, LIST);
+    abi::emit_load_int_immediate(emitter, second, 0);
+    abi::store_at_offset(emitter, second, CURSOR);
+    // -- append the values in insertion order --
+    emitter.label(next);
+    abi::load_at_offset(emitter, first, SOURCE);
+    abi::load_at_offset(emitter, second, CURSOR);
+    abi::emit_call_label(emitter, "__rt_hash_iter_next_value");
+    abi::store_at_offset(emitter, result, CURSOR);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("cmn x0, #1");                                  // did the walk pass the last entry?
+            emitter.instruction(&format!("b.eq {done}"));                       // the list holds every value
+            emitter.instruction("cmp x5, #7");                                  // does the entry hold a boxed value?
+            emitter.instruction(&format!("b.ne {scalar}"));                     // box the other storage forms
+            emitter.instruction("mov x1, x3");                                  // append the entry's own box
+        }
+        Arch::X86_64 => {
+            emitter.instruction("cmp rax, -1");                                 // did the walk pass the last entry?
+            emitter.instruction(&format!("je {done}"));                         // the list holds every value
+            emitter.instruction("cmp r9, 7");                                   // does the entry hold a boxed value?
+            emitter.instruction(&format!("jne {scalar}"));                      // box the other storage forms
+            emitter.instruction("mov rsi, rcx");                                // append the entry's own box
+        }
+    }
+    abi::load_at_offset(emitter, first, LIST);
+    abi::emit_call_label(emitter, "__rt_array_push_refcounted");
+    abi::store_at_offset(emitter, result, LIST);
+    abi::emit_jump(emitter, next);
+    emitter.label(scalar);
+    match emitter.target.arch {
+        Arch::AArch64 => {
+            emitter.instruction("mov x0, x5");                                  // pass the entry's value tag
+            emitter.instruction("mov x1, x3");                                  // pass the low payload word
+            emitter.instruction("mov x2, x4");                                  // pass the high payload word
+        }
+        Arch::X86_64 => {
+            emitter.instruction("mov rax, r9");                                 // pass the entry's value tag
+            emitter.instruction("mov rdi, rcx");                                // pass the low payload word
+            emitter.instruction("mov rsi, r8");                                 // pass the high payload word
+        }
+    }
+    abi::emit_call_label(emitter, "__rt_mixed_from_value");
+    abi::store_at_offset(emitter, result, VALUE);
+    abi::emit_reg_move(emitter, second, result);
+    abi::load_at_offset(emitter, first, LIST);
+    abi::emit_call_label(emitter, "__rt_array_push_refcounted");
+    abi::store_at_offset(emitter, result, LIST);
+    abi::load_at_offset(emitter, result, VALUE);
+    abi::emit_call_label(emitter, "__rt_decref_mixed");
+    abi::emit_jump(emitter, next);
+    emitter.label(indexed);
+    abi::load_at_offset(emitter, result, SOURCE);
+    abi::store_at_offset(emitter, result, LIST);
+    abi::emit_call_label(emitter, "__rt_incref");
+    emitter.label(done);
+    abi::load_at_offset(emitter, result, LIST);
+    abi::emit_frame_restore(emitter, 48);
+    abi::emit_return(emitter);
 }
 
 /// Emits the AArch64 compact backtrace argument formatter.
@@ -122,9 +221,15 @@ fn emit_backtrace_print_arg_aarch64(emitter: &mut Emitter) {
     emitter.instruction("b __rt_bt_arg_done");                                  // the resource helper already emitted the value
 
     emitter.label("__rt_bt_arg_object");
+    emitter.instruction("ldr x0, [sp, #8]");                                    // inspect the object before choosing its spelling
+    emitter.instruction("cbz x0, __rt_bt_arg_object_open");                     // a malformed null object keeps the generic spelling
+    emitter.instruction("bl __rt_obj_enum_name_offset");                        // an enum case names its class and case instead
+    emitter.instruction("tbz x0, #63, __rt_bt_arg_object_class");               // which takes no surrounding text
+    emitter.label("__rt_bt_arg_object_open");
     abi::emit_symbol_address(emitter, "x0", "_bt_arg_object_open");
     emitter.instruction("mov x1, #7");                                          // len("Object(")
     emitter.instruction("bl __rt_stdout_write");                                // write the object prefix
+    emitter.label("__rt_bt_arg_object_class");
     emitter.instruction("ldr x9, [sp, #8]");                                    // reload the object payload
     emitter.instruction("cbz x9, __rt_bt_arg_object_fallback");                 // malformed null objects use the generic name
     emitter.instruction("ldr x11, [x9]");                                       // keep the runtime class id clear of symbol-address scratch
@@ -140,9 +245,21 @@ fn emit_backtrace_print_arg_aarch64(emitter: &mut Emitter) {
     emitter.instruction("mov x1, #6");                                          // len("object")
     emitter.label("__rt_bt_arg_object_name_ready");
     emitter.instruction("bl __rt_stdout_write");                                // write the resolved class name
+    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the object to look for its case
+    emitter.instruction("cbz x0, __rt_bt_arg_object_close");                    // a malformed null object has none
+    emitter.instruction("bl __rt_obj_enum_name_offset");                        // is this object an enum case?
+    emitter.instruction("tbz x0, #63, __rt_bt_arg_enum_case");                  // then its name follows the class
+    emitter.label("__rt_bt_arg_object_close");
     abi::emit_symbol_address(emitter, "x0", "_bt_arg_close");
     emitter.instruction("mov x1, #1");                                          // len(")")
     emitter.instruction("b __rt_bt_arg_write_done");                            // close the object spelling
+    emitter.label("__rt_bt_arg_enum_case");
+    abi::emit_symbol_address(emitter, "x0", "_vd_enum_sep");
+    emitter.instruction("mov x1, #2");                                          // len("::")
+    emitter.instruction("bl __rt_stdout_write");                                // separate the class from the case
+    emitter.instruction("ldr x0, [sp, #8]");                                    // reload the enum case
+    emitter.instruction("bl __rt_obj_enum_case_name");                          // borrow the name of the case
+    emitter.instruction("b __rt_bt_arg_write_done");                            // write it and return
 
     emitter.label("__rt_bt_arg_string");
     abi::emit_symbol_address(emitter, "x0", "_bt_arg_quote");
@@ -343,9 +460,17 @@ fn emit_backtrace_print_arg_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jmp __rt_bt_arg_done_x");                              // the resource helper already emitted the value
 
     emitter.label("__rt_bt_arg_object_x");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // inspect the object before choosing its spelling
+    emitter.instruction("test rdi, rdi");                                       // is the object pointer structurally present?
+    emitter.instruction("jz __rt_bt_arg_object_open_x");                        // a malformed null object keeps the generic spelling
+    emitter.instruction("call __rt_obj_enum_name_offset");                      // an enum case names its class and case instead
+    emitter.instruction("test rax, rax");                                       // is this object an enum case?
+    emitter.instruction("jns __rt_bt_arg_object_class_x");                      // which takes no surrounding text
+    emitter.label("__rt_bt_arg_object_open_x");
     abi::emit_symbol_address(emitter, "rdi", "_bt_arg_object_open");
     emitter.instruction("mov rsi, 7");                                          // len("Object(")
     emitter.instruction("call __rt_stdout_write");                              // write the object prefix
+    emitter.label("__rt_bt_arg_object_class_x");
     emitter.instruction("mov r9, QWORD PTR [rbp - 16]");                        // reload the object payload
     emitter.instruction("test r9, r9");                                         // is the object pointer structurally present?
     emitter.instruction("jz __rt_bt_arg_object_fallback_x");                    // malformed null objects use the generic name
@@ -365,9 +490,25 @@ fn emit_backtrace_print_arg_x86_64(emitter: &mut Emitter) {
     emitter.instruction("mov rsi, 6");                                          // len("object")
     emitter.label("__rt_bt_arg_object_name_ready_x");
     emitter.instruction("call __rt_stdout_write");                              // write the resolved class name
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the object to look for its case
+    emitter.instruction("test rdi, rdi");                                       // a malformed null object has none
+    emitter.instruction("jz __rt_bt_arg_object_close_x");                       // keep the generic spelling
+    emitter.instruction("call __rt_obj_enum_name_offset");                      // find the slot that names the case
+    emitter.instruction("test rax, rax");                                       // is this object an enum case?
+    emitter.instruction("jns __rt_bt_arg_enum_case_x");                         // then its name follows the class
+    emitter.label("__rt_bt_arg_object_close_x");
     abi::emit_symbol_address(emitter, "rdi", "_bt_arg_close");
     emitter.instruction("mov rsi, 1");                                          // len(")")
     emitter.instruction("jmp __rt_bt_arg_write_done_x");                        // close the object spelling
+    emitter.label("__rt_bt_arg_enum_case_x");
+    abi::emit_symbol_address(emitter, "rdi", "_vd_enum_sep");
+    emitter.instruction("mov rsi, 2");                                          // len("::")
+    emitter.instruction("call __rt_stdout_write");                              // separate the class from the case
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 16]");                       // reload the enum case
+    emitter.instruction("call __rt_obj_enum_case_name");                        // borrow the name of the case
+    emitter.instruction("mov rdi, rax");                                        // pass the name of the case
+    emitter.instruction("mov rsi, rdx");                                        // pass its byte length
+    emitter.instruction("jmp __rt_bt_arg_write_done_x");                        // write it and return
 
     emitter.label("__rt_bt_arg_string_x");
     abi::emit_symbol_address(emitter, "rdi", "_bt_arg_quote");

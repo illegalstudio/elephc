@@ -128,6 +128,7 @@ pub(super) fn plan_scoped_closure_bind(
     }
     let scoped_name = ctx.next_closure_name();
     function.name = scoped_name.clone();
+    crate::ir_lower::reflection_metadata::record_scoped_closure(&name, &scoped_name, &scope);
     function.lexical_class = Some(scope);
     ctx.extend_closures([function]);
     Some(ScopedClosureBindPlan {

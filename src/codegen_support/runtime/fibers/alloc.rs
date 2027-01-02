@@ -116,6 +116,9 @@ pub fn emit_fiber_free_stack(emitter: &mut Emitter) {
     emitter.instruction("cbz x0, __rt_fiber_free_stack_done");                  // skip NULL bases (alloc failure or already freed)
     emitter.instruction("cbz x1, __rt_fiber_free_stack_done");                  // skip zero-length mappings as a defensive guard against double-free
     emitter.instruction("stp x29, x30, [sp, #-16]!");                           // save the caller's frame pointer and return address before invoking libc
+    emitter.instruction("add x1, x0, x1");                                      // x1 = the end of the mapping
+    emitter.instruction("bl __rt_magic_guard_drop");                            // the frames on this stack end, and the magic methods they ran
+    emitter.instruction("sub x1, x1, x0");                                      // x1 = its length again
     emitter.bl_c("munmap");                                                     // ignore the return value: the stack is gone either way
     emitter.instruction("ldp x29, x30, [sp], #16");                             // restore the caller's frame pointer and return address
     emitter.label("__rt_fiber_free_stack_done");
@@ -207,6 +210,9 @@ fn emit_free_stack_x86_64(emitter: &mut Emitter) {
     emitter.instruction("jz __rt_fiber_free_stack_done");                       // no mapped length means there is nothing to unmap
     emitter.instruction("push rbp");                                            // preserve the caller frame pointer before invoking libc
     emitter.instruction("mov rbp, rsp");                                        // keep the SysV stack aligned for the munmap call
+    emitter.instruction("add rsi, rdi");                                        // rsi = the end of the mapping
+    emitter.instruction("call __rt_magic_guard_drop");                          // the frames on this stack end, and the magic methods they ran
+    emitter.instruction("sub rsi, rdi");                                        // rsi = its length again
     emitter.bl_c("munmap");                                                     // ignore the return value: the stack is gone either way
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer after munmap
     emitter.label("__rt_fiber_free_stack_done");

@@ -12,6 +12,7 @@ mod classes;
 mod dynamic_references;
 mod native_references;
 mod static_members;
+mod throwable_frames;
 
 use super::function_variants;
 use crate::codegen::emit::Emitter;
@@ -27,3 +28,4 @@ pub(super) use dynamic_references::*;
 pub(super) use static_members::*;
 
 pub(super) use native_references::emit_native_reference_metadata;
+pub(super) use throwable_frames::emit_throwable_frames_flag;

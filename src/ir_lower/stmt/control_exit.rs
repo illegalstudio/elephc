@@ -99,7 +99,7 @@ pub(super) fn lower_return(ctx: &mut LoweringContext<'_, '_>, value_expr: Option
             let value = lower_expr(ctx, value_expr);
             // The caller receives no value, so a boxed `null` result ends here.
             if !ctx.builder.insertion_block_is_terminated() {
-                super::release_expr_statement_result(ctx, value, value_expr.span);
+                release_expr_statement_result(ctx, value, value_expr.span);
             }
         }
         terminate_return(ctx, None);
@@ -736,6 +736,7 @@ pub(super) fn acquire_borrowed_return_value(
                 | Op::NullsafePropGet
                 | Op::LoadStaticLocal
                 | Op::LoadStaticProperty
+                | Op::LoadReflectionStaticProperty
         )
     ) {
         return value;

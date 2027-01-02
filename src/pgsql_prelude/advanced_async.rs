@@ -494,7 +494,7 @@ fn decl_fn_pg_trace() -> Stmt {
 fn decl_fn_pg_untrace() -> Stmt {
     function("pg_untrace")
         .param_default("connection", t_nullable(t_class("PgSql\\Connection")), e_null())
-        .returns(TypeExpr::Bool)
+        .returns(TypeExpr::True)
         .body(vec![
             s_assign("conn", e_call("__elephc_pg_link", vec![e_var("connection"), e_function_name()])),
             s_expr(e_call("elephc_pg_trace", vec![e_method_call(e_var("conn"), "__elephc_handle", vec![]), e_neg(e_int(1)), e_int(0), e_str("")])),

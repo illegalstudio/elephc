@@ -78,6 +78,10 @@ pub struct Emitter {
     pub cdylib_boundary: bool,
     /// Routes final output to a malloc-only producer callback, never to the host stdout fd.
     pub phpext_output: bool,
+    /// When `true`, helpers that walk an object initialize a lazy one before reading it.
+    pub lazy_objects: bool,
+    /// When `true`, helpers that walk an object consult `_class_hook_rows_ptrs`.
+    pub property_hooks: bool,
     /// When `true`, macOS runtime emission is prepared for per-symbol dead
     /// stripping: `label()` records each internal label name in
     /// `internal_labels` so the final assembly can rename them to Mach-O
@@ -129,6 +133,8 @@ impl Emitter {
             concat_capacity: 65_536,
             cdylib_boundary: false,
             phpext_output: false,
+            lazy_objects: false,
+            property_hooks: false,
             dead_strip: false,
             exit_hook: None,
             source_markers: true,

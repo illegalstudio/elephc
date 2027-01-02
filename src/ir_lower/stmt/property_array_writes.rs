@@ -1024,7 +1024,7 @@ fn lower_iterable_property_write(
     key_already_diagnosed: bool,
 ) {
     let data = ctx.intern_string(property);
-    let current = ctx.emit_owned_value(
+    let current = ctx.emit_value(
         Op::PropGet,
         vec![object.value],
         Some(Immediate::Data(data)),

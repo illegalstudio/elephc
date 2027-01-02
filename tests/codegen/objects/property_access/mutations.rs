@@ -905,28 +905,24 @@ unset($cells[0]->value);
     );
 }
 
-/// Verifies `unset()` of a dynamic name on a class that declares `__unset()` is refused.
+/// Verifies `unset()` of a dynamic name on a class that declares `__unset()` decides at run time.
 ///
 /// PHP consults `__unset()` only when the dynamic property is ABSENT at the unset site and
-/// removes the entry silently when it is present — a choice that depends on runtime state.
-/// elephc picks the lowering statically, so it declines rather than guessing one of the two
-/// behaviors.
+/// removes the entry silently when it is present.
 #[test]
-fn test_unset_dynamic_property_with_magic_unset_is_rejected() {
-    let error = compile_source_expect_backend_error(
+fn test_unset_dynamic_property_with_magic_unset_calls_it_only_for_a_missing_entry() {
+    let out = compile_and_run(
         r#"<?php
 #[AllowDynamicProperties]
 class Hooked { public function __unset($n) { echo "magic:$n\n"; } }
 $h = new Hooked();
 $h->a = 1;
 unset($h->a);
+var_dump(isset($h->a));
+unset($h->a);
 "#,
     );
-    assert!(
-        error.contains("unset target shape"),
-        "the runtime-dependent __unset shape must be refused, got: {}",
-        error
-    );
+    assert_eq!(out, "bool(false)\nmagic:a\n");
 }
 
 /// Verifies `isset()` on a never-initialized typed property answers false instead of
@@ -1373,8 +1369,6 @@ class PlainDynamic { public int $x = 1; }
 $b = new PlainDynamic();
 $b->y = 3;
 echo $b->y, "\n";
-// The documented declared-class JSON contract keeps dynamic entries out of `json_encode()`;
-// `var_dump()`, `print_r()` and `var_export()` list them.
 echo json_encode($b), "\n";
 var_dump(isset($b->y), isset($b->z));
 unset($b->y);
@@ -1385,7 +1379,7 @@ var_dump($b->y);
     assert!(out.success, "{}", out.stderr);
     assert_eq!(
         out.stdout,
-        "3\n{\"x\":1}\nbool(true)\nbool(false)\nbool(false)\nNULL\n",
+        "3\n{\"x\":1,\"y\":3}\nbool(true)\nbool(false)\nbool(false)\nNULL\n",
         "{}",
         out.stderr
     );

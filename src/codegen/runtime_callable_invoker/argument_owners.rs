@@ -99,6 +99,12 @@ impl InvokerArgumentOwners {
         abi::store_at_offset(emitter, scratch, self.offset(index));
     }
 
+    /// Follows a recorded container whose insertion returned it, possibly reallocated, in `reg`.
+    pub(super) fn replace_recorded(&self, index: usize, reg: &str, emitter: &mut Emitter) {
+        assert!(index < self.count, "invoker argument owner exceeds its frame layout");
+        abi::store_at_offset(emitter, reg, self.offset(index));
+    }
+
     /// Roots an owned conversion input in the boxed-result slot before the native call starts.
     pub(super) fn record_coercion_source(&self, emitter: &mut Emitter) {
         abi::store_at_offset(emitter, abi::int_result_reg(emitter), self.offset(self.count));

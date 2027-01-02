@@ -840,8 +840,7 @@ fn expr_refs(expr: &Expr, target: Symbol<'_>) -> Option<Span> {
 fn stmt_refs(stmt: &Stmt, target: Symbol<'_>) -> Option<Span> {
     match &stmt.kind {
         // Statements with no call position and no child expr/stmt.
-        StmtKind::RefAssign { .. }
-        | StmtKind::IncludeOnceMark { .. }
+        StmtKind::IncludeOnceMark { .. }
         | StmtKind::Break(_)
         | StmtKind::Goto(_)
         | StmtKind::GotoLabel(_)
@@ -858,7 +857,7 @@ fn stmt_refs(stmt: &Stmt, target: Symbol<'_>) -> Option<Span> {
         StmtKind::Echo(expr) | StmtKind::Throw(expr) | StmtKind::ExprStmt(expr) => {
             expr_refs(expr, target)
         }
-        StmtKind::Assign { value, .. } => expr_refs(value, target),
+        StmtKind::Assign { value, .. } | StmtKind::RefAssign { source: value, .. } => expr_refs(value, target),
         StmtKind::If {
             condition,
             then_body,

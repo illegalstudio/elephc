@@ -237,7 +237,8 @@ pub(super) fn undefined_arm(
     // `crate::types::checker::clone_override_storage`, so an ordinary class takes the arm above
     // and deprecates the creation exactly as php 8.5 does. This arm is left for the classes that
     // reservation deliberately skips: a checker-injected builtin, a packed class and an enum all
-    // own their physical layout together with the code that reads it.
+    // own their physical layout together with the code that reads it, and PHP forbids dynamic
+    // properties on a readonly class and on some internal ones.
     OverrideArm::DenyDynamicCreation
 }
 

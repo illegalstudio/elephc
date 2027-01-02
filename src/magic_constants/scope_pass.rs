@@ -190,7 +190,7 @@ impl Pass for ScopePass {
     /// Done per physical file, where the lexical owner is still known; every later pass then
     /// sees an ordinary `?T` parameter, so a passed or defaulted null arrives as null.
     ///
-    /// A by-reference parameter keeps its declared type and only gets the deprecation: a `?T`
+    /// A by-reference scalar or array parameter keeps its declared type and only gets the deprecation: a `?T`
     /// reference parameter needs nullable storage in every caller variable, so widening it
     /// would refuse `int &$r = null` called with an `int` local, which compiles today.
     ///
@@ -225,7 +225,10 @@ impl Pass for ScopePass {
                 ),
             ));
         }
-        if by_ref || exported {
+        // A nullable object is stored like the object, so a class type widens by reference too.
+        let class_type = matches!(&ty, TypeExpr::Named(name)
+            if !["iterable", "callable", "object"].iter().any(|builtin| name.as_str().eq_ignore_ascii_case(builtin)));
+        if (by_ref && !class_type) || exported {
             ty
         } else {
             widened
@@ -329,7 +332,13 @@ impl Pass for ScopePass {
     /// `{closure:...}`), so the enclosing closures are set aside until it ends.
     fn enter_function(&mut self, name: &str) {
         self.scope.function_stack.push(self.scope.function.clone());
-        self.scope.function = Some(name.to_string());
+        // A property hook is a method of its own to the compiler; PHP names it after the property.
+        let hook = name.strip_prefix("__propget_").map(|property| (property, "get"))
+            .or_else(|| name.strip_prefix("__propset_").map(|property| (property, "set")));
+        self.scope.function = Some(match hook {
+            Some((property, hook)) => format!("${property}::{hook}"),
+            None => name.to_string(),
+        });
         let closures = std::mem::take(&mut self.scope.closure_names);
         self.scope.closure_names_stack.push(closures);
     }

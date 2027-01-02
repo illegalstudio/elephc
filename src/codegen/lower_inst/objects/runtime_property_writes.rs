@@ -2166,7 +2166,10 @@ pub(in crate::codegen::lower_inst) fn lower_dynamic_prop_unset_runtime(
     let object = expect_operand(inst, 0)?;
     let property_value = expect_operand(inst, 1)?;
     if let Some(property) = const_string_operand(ctx, property_value)?
-        .filter(|_| matches!(ctx.value_php_type(object), Ok(PhpType::Object(_))))
+        .filter(|_| {
+            matches!(ctx.value_php_type(object), Ok(PhpType::Object(class))
+                if !runtime_magic_unset::may_call_magic_unset(ctx, Some(&class)))
+        })
     {
         let property = property.to_string();
         return lower_named_prop_unset(ctx, object, &property, inst);
@@ -2215,6 +2218,7 @@ fn lower_runtime_object_prop_unset(
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     ctx.load_string_value_to_regs(property_value, ptr_reg, len_reg)?;
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    runtime_magic_unset::emit_runtime_magic_unset(ctx, Some(class_name), &done_label)?;
 
     for (property, label) in property_names.iter().zip(match_labels.iter()) {
         emit_branch_if_dynamic_name_matches(ctx, property, label);
@@ -2368,7 +2372,11 @@ fn lower_runtime_mixed_prop_unset(
     inst: &Instruction,
 ) -> Result<()> {
     ensure_runtime_dynamic_property_name(ctx, property_value, inst)?;
-    let candidates = declared_mixed_property_unset_candidates(ctx, inst)?;
+    let mut candidates = declared_mixed_property_unset_candidates(ctx, inst)?;
+    // A name known here matches no slot of another name, whose storage may have no removed state.
+    if let Some(name) = const_string_operand(ctx, property_value)? {
+        candidates.retain(|candidate| candidate.property.as_ref().is_none_or(|own| *own == name));
+    }
     let done_label = ctx.next_label("mixed_dyn_prop_unset_done");
     let miss_label = ctx.next_label("mixed_dyn_prop_unset_miss");
     let stdclass_label = ctx.next_label("mixed_dyn_prop_unset_stdclass");
@@ -2390,6 +2398,7 @@ fn lower_runtime_mixed_prop_unset(
     let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
     ctx.load_string_value_to_regs(property_value, ptr_reg, len_reg)?;
     abi::emit_push_reg_pair(ctx.emitter, ptr_reg, len_reg);
+    runtime_magic_unset::emit_runtime_magic_unset(ctx, None, &done_label)?;
 
     // Every DECLARED name is probed before any class-only arm, so a name a class declares takes
     // its own slot answer and only the names it does not declare reach that class's hash.
@@ -2474,8 +2483,8 @@ fn emit_mixed_runtime_name_unset_arm(
             abi::emit_jump(ctx.emitter, done_label);
         }
         // Nothing can ever have been created under the name on this class, and php's `unset()` of
-        // a property that does not exist is a no-op. A runtime name cannot reach `__unset` in
-        // this phase either, and php's accessor removes nothing from storage in any case.
+        // a property that does not exist is a no-op. `emit_runtime_magic_unset` already called
+        // the `__unset` of a class that has one.
         PropertyRuntimeAction::DynamicMissing { .. }
         | PropertyRuntimeAction::MagicDeferred
         | PropertyRuntimeAction::MagicRead { .. }

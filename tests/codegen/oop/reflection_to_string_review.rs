@@ -13,7 +13,7 @@ use super::*;
 /// Overrides report the overwritten declaration and the root prototype independently.
 #[test]
 fn test_reflection_dump_override_origins() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class A { public function run() {} private function hidden() {} }
 class B extends A { public function run() {} public function hidden() {} }
 class C extends B { public function run() {} }
@@ -39,7 +39,7 @@ foreach ($r->getMethods() as $m) { if ($m->getName() === 'run') echo $m; }
 /// Interface prototypes follow direct clause order and retain the parent's linked contracts.
 #[test]
 fn test_reflection_dump_interface_link_order() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 interface I1 { public function run(); }
 interface I2 { public function run(); }
 interface I3 { public function run(); }
@@ -82,7 +82,7 @@ echo new ReflectionMethod('LastDirect', 'run');
 /// Float defaults round to 14 digits before choosing the decimal or exponential form.
 #[test]
 fn test_reflection_dump_float_precision() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 function f(float $a = 0.30000000000000004, float $b = 1e14,
     float $c = 1e13, float $d = 99999999999999.9, float $e = -0.0) {}
 foreach ((new ReflectionFunction('f'))->getParameters() as $p) echo $p, "\n";
@@ -97,7 +97,7 @@ foreach ((new ReflectionFunction('f'))->getParameters() as $p) echo $p, "\n";
 /// Strings escape control bytes, backslashes and UTF-8 bytes without escaping quote marks.
 #[test]
 fn test_reflection_dump_string_escapes() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 function f(string $s = "\n\r\t\v\f\e\x00\x7F\xFF\\'é", array $a = ["a\nb" => "c\td"]) {}
 foreach ((new ReflectionFunction('f'))->getParameters() as $p) echo $p, "\n";
 "#);
@@ -108,7 +108,7 @@ foreach ((new ReflectionFunction('f'))->getParameters() as $p) echo $p, "\n";
 /// Iterable aliases expand in nullable parameters and return types as PHP unions.
 #[test]
 fn test_reflection_dump_iterable_alias() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 function f(iterable $a = [], ?iterable $b = null): iterable { return []; }
 echo new ReflectionFunction('f');
 "#);
@@ -121,7 +121,7 @@ echo new ReflectionFunction('f');
 /// Native constant defaults retain both their PHP-visible names and their resolved values.
 #[test]
 fn test_reflection_dump_native_constant_defaults() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 function f(int $flags = ENT_QUOTES) {}
 $p = new ReflectionParameter('f', 'flags');
 echo $p, "\n", (int)$p->isDefaultValueConstant(), " ",
@@ -133,7 +133,7 @@ echo $p, "\n", (int)$p->isDefaultValueConstant(), " ",
 /// Deprecated attributes and tentative internal return types get distinct PHP labels.
 #[test]
 fn test_reflection_dump_deprecated_and_tentative_labels() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 #[Deprecated] function oldFunction() {}
 class D { #[Deprecated] public function oldMethod() {} }
 echo new ReflectionFunction('oldFunction');
@@ -152,7 +152,7 @@ echo new ReflectionMethod('ReflectionFunction', 'getName');
 /// Eval-created reflectors keep their dumps for direct casts and casts after eval returns.
 #[test]
 fn test_reflection_dump_eval_created_casts() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 $source = $argc > 0 ? 'function dumpEval(int $a): void {} return new ReflectionFunction("dumpEval");' : '';
 $r = eval($source);
 echo $r;
@@ -171,7 +171,7 @@ eval($source);
 /// Constructors distinguish ordinary replacement from an abstract constructor prototype.
 #[test]
 fn test_reflection_dump_constructor_origins() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class A { public function __construct() {} }
 class B extends A { public function __construct() {} }
 abstract class P { abstract public function __construct(); }
@@ -192,7 +192,7 @@ echo new ReflectionMethod('E', '__construct');
 /// Constructor overrides preserve inherited contracts in both the prototype API and dump.
 #[test]
 fn test_reflection_constructor_overrides_keep_inherited_contracts() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 interface Contract { public function __construct(); }
 class ParentCtor implements Contract { public function __construct() {} }
 class ChildCtor extends ParentCtor { public function __construct() {} }
@@ -228,7 +228,7 @@ echo "|", $method;
 /// Multiple overrides expose the root contract directly, including inherited and static methods.
 #[test]
 fn test_reflection_method_prototypes_reach_the_root_contract() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class A { public function run() {} public static function s() {} }
 class B extends A { public function run() {} public static function s() {} }
 class C extends B { public function run() {} public static function s() {} }
@@ -258,7 +258,7 @@ echo $prototype->getDeclaringClass()->getName(), ":", $prototype->getName(), ":"
 /// Prototype casts use their declaring scope while ordinary inherited views retain their labels.
 #[test]
 fn test_reflection_prototype_dumps_drop_intermediate_inherited_labels() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class A { public function run() {} }
 class B extends A {}
 class C extends B { public function run() {} }
@@ -286,7 +286,7 @@ echo new ReflectionMethod('J', 'run');
 /// AST-exported object arguments use double-quoted escapes for control characters.
 #[test]
 fn test_reflection_dump_object_string_escapes() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class Box { public function __construct(public string $s) {} }
 function f(Box $b = new Box("\n\t\\'é")) {}
 echo new ReflectionParameter('f', 0);
@@ -309,7 +309,7 @@ foreach ((new ReflectionClass('Holder'))->getMethods() as $m) {
     if ($m->getName() === 'accept') echo strpos((string)$m, "\xFF") !== false ? "listed-bytes\n" : "bad";
 }
 "#.replace("PRIVATE_PARAMETER", "\u{e000}");
-    let out = compile_and_run(&source);
+    let out = compile_reflection_dump(&source);
     let parameters: [&[u8]; 3] = [
         b"Parameter #0 [ <optional> Box $c = new \\Box('\xff') ]",
         b"Parameter #1 [ <optional> Box $d = new \\Box(\"\\n\xff\") ]",
@@ -327,7 +327,7 @@ foreach ((new ReflectionClass('Holder'))->getMethods() as $m) {
 /// Lazy defaults keep their written dump without running constructors.
 #[test]
 fn test_reflection_dump_deferred_array_defaults() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class Box { public function __construct() { echo "constructed"; } }
 function f(array $items = [new Box()]) {}
 echo new ReflectionParameter('f', 0);
@@ -338,7 +338,7 @@ echo new ReflectionParameter('f', 0);
 /// Evaluated arrays compact packed keys recursively and apply PHP's last-wins key normalization.
 #[test]
 fn test_reflection_dump_folded_array_defaults() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 function f(array $a = [0 => 1, 1 => 2], array $b = [false => 2],
     array $c = [0 => 1, 0 => 2], array $d = [[0 => 1]],
     array $e = [1.0 => 4, false => 5], array $f = [true => 1, 8, "2" => 3, 9],
@@ -357,7 +357,7 @@ foreach ((new ReflectionFunction('f'))->getParameters() as $p) echo $p, "\n";
 /// Null and fractional keys preserve the written array, including its other keys and nested forms.
 #[test]
 fn test_reflection_dump_unfolded_array_defaults() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 function f(array $a = [null => 3], array $b = [1.5 => 4], array $c = [null => 3, 1],
     array $d = [null => 3, "5" => 1, true => 2, false => 3, 1.5 => 4],
     array $e = [[null => 3], "5" => 1], array $f = [null => null]) {}
@@ -374,7 +374,7 @@ foreach ((new ReflectionFunction('f'))->getParameters() as $p) echo $p, "\n";
 /// Folded arrays inside object AST exports keep keys, while nonfoldable arrays keep written keys.
 #[test]
 fn test_reflection_dump_object_array_defaults() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class Foo { public function __construct(public array $a) { echo 'constructed'; } }
 function f(Foo $a = new Foo([0 => 1, 1 => 2]), Foo $b = new Foo([[0 => 1]]),
     Foo $c = new Foo([false => 2, "5" => 1, null => 3, 1.5 => 4, 0 => 1, 1 => 2]),
@@ -390,7 +390,7 @@ foreach ((new ReflectionFunction('f'))->getParameters() as $p) echo $p, "\n";
 /// Written defaults keep builtin and unresolved constant names without evaluating them.
 #[test]
 fn test_reflection_dump_written_constant_names() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class Foo { public function __construct(public mixed $a = null) { echo 'constructed'; } }
 function f($a = [1, E_WARNING, PHP_VERSION], Foo $b = new Foo(E_WARNING),
     Foo $c = new Foo([PHP_VERSION => 1]), Foo $d = new Foo(MISSING_DUMP_CONSTANT),
@@ -407,7 +407,7 @@ foreach ((new ReflectionFunction('f'))->getParameters() as $p) echo $p, "\n";
 /// String keys use PHP byte identity across Unicode, byte escapes and class-name literals.
 #[test]
 fn test_reflection_dump_array_byte_key_identity() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class Foo { public function __construct(public array $a) {} }
 class ÉKey {}
 function f(array $a = ["é" => 1, "\xC3\xA9" => 2],
@@ -425,7 +425,7 @@ foreach ((new ReflectionFunction('f'))->getParameters() as $p) echo $p, "\n";
 /// Array-valued scoped constants retain their names across parameter, function and method dumps.
 #[test]
 fn test_reflection_dump_scoped_array_constant_defaults() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class Items { const ITEMS = [1, 2]; }
 interface ItemContract { const ITEMS = [3]; }
 trait ItemTrait { public const ITEMS = [4]; }
@@ -452,7 +452,7 @@ echo new ReflectionMethod('Methods', 'run');
 /// Scoped array constants inside object defaults print without executing constructors.
 #[test]
 fn test_reflection_dump_scoped_array_constants_in_object_defaults() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class Items { const ITEMS = [1, 2]; }
 interface ItemContract { const ITEMS = [3]; }
 trait ItemTrait { public const ITEMS = [4]; }
@@ -470,7 +470,7 @@ foreach ((new ReflectionFunction('f'))->getParameters() as $p) echo $p, "\n";
 /// Inherited defaults fold relative class names in their declaration's scope.
 #[test]
 fn test_reflection_dump_inherited_default_class_scope() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class BaseP { const NAME = 'base'; }
 class ParentC extends BaseP {
     public function f($a = [self::class, self::NAME]) {}
@@ -488,7 +488,7 @@ echo (new ReflectionMethod('Grand', 'h'))->getParameters()[0], "\n";
 /// Trait source syntax survives composition and aliases while evaluated values bind to the class.
 #[test]
 fn test_reflection_dump_trait_default_class_scope() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 trait Tself {
     public function f($a = [self::class]) {}
     public function g($a = self::class) {}
@@ -512,7 +512,7 @@ echo (new ReflectionMethod('Own', 'g'))->getParameters()[0], "\n";
 /// Overflowing implicit keys stay written in dumps and never execute object constructors.
 #[test]
 fn test_reflection_dump_array_implicit_after_max_key() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class Box { public function __construct(public array $a) { echo 'constructed'; } }
 function f($a = [9223372036854775807 => 'a', 'b'],
     Box $b = new Box([9223372036854775807 => 1, 2]),
@@ -531,7 +531,7 @@ foreach ((new ReflectionFunction('f'))->getParameters() as $p) echo $p, "\n";
 /// Standalone, union and nullable false types survive parameter and return metadata conversion.
 #[test]
 fn test_reflection_dump_false_type_metadata() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 function bare(): false { return false; }
 function flagged(int|false $value = false): int|false { return $value; }
 function wide(string|false|null $value = null): string|false|null { return $value; }
@@ -557,7 +557,7 @@ echo new ReflectionMethod('Methods', 'run');
 /// Generic object names remain builtin through direct, nullable and union metadata.
 #[test]
 fn test_reflection_dump_generic_object_type_metadata() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 function f(object $a, ?object $b, object|int $c): object|int { return $c; }
 echo new ReflectionFunction('f');
 foreach ((new ReflectionFunction('f'))->getParameters() as $p) {

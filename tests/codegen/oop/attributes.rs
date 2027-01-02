@@ -639,6 +639,7 @@ echo $args[2];
 fn test_class_attribute_args_preserves_float_literals() {
     let out = compile_and_run(
         r#"<?php
+#[Attribute]
 class FloatAttr {
     public function __construct(public float $ratio, public float $named) {}
 }
@@ -675,6 +676,7 @@ echo $instance->named;
 fn test_class_attribute_args_preserves_array_literals() {
     let out = compile_and_run(
         r#"<?php
+#[Attribute]
 class ArrayAttr {
     public function __construct(public array $items) {}
 }
@@ -727,6 +729,7 @@ echo is_null($instance->items[3]) ? "N" : "bad";
 fn test_class_attribute_args_preserves_class_name_literals() {
     let out = compile_and_run(
         r#"<?php
+#[Attribute]
 class ClassNameArgAttr {
     public function __construct(public string $target, public string $named) {}
 }
@@ -904,6 +907,7 @@ foreach ($attrs as $attr) {
 fn test_reflection_attribute_preserves_named_arguments() {
     let out = compile_and_run(
         r#"<?php
+#[Attribute]
 class Route {
     public string $path;
     public string $method;
@@ -1325,6 +1329,7 @@ echo $obj->items[0], $obj->items[1], $obj->items[2];
 fn test_reflection_attribute_new_instance_float_arguments() {
     let out = compile_and_run(
         r#"<?php
+#[Attribute]
 class Range {
     public function __construct(public float $min, public float $max, public int $steps) {}
 }
@@ -1776,6 +1781,7 @@ echo ":" . $enum->getConstant("LEVEL") . ":" . $enumAll["LEVEL"] . ":" . count($
 fn test_reflection_class_returns_constant_reflector_objects() {
     let out = compile_and_run(
         r#"<?php
+#[Attribute]
 class ReflectConstMarker {
     public function __construct(public string $label) {}
     public function label(): string { return $this->label; }
@@ -2215,7 +2221,7 @@ class Controller {
     #[Route("/home")]
     public function index() {}
 }
-$ref = new ReflectionMethod(method_name: 'index', class_name: 'Controller');
+$ref = new ReflectionMethod(method: 'index', objectOrMethod: 'Controller');
 $attrs = $ref->getAttributes();
 echo $ref->getName() . "/";
 echo count($attrs) . "/";
@@ -2259,7 +2265,7 @@ class User {
     #[Column("id")]
     public int $id = 0;
 }
-$ref = new ReflectionProperty(...["property_name" => "id", "class_name" => "User"]);
+$ref = new ReflectionProperty(...["property" => "id", "class" => "User"]);
 $attrs = $ref->getAttributes();
 echo $ref->getName() . "/";
 echo count($attrs) . "/";
@@ -2720,7 +2726,7 @@ if ($directType instanceof ReflectionNamedType) {
     );
     assert_eq!(
         out.stdout,
-        "id:T:n:int!B|name:T:N:string?B|dep:T:n:ReflectParamTypeDep!C|plain:t:N:null|union:T:n:union!:stringB:intB|nullableUnion:T:N:union?:stringB:intB|intersection:T:n:intersection!:ReflectParamTypeAC:ReflectParamTypeBC|direct:ReflectParamTypeDep"
+        "id:T:n:int!B|name:T:N:string?B|dep:T:n:ReflectParamTypeDep!C|plain:t:N:null|union:T:n:union!:stringB:intB|nullableUnion:T:N:union?:stringB:intB:nullB|intersection:T:n:intersection!:ReflectParamTypeAC:ReflectParamTypeBC|direct:ReflectParamTypeDep"
     );
 }
 
@@ -2789,7 +2795,7 @@ echo "function:" . $functionParam->getClass()->getName();
     );
     assert_eq!(
         out.stdout,
-        "dep:ReflectParamClassDep|nullable:ReflectParamClassDep|id:null|unionObject:null|intersection:null|plain:null|direct:ReflectParamClassDep|function:ReflectParamClassDep"
+        "dep:ReflectParamClassDep|nullable:ReflectParamClassDep|id:null|unionObject:ReflectParamClassDep|intersection:null|plain:null|direct:ReflectParamClassDep|function:ReflectParamClassDep"
     );
 }
 
@@ -3504,6 +3510,7 @@ echo ":" . $named->getName();
 fn test_reflection_function_get_attributes_returns_function_attributes() {
     let out = compile_and_run(
         r##"<?php
+#[Attribute]
 class FunctionMarker {
     public function __construct(public string $name, public int $rank) {}
     public function label(): string { return $this->name . "#" . $this->rank; }
@@ -3796,7 +3803,7 @@ class ReflectNamedNewTarget {
 }
 $first = (new ReflectionClass(ReflectNamedNewTarget::class))->newInstance(right: "B", left: "A");
 echo $first->label() . ":";
-$second = (new ReflectionClass(class_name: "reflectnamednewtarget"))->newInstance(...["right" => "D", "left" => "C"]);
+$second = (new ReflectionClass(objectOrClass: "reflectnamednewtarget"))->newInstance(...["right" => "D", "left" => "C"]);
 echo $second->label();
 "#,
     );
@@ -3831,6 +3838,7 @@ echo $value->label();
 fn test_reflection_constant_and_enum_case_get_attributes() {
     let out = compile_and_run(
         r#"<?php
+#[Attribute]
 class Marker {
     public function __construct(public string $label) {}
     public function label(): string { return $this->label; }
@@ -4133,6 +4141,7 @@ echo $attrs[0]->getArguments()[0];
 fn test_reflection_attribute_new_instance_runs_on_demand() {
     let out = compile_and_run(
         r#"<?php
+#[Attribute]
 class Route {
     public function __construct(string $path) {
         echo "ctor:" . $path . "\n";
@@ -4158,6 +4167,7 @@ echo ($instance instanceof Route) ? "instance\n" : "bad\n";
 fn test_reflection_attribute_new_instance_expression_statement_is_preserved() {
     let out = compile_and_run(
         r#"<?php
+#[Attribute]
 class Route {
     public function __construct(string $path) {
         echo "ctor:" . $path;
@@ -4179,6 +4189,7 @@ $attrs[0]->newInstance();
 fn test_reflection_attribute_new_instance_preserves_large_negative_int_args() {
     let out = compile_and_run(
         r#"<?php
+#[Attribute]
 class Code {
     public function __construct(int $value) {
         echo $value;
@@ -4245,9 +4256,10 @@ fn test_reflection_parameter_get_type_builtin() {
 function greet(int $a, $b): void {}
 $params = (new ReflectionFunction('greet'))->getParameters();
 echo $params[0]->hasType() ? "y" : "n";
-echo "|", $params[0]->getType()->getName();
-echo "|", $params[0]->getType()->isBuiltin() ? "b" : "-";
-echo "|", $params[0]->getType()->allowsNull() ? "n" : "-";
+$type = $params[0]->getType();
+echo "|", $type instanceof ReflectionNamedType ? $type->getName() : "";
+echo "|", $type->isBuiltin() ? "b" : "-";
+echo "|", $type->allowsNull() ? "n" : "-";
 echo "|", $params[1]->hasType() ? "y" : "n";
 echo "|", $params[1]->getType() === null ? "null" : "obj";
 "#,
@@ -4737,59 +4749,29 @@ for ($i = 0; $i < $iterations; $i++) {
     );
 }
 
-/// Reflection subclass constructors must expose the metadata arguments they forward unchanged.
+/// A subclass constructor may ignore, reorder or replace the reflected name before it calls the
+/// parent, or never call it: the reflector then has no class. Expected output is PHP 8.5's.
 #[test]
-fn test_reflection_subclass_rejects_unprovable_constructor_forwarding() {
-    let sources = [
+fn test_reflection_subclass_constructor_chooses_what_it_forwards() {
+    let out = compile_and_run(
         r#"<?php
-class ReflectionForwardTarget {}
-class ReflectionMissingForward extends ReflectionClass {
-    public function __construct(string $name) {}
-}
-new ReflectionMissingForward(ReflectionForwardTarget::class);
+class Target {}
+class Missing extends ReflectionClass { public function __construct(string $name) {} }
+class Reordered extends ReflectionClass { public function __construct(string $ignored, string $name) { parent::__construct($name); } }
+class Hardcoded extends ReflectionClass { public function __construct(string $name) { parent::__construct(Target::class); } }
+class Transforming extends ReflectionClass { public function __construct(string $name) { parent::__construct('stdClass'); } }
+class Nested extends Transforming { public function __construct(string $name) { parent::__construct($name); } }
+echo (new Reordered('ignored', Target::class))->getName(), "|";
+echo (new Hardcoded('stdClass'))->getName(), "|";
+echo (new Nested(Target::class))->getName(), "|";
+$missing = new Missing(Target::class);
+try { $missing->getName(); } catch (Error $e) { echo get_class($e), ":", $e->getMessage(); }
 "#,
-        r#"<?php
-class ReflectionForwardTarget {}
-class ReflectionReorderedForward extends ReflectionClass {
-    public function __construct(string $ignored, string $name) {
-        parent::__construct($name);
-    }
-}
-new ReflectionReorderedForward('ignored', ReflectionForwardTarget::class);
-"#,
-        r#"<?php
-class ReflectionForwardTarget {}
-class ReflectionHardcodedForward extends ReflectionClass {
-    public function __construct(string $name) {
-        parent::__construct(ReflectionForwardTarget::class);
-    }
-}
-new ReflectionHardcodedForward('stdClass');
-"#,
-        r#"<?php
-class ReflectionForwardTarget {}
-class ReflectionTransformingParent extends ReflectionClass {
-    public function __construct(string $name) {
-        parent::__construct('stdClass');
-    }
-}
-class ReflectionNestedForward extends ReflectionTransformingParent {
-    public function __construct(string $name) {
-        parent::__construct($name);
-    }
-}
-new ReflectionNestedForward(ReflectionForwardTarget::class);
-"#,
-    ];
-    for source in sources {
-        let error = compile_source_expect_backend_error(source);
-        assert!(
-            error.contains(
-                "must directly forward the leading ReflectionClass constructor parameters unchanged to parent::__construct() as its first action"
-            ),
-            "unexpected backend diagnostic: {error}"
-        );
-    }
+    );
+    assert_eq!(
+        out,
+        "Target|Target|stdClass|Error:Internal error: Failed to retrieve the reflection object"
+    );
 }
 
 /// Direct writes to Reflection public metadata mirrors throw without changing their values.

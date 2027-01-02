@@ -5,8 +5,8 @@
 //! - The `error_tests` integration-test root through Rust's test harness.
 //!
 //! Key details:
-//! - Lowering materializes a reference element by rebinding a local to the new entry's cell, so
-//!   only variables are accepted today; other lvalues fail before code generation.
+//! - Lowering materializes a reference element by rebinding a local to the new entry's cell. The
+//!   parser aliases an element of a local array with such a local; other places are refused.
 //! - A bare reference after a spread has no compile-time integer key to promote.
 
 use super::*;
@@ -19,7 +19,7 @@ fn reference_array_element_requires_a_variable() {
         "Reference array elements must reference a variable",
     );
     expect_error(
-        "<?php $refs = [&$items[0]];",
+        "<?php $refs = [&count([])];",
         "Reference array elements must reference a variable",
     );
 }

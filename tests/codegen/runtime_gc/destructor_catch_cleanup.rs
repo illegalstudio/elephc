@@ -144,3 +144,90 @@ echo rebindWithSameFrameCatch(), ':', rebindWithSameFrameCatch();
         "rebound|caught|rebind:rebound|caught|rebind",
     );
 }
+
+/// A `new` interrupted by the destructor of its argument releases the object.
+///
+/// PHP never runs the destructor of such an object: `static`, `self` and names known at run time.
+#[test]
+fn test_argument_destructor_interrupts_new() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+class D { public function __destruct() { echo "D\n"; throw new Exception('d'); } }
+class A { public $x = 5; public function __construct($d = null) {} public function __destruct() { echo "A gone\n"; }
+ static function a() { return new static(new D); } static function b() { return new self(new D); } }
+class B extends A {}
+function s(string $c) { return new $c(new D); }
+foreach ([fn() => A::a(), fn() => B::a(), fn() => B::b(), fn() => s('B'), fn() => s('A')] as $i => $f) {
+  try { $f(); echo "no\n"; } catch (Exception $e) { echo $i, ' ', $e->getMessage(), "\n"; }
+}
+echo "end\n";
+"##,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        r##"D
+0 d
+D
+1 d
+D
+2 d
+D
+3 d
+D
+4 d
+end
+"##
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An object its constructor stored elsewhere outlives the interrupted `new`.
+///
+/// Its destructor stays off, while a completed `new` of the same class still runs it.
+#[test]
+fn test_argument_destructor_interrupts_new_of_an_escaped_object() {
+    let out = compile_and_run_with_heap_debug(
+        r##"<?php
+class D { public function __destruct() { throw new Exception('d'); } }
+class A { public ?array $x; public static ?A $kept = null; public function __construct($d = null, $k = false) { $this->x = [1, "a" . $k]; if ($k) self::$kept = $this; } public function __destruct() { echo "A gone\n"; }
+  static function late(...$a) { return new static(new D, true); } }
+final class Z extends A {}
+function gen(string $c) { yield new $c(new D); }
+try { A::late(); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+var_dump(A::$kept?->x); A::$kept = null; echo "cleared\n";
+try { foreach (gen('Z') as $v) echo "no\n"; } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+$args = [new D, false];
+try { $n = $argc > 0 ? 'Z' : 'A'; $q = new $n(...[new D, false]); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+try { new Z(new D); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+$r = new ReflectionClass('Z');
+try { $r->newInstance(new D); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+$ok = new $n(1); echo "made\n"; unset($ok);
+try { unset($args); } catch (Exception $e) { echo $e->getMessage(), "\n"; }
+echo "end\n";
+"##,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        r##"d
+array(2) {
+  [0]=>
+  int(1)
+  [1]=>
+  string(2) "a1"
+}
+cleared
+d
+d
+d
+A gone
+d
+made
+A gone
+d
+end
+"##
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

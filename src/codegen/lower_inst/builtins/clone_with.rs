@@ -696,6 +696,10 @@ fn clone_hook_candidates(ctx: &FunctionContext<'_>) -> Result<Vec<CloneHookCandi
     let method_key = php_symbol_key("__clone");
     let mut candidates = Vec::new();
     for (runtime_class, runtime_info) in &ctx.module.class_infos {
+        // Cloning an uncloneable class throws before any hook is looked up.
+        if !crate::types::builtin_classes::class_allows_clone(runtime_class, &ctx.module.class_infos) {
+            continue;
+        }
         let mut owner = Some(runtime_class.as_str());
         while let Some(class_name) = owner {
             let Some(info) = ctx.module.class_infos.get(class_name) else {

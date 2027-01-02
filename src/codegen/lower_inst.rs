@@ -66,6 +66,7 @@ mod offset_unset;
 mod closure_binding;
 mod iterators;
 mod objects;
+pub(crate) use objects::reflection_default_text;
 mod ownership;
 mod pointers;
 mod scalar_widths;

@@ -9,6 +9,7 @@
 
 use super::*;
 
+mod accessor_references;
 pub(super) mod native_xml_reads;
 mod runtime_hooks;
 mod reference_arguments;
@@ -59,7 +60,7 @@ pub(super) fn is_opaque_property_object(ctx: &LoweringContext<'_, '_>, ty: &PhpT
 }
 
 /// Uses the existing Mixed property ladders for bare-object and interface storage.
-fn box_opaque_property_receiver(ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, span: Span) -> LoweredValue {
+pub(crate) fn box_opaque_property_receiver(ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, span: Span) -> LoweredValue {
     let ty = ctx.builder.value_php_type(object.value);
     if is_opaque_property_object(ctx, &ty) { ctx.box_value_as_mixed(object, PhpType::Mixed, Some(span)) }
     else { object }
@@ -135,6 +136,12 @@ pub(crate) fn lower_ref_assign_property(
         lower_native_xml_property_reference(
             ctx, target, object, property, source, span, stable_object.as_ref(),
         );
+        return;
+    }
+    let object = box_opaque_property_receiver(ctx, object, span);
+    if accessor_references::lower(
+        ctx, target, object, property, source, span, stable_object.as_ref(),
+    ) {
         return;
     }
     bind_property_reference_cell(
@@ -258,7 +265,8 @@ fn lower_native_xml_property_reference(
     let native_initialized = ctx.initialized_slots_snapshot();
     ctx.builder.position_at_end(regular);
     ctx.restore_initialized_slots(initial.clone());
-    bind_property_reference_cell(ctx, target, object, property, source, span, stable_object, None);
+    let receiver = borrow_rooted_receiver(ctx, object, owner.is_some(), span);
+    bind_property_reference_cell(ctx, target, receiver, property, source, span, stable_object, None);
     branch_to(ctx, merge);
     let regular_initialized = ctx.initialized_slots_snapshot();
     ctx.builder.position_at_end(merge);
@@ -266,6 +274,19 @@ fn lower_native_xml_property_reference(
         &initial, native_initialized, true, regular_initialized, true,
     ));
     if let Some(owner) = owner { retire_owned_call_operand(ctx, owner, span); }
+}
+
+/// Lends out a receiver a published operand owner already keeps alive, so that binding its
+/// property does not release the owner's reference a second time.
+fn borrow_rooted_receiver(
+    ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, rooted: bool, span: Span,
+) -> LoweredValue {
+    if !rooted { return object; }
+    let ty = ctx.builder.value_php_type(object.value);
+    let receiver = ctx.emit_value(Op::Borrow, vec![object.value], None, ty,
+        Op::Borrow.default_effects(), Some(span));
+    ctx.builder.set_value_ownership(receiver.value, Ownership::Borrowed);
+    receiver
 }
 
 /// Seeds an independent managed reference cell with the selected XML view.
@@ -289,6 +310,14 @@ fn bind_property_reference_cell(
         ctx.builder.value_php_type(object.value).codegen_repr(),
         PhpType::Mixed | PhpType::Union(_)
     );
+    // The checked load can throw, and only a published owner releases the box then.
+    let (object, owner) = if boxed_receiver {
+        let (object, owner) = root_owned_call_operand(ctx, object, span);
+        (borrow_rooted_receiver(ctx, object, owner.is_some(), span), owner)
+    } else {
+        (object, None)
+    };
+    let this_payload_is_none = this_payload.is_none();
     let (op, pointer_type, value_type) = if boxed_receiver {
         let payload = this_payload
             .unwrap_or_else(|| boxed_receiver_property_payload(ctx, object.value, property));
@@ -300,13 +329,13 @@ fn bind_property_reference_cell(
             property_get_result_type(ctx, object.value, property, Op::PropGet, source),
         )
     };
+    // The hash entry of a dynamic property always owns its cell.
+    let class_owns_cell = |class: &str| ctx.classes.get(class).is_some_and(|info|
+        scoped_property_index(ctx, class, property).is_none_or(|index|
+            !info.property_slot_is_reference(index, property) || info.property_slot_owns_reference(index)));
     let owns_cell = match ctx.builder.value_php_type(object.value).codegen_repr() {
-        PhpType::Object(class) => {
-            let index = scoped_property_index(ctx, &class, property);
-            ctx.classes.get(class.as_str()).is_some_and(|info|
-                index.is_some_and(|index| info.property_slot_owns_reference(index)))
-        }
-        _ => false,
+        PhpType::Object(class) => class_owns_cell(&class),
+        _ => this_payload_is_none && ctx.classes.keys().all(|class| class_owns_cell(class)),
     };
     let data = ctx.intern_string(property);
     let cell_ptr = ctx.emit_value(
@@ -357,6 +386,9 @@ fn bind_property_reference_cell(
                 source.span,
             ),
         );
+    }
+    if let Some(owner) = owner {
+        retire_owned_call_operand(ctx, owner, span);
     }
 }
 
@@ -537,7 +569,10 @@ pub(crate) fn lower_ref_assign_array_elem(
         lower_ref_assign_call(ctx, target, &call, span);
         return;
     }
-    let prepared_array = prepare_addressable_ref_array_receiver(ctx, array);
+    let (prepared_array, parents) = match prepare_addressable_ref_array_receiver(ctx, array) {
+        Some((receiver, parents)) => (Some(receiver), parents),
+        None => (None, Vec::new()),
+    };
     let array = prepared_array.as_ref().unwrap_or(array);
     crate::ir_lower::stmt::promote_by_ref_foreach_source(ctx, array, true);
     let array_value = lower_expr(ctx, array);
@@ -579,6 +614,15 @@ pub(crate) fn lower_ref_assign_array_elem(
     {
         crate::ir_lower::ownership::release_if_owned(ctx, array_value, Some(span));
     }
+    // The target holds its own lease on the final cell, so the parents' aliases end here. The
+    // records stay published meanwhile: a release can run a destructor that throws.
+    for parent in parents.iter().rev() {
+        ctx.release_ref_cell_owner(parent, Some(span));
+    }
+    for parent in parents.iter().rev() {
+        let owner = ctx.ref_cell_owner_slot(parent).expect("published alias owner");
+        unregister_owned_call_operand(ctx, owner, span);
+    }
 }
 
 /// Reifies a static property, stable declared property, or nested element as a local receiver.
@@ -586,11 +630,14 @@ pub(crate) fn lower_ref_assign_array_elem(
 /// Element reference lowering can only republish COW or growth through `ReceiverPlace` when its
 /// receiver comes from a local or ref-cell slot. Each synthetic alias names the original storage,
 /// and recursively normalizing element parents to hash storage gives every level a managed cell.
-pub(crate) fn prepare_addressable_ref_array_receiver(
+/// Also returns the aliases that own a cell, published for unwinding; the caller retires them.
+fn prepare_addressable_ref_array_receiver(
     ctx: &mut LoweringContext<'_, '_>,
     source: &Expr,
-) -> Option<Expr> {
-    prepare_addressable_ref_array_receiver_impl(ctx, source, None)
+) -> Option<(Expr, Vec<String>)> {
+    let mut aliases = Vec::new();
+    let receiver = prepare_addressable_ref_array_receiver_impl(ctx, source, false, &mut aliases)?;
+    Some((receiver, aliases))
 }
 
 /// Prepares a nested ref-argument receiver and records its managed expression aliases.
@@ -599,15 +646,34 @@ pub(crate) fn prepare_scoped_addressable_ref_array_receiver(
     source: &Expr,
 ) -> Option<(Expr, Vec<String>)> {
     let mut aliases = Vec::new();
-    let receiver = prepare_addressable_ref_array_receiver_impl(ctx, source, Some(&mut aliases))?;
+    let receiver = prepare_addressable_ref_array_receiver_impl(ctx, source, true, &mut aliases)?;
     Some((receiver, aliases))
+}
+
+/// Publishes a receiver alias that owns its cell, in the call's ledger or as a bare unwind record.
+fn publish_ref_receiver_alias(
+    ctx: &mut LoweringContext<'_, '_>,
+    alias: &str,
+    call_scoped: bool,
+    aliases: &mut Vec<String>,
+    span: Span,
+) {
+    let published = if call_scoped {
+        publish_scoped_ref_receiver_alias(ctx, alias, span)
+    } else {
+        ctx.ref_cell_owner_slot(alias).map(|owner| register_owned_call_operand(ctx, owner, span)).is_some()
+    };
+    if published {
+        aliases.push(alias.to_string());
+    }
 }
 
 /// Creates reference-bound aliases for nested array receivers, preserving COW and optional call-scoped leases.
 fn prepare_addressable_ref_array_receiver_impl(
     ctx: &mut LoweringContext<'_, '_>,
     source: &Expr,
-    mut scoped_aliases: Option<&mut Vec<String>>,
+    call_scoped: bool,
+    aliases: &mut Vec<String>,
 ) -> Option<Expr> {
     match &source.kind {
         ExprKind::Variable(_) => Some(source.clone()),
@@ -620,11 +686,7 @@ fn prepare_addressable_ref_array_receiver_impl(
             // reference. Detach an exact PHP array zval before the child promotion can update it
             // in place, while stores through the ref-bound local still publish into the property.
             crate::ir_lower::stmt::load_array_local_for_write(ctx, &alias, source.span);
-            if let Some(aliases) = scoped_aliases.as_deref_mut() {
-                if publish_scoped_ref_receiver_alias(ctx, &alias, source.span) {
-                    aliases.push(alias.clone());
-                }
-            }
+            publish_ref_receiver_alias(ctx, &alias, call_scoped, aliases, source.span);
             Some(Expr::new(ExprKind::Variable(alias), source.span))
         }
         ExprKind::StaticPropertyAccess { .. } => {
@@ -634,19 +696,15 @@ fn prepare_addressable_ref_array_receiver_impl(
             // alias so an earlier by-value copy keeps its own cell while nested writes publish
             // the detached cell back into the process-lifetime static slot.
             crate::ir_lower::stmt::load_array_local_for_write(ctx, &alias, source.span);
-            if let Some(aliases) = scoped_aliases.as_deref_mut() {
-                if publish_scoped_ref_receiver_alias(ctx, &alias, source.span) {
-                    aliases.push(alias.clone());
-                }
-            }
+            publish_ref_receiver_alias(ctx, &alias, call_scoped, aliases, source.span);
             Some(Expr::new(ExprKind::Variable(alias), source.span))
         }
         ExprKind::ArrayAccess { array, index } => {
-            let call_scoped = scoped_aliases.is_some();
             let parent = prepare_addressable_ref_array_receiver_impl(
                 ctx,
                 array,
-                scoped_aliases.as_deref_mut(),
+                call_scoped,
+                aliases,
             )?;
             let element = Expr::new(
                 ExprKind::ArrayAccess {
@@ -665,11 +723,7 @@ fn prepare_addressable_ref_array_receiver_impl(
             if !call_scoped {
                 crate::ir_lower::stmt::load_array_local_for_write(ctx, &alias, source.span);
             }
-            if let Some(aliases) = scoped_aliases.as_deref_mut() {
-                if publish_scoped_ref_receiver_alias(ctx, &alias, source.span) {
-                    aliases.push(alias.clone());
-                }
-            }
+            publish_ref_receiver_alias(ctx, &alias, call_scoped, aliases, source.span);
             Some(Expr::new(ExprKind::Variable(alias), source.span))
         }
         _ => None,
@@ -804,7 +858,16 @@ fn lower_property_get_without_runtime_hooks(
     let reads_extern_cstr = op == Op::PropGet
         && result_type == PhpType::Str
         && extern_receiver_class(ctx, &ctx.builder.value_php_type(object.value)).is_some();
-    let result = ctx.emit_value(
+    // `__get()` hands its result over, where a slot read only lends the stored value.
+    let emit = if Ownership::php_type_needs_lifetime_tracking(&result_type)
+        && answered_by_magic_get(ctx, object.value, property)
+    {
+        LoweringContext::emit_owned_value
+    } else {
+        LoweringContext::emit_value
+    };
+    let result = emit(
+        ctx,
         op,
         vec![object.value],
         Some(Immediate::Data(data)),
@@ -927,7 +990,8 @@ fn property_result_type(
         // An interface has no properties, so a read the checker accepted on one went through a
         // narrowing (`if ($answer instanceof Shape)`). Codegen dispatches it on the runtime
         // class, which hands back a boxed result, as for an untyped receiver.
-        if ctx.interfaces.contains_key(normalized) {
+        // A bare `object` names no class at all.
+        if normalized.is_empty() || ctx.interfaces.contains_key(normalized) {
             return PhpType::Mixed;
         }
         return fallback_expr_type(expr);
@@ -952,6 +1016,14 @@ fn property_result_type(
         } else {
             PhpType::Mixed
         };
+    }
+    // A declared property the scope cannot reach is answered by `__get()`, not by its slot.
+    if class_info.visible_property(property).is_some()
+        && !property_is_accessible_for_ir(ctx, normalized, class_info, property)
+    {
+        if let Some(answer) = magic_get_result_type(ctx, normalized) {
+            return if nullable { nullable_result_type(answer) } else { answer };
+        }
     }
     let Some((_, (_, property_ty))) = class_info.visible_property(property) else {
         if normalized.eq_ignore_ascii_case("FFI\\CData") && property == "cdata" {
@@ -1056,10 +1128,34 @@ pub(super) fn value_may_carry_container_miss(
     }
 }
 
+/// Returns whether a read of `property` on the class known for `object` is answered by `__get()`:
+/// no slot is visible under the name and no stored dynamic property can answer it first. A subclass
+/// may still declare the property; the backend then retains what it reads from that slot.
+fn answered_by_magic_get(
+    ctx: &LoweringContext<'_, '_>,
+    object: crate::ir::ValueId,
+    property: &str,
+) -> bool {
+    let PhpType::Object(class) = ctx.builder.value_php_type(object).codegen_repr() else {
+        return false;
+    };
+    let class = class.trim_start_matches('\\');
+    let Some(info) = ctx.classes.get(class) else { return false };
+    !is_builtin_stdclass_name(class)
+        && !info.dynamic_property_hash_is_name_addressable()
+        && info.methods.contains_key(&php_symbol_key("__get"))
+        && (info.properties.iter().all(|(name, _)| name != property)
+            || info.visible_property(property).is_some()
+                && !property_is_accessible_for_ir(ctx, class, info, property))
+}
+
 /// Returns the normalized return type for a class `__get` magic property hook.
 pub(super) fn magic_get_result_type(ctx: &LoweringContext<'_, '_>, class_name: &str) -> Option<PhpType> {
     class_method_signature(ctx, class_name, &php_symbol_key("__get"))
-        .map(|signature| normalize_value_php_type(signature.return_type.clone()))
+        .map(|signature| crate::types::magic_read_type(
+            ctx.classes, class_name, ctx.current_class.as_deref(), signature.return_type.clone(),
+        ))
+        .map(normalize_value_php_type)
 }
 
 /// Adds nullability to a result type without nesting existing union metadata.
@@ -1487,6 +1583,20 @@ fn lower_dynamic_property_fetch_without_native(
     lower_dynamic_property_fetch_without_runtime_hooks(ctx, object, property, result_type, mode, expr)
 }
 
+/// Returns whether an object of a known class, or of one of its subclasses, can answer a property
+/// it does not have through `__get` or `__isset`.
+fn receiver_may_answer_by_accessor(ctx: &LoweringContext<'_, '_>, object: ValueId) -> bool {
+    let PhpType::Object(class) = ctx.builder.value_php_type(object).codegen_repr() else {
+        return false;
+    };
+    let class = class.trim_start_matches('\\');
+    let accessors = [php_symbol_key("__get"), php_symbol_key("__isset")];
+    ctx.classes.iter().any(|(name, info)| {
+        accessors.iter().any(|accessor| info.methods.contains_key(accessor))
+            && (name == class || crate::types::class_inherits_from(ctx.classes, name, class))
+    })
+}
+
 /// Emits the physical runtime-name read after ordinary getter dispatch has been exhausted.
 fn lower_dynamic_property_fetch_without_runtime_hooks(
     ctx: &mut LoweringContext<'_, '_>, object: LoweredValue, property: LoweredValue,
@@ -1497,6 +1607,13 @@ fn lower_dynamic_property_fetch_without_runtime_hooks(
         release_owning_receiver_temporary(ctx, object, expr.span);
         return lower_null(ctx, expr);
     }
+    // The boxed receiver's ladder is the one that calls accessors for a name known at run time.
+    let runtime_name = ctx.builder.value_defining_op(property.value) != Some(Op::ConstStr);
+    let (object, result_type) = if runtime_name && receiver_may_answer_by_accessor(ctx, object.value) {
+        (ctx.box_value_as_mixed(object, PhpType::Mixed, Some(expr.span)), PhpType::Mixed)
+    } else {
+        (object, result_type)
+    };
     let result = ctx.emit_value(
         Op::DynamicPropGet,
         vec![object.value, property.value],
@@ -1558,7 +1675,12 @@ fn lower_property_probe_without_native(
         return lower_initialized_property_value(ctx, object, property, expr);
     }
     let name = Expr::new(ExprKind::StringLiteral(property.to_string()), expr.span);
-    let result_type = dynamic_property_get_result_type(ctx, object.value, &name, expr);
+    // `__isset` can answer no, and the probe is then null whatever `__get` is declared to return.
+    let result_type = if receiver_may_answer_by_accessor(ctx, object.value) {
+        dynamic_property_fetch_result_type(ctx, object.value, &name, mode, expr)
+    } else {
+        dynamic_property_get_result_type(ctx, object.value, &name, expr)
+    };
     let name = lower_expr(ctx, &name);
     lower_dynamic_property_fetch_without_native(ctx, object, name, result_type, mode, expr)
 }
@@ -1655,7 +1777,9 @@ pub(super) fn dynamic_property_get_result_type(
         return property_get_result_type(ctx, object, name, Op::DynamicPropGet, expr);
     }
     let object_ty = ctx.builder.value_php_type(object);
-    if matches!(object_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
+    if matches!(object_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        || is_opaque_property_object(ctx, &object_ty)
+    {
         return PhpType::Mixed;
     }
     let Some((class_name, nullable)) = singular_object_class(&object_ty) else {
@@ -1673,35 +1797,19 @@ pub(super) fn dynamic_property_get_result_type(
     let Some(class_info) = ctx.classes.get(normalized) else {
         return fallback_expr_type(expr);
     };
-    // A class with a per-instance property hash can answer a name no declaration mentions, so the
-    // declared-slot union below would describe the wrong storage: the hash holds boxed `mixed`.
-    // Reading the union type instead re-interpreted a boxed cell as the single declared slot type,
-    // which printed the null sentinel as an int for `clone($plain, ["zz" => "x"])`.
-    // A name this scope resolves to a DYNAMIC property is dropped from the backend's declared-slot
-    // ladder, so the runtime name can miss and answer php `null`. Typing the read from the
-    // remaining declared slots printed the backend's own miss sentinel as an ordinary value.
-    if class_info.dynamic_property_hash_is_name_addressable()
-        || class_runtime_name_read_can_miss(ctx, normalized)
-    {
-        return if nullable {
-            nullable_result_type(PhpType::Mixed)
-        } else {
-            PhpType::Mixed
-        };
-    }
-    let members = class_info
+    // A name known only at run time can miss every slot, and the answer is then PHP null, a stored
+    // dynamic entry or whatever `__get` returns. Only a buffer keeps its slot type: boxing would
+    // lose its element layout, and it has a missing-value sentinel of its own.
+    let buffers = class_info
         .properties
         .iter()
-        .map(|(_, property_ty)| {
-            let property_ty = normalize_value_php_type(property_ty.clone());
-            if nullable {
-                nullable_result_type(property_ty)
-            } else {
-                property_ty
-            }
-        })
+        .map(|(_, property_ty)| normalize_value_php_type(property_ty.clone()))
         .collect::<Vec<_>>();
-    normalize_union_members(members).unwrap_or_else(|| fallback_expr_type(expr))
+    let result = match normalize_union_members(buffers) {
+        Some(buffer @ PhpType::Buffer(_)) => buffer,
+        _ => PhpType::Mixed,
+    };
+    if nullable { nullable_result_type(result) } else { result }
 }
 
 /// Returns whether php resolves `property` on `class_name` to a DYNAMIC property in this scope.
@@ -1721,31 +1829,6 @@ pub(super) fn property_name_is_dynamic_in_scope(
         property,
         ctx.current_class.as_deref(),
     ) == crate::types::PropertyNameResolution::Dynamic
-}
-
-/// Returns whether a RUNTIME name on `class_name` can miss every slot the backend will dispatch.
-///
-/// A name this scope resolves to a dynamic property answers from the per-instance hash, and one
-/// php refuses is dropped from a silent probe's ladder. Both reach the ladder's miss arm, whose
-/// answer is php `null`, so a result type built only from the remaining declared slots would
-/// describe storage the read never produced.
-fn class_runtime_name_read_can_miss(ctx: &LoweringContext<'_, '_>, class_name: &str) -> bool {
-    let normalized = class_name.trim_start_matches('\\');
-    let Some(class_info) = ctx.classes.get(normalized) else {
-        return false;
-    };
-    class_info.properties.iter().any(|(name, _)| {
-        !matches!(
-            crate::types::resolve_property_name(
-                ctx.classes,
-                normalized,
-                name,
-                ctx.current_class.as_deref(),
-            ),
-            crate::types::PropertyNameResolution::Visible
-                | crate::types::PropertyNameResolution::ScopePrivate { .. }
-        )
-    })
 }
 
 /// Returns true when the normalized class name refers to PHP's builtin stdClass.

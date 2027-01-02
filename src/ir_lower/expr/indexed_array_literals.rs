@@ -399,6 +399,18 @@ pub(super) fn lower_mixed_array_literal(
     entries: &[ArrayEntry],
     expr: &Expr,
 ) -> LoweredValue {
+    // Before PHP 8.3 an implicit key after negative ones restarts at 0, which the runtime
+    // append does not know. A class constant's literal gets here without its keys folded.
+    let restarted = (crate::codegen_support::compile_php_version() < crate::php_version::PhpVersion::Php83)
+        .then(|| crate::types::fold_spreadless_mixed_array_literal(
+            &ExprKind::ArrayLiteralMixed(entries.to_vec()), crate::codegen_support::compile_php_version()))
+        .flatten()
+        .and_then(|folded| match folded {
+            ExprKind::ArrayLiteralAssoc(pairs) =>
+                Some(pairs.into_iter().map(|(key, value)| ArrayEntry::Keyed(key, value)).collect::<Vec<_>>()),
+            _ => None,
+        });
+    let entries = restarted.as_deref().unwrap_or(entries);
     let hash_ty = assoc_array_literal_type_from_entries(ctx, entries, expr);
     let value_ty = match hash_ty.codegen_repr() {
         PhpType::AssocArray { value, .. } => value.codegen_repr(),

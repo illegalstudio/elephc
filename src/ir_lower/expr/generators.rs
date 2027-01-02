@@ -72,8 +72,10 @@ pub(super) fn lower_yield(ctx: &mut LoweringContext<'_, '_>, key: Option<&Expr>,
 /// reusing the foreach iterator opcodes; its result is PHP null.
 pub(super) fn lower_yield_from(ctx: &mut LoweringContext<'_, '_>, inner: &Expr, expr: &Expr) -> LoweredValue {
     let value = lower_expr(ctx, inner);
-    let source_ty = ctx.builder.value_php_type(value.value).codegen_repr();
-    if matches!(source_ty, PhpType::Array(_) | PhpType::AssocArray { .. }) {
+    let declared_ty = ctx.builder.value_php_type(value.value).clone();
+    if declared_ty.is_php_array()
+        || matches!(declared_ty.codegen_repr(), PhpType::Array(_) | PhpType::AssocArray { .. })
+    {
         return lower_yield_from_array(ctx, value, expr);
     }
     let staging = prepublish_user_call_result(

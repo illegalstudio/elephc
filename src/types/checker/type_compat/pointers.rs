@@ -167,6 +167,7 @@ impl Checker {
             crate::parser::ast::TypeExpr::Float => Ok(PhpType::Float),
             crate::parser::ast::TypeExpr::Bool => Ok(PhpType::Bool),
             crate::parser::ast::TypeExpr::False => Ok(PhpType::False),
+            crate::parser::ast::TypeExpr::True => Ok(PhpType::Bool),
             crate::parser::ast::TypeExpr::Str => Ok(PhpType::Str),
             crate::parser::ast::TypeExpr::Void => Ok(PhpType::Void),
             crate::parser::ast::TypeExpr::Never => Ok(PhpType::Never),
@@ -268,6 +269,8 @@ impl Checker {
                     "array" => Ok(PhpType::Array(Box::new(PhpType::Mixed))),
                     // Relative class types only survive to this point when used outside a class
                     // body; inside a class they are rewritten to the enclosing class beforehand.
+                    // The engine accepts them in a closure, whose scope is only known when it is bound.
+                    "self" | "static" | "parent" if crate::reflection_prelude::active() => Ok(PhpType::Mixed),
                     relative @ ("self" | "static" | "parent") => Err(CompileError::new(
                         span,
                         &format!("Cannot use '{}' as a type outside of a class", relative),
@@ -283,6 +286,8 @@ impl Checker {
                     _ if self.packed_classes.contains_key(name_str) => {
                         Ok(PhpType::Packed(name_str.to_string()))
                     }
+                    // Reflection describes types no declaration backs; no value has such a type.
+                    _ if crate::reflection_prelude::active() => Ok(PhpType::Object(name_str.to_string())),
                     _ => Err(CompileError::new(
                         span,
                         &format!("Unknown type: {}", name_str),

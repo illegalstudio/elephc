@@ -223,3 +223,21 @@ fn test_sysv_removal_and_payload_warnings() {
     "#, &[]);
     assert_eq!(output, "11\nmsg_receive(): Message corrupted\nshm_get_var(): Variable key 15 doesn't exist\nshm_remove_var(): Variable key 15 doesn't exist\nsem_remove(): SysV semaphore for key 0x0 does not (any longer) exist\n");
 }
+
+/// A System V handle refuses dynamic properties, also in a program that uses reflection.
+#[test]
+fn test_sysv_handle_refuses_dynamic_properties() {
+    let output = compile_and_run(r#"<?php
+        function write($handle, ReflectionClass $class): void {
+            echo $class->isReadOnly() ? "readonly" : "mutable", "\n";
+            try { $handle->extra = 1; } catch (Error $error) { echo $error->getMessage(), "\n"; }
+        }
+        $sem = sem_get(0, 1, 0600);
+        if ($sem === false) exit(1);
+        try { write($sem, new ReflectionClass("SysvSemaphore")); } finally { sem_remove($sem); }
+    "#);
+    assert_eq!(
+        output,
+        "mutable\nCannot create dynamic property SysvSemaphore::$extra\n"
+    );
+}

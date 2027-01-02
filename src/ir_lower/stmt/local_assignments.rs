@@ -40,7 +40,9 @@ pub(super) fn lower_assign(ctx: &mut LoweringContext<'_, '_>, name: &str, value:
     // tracked as a static callable, like a closure literal, so a later `$b()` lowers to a direct
     // call that carries the property's reference-cell pointer instead of boxing it.
     let bound_closure = crate::ir_lower::expr::is_bound_closure_assignment_shape(ctx, value);
-    let direct_closure = matches!(value.kind, ExprKind::Closure { .. }) || bound_closure;
+    // `$object->method(...)` publishes one when the method needs a generated closure.
+    let direct_closure = bound_closure
+        || matches!(value.kind, ExprKind::Closure { .. } | ExprKind::FirstClassCallable(crate::parser::ast::CallableTarget::Method { .. }));
     ctx.clear_pending_static_callable_result();
     let static_callable = static_callable_binding_for_expr(ctx, value);
     let reflected_class = reflection_class_binding_for_expr(ctx, value);

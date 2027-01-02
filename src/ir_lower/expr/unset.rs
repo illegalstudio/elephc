@@ -443,7 +443,7 @@ pub(super) fn unset_property_access_has_direct_lowering(
 ) -> bool {
     if needs_native_xml_property_dispatch(ctx, object, property) { return true; }
     if checked_object_expr_class(ctx, object, member).is_none()
-        && matches!(unset_operand_type(ctx, object).codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        && unset_receiver_is_known_at_run_time(ctx, object)
     {
         return true;
     }
@@ -474,7 +474,7 @@ pub(crate) fn lower_unset_property_access(
     // An eval barrier can widen a named receiver to Mixed. The runtime-name ladder
     // still resolves its physical slot and access rights on the current object.
     if checked_object_expr_class(ctx, object, expr).is_none()
-        && matches!(unset_operand_type(ctx, object).codegen_repr(), PhpType::Mixed | PhpType::Union(_))
+        && unset_receiver_is_known_at_run_time(ctx, object)
     {
         let name = Expr::new(ExprKind::StringLiteral(property.to_string()), expr.span);
         lower_unset_dynamic_property_access(ctx, object, &name, expr);
@@ -513,7 +513,7 @@ pub(crate) fn lower_unset_property_access(
             let name = Expr::new(ExprKind::StringLiteral(property.to_string()), expr.span);
             lower_unset_dynamic_property_access(ctx, object, &name, expr);
         }
-        Some(UnsetPropertyAction::Fallback) | None => {}
+        None => {}
     }
 }
 
@@ -539,10 +539,23 @@ pub(super) fn unset_dynamic_property_access_has_direct_lowering(
     }
     // A boxed receiver and a union both reach the Mixed ladder in the backend, which unboxes,
     // keeps non-objects out and then dispatches on the runtime class id, so both are lowerable.
-    matches!(
-        unset_operand_type(ctx, object).codegen_repr(),
-        PhpType::Mixed | PhpType::Union(_)
-    )
+    unset_receiver_is_known_at_run_time(ctx, object)
+}
+
+/// Returns whether only the running program knows the class of an unset receiver: a boxed value,
+/// or a value typed `object` or by an interface.
+fn unset_receiver_is_known_at_run_time(ctx: &LoweringContext<'_, '_>, object: &Expr) -> bool {
+    match unset_operand_type(ctx, object).codegen_repr() {
+        PhpType::Mixed | PhpType::Union(_) => true,
+        PhpType::Object(class) => is_opaque_object_class(ctx, &class),
+        _ => false,
+    }
+}
+
+/// Returns whether an object type names no class whose layout the module knows.
+fn is_opaque_object_class(ctx: &LoweringContext<'_, '_>, class: &str) -> bool {
+    let class = class.trim_start_matches('\\');
+    class.is_empty() || ctx.interfaces.contains_key(class)
 }
 
 /// Predicts unset receiver/member results while preserving narrow builtin name hints.
@@ -587,6 +600,13 @@ pub(super) fn lower_unset_dynamic_property_access(
         lower_boxed_xml_dynamic_property_unset(ctx, object, property, expr);
         return;
     }
+    // The runtime ladder dispatches on a boxed receiver when no static layout is known.
+    let object = match ty.codegen_repr() {
+        PhpType::Object(class) if is_opaque_object_class(ctx, &class) => {
+            ctx.box_value_as_mixed(object, PhpType::Mixed, Some(expr.span))
+        }
+        _ => object,
+    };
     // The removal CAN THROW: a name this scope may not reach raises php's catchable access
     // `Error`. Retiring the owning temporaries only afterwards meant a caught refusal skipped
     // both releases and leaked the receiver and the key. Pinning parks them for the window the
@@ -687,7 +707,6 @@ fn lower_guarded_magic_property_unset(
 
 /// Describes how `unset($object->property)` should be lowered for a known receiver class.
 pub(super) enum UnsetPropertyAction {
-    Fallback,
     Magic,
     Noop,
     /// The property has a fixed value slot, so PHP's `unset()` leaves an observable removed state.
@@ -698,8 +717,9 @@ pub(super) enum UnsetPropertyAction {
     /// undeclared name on an `#[AllowDynamicProperties]` class), where PHP's `unset()`
     /// really is a key removal.
     RemoveDynamic,
-    /// The receiver's runtime class is only known through a boxed `Mixed`/union value, so the
-    /// literal name still dispatches through the runtime class ladder.
+    /// Only the running program knows the answer, so the literal name goes through the runtime
+    /// class ladder: a boxed `Mixed`/union receiver, or a class with both a dynamic-property hash
+    /// and `__unset`, which PHP calls for a name the hash does not hold.
     RuntimeClass,
 }
 
@@ -775,6 +795,16 @@ pub(super) fn lower_magic_property_unset(
         lower_nullable_magic_property_unset(ctx, object, property, expr);
         return;
     }
+    lower_known_magic_property_unset(ctx, object, property, expr);
+}
+
+/// Lowers `__unset` for a receiver that is an object, whatever its static type says.
+fn lower_known_magic_property_unset(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    property: &str,
+    expr: &Expr,
+) {
     let args = vec![Expr::new(
         ExprKind::StringLiteral(property.to_string()),
         expr.span,
@@ -782,7 +812,14 @@ pub(super) fn lower_magic_property_unset(
     let method = native_property_method_for_value(ctx, object.value, property,
         elephc_builtin_contract::ObjectProperty::Unset).unwrap_or("__unset");
     // Preserve the receiver selected by the runtime-subclass or native-property guard.
-    lower_method_call_with_receiver_direct(ctx, object, method, &args, Op::MethodCall, expr);
+    if method != "__unset" {
+        lower_method_call_with_receiver_direct(ctx, object, method, &args, Op::MethodCall, expr);
+        return;
+    }
+    super::magic_guards::lower_guarded_magic_call(ctx, object, property,
+        crate::codegen_support::runtime::MagicGuardKind::Unset, expr, |ctx| {
+            lower_method_call_with_receiver_direct(ctx, object, method, &args, Op::MethodCall, expr);
+        });
 }
 
 /// Lowers `__unset` for nullable receivers, doing nothing when the receiver is null.
@@ -821,14 +858,7 @@ pub(super) fn lower_nullable_magic_property_unset(
     branch_to(ctx, merge);
 
     ctx.builder.position_at_end(call_block);
-    let args = vec![Expr::new(
-        ExprKind::StringLiteral(property.to_string()),
-        expr.span,
-    )];
-    let method = native_property_method_for_value(ctx, object.value, property,
-        elephc_builtin_contract::ObjectProperty::Unset).unwrap_or("__unset");
-    // Preserve the receiver selected by the runtime-subclass or native-property guard.
-    lower_method_call_with_receiver_direct(ctx, object, method, &args, Op::MethodCall, expr);
+    lower_known_magic_property_unset(ctx, object, property, expr);
     branch_to(ctx, merge);
 
     ctx.builder.position_at_end(merge);

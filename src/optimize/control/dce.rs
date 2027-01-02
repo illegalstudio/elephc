@@ -379,9 +379,10 @@ pub(crate) fn dce_stmt(stmt: Stmt) -> Vec<Stmt> {
 /// based on writes and branch structure.
 fn dce_stmt_with_guards(stmt: Stmt, guards: &GuardState) -> Vec<Stmt> {
     let profile = stmt.profile();
-    crate::source::with_parse_mode(profile, || {
-        dce_stmt_in_source_mode(stmt, guards)
-    })
+    let attributes = stmt.attributes.clone();
+    let mut kept = crate::source::with_parse_mode(profile, || dce_stmt_in_source_mode(stmt, guards));
+    super::prune::restore_declaration_attributes(attributes, &mut kept);
+    kept
 }
 
 /// Applies DCE after reconstructed statements have inherited the input source mode.

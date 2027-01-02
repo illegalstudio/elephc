@@ -390,6 +390,9 @@ pub(in crate::types::checker) fn reserve_scope_dynamic_property_storage(checker:
             }
         }
     }
+    if crate::reflection_prelude::lazy_objects() {
+        reserve_lazy_state_storage(checker);
+    }
     let targets = std::mem::take(&mut checker.scope_dynamic_mutation_targets);
     if targets.is_empty() && !checker.program_contains_eval {
         return;
@@ -403,6 +406,45 @@ pub(in crate::types::checker) fn reserve_scope_dynamic_property_storage(checker:
     for class_name in classes {
         reserve_property_hash_storage(checker, &class_name);
     }
+}
+
+/// Reserves the hash of every class whose instances a reflector can make lazy.
+///
+/// The state of a lazy object lives there, for readonly classes too: no program can create a
+/// property on those, and the state is no property.
+fn reserve_lazy_state_storage(checker: &mut Checker) {
+    let eligible: Vec<String> = checker
+        .classes
+        .iter()
+        .filter(|(name, info)| {
+            !info.is_internal
+                && checker.declared_classes.contains(*name)
+                && !checker.packed_classes.contains_key(*name)
+                && !checker.enums.contains_key(*name)
+                && !super::builtin_stdclass::is_stdclass(name)
+                && !info.has_property_hash_storage()
+                && !has_internal_ancestor(checker, info)
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
+    for name in eligible {
+        if let Some(info) = checker.classes.get_mut(&name) {
+            info.scope_dynamic_property_storage = true;
+        }
+    }
+}
+
+/// Returns whether a class extends an internal one, `stdClass` aside.
+fn has_internal_ancestor(checker: &Checker, info: &crate::types::ClassInfo) -> bool {
+    let mut parent = info.parent.clone();
+    while let Some(name) = parent {
+        let Some(info) = checker.classes.get(&name) else { return true };
+        if info.is_internal && !super::builtin_stdclass::is_stdclass(&name) {
+            return true;
+        }
+        parent = info.parent.clone();
+    }
+    false
 }
 
 /// Expands the recorded sites into the exact set of classes to reserve storage on.

@@ -38,11 +38,16 @@ mod codegen {
     mod symbol_catalog;
     mod core_classes;
     mod objects;
+    mod object_property_references;
     mod oop;
     mod static_class_features;
     mod iterators;
     mod spl;
     mod generators;
+    mod lazy_objects;
+    mod lazy_objects_php_src;
+    mod magic_property_guards;
     mod reflection_enum_declaring_class;
+    mod reflection_php_src;
     mod weak_map_autoload;
 }

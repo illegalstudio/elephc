@@ -249,6 +249,7 @@ fn may_name_slot(immediate: &Immediate, slot: LocalSlotId) -> bool {
         | Immediate::F64(_)
         | Immediate::Bool(_)
         | Immediate::Data(_)
+        | Immediate::FixedClass(_)
         | Immediate::CmpPredicate(_)
         | Immediate::CastTarget(_)
         | Immediate::RuntimeCall(_) => false,

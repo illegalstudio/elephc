@@ -96,7 +96,7 @@ pub(super) fn dispatch(
         let next = ctx
             .builder
             .create_named_block("iterable.property.next", Vec::new());
-        let data = ctx.intern_string(class.trim_start_matches('\\'));
+        let data = ctx.intern_runtime_class_name(&class);
         let expected = ctx.emit_value(
             Op::ConstStr,
             Vec::new(),
@@ -235,7 +235,7 @@ fn bind(
         PropertyDimensionFetchMode::Write,
     );
     let data = ctx.intern_string(property);
-    let current = ctx.emit_owned_value(
+    let current = ctx.emit_value(
         Op::PropGet,
         vec![receiver.value],
         Some(Immediate::Data(data)),

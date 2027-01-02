@@ -9,7 +9,9 @@
 //! - Missing dynamic slots become null through their actual owning hash storage.
 //! - All argument registers and stack operations use the shared target ABI helpers.
 
+use super::magic_calls::emit_guarded_magic_call;
 use super::*;
+use crate::codegen_support::runtime::MagicGuardKind;
 
 /// Dispatches the captured receiver/name without compile-time-only member query builtins.
 pub(super) fn lower(
@@ -158,7 +160,7 @@ fn emit_getter(
         &[object, name], &params, &refs, RefArgCellLifetime::CallOnly)?;
     let pad = direct_call_stack_pad_bytes(ctx, args.overflow_bytes);
     abi::emit_reserve_temporary_stack(ctx.emitter, pad);
-    emit_resolved_method_call(ctx, &target)?;
+    emit_guarded_magic_call(ctx, &target, MagicGuardKind::Get, Some(inst))?;
     abi::emit_release_temporary_stack(ctx.emitter, pad);
     abi::emit_release_temporary_stack(ctx.emitter, args.overflow_bytes);
     if target.by_ref_return {

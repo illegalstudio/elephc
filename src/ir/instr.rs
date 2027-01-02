@@ -280,6 +280,10 @@ pub enum Immediate {
     /// limited exactly like `DeclaredCallableNames`, so the conversion and `$callable()` agree.
     DeclaredCallableFactory(bool),
     Data(DataId),
+    /// Names the one class a constructorless allocation creates, known at compile time.
+    ///
+    /// `Data` on the same operation restricts a native factory to a whole class tree instead.
+    FixedClass(DataId),
     /// The declared `int` a checked integer result binds to: `Op::TypedLocalCheckedToInt` and
     /// the `IChecked*ToInt` producer a declared return or typed local was fused into.
     IntBoundary(IntBoundary),
@@ -982,9 +986,56 @@ pub enum CoreBuiltinOp {
     /// Operands: the flag word, the mask and the string. `phpcredits()` selects its sections
     /// with it when the flags are known only at run time.
     EchoIfFlagSet = 36,
+    /// Identifies the reference set an array element belongs to, or 0 for an ordinary value.
+    ///
+    /// Operands: the array and the element's insertion-order position.
+    ArrayReferenceId = 37,
+    /// Reads one fact of a callable value: what it calls or what it captured.
+    ///
+    /// Operands: the boxed callable and a selector `__rt_closure_part` documents.
+    ClosurePart = 38,
+    /// Builds the backtrace of one coroutine's own stack.
+    ///
+    /// Operands: the boxed coroutine and the `debug_backtrace()` options.
+    CoroutineBacktrace = 39,
+    /// Reads one fact of a coroutine.
+    ///
+    /// Operands: the boxed coroutine and a selector `__rt_coroutine_part` documents.
+    CoroutinePart = 40,
+    /// Moves an exception to the line and the stack the engine would have created it on.
+    ///
+    /// Operands: the exception, its line, the text of its trace and its innermost frame.
+    PlaceThrowable = 41,
+    /// Names the source line of the next call, for a call the engine makes on behalf of that line.
+    ///
+    /// Operand: the line. The call itself carries no position.
+    PublishCallLine = 42,
     /// Answers the `assert.callback` callback a failed `assert()` calls, retained: the one
     /// stored at run time, else a string cell with the startup `assert.callback`, else null.
-    AssertCallbackCurrent = 37,
+    AssertCallbackCurrent = 43,
+    /// Reads or changes one part of an object's lazy state.
+    ///
+    /// Operands: the boxed object, a second boxed value and a selector `__rt_lazy_part` documents.
+    LazyPart = 44,
+    /// Answers the object a property access on a possibly lazy receiver really addresses, after
+    /// initializing it when the access asks for that.
+    ///
+    /// Operands: the receiver, the property name and a tag `__elephc_lazy_touch` documents. The
+    /// result is borrowed from the receiver.
+    LazyResolve = 45,
+    /// The same for an access to the whole object: the object its properties are read from.
+    LazyForce = 46,
+    /// Moves one raw word for the lazy-object prelude.
+    ///
+    /// Operands: an address or class id, a value and a mode `__rt_lazy_word` documents.
+    LazyWord = 47,
+    /// Answers whether PHP may call a magic property method now, whose recursion guard is then set:
+    /// not while it is running for the same object and name.
+    ///
+    /// Operands: the receiver, the property name and the number of a `MagicGuardKind`.
+    MagicGuardEnter = 48,
+    /// Ends the guard the last entered magic property method set.
+    MagicGuardLeave = 49,
 }
 
 impl CoreBuiltinOp {
@@ -1004,14 +1055,22 @@ impl CoreBuiltinOp {
             | Self::GetResources
             | Self::GetErrorHandler
             | Self::GetExceptionHandler
+            | Self::ClosurePart
+            | Self::CoroutineBacktrace
+            | Self::CoroutinePart
             | Self::AssertCallbackTake
+            | Self::LazyPart
             | Self::AssertCallbackCurrent => BuiltinResultOwnership::Fresh,
+            Self::LazyResolve | Self::LazyForce => BuiltinResultOwnership::Borrowed,
             Self::DebugPrintBacktrace
             | Self::ErrorReporting
             | Self::RestoreErrorHandler
             | Self::RestoreExceptionHandler
             | Self::TriggerError | Self::BuiltinNotice | Self::BuiltinWarning | Self::BuiltinDeprecated
             | Self::DiagnosticCallerLine
+            | Self::LazyWord
+            | Self::MagicGuardEnter
+            | Self::MagicGuardLeave
             | Self::PublishCallStrictness
             | Self::CallStrictTypes
             | Self::DiagnosticCallerFile
@@ -1026,7 +1085,10 @@ impl CoreBuiltinOp {
             | Self::AssertCallbackBind
             | Self::AssertCallbackRefuse
             | Self::AssertCallbackSettle
-            | Self::EchoIfFlagSet => BuiltinResultOwnership::NonHeap,
+            | Self::EchoIfFlagSet
+            | Self::PlaceThrowable
+            | Self::PublishCallLine
+            | Self::ArrayReferenceId => BuiltinResultOwnership::NonHeap,
         }
     }
 
@@ -1075,7 +1137,19 @@ impl CoreBuiltinOp {
             34 => Some(Self::AssertCallbackRefuse),
             35 => Some(Self::AssertCallbackSettle),
             36 => Some(Self::EchoIfFlagSet),
-            37 => Some(Self::AssertCallbackCurrent),
+            37 => Some(Self::ArrayReferenceId),
+            38 => Some(Self::ClosurePart),
+            39 => Some(Self::CoroutineBacktrace),
+            40 => Some(Self::CoroutinePart),
+            41 => Some(Self::PlaceThrowable),
+            42 => Some(Self::PublishCallLine),
+            43 => Some(Self::AssertCallbackCurrent),
+            44 => Some(Self::LazyPart),
+            45 => Some(Self::LazyResolve),
+            46 => Some(Self::LazyForce),
+            47 => Some(Self::LazyWord),
+            48 => Some(Self::MagicGuardEnter),
+            49 => Some(Self::MagicGuardLeave),
             _ => None,
         }
     }
@@ -1095,7 +1169,11 @@ impl CoreBuiltinOp {
             | Self::RegisterShutdownFunction
             | Self::RegisterTickFunction
             | Self::AssertCallbackBind
-            | Self::AssertCallbackRefuse => 2,
+            | Self::AssertCallbackRefuse
+            | Self::ArrayReferenceId
+            | Self::ClosurePart
+            | Self::CoroutineBacktrace
+            | Self::CoroutinePart => 2,
             Self::Tick | Self::UnregisterTickFunction => 1,
             Self::TriggerError
             | Self::BuiltinNotice
@@ -1115,10 +1193,14 @@ impl CoreBuiltinOp {
             | Self::DeprecatedOnceBegin
             | Self::AssertCallbackTake
             | Self::AssertCallbackCurrent
+            | Self::MagicGuardLeave
             | Self::AssertCallbackSettle => 0,
-            Self::PublishCallStrictness => 1,
+            Self::PublishCallStrictness | Self::PublishCallLine => 1,
             Self::GetDefinedFunctions => 1,
-            Self::EchoIfFlagSet => 3,
+            Self::EchoIfFlagSet | Self::LazyPart | Self::LazyResolve | Self::LazyWord
+            | Self::MagicGuardEnter => 3,
+            Self::LazyForce => 1,
+            Self::PlaceThrowable => 4,
         }
     }
 
@@ -1126,13 +1208,23 @@ impl CoreBuiltinOp {
     pub const fn effects(self) -> Effects {
         use Effects as E;
         match self {
-            Self::StrZero => Effects::from_bits_retain(
+            Self::StrZero | Self::PlaceThrowable => Effects::from_bits_retain(
                 E::READS_HEAP.bits() | E::WRITES_HEAP.bits(),
             ),
             Self::DiagnosticCallerLine => Effects::from_bits_retain(
                 E::READS_GLOBAL.bits() | E::READS_HEAP.bits(),
             ),
-            Self::PublishCallStrictness => E::WRITES_GLOBAL,
+            Self::ArrayReferenceId => E::READS_HEAP,
+            // Resolving runs the initializer, and replacing a part can run a destructor.
+            Self::LazyPart | Self::LazyResolve | Self::LazyForce => E::all(),
+            Self::LazyWord => Effects::from_bits_retain(E::READS_HEAP.bits() | E::WRITES_HEAP.bits()),
+            Self::MagicGuardEnter | Self::MagicGuardLeave => {
+                Effects::from_bits_retain(E::READS_GLOBAL.bits() | E::WRITES_GLOBAL.bits())
+            }
+            Self::ClosurePart | Self::CoroutineBacktrace | Self::CoroutinePart => Effects::from_bits_retain(
+                E::READS_HEAP.bits() | E::ALLOC_HEAP.bits() | E::REFCOUNT_OP.bits(),
+            ),
+            Self::PublishCallStrictness | Self::PublishCallLine => E::WRITES_GLOBAL,
             // Like `echo`: a hosted output handler can throw.
             Self::EchoIfFlagSet => Effects::from_bits_retain(E::OUTPUT.bits() | E::MAY_THROW.bits()),
             Self::CallStrictTypes | Self::DiagnosticCallerFile => E::READS_GLOBAL,

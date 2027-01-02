@@ -329,6 +329,7 @@ fn discover_stmt(
         | StmtKind::Throw(expr)
         | StmtKind::Return(Some(expr))
         | StmtKind::Assign { value: expr, .. }
+        | StmtKind::RefAssign { source: expr, .. }
         | StmtKind::TypedAssign { value: expr, .. }
         | StmtKind::ListUnpack { value: expr, .. }
         | StmtKind::StaticVar { init: expr, .. }
@@ -356,7 +357,6 @@ fn discover_stmt(
         | StmtKind::IncludeOnceMark { .. }
         | StmtKind::FunctionVariantGroup { .. }
         | StmtKind::FunctionVariantMark { .. }
-        | StmtKind::RefAssign { .. }
         | StmtKind::IfDef { .. }
         | StmtKind::Break(_)
         | StmtKind::Goto(_)

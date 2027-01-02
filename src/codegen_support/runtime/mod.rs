@@ -116,6 +116,7 @@ pub(crate) use exceptions::emit_creation_line_load;
 pub(crate) use exceptions::emit_guarded_cleanup_call;
 /// The PHP object-handle pool: binding a handle at allocation and reading one back.
 /// Every object-allocation site in codegen calls `emit_acquire_object_handle`.
+pub(crate) use objects::magic_guard::{magic_guard_answer_reg, MagicGuardKind};
 pub(crate) use objects::{
     emit_acquire_object_handle, object_handle_free_slots, object_handle_index_slots,
 };
@@ -163,7 +164,7 @@ pub(crate) use system::emit_startup_locale_call;
 pub(crate) use strings::{EscapeStatus, CMD_MAX_LEN_SYMBOL};
 /// Emit full runtime helpers (orchestrates all runtime sections).
 pub(crate) use fibers::{
-    FIBER_CALLABLE_OFFSET, FIBER_PENDING_THROW_OFFSET, FIBER_STACK_BASE_OFFSET,
+    COROUTINE_SITE_OFFSET, FIBER_CALLABLE_OFFSET, FIBER_OWN_CALL_FRAME_OFFSET, FIBER_PENDING_THROW_OFFSET, FIBER_STACK_BASE_OFFSET,
     FIBER_STACK_SIZE_OFFSET, FIBER_START_ARGS_MAX, FIBER_START_ARGS_OFFSET,
     FIBER_START_ARG_COUNT_OFFSET, FIBER_STATE_NOT_STARTED, FIBER_STATE_RUNNING,
     FIBER_STATE_SUSPENDED, FIBER_STATE_TERMINATED, FIBER_TRANSFER_VALUE_OFFSET,

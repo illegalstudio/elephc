@@ -14,7 +14,7 @@ use super::*;
 /// Declaring-function dumps retain source defaults whose evaluation raises a deferred Error.
 #[test]
 fn test_declaring_function_dump_preserves_lazy_source_defaults() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 function lazyOwner($x = new self()) {}
 $function = new ReflectionFunction('lazyOwner');
 $parameter = $function->getParameters()[0];
@@ -31,7 +31,7 @@ catch (Error $error) { echo get_class($error), ':', $error->getMessage(), "\n"; 
 /// Reflected constant arithmetic preserves exact integers and promotes overflow like PHP.
 #[test]
 fn test_reflection_constant_arithmetic_preserves_php_numeric_results() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 const LIMIT = PHP_INT_MAX;
 const LOWER = PHP_INT_MIN;
 const EXPONENT = 63;
@@ -87,7 +87,7 @@ foreach ([
 /// Negating the minimum integer through a constant promotes to float without compiler overflow.
 #[test]
 fn test_reflection_dump_negated_minimum_constant() {
-    let out = compile_and_run(r#"<?php
+    let out = compile_reflection_dump(r#"<?php
 class Values { const Y = PHP_INT_MIN; const X = -self::Y; }
 class Foo { public function __construct(public float $x) { echo "ctor\n"; } }
 function f($a = Values::X, Foo $b = new Foo(Values::X)) {}
@@ -105,7 +105,7 @@ echo $o->x === 9223372036854775808.0 ? "float\n" : "wrong\n";
 /// Nested array and constructor expressions retain folded defaults and omit unwritten args.
 #[test]
 fn test_reflection_dump_resolved_compound_default_fallbacks() {
-    // PHP retains LIMIT - 1 in these dumps; this subset intentionally exports the resolved value.
+    // The dump keeps the written operations; only operations on literals are folded, as in PHP.
     let out = compile_and_run_capture(r#"<?php
 const LIMIT = 7;
 class Foo {
@@ -125,14 +125,14 @@ $o = $b->getDefaultValue();
 echo $o->x, ':', $o->y, "\n";
 "#);
     assert!(out.success, "{}", out.stderr);
-    assert_eq!(out.stdout, "Parameter #0 [ <optional> $a = [6, [5, 3]] ]\n\
-        Parameter #1 [ <optional> Foo $b = new \\Foo(6) ]\nyes\nyes\n6:5:3\nctor\n6:9\n");
+    assert_eq!(out.stdout, "Parameter #0 [ <optional> $a = [LIMIT - 1, [LIMIT - 2, 3]] ]\n\
+        Parameter #1 [ <optional> Foo $b = new \\Foo(LIMIT - 1) ]\nyes\nyes\n6:5:3\nctor\n6:9\n");
 }
 
 /// Named constructor slots normalize independently of written argument order and dump spelling.
 #[test]
 fn test_reflection_dump_named_compound_default_fallbacks() {
-    // The documented fallback evaluates LIMIT arithmetic while retaining each written name.
+    // The dump keeps the written operations and argument names.
     let out = compile_and_run_capture(r#"<?php
 const LIMIT = 7;
 class Foo {
@@ -155,9 +155,9 @@ $third = $c->getDefaultValue(); echo $third->x, ':', $third->y, "\n";
 $fourth = $d->getDefaultValue(); echo $fourth->x, ':', $fourth->y, "\n";
 "#);
     assert!(out.success, "{}", out.stderr);
-    assert_eq!(out.stdout, "Parameter #0 [ <optional> Foo $a = new \\Foo(y: 6) ]\n\
-        Parameter #0 [ <optional> Foo $b = new \\Foo(y: 6, x: 5) ]\n\
-        Parameter #0 [ <optional> Foo $c = new \\Foo(5, y: 6) ]\n\
-        Parameter #0 [ <optional> Foo $d = new \\Foo(x: 6) ]\n\
+    assert_eq!(out.stdout, "Parameter #0 [ <optional> Foo $a = new \\Foo(y: LIMIT - 1) ]\n\
+        Parameter #0 [ <optional> Foo $b = new \\Foo(y: LIMIT - 1, x: LIMIT - 2) ]\n\
+        Parameter #0 [ <optional> Foo $c = new \\Foo(LIMIT - 2, y: LIMIT - 1) ]\n\
+        Parameter #0 [ <optional> Foo $d = new \\Foo(x: LIMIT - 1) ]\n\
         1111\nctor\n4:6\nctor\n5:6\nctor\n5:6\nctor\n6:9\n");
 }

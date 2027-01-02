@@ -454,6 +454,12 @@ impl Token {
         }
     }
 
+    /// Returns the name of the predefined or magic constant this token stands for.
+    pub fn constant_name(&self) -> Option<&'static str> {
+        self.canonical_word_spelling()
+            .filter(|name| name.bytes().all(|byte| matches!(byte, b'A'..=b'Z' | b'0'..=b'9' | b'_')))
+    }
+
     /// Returns the canonical spelling for a token that PHP permits as a bareword name.
     pub fn canonical_word_spelling(&self) -> Option<&'static str> {
         match self {

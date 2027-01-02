@@ -17,6 +17,34 @@ use crate::types::{PhpType, TypeEnv};
 use super::super::Checker;
 
 impl Checker {
+    /// Returns whether `expr`, returned by reference from a function without a declared result,
+    /// hands out a property without a declared type, and gives that property `mixed` storage.
+    ///
+    /// The caller can store any value through the reference, whatever the property held when the
+    /// class was checked, so the cell and both of its readers use the boxed representation.
+    pub(crate) fn returns_untyped_property_reference(
+        &mut self, expr: &Expr, env: &TypeEnv,
+    ) -> Result<bool, crate::errors::CompileError> {
+        let ExprKind::PropertyAccess { object, property } = &expr.kind else { return Ok(false) };
+        // A closure's `$this` can be bound to another class, so its cell is checked at run time.
+        if !self.current_by_ref_return || self.current_return_is_declared
+            || (self.closure_depth > 0 && matches!(object.kind, ExprKind::This))
+        { return Ok(false); }
+        let object_ty = self.infer_type(object, env)?;
+        let Some(class) = super::super::single_object_class_name(&object_ty) else { return Ok(false) };
+        let class = class.trim_start_matches('\\').to_string();
+        let Some(info) = self.classes.get(&class) else { return Ok(false) };
+        let Some(slot) = info.visible_property_index(property) else { return Ok(false) };
+        // A constructor-promoted reference borrows the argument's cell, with its representation.
+        let borrowed = info.property_slot_is_reference(slot, property)
+            && !info.property_slot_owns_reference(slot);
+        if info.is_internal || info.property_slot_is_declared(slot, property)
+            || (borrowed && info.properties[slot].1 != PhpType::Mixed)
+        { return Ok(false); }
+        self.reference_property_storage_widenings.insert((class, property.clone()));
+        Ok(true)
+    }
+
     /// Records the hash layout that live nested push references install in their local root.
     pub(crate) fn record_array_push_parent_storage(
         &mut self, receiver: &Expr, call_span: Span, env: &TypeEnv,

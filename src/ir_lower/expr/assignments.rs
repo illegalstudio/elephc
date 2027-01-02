@@ -19,6 +19,9 @@ pub(super) fn lower_assignment_expr(
     conditional_value_temp: Option<&str>,
     expr: &Expr,
 ) -> LoweredValue {
+    if let Some(result) = lower_referenced_literal(ctx, value, prelude, expr.span) {
+        return result;
+    }
     if let Some(result) = super::static_dimension_incdec::lower(
         ctx, target, value, result_target, prelude, conditional_value_temp, expr,
         |ctx, prelude| {
@@ -43,6 +46,30 @@ pub(super) fn lower_assignment_expr(
         ctx, target, value, result_target, prelude, conditional_value_temp, expr, &mut old_capture,
     );
     super::ordinary_property_incdec::finish_old_capture(ctx, old_capture, result, expr.span)
+}
+
+/// Hands over the array of a literal that references other arrays' elements, `f([&$a[0]])`.
+///
+/// The parser builds it in a compiler local. The expression takes that local's only owner, so the
+/// array dies with the expression as any other temporary does.
+fn lower_referenced_literal(
+    ctx: &mut LoweringContext<'_, '_>,
+    value: &Expr,
+    prelude: &[Stmt],
+    span: Span,
+) -> Option<LoweredValue> {
+    let ExprKind::Variable(built) = &value.kind else { return None };
+    if !built.starts_with(crate::parser::expr::REFERENCED_LITERAL_LOCAL) {
+        return None;
+    }
+    for stmt in prelude {
+        crate::ir_lower::stmt::lower_stmt(ctx, stmt);
+    }
+    let array = lower_expr(ctx, value);
+    let array = crate::ir_lower::ownership::acquire_if_refcounted(ctx, array, Some(span));
+    let null = ctx.builder.emit_const_null();
+    ctx.unset_local(built, LoweredValue { value: null, ir_type: IrType::I64 }, None);
+    Some(array)
 }
 
 /// Lowers an ordinary write while keeping a boxed scalar snapshot alive through every return.
@@ -716,6 +743,8 @@ fn lower_dynamic_property_assign_with_values(
     } else { property };
     receiver.narrow_for_dynamic_assignment(ctx, property, value, span);
     let object = receiver.value;
+    let boxed_receiver = boxed_classless_receiver(ctx, object, span);
+    let object = boxed_receiver.unwrap_or(object);
     // The NAME is only known at run time, so a statically known receiver can still land this
     // value on any slot in its runtime-class subtree. Typed or representation-incompatible
     // slots need the boxed runtime guard. An all-untyped subtree whose refined slots already
@@ -734,11 +763,10 @@ fn lower_dynamic_property_assign_with_values(
     // every release. Pinning parks them for the window the throwing instruction occupies, so the
     // unwind path retires them through the record and the normal path unpins and retires them
     // exactly once, which is the contract call lowering already applies.
-    let pins = crate::ir_lower::expr::pin_in_flight_owners(
-        ctx,
-        &[property.value, value.value],
-        span,
-    );
+    // `PropertyWriteReceiver` already parks the receiver's own lease; only a box made here is new.
+    let mut throwing_owners = vec![property.value, value.value];
+    throwing_owners.extend(boxed_receiver.map(|boxed| boxed.value));
+    let pins = crate::ir_lower::expr::pin_in_flight_owners(ctx, &throwing_owners, span);
     // Runtime names can select either a consuming Mixed slot or a scalar slot that only reads
     // the box. Lend the store an owned temporary, so both choices leave one owner to retire here.
     let owns_value = ctx.value_is_owning_temporary(value);
@@ -758,6 +786,9 @@ fn lower_dynamic_property_assign_with_values(
         );
     }
     crate::ir_lower::expr::unpin_in_flight_owners(ctx, pins, span);
+    if let Some(boxed) = boxed_receiver {
+        crate::ir_lower::ownership::release_if_owned(ctx, boxed, Some(span));
+    }
     if owns_value { crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span)); }
     if let Some(owner) = property_owner {
         retire_owned_call_operand(ctx, owner, span);
@@ -765,6 +796,24 @@ fn lower_dynamic_property_assign_with_values(
         crate::ir_lower::ownership::release_if_owned(ctx, property, Some(span));
     }
     receiver.finish(ctx, span);
+}
+
+/// Boxes a receiver whose static type names no class (`object`, or an interface).
+///
+/// Without a class layout the backend can only select the slot from the runtime class, which is
+/// the boxed-receiver path. The box holds its own reference; the caller releases it.
+fn boxed_classless_receiver(
+    ctx: &mut LoweringContext<'_, '_>,
+    object: LoweredValue,
+    span: Span,
+) -> Option<LoweredValue> {
+    let ty = ctx.builder.value_php_type(object.value);
+    if !super::property_access::is_opaque_property_object(ctx, &ty) {
+        return None;
+    }
+    let borrowed = ctx.emit_value(Op::Borrow, vec![object.value], None, ty, Op::Borrow.default_effects(), Some(span));
+    ctx.builder.set_value_ownership(borrowed.value, Ownership::Borrowed);
+    Some(ctx.box_value_as_mixed(borrowed, PhpType::Mixed, Some(span)))
 }
 
 /// Returns whether a runtime-name write needs a boxed value for a reachable fixed slot.
@@ -836,6 +885,10 @@ pub(super) fn lower_inc_dec(
     expr: &Expr,
 ) -> LoweredValue {
     crate::ir_lower::entry_locals::prepare_process_local_for_write(ctx, name);
+    if ctx.local_type_fact(name).is_none() && !ctx.local_slots.contains_key(name) && !entry_initialized_local(ctx, name) {
+        let null = lower_undefined_variable_read(ctx, name, expr);
+        ctx.store_local(name, null, PhpType::Void, Some(expr.span));
+    }
     let old = ctx.load_local(name, Some(expr.span));
     let existing_type = ctx.local_type(name);
     let op = if increment { BinOp::Add } else { BinOp::Sub };

@@ -181,6 +181,23 @@ pub(super) fn emit_property_warning_location(ctx: &mut FunctionContext<'_>, line
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_file", 0);
     abi::emit_load_symbol_to_reg(ctx.emitter, scratch, "_script_source_file_len", 0);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_file_len", 0);
+    if line >= crate::span::SYNTHETIC_LINE_BASE {
+        // A compiler-written body (`ReflectionProperty::setValue()`) reports the line that called it.
+        let live = [
+            abi::int_result_reg(ctx.emitter),
+            abi::secondary_scratch_reg(ctx.emitter),
+            abi::tertiary_scratch_reg(ctx.emitter),
+        ];
+        for reg in live {
+            abi::emit_push_reg(ctx.emitter, reg);
+        }
+        crate::codegen::lower_inst::core_builtins::lower_diagnostic_caller_line(ctx);
+        abi::emit_store_reg_to_symbol(ctx.emitter, live[0], "_php_diagnostic_line", 0);
+        for reg in live.into_iter().rev() {
+            abi::emit_pop_reg(ctx.emitter, reg);
+        }
+        return;
+    }
     crate::codegen::shared_literal_property_write::emit_source_line(ctx, scratch, line);
     abi::emit_store_reg_to_symbol(ctx.emitter, scratch, "_php_diagnostic_line", 0);
     if shared {
@@ -408,7 +425,7 @@ pub(super) fn lower_runtime_dynamic_mixed_prop_get(
 
     for (arm, label) in magic_arms.iter().zip(magic_labels.iter()) {
         ctx.emitter.label(label);
-        emit_runtime_magic_property_arm(ctx, &arm.magic, arm.hash_offset, 16, 0, 32)?;
+        emit_runtime_magic_property_arm(ctx, inst, &arm.magic, arm.hash_offset, 16, 0, 32)?;
         abi::emit_jump(ctx.emitter, &done_label);
     }
 
@@ -454,7 +471,7 @@ pub(super) fn lower_runtime_dynamic_mixed_prop_get(
             MixedPropertyReadKind::MagicDeferred => {
                 if magic_supported {
                     if let Some(arm) = magic_property_arm(ctx, &slot.class_name, mode)? {
-                        emit_runtime_magic_property_arm(ctx, &arm, None, 16, 0, 32)?;
+                        emit_runtime_magic_property_arm(ctx, inst, &arm, None, 16, 0, 32)?;
                         abi::emit_jump(ctx.emitter, &done_label);
                         continue;
                     }
@@ -488,6 +505,7 @@ pub(super) fn lower_runtime_dynamic_mixed_prop_get(
     abi::emit_jump(ctx.emitter, &done_label);
 
     ctx.emitter.label(&miss_label);
+    super::magic_calls::emit_staged_miss_report(ctx, inst, 16, 0);
     abi::emit_release_temporary_stack(ctx.emitter, 32);
     emit_dynamic_property_miss_result(ctx, inst);
     abi::emit_jump(ctx.emitter, &done_label);

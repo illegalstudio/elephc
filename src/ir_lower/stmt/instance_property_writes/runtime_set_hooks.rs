@@ -163,7 +163,7 @@ fn dispatch(
         fallback_slot_assign(ctx, object, property, value, true, retained, span);
         return;
     };
-    let data = ctx.intern_string(class.trim_start_matches('\\'));
+    let data = ctx.intern_runtime_class_name(class);
     let expected = ctx.emit_value(Op::ConstStr, vec![], Some(Immediate::Data(data)), PhpType::Str,
         Op::ConstStr.default_effects(), Some(span));
     let condition = ctx.emit_value(Op::StrictEq, vec![class_name.value, expected.value], None,

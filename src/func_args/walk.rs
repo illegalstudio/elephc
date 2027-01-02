@@ -356,7 +356,7 @@ impl Rewriter {
     /// trailing entry the variadic parameter owns.
     fn walk_function_scope(
         &mut self,
-        _label: String,
+        label: String,
         params: &mut Vec<(String, Option<TypeExpr>, Option<Expr>, bool)>,
         param_attributes: Option<&mut Vec<Vec<AttributeGroup>>>,
         variadic: &mut Option<String>,
@@ -372,7 +372,8 @@ impl Rewriter {
             // Compiler-provided collectors already contain the passed-count metadata.
             // They must not be snapshotted again as a PHP-declared variadic tail.
             source_variadic: variadic.clone().filter(|name| name != HIDDEN_ARGS_PARAM),
-            used: self.capture_all_frames,
+            // The compiler calls the Reflection prelude's own helpers with a fixed argument list.
+            used: self.capture_all_frames && !label.contains("'__elephc_refl_"),
         };
         let outer = self.scope.replace(scope);
         self.walk_stmts(body);
@@ -550,8 +551,12 @@ impl Rewriter {
                 self.walk_expr(object);
                 self.walk_expr(property);
             }
-            ExprKind::MethodCall { object, args, .. }
-            | ExprKind::NullsafeMethodCall { object, args, .. } => {
+            ExprKind::MethodCall { object, method, args }
+            | ExprKind::NullsafeMethodCall { object, method, args } => {
+                // Both list the arguments actually passed to every frame, like `debug_backtrace()`.
+                if ["getTrace", "getTraceAsString"].iter().any(|name| method.eq_ignore_ascii_case(name)) {
+                    self.saw_backtrace = true;
+                }
                 self.walk_expr(object);
                 self.walk_exprs(args);
             }
@@ -892,8 +897,12 @@ fn backtrace_ignores_arguments(args: &[Expr]) -> bool {
 
 /// Returns whether an unqualified name segment spells one of PHP's Core backtrace builtins.
 ///
-/// Both spellings are matched case-insensitively, exactly as PHP resolves function names.
+/// Both spellings are matched case-insensitively, exactly as PHP resolves function names. The
+/// Reflection prelude's trace primitive reads the same frames.
 fn segment_is_backtrace(segment: &str) -> bool {
+    if segment.strip_prefix(crate::reflection_prelude::PRIMITIVE_PREFIX) == Some("trace") {
+        return true;
+    }
     segment.eq_ignore_ascii_case("debug_backtrace")
         || segment.eq_ignore_ascii_case("debug_print_backtrace")
 }

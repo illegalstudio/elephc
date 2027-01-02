@@ -9,7 +9,9 @@
 //! - The staged receiver and runtime string key remain available across both accessor calls.
 //! - Every successful or absent arm releases the caller's temporary stack frame.
 
+use super::magic_calls::{emit_boxed_magic_get, emit_magic_call_or_branch};
 use super::*;
+use crate::codegen_support::runtime::MagicGuardKind;
 
 /// One runtime class that can answer an unknown property name through magic accessors.
 pub(super) struct RuntimeMagicReadArm {
@@ -73,6 +75,7 @@ pub(super) fn runtime_class_hash_arms(
 /// Reads a stacked runtime name from a class hash, then falls back to its magic accessors.
 pub(super) fn emit_runtime_magic_property_arm(
     ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
     arm: &MixedMagicArm,
     hash_offset: Option<usize>,
     receiver_offset: usize,
@@ -104,7 +107,7 @@ pub(super) fn emit_runtime_magic_property_arm(
     abi::emit_jump(ctx.emitter, &done);
 
     ctx.emitter.label(&accessor);
-    emit_runtime_magic_accessors(ctx, arm, receiver_offset, name_offset, &done)?;
+    emit_runtime_magic_accessors(ctx, inst, arm, receiver_offset, name_offset, &done)?;
 
     ctx.emitter.label(&done);
     abi::emit_release_temporary_stack(ctx.emitter, frame_bytes);
@@ -114,34 +117,38 @@ pub(super) fn emit_runtime_magic_property_arm(
 /// Calls `__isset` and `__get` for one runtime key, leaving an owned Mixed result.
 fn emit_runtime_magic_accessors(
     ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
     arm: &MixedMagicArm,
     receiver_offset: usize,
     name_offset: usize,
     done_label: &str,
 ) -> Result<()> {
+    let report = property_fetch_mode(inst).is_read().then_some(inst);
     if arm.absent_without_isset {
         emit_boxed_null(ctx);
         return Ok(());
     }
     if let Some(isset) = &arm.isset {
         let absent = ctx.next_label("mixed_dyn_magic_absent");
+        let granted = ctx.next_label("mixed_dyn_magic_granted");
         emit_runtime_magic_accessor_args(ctx, receiver_offset, name_offset);
-        emit_resolved_method_call(ctx, isset)?;
+        // PHP skips `__isset` while it runs for the name, and `??` then goes straight to `__get`.
+        let guarded = if property_fetch_mode(inst) == PropertyFetchMode::Probe { &granted } else { &absent };
+        emit_magic_call_or_branch(ctx, isset, MagicGuardKind::Isset, guarded)?;
         if isset.by_ref_return {
             preserve_and_release_reference_bool(ctx);
         }
         emit_magic_isset_answer(ctx, isset);
         abi::emit_branch_if_int_result_zero(ctx.emitter, &absent);
+        ctx.emitter.label(&granted);
         if arm.isset_only {
             abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
             emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Bool);
         } else if let Some(get) = &arm.get {
             emit_runtime_magic_accessor_args(ctx, receiver_offset, name_offset);
-            emit_resolved_method_call(ctx, get)?;
-            box_magic_result(ctx, get);
+            emit_boxed_magic_get(ctx, get, report)?;
         } else {
-            abi::emit_load_int_immediate(ctx.emitter, abi::int_result_reg(ctx.emitter), 1);
-            emit_box_current_value_as_mixed(ctx.emitter, &PhpType::Bool);
+            emit_boxed_null(ctx);
         }
         abi::emit_jump(ctx.emitter, done_label);
         ctx.emitter.label(&absent);
@@ -150,8 +157,7 @@ fn emit_runtime_magic_accessors(
     }
     if let Some(get) = &arm.get {
         emit_runtime_magic_accessor_args(ctx, receiver_offset, name_offset);
-        emit_resolved_method_call(ctx, get)?;
-        box_magic_result(ctx, get);
+        emit_boxed_magic_get(ctx, get, report)?;
     } else {
         emit_boxed_null(ctx);
     }
@@ -159,7 +165,7 @@ fn emit_runtime_magic_accessors(
 }
 
 /// Probes a class's dynamic hash using the receiver and name in the staged frame.
-fn emit_runtime_hash_probe(
+pub(super) fn emit_runtime_hash_probe(
     ctx: &mut FunctionContext<'_>,
     hash_offset: usize,
     receiver_offset: usize,
@@ -190,7 +196,7 @@ fn emit_runtime_hash_probe(
 }
 
 /// Loads `(this, string $name)` from the staged runtime-name frame.
-fn emit_runtime_magic_accessor_args(
+pub(super) fn emit_runtime_magic_accessor_args(
     ctx: &mut FunctionContext<'_>,
     receiver_offset: usize,
     name_offset: usize,

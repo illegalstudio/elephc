@@ -752,15 +752,33 @@ pub(in crate::ir_lower) fn property_access_expr_type_for_ir(
         return Some(normalize_value_php_type(ty.codegen_repr()));
     }
     // A magic getter's result is whatever `__get()` returns. Without this fallback a property
-    // read inside a literal fell back to the syntactic `int` stamp, which cast a CData/object
-    // payload to int and truncated it (the `FFI` context's dynamic globals hit this through
-    // magic `__call` argument arrays). Restrict the fallback to the FFI surface: other magic
-    // classes (notably a SimpleXMLElement subclass) must keep their native-dimension result
+    // read inside a literal fell back to the syntactic `int` stamp, which cast a string or object
+    // payload to int. SimpleXMLElement and its subclasses must keep their native-dimension result
     // typing, or a `settype()` on one of their properties takes the generic object conversion.
-    if normalized.eq_ignore_ascii_case("FFI") || normalized.eq_ignore_ascii_case("FFI\\CData") {
-        return magic_get_result_type(ctx, normalized).map(normalize_value_php_type);
+    if class_chain_is_simple_xml(ctx, normalized) {
+        return None;
     }
-    None
+    if class_info.dynamic_property_hash_is_name_addressable() && !normalized.starts_with("FFI") {
+        // A stored dynamic property answers before the getter, in a box.
+        return class_info.methods.contains_key("__get").then_some(PhpType::Mixed);
+    }
+    magic_get_result_type(ctx, normalized).map(normalize_value_php_type)
+}
+
+/// Returns whether `class` is SimpleXMLElement or one of its subclasses.
+fn class_chain_is_simple_xml(ctx: &LoweringContext<'_, '_>, class: &str) -> bool {
+    let mut current = Some(class.trim_start_matches('\\'));
+    while let Some(name) = current {
+        if name.eq_ignore_ascii_case("SimpleXMLElement") {
+            return true;
+        }
+        current = ctx
+            .classes
+            .get(name)
+            .and_then(|info| info.parent.as_deref())
+            .map(|parent| parent.trim_start_matches('\\'));
+    }
+    false
 }
 
 /// Returns the declared property result type plus `null` when a nullsafe receiver may be null.

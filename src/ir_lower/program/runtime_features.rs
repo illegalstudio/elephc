@@ -46,6 +46,21 @@ pub(in crate::ir_lower) fn include_lowered_runtime_features(module: &mut Module)
     // "something that makes a fiber" would be an approximation of it.
     module.required_runtime_features.fiber |= module.class_infos.contains_key("Fiber");
     module.required_runtime_features.generator |= module.class_infos.contains_key("Generator");
+    module.required_runtime_features.lazy_objects |= crate::reflection_prelude::lazy_objects();
+    module.required_runtime_features.property_hooks |=
+        module.class_infos.values().any(|info| info.has_property_hooks());
+    // The adapters that read a hooked property for an object walker name its getter.
+    let mut getters: Vec<String> = module
+        .class_infos
+        .values()
+        .flat_map(|info| &info.property_hooks)
+        .filter(|(_, hooks)| hooks.requires_get())
+        .map(|(property, _)| crate::names::property_hook_get_method(property))
+        .collect();
+    getters.sort();
+    for getter in getters {
+        module.data.intern_string(&getter);
+    }
     module.required_runtime_features.ffi |= module
         .class_infos
         .get("FFI")

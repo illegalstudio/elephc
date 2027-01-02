@@ -326,9 +326,8 @@ pub(super) fn lower_lazy_empty_without_native(
     ))
 }
 
-/// Lowers `empty($object->property)` when a known class keeps dynamic properties in a hash
-/// and declares `__isset`: a stored entry answers from the hash, while a miss uses PHP's
-/// `(__isset, __get)` accessor pair.
+/// Lowers `empty($object->property)` when a known class declares `__isset`: a stored dynamic entry
+/// answers from the hash, while a miss uses PHP's guarded `(__isset, __get)` accessor pair.
 fn lower_hash_aware_magic_property_empty(
     ctx: &mut LoweringContext<'_, '_>,
     arg: &Expr,
@@ -338,14 +337,7 @@ fn lower_hash_aware_magic_property_empty(
     let ExprKind::PropertyAccess { object, property } = &arg.kind else {
         return None;
     };
-    let class_name = property_existence_magic_class(ctx, object, property, "__isset")?;
-    if !ctx
-        .classes
-        .get(&class_name)
-        .is_some_and(|info| info.dynamic_property_hash_is_name_addressable())
-    {
-        return None;
-    }
+    property_existence_magic_class(ctx, object, property, "__isset")?;
     // The literal-name Empty fetch reaches the codegen runtime plan, which probes the
     // per-instance hash before it asks `__isset`/`__get`.
     let object = lower_member_receiver(ctx, object, arg);

@@ -48,7 +48,7 @@ impl Checker {
 
     /// Walks the callers of `name` again, transitively, when its return type is no longer
     /// `previous`.
-    pub(super) fn refresh_readers_of_changed_return(
+    pub(in crate::types::checker) fn refresh_readers_of_changed_return(
         &mut self,
         name: &str,
         previous: &PhpType,

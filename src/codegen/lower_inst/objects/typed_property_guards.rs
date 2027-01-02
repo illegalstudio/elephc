@@ -268,6 +268,22 @@ pub(super) fn emit_typed_property_initialized_bool(
     }
 }
 
+/// Returns the class PHP names in messages about `slot`: the one that declares it, which for a
+/// private property of an ancestor is found by its place in the object.
+fn slot_declaring_class<'a>(ctx: &'a FunctionContext<'_>, slot: &'a PropertySlot) -> &'a str {
+    let index = slot.offset.saturating_sub(8) / 16;
+    let classes = &ctx.module.class_infos;
+    let mut class = slot.class_name.trim_start_matches('\\');
+    while let Some(info) = classes.get(class) {
+        if info.visible_property_index(&slot.property) == Some(index) {
+            return info.property_declaring_classes.get(&slot.property).map_or(class, String::as_str);
+        }
+        let Some(parent) = info.parent.as_deref() else { break };
+        class = parent.trim_start_matches('\\');
+    }
+    &slot.class_name
+}
+
 /// Emits the runtime throw for an uninitialized typed-property read.
 ///
 /// Constructs an `Error` object with the diagnostic message, publishes it to
@@ -278,10 +294,16 @@ pub(super) fn emit_uninitialized_typed_property_fatal(
     ctx: &mut FunctionContext<'_>,
     slot: &PropertySlot,
 ) {
-    let message = format!(
-        "Typed property {}::${} must not be accessed before initialization",
-        slot.class_name, slot.property
-    );
+    // A reflector whose constructor never ran has empty private slots, which PHP reports its way.
+    let message = if ctx.module.reflection_prelude
+        && slot.property.starts_with("__")
+        && slot.class_name.starts_with("Reflection")
+    {
+        "Internal error: Failed to retrieve the reflection object".to_string()
+    } else {
+        let declaring = slot_declaring_class(ctx, slot);
+        format!("Typed property {declaring}::${} must not be accessed before initialization", slot.property)
+    };
     let fatal_message = format!("Fatal error: {}\n", message);
     let (fatal_label, fatal_len) = ctx.data.add_string(fatal_message.as_bytes());
     emit_uninitialized_typed_property_uncaught_fatal_if_no_handler(

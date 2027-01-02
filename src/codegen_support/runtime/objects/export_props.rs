@@ -54,6 +54,8 @@ pub fn emit_obj_prop_count(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: obj_prop_count ---");
     emitter.label_global("__rt_obj_prop_count");
+    let object = abi::int_arg_reg_name(emitter.target, 0);
+    super::lazy::emit_walk_entry(emitter, object, "force", "__rt_obj_prop_count");
 
     match emitter.target.arch {
         Arch::AArch64 => {
@@ -108,6 +110,8 @@ pub fn emit_obj_prop_name(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: obj_prop_name ---");
     emitter.label_global("__rt_obj_prop_name");
+    let object = abi::int_arg_reg_name(emitter.target, 0);
+    super::lazy::emit_walk_entry(emitter, object, "force", "__rt_obj_prop_name");
 
     match emitter.target.arch {
         Arch::AArch64 => {
@@ -230,6 +234,8 @@ pub fn emit_obj_prop_value(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: obj_prop_value ---");
     emitter.label_global("__rt_obj_prop_value");
+    let object = abi::int_arg_reg_name(emitter.target, 0);
+    super::lazy::emit_walk_entry(emitter, object, "force", "__rt_obj_prop_value");
 
     // Frame (32 bytes): [16] saved x29, [24] saved x30.
     emitter.instruction("sub sp, sp, #32");                                     // allocate the property-read frame
@@ -328,6 +334,8 @@ fn emit_obj_prop_value_linux_x86_64(emitter: &mut Emitter) {
     emitter.blank();
     emitter.comment("--- runtime: obj_prop_value ---");
     emitter.label_global("__rt_obj_prop_value");
+    let object = abi::int_arg_reg_name(emitter.target, 0);
+    super::lazy::emit_walk_entry(emitter, object, "force", "__rt_obj_prop_value");
 
     emitter.instruction("push rbp");                                            // save caller frame pointer
     emitter.instruction("mov rbp, rsp");                                        // establish the property-read frame pointer

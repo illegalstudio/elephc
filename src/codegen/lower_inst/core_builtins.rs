@@ -22,10 +22,16 @@ mod backtrace_sensitive;
 mod constants;
 mod handlers;
 mod introspection;
+mod lazy_objects;
 mod output;
 mod resources;
 mod shutdown;
 mod ticks;
+
+/// Loads the nearest suspended source line, for a warning raised in a compiler-written body.
+pub(super) fn lower_diagnostic_caller_line(ctx: &mut FunctionContext<'_>) {
+    backtrace::lower_diagnostic_caller_line(ctx);
+}
 
 /// Publishes source and frame-reader metadata before an instruction can enter PHP code.
 pub(super) fn prepare_backtrace_call_site(
@@ -55,6 +61,32 @@ pub(in crate::codegen) fn emit_function_frame_reader(
     materialize: bool,
 ) -> Result<()> {
     backtrace::emit_function_frame_reader(ctx, label, materialize)
+}
+
+/// Asks for and sets the recursion guard of a magic property method.
+fn lower_magic_guard_enter(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    use crate::codegen::abi;
+    let target = ctx.emitter.target;
+    let argument = |index| abi::int_arg_reg_name(target, index);
+    let result = abi::int_result_reg(ctx.emitter);
+    let (pointer, length) = abi::string_result_regs(ctx.emitter);
+    ctx.load_value_to_result(expect_operand(inst, 1)?)?;
+    abi::emit_push_reg_pair(ctx.emitter, pointer, length);
+    ctx.load_value_to_result(expect_operand(inst, 2)?)?;
+    abi::emit_push_reg(ctx.emitter, result);
+    let receiver = ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+    let mut object = result;
+    if matches!(receiver.codegen_repr(), crate::types::PhpType::Mixed | crate::types::PhpType::Union(_)) {
+        abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+        object = if target.arch == crate::codegen::platform::Arch::AArch64 { "x1" } else { "rdi" };
+    }
+    abi::emit_reg_move(ctx.emitter, argument(0), object);
+    abi::emit_pop_reg(ctx.emitter, argument(3));
+    abi::emit_pop_reg_pair(ctx.emitter, argument(1), argument(2));
+    abi::emit_call_label(ctx.emitter, "__rt_magic_guard_enter");
+    let entered = crate::codegen_support::runtime::magic_guard_answer_reg(target.arch);
+    abi::emit_reg_move(ctx.emitter, result, entered);
+    Ok(())
 }
 
 /// Lowers one selector-validated PHP Core operation.
@@ -98,6 +130,20 @@ pub(super) fn lower_core_builtin(
         CoreBuiltinOp::DiagnosticCallerFile => backtrace::lower_diagnostic_caller_file(ctx),
         CoreBuiltinOp::DeprecatedOnceBegin => handlers::lower_deprecated_once_begin(ctx, inst)?,
         CoreBuiltinOp::PublishCallStrictness => handlers::lower_publish_call_strictness(ctx, inst)?,
+        CoreBuiltinOp::PublishCallLine => backtrace::lower_publish_call_line(ctx, inst)?,
+        CoreBuiltinOp::PlaceThrowable => introspection::lower_place_throwable(ctx, inst)?,
+        CoreBuiltinOp::ArrayReferenceId => introspection::lower_array_reference_id(ctx, inst)?,
+        CoreBuiltinOp::CoroutineBacktrace => backtrace::lower_coroutine_backtrace(ctx, inst)?,
+        CoreBuiltinOp::CoroutinePart => introspection::lower_coroutine_part(ctx, inst)?,
+        CoreBuiltinOp::LazyPart => lazy_objects::lower_lazy_part(ctx, inst)?,
+        CoreBuiltinOp::LazyWord => lazy_objects::lower_lazy_word(ctx, inst)?,
+        CoreBuiltinOp::LazyResolve => lazy_objects::lower_lazy_resolve(ctx, inst)?,
+        CoreBuiltinOp::LazyForce => lazy_objects::lower_lazy_force(ctx, inst)?,
+        CoreBuiltinOp::MagicGuardEnter => lower_magic_guard_enter(ctx, inst)?,
+        CoreBuiltinOp::MagicGuardLeave => {
+            crate::codegen::abi::emit_call_label(ctx.emitter, "__rt_magic_guard_leave");
+        }
+        CoreBuiltinOp::ClosurePart => introspection::lower_closure_part(ctx, inst)?,
         CoreBuiltinOp::CallStrictTypes => handlers::lower_call_strict_types(ctx, inst)?,
         CoreBuiltinOp::GetDefinedConstants => constants::lower_get_defined_constants(ctx, inst)?,
         CoreBuiltinOp::GetDefinedVars => {

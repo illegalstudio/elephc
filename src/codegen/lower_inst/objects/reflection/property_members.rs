@@ -355,6 +355,9 @@ pub(super) fn reflection_property_to_string(
     flags: ReflectionMemberFlags,
     type_metadata: Option<&ReflectionParameterTypeMetadata>,
     default_value: Option<&ReflectionParameterDefaultValue>,
+    set_visibility: Option<&Visibility>,
+    hook_members: &[(String, ReflectionListedMember)],
+    show_default: bool,
 ) -> String {
     let mut parts = Vec::new();
     if flags.is_abstract {
@@ -364,8 +367,18 @@ pub(super) fn reflection_property_to_string(
         parts.push(String::from("final"));
     }
     parts.push(reflection_property_visibility_label(flags).to_string());
+    if let Some(visibility) = set_visibility {
+        match visibility {
+            Visibility::Protected => parts.push("protected(set)".to_string()),
+            Visibility::Private => parts.push("private(set)".to_string()),
+            Visibility::Public => {}
+        }
+    }
     if flags.is_static {
         parts.push(String::from("static"));
+    }
+    if flags.is_virtual {
+        parts.push(String::from("virtual"));
     }
     if flags.is_readonly {
         parts.push(String::from("readonly"));
@@ -375,15 +388,32 @@ pub(super) fn reflection_property_to_string(
     }
     parts.push(format!("${property_name}"));
 
-    let default = if flags.is_virtual {
+    let default = if flags.is_virtual || !show_default {
         String::new()
     } else {
-        default_value
-            .and_then(reflection_default_value_to_string)
-            .map(|value| format!(" = {value}"))
-            .unwrap_or_default()
+        match default_value.and_then(reflection_default_value_to_string) {
+            Some(value) => format!(" = {value}"),
+            None if type_metadata.is_none() => " = NULL".to_string(),
+            None => String::new(),
+        }
     };
-    format!("Property [ {}{} ]", parts.join(" "), default)
+    let hooks = if hook_members.is_empty() {
+        String::new()
+    } else {
+        let rendered = hook_members
+            .iter()
+            .map(|(name, member)| {
+                if member.flags.is_final {
+                    format!("final {name};")
+                } else {
+                    format!("{name};")
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        format!(" {{ {rendered} }}")
+    };
+    format!("Property [ {}{}{} ]\n", parts.join(" "), default, hooks)
 }
 
 /// Returns PHP's lowercase visibility label for one reflected property.

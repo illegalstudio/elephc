@@ -396,8 +396,11 @@ array(1) {
 After `unset($first)` the cell has a single owner and the marker disappears,
 matching PHP.
 
-Current limits: a reference element must name a variable. Referencing another
-container place (`[&$items[0]]`, `[&$object->prop]`), `$GLOBALS`, and a bare reference after a
+A reference element may also name an element of a local array (`[&$items[0]]`), and
+`$array['k'] = &$items[0]` accepts the same source.
+
+Current limits: referencing a property or something inside one (`[&$object->prop]`),
+`$GLOBALS`, and a bare reference after a
 spread (`[...$items, &$value]`) are rejected with a compile-time diagnostic.
 Writing a reference into a declared object property (`$object->value = &$value`) is
 supported: it replaces the property's old reference binding with the source local's cell.
@@ -793,7 +796,9 @@ A list sorted in only one branch of an `if` reads as the int-keyed hash after th
 both paths: a list is a hash keyed `0..n-1`, so the two layouts join without changing any value.
 
 Once a list has become an int-keyed hash, `usort()`, `array_unshift()`, and `array_splice()`
-renumber it back into a list, as PHP does. Unpacking it (`f(...$a)`), `vprintf()`,
+renumber it back into a list, as PHP does. `array_splice()` of a boxed array (an `array` or
+`mixed` parameter, for example) also takes string keys: both results keep them and renumber the
+integer ones. Unpacking it (`f(...$a)`), `vprintf()`,
 `vsprintf()`, `call_user_func_array()`, and `array_merge()` use its values in order.
 `array_diff()` and `array_intersect()` still renumber the keys they keep.
 

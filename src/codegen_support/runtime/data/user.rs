@@ -15,6 +15,7 @@ use crate::codegen_support::platform::Target;
 use crate::codegen_support::sentinels::{CANONICAL_SCALAR_PROPERTY_FLAG, JSON_DECLARED_PROPERTY_FLAG, JSON_REFERENCE_PROPERTY_FLAG, SERPROP_FALSE_ONLY_BIT, SERPROP_REFERENCE_PROPERTY_FLAG, SERPROP_MIXED_REFERENCE_PROPERTY_FLAG, NULL_ONLY_PROPERTY_TAG, TAGGED_SCALAR_PROPERTY_TAG};
 use crate::codegen_support::source_method_adapters::{self, MethodAbiPlan, MethodKind};
 use crate::names::{
+    hook_read_symbol,
     enum_case_symbol, function_variant_active_symbol, interface_method_wrapper_symbol, mangle_fqn,
     method_symbol, php_symbol_key, static_method_symbol, static_property_symbol,
 };
@@ -278,6 +279,11 @@ pub(crate) fn emit_runtime_data_user(
     out.push_str(".data\n");
     out.push_str(".p2align 3\n");
     emit_callable_function_data(&mut out, functions, function_variant_groups);
+    if crate::reflection_prelude::lazy_objects() {
+        let touch = crate::reflection_prelude::LAZY_TOUCH_FUNCTION;
+        let entry = functions.contains_key(touch).then(|| crate::names::function_symbol(touch));
+        out.push_str(&format!("    .p2align 3\n.globl _lazy_touch_ptr\n_lazy_touch_ptr:\n    .quad {}\n", entry.as_deref().unwrap_or("0")));
+    }
     out.push_str(".p2align 3\n");
     super::instanceof::emit_instanceof_target_lookup_data(&mut out, &sorted_interfaces, &sorted_classes);
     emit_class_name_lookup_data(&mut out, max_class_id, &class_visible_name_by_id, &class_name_by_id);
@@ -1125,6 +1131,21 @@ pub(crate) fn emit_runtime_data_user(
         }
     }
 
+    // _class_hook_rows_ptrs: class_id-indexed tables parallel to _class_serprop_*, or zero for a
+    // class without property hooks. A row holds the adapter that reads the property through its
+    // getter (zero when it has none), and whether the property stores no value of its own.
+    if classes.values().any(ClassInfo::has_property_hooks) {
+        out.push_str(".globl _class_hook_rows_ptrs\n_class_hook_rows_ptrs:\n");
+        for class_id in 0..=max_class_id.unwrap_or(0) {
+            match class_info_by_id.get(&class_id) {
+                Some(class) if class.has_property_hooks() => {
+                    out.push_str(&format!("    .quad _class_hook_rows_{class_id}\n"));
+                }
+                _ => out.push_str("    .quad 0\n"),
+            }
+        }
+    }
+
     // Parallel class-id-indexed property declaring-class tables used by
     // get_object_vars() to evaluate protected visibility against each property's
     // declaration scope instead of the runtime object's concrete class.
@@ -1817,6 +1838,24 @@ pub(crate) fn emit_runtime_data_user(
                 .copied()
                 .unwrap_or(class_info.class_id);
             out.push_str(&format!("    .quad {}\n", declaring_class_id));
+        }
+
+        if class_info.has_property_hooks() {
+            out.push_str(&format!(
+                ".globl _class_hook_rows_{}\n_class_hook_rows_{}:\n",
+                class_info.class_id, class_info.class_id,
+            ));
+            for (prop_index, prop_name, _) in &serialized_props {
+                let visible = class_info.visible_property_index(prop_name) == Some(*prop_index);
+                if visible && class_info.property_reads_through_getter(prop_name) {
+                    let adapter = hook_read_symbol(class_info.class_id, prop_name);
+                    out.push_str(&format!("    .quad {adapter}\n"));
+                } else {
+                    out.push_str("    .quad 0\n");
+                }
+                let virtual_property = visible && class_info.property_is_virtual(prop_name);
+                out.push_str(&format!("    .quad {}\n", u8::from(virtual_property)));
+            }
         }
 
         // Serialize-property diagnostic table: one row per PHP-visible declared property
@@ -4514,6 +4553,10 @@ fn var_dump_descriptor_rows(
             if is_reflection_backing_slot(metadata, owner_name, prop_name) {
                 return None;
             }
+            // A virtual hooked property has no storage, so PHP's dumps never list it.
+            if metadata.property_hooks.get(prop_name).is_some_and(|hooks| hooks.is_virtual()) {
+                return None;
+            }
             Some(VarDumpRow {
                 key: var_dump_property_key(metadata, owner_name, prop_name),
                 print_r_key: print_r_property_key(metadata, owner_name, prop_name),
@@ -4524,7 +4567,7 @@ fn var_dump_descriptor_rows(
                     .copied()
                     .unwrap_or(8 + layout_index * 16),
                 tag: prop_value_tag(metadata, prop_name, prop_ty, layout_index),
-                type_name: var_dump_property_type_name(prop_ty),
+                type_name: dumped_type_name(class_info, layout_index, prop_name, prop_ty),
             })
         })
         .collect()
@@ -4569,6 +4612,13 @@ fn is_reflection_backing_slot(class_info: &ClassInfo, class_name: &str, prop_nam
         return true;
     }
     if is_uri_opaque_handle(class_name, prop_name) {
+        return true;
+    }
+    let owner = class_info.property_declaring_classes.get(prop_name).map_or(class_name, String::as_str);
+    if prop_name.starts_with("__")
+        && owner.starts_with("Reflection")
+        && class_property_is_hidden(owner, prop_name)
+    {
         return true;
     }
     if !prop_name.starts_with("__")
@@ -4650,6 +4700,10 @@ fn physical_property_slot_metadata<'a>(
 fn var_dump_debug_info_projection(class_info: &ClassInfo) -> Option<Vec<(String, String)>> {
     use crate::parser::ast::{ExprKind, StmtKind};
 
+    // What the method reads can initialize a lazy object, so it has to run.
+    if crate::reflection_prelude::lazy_objects() {
+        return None;
+    }
     let method = class_info
         .method_decls
         .iter()
@@ -4778,6 +4832,18 @@ fn print_r_property_key(class_info: &ClassInfo, class_name: &str, prop_name: &st
         }
         _ => prop_name.to_string(),
     }
+}
+
+/// Returns the type name of a dumped property: in a program with lazy objects, whose properties
+/// are often without a value, it is exact, and empty for an untyped one, which PHP then omits.
+fn dumped_type_name(class_info: &ClassInfo, slot: usize, property: &str, ty: &PhpType) -> String {
+    if !crate::reflection_prelude::lazy_objects() {
+        return var_dump_property_type_name(ty);
+    }
+    if !class_info.property_slot_is_declared(slot, property) {
+        return String::new();
+    }
+    serprop_type_name(ty)
 }
 
 /// Renders the declared type name PHP prints inside `uninitialized(...)` for a
@@ -5439,6 +5505,8 @@ mod tests {
         vtable_slots.insert(method_name.to_string(), 0);
 
         ClassInfo {
+            property_spans: HashMap::new(),
+            constant_spans: HashMap::new(),
             class_id,
             declaration_span: crate::span::Span::dummy(),
             is_internal: false,

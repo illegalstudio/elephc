@@ -517,6 +517,24 @@ Anything else throws PHP's `total(): Argument #1 ($xs) must be of type array, st
 
 A method of a class the compiler provides (`Exception`, SPL, reflection) accepts a `mixed` argument at a nullable or union class parameter such as `?Throwable $previous`, and at an `array` parameter such as the one of `new ArrayIterator($mixed)`. An untyped constructor parameter, which is `mixed` whether or not it has a default, can therefore be forwarded with `parent::__construct(...)` to a typed parent, user-declared or built in. As in PHP, the `TypeError` of such an internal method has no `called in …` suffix.
 
+An object of a wider class can also reach a by-value parameter declared with one of its descendants, or with an interface or class that descends from it. The call checks the object, as in PHP:
+
+```php
+<?php
+function describe(ReflectionNamedType $type): string { return $type->getName(); }
+function f(int $a, int|string $b) {}
+
+foreach ((new ReflectionFunction('f'))->getParameters() as $parameter) {
+    try {
+        echo describe($parameter->getType()), "\n";   // getType() is ?ReflectionType
+    } catch (TypeError $e) {
+        echo "not a named type\n";
+    }
+}
+```
+
+This applies to functions, constructors, static methods and methods no subclass can override differently. A class that shares no descendant with the declared one stays a compile error, because the call could only fail.
+
 **Differences from PHP.** `ArrayIterator` and `ArrayObject` refuse an object with that `TypeError`, where PHP wraps the object's properties (deprecated since PHP 8.5).
 
 **Not covered yet.** A `mixed` value is still rejected at compile time at an `array` return, at a variadic `array ...$xs` parameter, at an `array` parameter of a closure invoked through a `callable` value, at the parameters of an interface method, and at a non-nullable class parameter of a compiler-provided class (`$storage->attach($mixed)`). It is also rejected at the `array` parameter of a method that a subclass overrides when PHP selects the method at run time (`$object->m($mixed)`, `static::m($mixed)`): the check would read the declared signature, while the override may accept more. `parent::m()`, `self::m()` and `ClassName::m()` name the method that runs and are checked. Narrow the value first (`is_array($v)`, `instanceof`) or assign it to a typed local.
@@ -573,6 +591,7 @@ echo coerceHere(true);      // compile error — this call lives in a strict fil
 **What it does not cover.**
 
 - **Callbacks invoked by other internal functions** (`array_map`, `usort`, `array_walk`, `preg_replace_callback`, `forward_static_call`, `forward_static_call_array`, …) keep coercive binding, matching PHP: the engine calls them from its own frame, which never carries the directive. `array_map('g', [true])` still passes `1` to `g(int $i)` in a strict file, and so does `forward_static_call('g', true)`; the arguments themselves are still evaluated in the file's own mode.
+- **Methods of the Reflection classes** follow the directive, but a refused argument throws its `TypeError` at run time instead of stopping the compilation, except in a literal unpacking (`f(...[5])`). A wrong number of arguments throws `ArgumentCountError` at run time in every file.
 - **Builtin function arguments** keep their own per-builtin rules; the directive does not tighten them. PHP throws `TypeError` for `strlen(42)` under `strict_types=1` while elephc still applies each builtin's own argument checking.
 - **Typed property assignments and typed constants** are unaffected; PHP also applies `strict_types` to those. Declared scalar return types follow it for runtime-typed values (see [Runtime-typed return values](#runtime-typed-return-values)).
 - **Variadic parameters of an inline closure literal** (`function (int ...$xs) {}`) are not checked against the declared parameter type, in strict or coercive mode.
@@ -602,6 +621,8 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
 
 ### Known incompatibilities with PHP
 
+- `#[ReturnTypeWillChange]` lets a subclass replace the return type of a builtin static method. When the builtin returns an array and the override a scalar (or the reverse), a `static::` call written in a class that inherits the builtin's own method throws a `TypeError` after running the override, because the call was compiled for the builtin's type. Calls through the overriding class return its value, as in PHP.
+
 - An element write on a local (`$a[k] = v`) fetches its receiver after the key and the value, as PHP does, whenever those operands can visibly write it: an assignment to the receiver or to an element of it, a by-reference argument or capture, `eval()`/`extract()`/`parse_str()`, or an explicit call when the receiver is a reference, a global or a static. A write made only by an implicit hook (a `__get`, `offsetGet` or `__toString` method, or a destructor) that reaches the receiver through `global`, `$GLOBALS` or a reference is not detected, and the element is written into the array the variable held before that operand ran.
 
 - `stream_get_meta_data()` reports the canonical `uri` `"php://memory"` / `"php://temp"` for those streams; PHP echoes the URL as written (`"php://temp/maxmemory:64"`, `"PHP://MEMORY"`). Ordinary file streams report an empty `uri`, and `tmpfile()` reports mode `"r+"` where PHP reports `"r+b"`.
@@ -624,7 +645,7 @@ Because elephc maps the `Closure` type hint onto its callable descriptor type, a
 - `highlight_string()`, `highlight_file()` and `show_source()` compare colours by their text, where PHP compares the directive strings in memory: two token classes set by `ini_set()` to the same text built at run time share one `<span>` instead of one each. See [Source highlighting](system-and-io.md#source-highlighting).
 - `getopt()` always parses the arguments the program was started with. Compiled with an `--ini variables_order=...` override that leaves out `S`, PHP instead parses the global `$argv` as it stands at the call, answering `false` when it is not an array. Its `$rest_index` must be a plain variable, where PHP also accepts an array element or a property. See [`getopt()`](system-and-io.md#getopt).
 - Dynamic property names accept statically typed strings, integers, and `mixed` values. A statically typed `Stringable` object is still rejected rather than converted through `__toString()` as PHP does.
-- A runtime-name property lookup that misses declared object slots can return `null` without PHP's `Undefined property` warning. This separate diagnostic gap also applies when a later write correctly throws an `Error` for that null result.
+- A literal property name that misses on a class marked `#[AllowDynamicProperties]` returns `null` without PHP's `Undefined property` warning. Runtime names and receivers of unknown class do report it.
 - Integer `+`, `-`, and `*` overflow promotes to `float` for both constant-folded and runtime arithmetic, matching PHP on 64-bit builds. `intval()`/`(int)` of an integer-valued string near the 64-bit boundary (e.g. `intval("9223372036854775807")`) is still lossy at the string-conversion boundary.
 - The `**` operator is int-preserving like PHP (`2 ** 3` is `int(8)`), but the `pow()` **function** still always returns a `float` (`pow(2, 3)` is `float(8)` where PHP gives `int(8)`). A numeric *string* operand to `**` is always computed on the floating-point path, so an integer-form string stays a `float` (`"2" ** 3` is `float(8)`, PHP gives `int(8)`); the printed value still matches. The other arithmetic operators (`+`, `-`, `*`, `/`, `%`) coerce numeric-string operands with PHP's int-or-float rules — see the numeric-string arithmetic note below.
 - Arithmetic (`+ - * / % **`) accepts numeric and leading-numeric string operands and coerces them at runtime with PHP's numeric-string grammar: an integer-form string coerces to `int` (`"123" + 3` is `int(126)`), a float-form string (containing a `.` or exponent) to `float` (`"1.5" + 3` is `float(4.5)`), an integer-form string outside the 64-bit range to `float` (`"99999999999999999999" + 1` is `float(1.0E+20)`), and a leading-numeric string uses its numeric prefix (`"  +12foo" + 3` is `int(15)`). Three gaps remain. A **fully non-numeric** string with no numeric prefix (`"hi"`) is a `TypeError` in PHP; elephc reports it as a compile error when the operand is a constant string literal (`"hi" + 1`), but a non-numeric string whose value is only known at **runtime** is coerced to `0` rather than raising PHP's runtime `TypeError` — so a program that *catches* that `TypeError` does not compile. Likewise the `Warning: A non-numeric value encountered` PHP emits for a leading-numeric operand is reported at compile time for constant literals only, not for runtime string values, and `%` on a float-form string does not emit PHP's `Deprecated: Implicit conversion from float-string ... loses precision` (`"1.9" % 2` is `int(1)` in both). Relational comparisons between two runtime string operands follow PHP numeric-string and byte-wise ordering rules; string-versus-number comparisons remain unsupported.

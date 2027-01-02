@@ -444,6 +444,10 @@ pub struct ClassInfo {
     pub properties: Vec<(String, PhpType)>,
     pub property_offsets: HashMap<String, usize>,
     pub property_declaring_classes: HashMap<String, String>,
+    /// Source span of each instance or static property declaration, for reflection metadata.
+    pub property_spans: HashMap<String, crate::span::Span>,
+    /// Source span of each class constant declaration, for reflection metadata.
+    pub constant_spans: HashMap<String, crate::span::Span>,
     pub defaults: Vec<Option<Expr>>,
     /// A trait's unbound parent default fails only when this class initializes its properties.
     pub deferred_property_default_error: Option<String>,
@@ -806,6 +810,25 @@ pub fn class_declares_private_property(
             == class_name
 }
 
+/// Returns the type of a property read that `class` answers through `__get`.
+///
+/// PHP does not call `__get` again while it runs for the same object and name: that read is null.
+/// Only code of the class itself can make it, so a read from elsewhere keeps the method's type.
+pub fn magic_read_type(
+    classes: &HashMap<String, ClassInfo>,
+    class: &str,
+    scope: Option<&str>,
+    return_type: PhpType,
+) -> PhpType {
+    let class = class.trim_start_matches('\\');
+    let recursive = scope.map(|scope| scope.trim_start_matches('\\')).is_some_and(|scope| {
+        scope == class
+            || class_inherits_from(classes, class, scope)
+            || class_inherits_from(classes, scope, class)
+    });
+    if recursive { PhpType::Mixed } else { return_type }
+}
+
 /// Returns whether `child` reaches `ancestor` through the declared parent chain.
 pub fn class_inherits_from(
     classes: &HashMap<String, ClassInfo>,
@@ -882,6 +905,23 @@ impl ClassInfo {
     /// Returns whether a method-map entry is a generated property accessor rather than a PHP method.
     pub fn is_property_hook_method(&self, method: &str) -> bool {
         self.property_hooks.iter().any(|(property, hooks)| hooks.matches_accessor(property, method))
+    }
+
+    /// Returns whether an instance property of this class has hooks.
+    pub fn has_property_hooks(&self) -> bool {
+        self.property_hooks.values().any(|hooks| hooks.any())
+    }
+
+    /// Returns whether an instance of this very class reads the property by calling its getter.
+    ///
+    /// A getter that returns a compiler-only buffer or packed value has no PHP value to give.
+    pub fn property_reads_through_getter(&self, property: &str) -> bool {
+        let getter = crate::names::php_symbol_key(&crate::names::property_hook_get_method(property));
+        !self.is_abstract
+            && self.property_hooks.get(property).is_some_and(|hooks| hooks.requires_get())
+            && self.methods.get(&getter).is_some_and(|signature| {
+                !matches!(signature.return_type.codegen_repr(), PhpType::Buffer(_) | PhpType::Packed(_))
+            })
     }
 
     /// Returns whether the visible property has hooks but no backing value anywhere in its ancestry.

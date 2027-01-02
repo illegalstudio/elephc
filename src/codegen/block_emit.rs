@@ -280,6 +280,7 @@ pub(super) fn emit_module(
     super::shared_property_read::emit_helpers(module, emitter, data, &mut shared)?;
     super::shared_literal_property_read::emit_helpers(module, emitter, data, &mut shared)?;
     super::shared_literal_property_write::emit_helpers(module, emitter, data, &mut shared)?;
+    super::hook_read_adapters::emit(module, emitter, data, &mut shared)?;
     // In `--web` builds the reset routine references every request superglobal.
     // If a superglobal is never read or written by user/prelude code, the symbol
     // would otherwise be missing from the object, so reserve storage up front.
@@ -717,8 +718,45 @@ fn emit_generator_function(
         shared,
         regalloc_linear,
     )?;
-    emit_generator_callback(emitter, &callback_label, &body_label, &param_types);
+    emit_generator_callback(emitter, &callback_label, &body_label, &param_types, true);
+    if let Some(symbol) = generator_initial_frame_symbol(module, function) {
+        emit_generator_callback(emitter, &format!("{entry_label}__genframe"), &symbol, &param_types, false);
+    }
     Ok(())
+}
+
+/// Returns the symbol of the function that describes a generator's frame before it starts, which
+/// only programs that can reflect a generator carry.
+fn generator_initial_frame_symbol(module: &Module, function: &Function) -> Option<String> {
+    let name = crate::names::generator_initial_frame_name(&function.name);
+    module.closures.iter().find(|helper| helper.name == name).map(|helper| function_symbol(&helper.name))
+}
+
+/// What `ReflectionGenerator` needs to know about one generator function.
+pub(in crate::codegen) struct GeneratorWrapper {
+    /// The coroutine entry wrapper, which a Generator object keeps.
+    pub(in crate::codegen) entry: String,
+    /// The compiled name of the function.
+    pub(in crate::codegen) name: String,
+    /// The wrapper that describes the frame of a generator that has not started.
+    pub(in crate::codegen) initial_frame: Option<String>,
+}
+
+/// Returns the wrappers and compiled name of every generator the module emits.
+pub(in crate::codegen) fn generator_wrappers(module: &Module) -> Result<Vec<GeneratorWrapper>> {
+    let describe = |function: &Function, symbol: String, name: String| GeneratorWrapper {
+        entry: format!("{symbol}__gencb"),
+        name,
+        initial_frame: generator_initial_frame_symbol(module, function).map(|_| format!("{symbol}__genframe")),
+    };
+    let mut out = Vec::new();
+    for function in module.functions.iter().chain(&module.closures).filter(|function| function.flags.is_generator) {
+        out.push(describe(function, user_function_entry_symbol(function), function.display_name().to_string()));
+    }
+    for function in module.class_methods.iter().filter(|function| function.flags.is_generator) {
+        out.push(describe(function, class_method_entry_symbol(function)?, function.name.clone()));
+    }
+    Ok(out)
 }
 
 /// Returns the codegen representations of every value a generator's caller
@@ -728,11 +766,14 @@ fn emit_generator_function(
 /// exactly like ordinary parameters). The constructor boxes each into the
 /// generator's `start_args` slots and the callback unboxes them back into the
 /// body's parameter registers.
+///
+/// A by-reference parameter arrives as the address of its cell, whatever type the cell holds, so
+/// it crosses as one retained heap word, like a Mixed cell.
 fn generator_param_types(function: &Function) -> Vec<PhpType> {
     function
         .params
         .iter()
-        .map(|param| param.php_type.codegen_repr())
+        .map(|param| if param.by_ref && !param.variadic { PhpType::Mixed } else { param.php_type.codegen_repr() })
         .collect()
 }
 
@@ -999,11 +1040,15 @@ fn emit_generator_body(
 /// the body, stores the body's boxed return value into the generator's
 /// `gen_return_value` slot, then returns null so the fiber transfer value does
 /// not alias the parked return value.
+///
+/// Without `parks_return` the wrapper returns what `body_label` answered and leaves the
+/// generator as it was: this is how the saved arguments are read before the body starts.
 fn emit_generator_callback(
     emitter: &mut Emitter,
     callback_label: &str,
     body_label: &str,
     param_types: &[PhpType],
+    parks_return: bool,
 ) {
     use crate::codegen::runtime::generators::coro::GEN_RETURN_VALUE_OFFSET;
     use crate::codegen::runtime::FIBER_START_ARGS_OFFSET;
@@ -1084,6 +1129,7 @@ fn emit_generator_callback(
     // Forward spilled parameters through the same ABI used by the eager validator.
     emit_generator_argument_call(emitter, body_label, param_types);
     match target.arch {
+        _ if !parks_return => {}
         Arch::AArch64 => {
             emitter.instruction(                                                // park the body return value for getReturn()
                 &format!("str x0, [x19, #{}]", GEN_RETURN_VALUE_OFFSET)

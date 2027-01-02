@@ -29,8 +29,9 @@ function readStaticLifetimeReflector(ReflectionClass $reflection): mixed {
 }
 echo count(readStaticLifetimeReflector(constructStaticLifetimeReflector()));
 "#;
-    let module = super::lower_source_at_for_target(source, std::path::Path::new("main.php"),
-        std::path::Path::new("."), crate::codegen::platform::Target::parse(target).unwrap());
+    let module = super::lower_source_with_checker_reflection(
+            source, crate::codegen::platform::Target::parse(target).unwrap(),
+        );
     crate::ir::validate_module(&module).unwrap();
     let accessor = module.class_methods.iter().find(|function|
         function.name == "ReflectionClass::getStaticProperties").unwrap();

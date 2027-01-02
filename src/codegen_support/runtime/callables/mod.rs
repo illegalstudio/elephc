@@ -10,6 +10,7 @@
 
 mod closure_bind;
 mod closure_copy;
+mod closure_part;
 mod function_exists;
 mod is_callable;
 mod descriptor_release;
@@ -22,6 +23,7 @@ pub(crate) use invoker_exit::{
     INVOKER_EXIT_NORMAL,
 };
 pub(crate) use closure_bind::emit_closure_bind;
+pub(crate) use closure_part::emit_closure_part;
 pub(crate) use closure_copy::{emit_callable_closure_copy, emit_callable_closure_from_owned};
 pub(crate) use descriptor_release::emit_callable_descriptor_release;
 pub(crate) use function_exists::emit_function_exists_lookup;

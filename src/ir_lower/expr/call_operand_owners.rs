@@ -821,6 +821,20 @@ pub(super) fn prepublish_user_call_result(
     prepublish_call_result(ctx, result_type, span)
 }
 
+/// Publishes the staging slot of a `new` result.
+///
+/// PHP does not run the destructor of an object whose `new` was interrupted, not even when the
+/// constructor returned and only releasing its arguments threw.
+pub(super) fn prepublish_constructed_object(
+    ctx: &mut LoweringContext<'_, '_>,
+    result_type: &PhpType,
+    span: Span,
+) -> Option<PrepublishedCallResult> {
+    let staging = prepublish_call_result(ctx, result_type, span)?;
+    ctx.builder.mark_constructed_object(staging.slot);
+    Some(staging)
+}
+
 /// Moves the owned call result into its published staging slot, immediately after the call.
 ///
 /// The store is a plain `OwnedTemp` move: no acquire, no coercion, so the single reference the

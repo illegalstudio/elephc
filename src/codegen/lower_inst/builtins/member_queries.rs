@@ -177,7 +177,15 @@ pub(crate) fn lower_is_callable(ctx: &mut FunctionContext<'_>, inst: &Instructio
         PhpType::Str => {
             if let Ok(function_name) = const_string_operand(ctx, value) {
                 if let Some((class_name, method_name)) = function_name.rsplit_once("::") {
-                    emit_static_bool(ctx, static_method_string_is_callable(ctx, class_name, method_name));
+                    if static_method_string_is_callable(ctx, class_name, method_name)
+                        || !has_call_static(ctx, class_name)
+                    {
+                        emit_static_bool(ctx, static_method_string_is_callable(ctx, class_name, method_name));
+                    } else {
+                        ctx.load_value_to_result(value)?;
+                        emit_is_callable_dynamic_string_lookup(ctx);
+                        crate::codegen::lower_inst::callables::emit_refused_is_callable(ctx, value)?;
+                    }
                 } else {
                     emit_static_bool(
                         ctx,
@@ -187,16 +195,19 @@ pub(crate) fn lower_is_callable(ctx: &mut FunctionContext<'_>, inst: &Instructio
             } else {
                 ctx.load_value_to_result(value)?;
                 emit_is_callable_dynamic_string_lookup(ctx);
+                crate::codegen::lower_inst::callables::emit_refused_is_callable(ctx, value)?;
             }
         }
         PhpType::Array(_) => {
             ctx.load_value_to_result(value)?;
             emit_is_callable_pointer_lookup(ctx, "__rt_is_callable_array");
             crate::codegen::lower_inst::callables::emit_scope_is_callable_probe(ctx, value, false)?;
+            crate::codegen::lower_inst::callables::emit_refused_is_callable(ctx, value)?;
         }
         PhpType::AssocArray { .. } => {
             ctx.load_value_to_result(value)?;
             emit_is_callable_pointer_lookup(ctx, "__rt_is_callable_assoc");
+            crate::codegen::lower_inst::callables::emit_refused_is_callable(ctx, value)?;
         }
         PhpType::Object(name) if name.eq_ignore_ascii_case("FFI\\CData") => {
             emit_static_bool(ctx, false);
@@ -209,6 +220,7 @@ pub(crate) fn lower_is_callable(ctx: &mut FunctionContext<'_>, inst: &Instructio
             ctx.load_value_to_result(value)?;
             emit_is_callable_pointer_lookup(ctx, "__rt_is_callable_mixed");
             crate::codegen::lower_inst::callables::emit_scope_is_callable_probe(ctx, value, true)?;
+            crate::codegen::lower_inst::callables::emit_refused_is_callable(ctx, value)?;
             emit_active_eval_frame_is_callable_fallback(ctx, value)?;
         }
         PhpType::Iterable => {
@@ -560,6 +572,11 @@ pub(in crate::codegen::lower_inst) fn property_visible_from_class_string(
                 php_symbol_key(declaring_class.trim_start_matches('\\'))
                     == php_symbol_key(resolved_class.trim_start_matches('\\'))
             })
+}
+
+/// Returns whether a class declares or inherits `__callStatic()`.
+fn has_call_static(ctx: &FunctionContext<'_>, class_name: &str) -> bool {
+    lookup_class_info(ctx, class_name).is_some_and(|(_, info)| info.static_methods.contains_key("__callstatic"))
 }
 
 /// Returns true when a static `Class::method` string names a public static method.

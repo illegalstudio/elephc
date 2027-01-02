@@ -290,6 +290,16 @@ fn emit_called_class_static_method_descriptor(
     Ok(())
 }
 
+/// Throws an `Error` where reflection asks for a method the compiler only runs in place.
+fn emit_missing_implementation_error(ctx: &mut FunctionContext<'_>, message: &str) {
+    let (label, len) = ctx.data.add_string(message.as_bytes());
+    let (ptr_reg, len_reg) = abi::string_result_regs(ctx.emitter);
+    abi::emit_symbol_address(ctx.emitter, ptr_reg, &label);
+    abi::emit_load_int_immediate(ctx.emitter, len_reg, len as i64);
+    abi::emit_call_label(ctx.emitter, "__rt_str_persist");
+    super::exceptions::emit_error_from_string_result(ctx);
+}
+
 /// Emits a runtime descriptor for receiver-bound `object::method` first-class callables.
 pub(super) fn emit_instance_method_first_class_callable(
     ctx: &mut FunctionContext<'_>,
@@ -443,13 +453,24 @@ pub(super) fn emit_receiver_bound_method_descriptor(
     sig: &FunctionSig,
     owner: &str,
 ) -> Result<()> {
-    let overrides = instance_method_overrides(ctx, class_name, method_key);
+    // A reflected method is the declaration it names: PHP invokes that body on any receiver.
+    let is_reflected = ctx.function.name.starts_with(crate::reflection_prelude::PLACEHOLDER_PREFIX);
+    let overrides = if is_reflected {
+        Vec::new()
+    } else {
+        instance_method_overrides(ctx, class_name, method_key)
+    };
     // Only resume has the ordinary descriptor ABI among the bodyless Fiber instance methods.
     // Start needs its dedicated argument array; state predicates need a hidden state operand.
     let has_own_entry = class_method_body_exists(ctx, impl_class, method_key)
         || IntrinsicCall::instance_method(impl_class, method_key)
             .is_some_and(|intrinsic| intrinsic.kind() == IntrinsicCallKind::FiberResume);
     if !has_own_entry && overrides.is_empty() {
+        if is_reflected {
+            // The program may never ask for this method: only doing so fails.
+            emit_missing_implementation_error(ctx, &format!("{impl_class}::{method_name}() has no callable body"));
+            return Ok(());
+        }
         return Err(CodegenIrError::unsupported(format!("{} without emitted method body", owner)));
     }
     let own_template = if has_own_entry {

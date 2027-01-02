@@ -125,6 +125,8 @@ fn generate_runtime_profile(heap_size: usize, target: Target, features: RuntimeF
     // writer that outgrows the arena moves to the heap (or fails closed) either way.
     emitter.concat_capacity = runtime::concat_scratch_capacity(heap_size);
     emitter.phpext_output = phpext;
+    emitter.lazy_objects = features.lazy_objects;
+    emitter.property_hooks = features.property_hooks;
     emitter.emit_text_prelude();
     runtime::emit_runtime(&mut emitter, features);
     // Rename internal labels to `L`-locals in the runtime text only; the `.data`
