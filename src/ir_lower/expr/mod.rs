@@ -105,6 +105,7 @@ pub(crate) use unset::lower_unset_property_access;
 mod unset_collection;
 mod array_builtin_args;
 mod array_push_spread;
+mod array_receiver_last;
 mod borrowed_string_args;
 mod boxed_iterable_source;
 mod preg_match_args;

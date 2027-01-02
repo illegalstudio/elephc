@@ -87,6 +87,12 @@ fn expr_assigns_through_local(expr: &Expr, receiver: &str) -> bool {
     })
 }
 
+/// Returns true when evaluating `expr` makes an explicit call or writes any variable. The argument
+/// lowering of by-reference array builtins asks it before deciding when to read the array.
+pub(in crate::ir_lower) fn evaluation_calls_or_writes(expr: &Expr) -> bool {
+    expr_contains_call(expr) || expr_writes_any_variable(expr)
+}
+
 /// Returns true when evaluating `expr` makes an explicit call into code that can reach an
 /// aliased local: a function, method, static or closure call, `new` (a constructor), `clone`
 /// (`__clone`), a pipe, `include`, a `yield` (the generator's consumer runs while it is

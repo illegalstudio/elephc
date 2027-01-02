@@ -78,18 +78,25 @@ pub(super) fn lower_array_push_spread(
 /// Publishes a by-value snapshot before later argument effects can replace its source.
 pub(super) fn stage_value(ctx: &mut LoweringContext<'_, '_>, expr: &Expr) -> String {
     let value = lower_expr(ctx, expr);
+    stage_lowered_value(ctx, value, expr.span)
+}
+
+/// Publishes an already evaluated value as `stage_value` does.
+pub(super) fn stage_lowered_value(
+    ctx: &mut LoweringContext<'_, '_>, value: LoweredValue, span: Span,
+) -> String {
     let ty = ctx.builder.value_php_type(value.value);
     let value = if ty.codegen_repr() == PhpType::Mixed {
         let copy = ctx.emit_owned_value(Op::MixedClone, vec![value.value], None, ty.clone(),
-            Op::MixedClone.default_effects(), Some(expr.span));
+            Op::MixedClone.default_effects(), Some(span));
         if ctx.value_is_owning_temporary(value) {
-            crate::ir_lower::ownership::release_if_owned(ctx, value, Some(expr.span));
+            crate::ir_lower::ownership::release_if_owned(ctx, value, Some(span));
         }
         copy
     } else { value };
     let temp = ctx.declare_synthetic_php_local(ty.clone());
-    ctx.store_local(&temp, value, ty, Some(expr.span));
-    publish_scoped_value_local(ctx, &temp, expr.span);
+    ctx.store_local(&temp, value, ty, Some(span));
+    publish_scoped_value_local(ctx, &temp, span);
     temp
 }
 
