@@ -146,8 +146,10 @@ fn unpacks_at_run_time(
         || crate::func_args::sig_has_hidden_argc_param(sig)
         || !args.iter().any(|arg| match &arg.kind {
             ExprKind::Spread(source) => {
-                hidden || preserve_values
-                    || spread_source_storage_type_for_ir(ctx, source).codegen_repr() == PhpType::Mixed
+                let storage = spread_source_storage_type_for_ir(ctx, source).codegen_repr();
+                hidden || preserve_values || storage == PhpType::Mixed
+                    // Its keys may bind a later parameter without the marked one.
+                    || marks_omitted_argument(sig) && matches!(storage, PhpType::AssocArray { .. })
                     || nested_spread_assoc_literal(source)
             }
             _ => false,

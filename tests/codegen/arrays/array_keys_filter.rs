@@ -327,6 +327,19 @@ attempt(fn() => array_keys(...any([])));
 attempt(fn() => array_keys(...any([5])));
 try { array_keys(...any(["array" => [1, 2], "strict" => true])); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
 show(array_keys(...$two, strict: true));
+$ks = ["array" => [1, "1", 1], "strict" => true]; try { show(array_keys(...$ks)); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+$kf = ["strict" => true, "filter_value" => 1, "array" => [1, "1", 1]]; show(array_keys(...$kf));
+$kn = ["filter_value" => null, "array" => [null, 1]]; show(array_keys(...$kn));
+$ko = ["filter_value" => 1]; try { show(array_keys(...$ko)); } catch (ArgumentCountError $e) { echo "missing array\n"; }
+$ku = ["array" => [1], "other" => 1]; try { show(array_keys(...$ku)); } catch (Error $e) { echo get_class($e), "\n"; }
+$tail = ["strict" => true]; try { show(array_keys([1, "1"], ...$tail)); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+$tail2 = ["strict" => true, "filter_value" => "1"]; show(array_keys([1, "1"], ...$tail2));
+$ik = [3 => [7, 8, 7], 9 => 7]; show(array_keys(...$ik));
+$lit = ["array" => [1, 2]]; if ($argc > 5) { $lit["strict"] = true; } show(array_keys(...$lit));
+try { show(array_keys(...["array" => [1, 2], ...$tail])); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; }
+show(array_keys(...["array" => [1, 2], ...["filter_value" => 2]])); show(array_keys(...["array" => [1, 2]])); show(array_keys(...["array" => ["x" => 1, "y" => "1"], "filter_value" => 1, "strict" => true]));
+show(array_keys(...["array" => [1, 2]] + ["filter_value" => 1])); show(array_keys(...[...$one])); show(array_keys(...[[1, 2, 1]], ...[1]));
+try { show(array_keys(...$one, ...$tail)); } catch (ArgumentCountError $e) { echo $e->getMessage(), "\n"; } show(array_keys(...$one, ...["filter_value" => 4])); show(array_keys(...$one, ...[5]));
 "###,
     );
     assert!(out.success, "{}", out.stderr);
@@ -363,5 +376,24 @@ ArgumentCountError
 TypeError
 array_keys(): Argument #2 ($filter_value) must be passed explicitly, because the default value is not known
 [0,2]
+array_keys(): Argument #2 ($filter_value) must be passed explicitly, because the default value is not known
+[0,2]
+[0]
+missing array
+Error
+array_keys(): Argument #2 ($filter_value) must be passed explicitly, because the default value is not known
+[1]
+[0,2]
+[0,1]
+array_keys(): Argument #2 ($filter_value) must be passed explicitly, because the default value is not known
+[1]
+[0,1]
+["x"]
+[0]
+[0,1,2]
+[0,2]
+array_keys(): Argument #2 ($filter_value) must be passed explicitly, because the default value is not known
+[0,2]
+[1]
 "###);
 }

@@ -532,7 +532,8 @@ fn lower_planned_builtin_call_args(
     let sig = value_slots.as_ref().or(sig);
     // An unpack may stop before a parameter PHP declares optional without a default. A named
     // argument after it still makes that parameter required.
-    let unpacked = (args.iter().any(is_spread_arg) && !crate::types::call_args::has_named_args(args))
+    let written_name = args.iter().any(|arg| matches!(arg.kind, ExprKind::NamedArg { .. }));
+    let unpacked = (args.iter().any(is_spread_arg) && !written_name)
         .then(|| sig.and_then(|sig| {
             crate::builtins::registry::signature_marking_omitted_arguments(&canonical, sig)
         }))
