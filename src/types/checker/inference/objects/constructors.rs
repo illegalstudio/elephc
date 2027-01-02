@@ -298,15 +298,12 @@ impl Checker {
                     );
                 }
                 return Ok(PhpType::Object(class_name));
-            } else if !args.is_empty() {
-                return Err(CompileError::new(
-                    expr.span,
-                    &format!(
-                        "Constructor '{}::__construct' expects 0 arguments, got {}",
-                        class_name,
-                        args.len()
-                    ),
-                ));
+            } else {
+                // A class with no constructor anywhere in its ancestry still evaluates the
+                // arguments and discards them, exactly like php-src (issue #3206).
+                for arg in args {
+                    self.infer_type(arg, env)?;
+                }
             }
         }
         let param_to_prop = self

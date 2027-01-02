@@ -1973,3 +1973,24 @@ t(fn() => e4("Exception")); t(fn() => e4("MyEx")); t(fn() => s2("MyInfo")); t(fn
         "ArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\nArgumentCountError: Exception::__construct() expects at most 3 arguments, 4 given\nArgumentCountError: SplFileInfo::__construct() expects exactly 1 argument, 2 given\nU /tmp\nU ok\n"
     );
 }
+
+/// `new K(arg())` on a class without any constructor evaluates the arguments and discards
+/// them, exactly like php-src (issue #3206).
+#[test]
+fn test_new_without_constructor_evaluates_and_discards_arguments() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class K {}
+class L extends K {}
+function arg(): int { echo "evaluated\n"; return 1; }
+function argstr(): string { echo "eval-str\n"; return "a heap string long enough to be refcounted"; }
+$k = new K(arg());
+echo get_class($k), "\n";
+$l = new L(arg(), argstr());
+echo get_class($l), "\n";
+$m = new K();
+echo get_class($m), "\n";
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "evaluated\nK\nevaluated\neval-str\nL\nK\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
