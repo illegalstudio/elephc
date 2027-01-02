@@ -1407,6 +1407,36 @@ var_dump(mail("a@b", "of " . $uri, "m", ["X-Uri" => $uri]));
     );
 }
 
+/// Verifies the output of `system()` and `passthru()` reaches the response of the request that
+/// ran the command, and not the server's stdout.
+#[test]
+fn web_command_output_reaches_the_response() {
+    let dir = make_test_dir("web_command_output");
+    let src = r#"<?php
+$uri = $_SERVER["REQUEST_URI"] ?? "";
+echo "[";
+$last = system("echo first; echo " . escapeshellarg($uri) . "; exit 3", $code);
+passthru("printf raw");
+echo "]", $last, $code;
+"#;
+    let bin = compile_web_with_flags(&dir, src, "app", &[]);
+    let addr = format!("127.0.0.1:{}", free_port());
+    let mut child = Command::new(&bin)
+        .args(["--listen", &addr, "--workers", "1"])
+        .spawn_group()
+        .expect("spawn command server");
+    wait_until_ready(&addr);
+    let responses = [http_get(&addr, "/one"), http_get(&addr, "/two")];
+    let _ = Command::new("kill").args(["-TERM", &child.id().to_string()]).status();
+    let _ = child.wait();
+    for (response, uri) in responses.iter().zip(["/one", "/two"]) {
+        let body: String = response.split("\r\n\r\n").skip(1).collect();
+        for part in ["first\n", &format!("{uri}\n"), "raw", &format!("]{uri}3")] {
+            assert!(body.contains(part), "{part:?}: {response:?}");
+        }
+    }
+}
+
 /// Verifies the application lifecycle closes the system logger at the end of each request too:
 /// the retained application survives, but the log its first request opened with `LOG_PERROR`
 /// does not, so the second request's entry never reaches the worker's stderr.

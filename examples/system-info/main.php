@@ -109,6 +109,9 @@ echo "time_sleep_until(now + 0.05): " . (time_sleep_until(microtime(true) + 0.05
 echo PHP_EOL . "=== Shell ===" . PHP_EOL;
 $lastLine = trim(exec("printf 'first\\nsecond\\n'"));
 echo "exec() last line: " . $lastLine . PHP_EOL;
+// $output receives every line, and $status how the command ended.
+exec("printf 'first\\nsecond\\n'; exit 3", $outputLines, $status);
+echo "exec() lines: " . implode(", ", $outputLines) . " (status " . $status . ")" . PHP_EOL;
 $hostname = trim(shell_exec("hostname"));
 echo "Hostname: " . $hostname . PHP_EOL;
 echo "system() says:" . PHP_EOL;
@@ -116,6 +119,9 @@ $systemLast = trim(system("printf 'system-line\\n'"));
 echo "system() last line: " . $systemLast . PHP_EOL;
 echo "passthru() says:" . PHP_EOL;
 passthru("printf 'passthru-line\\n'");
+ob_start();
+passthru("printf captured");
+echo "captured by ob_start(): " . ob_get_clean() . PHP_EOL;
 
 // Untrusted text becomes one shell word with escapeshellarg(): quotes, `;` and `$`
 // reach the command as plain characters.

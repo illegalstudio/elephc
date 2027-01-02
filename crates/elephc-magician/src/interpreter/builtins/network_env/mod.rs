@@ -62,13 +62,11 @@ pub(in crate::interpreter) use opcache_file_functions::*;
 pub(in crate::interpreter) use opcache_get_configuration::*;
 pub(in crate::interpreter) use opcache_get_status::*;
 pub(in crate::interpreter) use opcache_reset::*;
-pub(in crate::interpreter) use passthru::*;
 pub(in crate::interpreter) use php_uname::*;
 pub(in crate::interpreter) use phpinfo::*;
 pub(in crate::interpreter) use phpversion::*;
 pub(in crate::interpreter) use putenv::*;
 pub(in crate::interpreter) use shell_exec::*;
-pub(in crate::interpreter) use system::*;
 
 /// Dispatches direct expression-level calls for network/env builtins.
 pub(in crate::interpreter) fn eval_builtin_network_env_call(
@@ -79,10 +77,7 @@ pub(in crate::interpreter) fn eval_builtin_network_env_call(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match name {
-        "exec" => eval_builtin_exec(args, context, scope, values),
         "shell_exec" => eval_builtin_shell_exec(args, context, scope, values),
-        "system" => eval_builtin_system(args, context, scope, values),
-        "passthru" => eval_builtin_passthru(args, context, scope, values),
         "extension_loaded" => eval_builtin_extension_loaded(args, context, scope, values),
         "get_loaded_extensions" => {
             eval_builtin_get_loaded_extensions(args, context, scope, values)
@@ -189,29 +184,12 @@ pub(in crate::interpreter) fn eval_network_env_values_result(
             [name, _local_only] => eval_getenv_name_result(*name, values),
             _ => Err(EvalStatus::RuntimeFatal),
         },
-        "exec" => {
-            let [command] = evaluated_args else {
-                return Err(EvalStatus::RuntimeFatal);
-            };
-            eval_exec_result(*command, values)
-        }
+        "exec" | "passthru" | "system" => eval_command_values_result(name, evaluated_args, context, values),
         "shell_exec" => {
             let [command] = evaluated_args else {
                 return Err(EvalStatus::RuntimeFatal);
             };
-            eval_shell_exec_result(*command, values)
-        }
-        "system" => {
-            let [command] = evaluated_args else {
-                return Err(EvalStatus::RuntimeFatal);
-            };
-            eval_system_result(*command, values)
-        }
-        "passthru" => {
-            let [command] = evaluated_args else {
-                return Err(EvalStatus::RuntimeFatal);
-            };
-            eval_passthru_result(*command, values)
+            eval_shell_exec_result(*command, context, values)
         }
         "inet_ntop" => {
             let [value] = evaluated_args else {

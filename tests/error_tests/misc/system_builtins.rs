@@ -483,7 +483,29 @@ fn test_error_php_uname_wrong_type() {
 /// Verifies that `exec()` with no arguments yields a wrong-args diagnostic.
 #[test]
 fn test_error_exec_wrong_args() {
-    expect_error("<?php exec();", "exec() takes exactly 1 argument");
+    expect_error("<?php exec();", "exec() takes 1 to 3 arguments");
+    expect_error("<?php exec('a', $b, $c, 1);", "exec() takes 1 to 3 arguments");
+}
+
+/// Verifies the command builtins write their outputs to variables only.
+#[test]
+fn test_error_command_outputs_must_be_variables() {
+    expect_error(
+        "<?php $a = []; exec('true', $a['x']);",
+        "exec() parameter $output must be passed a variable",
+    );
+    expect_error(
+        "<?php $a = []; exec('true', $b, $a['x']);",
+        "exec() parameter $result_code must be passed a variable",
+    );
+    expect_error(
+        "<?php $a = []; system('true', result_code: $a['x']);",
+        "system() parameter $result_code must be passed a variable",
+    );
+    expect_error(
+        "<?php $a = []; passthru('true', $a['x']);",
+        "passthru() parameter $result_code must be passed a variable",
+    );
 }
 
 /// Verifies that `shell_exec()` with no arguments yields a wrong-args diagnostic.
@@ -498,13 +520,13 @@ fn test_error_shell_exec_wrong_args() {
 /// Verifies that `system()` with no arguments yields a wrong-args diagnostic.
 #[test]
 fn test_error_system_wrong_args() {
-    expect_error("<?php system();", "system() takes exactly 1 argument");
+    expect_error("<?php system();", "system() takes 1 or 2 arguments");
 }
 
 /// Verifies that `passthru()` with no arguments yields a wrong-args diagnostic.
 #[test]
 fn test_error_passthru_wrong_args() {
-    expect_error("<?php passthru();", "passthru() takes exactly 1 argument");
+    expect_error("<?php passthru();", "passthru() takes 1 or 2 arguments");
 }
 
 // -- Global/Static parse errors --

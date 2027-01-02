@@ -86,6 +86,9 @@ fn eval_call_with_error_name(
     if name == "is_callable" {
         return eval_builtin_is_callable_call(args, context, scope, values);
     }
+    if eval_command_builtin_name(name) {
+        return eval_builtin_command_call(name, args, context, scope, values);
+    }
     if matches!(name, "fsockopen" | "pfsockopen") {
         return eval_builtin_fsockopen_call(args, context, scope, values);
     }

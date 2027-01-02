@@ -1,35 +1,16 @@
 //! Purpose:
-//! Eval registry entry and implementation wrapper for `system`.
+//! Eval registry entry for `system`.
 //!
 //! Called from:
-//! - `crate::interpreter::builtins::network_env` direct and by-value dispatch.
+//! - `crate::interpreter::builtins::network_env` by-value dispatch.
 //!
 //! Key details:
-//! - Command execution delegates to the shell runner owned by `exec`.
-
-use super::*;
+//! - Source and dynamic calls write `$result_code` back through the command path that
+//!   `exec.rs` owns.
 
 eval_builtin! {
     contract: "system",
     area: NetworkEnv,
-    direct: NetworkEnv,
+    direct: none,
     values: NetworkEnv,
-}
-
-/// Evaluates `system($command)` over one eval expression.
-pub(in crate::interpreter) fn eval_builtin_system(
-    args: &[EvalExpr],
-    context: &mut ElephcEvalContext,
-    scope: &mut ElephcEvalScope,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_builtin_process_command("system", args, context, scope, values)
-}
-
-/// Evaluates already materialized `system()` command arguments.
-pub(in crate::interpreter) fn eval_system_result(
-    command: RuntimeCellHandle,
-    values: &mut impl RuntimeValueOps,
-) -> Result<RuntimeCellHandle, EvalStatus> {
-    eval_process_command_result("system", command, values)
 }

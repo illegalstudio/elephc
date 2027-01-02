@@ -69,12 +69,34 @@ sidebar:
 | `register_tick_function()` | `register_tick_function(callable $callback, mixed ...$args): bool` | Add a callback, with the extra arguments, to the functions [`declare(ticks=N)`](./control-structures.md#ticks) code runs every N statements, and return `true`. The same callback may be registered more than once; one registered while the list runs runs in the same pass. The callback is resolved where it is registered, and a value that is not callable there raises PHP's `TypeError`, as for `register_shutdown_function()`. Extra arguments are positional; a named one from a string-keyed spread raises PHP's `ArgumentCountError`. Under `--web` the list and the tick counter are reset at the end of every request. Not available inside `eval()`, through a run-time function name or as a first-class callable |
 | `unregister_tick_function()` | `unregister_tick_function(callable $callback): void` | Remove the first registered tick function that is the same callable, compared as PHP compares them: function and class names in any case, the called class of a static method, the object of an object method, and a Closure or an invokable object only with itself. Removing the tick function that is running raises PHP's `Error` "Registered tick function cannot be unregistered while it is being executed", after removing a later registration of the same callable. Two names of one class made with `class_alias()` count as two classes (#1584). Not available inside `eval()`, through a run-time function name or as a first-class callable |
 | `dl()` | `dl(string $extension_filename): bool` | A compiled program has no PHP extension to load at runtime (extensions are linked at build time), so it answers as php-src does with `enable_dl` off: the warning `dl(): Dynamically loaded extensions aren't enabled` and `false` |
-| `exec()` | `exec($command): string` | Execute command, return output |
+| `exec()` | `exec(string $command, &$output = null, &$result_code = null): string\|false` | Run a command and return its last line, without trailing white space. `$output` receives every line, appended to the array it already holds. See [Running commands](#running-commands) |
 | `shell_exec()` | `shell_exec($command): string` | Execute via shell, return output |
-| `system()` | `system($command): string` | Execute, output to stdout |
-| `passthru()` | `passthru($command): void` | Execute, pass raw output |
+| `system()` | `system(string $command, &$result_code = null): string\|false` | Run a command, print its output as it arrives and return its last line |
+| `passthru()` | `passthru(string $command, &$result_code = null): ?false` | Run a command and print its output unchanged |
 | `escapeshellarg()` | `escapeshellarg(string $arg): string` | Wrap a string in single quotes so the shell reads it as one argument, writing each `'` as `'\''` |
 | `escapeshellcmd()` | `escapeshellcmd(string $command): string` | Backslash the shell metacharacters of a command line; a quote keeps its backslash unless a matching quote follows it |
+
+### Running commands
+
+`exec()`, `system()` and `passthru()` run a command with `/bin/sh`, wait for it and can report
+its exit status:
+
+```php
+<?php
+$last = exec("ls /etc", $files, $status);
+echo count($files), " entries, the last is $last, exit status $status\n";
+```
+
+- `$output` keeps what the array already holds and continues from its next key; any other value
+  is replaced by a new array. Each line loses its trailing white space.
+- `$result_code` is the exit status, `127` when the shell does not find the command, and the
+  number of the signal that killed the shell.
+- `system()` and `passthru()` print through the output layer: `ob_start()` captures the text,
+  and under `--web` it goes to the response. Inside `eval()` it is printed when the command ends.
+- When no process can be started they warn, return `false` and set `$result_code` to `-1`.
+- An empty command, or one with a NUL byte, throws PHP's `ValueError`.
+- `$output` and `$result_code` must be plain variables in compiled code. A callback
+  (`array_map('exec', $commands)`) or a first-class callable takes the command alone.
 
 `escapeshellarg()` and `escapeshellcmd()` classify each byte with libc `mblen()` under the
 active `LC_CTYPE`, as PHP does: a valid multibyte character is copied as it is, and a byte

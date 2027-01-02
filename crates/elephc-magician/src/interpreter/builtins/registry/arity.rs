@@ -103,7 +103,6 @@ pub(super) const PHP_ARITY_OVERRIDES: &[(&str, EvalBuiltinArity)] = &[
     ("closedir", EvalBuiltinArity::ranged(0, Some(1))),
     ("copy", EvalBuiltinArity::ranged(2, Some(3))),
     ("define", EvalBuiltinArity::ranged(2, Some(3))),
-    ("exec", EvalBuiltinArity::ranged(1, Some(3))),
     ("fgets", EvalBuiltinArity::ranged(1, Some(2))),
     ("file", EvalBuiltinArity::ranged(1, Some(3))),
     ("file_put_contents", EvalBuiltinArity::ranged(2, Some(4))),
@@ -119,7 +118,6 @@ pub(super) const PHP_ARITY_OVERRIDES: &[(&str, EvalBuiltinArity)] = &[
     ("mktime", EvalBuiltinArity::ranged(1, Some(6))),
     ("mt_rand", EvalBuiltinArity::zero_or_exactly(2)),
     ("opendir", EvalBuiltinArity::ranged(1, Some(2))),
-    ("passthru", EvalBuiltinArity::ranged(1, Some(2))),
     ("pcntl_setqos_class", EvalBuiltinArity::exact(0, 1)),
     ("pfsockopen", EvalBuiltinArity::ranged(1, Some(5))),
     ("preg_replace", EvalBuiltinArity::ranged(3, Some(5))),
@@ -136,7 +134,6 @@ pub(super) const PHP_ARITY_OVERRIDES: &[(&str, EvalBuiltinArity)] = &[
     ("stream_socket_client", EvalBuiltinArity::ranged(1, Some(6))),
     ("stream_socket_server", EvalBuiltinArity::ranged(1, Some(5))),
     ("strtr", EvalBuiltinArity::exact(2, 3)),
-    ("system", EvalBuiltinArity::ranged(1, Some(2))),
     ("unlink", EvalBuiltinArity::ranged(1, Some(2))),
 ];
 

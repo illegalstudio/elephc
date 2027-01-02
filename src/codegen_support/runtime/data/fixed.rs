@@ -568,6 +568,8 @@ pub(crate) fn emit_runtime_data_fixed(
     // -- the system logger's state, php-src's default prefix and the entry format --
     crate::codegen_support::runtime::system::emit_syslog_data(&mut out, target);
     crate::codegen_support::runtime::system::emit_mail_data(&mut out);
+    // -- the command runner's texts and the outputs of the last call --
+    crate::codegen_support::runtime::system::emit_exec_data(&mut out);
     // -- the live include_path and the ini_parse_quantity() diagnostic texts --
     crate::codegen_support::runtime::system::emit_ini_config_data(&mut out, target);
     // -- the ini parser's scanner classes, bison tables and diagnostic texts --

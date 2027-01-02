@@ -1056,7 +1056,12 @@ pub enum RuntimeFnId {
     SetTimeLimit,
     Assert,
     AssertOptions,
+    /// `exec($command)`, or the collecting form when the caller's `$output` is the second operand.
     Exec,
+    /// The `$output` array of the last collecting `exec()` call, handed over once.
+    ExecOutput,
+    /// The exit status of the last `exec()`, `system()` or `passthru()` call.
+    ExecStatus,
     ExtensionLoaded,
     Getdate,
     Getenv,
@@ -1233,6 +1238,10 @@ impl RuntimeFnId {
             | RuntimeFnId::GetoptTakeThrow
             | RuntimeFnId::GetoptTakeLongOptions => Some((1, Some(1))),
             RuntimeFnId::GetoptSettle => Some((3, Some(3))),
+            // The lowering assigns the outputs of a command, from `ExecOutput` and `ExecStatus`.
+            RuntimeFnId::Exec => Some((1, Some(2))),
+            RuntimeFnId::System | RuntimeFnId::Passthru => Some((1, Some(1))),
+            RuntimeFnId::ExecOutput | RuntimeFnId::ExecStatus => Some((0, Some(0))),
             // `$value::class` lowers to get_class() with a hidden literal second operand that
             // selects the `::class` TypeError message; PHP callers still pass at most one.
             RuntimeFnId::GetClass => Some((0, Some(2))),
@@ -1643,6 +1652,12 @@ impl RuntimeFnId {
             // `similar_text()` stores `$percent` into the caller's variable, which a wrapper's
             // parameter is not: a dynamic call counts the matching bytes of its two strings.
             RuntimeFnId::SimilarText => truncate_callable_params(sig, 2),
+            // `exec()`, `system()` and `passthru()` store their outputs the same way, and box
+            // their `string|false` and `?false`.
+            RuntimeFnId::Exec | RuntimeFnId::System | RuntimeFnId::Passthru => {
+                truncate_callable_params(sig, 1);
+                sig.return_type = PhpType::Mixed;
+            }
             RuntimeFnId::ArraySlice => sig.return_type = PhpType::php_array(),
             // The contract's `?array` converts to a bare array; the helper boxes null or an array.
             RuntimeFnId::ErrorGetLast => sig.return_type = PhpType::Mixed,
@@ -2202,7 +2217,11 @@ impl RuntimeFnId {
                     & !crate::ir::Effects::BLOCKING_IO.bits()
                     & !crate::ir::Effects::NETWORK_IO.bits(),
             ),
-            RuntimeFnId::GetoptRestIndex => crate::ir::Effects::READS_GLOBAL,
+            RuntimeFnId::GetoptRestIndex | RuntimeFnId::ExecStatus => crate::ir::Effects::READS_GLOBAL,
+            // Taking the array clears the word it waited in.
+            RuntimeFnId::ExecOutput => crate::ir::Effects::from_bits_retain(
+                crate::ir::Effects::READS_GLOBAL.bits() | crate::ir::Effects::WRITES_GLOBAL.bits(),
+            ),
             // The guard reads the boxed `$long_options` and throws a new `TypeError`.
             RuntimeFnId::GetoptLongOptionsGuard => crate::ir::Effects::from_bits_retain(
                 crate::ir::Effects::READS_HEAP.bits()
@@ -3844,6 +3863,7 @@ impl RuntimeFnId {
                 // The `$rest_index` of the last `getopt()` call is a machine integer, and its
                 // guard and settle answer nothing.
                 | RuntimeFnId::GetoptRestIndex
+                | RuntimeFnId::ExecStatus
                 | RuntimeFnId::GetoptLongOptionsGuard
                 | RuntimeFnId::GetoptTakeThrow
                 | RuntimeFnId::GetoptTakeLongOptions
@@ -4386,6 +4406,12 @@ impl RuntimeFnId {
                 // that buffer. An invalid pattern or the removed `/e` modifier boxes PHP
                 // null. Neither cell aliases an argument.
                 | RuntimeFnId::PregReplaceCallback
+                // A command's last line and its collected lines are fresh cells. Fresh, and not
+                // an alias of `$output`: the array shares storage with it only by reference count.
+                | RuntimeFnId::Exec
+                | RuntimeFnId::ExecOutput
+                | RuntimeFnId::System
+                | RuntimeFnId::Passthru
                 // `shell_exec` reserves or persists its own result; failure copies the
                 // empty output rather than aliasing an argument.
                 | RuntimeFnId::ShellExec
@@ -5255,6 +5281,8 @@ impl RuntimeFnId {
             RuntimeFnId::Assert => "assert",
             RuntimeFnId::AssertOptions => "assert_options",
             RuntimeFnId::Exec => "exec",
+            RuntimeFnId::ExecOutput => "__elephc_exec_output",
+            RuntimeFnId::ExecStatus => "__elephc_exec_status",
             RuntimeFnId::ExtensionLoaded => "extension_loaded",
             RuntimeFnId::Getdate => "getdate",
             RuntimeFnId::Getenv => "getenv",

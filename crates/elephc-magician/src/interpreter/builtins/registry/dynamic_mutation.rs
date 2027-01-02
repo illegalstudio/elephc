@@ -51,6 +51,9 @@ pub(in crate::interpreter) fn eval_mutating_builtin_with_call_array_args(
                 values,
             )?)
         }
+        "exec" | "passthru" | "system" => {
+            Some(eval_command_call_with_evaluated_args(name, evaluated_args, context, values)?)
+        }
         "flock" => eval_dynamic_flock_call(evaluated_args, context, values)?,
         "fsockopen" | "pfsockopen" => {
             eval_dynamic_fsockopen_call(evaluated_args, context, values)?

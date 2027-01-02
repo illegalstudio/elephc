@@ -31,7 +31,7 @@ mod uploads;
 mod worker;
 mod process;
 
-pub use process::{elephc_web_application_popen, elephc_web_application_system};
+pub use process::elephc_web_application_popen;
 
 // Re-exported so the compiled `--web` prelude can bound and convert request input.
 pub use input::{
