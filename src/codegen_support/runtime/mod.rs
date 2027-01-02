@@ -55,7 +55,7 @@ mod portable;
 mod resource_ids;
 mod resource_inventory;
 pub(crate) use io::{VARIADIC_BOXED, VARIADIC_NAMED_ONLY, VARIADIC_SENSITIVE};
-pub(crate) use resource_inventory::DEFAULT_CONTEXT_PAYLOAD;
+pub(crate) use resource_inventory::{DEFAULT_CONTEXT_PAYLOAD, STREAM_CONTEXT_PAYLOAD_BAND};
 pub(crate) mod property_ref_cells;
 pub(crate) use strings::PROCESS_RESOURCE_KIND;
 pub(crate) mod reference_cells;

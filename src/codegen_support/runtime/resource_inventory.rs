@@ -19,6 +19,12 @@ use crate::codegen_support::RuntimeFeatures;
 /// Synthetic payload reserved for PHP's implicit default stream context, resource id 4.
 pub(crate) const DEFAULT_CONTEXT_PAYLOAD: i64 = (1_i64 << 62) - 1;
 
+/// Width of the payload band just below [`DEFAULT_CONTEXT_PAYLOAD`] that user-created stream
+/// contexts occupy (`DEFAULT_CONTEXT_PAYLOAD - k` for the k-th `stream_context_create()` call;
+/// issue #3203). The band stays clear of userspace addresses (< 2^48) and of eval-owned
+/// payloads, which start at `1 << 62`.
+pub(crate) const STREAM_CONTEXT_PAYLOAD_BAND: i64 = 4096;
+
 /// Number of payload bytes in one append-only resource inventory node.
 const RESOURCE_NODE_BYTES: i64 = 48;
 

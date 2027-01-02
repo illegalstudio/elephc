@@ -27,5 +27,7 @@ builtin! {
 /// Arguments are pre-inferred by the registry; this hook only refines the return type
 /// beyond what the scalar `returns: Mixed` field can express.
 fn check(_cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
-    Ok(PhpType::stream_resource())
+    // A user-created context is a `stream-context` resource, distinct from the implicit
+    // default context and from plain streams (issue #3203).
+    Ok(PhpType::Resource(Some("stream context".to_string())))
 }

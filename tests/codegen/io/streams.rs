@@ -6522,6 +6522,38 @@ echo stream_context_set_option($c, "http", "method", "GET") ? "set-ok" : "FAIL";
     }
 }
 
+/// Verifies compiled PHP output for distinct stream contexts receiving distinct resource ids (issue #3203).
+#[test]
+fn test_stream_context_create_mints_distinct_resource_ids() {
+    // Each stream_context_create() call must mint its own payload so the two
+    // contexts get distinct resource ids and the "stream-context" type name.
+    // The implicit default context keeps reserved resource id 4.
+    let source = r#"<?php
+$a = stream_context_create();
+$b = stream_context_create();
+echo gettype($a) === "resource" ? "res" : "FAIL";
+echo "|";
+echo get_resource_type($a);
+echo "|";
+echo get_resource_id($a) !== get_resource_id($b) ? "distinct" : "FAIL";
+$d = stream_context_get_default();
+echo "|";
+echo get_resource_id($d);
+"#;
+    for out in [
+        compile_and_run_with_heap_debug(source),
+        without_ir_opt(|| compile_and_run_with_heap_debug(source)),
+    ] {
+        assert!(out.success);
+        assert!(
+            out.stderr.contains("leak summary: clean"),
+            "heap-debug not clean: {}",
+            out.stderr
+        );
+        assert_eq!(out.stdout, "res|stream-context|distinct|4");
+    }
+}
+
 /// Verifies compiled PHP output for stream context get options returns array.
 #[test]
 fn test_stream_context_get_options_returns_array() {

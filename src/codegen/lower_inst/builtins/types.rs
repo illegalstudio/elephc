@@ -1063,6 +1063,7 @@ pub(crate) fn lower_get_resource_type(
         ResourceTypeNameShape::Unboxed => {
             let subtype = match raw_ty {
                 PhpType::Resource(Some(ref kind)) if kind == "stream filter" => 9,
+                PhpType::Resource(Some(ref kind)) if kind == "stream context" => 14,
                 _ => 0,
             };
             let subtype_reg = match ctx.emitter.target.arch {
