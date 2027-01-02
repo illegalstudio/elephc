@@ -155,7 +155,7 @@ pub(super) fn lower_store_static_property(
     let eval_done_label =
         emit_eval_native_frame_static_property_set_if_needed(ctx, inst, value, &slot)?;
     guard_static_object_store(ctx, value, &slot)?;
-    load_static_property_store_value_to_result(ctx, value, &slot.php_type)?;
+    load_static_property_store_value_to_result(ctx, value, &slot)?;
     if slot.late_bound && !slot.branches.is_empty() {
         let class_id_reg = class_id_work_reg(ctx.emitter);
         if emit_called_class_id_to_reg(ctx, class_id_reg)? {
@@ -221,7 +221,7 @@ pub(super) fn lower_store_reflection_static_property(
     let value_ty = ctx.value_php_type(value)?;
     ensure_static_property_value_supported(&slot, &value_ty, inst)?;
     guard_static_object_store(ctx, value, &slot)?;
-    load_static_property_store_value_to_result(ctx, value, &slot.php_type)?;
+    load_static_property_store_value_to_result(ctx, value, &slot)?;
     let release_previous = !value_is_same_static_property_load(ctx, value, &slot)?;
     let transfer_owner = static_transfer_owner_offset(ctx, inst, &slot, &value_ty)?;
     emit_direct_store_static_property_result(ctx, inst, &slot, release_previous, transfer_owner)?;
@@ -1022,8 +1022,9 @@ fn can_store_value_as_tagged_scalar_static_property(
 fn load_static_property_store_value_to_result(
     ctx: &mut FunctionContext<'_>,
     value: ValueId,
-    slot_ty: &PhpType,
+    slot: &StaticPropertySlot,
 ) -> Result<()> {
+    let slot_ty = &slot.php_type;
     let value_ty = ctx.value_php_type(value)?;
     if slot_ty.codegen_repr() == PhpType::TaggedScalar {
         match value_ty.codegen_repr() {
@@ -1052,6 +1053,12 @@ fn load_static_property_store_value_to_result(
     }
     if matches!(value_ty.codegen_repr(), PhpType::Mixed | PhpType::Union(_)) {
         if slot_ty.codegen_repr() == PhpType::Str {
+            // A declared `string` slot applies weak-mode typing: scalars convert, stringable
+            // objects go through `__toString`, and null/arrays/resources/non-stringable objects
+            // throw the TypeError an instance typed property throws. `__rt_mixed_cast_string`
+            // alone stringifies all of them (and leaks the object conversion), so guard first
+            // (#3265).
+            emit_static_string_property_mixed_guard(ctx, value, slot)?;
             let string = ctx.next_label("static_store_string_payload");
             let persist = ctx.next_label("static_store_string_persist");
             ctx.load_value_to_result(value)?;
@@ -1266,4 +1273,114 @@ fn emit_uninitialized_static_property_uncaught_fatal_if_no_handler(
         }
     }
     ctx.emitter.label(&throw_label);
+}
+
+/// Emits the weak-mode type guard for storing a boxed `mixed`/`union` value into a declared
+/// `string` static property.
+///
+/// Scalars (int/float/bool/string) pass through to the ordinary conversion; an object needs a
+/// reachable `__toString` (native table, or the eval bridge for eval-declared classes); every
+/// other tag throws the same `TypeError` an instance typed property throws, instead of being
+/// silently stringified by `__rt_mixed_cast_string` (#3265).
+fn emit_static_string_property_mixed_guard(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    slot: &StaticPropertySlot,
+) -> Result<()> {
+    use super::objects::{OBJECT_TAG, RUNTIME_TAGS};
+    let accept_label = ctx.next_label("static_str_mixed_accept");
+    let object_label = ctx.next_label("static_str_mixed_object");
+    let reject_object_label = ctx.next_label("static_str_mixed_reject_object");
+    let unknown_label = ctx.next_label("static_str_mixed_reject_unknown");
+    let type_suffix = format!(
+        " to property {}::${} of type string",
+        slot.declaring_class, slot.property
+    );
+    load_value_to_first_int_arg(ctx, value)?;
+    abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+    let tag_reg = abi::int_result_reg(ctx.emitter);
+    let payload_reg = crate::codegen_support::mixed_unbox_payload_reg(ctx.emitter.target);
+    let mut tag_reject_labels: Vec<(u8, &str, String)> = Vec::new();
+    for (tag, name) in RUNTIME_TAGS.iter() {
+        match *tag {
+            0 | 1 | 2 | 3 => {
+                super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), &accept_label);
+            }
+            OBJECT_TAG => {
+                super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), &object_label);
+            }
+            _ => {
+                let label = ctx.next_label(&format!("static_str_mixed_reject_{}", name));
+                tag_reject_labels.push((*tag, name, label));
+                super::enums::emit_mixed_tag_branch(ctx, tag_reg, i64::from(*tag), &tag_reject_labels.last().unwrap().2);
+            }
+        }
+    }
+    abi::emit_jump(ctx.emitter, &unknown_label);
+
+    // Object arm: accept when the class publishes a concrete or inherited __toString.
+    ctx.emitter.label(&object_label);
+    if ctx.module.required_runtime_features.eval_bridge {
+        abi::emit_push_reg_pair(ctx.emitter, payload_reg, tag_reg);
+        abi::emit_eval_object_has_to_string(ctx.emitter, payload_reg);
+        let probe_reg = abi::int_result_reg(ctx.emitter);
+        match ctx.emitter.target.arch {
+            Arch::AArch64 => {
+                ctx.emitter.instruction(&format!("cbnz {}, {}", probe_reg, accept_label));
+            }
+            Arch::X86_64 => {
+                ctx.emitter.instruction(&format!("test {}, {}", probe_reg, probe_reg));
+                ctx.emitter.instruction(&format!("jnz {}", accept_label));
+            }
+        }
+        abi::emit_pop_reg_pair(ctx.emitter, payload_reg, tag_reg);
+    }
+    match ctx.emitter.target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("ldr x11, [{}]", payload_reg)); // dense runtime class id
+            ctx.emitter.instruction(&format!("tbnz x11, #63, {}", reject_object_label));
+            abi::emit_load_symbol_to_reg(ctx.emitter, "x10", "_class_tostring_count", 0);
+            ctx.emitter.instruction("cmp x11, x10");
+            ctx.emitter.instruction(&format!("b.hs {}", reject_object_label));
+            abi::emit_symbol_address(ctx.emitter, "x10", "_class_tostring_ptrs");
+            ctx.emitter.instruction("ldr x10, [x10, x11, lsl #3]");
+            ctx.emitter.instruction(&format!("cbz x10, {}", reject_object_label));
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction(&format!("mov r8, QWORD PTR [{}]", payload_reg));
+            ctx.emitter.instruction("test r8, r8");
+            ctx.emitter.instruction(&format!("js {}", reject_object_label));
+            ctx.emitter.instruction("cmp r8, QWORD PTR [rip + _class_tostring_count]");
+            ctx.emitter.instruction(&format!("jae {}", reject_object_label));
+            ctx.emitter.instruction("lea r10, [rip + _class_tostring_ptrs]");
+            ctx.emitter.instruction("mov r10, QWORD PTR [r10 + r8 * 8]");
+            ctx.emitter.instruction("test r10, r10");
+            ctx.emitter.instruction(&format!("jz {}", reject_object_label));
+        }
+    }
+    abi::emit_jump(ctx.emitter, &accept_label);
+
+    // Reject arms. Objects name their runtime class; other tags use their PHP type name.
+    ctx.emitter.label(&reject_object_label);
+    abi::emit_reg_move(ctx.emitter, abi::int_result_reg(ctx.emitter), payload_reg);
+    super::runtime_class_messages::emit_runtime_class_type_error(
+        ctx,
+        "object",
+        "Cannot assign ",
+        &type_suffix,
+    );
+    for (_tag, name, label) in &tag_reject_labels {
+        ctx.emitter.label(label);
+        super::exceptions::emit_type_error(
+            ctx,
+            &format!("Cannot assign {} to property {}::${} of type string", name, slot.declaring_class, slot.property),
+        );
+    }
+    ctx.emitter.label(&unknown_label);
+    super::exceptions::emit_type_error(
+        ctx,
+        &format!("Cannot assign value{}", type_suffix),
+    );
+    ctx.emitter.label(&accept_label);
+    Ok(())
 }
