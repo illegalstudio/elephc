@@ -112,6 +112,103 @@ impl Checker {
                 .any(|names| names.contains(class_name))
     }
 
+    /// Requests the class instantiation a method-call RECEIVER names when no round has spliced
+    /// it yet — the visibility half of bead elephc-b7o0.13 increment 6.
+    ///
+    /// A receiver's static type can name an instantiation no `new` site wrote: a function
+    /// return (`type_instance_of(): InstanceOfType` reads as `InstanceOfType<mixed>`), a method
+    /// return (`@return Types<TLeft|TRight>` on the spliced `UnionType<mixed, mixed>` reads as
+    /// `Types<mixed|mixed>`), or an `instanceof` narrowing target. While the class table has no
+    /// entry for that name a call on the receiver cannot be checked, and the historical
+    /// fall-through answers `Ok(PhpType::Int)` — a phantom `int` that downstream relations then
+    /// report ("expects Type<mixed>, got int") or silently accept where `int` happens to fit.
+    ///
+    /// This helper asks for the instantiation through the same channel `new Box(5)` uses:
+    /// `requested_class_instantiations` splices the class by the next monomorphization round,
+    /// and `generic_new_sites` records the name so [`Checker::awaits_generic_instantiation`]
+    /// sees it THIS round — which is what lets the method-call deferral in
+    /// `infer_method_call_on_class_type_with_options` answer `Mixed` instead of the phantom
+    /// `int`. A pending name was requested this round, so another round always runs and
+    /// re-checks the call against the spliced class.
+    ///
+    /// Conservative on purpose — every gate leaves the historical behaviour untouched:
+    /// - only a name carrying type arguments that is neither already registered nor already
+    ///   awaited this round (so no duplicate request is ever pushed);
+    /// - only a CLASS template (interface instantiations dispatch through the erased base and
+    ///   never live in the class table);
+    /// - only when the decoded arguments re-bind to the template's parameters AND rebuilding
+    ///   the name from those bindings reproduces the receiver's spelling EXACTLY — a name that
+    ///   does not round-trip would splice a class under a different name than the receiver,
+    ///   leaving the next round just as blind;
+    /// - only when every declared bound the arguments do not already skip
+    ///   ([`Checker::skips_docblock_bound`]) accepts its argument — a bound-violating name
+    ///   keeps the historical answer rather than newly erroring when a later round verifies
+    ///   the splice's obligation.
+    pub(crate) fn request_receiver_instantiation(&mut self, name: &str, span: crate::span::Span) {
+        if !name.contains('<')
+            || self.classes.contains_key(name)
+            || self.awaits_generic_instantiation(name)
+        {
+            return;
+        }
+        let Some((base, arguments)) = generics::split_written_instantiation(name) else {
+            return;
+        };
+        let key = generics::classes::template_key(&base);
+        let Some(signature) = self
+            .class_templates
+            .iter()
+            .find(|signature| {
+                signature.key == key && signature.is_class && !signature.type_params.is_empty()
+            })
+            .cloned()
+        else {
+            return;
+        };
+        let Ok(bindings) =
+            generics::bindings_from_written_arguments(&signature.type_params, &arguments)
+        else {
+            return;
+        };
+        // Round-trip gate: the splice rebuilds the name from the template's declared spelling
+        // and these bindings; only request when that is byte-identical to the receiver's name.
+        if generics::instantiated_name(&signature.declared_name, &bindings) != name {
+            return;
+        }
+        // Bound gate: a name whose arguments violate a declared bound keeps the historical
+        // answer instead of newly erroring when a later round verifies the splice's obligation.
+        for param in &signature.type_params {
+            let Some(bound) = param.bound.as_ref() else {
+                continue;
+            };
+            let Some((_, argument)) = bindings.iter().find(|(pname, _)| pname == &param.name)
+            else {
+                continue;
+            };
+            if Self::skips_docblock_bound(param, argument) {
+                continue;
+            }
+            let Ok(bound_ty) =
+                self.resolve_type_expr(&generics::substitute_value_type(bound, &bindings), span)
+            else {
+                return;
+            };
+            let Ok(argument_ty) = self.resolve_generic_bound_argument(argument, span) else {
+                return;
+            };
+            if !self.type_accepts(&bound_ty, &argument_ty) {
+                return;
+            }
+        }
+        self.requested_class_instantiations
+            .push((signature.key.clone(), bindings));
+        let scope = self.current_loop_storage_scope.clone();
+        self.generic_new_sites
+            .entry((scope, span))
+            .or_default()
+            .insert(name.to_string());
+    }
+
     /// Resolves `Box::of(5)` — a static call on a template — to the method's return type at the
     /// instantiation its arguments determine, or `None` when the receiver is not a template.
     ///

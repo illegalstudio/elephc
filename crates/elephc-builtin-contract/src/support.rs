@@ -446,10 +446,14 @@ const EVAL_IMPLEMENTATION_PENDING: &[&str] = &[
     "array_uintersect",
     "array_walk_recursive",
     "bindec",
+    // compact() reads the caller's live symbol table, which Magician's eval scope does not mirror.
+    "compact",
     "debug_zval_dump",
     "decbin",
     "dechex",
     "decoct",
+    // extract() writes the caller's symbol table by dynamic name; eval scope writes need the AOT barrier.
+    "extract",
     // getopt() writes `$rest_index` through a by-reference output Magician cannot bind yet.
     "getopt",
     "hexdec",
@@ -488,7 +492,10 @@ mod tests {
     /// Fewest eval bindings that may run on the shared boxed-runtime dispatcher.
     const SHARED_RUNTIME_FLOOR: usize = 91;
     /// Most PHP-visible contracts that may lack an eval implementation.
-    const EVAL_PENDING_CEILING: usize = 599;
+    /// Raised 599 -> 601 by the flow-support change that added extract()/compact() to
+    /// EVAL_IMPLEMENTATION_PENDING (Magician's eval scope does not mirror the caller's
+    /// symbol table, so both are intentional eval debt; see their entries above).
+    const EVAL_PENDING_CEILING: usize = 601;
 
     /// Verifies every catalog entry has one explicit support result per backend.
     #[test]

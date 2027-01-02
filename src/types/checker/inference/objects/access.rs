@@ -204,6 +204,39 @@ impl Checker {
         if matches!(obj_ty, PhpType::Mixed) {
             return Ok(PhpType::Mixed);
         }
+        // A union of two or more object classes (with optional null) dispatches on the
+        // runtime class id, exactly like the plain `->` property path above: php-src
+        // compiles `$value?->prop` on any expression, reads the property from whichever
+        // class the runtime value actually is, and short-circuits to null on a null
+        // receiver. The nullsafe chain lowering emits the runtime null check for a boxed
+        // union receiver (`guard_nullsafe_chain_receiver`) and the read lowers through the
+        // same class-id dispatch as the plain path, so refusing these unions only rejects
+        // programs PHP runs fine. The property must exist on every object member, and the
+        // result is nullable when the union admits null. Unions carrying non-object,
+        // non-null members stay refused: php answers those with a warning plus null, which
+        // this path does not reproduce.
+        if let PhpType::Union(members) = &obj_ty {
+            let object_classes = self.union_object_classes(&obj_ty);
+            let only_objects_or_null = members
+                .iter()
+                .all(|member| matches!(member, PhpType::Object(_) | PhpType::Void | PhpType::Never));
+            if object_classes.len() >= 2 && only_objects_or_null {
+                let nullable = receiver_type_is_nullable(&obj_ty);
+                if nullable {
+                    self.nullable_property_read_sites.insert(expr.span);
+                }
+                let mut property_types = Vec::with_capacity(object_classes.len());
+                for class_name in &object_classes {
+                    property_types.push(self.infer_property_on_class_type(class_name, property, expr)?);
+                }
+                let merged = self.normalize_union_type(property_types);
+                return Ok(if nullable {
+                    self.normalize_union_type(vec![merged, PhpType::Void])
+                } else {
+                    merged
+                });
+            }
+        }
         let Some((class_name, nullable)) =
             self.nullsafe_object_receiver(&obj_ty, expr, "property access")?
         else {

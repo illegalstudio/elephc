@@ -190,7 +190,22 @@ pub(super) fn lower_static_method_call_bound(
     // be declared with the exact type the call is emitted with.
     let result_type = sig
         .as_ref()
-        .map(|signature| normalize_value_php_type(crate::types::eir_value_php_type(&signature.return_type)))
+        .map(|signature| {
+            let return_type = &signature.return_type;
+            // Keep the bare `array` contract (a Union of Array(Mixed)/AssocArray) as the EIR value
+            // tag instead of collapsing it through eir_value_php_type to Mixed. The checker infers
+            // this Union for a declared `: array` return, and `lower_yield_from` dispatches on the
+            // value tag: a Mixed tag misroutes a bare-array result to the generator-delegation path
+            // (`__rt_gen_delegate` reads fiber offsets with no runtime type check) and hangs.
+            // Function and instance calls already keep the Union tag (call_return_type /
+            // caller_visible_return_type); static calls must agree so checker and lowering see the
+            // same type. Other return types keep the ordinary codegen_repr collapse.
+            if return_type.is_php_array() {
+                normalize_value_php_type(return_type.clone())
+            } else {
+                normalize_value_php_type(crate::types::eir_value_php_type(return_type))
+            }
+        })
         .unwrap_or_else(|| {
             if ctx.has_eval_barrier() && matches!(receiver, StaticReceiver::Named(_)) {
                 PhpType::Mixed

@@ -225,6 +225,13 @@ impl Checker {
                         // thing that can relate them, and it relates them here rather than
                         // through an inheritance edge — see `generic_variance`.
                         || self.variance_permits(expected_name, actual_name)
+                        // php-src ignores PHPDoc type arguments, so the slot's native hint is
+                        // what it enforces. Erase the expected side to its template base and
+                        // retry the ordinary relation — PHPDoc-derived interface templates
+                        // only, native generic syntax keeps every check strict. Interface
+                        // dispatch accepts the slot's whole template family so the runtime
+                        // agrees; see `generic_variance`.
+                        || self.docblock_erased_slot_accepts(expected_name, actual_name)
                 }
                 // Factory returns such as `simplexml_load_string(): SimpleXMLElement|false`
                 // reach object-only parameters after an unchecked failure sentinel. PHP's

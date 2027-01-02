@@ -471,3 +471,215 @@ var_dump(!$rule->test(new Circle()) || $rule->test(new Square()));
         )
     );
 }
+
+/// Regression: an `instanceof self` guard narrows the receiver to the CURRENT class, so a
+/// member access on the narrowed binding must resolve against that class. The checker used to
+/// record the literal name "self" as the narrowed view type, and every property read, array
+/// dim, or return-type check on the narrowed binding then failed with `Undefined class: self`
+/// (or `got self`) where php-src resolves fine. Covers the then-branch, guard-clause, ternary,
+/// `&&`-chain, array-dim, union-param, closure, and arrow-fn shapes, plus `instanceof parent`
+/// and late-static-bound `instanceof static`. Expected output verified against php-cli 8.5.
+#[test]
+fn test_instanceof_self_narrowing_member_access() {
+    let out = compile_and_run(
+        r#"<?php
+class N1 {
+    public array $values = [];
+    public function __construct(array $values) { $this->values = $values; }
+    public function thenBranch($other): string {
+        if ($other instanceof self) {
+            return 'T' . implode(',', $other->values);
+        }
+        return 'F';
+    }
+    public function guard($other): string {
+        if (!$other instanceof self) {
+            return 'F';
+        }
+        return 'G' . implode(',', $other->values);
+    }
+    public function ternary($other): string {
+        return $other instanceof self ? 'Y' . implode(',', $other->values) : 'N';
+    }
+    public function andChain($other): string {
+        return $other instanceof self && $other->values !== [] ? 'A' : 'B';
+    }
+    public function dim($other): string {
+        if ($other instanceof self) {
+            return 'D' . $other->values[0];
+        }
+        return 'E';
+    }
+}
+$n = new N1([7, 8]);
+echo $n->thenBranch(new N1([1])), '|', $n->thenBranch(new stdClass()), '|', $n->thenBranch(42), "\n";
+echo $n->guard(new N1([2])), '|', $n->guard(null), "\n";
+echo $n->ternary(new N1([3])), '|', $n->ternary('x'), "\n";
+echo $n->andChain(new N1([4])), '|', $n->andChain(new N1([])), '|', $n->andChain(0), "\n";
+echo $n->dim(new N1([5])), '|', $n->dim(false), "\n";
+
+class N2 { public array $values = [9]; }
+class N3 {
+    public array $values = [10];
+    public function union(N2|N3 $other): string {
+        if ($other instanceof self) {
+            return 'U' . implode(',', $other->values);
+        }
+        return 'V' . implode(',', $other->values);
+    }
+    public function closure($other): string {
+        $f = function ($x): string {
+            if ($x instanceof self) {
+                return 'C' . implode(',', $x->values);
+            }
+            return 'X';
+        };
+        return $f($other);
+    }
+    public function arrow($other): string {
+        $f = static fn($x): string => $x instanceof self ? 'R' . implode(',', $x->values) : 'S';
+        return $f($other);
+    }
+}
+$n3 = new N3();
+echo $n3->union(new N3()), '|', $n3->union(new N2()), "\n";
+echo $n3->closure(new N3()), '|', $n3->closure(new N2()), "\n";
+echo $n3->arrow(new N3()), '|', $n3->arrow(new N2()), "\n";
+
+class N4Base { public array $values = [11]; }
+class N4 extends N4Base {
+    public array $values = [12];
+    public function viaParent(N4Base $other): string {
+        if ($other instanceof parent) {
+            return 'P' . implode(',', $other->values);
+        }
+        return 'Q';
+    }
+    public function viaStatic(N4Base $other): string {
+        if ($other instanceof static) {
+            return 'L' . implode(',', $other->values);
+        }
+        return 'M';
+    }
+}
+class N4Child extends N4 {}
+$n4 = new N4();
+echo $n4->viaParent(new N4Base()), '|', $n4->viaParent(new N4()), "\n";
+echo $n4->viaStatic(new N4()), '|', $n4->viaStatic(new N4Base()), "\n";
+$child = new N4Child();
+echo $child->viaStatic(new N4Child()), '|', $child->viaStatic(new N4()), "\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "T1|F|F\n",
+            "G2|F\n",
+            "Y3|N\n",
+            "A|B|B\n",
+            "D5|E\n",
+            "U10|V9\n",
+            "C10|X\n",
+            "R10|S\n",
+            "P11|P12\n",
+            "L12|M\n",
+            "L12|M\n",
+        )
+    );
+}
+
+/// Regression: `self` inside a trait method resolves to the USING class of each flattened
+/// copy, exactly like php-src. The checker used to poison the narrowed view with the literal
+/// name "self" (reported once per using class), so any member access after an
+/// `instanceof self` guard in a trait body failed with `Undefined class: self`. Expected
+/// output verified against php-cli 8.5.
+#[test]
+fn test_instanceof_self_narrowing_trait_using_class() {
+    let out = compile_and_run(
+        r#"<?php
+trait T {
+    public array $values = [1];
+    public function m($x): array {
+        if ($x instanceof self) {
+            return $x->values;
+        }
+        return [];
+    }
+}
+class A { use T; }
+class B { use T; }
+$a = new A();
+$b = new B();
+var_dump($a->m($a));
+var_dump($a->m($b));
+var_dump($b->m($b));
+echo "done\n";
+"#,
+    );
+    assert_eq!(
+        out,
+        concat!(
+            "array(1) {\n",
+            "  [0]=>\n",
+            "  int(1)\n",
+            "}\n",
+            "array(0) {\n",
+            "}\n",
+            "array(1) {\n",
+            "  [0]=>\n",
+            "  int(1)\n",
+            "}\n",
+            "done\n",
+        )
+    );
+}
+
+/// Regression: the flow-php Column shape — an interface declaring methods with `self`
+/// return/param types, a final readonly class implementing them via the interface name, and a
+/// body that guards with `!$other instanceof self` before reading `$other->values`, plus
+/// `self::class` and `new self(...)`. The checker used to report `Undefined class: self` at
+/// the property read after the guard. Expected output verified against php-cli 8.5.
+#[test]
+fn test_instanceof_self_narrowing_interface_column_shape() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+
+interface Column {
+    public function slice(int $offset, int $length): self;
+    public function concat(self ...$others): self;
+    public function values(): array;
+}
+
+final readonly class ScalarColumn implements Column {
+    public function __construct(private array $values) {}
+
+    public function slice(int $offset, int $length): Column {
+        return $this;
+    }
+
+    public function concat(Column ...$others): Column {
+        $values = $this->values;
+        foreach ($others as $other) {
+            if (!$other instanceof self) {
+                throw new InvalidArgumentException(sprintf('%s cannot concat %s', self::class, $other::class));
+            }
+            $values = array_merge($values, $other->values);
+        }
+        return new self($values);
+    }
+
+    public function values(): array {
+        return $this->values;
+    }
+}
+
+$a = new ScalarColumn([1]);
+$b = new ScalarColumn([2, 3]);
+$c = $a->concat($b);
+echo implode(',', $c->values()), "\n";
+echo $c instanceof ScalarColumn ? "scene" : "miscompile", "\n";
+"#,
+    );
+    assert_eq!(out, "1,2,3\nscene\n");
+}

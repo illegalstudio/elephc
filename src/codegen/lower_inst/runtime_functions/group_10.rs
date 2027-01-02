@@ -205,6 +205,9 @@ pub(super) fn lower(
                     "__rt_addcslashes",
                 )
         }),
+        RuntimeFnId::PregQuote => Some({
+            crate::codegen::lower_inst::builtins::strings::lower_preg_quote(ctx, inst)
+        }),
         RuntimeFnId::StrContains => Some({
             crate::codegen::lower_inst::builtins::strings::lower_str_contains(ctx, inst)
         }),

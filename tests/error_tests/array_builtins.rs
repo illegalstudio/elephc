@@ -1104,39 +1104,43 @@ fn test_error_array_set_comparators_non_array_operand_positions() {
     }
 }
 
-/// Verifies that array_multisort() with a single argument reports an arity error.
+/// Verifies that array_multisort() with no arguments reports php-src's arity error.
+///
+/// A single array argument is VALID php-src (`array_multisort(array &$array, mixed ...$rest)`
+/// takes at least one argument) and sorts in place; only the zero-argument call is refused.
 #[test]
 fn test_error_array_multisort_wrong_args() {
     expect_error(
-        "<?php $a = [1, 2]; array_multisort($a);",
-        "array_multisort() takes exactly 2 arguments",
+        "<?php array_multisort();",
+        "array_multisort() expects at least 1 argument, 0 given",
     );
 }
 
-/// Verifies that `array_multisort()` rejects a literal in one of its by-reference array
-/// positions, with php-src's own message.
+/// Verifies that `array_multisort()` rejects a non-array, non-flag literal in a variadic
+/// position with php-src's own message.
 ///
-/// Reference PHP ACCEPTS this exact call: `array_multisort($a, 5)` reads the `5` as a sort
-/// flag, which those positions also allow. elephc does not implement the scalar flag
-/// arguments, so it refuses — as it did before this message changed, under a wording of its
-/// own invention. The refusal is the pre-existing gap; only the diagnostic moved.
+/// Reference PHP raises this as a catchable run-time TypeError with the same wording; elephc
+/// reports it at check time for a statically known literal. Integer literals are sort flags
+/// rather than array positions under the variadic grammar, so the fixture uses a string.
 #[test]
 fn test_error_array_multisort_non_array() {
     expect_error(
-        "<?php $a = [1, 2]; array_multisort($a, 5);",
-        "array_multisort(): Argument #2 ($array2) could not be passed by reference",
+        "<?php $a = [1, 2]; array_multisort($a, \"x\");",
+        "array_multisort(): Argument #2 must be an array or a sort flag",
     );
 }
 
-/// Dynamic cells defer layout validation, but known hashes and scalar locals still fail checking.
+/// Dynamic cells defer layout validation, but known hashes still fail checking.
+///
+/// A statically integer local in a variadic position is a sort flag whose value PHP reads at
+/// run time; elephc accepts the call here and the backend refuses the non-constant flag (pinned
+/// in the codegen multisort suite), so only the hash case is a checking error.
 #[test]
 fn test_error_array_multisort_known_non_indexed_storage() {
-    for source in [
+    expect_error(
         "<?php $a = ['k' => 1]; $b = ['j' => 2]; array_multisort($a, $b);",
-        "<?php $a = [1, 2]; $b = 5; array_multisort($a, $b);",
-    ] {
-        expect_error(source, "array_multisort() arguments must be indexed arrays");
-    }
+        "array_multisort() arguments must be indexed arrays",
+    );
 }
 
 /// Verifies that `array_multisort()` refuses an ASSOCIATIVE receiver.
@@ -1153,6 +1157,24 @@ fn test_error_array_multisort_rejects_an_associative_receiver() {
         r#"<?php $h = ["b" => 2, "a" => 1]; $t = ["x" => "B", "y" => "A"]; array_multisort($h, $t);"#,
         "array_multisort() arguments must be indexed arrays",
     );
+}
+
+/// Verifies that every `array_multisort()` spread form is refused at check time.
+///
+/// A dynamic `...$args` reaches the backend as one opaque operand. A literal `...[$a, $b]` is
+/// flattened into direct arguments before the hook runs, but PHP unpacks those elements as
+/// VALUES: reference PHP leaves `$a` and `$b` untouched by `array_multisort(...[$a, $b])`
+/// because the by-reference sort mutates the unpacked copies, while the flattened lowering
+/// would mutate the sources themselves. Both forms are refused loudly until the shared
+/// planner gives unpacked elements PHP's copy semantics.
+#[test]
+fn test_error_array_multisort_refuses_spread_arguments() {
+    for source in [
+        r#"<?php $a = [1, 2]; $args = [$a]; array_multisort(...$args);"#,
+        r#"<?php $a = [1, 2]; $b = [3, 4]; array_multisort(...[$a, $b]);"#,
+    ] {
+        expect_error(source, "array_multisort() with a spread argument");
+    }
 }
 
 /// Verifies that an untyped closure/arrow-function parameter passed as an array builtin's

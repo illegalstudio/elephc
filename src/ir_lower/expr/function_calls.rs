@@ -807,6 +807,14 @@ fn emit_builtin_call_value_with_target(
                 &return_alias,
                 span,
             );
+            // `extract()` writes the current scope by dynamic name and `compact()` reads it by
+            // dynamic name, so the calling frame gets the scope barrier: a materialized dynamic
+            // symbol table (the eval scope) is flushed before the call and reloaded after it,
+            // exactly like an eval barrier, but without pulling in the Magician bridge context.
+            let scope_builtin = php_symbol_key(name.trim_start_matches('\\'));
+            if scope_builtin == "extract" || scope_builtin == "compact" {
+                ctx.apply_scope_write_barrier();
+            }
             return call;
         }
     }
@@ -1023,18 +1031,19 @@ fn throw_strict_exit_type_error_expr(
 /// Returns whether a typed builtin backend consumes one by-reference operand owner.
 ///
 /// `array_multisort()` is unusual among the mutating builtins: its backend separates and
-/// republishes two receivers, and a concrete array read from widened Mixed local storage owns a
-/// detached payload lease. The backend consumes that lease during COW/storeback, including the
-/// explicit duplicate lease retirement when both arguments name the same place. Ordinary
-/// post-call cleanup must therefore leave those two owners to the backend while retaining the
-/// normal cleanup contract for every other builtin operand.
+/// republishes every array receiver, and a concrete array read from widened Mixed local storage
+/// owns a detached payload lease. The backend consumes that lease during COW/storeback, including
+/// the explicit duplicate lease retirement when two arguments name the same place. Because the
+/// call is variadic, the backend consumes the owner of EVERY array receiver operand, at any
+/// position — not just the fixed by-reference parameters — so the multisort case answers true for
+/// every index. Ordinary post-call cleanup must therefore leave those owners to the backend while
+/// retaining the normal cleanup contract for every other builtin operand. Integer sort-flag
+/// operands are non-heap, so including their positions is a no-op. No other typed backend consumes
+/// a by-reference operand owner behind the registry's back, so every other builtin answers false.
 fn builtin_consumes_mutating_ref_operand(
     def: &crate::builtins::registry::BuiltinDef,
-    parameter_index: usize,
+    _parameter_index: usize,
 ) -> bool {
-    if !def.ref_params.get(parameter_index).copied().unwrap_or(false) {
-        return false;
-    }
     matches!(
         def.spec.semantics.lowering,
         crate::builtins::semantics::BuiltinLowering::Runtime(

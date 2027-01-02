@@ -382,6 +382,10 @@ mod mbstring;
 mod io_builtins;
 #[path = "error_tests/array_builtins.rs"]
 mod array_builtins;
+#[path = "error_tests/extract_compact.rs"]
+mod extract_compact;
+#[path = "error_tests/preg_quote.rs"]
+mod preg_quote;
 #[path = "error_tests/nested_write_review.rs"]
 mod nested_write_review;
 #[path = "error_tests/registry_arity.rs"]

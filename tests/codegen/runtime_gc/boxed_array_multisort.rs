@@ -156,7 +156,7 @@ echo implode(",", $primary), ":", implode(",", $secondary), "|";
 echo implode(",", $primaryAlias), ":", implode(",", $secondaryAlias);
 unset($primary, $secondary, $primaryAlias, $secondaryAlias);
 "#;
-    let expected = "array_multisort(): Array sizes are inconsistent|2,1:xx|2,1:xx";
+    let expected = "Array sizes are inconsistent|2,1:xx|2,1:xx";
     let (out, assembly) = compile_and_run_with_heap_debug_and_asm(source);
     assert!(out.success, "stdout={:?}\nstderr={}\n{assembly}", out.stdout, out.stderr);
     assert_eq!(out.stdout, expected, "{}\n{assembly}", out.stderr);

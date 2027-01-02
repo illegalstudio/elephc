@@ -124,6 +124,17 @@ $first = &$words[0];
 $first = "HEY";
 echo $words[0], "\n";            // HEY
 
+// --- Appending a reference into an array (`$arr[] = &$var`) ---
+// The appended element joins the variable's reference set: writing through either
+// side is observed through the other.
+$arguments = [];
+$positions = [3, 1, 2];
+$arguments[] = &$positions;     // appends an alias of $positions
+$positions[0] = 9;              // visible through the appended element
+var_dump($arguments[0][0]);     // int(9)
+$arguments[0][1] = 7;            // visible through the original variable
+var_dump($positions[1]);        // int(7)
+
 // Native and eval reference parameters share a declared Mixed static property.
 class SharedRequestState
 {

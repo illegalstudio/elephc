@@ -1,0 +1,11 @@
+{
+    "name": "elephc-flow-stubs/dom",
+    "description": "elephc AOT shim mirroring the PHP 8.4+ ext-dom Dom\\ namespace classes flow-php references. Not the real extension.",
+    "type": "library",
+    "license": "MIT",
+    "autoload": {
+        "psr-4": {
+            "Dom\\": "src/"
+        }
+    }
+}

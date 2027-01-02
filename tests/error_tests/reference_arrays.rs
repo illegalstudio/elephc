@@ -1,5 +1,5 @@
 //! Purpose:
-//! Checks diagnostics for unsupported by-reference array-literal element shapes.
+//! Checks diagnostics for unsupported by-reference array-literal element and append shapes.
 //!
 //! Called from:
 //! - The `error_tests` integration-test root through Rust's test harness.
@@ -8,6 +8,8 @@
 //! - Lowering materializes a reference element by rebinding a local to the new entry's cell, so
 //!   only variables are accepted today; other lvalues fail before code generation.
 //! - A bare reference after a spread has no compile-time integer key to promote.
+//! - `$array[] = &$value` is supported for aliasable bases; deeper bases and non-lvalue sources
+//!   are rejected with a clear diagnostic.
 
 use super::*;
 
@@ -51,16 +53,33 @@ fn globals_reference_element_is_rejected() {
     );
 }
 
-/// Rejects reference appends until the writer can allocate the new element key and cell.
+/// Rejects reference appends whose base has no aliasable cell, and non-lvalue reference sources.
+///
+/// A plain `$array[] = &$value` is supported: the parser reserves the slot and rebinds the new
+/// element through the element reference writer. Bases rooted deeper (a nested element or a
+/// property's element) have no storage the desugar can alias, so they keep a clear diagnostic.
 #[test]
-fn reference_append_is_rejected() {
+fn reference_append_requires_an_aliasable_base_and_lvalue_source() {
     expect_error(
-        "<?php $array = []; $value = 1; $array[] = &$value;",
-        "Reference append (`$array[] = &$value`) is not supported",
+        "<?php $array = [[1]]; $value = 1; $array[0][0][] = &$value;",
+        "Reference append to a nested array element is not supported",
     );
     expect_error(
-        "<?php $array = [[1]]; $value = 1; $array[0][] = &$value;",
-        "Reference append (`$array[] = &$value`) is not supported",
+        "<?php class Box { public array $items = [[1]]; } $box = new Box(); $value = 1; $box->items[0][] = &$value;",
+        "Reference append to a property array element is not supported",
+    );
+    expect_error(
+        "<?php $array = []; $array[] = &1;",
+        "Reference assignment source must be a variable, array/property element, or a by-reference call",
+    );
+    expect_error(
+        "<?php $array = []; $x = ($array[] = &(1 + 2));",
+        "Reference assignment source must be a variable, array/property element, or a by-reference call",
+    );
+    // `&` after a compound assignment operator stays a parse error, like PHP.
+    expect_error(
+        "<?php $array = []; $array[] += &$value;",
+        "Unexpected token: Ampersand",
     );
 }
 

@@ -135,6 +135,11 @@ mod array_unshift;
 mod array_walk;
 mod array_walk_boxed;
 mod array_walk_recursive;
+mod compact;
+mod extract;
+mod extract_name;
+mod extract_run;
+mod extract_run_x86;
 mod asort;
 mod assoc_diff_intersect;
 mod decref_any;
@@ -374,6 +379,8 @@ pub use array_merge_recursive::{emit_amr_box_value, emit_array_merge_recursive};
 /// Emit recursive array merge helpers (array_merge_recursive + scalar-to-list box helper).
 pub use array_multisort::emit_array_multisort;
 /// Emit array multisort helper (tandem in-place sort of two parallel arrays).
+pub use array_multisort::emit_array_multisort_n;
+/// Emit the variadic array multisort helper (descriptor-driven lockstep sort of N arrays).
 pub use array_new::emit_array_new;
 /// Emit new empty array helper.
 pub use array_pad::emit_array_pad;
@@ -483,6 +490,10 @@ pub use array_union::emit_array_union;
 pub use array_unshift::emit_array_unshift;
 /// Emit array unshift (prepend) helper.
 pub use array_walk::emit_array_walk;
+/// Emit the compact() scope-read runtime helpers.
+pub use compact::emit_compact;
+/// Emit the extract() scope-import runtime helpers.
+pub use extract::emit_extract;
 /// Emit boxed array walk and recursive walk helper.
 pub use array_walk_boxed::emit_array_walk_boxed;
 /// Emit recursive array walk helper.

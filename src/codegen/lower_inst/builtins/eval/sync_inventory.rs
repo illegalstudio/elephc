@@ -15,7 +15,7 @@
 use super::*;
 
 /// Collects PHP-visible locals that the current conservative scope sync can round-trip.
-pub(super) fn eval_sync_locals(ctx: &FunctionContext<'_>) -> Vec<EvalSyncLocal> {
+pub(in crate::codegen::lower_inst::builtins) fn eval_sync_locals(ctx: &FunctionContext<'_>) -> Vec<EvalSyncLocal> {
     eval_sync_function_locals(ctx.function)
         .into_iter()
         .filter(|local| !local_uses_eval_global_sync(ctx, Some(&local.name)))
@@ -247,7 +247,7 @@ pub(super) fn eval_sync_type_supported(ty: &PhpType) -> bool {
 }
 
 /// Flushes visible native locals into the materialized eval scope before executing eval.
-pub(super) fn flush_eval_scope_locals(ctx: &mut FunctionContext<'_>, locals: &[EvalSyncLocal]) -> Result<()> {
+pub(in crate::codegen::lower_inst::builtins) fn flush_eval_scope_locals(ctx: &mut FunctionContext<'_>, locals: &[EvalSyncLocal]) -> Result<()> {
     flush_eval_scope_locals_with_mask(ctx, locals, None)
 }
 

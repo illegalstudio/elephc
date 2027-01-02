@@ -67,6 +67,67 @@ impl Checker {
         self.argument_widens(&expected, &actual)
     }
 
+    /// Whether `actual_name` may be used where `expected_name` is expected once the EXPECTED
+    /// slot's PHPDoc type arguments are erased — which is what php-src enforces, since it
+    /// ignores `@template` annotations entirely: a `Type<mixed>` parameter is natively a
+    /// `Type` parameter that any implementor of `Type` satisfies, and `Definition<int>` and
+    /// `Definition<mixed>` are one native type.
+    ///
+    /// Only the slot side is erased. php-src checks the value's real class against the slot's
+    /// native hint, and the value side keeps its own heritage edges (an instantiation already
+    /// implements or extends its template's marker interface, which is what the erased base
+    /// name resolves to). The slot gives way only when its template is PHPDoc-derived
+    /// (`TypeParam::from_docblock`); native generic syntax keeps every check strict, matching
+    /// the documented "annotations never reject valid PHP" policy in docs/beyond-php/generics.md.
+    ///
+    /// CLASS templates never give way: each instantiation is spliced with its own property
+    /// storage layout (`Box<int>` holds a raw int where `Box<mixed>` holds a boxed cell), so
+    /// erasing a class-typed slot could pair a value with a slot whose layout disagrees and
+    /// read or write the wrong storage silently. php-src has one class with one layout there,
+    /// which monomorphization cannot honor. INTERFACE templates carry no object storage —
+    /// their only runtime interaction is method dispatch — so they are the erasure's whole
+    /// domain, and the runtime agrees with the erased relation through
+    /// `dispatch_interface_ids` (see `emit_interface_dispatch_call`).
+    ///
+    /// This relation is only sound if the runtime agrees with it: a call through an erased
+    /// slot must dispatch the same way php-src would through the native hint. Interface
+    /// dispatch therefore accepts every instantiation id of the slot's template family when
+    /// scanning a receiver's runtime metadata (see `dispatch_interface_ids` in
+    /// `emit_interface_dispatch_call`), so an implementor that registered any instantiation
+    /// of the template satisfies instantiation-typed slots of the same template. Landing this
+    /// without that agreement would accept programs that then miss the dispatch scan and hit
+    /// its defensive null fallback.
+    pub(crate) fn docblock_erased_slot_accepts(
+        &self,
+        expected_name: &str,
+        actual_name: &str,
+    ) -> bool {
+        if expected_name == actual_name || !expected_name.contains('<') {
+            return false;
+        }
+        let Some(TypeExpr::GenericClass { name: base, .. }) = instantiated_type(expected_name)
+        else {
+            return false;
+        };
+        let key = template_key(base.as_str());
+        let docblock_only = self.class_templates.iter().any(|signature| {
+            signature.key == key
+                && !signature.is_class
+                && !signature.type_params.is_empty()
+                && signature
+                    .type_params
+                    .iter()
+                    .all(|param| param.from_docblock)
+        });
+        if !docblock_only {
+            return false;
+        }
+        let base = base.as_str();
+        self.is_subclass_of(actual_name, base)
+            || self.class_implements_interface(actual_name, base)
+            || self.interface_extends_interface(actual_name, base)
+    }
+
     /// Explains a refused widening between two instantiations of one marked template.
     ///
     /// Without this the diagnostic is `expects Box<mixed>, got Box<int>`, which reads as though

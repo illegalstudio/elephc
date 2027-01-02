@@ -160,6 +160,18 @@ pub struct TemplateSignature {
     /// Whether the template is a CLASS (rather than an interface or trait), whose marker
     /// interface must stay invisible to reflection.
     pub is_class: bool,
+    /// Whether the template's NATIVE (non-PHPDoc) property types and method signatures avoid
+    /// mentioning its own type parameters — the storage-safety gate for `instanceof`-narrowing
+    /// a generic class instantiation (bead elephc-b7o0.13, increment 4 GATE 1).
+    ///
+    /// Two instantiations of one template share a single runtime storage layout only when no
+    /// native property type or method signature mentions a type parameter. `ListType<T>` with
+    /// `private Type $element` qualifies (the property is typed by the interface; `T` appears
+    /// only in PHPDoc), so narrowing a receiver to `ListType<mixed>` is storage-safe. `Box<T>`
+    /// with `private T $value` does not: `Box<int>` stores a raw int64 where `Box<string>`
+    /// stores a heap pointer, so narrowing between its instantiations is memory corruption and
+    /// must stay refused.
+    pub t_independent: bool,
 }
 
 /// One static method of a generic class, as the checker needs it to infer at a call.
@@ -195,6 +207,10 @@ impl Templates {
                 constructor_variadic: constructor_variadic_type(&template.declaration),
                 static_methods: static_method_signatures(&template.declaration),
                 is_class: matches!(template.declaration.kind, StmtKind::ClassDecl { .. }),
+                t_independent: native_types_avoid_type_params(
+                    &template.declaration,
+                    &template.type_params,
+                ),
             })
             .collect()
     }
@@ -415,6 +431,127 @@ fn static_method_signatures(declaration: &Stmt) -> Vec<StaticMethodSignature> {
             return_type: method.return_type.clone(),
         })
         .collect()
+}
+
+/// Whether the template's NATIVE (non-PHPDoc) property types and method signatures avoid
+/// letting a type parameter vary their storage representation — the storage-safety gate for
+/// `instanceof`-narrowing a generic class instantiation (bead elephc-b7o0.13, increment 4 GATE 1).
+///
+/// Monomorphization splices one ordinary class per instantiation, and two instantiations share
+/// a single runtime storage layout only when no native property type or method signature lets a
+/// type parameter change the bytes a value occupies. `ListType<T>` with `private Type $element`
+/// qualifies: the property is typed by the interface and `T` appears only in PHPDoc
+/// (`@param Type<T>`, `@return Type<T>`), which php-src ignores and which refines the checker's
+/// type without changing the pointer stored, so every instantiation stores the same bytes and
+/// narrowing a receiver to `ListType<mixed>` is storage-safe. `Box<T>` with `private T $value`
+/// does not qualify: `Box<int>` stores a raw int64 in the property slot where `Box<string>`
+/// stores a heap pointer (and frees it on overwrite), so narrowing between its instantiations is
+/// memory corruption and must stay refused. The predicate is
+/// [`native_type_storage_varies_with_param`], which reads a generic class type's arguments as
+/// storage-erased (an object pointer whatever they bind to) rather than as a mention.
+///
+/// Interface and trait templates are reported as not T-independent only when their own native
+/// signatures let a parameter vary storage; the narrowing this gates is restricted to CLASS
+/// templates anyway, so the flag is simply carried for every template.
+fn native_types_avoid_type_params(declaration: &Stmt, type_params: &[TypeParam]) -> bool {
+    if type_params.is_empty() {
+        return true;
+    }
+    let param_names: std::collections::HashSet<&str> =
+        type_params.iter().map(|param| param.name.as_str()).collect();
+    let (properties, methods) = match &declaration.kind {
+        StmtKind::ClassDecl {
+            properties,
+            methods,
+            ..
+        }
+        | StmtKind::InterfaceDecl {
+            properties,
+            methods,
+            ..
+        }
+        | StmtKind::TraitDecl {
+            properties,
+            methods,
+            ..
+        } => (properties, methods),
+        _ => return true,
+    };
+    // Promoted constructor properties carry their native type on both the property and the
+    // constructor parameter, so reading both positions cannot miss one.
+    if properties
+        .iter()
+        .any(|property| {
+            property
+                .type_expr
+                .as_ref()
+                .is_some_and(|ty| native_type_storage_varies_with_param(ty, &param_names))
+        })
+    {
+        return false;
+    }
+    !methods.iter().any(|method| {
+        method
+            .params
+            .iter()
+            .any(|(_, declared, _, _)| {
+                declared
+                    .as_ref()
+                    .is_some_and(|ty| native_type_storage_varies_with_param(ty, &param_names))
+            })
+            || method
+                .variadic_type
+                .as_ref()
+                .is_some_and(|ty| native_type_storage_varies_with_param(ty, &param_names))
+            || method
+                .return_type
+                .as_ref()
+                .is_some_and(|ty| native_type_storage_varies_with_param(ty, &param_names))
+    })
+}
+
+/// Whether a native type expression's STORAGE REPRESENTATION varies with a type parameter's
+/// binding — the predicate the T-independence gate is built on.
+///
+/// This is deliberately NOT [`TypeExpr::mentions_type_param`]: that answers "does the type name
+/// a parameter at all" (for template adoption), while this answers "does the parameter change
+/// the bytes a value of this type occupies". The two differ on `GenericClass` arguments. A
+/// generic class type `Type<T>` is itself an object — one pointer, whatever `T` binds to (the
+/// same storage proof `argument_widens` relies on: two objects are two pointers) — so its
+/// arguments are erased for the OUTER storage and do not make the enclosing object's layout
+/// vary. That is what lets `ListType<T>`'s `element(): Type` under `@return Type<T>` pass the
+/// gate: the PHPDoc argument refines the checker's type without changing the pointer the method
+/// returns. A parameter in any OTHER position does change the representation — `private T $v`
+/// stores a raw int64 for `T = int` where `T = string` stores a heap pointer (and frees it), and
+/// `?T` / `T|int` / `array<T>` carry the parameter's representation inside the value — so those
+/// positions are read recursively and refuse the narrowing.
+fn native_type_storage_varies_with_param(
+    ty: &TypeExpr,
+    param_names: &std::collections::HashSet<&str>,
+) -> bool {
+    match ty {
+        TypeExpr::Named(name) => param_names.contains(name.as_str()),
+        TypeExpr::Nullable(inner) | TypeExpr::Array(inner) | TypeExpr::Buffer(inner) => {
+            native_type_storage_varies_with_param(inner, param_names)
+        }
+        TypeExpr::AssocArray { key, value } => {
+            native_type_storage_varies_with_param(key, param_names)
+                || native_type_storage_varies_with_param(value, param_names)
+        }
+        TypeExpr::Union(members) | TypeExpr::Intersection(members) => members
+            .iter()
+            .any(|member| native_type_storage_varies_with_param(member, param_names)),
+        // A generic class type is an object pointer whatever its arguments bind to, so the
+        // arguments do not vary the enclosing storage — see the doc comment above.
+        TypeExpr::GenericClass { .. } => false,
+        TypeExpr::CallableSig { params, ret } => {
+            params
+                .iter()
+                .any(|param| native_type_storage_varies_with_param(param, param_names))
+                || native_type_storage_varies_with_param(ret, param_names)
+        }
+        _ => false,
+    }
 }
 
 /// Rewrites every generic class mention to its instantiated name, recording what it asked for.

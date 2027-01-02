@@ -1863,3 +1863,199 @@ echo "end";
     assert_eq!(out.stdout, "[d]in after [d]in after [d]in end", "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A `mixed` thrown value defers to PHP's runtime throw contract instead of a compile
+/// error: php-src compiles `throw <expr>` on any expression and raises `Error: Can only
+/// throw objects` for a non-object or `Error: Cannot throw objects that do not implement
+/// Throwable` for an object without the interface (verified against php-cli 8.5.10).
+/// Covers the flow-php vendor shapes — a `mixed` parameter, a `!== null`-narrowed
+/// variable, an array element, and a throw expression — and asserts the invalid boxes are
+/// released before the Error is raised.
+#[test]
+fn test_mixed_throw_defers_to_runtime_php_diagnostics() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class DeferredPlain {}
+class DeferredException extends Exception {}
+function show(string $label, callable $fn): void {
+    try { $fn(); echo "$label:no-throw\n"; }
+    catch (Throwable $e) { echo $label, ":", get_class($e), ":", $e->getMessage(), "\n"; }
+}
+function throwMixed(mixed $v) { throw $v; }
+function throwNarrowed(mixed $v) { if ($v !== null) { throw $v; } echo "narrowed:null\n"; }
+function throwElement(array $arr) { throw $arr[0]; }
+function throwExpr(mixed $v) { return true ? throw $v : null; }
+foreach (['exc' => new DeferredException('boom'), 'plain' => new DeferredPlain(),
+          'str' => 's', 'int' => 42, 'float' => 1.5, 'true' => true, 'null' => null,
+          'arr' => [1]] as $name => $value) {
+    show("mixed/$name", fn() => throwMixed($value));
+    show("narrowed/$name", fn() => throwNarrowed($value));
+    show("expr/$name", fn() => throwExpr($value));
+}
+show("element/exc", fn() => throwElement([new DeferredException('ae')]));
+show("element/plain", fn() => throwElement([new DeferredPlain()]));
+show("element/str", fn() => throwElement(['x']));
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"mixed/exc:DeferredException:boom
+narrowed/exc:DeferredException:boom
+expr/exc:DeferredException:boom
+mixed/plain:Error:Cannot throw objects that do not implement Throwable
+narrowed/plain:Error:Cannot throw objects that do not implement Throwable
+expr/plain:Error:Cannot throw objects that do not implement Throwable
+mixed/str:Error:Can only throw objects
+narrowed/str:Error:Can only throw objects
+expr/str:Error:Can only throw objects
+mixed/int:Error:Can only throw objects
+narrowed/int:Error:Can only throw objects
+expr/int:Error:Can only throw objects
+mixed/float:Error:Can only throw objects
+narrowed/float:Error:Can only throw objects
+expr/float:Error:Can only throw objects
+mixed/true:Error:Can only throw objects
+narrowed/true:Error:Can only throw objects
+expr/true:Error:Can only throw objects
+mixed/null:Error:Can only throw objects
+narrowed:null
+narrowed/null:no-throw
+expr/null:Error:Can only throw objects
+mixed/arr:Error:Can only throw objects
+narrowed/arr:Error:Can only throw objects
+expr/arr:Error:Can only throw objects
+element/exc:DeferredException:ae
+element/plain:Error:Cannot throw objects that do not implement Throwable
+element/str:Error:Can only throw objects
+"#,
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A boxed union thrown value dispatches on the runtime class like php-src: unions of
+/// Throwable classes throw the actual instance (static-method, instance-method, ternary
+/// and coalesce shapes), a scalar union raises `Can only throw objects` per value, and a
+/// nullable object raises the diagnostic matching its runtime value.
+#[test]
+fn test_boxed_union_throw_dispatches_on_runtime_value() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class UnionA extends Exception {}
+class UnionB extends RuntimeException {}
+class UnionPlain {}
+function show(string $label, callable $fn): void {
+    try { $fn(); echo "$label:no-throw\n"; }
+    catch (Throwable $e) { echo $label, ":", get_class($e), ":", $e->getMessage(), "\n"; }
+}
+function pickStatic(bool $b): UnionA|UnionB { return $b ? new UnionA('sa') : new UnionB('sb'); }
+function throwStatic(bool $b) { throw pickStatic($b); }
+class Picker { public function pick(bool $b): UnionA|UnionB { return $b ? new UnionA('ia') : new UnionB('ib'); } }
+function throwInstance(Picker $p, bool $b) { throw $p->pick($b); }
+function throwTernary(bool $b) { throw $b ? new UnionA('ta') : new UnionB('tb'); }
+function throwCoalesce(?UnionA $e) { return $e ?? throw new UnionB('cb'); }
+function throwScalarUnion(int|string $x) { throw $x; }
+function throwNullableObject(?UnionPlain $x) { throw $x; }
+function throwNullableThrowable(?UnionA $x) { throw $x; }
+show("static/a", fn() => throwStatic(true));
+show("static/b", fn() => throwStatic(false));
+show("instance/a", fn() => throwInstance(new Picker(), true));
+show("instance/b", fn() => throwInstance(new Picker(), false));
+show("ternary/a", fn() => throwTernary(true));
+show("ternary/b", fn() => throwTernary(false));
+show("coalesce/null", fn() => throwCoalesce(null));
+show("coalesce/set", fn() => throwCoalesce(new UnionA('kept')));
+show("scalar/int", fn() => throwScalarUnion(42));
+show("scalar/string", fn() => throwScalarUnion('s'));
+show("nullable/null", fn() => throwNullableObject(null));
+show("nullable/plain", fn() => throwNullableObject(new UnionPlain()));
+show("nullable-throwable/null", fn() => throwNullableThrowable(null));
+show("nullable-throwable/obj", fn() => throwNullableThrowable(new UnionA('na')));
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"static/a:UnionA:sa
+static/b:UnionB:sb
+instance/a:UnionA:ia
+instance/b:UnionB:ib
+ternary/a:UnionA:ta
+ternary/b:UnionB:tb
+coalesce/null:UnionB:cb
+coalesce/set:no-throw
+scalar/int:Error:Can only throw objects
+scalar/string:Error:Can only throw objects
+nullable/null:Error:Can only throw objects
+nullable/plain:Error:Cannot throw objects that do not implement Throwable
+nullable-throwable/null:Error:Can only throw objects
+nullable-throwable/obj:UnionA:na
+"#,
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// A thrown value boxed as a runtime Closure (tag 10) raises php-src's non-Throwable
+/// diagnostic, not the non-object one: php-src sees a Closure object, which is final and
+/// implements nothing. Covers a closure literal, a first-class callable, a
+/// `Closure::fromCallable` result, and closures stored through arrays and properties,
+/// alongside the string/array callables and invokable objects that keep their native
+/// diagnostics (verified against php-cli 8.5.10).
+#[test]
+fn test_mixed_throw_closure_box_raises_non_throwable_diagnostic() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+class ClosurePlain { public function __invoke() { return 1; } }
+class ClosureThrowable extends Exception { public function __invoke() { return 1; } }
+function show(string $label, callable $fn): void {
+    try { $fn(); echo "$label:no-throw\n"; }
+    catch (Throwable $e) { echo $label, ":", get_class($e), ":", $e->getMessage(), "\n"; }
+}
+function throwMixed(mixed $v) { throw $v; }
+function throwCallable(callable $c) { throw $c; }
+// Stored values reach the throw through a `mixed` boundary: an array read of callable-typed
+// elements yields a raw `Callable` descriptor representation that the throw lowering cannot
+// honor (the checker refuses that direct shape), while the `mixed` parameter boxes the value
+// into the tag-dispatched cell this test exercises.
+function throwStored(callable $c) { $arr = [$c]; throwMixed($arr[0]); }
+show("literal", fn() => throwMixed(function () {}));
+show("first-class", fn() => throwMixed(strlen(...)));
+show("from-callable", fn() => throwMixed(Closure::fromCallable('strlen')));
+show("from-callable-invokable", fn() => throwMixed(Closure::fromCallable(new ClosurePlain())));
+show("callable-param-closure", fn() => throwCallable(function () {}));
+show("stored-closure", fn() => throwStored(function () {}));
+show("string", fn() => throwMixed('strlen'));
+show("array-callable", fn() => throwMixed([new ClosurePlain(), '__invoke']));
+show("callable-param-string", fn() => throwCallable('strlen'));
+show("stored-string", fn() => throwStored('strlen'));
+show("invokable-plain", fn() => throwMixed(new ClosurePlain()));
+show("invokable-throwable", fn() => throwMixed(new ClosureThrowable('it')));
+show("callable-param-invokable-throwable", fn() => throwCallable(new ClosureThrowable('ct')));
+"#,
+    );
+    assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        r#"literal:Error:Cannot throw objects that do not implement Throwable
+first-class:Error:Cannot throw objects that do not implement Throwable
+from-callable:Error:Cannot throw objects that do not implement Throwable
+from-callable-invokable:Error:Cannot throw objects that do not implement Throwable
+callable-param-closure:Error:Cannot throw objects that do not implement Throwable
+stored-closure:Error:Cannot throw objects that do not implement Throwable
+string:Error:Can only throw objects
+array-callable:Error:Can only throw objects
+callable-param-string:Error:Can only throw objects
+stored-string:Error:Can only throw objects
+invokable-plain:Error:Cannot throw objects that do not implement Throwable
+invokable-throwable:ClosureThrowable:it
+callable-param-invokable-throwable:ClosureThrowable:ct
+"#,
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

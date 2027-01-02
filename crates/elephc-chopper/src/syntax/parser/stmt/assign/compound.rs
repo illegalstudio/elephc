@@ -193,8 +193,8 @@ fn parse_ref_assign(
 ///
 /// PHP allows aliasing variables, array elements, named object properties, static properties,
 /// and the results of calls that return by reference. Other expressions are rejected until their
-/// storage-specific lowering is available.
-fn is_valid_reference_source(kind: &ExprKind) -> bool {
+/// storage-specific lowering is available. Shared with the array-append reference parser.
+pub(in crate::syntax::parser) fn is_valid_reference_source(kind: &ExprKind) -> bool {
     matches!(
         kind,
         ExprKind::Variable(_)

@@ -61,3 +61,7 @@ mod fixed_issue_leaks;
 mod large_runtime_outputs;
 #[path = "regressions/closure_suppressed_returns.rs"]
 mod closure_suppressed_returns;
+#[path = "regressions/name_resolution_wrappers.rs"]
+mod name_resolution_wrappers;
+#[path = "regressions/variadic_type_resolution.rs"]
+mod variadic_type_resolution;

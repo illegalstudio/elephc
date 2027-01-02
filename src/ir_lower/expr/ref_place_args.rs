@@ -32,6 +32,11 @@
 //!   carry any by-reference parameter and the rewrite is what keeps the place writable at all.
 //! - Place types are resolved statically (no IR is emitted before the decision), so a shape
 //!   this module cannot resolve falls through to the pre-existing lowering unchanged.
+//! - `array_multisort()` is the one builtin whose by-reference receivers can sit in the
+//!   variadic tail (php-src declares `mixed ...$rest` by reference), past the fixed parameters
+//!   the registry's by-reference markers cover; every one of its positions is therefore tested
+//!   for a non-local array place directly, while its integer sort flags and plain-local
+//!   receivers keep the ordinary lowering.
 
 use crate::ir::{Immediate, Op, PhpTypePredicate, RuntimeCallTarget, RuntimeFnId, Terminator, ValueId};
 use crate::ir_lower::context::{LoweredValue, LoweringContext};
@@ -815,6 +820,7 @@ pub(super) fn lower_builtin_ref_place_call(
     }
     let sig = call_signature(ctx, canonical, prefer_extension)?;
     let mb_variables = canonical.eq_ignore_ascii_case("mb_convert_variables");
+    let multisort = canonical.eq_ignore_ascii_case("array_multisort");
     if !sig.ref_params.iter().any(|is_ref| *is_ref) {
         return None;
     }
@@ -856,6 +862,19 @@ pub(super) fn lower_builtin_ref_place_call(
                     _ => return false,
                 };
                 is_candidate_place_shape(place)
+            } else if multisort {
+                // php-src declares `array_multisort(array &$array, mixed ...$rest)` with the
+                // variadic tail by reference too, so every position can carry an array receiver
+                // that must be stabilized and written back. The registry's visible by-reference
+                // markers cover only the fixed first parameter, so `ref_param_binding` excludes
+                // the tail; test every position directly instead. Integer sort flags are not
+                // place shapes and plain locals already write the separated array back through
+                // their frame slot, so only non-local array places are rewritten here.
+                let place = match &arg.kind {
+                    ExprKind::NamedArg { value, .. } => value.as_ref(),
+                    _ => arg,
+                };
+                is_array_place(ctx, place, &PhpType::Mixed)
             } else {
                 ref_param_binding(&sig, *index, arg).is_some_and(|(param_index, place)| {
                     is_array_place(ctx, place, &sig.params[param_index].1)
@@ -871,7 +890,7 @@ pub(super) fn lower_builtin_ref_place_call(
     let mut plans: Vec<RefPlacePlan> = Vec::with_capacity(rewrite_indices.len());
     for index in rewrite_indices {
         let arg = &args[index];
-        let place_arg = if mb_variables {
+        let place_arg = if mb_variables || multisort {
             match &arg.kind {
                 ExprKind::NamedArg { value, .. } => value.as_ref(),
                 _ => arg,

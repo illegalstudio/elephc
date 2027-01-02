@@ -1,0 +1,11 @@
+{
+    "name": "elephc-flow-stubs/brick-math",
+    "description": "elephc AOT shim mirroring brick/math 1.0.0 (flow-php/etl Calculator dependency). Not the real library.",
+    "type": "library",
+    "license": "MIT",
+    "autoload": {
+        "psr-4": {
+            "Brick\\Math\\": "src/"
+        }
+    }
+}

@@ -1,0 +1,11 @@
+{
+    "name": "elephc-flow-stubs/psr-simple-cache",
+    "description": "elephc AOT shim mirroring psr/simple-cache 3.0.0 (PSR-16). Not the real library.",
+    "type": "library",
+    "license": "MIT",
+    "autoload": {
+        "psr-4": {
+            "Psr\\SimpleCache\\": "src/"
+        }
+    }
+}

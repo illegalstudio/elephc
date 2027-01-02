@@ -18,6 +18,13 @@ use crate::parser::ast::{Stmt, StmtKind};
 #[derive(Default)]
 pub struct AutoloadIndex {
     fqn_to_path: HashMap<String, PathBuf>,
+    /// Lowercase-FQN keyed view of `fqn_to_path` for PHP's case-insensitive
+    /// class-name semantics: a reference whose spelling differs from the file
+    /// name's case (e.g. `Dom\HTMlElement` for `HTMLElement.php`) still finds
+    /// the file that declares the class. Built once at construction; on a
+    /// case-fold collision the first file wins, matching `fqn_to_path`'s
+    /// `or_insert` — PHP cannot declare two classes that differ only in case.
+    folded_fqn_to_path: HashMap<String, PathBuf>,
     files_to_include: Vec<PathBuf>,
 }
 
@@ -51,16 +58,34 @@ impl AutoloadIndex {
                 }
             }
         }
+        let folded_fqn_to_path = builder
+            .fqn_to_path
+            .iter()
+            .map(|(fqn, path)| (fqn.to_ascii_lowercase(), path.clone()))
+            .collect();
         AutoloadIndex {
             fqn_to_path: builder.fqn_to_path,
+            folded_fqn_to_path,
             files_to_include: builder.files_to_include,
         }
     }
 
     /// Look up the file path for a given fully-qualified class name.
+    ///
+    /// Exact case-sensitive match first (PSR-4 maps class names to file paths
+    /// case-sensitively). On a miss, fall back to the case-folded index: PHP
+    /// class names are case-insensitive, so a reference spelled differently
+    /// from the declaring file (e.g. `Dom\HTMlElement` when the file is
+    /// `HTMLElement.php`) must still resolve — php-src loads the class once
+    /// and every case-variant reference hits the same declared class.
     pub fn lookup(&self, fqn: &str) -> Option<&Path> {
         let key = fqn.trim_start_matches('\\');
-        self.fqn_to_path.get(key).map(PathBuf::as_path)
+        if let Some(path) = self.fqn_to_path.get(key) {
+            return Some(PathBuf::as_path(path));
+        }
+        self.folded_fqn_to_path
+            .get(&key.to_ascii_lowercase())
+            .map(PathBuf::as_path)
     }
 
     /// True when the index has no PSR-4 mappings and no files entries.

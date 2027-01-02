@@ -20,6 +20,12 @@ const EVAL_STATUS_RUNTIME_FATAL: i64 = 2;
 const EVAL_SCOPE_FLAG_PRESENT: i64 = 1;
 const EVAL_SCOPE_FLAG_DIRTY: i64 = 1 << 2;
 const EVAL_SCOPE_FLAG_OWNED: i64 = 1 << 4;
+/// Marks entries whose name bytes are a heap copy owned by the scope (extract() imports).
+///
+/// The asm setter stores the caller's name pointer verbatim on insert, so scope-writing
+/// builtins with dynamic names pass a heap copy plus this flag; the destructor releases the
+/// copy and the update path preserves the bit because an update keeps the old name pointer.
+const EVAL_SCOPE_FLAG_NAME_OWNED: i64 = 1 << 7;
 
 /// Emits the target-specific eval-scope core helper surface.
 pub(crate) fn emit_eval_scope_runtime(emitter: &mut Emitter) {
@@ -69,10 +75,17 @@ fn emit_aarch64_eval_scope_free(emitter: &mut Emitter) {
     emitter.instruction("ldr x21, [x20]");                                      // save entry->next before freeing the current entry
     emitter.instruction("ldr x9, [x20, #32]");                                  // load the entry ABI flags
     emitter.instruction(&format!("tst x9, #{}", EVAL_SCOPE_FLAG_OWNED));        // check whether the scope owns this Mixed cell
-    emitter.instruction("b.eq __elephc_eval_scope_free_entry");                 // borrowed cells are not released by the scope
+    emitter.instruction("b.eq __elephc_eval_scope_free_name");                 // borrowed cells are not released by the scope
     emitter.instruction("ldr x0, [x20, #24]");                                  // load the owned Mixed cell pointer
-    emitter.instruction("cbz x0, __elephc_eval_scope_free_entry");              // tolerate null owned cells defensively
+    emitter.instruction("cbz x0, __elephc_eval_scope_free_name");               // tolerate null owned cells defensively
     emitter.instruction("bl __rt_decref_mixed");                                // release the scope-owned Mixed cell
+    emitter.label("__elephc_eval_scope_free_name");
+    emitter.instruction("ldr x9, [x20, #32]");                                  // reload the entry ABI flags after the release call
+    emitter.instruction(&format!("tst x9, #{}", EVAL_SCOPE_FLAG_NAME_OWNED));   // check whether the scope owns the name bytes
+    emitter.instruction("b.eq __elephc_eval_scope_free_entry");                 // borrowed static names stay out of the heap free
+    emitter.instruction("ldr x0, [x20, #8]");                                   // load the owned name pointer
+    emitter.instruction("cbz x0, __elephc_eval_scope_free_entry");              // tolerate null owned names defensively
+    emitter.instruction("bl __rt_heap_free");                                   // release the scope-owned name bytes
     emitter.label("__elephc_eval_scope_free_entry");
     emitter.instruction("mov x0, x20");                                         // pass the current entry allocation to the heap free helper
     emitter.instruction("bl __rt_heap_free");                                   // release the entry record itself
@@ -90,6 +103,12 @@ fn emit_aarch64_eval_scope_free(emitter: &mut Emitter) {
 }
 
 /// Emits the ARM64 scope setter.
+///
+/// Every caller transfers exactly one cell lease per call (a fresh box or an incref'd Mixed),
+/// so an update always retires the entry's former owned cell — even when the replacement
+/// pointer equals the old one — mirroring the Rust bridge's `set_from_aot` contract
+/// ("republishing that same address must retire the former scope owner"). Skipping that
+/// release for equal pointers orphans one lease per republish and leaks the cell.
 fn emit_aarch64_eval_scope_set(emitter: &mut Emitter) {
     label_c_global(emitter, "__elephc_eval_scope_set");
     emitter.instruction("cbz x0, __elephc_eval_scope_set_fatal");               // reject null scope handles
@@ -135,14 +154,15 @@ fn emit_aarch64_eval_scope_set(emitter: &mut Emitter) {
     emitter.instruction(&format!("tst x9, #{}", EVAL_SCOPE_FLAG_OWNED));        // check whether the old cell is scope-owned
     emitter.instruction("b.eq __elephc_eval_scope_set_store");                  // borrowed old cells do not need release
     emitter.instruction("ldr x0, [x25, #24]");                                  // load the old Mixed cell pointer
-    emitter.instruction("cmp x0, x22");                                         // compare old and replacement cells
-    emitter.instruction("b.eq __elephc_eval_scope_set_store");                  // retaining the same cell must not decref it
     emitter.instruction("cbz x0, __elephc_eval_scope_set_store");               // tolerate null old cells defensively
     emitter.instruction("bl __rt_decref_mixed");                                // release the overwritten owned Mixed cell
     emitter.label("__elephc_eval_scope_set_store");
     emitter.instruction("str x22, [x25, #24]");                                 // store the replacement Mixed cell
+    emitter.instruction("ldr x10, [x25, #32]");                                 // reload the old entry flags before republishing
+    emitter.instruction(&format!("and x10, x10, #{}", EVAL_SCOPE_FLAG_NAME_OWNED)); // keep the name-ownership bit: the update retained the old name pointer
     emitter.instruction(&format!("mov x9, #{}", EVAL_SCOPE_FLAG_PRESENT | EVAL_SCOPE_FLAG_DIRTY)); // materialize visible and dirty ABI bits
     emitter.instruction("orr x9, x23, x9");                                     // merge caller ownership flags with core visibility flags
+    emitter.instruction("orr x9, x9, x10");                                     // preserve the old name ownership across the update
     emitter.instruction("str x9, [x25, #32]");                                  // publish the updated ABI flags
     emitter.instruction(&format!("mov x0, #{}", EVAL_STATUS_OK));               // report successful scope write
     emitter.instruction("b __elephc_eval_scope_set_done");                      // restore the frame and return
@@ -274,11 +294,20 @@ fn emit_x86_64_eval_scope_free(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [rbp - 24], r11");                       // keep the next entry across release calls
     emitter.instruction("mov r11, QWORD PTR [r10 + 32]");                       // load the entry ABI flags
     emitter.instruction(&format!("test r11, {}", EVAL_SCOPE_FLAG_OWNED));       // check whether the scope owns this Mixed cell
-    emitter.instruction("jz __elephc_eval_scope_free_entry");                   // borrowed cells are not released by the scope
+    emitter.instruction("jz __elephc_eval_scope_free_name");                   // borrowed cells are not released by the scope
     emitter.instruction("mov rax, QWORD PTR [r10 + 24]");                       // load the owned Mixed cell pointer
     emitter.instruction("test rax, rax");                                       // tolerate null owned cells defensively
-    emitter.instruction("jz __elephc_eval_scope_free_entry");                   // skip release when the owned cell is null
+    emitter.instruction("jz __elephc_eval_scope_free_name");                   // skip release when the owned cell is null
     emitter.instruction("call __rt_decref_mixed");                              // release the scope-owned Mixed cell
+    emitter.label("__elephc_eval_scope_free_name");
+    emitter.instruction("mov r10, QWORD PTR [rbp - 16]");                       // reload the current entry after the release call
+    emitter.instruction("mov r11, QWORD PTR [r10 + 32]");                       // reload the entry ABI flags
+    emitter.instruction(&format!("test r11, {}", EVAL_SCOPE_FLAG_NAME_OWNED));  // check whether the scope owns the name bytes
+    emitter.instruction("jz __elephc_eval_scope_free_entry");                   // borrowed static names stay out of the heap free
+    emitter.instruction("mov rax, QWORD PTR [r10 + 8]");                        // load the owned name pointer
+    emitter.instruction("test rax, rax");                                       // tolerate null owned names defensively
+    emitter.instruction("jz __elephc_eval_scope_free_entry");                   // skip release when the owned name is null
+    emitter.instruction("call __rt_heap_free");                                 // release the scope-owned name bytes
     emitter.label("__elephc_eval_scope_free_entry");
     emitter.instruction("mov rax, QWORD PTR [rbp - 16]");                       // pass the current entry allocation to the heap free helper
     emitter.instruction("call __rt_heap_free");                                 // release the entry record itself
@@ -295,6 +324,10 @@ fn emit_x86_64_eval_scope_free(emitter: &mut Emitter) {
 }
 
 /// Emits the x86_64 scope setter.
+///
+/// Shares the ARM64 setter's lease contract: an update always retires the entry's former
+/// owned cell, even when the replacement pointer equals the old one (see
+/// `emit_aarch64_eval_scope_set`).
 fn emit_x86_64_eval_scope_set(emitter: &mut Emitter) {
     label_c_global(emitter, "__elephc_eval_scope_set");
     emitter.instruction("test rdi, rdi");                                       // reject null scope handles
@@ -343,8 +376,6 @@ fn emit_x86_64_eval_scope_set(emitter: &mut Emitter) {
     emitter.instruction(&format!("test r10, {}", EVAL_SCOPE_FLAG_OWNED));       // check whether the old cell is scope-owned
     emitter.instruction("jz __elephc_eval_scope_set_store");                    // borrowed old cells do not need release
     emitter.instruction("mov rax, QWORD PTR [r9 + 24]");                        // load the old Mixed cell pointer
-    emitter.instruction("cmp rax, QWORD PTR [rbp - 32]");                       // compare old and replacement cells
-    emitter.instruction("je __elephc_eval_scope_set_store");                    // retaining the same cell must not decref it
     emitter.instruction("test rax, rax");                                       // tolerate null old cells defensively
     emitter.instruction("jz __elephc_eval_scope_set_store");                    // skip release when the old cell is null
     emitter.instruction("call __rt_decref_mixed");                              // release the overwritten owned Mixed cell
@@ -354,6 +385,9 @@ fn emit_x86_64_eval_scope_set(emitter: &mut Emitter) {
     emitter.instruction("mov QWORD PTR [r9 + 24], r10");                        // store the replacement Mixed cell
     emitter.instruction("mov r10, QWORD PTR [rbp - 40]");                       // reload caller-provided ABI flags
     emitter.instruction(&format!("or r10, {}", EVAL_SCOPE_FLAG_PRESENT | EVAL_SCOPE_FLAG_DIRTY)); // mark the entry visible and dirty
+    emitter.instruction("mov r11, QWORD PTR [r9 + 32]");                         // reload the old entry flags before republishing
+    emitter.instruction(&format!("and r11, {}", EVAL_SCOPE_FLAG_NAME_OWNED));    // keep the name-ownership bit: the update retained the old name pointer
+    emitter.instruction("or r10, r11");                                         // preserve the old name ownership across the update
     emitter.instruction("mov QWORD PTR [r9 + 32], r10");                        // publish the updated ABI flags
     emitter.instruction(&format!("mov eax, {}", EVAL_STATUS_OK));               // report successful scope write
     emitter.instruction("jmp __elephc_eval_scope_set_done");                    // restore the frame and return

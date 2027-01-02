@@ -134,6 +134,54 @@ impl Checker {
         false
     }
 
+    /// Returns the class/interface name a method call dispatches on when the receiver's static
+    /// type may be a PHPDoc generic instantiation (`Type<mixed>`).
+    ///
+    /// php-src ignores `@template` annotations, so a method call on a receiver typed by a
+    /// PHPDoc-derived INTERFACE instantiation dispatches on the erased base interface — the
+    /// native hint — exactly as `docblock_erased_slot_accepts` erases the slot side of the same
+    /// relation. Without this, `$type->describe()` on a `Type<TKey>` parameter resolved to the
+    /// phantom `Int` fallback: the instantiated name `Type<mixed>` is registered in neither the
+    /// interface nor the class table, so the lookup missed and the call fell through to
+    /// `Ok(PhpType::Int)`.
+    ///
+    /// Class instantiations keep per-instantiation storage layouts, so a class-typed receiver is
+    /// NEVER erased here: it resolves under its own instantiated name, which monomorphization
+    /// registers, and a native (non-PHPDoc) template keeps every check strict. The receiver name
+    /// is returned unchanged unless the full instantiation name is unregistered and its base is
+    /// a docblock-only interface template that is itself registered.
+    fn method_dispatch_receiver_name<'a>(
+        &self,
+        receiver_name: &'a str,
+    ) -> std::borrow::Cow<'a, str> {
+        if !receiver_name.contains('<')
+            || self.classes.contains_key(receiver_name)
+            || self.interfaces.contains_key(receiver_name)
+        {
+            return std::borrow::Cow::Borrowed(receiver_name);
+        }
+        let Some(TypeExpr::GenericClass { name: base, .. }) =
+            crate::generics::instantiated_type(receiver_name)
+        else {
+            return std::borrow::Cow::Borrowed(receiver_name);
+        };
+        let key = crate::generics::classes::template_key(base.as_str());
+        let docblock_interface = self.class_templates.iter().any(|signature| {
+            signature.key == key
+                && !signature.is_class
+                && !signature.type_params.is_empty()
+                && signature
+                    .type_params
+                    .iter()
+                    .all(|param| param.from_docblock)
+        });
+        if docblock_interface && self.interfaces.contains_key(base.as_str()) {
+            std::borrow::Cow::Owned(base.as_str().to_string())
+        } else {
+            std::borrow::Cow::Borrowed(receiver_name)
+        }
+    }
+
     /// Infers the type of a method call expression (`$obj->method(...)`).
     ///
     /// Dispatches to `infer_method_call_on_class_type` for concrete `Object`
@@ -185,9 +233,14 @@ impl Checker {
                     self.infer_method_call_on_class_type(class_name, method, args, expr, env)?;
                     return Ok(stream_type);
                 }
-                if self.interfaces.contains_key(class_name) {
+                // A receiver typed by a PHPDoc generic interface instantiation (`Type<mixed>`)
+                // dispatches on the erased base interface, as php-src ignores @template
+                // annotations; a class-typed or native-template receiver keeps its own name.
+                let dispatch_name = self.method_dispatch_receiver_name(class_name);
+                let dispatch_name = dispatch_name.as_ref();
+                if self.interfaces.contains_key(dispatch_name) {
                     return self
-                        .infer_method_call_on_interface_type(class_name, method, args, expr, env);
+                        .infer_method_call_on_interface_type(dispatch_name, method, args, expr, env);
                 }
                 // A direct call on one concrete class may name a missing method: PHP raises
                 // `Error: Call to undefined method ...` only when that call executes. The
@@ -197,7 +250,7 @@ impl Checker {
                 let previous = self.allow_undefined_method_calls;
                 self.allow_undefined_method_calls = true;
                 let result =
-                    self.infer_method_call_on_class_type(class_name, method, args, expr, env);
+                    self.infer_method_call_on_class_type(dispatch_name, method, args, expr, env);
                 self.allow_undefined_method_calls = previous;
                 let return_ty = result?;
                 if let Some(iterator_ty) =
@@ -434,9 +487,72 @@ impl Checker {
         self.require_valid_unresolved_call_argument_order(args, "Nullsafe method call")?;
         let obj_ty = self.infer_type(object, env)?;
         self.record_member_receiver_type(expr.span, &obj_ty);
-        let Some((class_name, nullable)) =
-            self.nullsafe_object_receiver(&obj_ty, expr, "method call")?
-        else {
+        // Receivers the object-or-null proof already accepts (a plain object, a single
+        // nullable object class) keep their exact per-class inference below; the boxed
+        // fallback only fires for receivers that proof refuses.
+        let precise = self.nullsafe_object_receiver(&obj_ty, expr, "method call");
+        if precise.is_err() {
+            // A receiver whose codegen representation is a boxed `Mixed` cell is a runtime
+            // dynamic dispatch, not a compile-time error. php-src compiles `$value?->method()`
+            // on any expression: a null receiver short-circuits to null, an object dispatches
+            // on its runtime class, and a non-object, non-null value raises `Error: Call to a
+            // member function <m>() on <type>` (verified against php-cli 8.5.10). The nullsafe
+            // chain lowering already emits the runtime null check for a boxed receiver
+            // (`guard_nullsafe_chain_receiver` in `ir_lower/expr/nullsafe_chain.rs`), and the
+            // call itself lowers through the same runtime class-id dispatch a plain `->` call
+            // on `mixed` uses (`lower_mixed_method_call`), which answers php-src's exact
+            // diagnostics. Refusing these receivers only rejects programs PHP runs fine; the
+            // result is nullable because the null receiver short-circuits to null. Raw
+            // `Callable`/`DeclaredCallable` descriptor representations stay refused: they are
+            // not boxed cells the tag dispatch can read. This also keeps chained nullsafe hops
+            // working, since a previous hop's result (e.g. `string|null`) boxes to `Mixed`.
+            let raw_descriptor = matches!(obj_ty, PhpType::Callable | PhpType::DeclaredCallable);
+            if !raw_descriptor && obj_ty.codegen_repr() == PhpType::Mixed {
+                // A union of two or more object classes (with optional null) dispatches per
+                // member class, mirroring the plain `->` path: the method must exist on every
+                // object member and the result is the union of each member's return type.
+                if let PhpType::Union(members) = &obj_ty {
+                    let object_classes = self.union_object_classes(&obj_ty);
+                    let only_objects_or_null = members
+                        .iter()
+                        .all(|member| matches!(member, PhpType::Object(_) | PhpType::Void | PhpType::Never));
+                    if object_classes.len() >= 2 && only_objects_or_null {
+                        let nullable = members.iter().any(|member| matches!(member, PhpType::Void));
+                        let mut return_types = Vec::with_capacity(object_classes.len());
+                        for class_name in &object_classes {
+                            let return_ty = if self.interfaces.contains_key(class_name) {
+                                self.infer_method_call_on_interface_type(class_name, method, args, expr, env)?
+                            } else {
+                                self.infer_method_call_on_class_type(class_name, method, args, expr, env)?
+                            };
+                            return_types.push(return_ty);
+                        }
+                        let merged = self.normalize_union_type(return_types);
+                        return Ok(if nullable {
+                            self.normalize_union_type(vec![merged, PhpType::Void])
+                        } else {
+                            merged
+                        });
+                    }
+                }
+                // Bare `mixed` and boxed scalar unions dispatch over every candidate class
+                // that declares the method.
+                self.reject_unsupported_reflection_attribute_filter_flags(
+                    None,
+                    &php_symbol_key(method),
+                    args,
+                    expr.span,
+                )?;
+                // The callee is picked from the runtime class id over every candidate that
+                // declares the method, so no single parameter list governs the arguments.
+                self.record_unresolved_callee_argument_aliases(args);
+                let return_ty = self
+                    .mixed_receiver_method_return_type(method, args.len())
+                    .unwrap_or(PhpType::Mixed);
+                return Ok(self.normalize_union_type(vec![return_ty, PhpType::Void]));
+            }
+        }
+        let Some((class_name, nullable)) = precise? else {
             return Ok(PhpType::Void);
         };
         if class_name.trim_start_matches('\\').eq_ignore_ascii_case("FFI\\CData")
@@ -491,6 +607,12 @@ impl Checker {
     ) -> Result<PhpType, CompileError> {
         self.require_valid_unresolved_call_argument_order(args, "Dynamic method call")?;
         let obj_ty = self.infer_type(object, env)?;
+        // The dynamic form keeps the object-or-null receiver proof: unlike the named
+        // call, a runtime method name on a boxed receiver lowers through the dynamic
+        // dispatch, whose unresolved-target path does not reproduce php-src's
+        // `Call to undefined method` diagnostic (verified by probe: it faults with
+        // "callable array did not resolve to an invokable target"), so relaxing it
+        // would trade a compile error for a runtime miscompile.
         let Some((_class_name, _nullable)) =
             self.nullsafe_object_receiver(&obj_ty, expr, "method call")?
         else {
@@ -504,6 +626,69 @@ impl Checker {
             self.infer_type(arg, env)?;
         }
         Ok(PhpType::Mixed)
+    }
+
+    /// Returns a method signature from a registered instantiation of a PHPDoc-only generic
+    /// interface template family, for when the bare template name is an empty shell.
+    ///
+    /// php-src ignores `@template` annotations, so the bare template interface carries no
+    /// methods of its own — they live on the spliced instantiations (`Type<string>`), each
+    /// holding the same erased native signature. A method call on a receiver typed by the bare
+    /// template name, or by an unregistered instantiation of it, therefore reads its signature
+    /// from any registered family member. This pairs with `method_dispatch_receiver_name`,
+    /// which erases the receiver to the base name; without it the erased lookup missed the empty
+    /// shell and reported `Undefined method` (or fell through to the phantom `Int`).
+    ///
+    /// Gated on the template being PHPDoc-only and an interface: class instantiations keep
+    /// per-instantiation storage layouts, and native (non-PHPDoc) templates keep every check
+    /// strict, so neither is erased here. Returns `None` when the name is not such a template or
+    /// no registered family member declares the method, leaving the caller's `Undefined method`
+    /// diagnostic intact. Family members are tried in sorted order so the choice is deterministic;
+    /// every member holds the same erased signature, so the choice does not change the result.
+    fn docblock_interface_family_method_sig(
+        &self,
+        interface_name: &str,
+        method_key: &str,
+    ) -> Option<FunctionSig> {
+        let key = crate::generics::classes::template_key(interface_name);
+        let docblock_interface = self.class_templates.iter().any(|signature| {
+            signature.key == key
+                && !signature.is_class
+                && !signature.type_params.is_empty()
+                && signature
+                    .type_params
+                    .iter()
+                    .all(|param| param.from_docblock)
+        });
+        if !docblock_interface {
+            return None;
+        }
+        let mut family: Vec<&String> = self
+            .interfaces
+            .keys()
+            .filter(|name| {
+                if name.as_str() == interface_name {
+                    return false;
+                }
+                let Some(TypeExpr::GenericClass { name: base, .. }) =
+                    crate::generics::instantiated_type(name.as_str())
+                else {
+                    return false;
+                };
+                crate::generics::classes::template_key(base.as_str()) == key
+            })
+            .collect();
+        family.sort();
+        for name in family {
+            if let Some(sig) = self
+                .interfaces
+                .get(name)
+                .and_then(|info| info.methods.get(method_key))
+            {
+                return Some(sig.clone());
+            }
+        }
+        None
     }
 
     /// Infers the type of a method call on an interface type.
@@ -525,6 +710,9 @@ impl Checker {
             .get(interface_name)
             .and_then(|interface_info| interface_info.methods.get(&method_key))
             .cloned()
+            // A PHPDoc-only generic interface template is an empty shell under its bare name;
+            // its erased native method signatures live on the spliced family instantiations.
+            .or_else(|| self.docblock_interface_family_method_sig(interface_name, &method_key))
             .ok_or_else(|| {
                 CompileError::new(
                     expr.span,
@@ -1018,6 +1206,26 @@ impl Checker {
                 return Ok(late_static_return_type
                     .clone()
                     .unwrap_or_else(|| sig.return_type.clone()));
+            }
+        }
+        // Bead elephc-b7o0.13 increment 6 — instantiation visibility for method-call
+        // receivers, and the deferral that makes it safe. Reaching this tail with the receiver's
+        // class absent from the table means no round has spliced the instantiation
+        // the receiver's type names — typically a function or method RETURN type
+        // (`InstanceOfType<mixed>` from `type_instance_of(): InstanceOfType`, `Types<mixed|mixed>`
+        // from `@return Types<TLeft|TRight>`). Falling through to the `Int` fallback fabricates
+        // a phantom `int` that downstream relations then report — or silently accept where
+        // `int` happens to fit, a miscompile vector. So ask for the instantiation now (the same
+        // channel a `new` site uses), and when the receiver is one this round asked to splice,
+        // DEFER the call: `Mixed` keeps the rest of this round meaningful, and the next round
+        // sees an ordinary class and types the call — and its argument relations, storage-safety
+        // refusals included — properly, the same contract
+        // [`Checker::awaits_generic_instantiation`] documents for property reads. A name that is
+        // neither registered nor awaited keeps the historical fallback.
+        if !self.classes.contains_key(class_name) {
+            self.request_receiver_instantiation(class_name, expr.span);
+            if self.awaits_generic_instantiation(class_name) {
+                return Ok(PhpType::Mixed);
             }
         }
         Ok(PhpType::Int)

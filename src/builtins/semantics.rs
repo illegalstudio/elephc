@@ -1078,7 +1078,9 @@ impl BuiltinSemantics {
     pub const fn preserves_array_reference(self, index: usize) -> bool {
         match self.lowering {
             BuiltinLowering::Runtime(RuntimeCallTarget::Function(target)) => match target {
-                RuntimeFnId::ArrayMultisort => index < 2,
+                // array_multisort() is variadic: every array argument, at any position, is
+                // sorted in place and stays an array, so every index preserves its reference.
+                RuntimeFnId::ArrayMultisort => true,
                 RuntimeFnId::ArrayPop | RuntimeFnId::ArrayPush | RuntimeFnId::ArrayShift
                 | RuntimeFnId::ArraySplice | RuntimeFnId::ArrayUnshift | RuntimeFnId::ArrayPtrSeek
                 | RuntimeFnId::Arsort | RuntimeFnId::Asort | RuntimeFnId::Krsort

@@ -199,7 +199,7 @@ fn emit_branch_to_eval_scope_label(ctx: &mut FunctionContext<'_>, label: &str) {
 }
 
 /// Ensures a persistent eval scope exists and stores its handle in the scratch frame.
-pub(super) fn ensure_eval_scope(ctx: &mut FunctionContext<'_>) -> Result<()> {
+pub(in crate::codegen::lower_inst::builtins) fn ensure_eval_scope(ctx: &mut FunctionContext<'_>) -> Result<()> {
     let slot = eval_scope_slot(ctx)?;
     let offset = ctx.local_offset(slot)?;
     let ready = ctx.next_label("eval_scope_ready");
@@ -266,7 +266,7 @@ pub(super) fn eval_global_scope_slot(ctx: &FunctionContext<'_>) -> Result<LocalS
 }
 
 /// Loads the current eval scope handle into the selected integer argument register.
-pub(super) fn load_eval_scope_to_arg(ctx: &mut FunctionContext<'_>, arg_index: usize) {
+pub(in crate::codegen::lower_inst::builtins) fn load_eval_scope_to_arg(ctx: &mut FunctionContext<'_>, arg_index: usize) {
     let arg_reg = abi::int_arg_reg_name(ctx.emitter.target, arg_index);
     abi::emit_load_temporary_stack_slot(ctx.emitter, arg_reg, EVAL_SCOPE_HANDLE_OFFSET);
 }

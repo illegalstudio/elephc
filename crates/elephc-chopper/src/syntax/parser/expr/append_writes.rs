@@ -9,6 +9,7 @@
 //! - Empty dimensions never become null or guessed numeric indices in the AST.
 //! - Receiver/key effects precede RHS effects, while appends occur after RHS evaluation.
 
+use crate::syntax::parser::stmt::is_valid_reference_source;
 use crate::syntax::parser::validation_only;
 use crate::syntax::errors::CompileError;
 use crate::syntax::lexer::{SpannedToken, Token};
@@ -76,8 +77,15 @@ pub(super) fn parse_append_write(
                 return Ok(Expr::new(ExprKind::Null, operator_span));
             }
             Some(token) => {
-                if let Some((_, _, right_bp)) = assignment_bp(token) {
+                if let Some((operator, _, right_bp)) = assignment_bp(token) {
                     *pos += 1;
+                    // `$a[] = &$v`: consume the reference marker so the validator can still
+                    // parse the source expression that follows it.
+                    if matches!(operator, AssignmentOperator::Assign)
+                        && matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Ampersand))
+                    {
+                        *pos += 1;
+                    }
                     let _ = parse_expr_bp(tokens, pos, right_bp)?;
                 }
                 return Ok(placeholder());
@@ -88,6 +96,7 @@ pub(super) fn parse_append_write(
     let property_suffix = matches!(
         tokens.get(*pos).map(|(token, _)| token), Some(Token::Arrow),
     );
+    let mut ref_source: Option<Expr> = None;
     let (update, rhs) = if property_suffix {
         (AppendUpdate::Assign, Expr::new(ExprKind::Null, span))
     } else if prefix_increment {
@@ -112,7 +121,24 @@ pub(super) fn parse_append_write(
                 }
             };
             *pos += 1;
-            (update, parse_expr_bp(tokens, pos, right_bp)?)
+            // `$base[] = &$source` appends a reference instead of a value: parse the source
+            // lvalue after the marker instead of a value expression.
+            if matches!(update, AppendUpdate::Assign)
+                && matches!(tokens.get(*pos).map(|(token, _)| token), Some(Token::Ampersand))
+            {
+                *pos += 1;
+                let source = parse_expr_bp(tokens, pos, right_bp)?;
+                if !is_valid_reference_source(&source.kind) {
+                    return Err(CompileError::new(
+                        source.span,
+                        "Reference assignment source must be a variable, array/property element, or a by-reference call",
+                    ));
+                }
+                ref_source = Some(source);
+                (update, Expr::new(ExprKind::Null, span))
+            } else {
+                (update, parse_expr_bp(tokens, pos, right_bp)?)
+            }
         }
         None => return Err(CompileError::new(span, "Cannot use [] for reading")),
     } };
@@ -124,7 +150,7 @@ pub(super) fn parse_append_write(
         return Ok(Expr::new(ExprKind::Null, span));
     }
     let mut stabilizer = AssignmentExpressionLowerer::new(span);
-    let base = stabilizer.stabilize_non_local_target(base, &rhs);
+    let base = stabilizer.stabilize_non_local_target(base, ref_source.as_ref().unwrap_or(&rhs));
     for index in dimensions.iter_mut().flatten() {
         let literal = matches!(index.kind, ExprKind::IntLiteral(_) | ExprKind::FloatLiteral(_)
             | ExprKind::BoolLiteral(_) | ExprKind::StringLiteral(_) | ExprKind::Null)
@@ -137,6 +163,25 @@ pub(super) fn parse_append_write(
     let marker = property_suffix.then(|| Expr::new(ExprKind::Variable(
         crate::syntax::names::generated_local_name(&format!("__elephc_append_property_null_{}_{}", span.line, span.col)),
     ), span));
+    if let Some(source) = ref_source {
+        // `$base[] [&dims...] = &$source`: reserve the appended slot and rebind that element to
+        // the source's reference cell; the expression result reads the shared value afterwards.
+        let mut prelude = stabilizer.finish();
+        let (stmts, source_name) = lower_ref_append(base, &dimensions, source, span)?;
+        prelude.extend(stmts);
+        let result_name = crate::syntax::names::generated_local_name(&format!(
+            "__elephc_ref_append_result_{}_{}", span.line, span.col,
+        ));
+        prelude.push(Stmt::new(StmtKind::Assign {
+            name: result_name.clone(),
+            value: Expr::new(ExprKind::Variable(source_name), span),
+        }, span));
+        let result = Expr::new(ExprKind::Variable(result_name), span);
+        return Ok(Expr::new(ExprKind::Assignment {
+            target: Box::new(result.clone()), value: Box::new(result), result_target: None,
+            prelude, conditional_value_temp: None,
+        }, span));
+    }
     let rhs = if property_suffix { rhs } else { stabilizer.bind_result_value(rhs) };
     let mut prelude = stabilizer.finish();
     if let Some(Expr { kind: ExprKind::Variable(name), .. }) = &marker {
@@ -163,6 +208,142 @@ pub(super) fn parse_append_write(
         target: Box::new(result.clone()), value: Box::new(result), result_target: None,
         prelude: lowerer.prelude, conditional_value_temp: None,
     }, span))
+}
+
+/// Mints one unique compiler local for a reference-append desugar step.
+///
+/// The stem plus the source span plus a per-call counter keeps every generated name distinct,
+/// including several dimension aliases built for one append.
+fn ref_append_temp(stem: &str, span: Span, counter: &mut usize) -> String {
+    let name = crate::syntax::names::generated_local_name(&format!(
+        "{stem}_{}_{}_{counter}", span.line, span.col,
+    ));
+    *counter += 1;
+    name
+}
+
+/// Lowers `$base[] [&dims...] = &$source` into existing statement shapes.
+///
+/// Returns the statements plus the local that ends up sharing the source's reference cell. PHP
+/// appends a fresh element and joins it to the source's reference set, so the desugar reserves
+/// the slot with an ordinary null append (autovivification, copy-on-write and store-back all
+/// included), captures the new key with `array_key_last`, and rewrites the element through the
+/// existing `$element = &$source` writer (`ArrayAssign` with a `Reference` value), which rebinds
+/// the entry to the source local's managed cell. A non-variable base or source is first aliased
+/// into a generated local, because both writers only rebind plain local/element storage.
+pub(in crate::syntax::parser) fn lower_ref_append(
+    base: Expr,
+    dimensions: &[Option<Expr>],
+    source: Expr,
+    span: Span,
+) -> Result<(Vec<Stmt>, String), CompileError> {
+    let mut counter = 0usize;
+    let mut stmts = Vec::new();
+    let array = match &base.kind {
+        ExprKind::Variable(name) => name.clone(),
+        ExprKind::PropertyAccess { object, property } => {
+            // Freeze a side-effecting receiver once, exactly like the property reference
+            // writer does, so the alias cannot point into a released temporary object.
+            let object = if crate::syntax::parser::stmt::reference_target_object_is_stable(object) {
+                object.clone()
+            } else {
+                let temp = ref_append_temp("__elephc_ref_append_receiver", span, &mut counter);
+                stmts.push(Stmt::new(StmtKind::Assign {
+                    name: temp.clone(), value: (**object).clone(),
+                }, object.span));
+                Box::new(Expr::new(ExprKind::Variable(temp), object.span))
+            };
+            let name = ref_append_temp("__elephc_ref_append_base", span, &mut counter);
+            let source = Expr::new(ExprKind::PropertyAccess {
+                object, property: property.clone(),
+            }, span);
+            stmts.push(Stmt::new(StmtKind::RefAssign { target: name.clone(), source }, span));
+            name
+        }
+        ExprKind::StaticPropertyAccess { .. } => {
+            let name = ref_append_temp("__elephc_ref_append_base", span, &mut counter);
+            stmts.push(Stmt::new(StmtKind::RefAssign { target: name.clone(), source: base }, span));
+            name
+        }
+        ExprKind::ArrayAccess { array: inner, .. }
+            if matches!(&inner.kind, ExprKind::Variable(_)) =>
+        {
+            let name = ref_append_temp("__elephc_ref_append_base", span, &mut counter);
+            stmts.push(Stmt::new(StmtKind::RefAssign { target: name.clone(), source: base }, span));
+            name
+        }
+        ExprKind::ArrayAccess { .. } => {
+            // A nested or property-rooted element has no aliasable local cell: the element
+            // reference writer rejects the same shapes, so report them here too.
+            let mut root = &base;
+            while let ExprKind::ArrayAccess { array, .. } = &root.kind { root = array; }
+            let message = match &root.kind {
+                ExprKind::PropertyAccess { .. }
+                | ExprKind::DynamicPropertyAccess { .. }
+                | ExprKind::StaticPropertyAccess { .. } =>
+                {
+                    "Reference append to a property array element is not supported"
+                }
+                _ => "Reference append to a nested array element is not supported",
+            };
+            return Err(CompileError::new(base.span, message));
+        }
+        ExprKind::DynamicPropertyAccess { .. } => {
+            return Err(CompileError::new(
+                base.span,
+                "Reference append to a dynamic property array is not supported; use a declared property",
+            ));
+        }
+        _ => return Err(CompileError::new(base.span, "Invalid assignment target")),
+    };
+    // Reserve the appended slot with a plain null append.
+    stmts.push(Stmt::new(StmtKind::ArrayPush {
+        array: array.clone(),
+        value: Expr::new(ExprKind::Null, span),
+    }, span));
+    // Capture the appended element's integer key.
+    let key_name = ref_append_temp("__elephc_ref_append_key", span, &mut counter);
+    let container_read = Expr::new(ExprKind::Variable(array.clone()), span);
+    let last_key = append_helper_call("array_key_last", vec![container_read]);
+    stmts.push(Stmt::new(StmtKind::Assign {
+        name: key_name.clone(),
+        value: append_helper_call("intval", vec![last_key]),
+    }, span));
+    // Normalize the reference source to a local so the element writer can rebind to its cell.
+    let source_name = match source.kind {
+        ExprKind::Variable(name) => name,
+        _ => {
+            let name = ref_append_temp("__elephc_ref_append_source", span, &mut counter);
+            stmts.push(Stmt::new(StmtKind::RefAssign { target: name.clone(), source }, span));
+            name
+        }
+    };
+    // Walk the remaining dimensions through alias locals, then bind the leaf element to the
+    // source's cell: `$container[$index] = &$source_name`.
+    let mut chain = vec![Expr::new(ExprKind::Variable(key_name), span)];
+    chain.extend(dimensions.iter().flatten().cloned());
+    let mut container = array;
+    let mut index = chain[0].clone();
+    for step in &chain[1..] {
+        let alias = ref_append_temp("__elephc_ref_append_cell", span, &mut counter);
+        stmts.push(Stmt::new(StmtKind::RefAssign {
+            target: alias.clone(),
+            source: Expr::new(ExprKind::ArrayAccess {
+                array: Box::new(Expr::new(ExprKind::Variable(container.clone()), span)),
+                index: Box::new(index.clone()),
+            }, span),
+        }, span));
+        container = alias;
+        index = step.clone();
+    }
+    stmts.push(Stmt::new(StmtKind::ArrayAssign {
+        array: container,
+        index,
+        value: Expr::new(ExprKind::Reference(Box::new(Expr::new(
+            ExprKind::Variable(source_name.clone()), span,
+        ))), span),
+    }, span));
+    Ok((stmts, source_name))
 }
 
 /// The operation that writes a newly appended element, never an existing array value.

@@ -106,6 +106,20 @@ impl PhpType {
                 if **key == Self::Mixed && **value == Self::Mixed)))
     }
 
+    /// Returns whether this type is a valid `yield from` array source: a concrete indexed or
+    /// associative array, or the bare `array` contract (`php_array()`).
+    ///
+    /// The bare `array` typehint is represented as `php_array()`, a `Union` of `Array(Mixed)`
+    /// and `AssocArray{Mixed, Mixed}` whose `codegen_repr()` collapses to `Mixed`. A dispatch that
+    /// matched only on `codegen_repr()` would therefore misroute a bare-`array` operand away from
+    /// the array iterator loop. The type checker and the EIR lowering share this single predicate
+    /// so a `yield from` operand the checker accepts as an array is always desugared to the array
+    /// iterator loop, never to `Op::GeneratorYieldFrom` (whose `__rt_gen_delegate` reads
+    /// generator/fiber offsets with no runtime type check and would miscompile an array).
+    pub(crate) fn is_yield_from_array_source(&self) -> bool {
+        matches!(self, Self::Array(_) | Self::AssocArray { .. }) || self.is_php_array()
+    }
+
     /// Returns whether an array slot can safely hold a managed live reference for `array_push`.
     pub(crate) fn supports_live_array_push_place(&self) -> bool {
         self.is_php_array() || self.codegen_repr() == Self::Mixed

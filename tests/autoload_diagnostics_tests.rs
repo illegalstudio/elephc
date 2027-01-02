@@ -207,3 +207,156 @@ fn autoloaded_files_with_retypes_at_the_same_position_compile() {
     assert!(!stderr.contains("Cannot re-bind"), "unexpected re-bind error:\n{stderr}");
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// Builds `<dir>/main.php` to a native binary and runs it, returning the process output.
+fn build_and_run(dir: &Path) -> Output {
+    let build = Command::new(elephc_bin()).arg("build")
+        .env("XDG_CACHE_HOME", dir.join("cache-root"))
+        .env("ELEPHC_RUNTIME_CACHE_DIR", crate::shared_runtime_cache_dir())
+        .current_dir(dir)
+        .arg(dir.join("main.php"))
+        .arg("--output")
+        .arg(dir.join("main.bin"))
+        .output()
+        .expect("failed to spawn elephc");
+    assert!(
+        build.status.success(),
+        "build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    Command::new(dir.join("main.bin"))
+        .output()
+        .expect("failed to run compiled binary")
+}
+
+/// Composer autoload for a vendor package providing classes in the `Dom\` namespace — the
+/// namespace where elephc ships the builtin `Dom\XMLDocument`.
+const DOM_STUB_COMPOSER: &str = r#"{"name":"acme/dom-stubs","autoload":{"psr-4":{"Dom\\\\":"src/"}}}"#;
+
+/// A user PSR-4 package providing `Dom\HTMLElement` — a class in a namespace where elephc has
+/// the builtin `Dom\XMLDocument` — compiles and runs. The builtin-namespace gate must not
+/// shadow unknown siblings: only names that ARE builtin resolve to the builtin.
+#[test]
+fn psr4_fallthrough_provides_class_in_partially_builtin_namespace() {
+    let dir = project(
+        "elephc_psr4_dom_fallthrough",
+        &[
+            ("composer.json", r#"{"autoload":{"psr-4":{"App\\\\":"src/"}}}"#),
+            ("vendor/acme/dom-stubs/composer.json", DOM_STUB_COMPOSER),
+            (
+                "vendor/acme/dom-stubs/src/HTMLElement.php",
+                "<?php\nnamespace Dom;\nclass HTMLElement {\n    public function tagName(): string { return 'div'; }\n}\n",
+            ),
+            (
+                "main.php",
+                "<?php\nfunction describe(\\Dom\\HTMLElement $el): string {\n    return $el->tagName();\n}\necho describe(new \\Dom\\HTMLElement()), \"\\n\";\n",
+            ),
+        ],
+    );
+    let output = build_and_run(&dir);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(stdout, "div\n", "unexpected stdout");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// PHP class names are case-insensitive: a reference spelled `Dom\HTMlElement` (the typo
+/// spelling flow-php/flow uses in DOMElementAttributesCount.php) must resolve to the user
+/// PSR-4 class declared as `Dom\HTMLElement`. Before the fallthrough fix this failed with
+/// `Unknown type: Dom\HTMlElement` because the PSR-4 index lookup was case-sensitive.
+#[test]
+fn psr4_fallthrough_resolves_case_variant_class_reference() {
+    let dir = project(
+        "elephc_psr4_dom_case_variant",
+        &[
+            ("composer.json", r#"{"autoload":{"psr-4":{"App\\\\":"src/"}}}"#),
+            ("vendor/acme/dom-stubs/composer.json", DOM_STUB_COMPOSER),
+            (
+                "vendor/acme/dom-stubs/src/HTMLElement.php",
+                "<?php\nnamespace Dom;\nclass HTMLElement {\n    public function tagName(): string { return 'div'; }\n}\n",
+            ),
+            (
+                "main.php",
+                "<?php\nfunction describe(\\Dom\\HTMlElement $el): string {\n    return $el->tagName();\n}\necho describe(new \\Dom\\HTMlElement()), \"\\n\";\n",
+            ),
+        ],
+    );
+    let output = build_and_run(&dir);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(stdout, "div\n", "unexpected stdout");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The fallthrough is purely additive: a name that IS builtin must keep resolving to the
+/// builtin, never to a user PSR-4 package that tries to provide the same name.
+#[test]
+fn builtin_class_not_shadowed_by_user_psr4_package() {
+    let dir = project(
+        "elephc_psr4_builtin_not_shadowed",
+        &[
+            ("composer.json", r#"{"autoload":{"psr-4":{"App\\\\":"src/"}}}"#),
+            (
+                "vendor/acme/dom-stubs/composer.json",
+                r#"{"name":"acme/dom-stubs","autoload":{"psr-4":{"":"src/"}}}"#,
+            ),
+            (
+                "vendor/acme/dom-stubs/src/Exception.php",
+                "<?php\nclass Exception {\n    public function marker(): string { return 'user-stub'; }\n}\n",
+            ),
+            (
+                "main.php",
+                "<?php\n$e = new \\Exception('test');\necho get_class($e), \"\\n\";\necho $e->getMessage(), \"\\n\";\n",
+            ),
+        ],
+    );
+    let output = build_and_run(&dir);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        stdout, "Exception\ntest\n",
+        "the builtin Exception must win over a user PSR-4 stub; got: {stdout}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Case-insensitive class resolution is not Dom-specific: a case-variant reference to a
+/// user PSR-4 class in an ordinary (non-builtin) namespace must also resolve.
+#[test]
+fn psr4_case_variant_works_for_non_builtin_namespace() {
+    let dir = project(
+        "elephc_psr4_case_variant_general",
+        &[
+            ("composer.json", COMPOSER),
+            (
+                "src/Greeter.php",
+                "<?php\nnamespace App;\nclass Greeter {\n    public function greet(): string { return 'hello'; }\n}\n",
+            ),
+            (
+                "main.php",
+                "<?php\n$g = new \\app\\greeter();\necho $g->greet(), \"\\n\";\n",
+            ),
+        ],
+    );
+    let output = build_and_run(&dir);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "run failed:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(stdout, "hello\n", "unexpected stdout");
+    let _ = fs::remove_dir_all(&dir);
+}

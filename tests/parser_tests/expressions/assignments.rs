@@ -490,3 +490,111 @@ fn test_assignment_to_non_variable_still_rejected() {
     assert!(parse_fails("<?php $x = (1 + 2) = 3;"));
     assert!(parse_fails("<?php $x = foo() = 3;"));
 }
+
+/// A reference append statement desugars to a null push, a key capture, and an element
+/// reference bind (`ArrayAssign` with a `Reference` value) inside a synthetic group.
+#[test]
+fn test_parse_reference_append_statement_shape() {
+    let statements = parse_source("<?php $array[] = &$value;");
+    let StmtKind::Synthetic(body) = &statements[0].kind else {
+        panic!("expected Synthetic, got {:?}", statements[0].kind)
+    };
+    assert_eq!(body.len(), 3, "{body:?}");
+    assert!(matches!(&body[0].kind, StmtKind::ArrayPush { array, value }
+        if array == "array" && matches!(value.kind, ExprKind::Null)));
+    assert!(matches!(&body[1].kind, StmtKind::Assign { value, .. }
+        if matches!(&value.kind, ExprKind::FunctionCall { name, .. } if name.as_str() == "intval")));
+    let StmtKind::ArrayAssign { array, value, .. } = &body[2].kind else {
+        panic!("expected ArrayAssign, got {:?}", body[2].kind)
+    };
+    assert_eq!(array, "array");
+    assert!(matches!(&value.kind, ExprKind::Reference(inner)
+        if matches!(&inner.kind, ExprKind::Variable(name) if name == "value")), "{value:?}");
+}
+
+/// A reference append in expression position keeps its result temp and carries the same
+/// desugar in its prelude, so `($a[] = &$b)` still evaluates to the referenced value.
+#[test]
+fn test_parse_reference_append_expression_prelude() {
+    let statements = parse_source("<?php $x = ($a[] = &$b);");
+    let StmtKind::Assign { name, value } = &statements[0].kind else {
+        panic!("expected Assign, got {:?}", statements[0].kind)
+    };
+    assert_eq!(name, "x");
+    let ExprKind::Assignment { target, value: assigned, prelude, .. } = &value.kind else {
+        panic!("expected Assignment expr, got {:?}", value.kind)
+    };
+    assert!(matches!(&target.kind, ExprKind::Variable(_)));
+    assert!(matches!(&assigned.kind, ExprKind::Variable(_)));
+    assert!(prelude.iter().any(|stmt| matches!(&stmt.kind, StmtKind::ArrayPush { .. })));
+    assert!(prelude.iter().any(|stmt| matches!(&stmt.kind, StmtKind::ArrayAssign { value, .. }
+        if matches!(&value.kind, ExprKind::Reference(_)))));
+    // The expression result reads the source local after the bind.
+    let StmtKind::Assign { value: result_read, .. } = &prelude.last().unwrap().kind else {
+        panic!("expected result read, got {:?}", prelude.last().unwrap().kind)
+    };
+    assert!(matches!(&result_read.kind, ExprKind::Variable(name) if name == "b"));
+}
+
+/// A reference append with further dimensions aliases each intermediate element through a
+/// generated local before binding the leaf. The nested form parses through the expression path,
+/// so the desugar lives in the assignment's prelude.
+#[test]
+fn test_parse_reference_append_nested_dimensions() {
+    let statements = parse_source("<?php $e[][0] = &$f;");
+    let StmtKind::ExprStmt(expression) = &statements[0].kind else {
+        panic!("expected ExprStmt, got {:?}", statements[0].kind)
+    };
+    let ExprKind::Assignment { prelude, .. } = &expression.kind else {
+        panic!("expected Assignment expr, got {:?}", expression.kind)
+    };
+    assert!(matches!(&prelude[0].kind, StmtKind::ArrayPush { .. }));
+    // Key capture, then one alias per intermediate dimension, then the leaf reference bind.
+    assert!(prelude.iter().any(|stmt| matches!(&stmt.kind, StmtKind::RefAssign { source, .. }
+        if matches!(&source.kind, ExprKind::ArrayAccess { .. }))));
+    let StmtKind::ArrayAssign { value, .. } = &prelude.iter().find(|stmt|
+        matches!(&stmt.kind, StmtKind::ArrayAssign { .. })).unwrap().kind else {
+        panic!("expected ArrayAssign in {prelude:?}")
+    };
+    assert!(matches!(&value.kind, ExprKind::Reference(inner)
+        if matches!(&inner.kind, ExprKind::Variable(name) if name == "f")));
+}
+
+/// A property or static-property append base is aliased into a local first, so the element
+/// writer always rebinds plain local storage.
+#[test]
+fn test_parse_reference_append_property_and_static_bases() {
+    let statements = parse_source("<?php $box->items[] = &$value;");
+    let StmtKind::Synthetic(body) = &statements[0].kind else {
+        panic!("expected Synthetic, got {:?}", statements[0].kind)
+    };
+    assert!(matches!(&body[0].kind, StmtKind::RefAssign { source, .. }
+        if matches!(&source.kind, ExprKind::PropertyAccess { property, .. } if property == "items")));
+    assert!(body.iter().any(|stmt| matches!(&stmt.kind, StmtKind::ArrayPush { .. })));
+
+    let statements = parse_source("<?php Box::$items[] = &$value;");
+    let StmtKind::Synthetic(body) = &statements[0].kind else {
+        panic!("expected Synthetic, got {:?}", statements[0].kind)
+    };
+    assert!(matches!(&body[0].kind, StmtKind::RefAssign { source, .. }
+        if matches!(&source.kind, ExprKind::StaticPropertyAccess { property, .. } if property == "items")));
+}
+
+/// Reference appends bind like a right-associative assignment: `$x = $a[] = &$b;` chains, and
+/// the `&` source extends over higher-precedence operators (so `&$b . $c` is rejected as a
+/// non-lvalue source), while a compound operator never takes a reference.
+#[test]
+fn test_parse_reference_append_precedence_and_rejections() {
+    // Right-associative chain: parses.
+    assert_eq!(parse_source("<?php $x = $a[] = &$b;").len(), 1);
+    // The source is the whole following expression, so a concatenation is not an lvalue.
+    assert!(parse_fails("<?php $a[] = &$b . $c;"));
+    // Compound assignment never accepts a reference marker.
+    assert!(parse_fails("<?php $a[] += &$b;"));
+    assert!(parse_fails("<?php $a[] ??= &$b;"));
+    // Non-lvalue reference sources are rejected in both statement and expression position.
+    assert!(parse_fails("<?php $a[] = &1;"));
+    assert!(parse_fails("<?php $x = ($a[] = &(1 + 2));"));
+    // An append target that is not an aliasable base keeps a clear diagnostic.
+    assert!(parse_fails("<?php $a = [[1]]; $a[0][0][] = &$v;"));
+}

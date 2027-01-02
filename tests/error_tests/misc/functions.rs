@@ -123,6 +123,28 @@ fn test_error_namespaced_unqualified_closure_does_not_resolve_globally() {
     );
 }
 
+/// Verifies a variadic type hint referencing a genuinely-undefined class still errors:
+/// resolving the hint through the namespace (the fix for `Unknown type` on defined
+/// classes) must not over-accept a name no declaration provides. The reported name is the
+/// resolved fully-qualified form, matching how PHP names the missing class at runtime.
+#[test]
+fn test_error_variadic_type_hint_undefined_class_still_errors() {
+    expect_error(
+        "<?php namespace App; function take(NonExistent ...$items): array { return $items; }",
+        "Unknown type: App\\NonExistent",
+    );
+}
+
+/// Verifies a closure's variadic type hint referencing a genuinely-undefined class still
+/// errors, for the same reason as the top-level function case above.
+#[test]
+fn test_error_closure_variadic_type_hint_undefined_class_still_errors() {
+    expect_error(
+        "<?php namespace App; $f = static function (NonExistent ...$items): array { return $items; };",
+        "Unknown type: App\\NonExistent",
+    );
+}
+
 /// Verifies that declaring two functions with names differing only by case produces a
 /// duplicate declaration error (functions are case-sensitive in PHP).
 #[test]

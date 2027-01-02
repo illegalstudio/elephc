@@ -1,0 +1,11 @@
+{
+    "name": "elephc-flow-stubs/psr-clock",
+    "description": "elephc AOT shim mirroring psr/clock 1.0.0 (PSR-20). Not the real library.",
+    "type": "library",
+    "license": "MIT",
+    "autoload": {
+        "psr-4": {
+            "Psr\\Clock\\": "src/"
+        }
+    }
+}

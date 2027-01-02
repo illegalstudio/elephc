@@ -32,6 +32,8 @@ pub(super) use locals::{
     parse_typed_assign,
 };
 pub use postfix::assignment_target_store_stmt;
+pub(in crate::syntax::parser) use compound::is_valid_reference_source;
+pub(in crate::syntax::parser) use postfix::reference_target_object_is_stable;
 pub(crate) use postfix::{
     lower_nested_append_assignment,
     can_replay_assignment_target,

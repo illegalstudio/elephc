@@ -229,6 +229,7 @@ pub mod preg_last_error;
 pub mod preg_last_error_msg;
 pub mod preg_match;
 pub mod preg_match_all;
+pub mod preg_quote;
 pub mod preg_replace;
 pub mod preg_split;
 pub mod putenv;

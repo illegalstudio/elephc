@@ -467,3 +467,147 @@ echo 'after';
 "#);
     assert_eq!(out, "Call to a member function run() on null|finally|after");
 }
+
+/// A nullsafe method call on a receiver whose codegen representation is a boxed `Mixed`
+/// cell dispatches at run time like php-src instead of failing compile time: a null
+/// receiver short-circuits to null, an object dispatches on its runtime class (answering
+/// `Call to undefined method` when the class lacks the method), and a non-object, non-null
+/// value raises `Error: Call to a member function <m>() on <type>` with php-src's exact
+/// type names (verified against php-cli 8.5.10).
+#[test]
+fn test_nullsafe_method_on_boxed_mixed_receiver_dispatches_at_runtime() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class NsFoo { public function bar() { return "bar!"; } }
+class NsNoBar { public $prop = "nb!"; }
+function showNs(string $label, callable $fn): void {
+    try { $r = $fn(); echo $label, ":", var_export($r, true), "\n"; }
+    catch (Throwable $e) { echo $label, ":", get_class($e), ":", $e->getMessage(), "\n"; }
+}
+function nsCall(mixed $v) { return $v?->bar(); }
+showNs("foo", fn() => nsCall(new NsFoo()));
+showNs("nobar", fn() => nsCall(new NsNoBar()));
+showNs("null", fn() => nsCall(null));
+showNs("int", fn() => nsCall(42));
+showNs("string", fn() => nsCall("s"));
+showNs("bool", fn() => nsCall(true));
+showNs("float", fn() => nsCall(1.5));
+showNs("array", fn() => nsCall([1]));
+"#);
+    assert!(out.success, "stdout={:?} stderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "foo:'bar!'\n\
+         nobar:Error:Call to undefined method NsNoBar::bar()\n\
+         null:NULL\n\
+         int:Error:Call to a member function bar() on int\n\
+         string:Error:Call to a member function bar() on string\n\
+         bool:Error:Call to a member function bar() on true\n\
+         float:Error:Call to a member function bar() on float\n\
+         array:Error:Call to a member function bar() on array\n",
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// The flow-php vendor nullsafe shapes compile and run like php-src now that boxed
+/// receivers dispatch at run time: a plain property read feeding a nullsafe method
+/// (HtmlElementPhysical), an `array_pop` result property feeding one (SpanStack, via a
+/// stdClass written with `new`), a `?? null` array element feeding one (PivotedTable),
+/// and chained nullsafe hops whose intermediate result boxes to `Mixed`.
+#[test]
+fn test_nullsafe_method_on_boxed_receiver_flow_shapes() {
+    let out = compile_and_run(r#"<?php
+class NsDoc { public function saveHtml($x = null) { return "<html>"; } }
+class NsEl { public $ownerDocument; public function __construct($doc) { $this->ownerDocument = $doc; } }
+function showNs(string $label, callable $fn): void {
+    try { $r = $fn(); echo $label, ":", var_export($r, true), "\n"; }
+    catch (Throwable $e) { echo $label, ":", get_class($e), ":", $e->getMessage(), "\n"; }
+}
+function chainRead(mixed $v) { return $v->ownerDocument?->saveHtml($v); }
+showNs("chain/el", fn() => chainRead(new NsEl(new NsDoc())));
+showNs("chain/null-doc", fn() => chainRead(new NsEl(null)));
+class NsScope { public function detach() { return "detached"; } }
+function popShape(array $spans) { $s = array_pop($spans); return $s->scope?->detach(); }
+function makeSpan($scope) { $o = new stdClass(); $o->scope = $scope; return $o; }
+showNs("pop/scope", fn() => popShape([makeSpan(new NsScope())]));
+showNs("pop/null-scope", fn() => popShape([makeSpan(null)]));
+class NsAcc { private array $accumulators = []; public function run($i, $c) { return ($this->accumulators[$i][$c] ?? null)?->value(); } }
+class NsVal { public function value() { return "v!"; } }
+showNs("acc/missing", fn() => (new NsAcc())->run(0, 'x'));
+class NsBar { public function bar() { return "bar!"; } }
+function chained(mixed $v) { return $v?->bar()?->bar(); }
+showNs("chained/foo", fn() => chained(new NsBar()));
+showNs("chained/null", fn() => chained(null));
+"#);
+    assert_eq!(
+        out,
+        "chain/el:'<html>'\n\
+         chain/null-doc:NULL\n\
+         pop/scope:'detached'\n\
+         pop/null-scope:NULL\n\
+         acc/missing:NULL\n\
+         chained/foo:Error:Call to a member function bar() on string\n\
+         chained/null:NULL\n"
+    );
+}
+
+/// A nullsafe method call on a union of two or more object classes (with optional null)
+/// dispatches per member class like the plain `->` path: the method must exist on every
+/// member, the runtime class id picks the callee, and a null receiver short-circuits to
+/// null (verified against php-cli 8.5.10).
+#[test]
+fn test_nullsafe_method_on_multi_object_union_dispatches_per_member() {
+    let out = compile_and_run(r#"<?php
+class NsUA { public function label($v): string { return "A:$v"; } }
+class NsUB { public function label($v): string { return "B:$v"; } }
+function showNs(string $label, callable $fn): void {
+    try { $r = $fn(); echo $label, ":", var_export($r, true), "\n"; }
+    catch (Throwable $e) { echo $label, ":", get_class($e), ":", $e->getMessage(), "\n"; }
+}
+function nsu(NsUA|NsUB|null $x) { return $x?->label("q"); }
+showNs("A", fn() => nsu(new NsUA()));
+showNs("B", fn() => nsu(new NsUB()));
+showNs("null", fn() => nsu(null));
+function nsu2(NsUA|NsUB $x) { return $x?->label("q"); }
+showNs("nonnull/A", fn() => nsu2(new NsUA()));
+"#);
+    assert_eq!(out, "A:'A:q'\nB:'B:q'\nnull:NULL\nnonnull/A:'A:q'\n");
+}
+
+/// A nullsafe property read on a union of two or more object classes (with optional
+/// null) dispatches on the runtime class id like php-src: the property is read from
+/// whichever class the value actually is, and a null receiver short-circuits to null
+/// (the OfferedFailure `$this->last?->cause` shape, verified against php-cli 8.5.10).
+#[test]
+fn test_nullsafe_property_on_multi_object_union_dispatches_at_runtime() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class NsLoading { public function __construct(public Throwable $cause) {} }
+class NsTransformation { public function __construct(public Throwable $cause) {} }
+function showNs(string $label, callable $fn): void {
+    try { $r = $fn(); echo $label, ":", is_object($r) ? get_class($r) . ":" . $r->getMessage() : var_export($r, true), "\n"; }
+    catch (Throwable $e) { echo $label, ":", get_class($e), ":", $e->getMessage(), "\n"; }
+}
+class NsOffered {
+    private NsLoading|NsTransformation|null $last = null;
+    public function setLast(NsLoading|NsTransformation|null $e): void { $this->last = $e; }
+    public function causeOf(): mixed { return $this->last?->cause; }
+}
+$o = new NsOffered();
+showNs("null", fn() => $o->causeOf());
+$o->setLast(new NsLoading(new RuntimeException("load-fail")));
+showNs("loading", fn() => $o->causeOf());
+$o->setLast(new NsTransformation(new LogicException("trans-fail")));
+showNs("trans", fn() => $o->causeOf());
+"#);
+    assert!(out.success, "stdout={:?} stderr={}", out.stdout, out.stderr);
+    assert_eq!(
+        out.stdout,
+        "null:NULL\n\
+         loading:RuntimeException:load-fail\n\
+         trans:LogicException:trans-fail\n",
+        "{}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

@@ -18,6 +18,7 @@ mod pratt;
 mod runtime_members;
 
 pub use assignment_targets::plain_assignment_expression;
+pub(in crate::syntax::parser) use append_writes::lower_ref_append;
 pub(crate) use assignment_targets::{compound_assignment_expression, desugar_scoped_lvalue_incdec};
 pub(crate) use pratt::is_increment_target;
 pub(crate) use prefix_complex::{has_generated_assert_message, parse_statement_unset_call};
