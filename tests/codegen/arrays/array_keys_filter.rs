@@ -263,3 +263,27 @@ strict true true
 1
 "###);
 }
+
+/// Verifies `==` in `eval()` compares arrays by keys and values: it compared their addresses, and a
+/// list equalled any associative array.
+#[test]
+fn eval_loose_equality_compares_arrays_by_content() {
+    let out = compile_and_run(
+        r###"<?php
+eval('$a = [1, [2, "3"]]; $b = ["x" => 1, "y" => 2];
+var_dump($a == [1, [2, 3]], $a == [1, [2, 4]], $a != [1], $b == ["y" => 2, "x" => "1"], $b == [1, 2], [1, 2] == [1 => 2, 0 => 1], [] == [], [] == null);
+var_dump(in_array([1], [[2], [1]]), array_search(["x" => 1], [["x" => 2], ["x" => 1]]));');
+"###,
+    );
+    assert_eq!(out, r###"bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(false)
+bool(true)
+bool(true)
+bool(true)
+bool(true)
+int(1)
+"###);
+}

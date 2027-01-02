@@ -167,6 +167,13 @@ pub(super) fn emit_x86_64_compare(emitter: &mut Emitter) {
     emitter.instruction("je __elephc_eval_mixed_loose_eq_bool");                // bool comparisons use truthiness on both operands
     emitter.instruction("cmp rax, 3");                                          // does the right operand have PHP bool semantics?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_bool");                // bool comparisons use truthiness on both operands
+    // -- a list or hash operand compares by its entries, as in compiled code --
+    emitter.instruction("lea r11, [r10 - 4]");                                  // map the list and hash tags to zero and one
+    emitter.instruction("cmp r11, 1");                                          // is the left operand a list or a hash?
+    emitter.instruction("jbe __elephc_eval_mixed_loose_eq_container");          // compare the entries of a container
+    emitter.instruction("lea r11, [rax - 4]");                                  // map the list and hash tags to zero and one
+    emitter.instruction("cmp r11, 1");                                          // is the right operand a list or a hash?
+    emitter.instruction("jbe __elephc_eval_mixed_loose_eq_container");          // compare the entries of a container
     emitter.instruction("cmp r10, rax");                                        // do the operands have the same runtime tag?
     emitter.instruction("je __elephc_eval_mixed_loose_eq_same_tag");            // same-tag scalars use focused payload comparisons
     emitter.instruction("cmp r10, 8");                                          // is the left operand null?
@@ -193,6 +200,11 @@ pub(super) fn emit_x86_64_compare(emitter: &mut Emitter) {
     emitter.instruction("sete al");                                             // materialize same-tag payload equality
     emitter.instruction("movzx rax, al");                                       // widen the payload equality result
     emitter.instruction("jmp __elephc_eval_mixed_loose_eq_done");               // return the payload equality result
+    emitter.label("__elephc_eval_mixed_loose_eq_container");
+    emitter.instruction("mov rdi, QWORD PTR [rbp - 8]");                        // pass the left boxed operand
+    emitter.instruction("mov rsi, QWORD PTR [rbp - 16]");                       // pass the right boxed operand
+    emitter.instruction("call __rt_mixed_loose_eq");                            // compare the containers as compiled code does
+    emitter.instruction("jmp __elephc_eval_mixed_loose_eq_done");               // return the container equality result
     emitter.label("__elephc_eval_mixed_loose_eq_strings");
     emitter.instruction("mov rdi, QWORD PTR [rbp - 32]");                       // reload the left string pointer
     emitter.instruction("mov rsi, QWORD PTR [rbp - 40]");                       // reload the left string length
