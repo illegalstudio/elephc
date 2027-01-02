@@ -61,38 +61,57 @@ pub(in crate::interpreter) fn eval_builtin_array_filter(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match args {
-        [array] => {
-            let array = eval_expr(array, context, scope, values)?;
-            eval_array_filter_result_from_scope(array, None, None, Some(scope), context, values)
+    // The evaluated argument handles are owned by this dispatcher (borrow-marked
+    // reads no-op on release) and are retired once the call no longer needs them.
+    let mut evaluated = Vec::new();
+    let built: Result<RuntimeCellHandle, EvalStatus> = (|| {
+        match args {
+            [array] => {
+                let array = eval_expr(array, context, scope, values)?;
+                evaluated.push(array);
+                eval_array_filter_result_from_scope(array, None, None, Some(scope), context, values)
+            }
+            [array, callback] => {
+                let array = eval_expr(array, context, scope, values)?;
+                evaluated.push(array);
+                let callback = eval_expr(callback, context, scope, values)?;
+                evaluated.push(callback);
+                eval_array_filter_result_from_scope(
+                    array,
+                    Some(callback),
+                    None,
+                    Some(scope),
+                    context,
+                    values,
+                )
+            }
+            [array, callback, mode] => {
+                let array = eval_expr(array, context, scope, values)?;
+                evaluated.push(array);
+                let callback = eval_expr(callback, context, scope, values)?;
+                evaluated.push(callback);
+                let mode = eval_expr(mode, context, scope, values)?;
+                evaluated.push(mode);
+                eval_array_filter_result_from_scope(
+                    array,
+                    Some(callback),
+                    Some(mode),
+                    Some(scope),
+                    context,
+                    values,
+                )
+            }
+            _ => Err(EvalStatus::RuntimeFatal),
         }
-        [array, callback] => {
-            let array = eval_expr(array, context, scope, values)?;
-            let callback = eval_expr(callback, context, scope, values)?;
-            eval_array_filter_result_from_scope(
-                array,
-                Some(callback),
-                None,
-                Some(scope),
-                context,
-                values,
-            )
+    })();
+    let mut cleanup = Ok(());
+    for handle in evaluated {
+        let released = release_expr_result(handle, context, values);
+        if cleanup.is_ok() {
+            cleanup = released;
         }
-        [array, callback, mode] => {
-            let array = eval_expr(array, context, scope, values)?;
-            let callback = eval_expr(callback, context, scope, values)?;
-            let mode = eval_expr(mode, context, scope, values)?;
-            eval_array_filter_result_from_scope(
-                array,
-                Some(callback),
-                Some(mode),
-                Some(scope),
-                context,
-                values,
-            )
-        }
-        _ => Err(EvalStatus::RuntimeFatal),
     }
+    built.and_then(|result| cleanup.map(|()| result))
 }
 
 /// Filters eval array entries with optional lexical scope for callback names.
@@ -123,21 +142,46 @@ fn eval_array_filter_result_from_scope(
 
         let len = values.array_len(array)?;
         let mut result = values.assoc_new(len)?;
-        for position in 0..len {
-            let key = values.array_iter_key(array, position)?;
-            let value = values.array_get(array, key)?;
-            let keep = if let Some(callback) = callback.as_ref() {
-                let args = eval_array_filter_callback_args(mode, key, value)?;
-                let result = eval_evaluated_callable_with_values(callback, args, context, values)?;
-                values.truthy(result)?
-            } else {
-                values.truthy(value)?
-            };
-            if keep {
-                result = values.array_set(result, key, value)?;
+        // Every loop temporary — the iteration key, the element read and the
+        // callback result — is an owned handle. array_set borrows key and value
+        // while storage retains its own value ref, and the callable invocation
+        // borrows its arguments, so all of them are retired after the loop on
+        // every path.
+        let mut operands = Vec::new();
+        let built: Result<(), EvalStatus> = (|| {
+            for position in 0..len {
+                let key = values.array_iter_key(array, position)?;
+                operands.push(key);
+                let value = values.array_get(array, key)?;
+                operands.push(value);
+                let keep = if let Some(callback) = callback.as_ref() {
+                    let args = eval_array_filter_callback_args(mode, key, value)?;
+                    let call = eval_evaluated_callable_with_values(callback, args, context, values)?;
+                    operands.push(call);
+                    values.truthy(call)?
+                } else {
+                    values.truthy(value)?
+                };
+                if keep {
+                    result = values.array_set(result, key, value)?;
+                }
+            }
+            Ok(())
+        })();
+        let mut cleanup = Ok(());
+        for operand in operands {
+            let released = release_expr_result(operand, context, values);
+            if cleanup.is_ok() {
+                cleanup = released;
             }
         }
-        Ok(result)
+        match (built, cleanup) {
+            (Ok(()), Ok(())) => Ok(result),
+            (Err(status), _) | (Ok(()), Err(status)) => {
+                let _ = eval_release_value(context, values, result);
+                Err(status)
+            }
+        }
     })
 }
 

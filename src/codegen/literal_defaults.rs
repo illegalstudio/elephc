@@ -163,7 +163,7 @@ pub(crate) fn literal_default_value(
     if let Some(folded) = fold_named_class_constant(expr) {
         return literal_default_value(context, php_type, &folded, op_name);
     }
-    if let Some(folded) = crate::types::fold_spreadless_mixed_array_literal(expr, crate::codegen_support::compile_php_version()) {
+    if let Some(folded) = crate::types::fold_spreadless_mixed_array_literal(expr) {
         return literal_default_value(context, php_type, &folded, op_name);
     }
     if php_type.coerces_integer_to_float() {
@@ -591,7 +591,7 @@ fn literal_array_element(
     // will expect. A scalar element type cannot hold a container and is refused as before.
     // Delegating to `literal_default_value` shares the top-level arms, including PHP's implicit
     // `0,1,2,…` keys for a positional literal stored into hash storage (issue #1052).
-    if let Some(folded) = crate::types::fold_spreadless_mixed_array_literal(expr, crate::codegen_support::compile_php_version()) {
+    if let Some(folded) = crate::types::fold_spreadless_mixed_array_literal(expr) {
         return literal_array_element(context, elem_type, &folded, op_name);
     }
     if matches!(expr, ExprKind::ArrayLiteral(_) | ExprKind::ArrayLiteralAssoc(_)) {

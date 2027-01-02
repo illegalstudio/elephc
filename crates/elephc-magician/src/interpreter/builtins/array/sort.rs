@@ -159,7 +159,10 @@ pub(in crate::interpreter) fn eval_array_shuffle_replacement(
     let mut entries = Vec::with_capacity(len);
     for position in 0..len {
         let source_key = values.array_iter_key(array, position)?;
-        entries.push(values.array_get(array, source_key)?);
+        let value = values.array_get(array, source_key);
+        // The iteration key is a temporary owner; the element read keeps its own ref.
+        values.release(source_key)?;
+        entries.push(value?);
     }
 
     for index in (1..entries.len()).rev() {
@@ -171,6 +174,9 @@ pub(in crate::interpreter) fn eval_array_shuffle_replacement(
     for (index, value) in entries.into_iter().enumerate() {
         let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
         result = values.array_set(result, key, value)?;
+        // array_set borrows key and value while storage retains its own value ref.
+        values.release(key)?;
+        values.release(value)?;
     }
     Ok(result)
 }
@@ -184,6 +190,11 @@ pub(in crate::interpreter) fn eval_array_reindex_sort_result(
     for (index, entry) in entries.into_iter().enumerate() {
         let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
         result = values.array_set(result, key, entry.value)?;
+        // array_set borrows key and value while storage retains its own value ref,
+        // so the entry owners collected from the source array must be released here.
+        values.release(key)?;
+        values.release(entry.value)?;
+        values.release(entry.source_key)?;
     }
     Ok(result)
 }
@@ -196,6 +207,10 @@ pub(in crate::interpreter) fn eval_array_preserve_key_sort_result(
     let mut result = values.assoc_new(entries.len())?;
     for entry in entries {
         result = values.array_set(result, entry.source_key, entry.value)?;
+        // array_set borrows the key and value while storage retains its own value
+        // ref, so both entry owners collected from the source array are released here.
+        values.release(entry.source_key)?;
+        values.release(entry.value)?;
     }
     Ok(result)
 }
@@ -490,10 +505,19 @@ pub(in crate::interpreter) fn eval_array_sort_declared_call(
     let (array, target, flags) =
         eval_array_sort_direct_args(name, args, context, scope, values)?;
 
-    let replacement = eval_array_sort_replacement(name, array, flags, values)?;
-    let result = values.bool_value(true)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(result)
+    let outcome: Result<RuntimeCellHandle, EvalStatus> = (|| {
+        let replacement = eval_array_sort_replacement(name, array, flags, values)?;
+        let result = values.bool_value(true)?;
+        eval_write_direct_ref_target(&target, replacement, context, values, None)?;
+        Ok(result)
+    })();
+    // The lvalue read owns its handle when the argument is an array element (a root
+    // variable reads as a storage borrow, which release_expr_result skips), so the
+    // handle is released here on every path once the write-back no longer needs it.
+    // The write-back target captured the evaluated index cells, retired here too.
+    let released = release_expr_result(array, context, values)
+        .and_then(|()| super::mutation::release_direct_ref_target_cells(&target, context, values));
+    outcome.and_then(|result| released.map(|()| result))
 }
 
 /// Extracts the writable array lvalue accepted by eval array ordering builtins.

@@ -31,11 +31,11 @@ pub(in crate::interpreter) fn eval_array_search_declared_call(
 /// Dispatches evaluated-argument eval calls for the `array_search` array builtin.
 pub(in crate::interpreter) fn eval_array_search_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    _context: &mut ElephcEvalContext,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let (needle, array, strict) = eval_array_search_value_args(evaluated_args, values)?;
-    eval_array_search_result("array_search", needle, array, strict, values)
+    eval_array_search_result("array_search", needle, array, strict, context, values)
 }
 
 /// Splits evaluated `in_array()`/`array_search()` arguments into needle, haystack, and `$strict`.
@@ -67,14 +67,26 @@ pub(in crate::interpreter) fn eval_builtin_array_search(
     };
     let needle = eval_expr(needle, context, scope, values)?;
     let array = eval_expr(array, context, scope, values)?;
+    let mut evaluated = vec![needle, array];
     let strict = match strict {
         Some(strict) => {
             let strict = eval_expr(strict, context, scope, values)?;
+            evaluated.push(strict);
             values.truthy(strict)?
         }
         None => false,
     };
-    eval_array_search_result(name, needle, array, strict, values)
+    // The evaluated argument handles are owned by this dispatcher (borrow-marked
+    // reads no-op on release) and are retired once the call no longer needs them.
+    let result = eval_array_search_result(name, needle, array, strict, context, values);
+    let mut cleanup = Ok(());
+    for handle in evaluated {
+        let released = release_expr_result(handle, context, values);
+        if cleanup.is_ok() {
+            cleanup = released;
+        }
+    }
+    result.and_then(|result| cleanup.map(|()| result))
 }
 
 /// Searches an eval array with PHP's loose `==` comparison, or `===` when `strict` is set.
@@ -83,25 +95,59 @@ pub(in crate::interpreter) fn eval_array_search_result(
     needle: RuntimeCellHandle,
     array: RuntimeCellHandle,
     strict: bool,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let comparison = if strict { EvalBinOp::StrictEq } else { EvalBinOp::LooseEq };
     let len = values.array_len(array)?;
-    for position in 0..len {
-        let key = values.array_iter_key(array, position)?;
-        let value = values.array_get(array, key)?;
-        let equal = values.compare(comparison, needle, value)?;
-        if values.truthy(equal)? {
-            return match name {
-                "in_array" => values.bool_value(true),
-                "array_search" => Ok(key),
-                _ => Err(EvalStatus::UnsupportedConstruct),
-            };
+    // The iteration key, the element read and the comparison result are owned
+    // handles — compare borrows its inputs and returns a fresh cell — retired
+    // on every path. The key array_search returns as its result is the one
+    // handle deliberately kept out of the operand list.
+    let mut operands = Vec::new();
+    let mut found = None;
+    let built: Result<(), EvalStatus> = (|| {
+        for position in 0..len {
+            let key = values.array_iter_key(array, position)?;
+            let value = values.array_get(array, key)?;
+            let equal = values.compare(comparison, needle, value)?;
+            let matched = values.truthy(equal)?;
+            operands.push(value);
+            operands.push(equal);
+            if matched {
+                match name {
+                    "in_array" => {
+                        operands.push(key);
+                        found = Some(values.bool_value(true)?);
+                    }
+                    "array_search" => found = Some(key),
+                    _ => return Err(EvalStatus::UnsupportedConstruct),
+                }
+                return Ok(());
+            }
+            operands.push(key);
+        }
+        Ok(())
+    })();
+    let mut cleanup = Ok(());
+    for operand in operands {
+        let released = release_expr_result(operand, context, values);
+        if cleanup.is_ok() {
+            cleanup = released;
         }
     }
-    match name {
-        "in_array" => values.bool_value(false),
-        "array_search" => values.bool_value(false),
-        _ => Err(EvalStatus::UnsupportedConstruct),
+    match (built, cleanup) {
+        (Ok(()), Ok(())) => match (name, found) {
+            (_, Some(result)) => Ok(result),
+            ("in_array", None) => values.bool_value(false),
+            ("array_search", None) => values.bool_value(false),
+            _ => Err(EvalStatus::UnsupportedConstruct),
+        },
+        (Err(status), _) | (Ok(()), Err(status)) => {
+            if let Some(result) = found {
+                let _ = eval_release_value(context, values, result);
+            }
+            Err(status)
+        }
     }
 }

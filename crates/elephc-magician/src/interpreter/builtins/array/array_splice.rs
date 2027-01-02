@@ -41,10 +41,29 @@ pub(in crate::interpreter) fn eval_builtin_array_splice_call(
     let (array, target, offset, length, replacement_arg) =
         eval_array_splice_direct_args(args, context, scope, values)?;
 
-    let (removed, replacement) =
-        eval_array_splice_removed_and_replacement(array, offset, length, replacement_arg, values)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(removed)
+    let outcome: Result<RuntimeCellHandle, EvalStatus> = (|| {
+        let (removed, replacement) =
+            eval_array_splice_removed_and_replacement(array, offset, length, replacement_arg, values)?;
+        eval_write_direct_ref_target(&target, replacement, context, values, None)?;
+        Ok(removed)
+    })();
+    // The lvalue read owns its handle when the argument is an array element (a root
+    // variable reads as a storage borrow, which release_expr_result skips); offset,
+    // length and the replacement argument are owned eval_expr results of the direct
+    // args binding, released here on every path once the call no longer needs them.
+    // The write-back target captured the evaluated index cells, retired here too.
+    let released = release_expr_result(array, context, values)
+        .and_then(|()| release_expr_result(offset, context, values))
+        .and_then(|()| match length {
+            Some(length) => release_expr_result(length, context, values),
+            None => Ok(()),
+        })
+        .and_then(|()| match replacement_arg {
+            Some(replacement_arg) => release_expr_result(replacement_arg, context, values),
+            None => Ok(()),
+        })
+        .and_then(|()| super::mutation::release_direct_ref_target_cells(&target, context, values));
+    outcome.and_then(|result| released.map(|()| result))
 }
 
 /// Evaluates and binds direct `array_splice()` arguments while preserving source order.
@@ -144,7 +163,16 @@ pub(in crate::interpreter) fn eval_array_splice_removed_and_replacement(
     let (start, end) = eval_array_splice_bounds(array, offset, length, values)?;
     let removed = eval_array_splice_removed(array, start, end, values)?;
     let inserted = eval_array_splice_insert_values(replacement, values)?;
-    let replacement = eval_array_splice_replacement(array, start, end, &inserted, values)?;
+    let built = eval_array_splice_replacement(array, start, end, &inserted, values);
+    // Every inserted handle is owned by this expansion (a retain for a scalar
+    // replacement, a copied element lease for an array one), so they are retired
+    // here once the rebuild no longer needs them.
+    let mut cleanup = Ok(());
+    for value in inserted {
+        let released = values.release(value);
+        if cleanup.is_ok() { cleanup = released; }
+    }
+    let replacement = built.and_then(|replacement| cleanup.map(|()| replacement))?;
     Ok((removed, replacement))
 }
 
@@ -175,36 +203,62 @@ pub(in crate::interpreter) fn eval_array_splice_removed(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let len = end.saturating_sub(start);
+    // Insertion retains the entries, so every temporary key and copied value lease
+    // is retired after the rebuild. The assoc branch aliases target_key with
+    // source_key for preserved keys, so each cell is retired exactly once.
+    let mut operands = Vec::new();
     if eval_array_range_keys_are_int(array, start, end, values)? {
         let mut result = values.array_new(len)?;
-        let mut target = 0_i64;
-        for position in start..end {
-            let key = values.array_iter_key(array, position)?;
-            let value = values.array_get(array, key)?;
-            let target_key = values.int(target)?;
-            target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-            result = values.array_set(result, target_key, value)?;
+        let built: Result<(), EvalStatus> = (|| {
+            let mut target = 0_i64;
+            for position in start..end {
+                let key = values.array_iter_key(array, position)?;
+                operands.push(key);
+                let value = values.array_get(array, key)?;
+                operands.push(value);
+                let target_key = values.int(target)?;
+                operands.push(target_key);
+                target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+                result = values.array_set(result, target_key, value)?;
+            }
+            Ok(())
+        })();
+        let mut cleanup = Ok(());
+        for operand in operands {
+            let released = values.release(operand);
+            if cleanup.is_ok() { cleanup = released; }
         }
-        return Ok(result);
+        return built.and_then(|()| cleanup).map(|()| result);
     }
 
     let mut result = values.assoc_new(len)?;
-    let mut next_int_key = 0_i64;
-    for position in start..end {
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+    let built: Result<(), EvalStatus> = (|| {
+        let mut next_int_key = 0_i64;
+        for position in start..end {
+            let source_key = values.array_iter_key(array, position)?;
+            operands.push(source_key);
+            let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
+                let key = values.int(next_int_key)?;
+                operands.push(key);
+                next_int_key = next_int_key
+                    .checked_add(1)
+                    .ok_or(EvalStatus::RuntimeFatal)?;
+                key
+            } else {
+                source_key
+            };
+            let value = values.array_get(array, source_key)?;
+            operands.push(value);
+            result = values.array_set(result, target_key, value)?;
+        }
+        Ok(())
+    })();
+    let mut cleanup = Ok(());
+    for operand in operands {
+        let released = values.release(operand);
+        if cleanup.is_ok() { cleanup = released; }
     }
-    Ok(result)
+    built.and_then(|()| cleanup).map(|()| result)
 }
 
 /// Expands the optional `array_splice()` replacement value into inserted values.
@@ -219,14 +273,19 @@ pub(in crate::interpreter) fn eval_array_splice_insert_values(
         values.type_tag(replacement)?,
         EVAL_TAG_ARRAY | EVAL_TAG_ASSOC
     ) {
-        return Ok(vec![replacement]);
+        // The caller releases every returned handle, so hand back an owned
+        // retain rather than the borrowed replacement cell itself.
+        return Ok(vec![values.retain(replacement)?]);
     }
 
     let len = values.array_len(replacement)?;
     let mut inserted = Vec::with_capacity(len);
     for position in 0..len {
         let key = values.array_iter_key(replacement, position)?;
-        inserted.push(values.array_get(replacement, key)?);
+        let value = values.array_get(replacement, key);
+        // The iteration key is a temporary owner; the copied value keeps its own ref.
+        let released = values.release(key);
+        inserted.push(value.and_then(|value| released.map(|()| value))?);
     }
     Ok(inserted)
 }
@@ -244,69 +303,104 @@ pub(in crate::interpreter) fn eval_array_splice_replacement(
         .saturating_sub(end.saturating_sub(start))
         .checked_add(inserted.len())
         .ok_or(EvalStatus::RuntimeFatal)?;
+    // Insertion retains the entries, so every temporary key and copied value lease
+    // is retired after the rebuild. Inserted values are borrowed inputs and are
+    // not collected; the assoc branch aliases target_key with source_key for
+    // preserved keys, so each cell is retired exactly once.
+    let mut operands = Vec::new();
     if eval_array_splice_remaining_keys_are_int(array, start, end, len, values)? {
         let mut result = values.array_new(new_len)?;
-        let mut target = 0_i64;
-        for position in 0..start {
-            let key = values.array_iter_key(array, position)?;
-            let value = values.array_get(array, key)?;
-            let target_key = values.int(target)?;
-            target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-            result = values.array_set(result, target_key, value)?;
+        let built: Result<(), EvalStatus> = (|| {
+            let mut target = 0_i64;
+            for position in 0..start {
+                let key = values.array_iter_key(array, position)?;
+                operands.push(key);
+                let value = values.array_get(array, key)?;
+                operands.push(value);
+                let target_key = values.int(target)?;
+                operands.push(target_key);
+                target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+                result = values.array_set(result, target_key, value)?;
+            }
+            for value in inserted {
+                let target_key = values.int(target)?;
+                operands.push(target_key);
+                target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+                result = values.array_set(result, target_key, *value)?;
+            }
+            for position in end..len {
+                let key = values.array_iter_key(array, position)?;
+                operands.push(key);
+                let value = values.array_get(array, key)?;
+                operands.push(value);
+                let target_key = values.int(target)?;
+                operands.push(target_key);
+                target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+                result = values.array_set(result, target_key, value)?;
+            }
+            Ok(())
+        })();
+        let mut cleanup = Ok(());
+        for operand in operands {
+            let released = values.release(operand);
+            if cleanup.is_ok() { cleanup = released; }
         }
-        for value in inserted {
-            let target_key = values.int(target)?;
-            target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-            result = values.array_set(result, target_key, *value)?;
-        }
-        for position in end..len {
-            let key = values.array_iter_key(array, position)?;
-            let value = values.array_get(array, key)?;
-            let target_key = values.int(target)?;
-            target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-            result = values.array_set(result, target_key, value)?;
-        }
-        return Ok(result);
+        return built.and_then(|()| cleanup).map(|()| result);
     }
 
     let mut result = values.assoc_new(new_len)?;
-    let mut next_int_key = 0_i64;
-    for position in 0..start {
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
+    let built: Result<(), EvalStatus> = (|| {
+        let mut next_int_key = 0_i64;
+        for position in 0..start {
+            let source_key = values.array_iter_key(array, position)?;
+            operands.push(source_key);
+            let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
+                let key = values.int(next_int_key)?;
+                operands.push(key);
+                next_int_key = next_int_key
+                    .checked_add(1)
+                    .ok_or(EvalStatus::RuntimeFatal)?;
+                key
+            } else {
+                source_key
+            };
+            let value = values.array_get(array, source_key)?;
+            operands.push(value);
+            result = values.array_set(result, target_key, value)?;
+        }
+        for value in inserted {
+            let target_key = values.int(next_int_key)?;
+            operands.push(target_key);
             next_int_key = next_int_key
                 .checked_add(1)
                 .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+            result = values.array_set(result, target_key, *value)?;
+        }
+        for position in end..len {
+            let source_key = values.array_iter_key(array, position)?;
+            operands.push(source_key);
+            let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
+                let key = values.int(next_int_key)?;
+                operands.push(key);
+                next_int_key = next_int_key
+                    .checked_add(1)
+                    .ok_or(EvalStatus::RuntimeFatal)?;
+                key
+            } else {
+                source_key
+            };
+            let value = values.array_get(array, source_key)?;
+            operands.push(value);
+            result = values.array_set(result, target_key, value)?;
+        }
+        Ok(())
+    })();
+    let mut cleanup = Ok(());
+    for operand in operands {
+        let released = values.release(operand);
+        if cleanup.is_ok() { cleanup = released; }
     }
-    for value in inserted {
-        let target_key = values.int(next_int_key)?;
-        next_int_key = next_int_key
-            .checked_add(1)
-            .ok_or(EvalStatus::RuntimeFatal)?;
-        result = values.array_set(result, target_key, *value)?;
-    }
-    for position in end..len {
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
-    }
-    Ok(result)
+    built.and_then(|()| cleanup).map(|()| result)
 }
 
 /// Returns true when every key in one source position range is integer-shaped.
@@ -318,9 +412,14 @@ pub(in crate::interpreter) fn eval_array_range_keys_are_int(
 ) -> Result<bool, EvalStatus> {
     for position in start..end {
         let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
+        // The iteration key is a temporary owner, retired on every path.
+        let tag = values.type_tag(key);
+        let released = values.release(key);
+        if tag? != EVAL_TAG_INT {
+            released?;
             return Ok(false);
         }
+        released?;
     }
     Ok(true)
 }
@@ -338,9 +437,14 @@ pub(in crate::interpreter) fn eval_array_splice_remaining_keys_are_int(
             continue;
         }
         let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
+        // The iteration key is a temporary owner, retired on every path.
+        let tag = values.type_tag(key);
+        let released = values.release(key);
+        if tag? != EVAL_TAG_INT {
+            released?;
             return Ok(false);
         }
+        released?;
     }
     Ok(true)
 }

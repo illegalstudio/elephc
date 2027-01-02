@@ -1391,6 +1391,24 @@ impl<'a> FunctionContext<'a> {
             && self.value_php_type(value)?.codegen_repr() != PhpType::Mixed;
         if self.needs_borrowed_container_lease(slot, value)? {
             self.store_owned_container_to_raw_local(slot, value)?;
+        } else if owed {
+            // The EIR release of `value` is balanced by the deferred retain this caller
+            // emits once the helper returns (`retain_receiver_after_callback`), so the box
+            // may take the value's owner here even though an `Op::Release` exists.
+            // `value_can_own_mixed_box_source` refuses that case for plain EIR stores, where
+            // nothing re-adds the ref before the release runs (the #1494 array_push shape:
+            // owned box + trailing release freed the published array under its own box).
+            // This path is different: the deferred retain re-adds exactly the ref the
+            // release drops, so a retaining box here stacks a second owner on the container
+            // — over-retained on the normal path (a throwing comparator skips both the
+            // retain and the release, so the leak shows up as a shutdown live block).
+            let source_ty = self.load_value_to_result(value)?;
+            let box_ty = self.mixed_box_type(value)?;
+            emit_box_current_owned_value_as_mixed(self.emitter, &box_ty);
+            let target_ty = self.local_php_type(slot)?;
+            coerce_current_result_for_target_store(self.emitter, &source_ty, &target_ty)?;
+            let offset = self.local_offset(slot)?;
+            self.store_current_result_at_offset(&target_ty, offset);
         } else {
             self.store_value_to_local(slot, value)?;
         }
@@ -1767,13 +1785,21 @@ impl<'a> FunctionContext<'a> {
         if operand_owners::has_scoped_cleanup(self.function, value, self.current_inst) {
             return Ok(false);
         }
+        // Any EIR release of this value balances a RETAINING box, so the owned
+        // variant must never run while one exists: the write-back would consume
+        // the value's owner and the trailing release would then drop the container
+        // the new box still owns, freeing the published array under its own box
+        // (array_push on a Mixed-widened local — the issue #1494 repro shape).
+        // This scan deliberately sits above every arm below so none of them
+        // (LoadLocal included) can override it; value_can_transfer_ownership_to_consumer
+        // applies the same rule.
+        if self.function.instructions.iter().any(|inst| {
+            inst.op == Op::Release && inst.operands.first().copied() == Some(value)
+        }) {
+            return Ok(false);
+        }
         let value_ty = self.value_php_type(value)?.codegen_repr();
         if value_ty == PhpType::Str {
-            if self.function.instructions.iter().any(|inst| {
-                inst.op == Op::Release && inst.operands.first().copied() == Some(value)
-            }) {
-                return Ok(false);
-            }
             return self.value_is_heap_owned_string_for_mixed_box(value);
         }
         if self.value_can_transfer_ownership_to_consumer(value)? {

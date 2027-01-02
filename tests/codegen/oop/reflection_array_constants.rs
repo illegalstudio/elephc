@@ -46,8 +46,10 @@ echo json_encode($parameter->getDefaultValue()), '|', $parameter->__toString(), 
 echo (new ReflectionParameter('profileDefault', 1))->__toString(), '|';
 echo (new ReflectionParameter('profileDefault', 2))->__toString();
 "#;
+    // A non-empty negative-key literal seeds the next-index cursor from max+1 on every
+    // profile (host-verified on PHP 8.5.10), so the implicit key is -4 for both.
     for (profile, key) in [
-        (elephc::php_version::PhpVersion::Php82, 0),
+        (elephc::php_version::PhpVersion::Php82, -4),
         (elephc::php_version::PhpVersion::Php83, -4),
     ] {
         let expected = format!(
@@ -184,8 +186,10 @@ function mark(string $value): string { echo $value; return $value; }
 $value = [-5 => mark('a'), mark('b'), -5 => mark('c')];
 echo '|', json_encode($value);
 "#;
+    // The implicit key after -5 is max+1 = -4 on every profile for a non-empty
+    // literal (host-verified on PHP 8.5.10); the 8.2 profile gate is gone.
     for (profile, expected) in [
-        (elephc::php_version::PhpVersion::Php82, "abc|{\"-5\":\"c\",\"0\":\"b\"}"),
+        (elephc::php_version::PhpVersion::Php82, "abc|{\"-5\":\"c\",\"-4\":\"b\"}"),
         (elephc::php_version::PhpVersion::Php83, "abc|{\"-5\":\"c\",\"-4\":\"b\"}"),
     ] {
         assert_eq!(compile_and_run_with_php_version(source, profile), expected);

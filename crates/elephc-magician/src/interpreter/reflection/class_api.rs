@@ -881,16 +881,37 @@ pub(in crate::interpreter) fn eval_reflection_class_get_static_properties_result
     eval_raise_class_initialization_deprecations(&reflected_name, context, values)?;
     let property_names = eval_reflection_static_property_names(&reflected_name, context, values)?;
     let mut result = values.assoc_new(property_names.len())?;
-    for name in property_names {
-        let Some(value) =
-            eval_reflection_static_property_value(&reflected_name, &name, context, values)?
-        else {
-            continue;
-        };
-        let key = values.string(&name)?;
-        result = values.array_set(result, key, value)?;
+    // array_set borrows its key and value while storage retains its own reference, so every
+    // per-iteration owner must be released after the loop on every path; release_expr_result
+    // keeps storage borrows (eval-declared class cells) untouched.
+    let mut operands: Vec<RuntimeCellHandle> = Vec::new();
+    let outcome = (|| {
+        for name in property_names {
+            let Some(value) =
+                eval_reflection_static_property_value(&reflected_name, &name, context, values)?
+            else {
+                continue;
+            };
+            let key = match values.string(&name) {
+                Ok(key) => key,
+                Err(status) => {
+                    let _ = release_expr_result(value, context, values);
+                    return Err(status);
+                }
+            };
+            operands.push(key);
+            operands.push(value);
+            result = values.array_set(result, key, value)?;
+        }
+        Ok(result)
+    })();
+    for operand in operands {
+        let _ = release_expr_result(operand, context, values);
     }
-    Ok(Some(result))
+    if outcome.is_err() {
+        let _ = eval_release_value(context, values, result);
+    }
+    Ok(Some(outcome?))
 }
 
 /// Handles eval-backed `ReflectionClass::getStaticPropertyValue()` calls.

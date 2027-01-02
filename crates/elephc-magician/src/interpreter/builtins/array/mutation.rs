@@ -27,3 +27,27 @@ pub(in crate::interpreter) fn eval_array_mutation_lvalue_arg(
     }
     Ok((array, target))
 }
+
+/// Retires the index cells captured by a direct-builtin write-back target.
+///
+/// The direct args binding moves each evaluated index cell into the reference
+/// target it returns, so after the write-back consumed the target the cells are
+/// retired here. The dynamic registry path owns its targets through the argument
+/// machinery and never comes through the direct declared calls that use this.
+/// `PersistentArrayElement` keys are Rust-owned normalized keys, not cells.
+pub(in crate::interpreter) fn release_direct_ref_target_cells(
+    target: &EvalReferenceTarget,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<(), EvalStatus> {
+    match target {
+        EvalReferenceTarget::ArrayElement { index, .. } => {
+            release_expr_result(*index, context, values)
+        }
+        EvalReferenceTarget::NestedArrayElement { array_target, index } => {
+            release_expr_result(*index, context, values)?;
+            release_direct_ref_target_cells(array_target, context, values)
+        }
+        _ => Ok(()),
+    }
+}

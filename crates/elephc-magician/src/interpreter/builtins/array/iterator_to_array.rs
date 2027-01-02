@@ -28,14 +28,14 @@ pub(in crate::interpreter) fn eval_iterator_to_array_declared_call(
 /// Dispatches evaluated-argument eval calls for the `iterator_to_array` array builtin.
 pub(in crate::interpreter) fn eval_iterator_to_array_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    _context: &mut ElephcEvalContext,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match evaluated_args {
-        [iterator] => eval_iterator_to_array_result(*iterator, true, values),
+        [iterator] => eval_iterator_to_array_result(*iterator, true, context, values),
         [iterator, preserve_keys] => {
             let preserve_keys = values.truthy(*preserve_keys)?;
-            eval_iterator_to_array_result(*iterator, preserve_keys, values)
+            eval_iterator_to_array_result(*iterator, preserve_keys, context, values)
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }
@@ -48,47 +48,87 @@ pub(in crate::interpreter) fn eval_builtin_iterator_to_array(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match args {
-        [iterator] => {
-            let iterator = eval_expr(iterator, context, scope, values)?;
-            eval_iterator_to_array_result(iterator, true, values)
+    // The evaluated argument handles are owned by this dispatcher (borrow-marked
+    // reads no-op on release) and are retired once the call no longer needs them.
+    let mut evaluated = Vec::new();
+    let built: Result<RuntimeCellHandle, EvalStatus> = (|| {
+        match args {
+            [iterator] => {
+                let iterator = eval_expr(iterator, context, scope, values)?;
+                evaluated.push(iterator);
+                eval_iterator_to_array_result(iterator, true, context, values)
+            }
+            [iterator, preserve_keys] => {
+                let iterator = eval_expr(iterator, context, scope, values)?;
+                evaluated.push(iterator);
+                let preserve_keys = eval_expr(preserve_keys, context, scope, values)?;
+                evaluated.push(preserve_keys);
+                let preserve_keys = values.truthy(preserve_keys)?;
+                eval_iterator_to_array_result(iterator, preserve_keys, context, values)
+            }
+            _ => Err(EvalStatus::RuntimeFatal),
         }
-        [iterator, preserve_keys] => {
-            let iterator = eval_expr(iterator, context, scope, values)?;
-            let preserve_keys = eval_expr(preserve_keys, context, scope, values)?;
-            let preserve_keys = values.truthy(preserve_keys)?;
-            eval_iterator_to_array_result(iterator, preserve_keys, values)
+    })();
+    let mut cleanup = Ok(());
+    for handle in evaluated {
+        let released = release_expr_result(handle, context, values);
+        if cleanup.is_ok() {
+            cleanup = released;
         }
-        _ => Err(EvalStatus::RuntimeFatal),
     }
+    built.and_then(|result| cleanup.map(|()| result))
 }
 
 /// Copies eval-supported array iterator inputs into a PHP array result.
 pub(in crate::interpreter) fn eval_iterator_to_array_result(
     iterator: RuntimeCellHandle,
     preserve_keys: bool,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     if !matches!(values.type_tag(iterator)?, EVAL_TAG_ARRAY | EVAL_TAG_ASSOC) {
         return Err(EvalStatus::RuntimeFatal);
     }
     if preserve_keys {
-        return eval_array_copy_preserve_keys(iterator, values);
+        return eval_array_copy_preserve_keys(iterator, context, values);
     }
-    super::array_values::eval_array_values_result(iterator, values)
+    super::array_values::eval_array_values_result(iterator, context, values)
 }
 
 /// Copies one array-like eval value while preserving iteration keys and order.
 pub(in crate::interpreter) fn eval_array_copy_preserve_keys(
     array: RuntimeCellHandle,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let len = values.array_len(array)?;
     let mut result = values.assoc_new(len)?;
-    for position in 0..len {
-        let key = values.array_iter_key(array, position)?;
-        let value = values.array_get(array, key)?;
-        result = values.array_set(result, key, value)?;
+    // The iteration key and element read are owned handles; array_set borrows
+    // both while storage retains its own value ref, so they are retired after
+    // the loop on every path.
+    let mut operands = Vec::new();
+    let built: Result<(), EvalStatus> = (|| {
+        for position in 0..len {
+            let key = values.array_iter_key(array, position)?;
+            operands.push(key);
+            let value = values.array_get(array, key)?;
+            operands.push(value);
+            result = values.array_set(result, key, value)?;
+        }
+        Ok(())
+    })();
+    let mut cleanup = Ok(());
+    for operand in operands {
+        let released = release_expr_result(operand, context, values);
+        if cleanup.is_ok() {
+            cleanup = released;
+        }
     }
-    Ok(result)
+    match (built, cleanup) {
+        (Ok(()), Ok(())) => Ok(result),
+        (Err(status), _) | (Ok(()), Err(status)) => {
+            let _ = eval_release_value(context, values, result);
+            Err(status)
+        }
+    }
 }

@@ -34,9 +34,7 @@ pub(in crate::codegen) fn resolve_array_const_default(
         }
         _ => {}
     }
-    if let Some(folded) = crate::types::fold_spreadless_mixed_array_literal(
-        &expr.kind, crate::codegen_support::compile_php_version(),
-    ) {
+    if let Some(folded) = crate::types::fold_spreadless_mixed_array_literal(&expr.kind) {
         return resolve_array_const_default(&Expr::new(folded, expr.span), context, depth);
     }
     let entries = match &expr.kind {

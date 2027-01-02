@@ -81,7 +81,11 @@ pub(in crate::interpreter) fn eval_array_pop_shift_replacement(
         _ => return Err(EvalStatus::UnsupportedConstruct),
     };
     let removed_key = values.array_iter_key(array, removed_position)?;
-    let removed_value = values.array_get(array, removed_key)?;
+    // The iteration key is a temporary owner; the removed value keeps its own ref
+    // and is returned to the caller as the call result.
+    let removed = values.array_get(array, removed_key);
+    let released = values.release(removed_key);
+    let removed_value = removed.and_then(|value| released.map(|()| value))?;
     let replacement = match tag {
         EVAL_TAG_ARRAY => {
             eval_array_pop_shift_indexed_replacement(array, removed_position, len, values)?
@@ -102,18 +106,32 @@ pub(in crate::interpreter) fn eval_array_pop_shift_indexed_replacement(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let mut result = values.array_new(len.saturating_sub(1))?;
-    let mut target = 0_i64;
-    for position in 0..len {
-        if position == removed_position {
-            continue;
+    // Insertion retains the entries, so every temporary key and copied value lease
+    // is retired after the rebuild — the same contract the assoc push builder applies.
+    let mut operands = Vec::new();
+    let built: Result<(), EvalStatus> = (|| {
+        let mut target = 0_i64;
+        for position in 0..len {
+            if position == removed_position {
+                continue;
+            }
+            let source_key = values.array_iter_key(array, position)?;
+            operands.push(source_key);
+            let value = values.array_get(array, source_key)?;
+            operands.push(value);
+            let target_key = values.int(target)?;
+            operands.push(target_key);
+            target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
+            result = values.array_set(result, target_key, value)?;
         }
-        let source_key = values.array_iter_key(array, position)?;
-        let value = values.array_get(array, source_key)?;
-        let target_key = values.int(target)?;
-        target = target.checked_add(1).ok_or(EvalStatus::RuntimeFatal)?;
-        result = values.array_set(result, target_key, value)?;
+        Ok(())
+    })();
+    let mut cleanup = Ok(());
+    for operand in operands {
+        let released = values.release(operand);
+        if cleanup.is_ok() { cleanup = released; }
     }
-    Ok(result)
+    built.and_then(|()| cleanup).map(|()| result)
 }
 
 /// Rebuilds an associative array after pop/shift, preserving PHP key behavior.
@@ -131,25 +149,40 @@ pub(in crate::interpreter) fn eval_array_pop_shift_assoc_replacement(
     }
 
     let mut result = values.assoc_new(len.saturating_sub(1))?;
-    let mut next_int_key = 0_i64;
-    for position in 0..len {
-        if position == removed_position {
-            continue;
+    // Insertion retains the entries, so every temporary key and copied value lease
+    // is retired after the rebuild. target_key aliases source_key for preserved
+    // keys, so each cell is retired exactly once.
+    let mut operands = Vec::new();
+    let built: Result<(), EvalStatus> = (|| {
+        let mut next_int_key = 0_i64;
+        for position in 0..len {
+            if position == removed_position {
+                continue;
+            }
+            let source_key = values.array_iter_key(array, position)?;
+            operands.push(source_key);
+            let target_key = if name == "array_shift" && values.type_tag(source_key)? == EVAL_TAG_INT {
+                let key = values.int(next_int_key)?;
+                operands.push(key);
+                next_int_key = next_int_key
+                    .checked_add(1)
+                    .ok_or(EvalStatus::RuntimeFatal)?;
+                key
+            } else {
+                source_key
+            };
+            let value = values.array_get(array, source_key)?;
+            operands.push(value);
+            result = values.array_set(result, target_key, value)?;
         }
-        let source_key = values.array_iter_key(array, position)?;
-        let target_key = if name == "array_shift" && values.type_tag(source_key)? == EVAL_TAG_INT {
-            let key = values.int(next_int_key)?;
-            next_int_key = next_int_key
-                .checked_add(1)
-                .ok_or(EvalStatus::RuntimeFatal)?;
-            key
-        } else {
-            source_key
-        };
-        let value = values.array_get(array, source_key)?;
-        result = values.array_set(result, target_key, value)?;
+        Ok(())
+    })();
+    let mut cleanup = Ok(());
+    for operand in operands {
+        let released = values.release(operand);
+        if cleanup.is_ok() { cleanup = released; }
     }
-    Ok(result)
+    built.and_then(|()| cleanup).map(|()| result)
 }
 
 /// Returns true when every remaining key is an integer after removing one element.
@@ -164,9 +197,14 @@ pub(in crate::interpreter) fn eval_array_remaining_keys_are_int(
             continue;
         }
         let key = values.array_iter_key(array, position)?;
-        if values.type_tag(key)? != EVAL_TAG_INT {
+        // The iteration key is a temporary owner, retired on every path.
+        let tag = values.type_tag(key);
+        let released = values.release(key);
+        if tag? != EVAL_TAG_INT {
+            released?;
             return Ok(false);
         }
+        released?;
     }
     Ok(true)
 }
@@ -184,7 +222,16 @@ pub(in crate::interpreter) fn eval_array_pop_shift_declared_call(
     };
     let (array, target) = super::mutation::eval_array_mutation_lvalue_arg(arg, context, scope, values)?;
 
-    let (result, replacement) = eval_array_pop_shift_replacement(name, array, values)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(result)
+    let outcome: Result<RuntimeCellHandle, EvalStatus> = (|| {
+        let (result, replacement) = eval_array_pop_shift_replacement(name, array, values)?;
+        eval_write_direct_ref_target(&target, replacement, context, values, None)?;
+        Ok(result)
+    })();
+    // The lvalue read owns its handle when the argument is an array element (a root
+    // variable reads as a storage borrow, which release_expr_result skips), so the
+    // handle is released here on every path once the write-back no longer needs it.
+    // The write-back target captured the evaluated index cells, retired here too.
+    let released = release_expr_result(array, context, values)
+        .and_then(|()| super::mutation::release_direct_ref_target_cells(&target, context, values));
+    outcome.and_then(|result| released.map(|()| result))
 }

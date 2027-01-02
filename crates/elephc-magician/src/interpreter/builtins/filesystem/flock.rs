@@ -29,12 +29,18 @@ pub(in crate::interpreter) fn eval_flock_declared_call(
     }
     let stream = eval_expr(&args[0], context, scope, values)?;
     let operation = eval_expr(&args[1], context, scope, values)?;
-    if args.len() >= 3 {
-        eval_expr(&args[2], context, scope, values)?;
-        values.warning("flock(): Argument #3 ($would_block) must be passed by reference, value given")?;
-    }
-    let (success, _) = eval_flock_result(stream, operation, context, values)?;
-    values.bool_value(success)
+    let outcome: Result<RuntimeCellHandle, EvalStatus> = (|| {
+        if args.len() >= 3 {
+            let would_block = eval_expr(&args[2], context, scope, values)?;
+            release_expr_result(would_block, context, values)?;
+            values.warning("flock(): Argument #3 ($would_block) must be passed by reference, value given")?;
+        }
+        let (success, _would_block) = eval_flock_result(stream, operation, context, values)?;
+        values.bool_value(success)
+    })();
+    let released = release_expr_result(stream, context, values)
+        .and_then(|()| release_expr_result(operation, context, values));
+    outcome.and_then(|result| released.map(|()| result))
 }
 
 /// Dispatches evaluated-argument calls for the `flock` filesystem builtin through the area dispatcher.
@@ -49,7 +55,7 @@ pub(in crate::interpreter) fn eval_flock_declared_values_result(
     if evaluated_args.len() >= 3 {
         values.warning("flock(): Argument #3 ($would_block) must be passed by reference, value given")?;
     }
-    let (success, _) = eval_flock_result(evaluated_args[0], evaluated_args[1], context, values)?;
+    let (success, _would_block) = eval_flock_result(evaluated_args[0], evaluated_args[1], context, values)?;
     values.bool_value(success)
 }
 
@@ -62,18 +68,24 @@ pub(in crate::interpreter) fn eval_builtin_flock(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let (stream, operation, would_block_target) =
         eval_flock_direct_args(args, context, scope, values)?;
-    let (success, would_block) = eval_flock_result(stream, operation, context, values)?;
-    if let Some(target) = would_block_target {
-        let value = values.bool_value(would_block)?;
-        eval_write_direct_ref_target(
-            &target,
-            value,
-            context,
-            values,
-            Some(ScopeCellOwnership::Owned),
-        )?;
-    }
-    values.bool_value(success)
+    let outcome: Result<RuntimeCellHandle, EvalStatus> = (|| {
+        let (success, would_block) = eval_flock_result(stream, operation, context, values)?;
+        if let Some(target) = would_block_target {
+            let value = values.bool_value(would_block)?;
+            eval_write_direct_ref_target(
+                &target,
+                value,
+                context,
+                values,
+                Some(ScopeCellOwnership::Owned),
+            )?;
+        }
+        values.bool_value(success)
+    })();
+    // stream and operation are owned eval_expr results of the direct args binding.
+    let released = release_expr_result(stream, context, values)
+        .and_then(|()| release_expr_result(operation, context, values));
+    outcome.and_then(|result| released.map(|()| result))
 }
 
 /// Applies a materialized PHP `flock()` operation to a local eval stream resource.
@@ -152,8 +164,18 @@ fn eval_flock_direct_args(
                 if would_block.is_some() {
                     return Err(EvalStatus::RuntimeFatal);
                 }
-                let (_, target) = eval_call_arg_value(arg.value(), context, scope, values)?;
-                would_block = Some(target.ok_or(EvalStatus::RuntimeFatal)?);
+                let (value, target) = eval_call_arg_value(arg.value(), context, scope, values)?;
+                let target = target.ok_or(EvalStatus::RuntimeFatal)?;
+                // The lvalue read owns its handle for an array-element argument (a root
+                // variable reads as a storage borrow, which release_expr_result skips);
+                // a reference-cell target borrows the very cell it captured, so that
+                // handle is kept for the target instead of being released.
+                let kept_by_target =
+                    matches!(&target, EvalReferenceTarget::Cell { cell } if *cell == value);
+                would_block = Some(target);
+                if !kept_by_target {
+                    release_expr_result(value, context, values)?;
+                }
             }
             _ => return Err(EvalStatus::RuntimeFatal),
         }
