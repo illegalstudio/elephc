@@ -1598,6 +1598,142 @@ try { cast(); } catch (Exception $e) { echo str_replace(__FILE__, "F", $e->getTr
     );
 }
 
+/// A `Stringable` bound to a builtin's string parameter runs `__toString()` from the call's own
+/// line: not the caller's line, and not the line of an argument written further down. Named
+/// arguments, omitted defaults and a spread convert through the same path (#3147).
+#[test]
+fn test_throwable_traces_record_the_builtin_call_line_of_string_conversions() {
+    let out = compile_and_run(
+        r#"<?php
+class Thrower { public function __toString(): string { throw new Exception("text"); } }
+final class Reader {
+    public function upper(Thrower $t): string {
+        return strtoupper($t);
+    }
+    public function positional(Thrower $t): string {
+        return str_replace(
+            "a",
+            $t,
+            "b"
+        );
+    }
+    public function named(Thrower $t): string {
+        return str_replace(
+            replace: "a",
+            subject: "b",
+            search: $t,
+        );
+    }
+    public function defaulted(Stringable $t): string {
+        return trim(
+            $t);
+    }
+    public function spread(Thrower $t): string {
+        return str_repeat(
+            ...[$t, 2]);
+    }
+}
+function show(Exception $e): void {
+    echo explode("\n", str_replace(__FILE__, "F", $e->getTraceAsString()))[0], "\n";
+}
+$r = new Reader();
+$t = new Thrower();
+try { $r->upper($t); } catch (Exception $e) { show($e); }
+try { $r->positional($t); } catch (Exception $e) { show($e); }
+try { $r->named($t); } catch (Exception $e) { show($e); }
+try { $r->defaulted($t); } catch (Exception $e) { show($e); }
+try { $r->spread($t); } catch (Exception $e) { show($e); }
+"#,
+    );
+    assert_eq!(
+        out,
+        "#0 F(5): Thrower->__toString()\n\
+         #0 F(8): Thrower->__toString()\n\
+         #0 F(15): Thrower->__toString()\n\
+         #0 F(22): Thrower->__toString()\n\
+         #0 F(26): Thrower->__toString()\n"
+    );
+}
+
+/// A `__toString()` that throws while a pure builtin binds its string parameter reaches the
+/// `catch` around the call, used result or not, and an unused call still runs the conversion:
+/// the optimizer must not take the call for pure (#3147).
+#[test]
+fn test_string_conversion_at_a_builtin_parameter_reaches_its_catch() {
+    let source = r#"<?php
+class Thrower { public function __toString(): string { throw new Exception("text"); } }
+class Loud { public function __toString(): string { echo "[loud]"; return "s"; } }
+function unused(Thrower $t): void {
+    try { strtoupper($t); echo "none"; } catch (Exception $e) { echo "caught "; }
+}
+function used(Thrower $t): void {
+    try { $x = str_replace(search: $t, replace: "a", subject: "b"); echo $x; }
+    catch (Exception $e) { echo "caught "; }
+}
+function hooked(Thrower $t): void {
+    try { $x = explode(",", $t); echo count($x); } catch (Exception $e) { echo "caught "; }
+}
+function loud(Loud $l): void { trim($l); $x = strrev($l); echo "done"; }
+unused(new Thrower());
+used(new Thrower());
+hooked(new Thrower());
+try { ucfirst(new Thrower()); echo "none"; } catch (Exception $e) { echo "caught "; }
+loud(new Loud());
+"#;
+    let check = || {
+        assert_eq!(
+            compile_and_run(source),
+            "caught caught caught caught [loud][loud]done"
+        );
+    };
+    check();
+    without_ir_opt(check);
+}
+
+/// The object bound to a builtin's string parameter and the string made from it are each
+/// released exactly once, whether the conversion returns, throws, or throws after another
+/// argument was already converted.
+#[test]
+fn test_string_conversions_at_builtin_parameters_balance_ownership() {
+    let source = r#"<?php
+class Text {
+    public function __construct(private string $s) {}
+    public function __toString(): string { return $this->s . "!"; }
+}
+class Thrower {
+    public array $payload = [1, 2];
+    public function __toString(): string { throw new Exception("t" . count($this->payload)); }
+}
+function exercise(Text $s, Thrower $t, int $i): int {
+    $n = strlen(str_replace($s, "r" . $i, "ba!nana")) + strlen(strtoupper($s)) + strlen($s);
+    $n += strlen(str_replace(subject: new Text("x" . $i), search: new Text("x"), replace: "w" . $i));
+    $n += strlen(trim(new Text("a" . $i))) + count(explode(",", new Text("a,b" . $i)));
+    try { $n += strlen(str_replace(new Text("a" . $i), $t, "b" . $i)); } catch (Exception $e) { $n++; }
+    try { $n += strlen(str_replace(replace: new Text("a" . $i), search: new Thrower(), subject: "b" . $i)); }
+    catch (Exception $e) { $n++; }
+    try { $n += strlen(strtoupper(new Thrower())); } catch (Exception $e) { $n++; }
+    try { $n += strlen(new Thrower()); } catch (Exception $e) { $n++; }
+    return $n;
+}
+function run(): void {
+    $s = new Text("a");
+    $t = new Thrower();
+    $total = 0;
+    for ($i = 1; $i < 9; $i++) { $total += exercise($s, $t, $i); }
+    echo $total;
+}
+run();
+"#;
+    let check = || {
+        let out = compile_and_run_with_heap_debug(source);
+        assert!(out.success, "stdout={:?}\nstderr={}", out.stdout, out.stderr);
+        assert_eq!(out.stdout, "184", "{}", out.stderr);
+        assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    };
+    check();
+    without_ir_opt(check);
+}
+
 /// Rendered strings, recorded traces and previous links are all released: repeated conversions
 /// in every context leave a clean heap, for compact, extended and overriding classes and for an
 /// exception that is part of a collected cycle.

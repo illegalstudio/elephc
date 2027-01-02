@@ -2526,20 +2526,24 @@ echo $n, '|', array_sum(array_map(fn(int $x): int => $x + 1, $negative)), "\n";
     );
 }
 
-/// Unsupported Stringable coercion keeps explode's diagnostic in the fused count shape.
+/// A `Stringable` subject is converted through `__toString()` in the fused count shape,
+/// exactly like php-src (#3147).
 #[test]
-fn test_count_explode_fusion_preserves_diagnostic() {
+fn test_count_explode_fusion_converts_stringable_subject() {
     let source = r#"<?php
 class CountExplodeStringable {
     public function __toString(): string { return "a,b"; }
 }
-echo count(explode(",", new CountExplodeStringable()));
+echo count(explode(",", new CountExplodeStringable())), "\n";
 "#;
-    for mode in ["--ir-opt=on", "--ir-opt=off"] {
-        let error = compile_cli_file_with_flags_expect_failure(source, &[mode]);
-        assert!(error.contains("explode string coercion"), "{error}");
-        assert!(!error.contains("substr_count"), "{error}");
-    }
+    let check = || {
+        let out = compile_and_run_with_heap_debug(source);
+        assert!(out.success, "stderr: {}", out.stderr);
+        assert_eq!(out.stdout, "2\n");
+        assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+    };
+    check();
+    without_ir_opt(check);
 }
 
 /// Refusing a mixed subject preserves its single evaluation and generic explode ownership.

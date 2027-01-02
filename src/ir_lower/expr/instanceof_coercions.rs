@@ -218,6 +218,9 @@ pub(super) fn coerce_to_string(ctx: &mut LoweringContext<'_, '_>, value: Lowered
 }
 
 /// Coerces a value to string storage using an explicit source span.
+///
+/// An object's conversion carries the effects of its `__toString()`: the backend publishes the
+/// call line for the frame it enters, and the exception it can throw keeps its handlers.
 pub(crate) fn coerce_to_string_at_span(
     ctx: &mut LoweringContext<'_, '_>,
     value: LoweredValue,
@@ -238,12 +241,13 @@ pub(crate) fn coerce_to_string_at_span(
         IrType::I64 | IrType::TaggedScalar => ctx.emit_value(Op::IToStr, vec![value.value], None, PhpType::Str, Op::IToStr.default_effects(), span),
         IrType::F64 => ctx.emit_value(Op::FToStr, vec![value.value], None, PhpType::Str, Op::FToStr.default_effects(), span),
         _ => {
+            let effects = Op::string_cast_effects(&ctx.builder.value_php_type(value.value));
             let result = ctx.emit_value(
                 Op::Cast,
                 vec![value.value],
                 Some(Immediate::CastTarget(IrType::Str)),
                 PhpType::Str,
-                Op::Cast.default_effects(),
+                effects,
                 span,
             );
             release_coerced_source_if_owned(ctx, value, span);

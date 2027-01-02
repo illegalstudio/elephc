@@ -406,6 +406,7 @@ impl Checker {
                     arg_types.push(self.infer_type(arg, env)?);
                 }
                 reject_array_at_string_param(name, &def.params, def.variadic.is_some(), args, &arg_types)?;
+                self.record_object_at_string_param_sites(&def.params, args, &arg_types);
                 let semantic_input = crate::builtins::semantics::BuiltinSemanticInput {
                     name: &builtin_key,
                     args,
@@ -456,12 +457,15 @@ impl Checker {
                 // before checking its body. Pre-inferring it here would check that body
                 // once against the unhinted parameter fallback and reject valid PHP.
                 let contextual = contextual_callback_arg_positions(name);
+                let mut arg_types = Vec::with_capacity(args.len());
                 for (idx, arg) in args.iter().enumerate() {
-                    if contextual.contains(&idx) {
-                        continue;
-                    }
-                    self.infer_type(arg, env)?;
+                    arg_types.push(if contextual.contains(&idx) {
+                        PhpType::Mixed
+                    } else {
+                        self.infer_type(arg, env)?
+                    });
                 }
+                self.record_object_at_string_param_sites(&def.params, args, &arg_types);
             }
             let mut cx = crate::builtins::spec::BuiltinCheckCtx {
                 checker: self,
@@ -479,6 +483,30 @@ impl Checker {
             return language_constructs::check(self, &builtin_key, args, span, env).map(Some);
         }
         Ok(None)
+    }
+
+    /// Records each object bound to a builtin parameter declared `string`.
+    ///
+    /// The binding runs the object's `__toString()`, which is arbitrary PHP code. The AST
+    /// optimizer has no types: without the recorded site it takes a pure builtin's call for
+    /// pure, drops an unused one and removes the `try` around one that throws (#3147).
+    fn record_object_at_string_param_sites(
+        &mut self,
+        params: &[(String, PhpType)],
+        args: &[Expr],
+        arg_types: &[PhpType],
+    ) {
+        for (index, (arg, ty)) in args.iter().zip(arg_types).enumerate() {
+            let param = match &arg.kind {
+                // Which parameters a spread reaches is unknown until it is unpacked.
+                ExprKind::Spread(_) => return,
+                ExprKind::NamedArg { name, .. } => params.iter().find(|(param, _)| param == name),
+                _ => params.get(index),
+            };
+            if matches!(ty, PhpType::Object(_)) && matches!(param, Some((_, PhpType::Str))) {
+                self.record_scalar_guard_arg_site(arg.span);
+            }
+        }
     }
 }
 
