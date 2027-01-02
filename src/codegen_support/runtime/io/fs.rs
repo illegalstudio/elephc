@@ -11,7 +11,7 @@
 use crate::codegen_support::{emit::Emitter, platform::Arch};
 
 /// Emits all filesystem runtime helpers: `__rt_unlink`, `__rt_mkdir`, `__rt_rmdir`,
-/// `__rt_chdir`, `__rt_rename`, and `__rt_copy`.
+/// `__rt_chdir`, and `__rt_rename`.
 ///
 /// Dispatches to `emit_fs_linux_x86_64` on x86_64 Linux; emits ARM64 syscall-based
 /// helpers on all other targets. Each helper takes PHP string path arguments (x1=ptr,
@@ -219,41 +219,6 @@ pub fn emit_fs(emitter: &mut Emitter) {
     emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
     emitter.instruction("add sp, sp, #48");                                     // deallocate stack frame
     emitter.instruction("ret");                                                 // return to caller
-
-    // ================================================================
-    // __rt_copy: copy a file
-    // Input:  x1/x2=from path, x3/x4=to path
-    // Output: x0=1 on success, 0 on failure
-    // ================================================================
-    emitter.blank();
-    emitter.comment("--- runtime: copy ---");
-    emitter.label_global("__rt_copy");
-
-    // -- set up stack frame --
-    emitter.instruction("sub sp, sp, #48");                                     // allocate 48 bytes on the stack
-    emitter.instruction("stp x29, x30, [sp, #32]");                             // save frame pointer and return address
-    emitter.instruction("add x29, sp, #32");                                    // establish new frame pointer
-
-    // -- save destination path for after reading source --
-    emitter.instruction("stp x3, x4, [sp, #16]");                               // save 'to' path ptr and len on stack
-
-    // -- read source file contents --
-    emitter.instruction("bl __rt_file_get_contents");                           // read source, x1=data ptr, x2=data len
-
-    // -- write contents to destination file --
-    emitter.instruction("mov x3, x1");                                          // move data ptr to x3 (data arg)
-    emitter.instruction("mov x4, x2");                                          // move data len to x4 (data arg)
-    emitter.instruction("ldp x1, x2, [sp, #16]");                               // reload destination path ptr and len
-    emitter.instruction("bl __rt_file_put_contents");                           // write data to dest file, x0=bytes written
-
-    // -- return 1 if bytes were written --
-    emitter.instruction("cmp x0, #0");                                          // check if any bytes were written
-    emitter.instruction("cset x0, gt");                                         // x0 = 1 if bytes written > 0
-
-    // -- restore frame and return --
-    emitter.instruction("ldp x29, x30, [sp, #32]");                             // restore frame pointer and return address
-    emitter.instruction("add sp, sp, #48");                                     // deallocate stack frame
-    emitter.instruction("ret");                                                 // return to caller
 }
 
 /// Emits x86_64 Linux variants of all filesystem helpers using libc calls.
@@ -310,30 +275,6 @@ fn emit_fs_linux_x86_64(emitter: &mut Emitter) {
     emitter.instruction("add rsp, 32");                                         // release the aligned stack locals used by rename()
     emitter.instruction("pop rbp");                                             // restore the caller frame pointer
     emitter.instruction("ret");                                                 // return the rename() success predicate to the caller
-
-    emitter.blank();
-    emitter.comment("--- runtime: copy ---");
-    emitter.label_global("__rt_copy");
-    emitter.instruction("push rbp");                                            // preserve the caller frame pointer while copy() uses path and payload spill slots
-    emitter.instruction("mov rbp, rsp");                                        // establish a stable frame base for the saved destination path and copied file payload
-    emitter.instruction("sub rsp, 32");                                         // reserve aligned stack space for the destination path pair and copied payload pair
-    emitter.instruction("mov QWORD PTR [rbp - 8], rdi");                        // save the destination elephc path pointer while the source file is read into owned storage
-    emitter.instruction("mov QWORD PTR [rbp - 16], rsi");                       // save the destination elephc path length while the source file is read into owned storage
-    emitter.instruction("call __rt_file_get_contents");                         // read the source file into an owned elephc string before writing it to the destination path
-    emitter.instruction("mov QWORD PTR [rbp - 24], rax");                       // preserve the copied file payload pointer across the destination-path reload and write helper call
-    emitter.instruction("mov QWORD PTR [rbp - 32], rdx");                       // preserve the copied file payload length across the destination-path reload and write helper call
-    emitter.instruction("mov rax, QWORD PTR [rbp - 8]");                        // reload the destination elephc path pointer into the primary x86_64 string argument register
-    emitter.instruction("mov rdx, QWORD PTR [rbp - 16]");                       // reload the destination elephc path length into the primary x86_64 string length register
-    emitter.instruction("mov rdi, QWORD PTR [rbp - 24]");                       // pass the copied file payload pointer as the data pointer argument to file_put_contents()
-    emitter.instruction("mov rsi, QWORD PTR [rbp - 32]");                       // pass the copied file payload length as the data length argument to file_put_contents()
-    emitter.instruction("call __rt_file_put_contents");                         // write the copied file payload into the destination path through the shared file_put_contents() helper
-    emitter.instruction("cmp rax, 0");                                          // treat zero-byte writes as success so empty files can still be copied correctly
-    emitter.instruction("setge al");                                            // convert the signed write result into a boolean success byte where any non-negative byte count is success
-    emitter.instruction("movzx rax, al");                                       // widen the boolean success byte into the canonical integer result register
-    emitter.instruction("add rsp, 32");                                         // release the aligned stack locals used by copy()
-    emitter.instruction("pop rbp");                                             // restore the caller frame pointer before returning the copy() success predicate
-    emitter.instruction("ret");                                                 // return the copy() success predicate to the caller
-
 }
 
 /// Emits a leaf helper for single-path libc filesystem functions on x86_64.

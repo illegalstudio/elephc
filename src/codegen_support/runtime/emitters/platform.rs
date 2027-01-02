@@ -223,6 +223,7 @@ pub(super) fn emit_platform_runtime(emitter: &mut Emitter, features: RuntimeFeat
     io::emit_stat_ext(emitter);
     io::emit_stat_array(emitter);
     io::emit_fs(emitter);
+    io::emit_copy(emitter);
     io::emit_getcwd(emitter);
     io::emit_scandir(emitter);
     io::emit_glob(emitter);

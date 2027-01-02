@@ -53,8 +53,10 @@ pub(crate) fn lower_chdir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> 
     lower_unary_path_predicate(ctx, inst, "chdir", "__rt_chdir")
 }
 
-/// Lowers `copy(source, dest)` through the target-aware runtime helper.
+/// Lowers `copy(source, dest)` through the target-aware runtime helper, whose warnings name the
+/// line published here.
 pub(crate) fn lower_copy(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
     lower_binary_path_call(ctx, inst, "copy", "__rt_copy")
 }
 

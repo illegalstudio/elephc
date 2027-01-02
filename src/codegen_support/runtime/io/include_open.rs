@@ -257,7 +257,7 @@ pub(crate) fn fstat(a: &mut Asm<'_>) {
 }
 
 /// Returns the offset and width of `st_mode` in the target's `struct stat`.
-fn stat_mode_field(a: &Asm<'_>) -> (i64, u8) {
+pub(crate) fn stat_mode_field(a: &Asm<'_>) -> (i64, u8) {
     match (a.e.platform, a.e.target.arch) {
         (Platform::MacOS, _) => (4, 2),
         (_, Arch::X86_64) => (24, 4),
