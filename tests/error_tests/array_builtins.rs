@@ -1544,55 +1544,22 @@ array_push($rows[(function () use (&$rows) {
 "#, "array_push() native receiver places require literal or local indexes");
 }
 
-/// Typed associative storage rejects every pushed value whose representation cannot fit.
+/// Non-local receiver places still reject pushed values whose representation cannot fit the
+/// typed associative entry type. A plain local receiver (`array_push($values, $v)`) widens
+/// to mixed storage like `$values[] = $v` does now (#3253) — see
+/// `tests/codegen/arrays/assoc_push.rs` for those success cases and for the boxed spread
+/// tails that the lowering pass still refuses.
 #[test]
 fn test_error_associative_push_typed_entries_reject_mismatched_values() {
-    for source in [
+    expect_error(
         r#"<?php
 $rows = ["row" => ["value" => 1]];
 $alias =& $rows;
 array_push($rows["row"], 2);
 array_push($rows["row"], "wrong");
 "#,
-        r#"<?php
-function generatedPushValues(): Generator { yield 1; yield 2; }
-$values = ["a" => 1];
-array_push($values, ...generatedPushValues());
-"#,
-        r#"<?php
-$values = ["a" => 1];
-function boxedPushTail(): array { return [1, 2]; }
-$tail = boxedPushTail();
-array_push($values, ...$tail);
-"#,
-        r#"<?php
-$values = ["a" => 1];
-array_push($values, "wrong");
-"#,
-        r#"<?php
-$value = 2;
-function pushGlobalValue(): void {
-    global $value;
-    $values = ["a" => 1];
-    array_push($values, $value);
-}
-pushGlobalValue();
-"#,
-        r#"<?php
-$tail = [2, 3];
-function pushGlobalTail(): void {
-    global $tail;
-    $values = ["a" => 1];
-    array_push($values, ...$tail);
-}
-pushGlobalTail();
-"#,
-    ] {
-        expect_error(
-            source,
-            "array_push() values must match the associative receiver entry type",
-        );
-    }
+        "array_push() values must match the associative receiver entry type",
+    );
 }
 
 /// Runtime spreads reject receivers whose live representation can change through an alias.
@@ -1694,37 +1661,6 @@ globalNestedPush();
 "#,
     ] {
         expect_error(source, "array_push() runtime spreads require stable non-aliased receiver storage");
-    }
-}
-
-/// Boxed untyped parameters produce a source diagnostic when typed hash storage cannot accept them.
-#[test]
-fn test_error_array_push_boxed_parameters_have_source_diagnostics() {
-    for source in [
-        r#"<?php
-function pushUntypedInt($value) { $items = ["a" => 1]; return array_push($items, $value); }
-pushUntypedInt(5);
-"#,
-        r#"<?php
-function pushUntypedString($value) { $items = ["a" => "x"]; return array_push($items, $value); }
-pushUntypedString("y");
-"#,
-        r#"<?php
-class UntypedPushMethod {
-    public function push($value) { $items = ["a" => 1]; return array_push($items, $value); }
-}
-$pusher = new UntypedPushMethod(); $pusher->push(5);
-"#,
-        r#"<?php
-$push = function ($value) { $items = ["a" => 1]; return array_push($items, $value); };
-$push(5);
-"#,
-        r#"<?php
-function pushCopiedUntyped($value) { $copy = $value; $items = ["a" => 1]; return array_push($items, $copy); }
-pushCopiedUntyped(5);
-"#,
-    ] {
-        expect_error(source, "array_push() values must match the associative receiver entry type");
     }
 }
 

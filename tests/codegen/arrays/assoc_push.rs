@@ -710,3 +710,106 @@ echo array_push($both->h, referenceHookValue()), "|", json_encode($both->last), 
     ), "{}", out.stderr);
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// A local typed associative receiver widens to mixed entries on array_push, like `$m[] = $v`.
+///
+/// Regression test for #3253: `array_push($m, $v)` accepted heterogeneous value types on
+/// associative hashes in PHP 8.2-8.5, so the push must not be rejected when the value type
+/// differs from the entry type. Covers plain scalars, multi-value tails, untyped parameters,
+/// closures, methods, loops and repeated pushes after the widen.
+#[test]
+fn test_array_push_local_assoc_receiver_widens_entry_type_like_append() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+$m = ["a" => 1];
+$n = array_push($m, "wrong");
+echo json_encode($m), "|", $n, "\n";
+$m2 = ["k" => 1, "z" => "s"];
+$n = array_push($m2, "x", 5, 2.5, null);
+echo json_encode($m2), "|", $n, "\n";
+array_push($m2, 7);
+echo json_encode($m2), "\n";
+function pushUntyped($value) { $items = ["a" => 1]; $c = array_push($items, $value); return [$c, $items]; }
+[$cnt, $out] = pushUntyped("str");
+echo $cnt, "|", json_encode($out), "\n";
+function pushCopied($value) { $copy = $value; $items = ["a" => "x"]; array_push($items, $copy); return $items; }
+echo json_encode(pushCopied(9)), "\n";
+$push = function ($value) { $items = ["a" => 1]; array_push($items, $value); return $items; };
+echo json_encode($push([1, 2])), "\n";
+class PushMethod {
+    public function push($value) { $items = ["a" => 1]; array_push($items, $value); return $items; }
+}
+echo json_encode((new PushMethod())->push(true)), "\n";
+$h = ["a" => 1];
+for ($i = 0; $i < 3; $i++) { array_push($h, "v" . $i); }
+echo json_encode($h), "|", count($h), "\n";
+$wide = ["a" => 1];
+array_push($wide, "s");
+array_push($wide, 3);
+echo json_encode($wide), "\n";
+"#,
+    );
+    assert_eq!(
+        out.stdout,
+        concat!(
+            "{\"a\":1,\"0\":\"wrong\"}|2\n",
+            "{\"k\":1,\"z\":\"s\",\"0\":\"x\",\"1\":5,\"2\":2.5,\"3\":null}|6\n",
+            "{\"k\":1,\"z\":\"s\",\"0\":\"x\",\"1\":5,\"2\":2.5,\"3\":null,\"4\":7}\n",
+            "2|{\"a\":1,\"0\":\"str\"}\n",
+            "{\"a\":\"x\",\"0\":9}\n",
+            "{\"a\":1,\"0\":[1,2]}\n",
+            "{\"a\":1,\"0\":true}\n",
+            "{\"a\":1,\"0\":\"v0\",\"1\":\"v1\",\"2\":\"v2\"}|4\n",
+            "{\"a\":1,\"0\":\"s\",\"1\":3}\n",
+        ),
+        "stderr: {}",
+        out.stderr
+    );
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Boxed spread tails on a local typed associative receiver are still refused by the lowering
+/// pass: their element layout is not statically available, so the hash entry type cannot be
+/// widened per value. PHP accepts these at runtime; elephc keeps the compile-time diagnostic
+/// until the spread path can widen (#3253 follow-up, tracked with #1508).
+#[test]
+fn test_array_push_local_assoc_receiver_boxed_spread_tail_is_rejected() {
+    for source in [
+        r#"<?php
+function generatedPushValues(): Generator { yield 1; yield 2; }
+$values = ["a" => 1];
+array_push($values, ...generatedPushValues());
+"#,
+        r#"<?php
+$values = ["a" => 1];
+function boxedPushTail(): array { return [1, 2]; }
+$tail = boxedPushTail();
+array_push($values, ...$tail);
+"#,
+        r#"<?php
+$tail = [2, 3];
+function pushGlobalTail(): void {
+    global $tail;
+    $values = ["a" => 1];
+    array_push($values, ...$tail);
+}
+pushGlobalTail();
+"#,
+    ] {
+        // The lowering pass reports the refusal as a panic inside the fixture harness, so catch
+        // it and read the diagnostic out of the payload (same pattern as uri_php_src.rs).
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = compile_and_run(source);
+        }));
+        let payload = result.expect_err("boxed spread tail on a local typed hash must not compile");
+        let message = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        assert!(
+            message.contains("array_push() values must match the associative receiver entry type"),
+            "unexpected diagnostic: {message}"
+        );
+    }
+}
