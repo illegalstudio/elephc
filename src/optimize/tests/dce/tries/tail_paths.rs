@@ -146,3 +146,45 @@ fn test_eliminate_dead_code_sinks_tail_into_try_fallthrough_paths() {
         )]
     );
 }
+
+/// Runs DCE over `source` and returns the body of its last function declaration.
+fn dce_last_function_body(source: &str) -> Vec<Stmt> {
+    let tokens = crate::lexer::tokenize(source).expect("tokenize try-tail fixture");
+    let program = crate::parser::parse(&tokens).expect("parse try-tail fixture");
+    let mut eliminated = eliminate_dead_code(program);
+    let StmtKind::FunctionDecl { body, .. } = eliminated.pop().expect("function fixture").kind else {
+        panic!("expected function");
+    };
+    body
+}
+
+/// A tail that may throw stays after the `try`, because the catches do not guard it.
+#[test]
+fn test_eliminate_dead_code_keeps_throwing_tail_outside_try_body() {
+    let body = dce_last_function_body(
+        "<?php function main() { try { may_throw(); } catch (Exception $e) { return; } may_throw(); }",
+    );
+
+    assert_eq!(body.len(), 2);
+    let StmtKind::Try { try_body, .. } = &body[0].kind else {
+        panic!("expected try");
+    };
+    assert_eq!(try_body.len(), 1);
+    assert!(matches!(body[1].kind, StmtKind::ExprStmt(_)));
+}
+
+/// A tail after a `switch` stays there when a case ends in a `try` that cannot take it: a
+/// throwing tail would meet the wrong catches, and any tail would run before the `finally`.
+#[test]
+fn test_eliminate_dead_code_keeps_switch_tail_outside_case_try() {
+    for (handler, tail, kept) in [
+        ("catch (Exception $e) { break; }", "may_throw();", 2),
+        ("catch (Exception $e) { break; } finally { echo 'f'; }", "echo 't';", 2),
+        ("catch (Exception $e) { break; }", "echo 't';", 1),
+    ] {
+        let body = dce_last_function_body(&format!(
+            "<?php function main($k) {{ switch ($k) {{ case 1: try {{ may_throw(); break; }} {handler} default: echo 'd'; }} {tail} }}",
+        ));
+        assert_eq!(body.len(), kept, "{handler} {tail}");
+    }
+}

@@ -109,9 +109,11 @@ pub(super) fn dce_try_stmt(
 /// Applies DCE to a `try` statement with a tail: statements that follow the try in the same block.
 ///
 /// The tail is appended to all fallthrough paths from the try/catch/finally structure when
-/// safe: when there is no finally, or when the tail can legally sink into a finally block.
+/// safe: when there is no finally and the tail does not enter a try body whose catches could
+/// intercept its exceptions, or when the tail can legally sink into a finally block (only
+/// possible without catches, so an exception from the tail still propagates outward).
 /// When the tail cannot be merged, it is emitted after the try statement only if the try
-/// falls through. Delegatesto `dce_try_stmt` when the tail is empty.
+/// falls through. Delegates to `dce_try_stmt` when the tail is empty.
 pub(super) fn dce_try_stmt_with_tail(
     try_body: Vec<Stmt>,
     catches: Vec<crate::parser::ast::CatchClause>,
@@ -179,7 +181,11 @@ pub(super) fn dce_try_stmt_with_tail(
         // try/catches whose tails themselves contain try/catches. With multiple
         // fall-through paths the tail is kept as a sibling after the try instead, which
         // the EIR lowering lowers into a single shared after-block (one copy, linear).
-        if fallthrough_paths == 1 {
+        //
+        // The try body only takes a tail that cannot throw: these catches do not guard the
+        // statements after the try, so a throwing tail would be routed to the wrong handler.
+        // A catch body is outside that protection and takes any tail.
+        if fallthrough_paths == 1 && !(try_falls_through && block_may_throw(&tail)) {
             let try_body = append_tail_to_fallthrough_path(try_body, tail.clone());
             let catches = catches
                 .into_iter()
