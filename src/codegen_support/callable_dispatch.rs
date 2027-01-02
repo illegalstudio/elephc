@@ -66,6 +66,9 @@ pub(crate) fn runtime_builtin_wrapper_supported_at_arity(
         }
         crate::builtins::semantics::BuiltinCallablePolicy::DynamicRuntime(target) => {
             (!target.uses_mbstring_runtime() || features.mbstring || features.eval_bridge)
+                && (!target.uses_posix_user_lookup()
+                    || features.posix_user_lookup
+                    || features.eval_bridge)
                 && target.callable_accepts_arity(source_arg_ty, arity)
         }
         crate::builtins::semantics::BuiltinCallablePolicy::DirectOnly(_)

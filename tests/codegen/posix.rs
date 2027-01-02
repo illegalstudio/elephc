@@ -12,6 +12,17 @@
 
 use crate::support::*;
 
+/// Links a runtime-selected callable in a program that does not use POSIX.
+#[test]
+fn test_posix_runtime_callable_links_without_posix() {
+    let out = compile_and_run(
+        r#"<?php
+        $name = $argv[1] ?? "strtoupper";
+        echo call_user_func($name, "abc");"#,
+    );
+    assert_eq!(out, "ABC");
+}
+
 /// Delivers SIGTERM to a forked child and observes it through the wait status.
 #[test]
 fn test_posix_kill_terminates_forked_child() {
