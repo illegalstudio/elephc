@@ -7,6 +7,7 @@
 //! Key details:
 //! - Exact class checks preserve eval subclass overrides and unknown-class fallback dispatch.
 //! - Selected calls reuse the shared argument planner, reference places and normal method ABI.
+//! - The calling class's own private method wins over a subclass method of the same name.
 //! - The common receiver and merged result remain rooted across argument effects and cleanup.
 
 use super::*;
@@ -54,27 +55,43 @@ pub(super) fn lower(
     } else { dispatch(ctx, object, method, args, &candidates, expr) })
 }
 
+/// Returns the calling class when it declares `key` as its own private method.
+///
+/// PHP calls that method on every instance of the class, whatever a subclass declares under the
+/// same name, so its signature plans the arguments and supplies the omitted defaults.
+fn private_method_scope(ctx: &LoweringContext<'_, '_>, key: &str) -> Option<String> {
+    let scope = ctx.current_class.as_deref()?.trim_start_matches('\\');
+    let info = ctx.classes.get(scope)?;
+    let own = |classes: &std::collections::HashMap<String, String>| classes.get(key).is_none_or(|class| class == scope);
+    (info.method_visibilities.get(key) == Some(&crate::parser::ast::Visibility::Private)
+        && own(&info.method_impl_classes) && own(&info.method_declaring_classes))
+        .then(|| scope.to_string())
+}
+
 /// Includes accessible native classes while leaving different or eval-only signatures untouched.
 fn candidates(ctx: &LoweringContext<'_, '_>, method: &str, select_all: bool) -> Vec<Candidate> {
     let key = php_symbol_key(method);
     let mut names = ctx.classes.keys().cloned().collect::<Vec<_>>();
     names.sort();
     let mut groups: Vec<Candidate> = Vec::new();
+    let scope = private_method_scope(ctx, &key);
     for name in names {
-        let info = &ctx.classes[&name];
+        let scoped = scope.as_deref().filter(|scope| is_same_or_descendant_class(ctx, &name, scope));
+        let owner = scoped.unwrap_or(&name);
+        let info = &ctx.classes[owner];
         let magic = !info.methods.contains_key(&key) && info.methods.contains_key("__call");
         let selected_key = if magic { "__call" } else { key.as_str() };
-        let Some(signature) = class_method_signature(ctx, &name, selected_key) else { continue; };
-        if !select_all && (signature.variadic.is_none()
+        let Some(signature) = class_method_signature(ctx, owner, selected_key) else { continue; };
+        if !select_all && scoped.is_none() && (signature.variadic.is_none()
             || crate::func_args::sig_collects_surplus_args(signature)) {
             continue;
         }
-        let declaring = info.method_declaring_classes.get(selected_key).map(String::as_str).unwrap_or(&name);
+        let declaring = info.method_declaring_classes.get(selected_key).map(String::as_str).unwrap_or(owner);
         if info.method_visibilities.get(selected_key).is_some_and(|visibility|
             !ir_can_access_member(ctx, declaring, visibility)) { continue; }
         let implementation = info.method_impl_classes.get(selected_key)
             .filter(|implementation| ctx.classes.contains_key(*implementation))
-            .cloned().unwrap_or_else(|| name.clone());
+            .cloned().unwrap_or_else(|| owner.to_string());
         if let Some(group) = groups.iter_mut().find(|group|
             group.implementation == implementation && group.signature == *signature && group.magic == magic)
         {
