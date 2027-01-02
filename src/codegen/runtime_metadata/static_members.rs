@@ -24,7 +24,15 @@ pub(in crate::codegen) fn static_properties_hosting_last(
 
 /// The owning static-property slots of the classes `keep` accepts.
 fn owning_static_properties(module: &Module, keep: impl Fn(&str) -> bool) -> Vec<(String, PhpType)> {
-    let mut class_names = super::runtime_referenced_class_names(module).into_iter().collect::<Vec<_>>();
+    let mut referenced = super::runtime_referenced_class_names(module);
+    // The startup prologue seeds every compiled class once the eval bridge is linked
+    // (`emit_static_property_initializers` extends the referenced set with all class_infos),
+    // so shutdown must retire the same set: a class reached only from an eval fragment
+    // otherwise leaks the default the prologue seeded into its native slot.
+    if module.required_runtime_features.eval_bridge {
+        referenced.extend(module.class_infos.keys().cloned());
+    }
+    let mut class_names = referenced.into_iter().collect::<Vec<_>>();
     class_names.sort();
     let mut props = Vec::new();
     for class_name in class_names {
@@ -241,4 +249,54 @@ pub(in crate::codegen) fn current_function_class(function: &Function) -> Option<
         .name
         .rsplit_once("::")
         .map(|(class_name, _)| class_name)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use crate::codegen::platform::Target;
+
+    /// Lowers `source` through the standard frontend and optimization pass.
+    fn module(source: &str) -> crate::ir::Module {
+        let mut module = crate::ir_lower::tests::lower_source_at_for_target(
+            source,
+            Path::new("main.php"),
+            Path::new("."),
+            Target::parse("linux-x86_64").expect("supported target"),
+        );
+        crate::ir_passes::optimize_module(&mut module);
+        module
+    }
+
+    /// Shutdown must retire the same static slots the startup prologue seeds: once the eval
+    /// bridge is linked, `emit_static_property_initializers` seeds every compiled class, so a
+    /// class reached only from a literal eval fragment must join the cleanup list too —
+    /// otherwise the seeded default leaks (the prologue and the epilogue diverged).
+    #[test]
+    fn eval_bridge_classes_join_the_shutdown_cleanup_list() {
+        let symbol = crate::names::static_property_symbol("OnlyEval", "items");
+        let bridged = module(
+            "<?php\nclass OnlyEval { public static array $items = [3,1,2]; }\neval('$y = OnlyEval::$items;');\n",
+        );
+        assert!(
+            bridged.required_runtime_features.eval_bridge,
+            "the literal fragment must link the eval bridge"
+        );
+        let (properties, _) = super::static_properties_hosting_last(&bridged);
+        assert!(
+            properties.iter().any(|(name, _)| name == &symbol),
+            "an eval-only class static must be retired at shutdown, got {properties:?}"
+        );
+
+        let plain = module(
+            "<?php\nclass OnlyEval { public static array $items = [3,1,2]; }\necho \"done\";\n",
+        );
+        assert!(!plain.required_runtime_features.eval_bridge);
+        let (properties, _) = super::static_properties_hosting_last(&plain);
+        assert!(
+            !properties.iter().any(|(name, _)| name == &symbol),
+            "without the eval bridge an unreferenced class keeps no cleanup slot, got {properties:?}"
+        );
+    }
 }

@@ -32,17 +32,17 @@ pub(in crate::interpreter) fn eval_array_slice_declared_call(
 /// Dispatches evaluated-argument eval calls for the `array_slice` array builtin.
 pub(in crate::interpreter) fn eval_array_slice_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    _context: &mut ElephcEvalContext,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     match evaluated_args {
-        [array, offset] => eval_array_slice_result(*array, *offset, None, false, values),
+        [array, offset] => eval_array_slice_result(*array, *offset, None, false, context, values),
         [array, offset, length] => {
-            eval_array_slice_result(*array, *offset, Some(*length), false, values)
+            eval_array_slice_result(*array, *offset, Some(*length), false, context, values)
         }
         [array, offset, length, preserve_keys] => {
             let preserve_keys = values.truthy(*preserve_keys)?;
-            eval_array_slice_result(*array, *offset, Some(*length), preserve_keys, values)
+            eval_array_slice_result(*array, *offset, Some(*length), preserve_keys, context, values)
         }
         _ => Err(EvalStatus::RuntimeFatal),
     }
@@ -55,28 +55,50 @@ pub(in crate::interpreter) fn eval_builtin_array_slice(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match args {
-        [array, offset] => {
-            let array = eval_expr(array, context, scope, values)?;
-            let offset = eval_expr(offset, context, scope, values)?;
-            eval_array_slice_result(array, offset, None, false, values)
+    // The evaluated argument handles are owned by this dispatcher (borrow-marked
+    // reads no-op on release) and are retired once the call no longer needs them.
+    let mut evaluated = Vec::new();
+    let built: Result<RuntimeCellHandle, EvalStatus> = (|| {
+        match args {
+            [array, offset] => {
+                let array = eval_expr(array, context, scope, values)?;
+                evaluated.push(array);
+                let offset = eval_expr(offset, context, scope, values)?;
+                evaluated.push(offset);
+                eval_array_slice_result(array, offset, None, false, context, values)
+            }
+            [array, offset, length] => {
+                let array = eval_expr(array, context, scope, values)?;
+                evaluated.push(array);
+                let offset = eval_expr(offset, context, scope, values)?;
+                evaluated.push(offset);
+                let length = eval_expr(length, context, scope, values)?;
+                evaluated.push(length);
+                eval_array_slice_result(array, offset, Some(length), false, context, values)
+            }
+            [array, offset, length, preserve_keys] => {
+                let array = eval_expr(array, context, scope, values)?;
+                evaluated.push(array);
+                let offset = eval_expr(offset, context, scope, values)?;
+                evaluated.push(offset);
+                let length = eval_expr(length, context, scope, values)?;
+                evaluated.push(length);
+                let preserve_keys = eval_expr(preserve_keys, context, scope, values)?;
+                evaluated.push(preserve_keys);
+                let preserve_keys = values.truthy(preserve_keys)?;
+                eval_array_slice_result(array, offset, Some(length), preserve_keys, context, values)
+            }
+            _ => Err(EvalStatus::RuntimeFatal),
         }
-        [array, offset, length] => {
-            let array = eval_expr(array, context, scope, values)?;
-            let offset = eval_expr(offset, context, scope, values)?;
-            let length = eval_expr(length, context, scope, values)?;
-            eval_array_slice_result(array, offset, Some(length), false, values)
+    })();
+    let mut cleanup = Ok(());
+    for handle in evaluated {
+        let released = release_expr_result(handle, context, values);
+        if cleanup.is_ok() {
+            cleanup = released;
         }
-        [array, offset, length, preserve_keys] => {
-            let array = eval_expr(array, context, scope, values)?;
-            let offset = eval_expr(offset, context, scope, values)?;
-            let length = eval_expr(length, context, scope, values)?;
-            let preserve_keys = eval_expr(preserve_keys, context, scope, values)?;
-            let preserve_keys = values.truthy(preserve_keys)?;
-            eval_array_slice_result(array, offset, Some(length), preserve_keys, values)
-        }
-        _ => Err(EvalStatus::RuntimeFatal),
     }
+    built.and_then(|result| cleanup.map(|()| result))
 }
 
 /// Builds an `array_slice()` result with PHP offset, length, and key-preservation rules.
@@ -89,6 +111,7 @@ pub(in crate::interpreter) fn eval_array_slice_result(
     offset: RuntimeCellHandle,
     length: Option<RuntimeCellHandle>,
     preserve_keys: bool,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let len = values.array_len(array)?;
@@ -101,12 +124,28 @@ pub(in crate::interpreter) fn eval_array_slice_result(
         _ => len,
     };
 
+    // The collected iteration keys, the element reads and the fresh numeric
+    // target keys are owned handles; array_set borrows key and value while
+    // storage retains its own value ref, so all of them are retired after the
+    // rebuild on every path. A preserved or string key IS the target key
+    // (aliased), so it is retired exactly once through the operand list.
+    let mut operands = Vec::new();
     let mut keys = Vec::with_capacity(end.saturating_sub(start));
     let mut has_string_key = false;
-    for source_position in start..end {
-        let key = values.array_iter_key(array, source_position)?;
-        has_string_key |= values.type_tag(key)? == EVAL_TAG_STRING;
-        keys.push(key);
+    let collected: Result<(), EvalStatus> = (|| {
+        for source_position in start..end {
+            let key = values.array_iter_key(array, source_position)?;
+            operands.push(key);
+            has_string_key |= values.type_tag(key)? == EVAL_TAG_STRING;
+            keys.push(key);
+        }
+        Ok(())
+    })();
+    if let Err(status) = collected {
+        for operand in operands {
+            let _ = release_expr_result(operand, context, values);
+        }
+        return Err(status);
     }
 
     let mut result = if preserve_keys || has_string_key {
@@ -115,18 +154,36 @@ pub(in crate::interpreter) fn eval_array_slice_result(
         values.array_new(end.saturating_sub(start))?
     };
     let mut next_numeric_key = 0_i64;
-    for key in keys {
-        let source_value = values.array_get(array, key)?;
-        let target_key = if preserve_keys || values.type_tag(key)? == EVAL_TAG_STRING {
-            key
-        } else {
-            let target_key = values.int(next_numeric_key)?;
-            next_numeric_key += 1;
-            target_key
-        };
-        result = values.array_set(result, target_key, source_value)?;
+    let built: Result<(), EvalStatus> = (|| {
+        for key in keys.iter().copied() {
+            let source_value = values.array_get(array, key)?;
+            operands.push(source_value);
+            let target_key = if preserve_keys || values.type_tag(key)? == EVAL_TAG_STRING {
+                key
+            } else {
+                let target_key = values.int(next_numeric_key)?;
+                operands.push(target_key);
+                next_numeric_key += 1;
+                target_key
+            };
+            result = values.array_set(result, target_key, source_value)?;
+        }
+        Ok(())
+    })();
+    let mut cleanup = Ok(());
+    for operand in operands {
+        let released = release_expr_result(operand, context, values);
+        if cleanup.is_ok() {
+            cleanup = released;
+        }
     }
-    Ok(result)
+    match (built, cleanup) {
+        (Ok(()), Ok(())) => Ok(result),
+        (Err(status), _) | (Ok(()), Err(status)) => {
+            let _ = eval_release_value(context, values, result);
+            Err(status)
+        }
+    }
 }
 
 /// Converts a PHP array-slice offset into a bounded source position.

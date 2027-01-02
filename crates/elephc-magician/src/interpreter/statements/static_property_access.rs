@@ -1109,10 +1109,14 @@ pub(super) fn eval_static_reference_target_write(
 ) -> Result<(), EvalStatus> {
     if let EvalReferenceTarget::Cell { cell } = target {
         if values.is_reference(cell)? { return write_back_method_ref_target(&EvalReferenceTarget::Cell { cell }, value, context, values); }
+        // The alias registry owns the cells it stores (set_static_property hands the
+        // replaced cell back for the caller to release), so the bound cell must carry
+        // its own retain: the write-back caller keeps and releases its own handle.
+        let bound = values.retain(value)?;
         context.bind_static_property_alias(
             class_name,
             property_name,
-            EvalReferenceTarget::Cell { cell: value },
+            EvalReferenceTarget::Cell { cell: bound },
         );
         return Ok(());
     }

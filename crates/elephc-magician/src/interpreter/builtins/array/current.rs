@@ -57,5 +57,8 @@ pub(in crate::interpreter) fn eval_current_result(
         return values.bool_value(false);
     };
     let key = values.array_iter_key(array, position)?;
-    values.array_get(array, key)
+    // The iteration key is a temporary owner; the read value keeps its own ref.
+    let value = values.array_get(array, key);
+    let released = values.release(key);
+    value.and_then(|value| released.map(|()| value))
 }

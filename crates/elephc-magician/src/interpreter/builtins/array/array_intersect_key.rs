@@ -28,9 +28,9 @@ pub(in crate::interpreter) fn eval_array_intersect_key_declared_call(
 /// Dispatches evaluated-argument eval calls for the `array_intersect_key` array builtin.
 pub(in crate::interpreter) fn eval_array_intersect_key_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
-    _context: &mut ElephcEvalContext,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let [left, right] = evaluated_args else { return Err(EvalStatus::RuntimeFatal); };
-    super::array_diff_key::eval_array_key_set_result("array_intersect_key", *left, *right, values)
+    super::array_diff_key::eval_array_key_set_result("array_intersect_key", *left, *right, context, values)
 }

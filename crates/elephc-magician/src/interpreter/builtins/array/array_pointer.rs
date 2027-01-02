@@ -67,7 +67,10 @@ fn eval_array_pointer_value(
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let key = values.array_iter_key(array, position)?;
-    values.array_get(array, key)
+    // The iteration key is a temporary owner; the read value keeps its own ref.
+    let value = values.array_get(array, key);
+    let released = values.release(key);
+    value.and_then(|value| released.map(|()| value))
 }
 
 /// Evaluates direct by-reference internal pointer calls and stores the moved cursor.
@@ -81,11 +84,22 @@ pub(in crate::interpreter) fn eval_array_pointer_declared_call(
     let [arg] = args else {
         return Err(EvalStatus::RuntimeFatal);
     };
-    let (array, _target) =
+    let (array, target) =
         super::mutation::eval_array_mutation_lvalue_arg(arg, context, scope, values)?;
-    let (cursor, result) = eval_array_pointer_move(name, array, context, values)?;
-    context.set_array_cursor(array, cursor);
-    Ok(result)
+    let outcome: Result<RuntimeCellHandle, EvalStatus> = (|| {
+        let (cursor, result) = eval_array_pointer_move(name, array, context, values)?;
+        // The cursor map keys on the raw cell address and stores no reference,
+        // so the lvalue handle can be retired right after the cursor is stored.
+        context.set_array_cursor(array, cursor);
+        Ok(result)
+    })();
+    // The lvalue read owns its handle when the argument is an array element (a root
+    // variable reads as a storage borrow, which release_expr_result skips). The
+    // pointer builtins never write back through the target, but it still captured
+    // the evaluated index cells, retired here.
+    let released = release_expr_result(array, context, values)
+        .and_then(|()| super::mutation::release_direct_ref_target_cells(&target, context, values));
+    outcome.and_then(|result| released.map(|()| result))
 }
 
 /// Evaluates by-value callable internal pointer calls without moving the source cursor.

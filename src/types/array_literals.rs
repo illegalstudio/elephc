@@ -5,17 +5,19 @@
 //! - AST constant folding and codegen default/constant materializers.
 //!
 //! Key details:
-//! - Implicit keys follow the selected PHP profile; source expressions keep their order.
+//! - Implicit keys continue from the largest integer key seen so far on every PHP
+//!   profile: a non-empty literal is a freshly initialized hash whose first integer
+//!   key seeds the cursor, so `[-5 => "a", "b"]` stores `"b"` at -4 on 8.2 and on
+//!   8.3+ (verified against PHP 8.2.33 and 8.5.12). Only an array that started as
+//!   the empty-array constant restarts at 0 before 8.3, and that is a runtime
+//!   matter, not a literal-key matter.
 //! - Overflow and nonliteral keys remain unresolved so runtime checks and effects survive.
 
 use crate::parser::ast::{ArrayEntry, Expr, ExprKind};
 
 /// Returns the `ArrayLiteralAssoc` form of a spread-free `ArrayLiteralMixed`, or `None` when
 /// `expr` is not one, holds a spread, or has a key the fold cannot classify.
-pub(crate) fn fold_spreadless_mixed_array_literal(
-    expr: &ExprKind,
-    php_version: crate::php_version::PhpVersion,
-) -> Option<ExprKind> {
+pub(crate) fn fold_spreadless_mixed_array_literal(expr: &ExprKind) -> Option<ExprKind> {
     let ExprKind::ArrayLiteralMixed(entries) = expr else {
         return None;
     };
@@ -33,7 +35,6 @@ pub(crate) fn fold_spreadless_mixed_array_literal(
             ArrayEntry::Value(value) => {
                 let key = match max_int {
                     None => 0,
-                    Some(max) if max < 0 && php_version < crate::php_version::PhpVersion::Php83 => 0,
                     Some(max) => max.checked_add(1)?,
                 };
                 max_int = Some(key);

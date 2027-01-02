@@ -152,7 +152,7 @@ pub(super) fn reflection_literal_parameter_default_value(
     {
         return Some(ReflectionParameterDefaultValue::Str(value));
     }
-    if let Some(folded) = crate::types::fold_spreadless_mixed_array_literal(&default.kind, crate::codegen_support::compile_php_version()) {
+    if let Some(folded) = crate::types::fold_spreadless_mixed_array_literal(&default.kind) {
         return reflection_literal_parameter_default_value(&Expr::new(folded, default.span));
     }
     match &default.kind {

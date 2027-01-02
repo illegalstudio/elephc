@@ -34,20 +34,38 @@ pub(in crate::interpreter) fn eval_builtin_strtr(
     scope: &mut ElephcEvalScope,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
-    match args {
-        [subject, from] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            let from = eval_expr(from, context, scope, values)?;
-            eval_strtr_result(subject, from, None, values)
+    // The evaluated argument handles are owned by this dispatcher (borrow-marked
+    // reads no-op on release) and are retired once the call no longer needs them.
+    let mut evaluated = Vec::new();
+    let built: Result<RuntimeCellHandle, EvalStatus> = (|| {
+        match args {
+            [subject, from] => {
+                let subject = eval_expr(subject, context, scope, values)?;
+                evaluated.push(subject);
+                let from = eval_expr(from, context, scope, values)?;
+                evaluated.push(from);
+                eval_strtr_result(subject, from, None, context, values)
+            }
+            [subject, from, to] => {
+                let subject = eval_expr(subject, context, scope, values)?;
+                evaluated.push(subject);
+                let from = eval_expr(from, context, scope, values)?;
+                evaluated.push(from);
+                let to = eval_expr(to, context, scope, values)?;
+                evaluated.push(to);
+                eval_strtr_result(subject, from, Some(to), context, values)
+            }
+            _ => Err(EvalStatus::RuntimeFatal),
         }
-        [subject, from, to] => {
-            let subject = eval_expr(subject, context, scope, values)?;
-            let from = eval_expr(from, context, scope, values)?;
-            let to = eval_expr(to, context, scope, values)?;
-            eval_strtr_result(subject, from, Some(to), values)
+    })();
+    let mut cleanup = Ok(());
+    for handle in evaluated {
+        let released = release_expr_result(handle, context, values);
+        if cleanup.is_ok() {
+            cleanup = released;
         }
-        _ => Err(EvalStatus::RuntimeFatal),
     }
+    built.and_then(|result| cleanup.map(|()| result))
 }
 
 /// Applies `strtr()` to already evaluated arguments, choosing the shape from `$from`.
@@ -55,11 +73,12 @@ pub(in crate::interpreter) fn eval_strtr_result(
     subject: RuntimeCellHandle,
     from: RuntimeCellHandle,
     to: Option<RuntimeCellHandle>,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let bytes = values.string_bytes(subject)?;
     if values.is_array_like(from)? {
-        let pairs = eval_strtr_pairs(from, bytes.len(), values)?;
+        let pairs = eval_strtr_pairs(from, bytes.len(), context, values)?;
         let output = strtr_replace_pairs(&bytes, &pairs);
         return values.string_bytes_value(&output);
     }
@@ -76,24 +95,40 @@ pub(in crate::interpreter) fn eval_strtr_result(
 ///
 /// Keys are read through their PHP string spelling so integer keys match the substrings
 /// php-src matches. Empty keys, and keys that cannot fit inside the subject at all, are
-/// skipped just as php-src skips them.
+/// skipped just as php-src skips them. The iteration keys and element reads are owned
+/// handles — string_bytes borrows both — retired on every path including skipped pairs.
 fn eval_strtr_pairs(
     from: RuntimeCellHandle,
     subject_len: usize,
+    context: &mut ElephcEvalContext,
     values: &mut impl RuntimeValueOps,
 ) -> Result<HashMap<Vec<u8>, Vec<u8>>, EvalStatus> {
     let len = values.array_len(from)?;
     let mut pairs = HashMap::with_capacity(len);
-    for position in 0..len {
-        let key = values.array_iter_key(from, position)?;
-        let value = values.array_get(from, key)?;
-        let key = values.string_bytes(key)?;
-        if key.is_empty() || key.len() > subject_len {
-            continue;
+    let mut operands = Vec::new();
+    let built: Result<(), EvalStatus> = (|| {
+        for position in 0..len {
+            let key = values.array_iter_key(from, position)?;
+            operands.push(key);
+            let value = values.array_get(from, key)?;
+            operands.push(value);
+            let key = values.string_bytes(key)?;
+            if key.is_empty() || key.len() > subject_len {
+                continue;
+            }
+            let value = values.string_bytes(value)?;
+            pairs.insert(key, value);
         }
-        let value = values.string_bytes(value)?;
-        pairs.insert(key, value);
+        Ok(())
+    })();
+    let mut cleanup = Ok(());
+    for operand in operands {
+        let released = release_expr_result(operand, context, values);
+        if cleanup.is_ok() {
+            cleanup = released;
+        }
     }
+    built.and_then(|()| cleanup)?;
     Ok(pairs)
 }
 

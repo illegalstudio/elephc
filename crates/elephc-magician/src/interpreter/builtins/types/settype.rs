@@ -33,9 +33,14 @@ pub(in crate::interpreter) fn eval_builtin_settype_call(
             eval_write_direct_ref_target(&target, converted, context, values, Some(ScopeCellOwnership::Owned))?;
             values.bool_value(true)
         } else {
-            let result = eval_write_direct_ref_target(&target, converted, context, values, None)
-                .and_then(|()| values.bool_value(true));
-            finish_synthesized_method_arguments(result, vec![converted], context, values)
+            // eval_write_direct_ref_target consumes the converted owner on every
+            // non-Variable arm once the write succeeds; only a rejected write-back
+            // still owes the release, so the owner is finished only on that path.
+            let written = eval_write_direct_ref_target(&target, converted, context, values, None);
+            let consumed = written.is_ok();
+            let result = written.and_then(|()| values.bool_value(true));
+            let owners = if consumed { vec![] } else { vec![converted] };
+            finish_synthesized_method_arguments(result, owners, context, values)
         }
     })
 }

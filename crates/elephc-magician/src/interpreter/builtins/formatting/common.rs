@@ -16,6 +16,11 @@ pub(in crate::interpreter) fn eval_float_value(
     value: RuntimeCellHandle,
     values: &mut impl RuntimeValueOps,
 ) -> Result<f64, EvalStatus> {
-    let value = values.cast_float(value)?;
-    Ok(f64::from_bits(values.raw_value_word(value)?))
+    // cast_float always boxes a fresh double cell (runtime tag 2), so the cast
+    // result is an owned handle the caller must release — the same contract
+    // eval_int_value applies to its cast_int result.
+    let cast = values.cast_float(value)?;
+    let word = values.raw_value_word(cast);
+    let released = values.release(cast);
+    word.and_then(|word| released.map(|()| f64::from_bits(word)))
 }

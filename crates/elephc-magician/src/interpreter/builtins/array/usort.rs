@@ -136,7 +136,11 @@ pub(in crate::interpreter) fn eval_user_sort_compare(
         vec![left.value, right.value]
     };
     let result = eval_evaluated_callable_with_values(callback, args, context, values)?;
-    eval_int_value(result, values)
+    // The call result cell is a temporary owner; eval_int_value only retires its
+    // own cast, so the result itself is released here once the int is read.
+    let comparison = eval_int_value(result, values);
+    let released = release_expr_result(result, context, values);
+    comparison.and_then(|comparison| released.map(|()| comparison))
 }
 
 /// Builds the reindexed result for `usort()`.
@@ -148,6 +152,11 @@ pub(in crate::interpreter) fn eval_user_sort_reindex_result(
     for (index, entry) in entries.into_iter().enumerate() {
         let key = values.int(i64::try_from(index).map_err(|_| EvalStatus::RuntimeFatal)?)?;
         result = values.array_set(result, key, entry.value)?;
+        // array_set borrows key and value while storage retains its own value
+        // ref, so the entry owners collected from the source array are released here.
+        values.release(key)?;
+        values.release(entry.value)?;
+        values.release(entry.source_key)?;
     }
     Ok(result)
 }
@@ -160,6 +169,10 @@ pub(in crate::interpreter) fn eval_user_sort_preserve_key_result(
     let mut result = values.assoc_new(entries.len())?;
     for entry in entries {
         result = values.array_set(result, entry.source_key, entry.value)?;
+        // array_set borrows the key and value while storage retains its own value
+        // ref, so both entry owners collected from the source array are released here.
+        values.release(entry.source_key)?;
+        values.release(entry.value)?;
     }
     Ok(result)
 }
@@ -174,17 +187,29 @@ pub(in crate::interpreter) fn eval_user_sort_declared_call(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let (array, target, callback) = eval_user_sort_direct_args(args, context, scope, values)?;
 
-    let replacement = eval_user_sort_replacement_from_scope(
-        name,
-        array,
-        callback,
-        Some(scope),
-        context,
-        values,
-    )?;
-    let result = values.bool_value(true)?;
-    eval_write_direct_ref_target(&target, replacement, context, values, None)?;
-    Ok(result)
+    let outcome: Result<RuntimeCellHandle, EvalStatus> = (|| {
+        let replacement = eval_user_sort_replacement_from_scope(
+            name,
+            array,
+            callback,
+            Some(scope),
+            context,
+            values,
+        )?;
+        let result = values.bool_value(true)?;
+        eval_write_direct_ref_target(&target, replacement, context, values, None)?;
+        Ok(result)
+    })();
+    // The lvalue read owns its handle when the argument is an array element (a root
+    // variable reads as a storage borrow, which release_expr_result skips), so the
+    // handle is released here on every path once the write-back no longer needs it.
+    // The callback argument is an owned eval_expr result of the direct args binding;
+    // the callable resolution borrows it, so it is retired here as well. The
+    // write-back target captured the evaluated index cells, retired here too.
+    let released = release_expr_result(array, context, values)
+        .and_then(|()| release_expr_result(callback, context, values))
+        .and_then(|()| super::mutation::release_direct_ref_target_cells(&target, context, values));
+    outcome.and_then(|result| released.map(|()| result))
 }
 
 /// Evaluates and binds direct user-sort arguments while preserving source order.

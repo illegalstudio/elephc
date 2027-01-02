@@ -35,7 +35,16 @@ pub(in crate::interpreter) fn eval_builtin_array_walk_call(
 ) -> Result<RuntimeCellHandle, EvalStatus> {
     let (array, array_target, callback) =
         eval_array_walk_direct_args(args, context, scope, values)?;
-    eval_array_walk_ref_result_from_scope(array, array_target, callback, Some(scope), context, values)
+    let outcome = eval_array_walk_ref_result_from_scope(array, array_target.clone(), callback, Some(scope), context, values);
+    // The lvalue read owns its handle when the argument is an array element (a root
+    // variable reads as a storage borrow, which release_expr_result skips); the
+    // callback argument is an owned eval_expr result of the direct args binding and
+    // the callable resolution borrows it, so both are retired here on every path.
+    // The write-back target captured the evaluated index cells, retired here too.
+    let released = release_expr_result(array, context, values)
+        .and_then(|()| release_expr_result(callback, context, values))
+        .and_then(|()| super::mutation::release_direct_ref_target_cells(&array_target, context, values));
+    outcome.and_then(|result| released.map(|()| result))
 }
 
 /// Evaluates and binds direct `array_walk()` arguments in PHP source order.
@@ -137,7 +146,16 @@ fn eval_array_walk_ref_result_from_scope(
                     ref_target: None,
                 },
             ];
-            let _ = eval_evaluated_callable_with_call_array_args(&callback, args, context, values)?;
+            let call = eval_evaluated_callable_with_call_array_args(&callback, args, context, values);
+            // The invocation machinery owns nothing here (evaluation_owner is None),
+            // so the call result and the loop temporaries are retired by the loop.
+            // key is aliased between the ref target and the second argument, so it
+            // is retired exactly once.
+            let released_result = call.and_then(|result| release_expr_result(result, context, values));
+            let released = release_expr_result(value, context, values)
+                .and_then(|()| release_expr_result(key, context, values))
+                .and_then(|()| release_expr_result(current_array, context, values));
+            released_result.and_then(|()| released)?;
         }
         values.bool_value(true)
     })
@@ -167,7 +185,13 @@ fn eval_array_walk_result_from_scope(
         for position in 0..len {
             let key = values.array_iter_key(array, position)?;
             let value = values.array_get(array, key)?;
-            let _ = eval_evaluated_callable_with_values(&callback, vec![value, key], context, values)?;
+            let call = eval_evaluated_callable_with_values(&callback, vec![value, key], context, values);
+            // The invocation machinery owns nothing here, so the call result and the
+            // loop temporaries are retired by the loop.
+            let released_result = call.and_then(|result| release_expr_result(result, context, values));
+            let released = release_expr_result(value, context, values)
+                .and_then(|()| release_expr_result(key, context, values));
+            released_result.and_then(|()| released)?;
         }
         values.bool_value(true)
     })
