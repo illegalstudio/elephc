@@ -63,3 +63,13 @@ if ($grade >= 90) {
     $letter = "F";
 }
 echo "Grade: " . $letter . "\n";
+
+// Conditions run in order until one matches, even when two are written alike
+$queue = ["retry", "retry", "done"];
+$attempts = match("done") {
+    array_shift($queue) => 1,
+    array_shift($queue) => 2,
+    array_shift($queue) => 3,
+    default => "no",
+};
+echo "Finished after " . $attempts . " attempts\n";

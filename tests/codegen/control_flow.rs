@@ -29,6 +29,8 @@ mod nulls;
 mod ternary;
 #[path = "control_flow/match_expressions.rs"]
 mod match_expressions;
+#[path = "control_flow/case_conditions.rs"]
+mod case_conditions;
 #[path = "control_flow/closures.rs"]
 mod closures;
 #[path = "control_flow/guarded_reassignment.rs"]

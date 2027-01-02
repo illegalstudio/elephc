@@ -59,7 +59,10 @@ pub(crate) fn prune_switch_stmt(
     let cases = normalize_switch_cases(drop_shadowed_switch_patterns(normalize_switch_cases(cases)));
     let default = normalize_optional_block(default);
 
-    if cases.iter().all(|(_, body)| body.is_empty()) && default.is_none() {
+    if cases.iter().all(|(_, body)| body.is_empty())
+        && default.is_none()
+        && !switch_patterns_are_observable(&cases)
+    {
         return expr_to_effect_stmt(subject);
     }
 
@@ -224,7 +227,8 @@ pub(crate) fn try_prune_match_expr(
     arms: Vec<(Vec<Expr>, Expr)>,
     default: Option<Box<Expr>>,
 ) -> ExprKind {
-    let arms = drop_shadowed_match_arms(arms);
+    // Without a default the conditions decide the line of the `UnhandledMatchError`.
+    let arms = if default.is_some() { drop_shadowed_match_arms(arms) } else { arms };
     let Some(subject_value) = scalar_value(&subject) else {
         return ExprKind::Match {
             subject: Box::new(subject),
@@ -283,17 +287,18 @@ pub(super) fn array_read_needs_merge_context(expr: &Expr) -> bool {
     }
 }
 
-/// Removes `match` arms whose patterns are already covered by earlier arms.
+/// Drops scalar literals that an earlier `match` arm already tests, and arms left without patterns.
 ///
-/// Duplicates are detected via structural equality of expressions.
-/// Arms with empty pattern lists are skipped.
+/// Any other repeated condition stays: evaluating it again can have effects or give another value.
 fn drop_shadowed_match_arms(arms: Vec<(Vec<Expr>, Expr)>) -> Vec<(Vec<Expr>, Expr)> {
     let mut normalized = Vec::new();
     let mut seen_patterns: Vec<Expr> = Vec::new();
 
     for (mut patterns, value) in arms {
         patterns.retain(|pattern| {
-            if seen_patterns.iter().any(|seen| seen == pattern) {
+            if scalar_value(pattern).is_none() {
+                true
+            } else if seen_patterns.contains(pattern) {
                 false
             } else {
                 seen_patterns.push(pattern.clone());
@@ -335,8 +340,9 @@ pub(crate) enum CaseComparison {
 /// Classifies whether a scalar subject value matches, does not match, or is indeterminate
 /// relative to a list of case patterns under the given comparison mode.
 ///
-/// Iterates over patterns and returns early on the first definite match or unknown.
-/// Returns `Unknown` if any pattern yields `None` from `pattern_matches_scalar`.
+/// Returns `Matches` at the first definite match, unless an earlier pattern of unknown value is
+/// observable: PHP evaluates that one first, so the case must stay. Otherwise returns `Unknown`
+/// if any pattern yields `None` from `pattern_matches_scalar`.
 pub(crate) fn classify_case_patterns(
     subject: &ScalarValue,
     patterns: &[Expr],
@@ -347,6 +353,7 @@ pub(crate) fn classify_case_patterns(
         match pattern_matches_scalar(subject, pattern, comparison) {
             Some(true) => return CaseMatch::Matches,
             Some(false) => {}
+            None if expr_is_observable(pattern) => return CaseMatch::Unknown,
             None => has_unknown = true,
         }
     }

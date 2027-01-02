@@ -146,7 +146,11 @@ pub(crate) fn normalize_switch_cases(cases: Vec<(Vec<Expr>, Vec<Stmt>)>) -> Vec<
 
         if !body.is_empty() {
             if let Some((last_patterns, last_body)) = normalized.last_mut() {
-                if *last_body == body {
+                // A body that falls through also runs the next one, so an equal body there
+                // is a second execution and not a copy of the first.
+                if *last_body == body
+                    && !matches!(block_terminal_effect(&body), TerminalEffect::FallsThrough)
+                {
                     last_patterns.extend(patterns);
                     continue;
                 }
@@ -162,10 +166,18 @@ pub(crate) fn normalize_switch_cases(cases: Vec<(Vec<Expr>, Vec<Stmt>)>) -> Vec<
     normalized
 }
 
-/// Drops switch patterns that have already been seen, merging their body into
-/// the previous case if that case falls through. If a pattern is a duplicate of
-/// an earlier pattern, it is removed and its body is appended to the previous
-/// case's body (only if that case's terminal effect is `FallsThrough`).
+/// Returns whether evaluating the conditions of these cases can be observed, so a `switch`
+/// that selects no statement must still run them.
+pub(crate) fn switch_patterns_are_observable(cases: &[(Vec<Expr>, Vec<Stmt>)]) -> bool {
+    cases.iter().flat_map(|(patterns, _)| patterns).any(expr_is_observable)
+}
+
+/// Drops scalar literals that an earlier case already tests, and folds a case left without
+/// patterns into the previous one when that one falls through (it is unreachable otherwise).
+///
+/// Only a literal is known to compare the same way twice. Evaluating any other condition again can
+/// have effects or give another value, and comparing a string again can call the subject's
+/// `__toString()`, so those repeats stay.
 pub(crate) fn drop_shadowed_switch_patterns(
     cases: Vec<(Vec<Expr>, Vec<Stmt>)>,
 ) -> Vec<(Vec<Expr>, Vec<Stmt>)> {
@@ -174,7 +186,9 @@ pub(crate) fn drop_shadowed_switch_patterns(
 
     for (mut patterns, body) in cases {
         patterns.retain(|pattern| {
-            if seen_patterns.iter().any(|seen| seen == pattern) {
+            if matches!(pattern.kind, ExprKind::StringLiteral(_)) || scalar_value(pattern).is_none() {
+                true
+            } else if seen_patterns.contains(pattern) {
                 false
             } else {
                 seen_patterns.push(pattern.clone());

@@ -232,7 +232,6 @@ Current pruning coverage includes:
 - `do { ... } while (false)` reduced to a single execution of the body
 - `for (...; false; ...)`, preserving the `init` clause but removing dead loop/update work
 - `match` expressions whose subject and patterns are statically decidable
-- shadowed `match` arms and duplicate arm patterns removed when earlier arms already own the same exact pattern entries
 - `switch` pruning when early case prefixes are provably impossible
 - unreachable statements after:
   - `return`
@@ -288,7 +287,7 @@ Current normalization coverage includes:
 - adjacent `if` chain heads with identical bodies merged into one `if ($a || $b) { ... }` shape
 - adjacent `if` chain tails with identical fallback merged into one `if (!$a && $b) { ... } else { ... }` shape
 - longer `if` chains repeatedly normalized until these shapes saturate
-- adjacent `switch` cases with identical bodies merged into a single multi-pattern case
+- adjacent `switch` cases with identical bodies merged into a single multi-pattern case, unless the body falls through into its copy
 - pure fallthrough `switch` labels folded into the next non-empty case body
 - single live `switch` cases rewritten to `if` when the loose comparison can be reconstructed safely
 - adjacent `catch` clauses with the same body and variable merged into a single deduplicated, stably ordered multi-type catch
@@ -339,7 +338,8 @@ Current dead-code-elimination coverage includes:
 - caught-variable domains preserved through nested `try` blocks and simple local aliases/reassignments, allowing `throw $e` to retain the incoming exact or constrained class while writes through unknown paths invalidate that fact conservatively
 - shadowed `catch` clauses whose exception types are already fully covered by earlier handlers, including all later handlers after `catch (Throwable ...)`
 - implicit destructor execution routed through that same typed model, so a `__destruct` that throws keeps the handler it can actually reach (see "Destructor throws" below)
-- shadowed `switch` patterns whose match points are already covered by earlier case labels, including full-case removal or fallthrough-body merging when no entry pattern remains
+- repeated scalar literals dropped from later `switch` labels and `match` conditions, with a case left without labels folded into a previous case that falls through; any other repeated condition is kept, because evaluating it again can have effects or give another value
+- a `switch` with a condition whose evaluation is observable keeps every condition and its shape in the DCE pass, and loses the outer guards that condition can invalidate; its bodies are still optimized
 - internal `if` regions pruned when outer pure variable guards or strict boolean checks already determine a nested branch outcome, with guard invalidation on relevant local writes to stay conservative
 - guard-based pruning now also understands simple pure `&&` / `||` combinations, so contradictions like `if ($a && $b) { if (!$a || !$b) ... }` can be removed without needing constant folding first
 - loose equality and safe relational-comparison complements now feed the same guard model, so nested checks like `$x == 0` followed by `$x != 0`, or `$x > 10` followed by `$x <= 10`, can be pruned when the outer branch proves the contradiction

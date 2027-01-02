@@ -21,6 +21,7 @@ use super::guards::{
 };
 use super::state::{GuardLiteral, GuardState, TailSinkTarget};
 use super::tail::sink_tail_into_terminal_path;
+use super::writes::invalidated_guards_for_expr;
 
 /// Classifies switch pattern matching against a known scalar subject value.
 ///
@@ -380,6 +381,7 @@ fn dce_switch_cases_with_guards(
 /// Normalizes and prunes patterns, removes unreachable cases, drops trailing
 /// empty cases, and eliminates the switch entirely if all bodies are empty and
 /// there is no default (replaced with subject expression as effect statement).
+/// Keeps every condition of a switch whose conditions have observable effects.
 /// Preserves the switch if it contains level-sensitive loop exits that require
 /// the full switch structure for correct semantics.
 pub(super) fn dce_switch_stmt(
@@ -389,7 +391,7 @@ pub(super) fn dce_switch_stmt(
     span: crate::span::Span,
     guards: &GuardState,
 ) -> Vec<Stmt> {
-    if switch_default_is_middle(&cases, &default) {
+    if switch_default_is_middle(&cases, &default) || switch_patterns_are_observable(&cases) {
         return dce_switch_bodies_only(subject, cases, default, span, guards);
     }
     let subject = prune_expr(subject);
@@ -449,9 +451,11 @@ fn switch_default_is_middle(cases: &[(Vec<Expr>, Vec<Stmt>)], default: &Option<V
         .is_some_and(|body| !switch_default_runs_last(cases, body))
 }
 
-/// Applies DCE to each body of a switch whose `default` sits between cases, under the outer
-/// guards only, and keeps the switch shape untouched so EIR lowering can place the bodies at
-/// their source positions. No case pruning, tail sinking, or guard fact is derived from it.
+/// Applies DCE to each body of a switch under the outer guards only, and keeps the switch shape
+/// untouched. Used when `default` sits between cases, so EIR lowering can place the bodies at
+/// their source positions, and when evaluating a condition is observable: every condition then
+/// has to run, and it may change the subject or a variable that a guard describes, so the outer
+/// guards it can invalidate are dropped. No case pruning, tail sinking, or guard fact is derived.
 fn dce_switch_bodies_only(
     subject: Expr,
     cases: Vec<(Vec<Expr>, Vec<Stmt>)>,
@@ -459,6 +463,10 @@ fn dce_switch_bodies_only(
     span: crate::span::Span,
     guards: &GuardState,
 ) -> Vec<Stmt> {
+    let guards = &cases
+        .iter()
+        .flat_map(|(patterns, _)| patterns)
+        .fold(guards.clone(), |guards, pattern| invalidated_guards_for_expr(&guards, pattern));
     let cases = cases
         .into_iter()
         .map(|(patterns, body)| {
@@ -496,7 +504,7 @@ pub(super) fn dce_switch_stmt_with_tail(
     span: crate::span::Span,
     guards: &GuardState,
 ) -> Vec<Stmt> {
-    if switch_default_is_middle(&cases, &default) {
+    if switch_default_is_middle(&cases, &default) || switch_patterns_are_observable(&cases) {
         let mut stmts = dce_switch_bodies_only(subject, cases, default, span, guards);
         stmts.extend(dce_block_with_guards(tail, guards.clone()));
         return stmts;
