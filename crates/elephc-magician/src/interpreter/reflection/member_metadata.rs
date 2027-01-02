@@ -480,6 +480,63 @@ pub(super) fn eval_reflection_interface_property_metadata(
     }
 }
 
+/// Orders property names the way php lists them in `getDefaultProperties()` and
+/// `getStaticProperties()`: static properties first, then instance ones; each group lists the
+/// reflected class's own properties before its ancestors', in declaration order. The raw name
+/// lists (eval chain order, or the generated `__property_names` slot) are ancestors-first and
+/// group instance before static, so eval-built reflectors used to report that raw order (#3255).
+fn eval_reflection_property_names_in_php_order(
+    reflected_name: &str,
+    names: Vec<String>,
+    context: &ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<String>, EvalStatus> {
+    let parents = context.class_parent_names(reflected_name);
+    let depth_of = |declaring: &str| -> usize {
+        let declaring = declaring.trim_start_matches('\\');
+        let reflected = reflected_name.trim_start_matches('\\');
+        if declaring.eq_ignore_ascii_case(reflected) {
+            0
+        } else {
+            parents
+                .iter()
+                .position(|parent| {
+                    parent.trim_start_matches('\\').eq_ignore_ascii_case(declaring)
+                })
+                .map(|index| index + 1)
+                .unwrap_or(usize::MAX)
+        }
+    };
+    let eval_declared = context.has_class(reflected_name) || context.has_enum(reflected_name);
+    let mut keyed = Vec::with_capacity(names.len());
+    for (position, name) in names.into_iter().enumerate() {
+        let (is_static, declaring) = if eval_declared {
+            match eval_reflection_property_metadata(reflected_name, &name, context) {
+                Some(member) => (
+                    member.is_static,
+                    member
+                        .declaring_class_name
+                        .unwrap_or_else(|| reflected_name.to_string()),
+                ),
+                None => (false, reflected_name.to_string()),
+            }
+        } else {
+            let runtime_name = reflected_name.trim_start_matches('\\');
+            let flags = values.reflection_property_flags(runtime_name, &name)?;
+            let is_static =
+                flags.is_some_and(|flags| flags & EVAL_REFLECTION_MEMBER_FLAG_STATIC != 0);
+            let declaring = values
+                .reflection_property_declaring_class(runtime_name, &name)?
+                .unwrap_or_else(|| runtime_name.to_string());
+            (is_static, declaring)
+        };
+        // The stable sort keeps the raw declaration order for names with equal keys.
+        keyed.push(((!is_static, depth_of(&declaring), position), name));
+    }
+    keyed.sort_by_key(|(key, _)| *key);
+    Ok(keyed.into_iter().map(|(_, name)| name).collect())
+}
+
 /// Returns property names that can contribute to `ReflectionClass::getDefaultProperties()`.
 pub(super) fn eval_reflection_default_property_names(
     reflected_name: &str,
@@ -491,9 +548,11 @@ pub(super) fn eval_reflection_default_property_names(
         || context.has_trait(reflected_name)
         || context.has_interface(reflected_name)
     {
-        return Ok(eval_reflection_eval_property_names(reflected_name, context));
+        let names = eval_reflection_eval_property_names(reflected_name, context);
+        return eval_reflection_property_names_in_php_order(reflected_name, names, context, values);
     }
-    eval_reflection_aot_member_names(EVAL_REFLECTION_OWNER_PROPERTY, reflected_name, values)
+    let names = eval_reflection_aot_member_names(EVAL_REFLECTION_OWNER_PROPERTY, reflected_name, values)?;
+    eval_reflection_property_names_in_php_order(reflected_name, names, context, values)
 }
 
 /// Returns eval or generated/AOT property metadata for default-property materialization.
@@ -567,13 +626,14 @@ pub(super) fn eval_reflection_static_property_names(
     values: &mut impl RuntimeValueOps,
 ) -> Result<Vec<String>, EvalStatus> {
     if eval_reflection_class_like_exists(reflected_name, context) {
-        return Ok(eval_reflection_eval_property_names(reflected_name, context)
+        let names = eval_reflection_eval_property_names(reflected_name, context)
             .into_iter()
             .filter(|name| {
                 eval_reflection_property_metadata(reflected_name, name, context)
                     .is_some_and(|property| property.is_static)
             })
-            .collect());
+            .collect();
+        return eval_reflection_property_names_in_php_order(reflected_name, names, context, values);
     }
     let names =
         eval_reflection_aot_member_names(EVAL_REFLECTION_OWNER_PROPERTY, reflected_name, values)?;
@@ -585,7 +645,7 @@ pub(super) fn eval_reflection_static_property_names(
             result.push(name);
         }
     }
-    Ok(result)
+    eval_reflection_property_names_in_php_order(reflected_name, result, context, values)
 }
 
 /// Returns eval or generated/AOT property metadata for static-property reflection.
