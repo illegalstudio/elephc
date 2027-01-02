@@ -10,12 +10,15 @@
 //! - Elements are compared exactly as `in_array()` and `array_search()` compare them.
 //! - A callable wrapper that received no filter passes `OMITTED_ARGUMENT_NAN_BITS`: every key is
 //!   returned then, as in the one-argument call.
+//! - A comparison can throw (a recursive structure, a stack limit) and abandon this frame: an
+//!   owner guard releases the keys collected so far.
 //! - The result owns one fresh Mixed cell per key; `__rt_mixed_from_value` copies string keys.
 
 use crate::codegen_support::{abi, emit::Emitter, platform::Arch, sentinels};
+use crate::codegen_support::try_handlers::EXCEPTION_GUARD_OWNER_OFFSET;
 
 // The top 16 bytes hold the frame footer, so every slot ends at FRAME - 16.
-const FRAME: usize = 112;
+const FRAME: usize = 128;
 const NEEDLE: usize = 0;
 const STRICT: usize = 8;
 const CURSOR: usize = 16;
@@ -23,8 +26,10 @@ const SOURCE: usize = 24;
 const CELL: usize = 32;
 const KEY_LO: usize = 56;
 const KEY_HI: usize = 64;
-const OUTPUT: usize = 72;
-const MATCH_ALL: usize = 80;
+const MATCH_ALL: usize = 72;
+const GUARD: usize = 80;
+/// The result lives in the guard's owner word, so a grown array is guarded without a second store.
+const OUTPUT: usize = GUARD + EXCEPTION_GUARD_OWNER_OFFSET;
 
 /// Emits one equivalent instruction for the selected native ABI.
 fn ins(emitter: &mut Emitter, arm: &str, x86: &str) {
@@ -79,7 +84,8 @@ pub fn emit_array_keys_filtered(emitter: &mut Emitter) {
     ins(emitter, "and x9, x9, x10", "and r10, r11");
     ins(emitter, "orr x9, x9, #0x700", "or r10, 0x700");
     ins(emitter, "str x9, [x0, #-8]", "mov QWORD PTR [rax - 8], r10");
-    abi::emit_store_to_sp(emitter, result, OUTPUT);
+    // -- guard the result while the comparisons can throw --
+    abi::emit_guard_owned_at_stack(emitter, result, "__rt_exception_release_owned", GUARD);
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::emit_store_to_sp(emitter, result, CURSOR);
 
@@ -132,7 +138,11 @@ pub fn emit_array_keys_filtered(emitter: &mut Emitter) {
     abi::emit_load_int_immediate(emitter, result, 0);
     abi::emit_jump(emitter, "__rt_array_keys_filtered_return");
     emitter.label("__rt_array_keys_filtered_done");
+    // -- hand the result to the caller: removing the guard clears its owner word --
     abi::emit_load_temporary_stack_slot(emitter, result, OUTPUT);
+    abi::emit_store_to_sp(emitter, result, KEY_LO);
+    abi::emit_unguard_owned_at_stack(emitter, GUARD);
+    abi::emit_load_temporary_stack_slot(emitter, result, KEY_LO);
     emitter.label("__rt_array_keys_filtered_return");
     abi::emit_frame_restore(emitter, FRAME);
     abi::emit_return(emitter);
@@ -161,6 +171,9 @@ mod tests {
             let append = asm.find("__rt_array_push_int").unwrap();
             assert!(compare < boxed && boxed < append, "{target}");
             assert!(asm.contains("__rt_mixed_strict_eq"), "{target}");
+            let guard = asm.find("__rt_exception_guard_owned").unwrap();
+            let unguard = asm.find("__rt_exception_unguard_owned").unwrap();
+            assert!(guard < compare && append < unguard, "{target}: comparisons run guarded");
             assert!(!asm.contains("__rt_incref"), "{target}: the source stays borrowed");
             assert!(!asm.contains("__rt_decref"), "{target}: result slots adopt the boxed keys");
         }

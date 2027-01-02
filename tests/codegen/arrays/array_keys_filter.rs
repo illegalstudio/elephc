@@ -397,3 +397,31 @@ array_keys(): Argument #2 ($filter_value) must be passed explicitly, because the
 [1]
 "###);
 }
+
+/// Verifies the keys already collected are freed when comparing a recursive object throws, also
+/// after the result array has grown.
+#[test]
+fn keys_collected_before_a_throwing_comparison_are_released() {
+    let out = compile_and_run_with_heap_debug(
+        r###"<?php
+class N { public $self; public $v = 1; }
+function mk(): N { $n = new N; $n->self = $n; return $n; }
+$a = mk(); $b = mk();
+for ($i = 0; $i < 3; $i++) {
+    try { echo count(array_keys([$a, "x" => $a, "k" . $i => $b], $a)), "\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+}
+$list = []; for ($i = 0; $i < 40; $i++) { $list["key" . $i] = $a; } $list["last"] = $b;
+try { echo count(array_keys($list, $a)), "\n"; } catch (Error $e) { echo $e->getMessage(), "\n"; }
+echo json_encode(array_keys(["p" => 1, "q" => 2, "r" => 1], 1)), "\n";
+$a->self = null; $b->self = null;
+"###,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+    assert_eq!(out.stdout, r###"Nesting level too deep - recursive dependency?
+Nesting level too deep - recursive dependency?
+Nesting level too deep - recursive dependency?
+Nesting level too deep - recursive dependency?
+["p","r"]
+"###);
+}
