@@ -114,6 +114,8 @@ pub fn emit_resource_type_name(emitter: &mut Emitter, pgsql: bool) {
     abi::emit_load_int_immediate(emitter, "x9", DEFAULT_CONTEXT_PAYLOAD);
     emitter.instruction("cmp x0, x9");
     emitter.instruction(&format!("b.gt {band_skip}"));                         // above it (eval-owned): not a compiled user context
+    emitter.instruction("cmp x3, #14");                                      // only subtype 14 is a user context (#3377: a pgsql large object's id can land in the band)
+    emitter.instruction(&format!("b.ne {band_skip}"));                         // any other kind in the band is not a context
     emitter.instruction("b __rt_resource_type_name_context");                  // user-created contexts count down inside the band (#3203)
     emitter.label(band_skip);
     emitter.instruction("tbnz x0, #63, __rt_resource_type_name_closed");        // a negative payload is the -id sentinel an explicit close stamped
@@ -170,6 +172,8 @@ fn emit_resource_type_name_x86_64(emitter: &mut Emitter, pgsql: bool) {
     abi::emit_load_int_immediate(emitter, "r10", DEFAULT_CONTEXT_PAYLOAD);
     emitter.instruction("cmp rax, r10");
     emitter.instruction(&format!("jg {band_skip}"));                            // above it (eval-owned): not a compiled user context
+    emitter.instruction("cmp rcx, 14");                                       // only subtype 14 is a user context (#3377: a pgsql large object's id can land in the band)
+    emitter.instruction(&format!("jne {band_skip}"));                           // any other kind in the band is not a context
     emitter.instruction("jmp __rt_resource_type_name_context_x86");              // user-created contexts count down inside the band (#3203)
     emitter.label(band_skip);
     emitter.instruction("test rax, rax");                                       // inspect the payload sign before rax is reused as the result pointer
@@ -274,6 +278,8 @@ mod tests {
             "    movk x9, #0x3fff, lsl #48\n",
             "    cmp x0, x9\n",
             "    b.gt __rt_resource_type_name_band_skip\n",
+            "    cmp x3, #14\n",
+            "    b.ne __rt_resource_type_name_band_skip\n",
             "    b __rt_resource_type_name_context\n",
             "__rt_resource_type_name_band_skip:\n",
             "    tbnz x0, #63, __rt_resource_type_name_closed\n",
@@ -329,6 +335,8 @@ mod tests {
             "    mov r10, 4611686018427387903\n",
             "    cmp rax, r10\n",
             "    jg __rt_resource_type_name_band_skip_x86\n",
+            "    cmp rcx, 14\n",
+            "    jne __rt_resource_type_name_band_skip_x86\n",
             "    jmp __rt_resource_type_name_context_x86\n",
             "__rt_resource_type_name_band_skip_x86:\n",
             "    test rax, rax\n",
