@@ -963,3 +963,47 @@ unset($results);
 fn test_interface_generated_collectors_preserve_arguments_and_owners_no_ir_opt() {
     without_ir_opt(test_interface_generated_collectors_preserve_arguments_and_owners);
 }
+
+/// Omitting the return type of an internal interface method is a runtime deprecation in PHP,
+/// not a compile error (issue #3362): the implementation runs.
+#[test]
+fn test_internal_interface_method_may_omit_tentative_return_type() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class P implements ArrayAccess {
+    public function offsetExists($o) { return true; }
+    public function offsetGet($o) { return 5; }
+    public function offsetSet($o, $v) {}
+    public function offsetUnset($o) {}
+}
+$p = new P;
+var_dump($p["a"]);
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "int(5)\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// Countable::count() has a tentative int return, so an untyped count() implementation runs.
+#[test]
+fn test_countable_count_may_omit_tentative_return_type() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class P implements Countable { public function count() { return 3; } }
+echo count(new P), "\n";
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "3\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}
+
+/// An internal parent method's tentative return may also be omitted by an override.
+#[test]
+fn test_internal_parent_method_may_omit_tentative_return_type_in_override() {
+    let out = compile_and_run_with_heap_debug(r#"<?php
+class V extends ArrayObject { public function offsetGet($k) { return 9; } }
+$v = new V([1]);
+echo $v[0], "\n";
+"#);
+    assert!(out.success, "stdout={} stderr={}", out.stdout, out.stderr);
+    assert_eq!(out.stdout, "9\n");
+    assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
+}

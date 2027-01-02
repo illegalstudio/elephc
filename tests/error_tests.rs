@@ -470,19 +470,13 @@ fn test_error_iterator_aggregate_cannot_be_redeclared() {
     );
 }
 
-/// Verifies the error diagnostic for iterator method requires declared return type.
+/// Internal interfaces type their method returns only tentatively since PHP 8.1, so omitting the
+/// return type is a runtime deprecation there, not a compile error (issue #3362). A user-declared
+/// interface keeps the strict refusal (covered by never.rs / core_symbols.rs).
 #[test]
-fn test_error_iterator_method_requires_declared_return_type() {
-    expect_error(
-        "<?php
-class Bad implements Iterator {
-    public function current() { return 1; }
-    public function key(): mixed { return 0; }
-    public function next(): void {}
-    public function valid(): bool { return true; }
-    public function rewind(): void {}
-}",
-        "Cannot implement interface method Bad::current without declaring a compatible return type",
+fn test_iterator_method_may_omit_tentative_return_type() {
+    expect_no_error(
+        "<?php\nclass Bad implements Iterator {\n    public function current() { return 1; }\n    public function key(): mixed { return 0; }\n    public function next(): void {}\n    public function valid(): bool { return true; }\n    public function rewind(): void {}\n}",
     );
 }
 

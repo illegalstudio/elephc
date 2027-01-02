@@ -813,8 +813,14 @@ pub(crate) fn validate_override_signature(
         parent_declaration_is_source && method.span.line != 0,
         method_parameter_widening(&method.name, is_static),
     )?;
-    // PHP exempts `__toString` from the must-repeat-the-parent-return-type rule.
-    if parent_sig.declared_return && !child_sig.declared_return && method.name != "__toString" {
+    // PHP exempts `__toString` from the must-repeat-the-parent-return-type rule. Internal parent
+    // methods carry only tentative return types since 8.1, so omitting the return there is a
+    // runtime deprecation too; a user-source parent keeps the strict compile error.
+    if parent_sig.declared_return
+        && !child_sig.declared_return
+        && method.name != "__toString"
+        && parent_declaration_is_source
+    {
         return Err(CompileError::new(
             method.span,
             &format!(
@@ -867,7 +873,12 @@ pub(crate) fn validate_override_signature(
             &child_sig,
         )
     });
-    if parent_sig.declared_return && !return_compatible {
+    // An omitted return type against an internal parent is a tentative-return deprecation, so
+    // there is no declared child return to judge incompatible (issue #3362).
+    if parent_sig.declared_return
+        && !return_compatible
+        && (child_sig.declared_return || parent_declaration_is_source)
+    {
         return Err(CompileError::new(
             method.span,
             &format!(
