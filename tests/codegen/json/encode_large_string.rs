@@ -40,3 +40,50 @@ echo strlen($s), ":", substr($s, 0, 45);
         "760002:\"\\u0022\\/\\u003C\\u0026\\u0027\\u0001\\u00e9\\u0022"
     );
 }
+
+/// Issue #3273 (AArch64): when the concat scratch buffer is nearly full, `json_encode` must grow
+/// the output onto the heap WITHOUT losing the bytes already written. `__rt_strbuf_ensure`'s grow
+/// path loaded the buffer start into x9 and then loaded `_heap_max` through `emit_load_symbol_to_reg`,
+/// which borrows x9 as its adrp scratch — `__rt_concat_grow` then copied from `_heap_max` instead of
+/// the buffer. The sprintf pad below occupies the scratch so the JSON text has to grow onto the heap.
+#[test]
+fn test_json_encode_growing_onto_heap_keeps_the_first_bytes() {
+    let source = r#"<?php
+class Report {
+    public function __construct(private array $a) {}
+    public function __toString(): string {
+        $json = json_encode($this->a);
+        echo strlen($json), " ", bin2hex(substr($json, 0, 12)), "\n";
+        return "";
+    }
+}
+$big = str_repeat("a", 400000 + $argc);
+echo strlen(sprintf("%'f8100000d%s", $argc, new Report(["key", $big]))), "\n";
+"#;
+    let out = compile_and_run(source);
+    assert_eq!(out, "400011 5b226b6579222c2261616161\n8100000\n");
+
+    // The AArch64 `__rt_strbuf_ensure` grow path must load `_heap_max` BEFORE the buffer start
+    // into x9 (`emit_load_symbol_to_reg` clobbers x9 with the adrp scratch).
+    if !cfg!(target_arch = "aarch64") {
+        return;
+    }
+    let dir = make_cli_test_dir("elephc_json_strbuf_grow_order");
+    let (_user_asm, runtime_asm, _required_libraries) =
+        compile_source_to_asm_with_options(source, &dir, 8_388_608, false, false);
+    let ensure = runtime_asm
+        .split("__rt_strbuf_ensure:")
+        .nth(1)
+        .and_then(|rest| rest.split("__rt_strbuf_sync:").next())
+        .unwrap_or_else(|| panic!("__rt_strbuf_ensure missing from asm"));
+    let heap_max = ensure
+        .find("_heap_max")
+        .unwrap_or_else(|| panic!("_heap_max load missing from __rt_strbuf_ensure:\n{ensure}"));
+    let buffer_start = ensure
+        .find("ldr x9, [x0, #0]")
+        .unwrap_or_else(|| panic!("buffer-start load into x9 missing from __rt_strbuf_ensure:\n{ensure}"));
+    assert!(
+        heap_max < buffer_start,
+        "_heap_max must be loaded before the buffer start lands in x9:\n{ensure}"
+    );
+}
