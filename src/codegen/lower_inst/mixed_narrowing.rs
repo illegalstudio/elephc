@@ -78,6 +78,11 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
         ),
         None => (encoded, false),
     };
+    // Every refusal throws a `TypeError` whose creation line reads `_php_diagnostic_line`
+    // (issue #3239), and the call-site publish skips this op, so publish this instruction's
+    // site once, before any branch that can refuse (not just the string branch that warns).
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
+    ctx.alloc_site_line = None;
     let done = ctx.next_label("ret_boundary_int_done");
     let l_float_fail = ctx.next_label("ret_boundary_int_float_fail");
     let loaded_ty = ctx.load_value_to_result(input)?.codegen_repr();
@@ -133,12 +138,10 @@ pub(in crate::codegen::lower_inst) fn lower_return_boundary_mixed_to_int(
     emit_float_result_fits_i64_or_jump(ctx, &l_refuse);
     abi::emit_jump(ctx.emitter, &done);
     // string: move the payload ptr/len into the string-result regs, then coerce strictly.
+    // A float-form string raises PHP's precision deprecation at the return's line (published
+    // above), and a throwing handler must still release a marked owned temporary: link it for
+    // the conversion, then unbox it again because linking reloads the result registers.
     ctx.emitter.label(&l_string);
-    // A float-form string raises PHP's precision deprecation at the return's line, and a
-    // throwing handler must still release a marked owned temporary: link it for the
-    // conversion, then unbox it again because linking reloads the result registers.
-    super::core_builtins::publish_diagnostic_site(ctx, inst);
-    ctx.alloc_site_line = None;
     let protected = if owned { &inst.operands[..1] } else { &[] };
     super::scalar_param_guard::emit_link_operand_owners(ctx, protected)?;
     if owned {

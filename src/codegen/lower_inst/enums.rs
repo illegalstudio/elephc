@@ -544,6 +544,11 @@ pub(super) fn lower_enum_backing_mixed_to_int(
         ));
     };
     let (prefix_label, prefix_len) = ctx.intern_string_data(data_id)?;
+    // Every refusal throws a `TypeError` whose creation line reads `_php_diagnostic_line`
+    // (issue #3239), and the call-site publish skips this op, so publish this instruction's
+    // site once, before dispatching on the tag — not just on the string branch that warns.
+    super::core_builtins::publish_diagnostic_site(ctx, inst);
+    ctx.alloc_site_line = None;
     ctx.load_value_to_result(input)?;
     // Unbox the Mixed cell. `__rt_mixed_unbox` returns tag in the int-result register and the
     // payload lo/hi in target-specific registers (AArch64: x1/x2; x86_64: rdi/rdx).
@@ -588,10 +593,10 @@ pub(super) fn lower_enum_backing_mixed_to_int(
     ctx.emitter.label(&l_float);
     emit_float_payload_to_int(ctx, lo_reg);
     abi::emit_jump(ctx.emitter, &done);
-    // string: move the payload ptr/len into the string-result regs, then coerce strictly.
+    // string: move the payload ptr/len into the string-result regs, then coerce strictly
+    // (the diagnostic site was published above: a float-form string's deprecation and a
+    // refused string's TypeError both name this instruction's line).
     ctx.emitter.label(&l_string);
-    super::core_builtins::publish_diagnostic_site(ctx, inst);
-    ctx.alloc_site_line = None;
     let (string_ptr_reg, string_len_reg) = abi::string_result_regs(ctx.emitter);
     emit_move_reg(ctx, string_ptr_reg, lo_reg);
     emit_move_reg(ctx, string_len_reg, hi_reg);
@@ -688,7 +693,7 @@ pub(super) fn emit_throw_type_error_from_string_result(ctx: &mut FunctionContext
             abi::emit_load_temporary_stack_slot(ctx.emitter, "x9", 8);
             ctx.emitter.instruction("str x9, [x0, #16]");                       // store dynamic exception message length
             ctx.emitter.instruction("str xzr, [x0, #24]");                      // exception code defaults to zero
-            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "x0");
+            crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(ctx.emitter, "x0"); // builtin call site is the creation line (issue #3239)
             ctx.emitter.instruction("str xzr, [x0, #40]");                      // previous defaults to null
             abi::emit_store_reg_to_symbol(ctx.emitter, "x0", "_exc_value", 0);
             abi::emit_release_temporary_stack(ctx.emitter, 16);
@@ -709,7 +714,7 @@ pub(super) fn emit_throw_type_error_from_string_result(ctx: &mut FunctionContext
             abi::emit_load_temporary_stack_slot(ctx.emitter, "r10", 8);
             ctx.emitter.instruction("mov QWORD PTR [rax + 16], r10");           // store dynamic exception message length
             ctx.emitter.instruction("mov QWORD PTR [rax + 24], 0");             // exception code defaults to zero
-            crate::codegen_support::sentinels::emit_throwable_creation_line_unknown(ctx.emitter, "rax");
+            crate::codegen_support::sentinels::emit_throwable_creation_line_from_call_site(ctx.emitter, "rax"); // builtin call site is the creation line (issue #3239)
             ctx.emitter.instruction("mov QWORD PTR [rax + 40], 0");             // previous defaults to null
             abi::emit_store_reg_to_symbol(ctx.emitter, "rax", "_exc_value", 0);
             abi::emit_release_temporary_stack(ctx.emitter, 16);
