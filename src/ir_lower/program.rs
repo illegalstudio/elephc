@@ -105,7 +105,15 @@ fn lower_on_compiler_stack(
     super::diagnostics::begin_collection();
     // Program globals live in compile-time-named symbols. A runtime `$GLOBALS` key cannot
     // address one, so lowering refuses instead of reading or writing a detached projection.
-    if let Some(span) = crate::global_decls::find_dynamic_globals_key(program) {
+    // Methods and defaults are lowered from the checker's metadata, not from the program AST.
+    let dynamic_globals_key =
+        crate::global_decls::find_dynamic_globals_key(program).or_else(|| {
+            crate::global_decls::find_dynamic_globals_key_in_metadata(
+                &check_result.functions,
+                &check_result.classes,
+            )
+        });
+    if let Some(span) = dynamic_globals_key {
         return Err(LoweringError::Unsupported(crate::errors::CompileError::new(
             span,
             "Dynamic $GLOBALS keys are not supported; use a literal key",

@@ -6,6 +6,8 @@
 //! Called from:
 //! - `crate::types::checker::driver::check_types_impl` (once per check, before the first walk)
 //! - `crate::ir_lower::function::lower_main` and the per-body lowering entry points
+//! - `crate::ir_lower::program::lower()` and `crate::optimize::retained_methods`, for `$GLOBALS`
+//!   keys that name no global at compile time
 //!
 //! Key details:
 //! - `global $x;` inside a function/method/closure binds `$x` to the program-global cell the TOP
@@ -37,10 +39,11 @@
 //! - `StmtKind::PackedClassDecl` is not one of those blind spots at all: a packed class declares
 //!   typed FIELDS only, with no method bodies and no expressions, so there is nothing in it to walk.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::parser::ast::{Expr, ExprKind, Stmt, StmtKind};
+use crate::parser::ast::{ClassConst, ClassMethod, Expr, ExprKind, Stmt, StmtKind};
 use crate::span::Span;
+use crate::types::{ClassInfo, FunctionSig};
 
 /// One shared walk's results: declared global names, names created through `$GLOBALS`, and the
 /// first dynamic `$GLOBALS` key that lowering cannot route.
@@ -80,6 +83,44 @@ pub(crate) fn find_dynamic_globals_key(statements: &[Stmt]) -> Option<Span> {
     let mut scan = GlobalScan::default();
     collect_in_body(statements, &mut scan);
     scan.dynamic_key
+}
+
+/// Returns the first `$GLOBALS[...]` access with a computed key in the code the checker retains.
+///
+/// EIR lowers methods, property defaults, class constants and parameter defaults from these copies
+/// rather than from the program AST, so [`find_dynamic_globals_key`] over the program does not
+/// cover them: a key the optimizer folded there can still be computed here.
+pub(crate) fn find_dynamic_globals_key_in_metadata(
+    functions: &HashMap<String, FunctionSig>,
+    classes: &HashMap<String, ClassInfo>,
+) -> Option<Span> {
+    let in_functions = functions.values().filter_map(|signature| {
+        let mut scan = GlobalScan::default();
+        for default in signature.defaults.iter().flatten() {
+            collect_in_expr(default, &mut scan);
+        }
+        scan.dynamic_key
+    });
+    let in_classes = classes
+        .values()
+        .filter_map(|info| {
+            let mut scan = GlobalScan::default();
+            for method in &info.method_decls {
+                for default in method.params.iter().filter_map(|(_, _, default, _)| default.as_ref()) {
+                    collect_in_expr(default, &mut scan);
+                }
+                collect_in_body(&method.body, &mut scan);
+            }
+            let defaults = info.defaults.iter().chain(&info.static_defaults).flatten();
+            for value in defaults.chain(info.constants.values()) {
+                collect_in_expr(value, &mut scan);
+            }
+            scan.dynamic_key
+        });
+    // Both tables are hash maps: pick by position so the diagnostic is deterministic.
+    in_functions
+        .chain(in_classes)
+        .min_by_key(|span| (span.source_id(), span.line, span.col))
 }
 
 /// Recursively scans statement bodies for `global` declarations.
@@ -193,13 +234,16 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         }
         // Method bodies are function-like bodies. Enum methods included: they run like class
         // methods and reach program storage the same way.
-        StmtKind::ClassDecl { methods, .. }
-        | StmtKind::InterfaceDecl { methods, .. }
-        | StmtKind::TraitDecl { methods, .. }
-        | StmtKind::EnumDecl { methods, .. } => {
-            for method in methods {
-                collect_in_body(&method.body, scan);
+        StmtKind::ClassDecl { methods, properties, constants, .. }
+        | StmtKind::InterfaceDecl { methods, properties, constants, .. }
+        | StmtKind::TraitDecl { methods, properties, constants, .. } => {
+            for default in properties.iter().filter_map(|property| property.default.as_ref()) {
+                collect_in_expr(default, scan);
             }
+            collect_in_class_members(methods, constants, scan);
+        }
+        StmtKind::EnumDecl { methods, constants, .. } => {
+            collect_in_class_members(methods, constants, scan);
         }
         // Statements whose children are EXPRESSIONS: a closure literal or an assignment prelude
         // inside any of them can declare a global.
@@ -274,6 +318,24 @@ fn collect_in_stmt(stmt: &Stmt, scan: &mut GlobalScan) {
         // Variant groups/marks carry function NAMES; the bodies live in their own `FunctionDecl`s.
         | StmtKind::FunctionVariantGroup { .. }
         | StmtKind::FunctionVariantMark { .. } => {}
+    }
+}
+
+/// Scans the methods and constants every class-like declaration can hold. A parameter default and
+/// a constant can each be a static closure, whose body reaches program storage like any other.
+fn collect_in_class_members(
+    methods: &[ClassMethod],
+    constants: &[ClassConst],
+    scan: &mut GlobalScan,
+) {
+    for method in methods {
+        for default in method.params.iter().filter_map(|(_, _, default, _)| default.as_ref()) {
+            collect_in_expr(default, scan);
+        }
+        collect_in_body(&method.body, scan);
+    }
+    for constant in constants {
+        collect_in_expr(&constant.value, scan);
     }
 }
 

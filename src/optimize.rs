@@ -32,6 +32,7 @@ mod generator_bodies;
 mod namespace_fallbacks;
 mod output;
 mod propagate;
+mod retained_methods;
 mod target_guards;
 pub mod reachability;
 
@@ -569,9 +570,12 @@ impl PostTypecheckPhase {
 ///
 /// The compiler pipeline and every test driver that compiles past the checker call this, so a
 /// checker fact an optimizer phase needs is wired once, here.
+///
+/// EIR lowers methods from the bodies `check` retains, not from the returned program, so the
+/// phases also run over the retained bodies that need them; see `retained_methods`.
 pub fn optimize_checked_program(
     program: Program,
-    check: &crate::types::CheckResult,
+    check: &mut crate::types::CheckResult,
     mut observe: impl FnMut(PostTypecheckPhase, bool),
 ) -> Program {
     observe(PostTypecheckPhase::Propagate, true);
@@ -585,6 +589,23 @@ pub fn optimize_checked_program(
         &check.interfaces,
         &check.scalar_guard_arg_sites,
     );
+    let program = run_checked_phases(&optimizer, program, check, observe);
+    retained_methods::optimize_dynamic_globals_methods(check, |methods, check| {
+        run_checked_phases(&optimizer, methods, check, |_, _| {})
+    });
+    program
+}
+
+/// Runs every post-typecheck phase over `program`, handing each the checker facts it requires.
+///
+/// `observe` is not told that propagation starts: the caller reports it before it builds
+/// `optimizer`, whose analyses count towards that phase.
+fn run_checked_phases(
+    optimizer: &PostTypecheckOptimizer,
+    program: Program,
+    check: &crate::types::CheckResult,
+    mut observe: impl FnMut(PostTypecheckPhase, bool),
+) -> Program {
     // Substituting a literal for a read of a local the checker boxed as `mixed` would hand EIR
     // lowering a concrete type the checker never approved for that name, so the pass is told
     // which names those are and refuses to record a fact for them.

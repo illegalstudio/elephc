@@ -41,6 +41,7 @@ mod codegen {
     mod callables;
     mod regressions;
     mod misc;
+    mod globals_computed_keys;
     mod optimizer;
     mod perf_regressions;
 }
