@@ -144,7 +144,7 @@ pub(crate) use stream_file_dispatch::{
     lower_ftruncate, lower_fsync, lower_fflush, lower_fdatasync,
     lower_flock,
 };
-pub(crate) use directory_object::{lower_dir, lower_directory_method};
+pub(crate) use directory_object::{lower_dir, lower_directory_method, lower_scandir};
 pub(crate) use host_directory_process::{
     lower_disk_free_space, lower_disk_total_space, lower_gethostname, lower_gethostbyname,
     lower_gethostbyaddr, lower_getprotobyname, lower_getprotobynumber, lower_getservbyname,
@@ -165,7 +165,7 @@ pub(crate) use phar_metadata::{
 pub(crate) use filesystem_ops::{
     lower_file_exists, lower_unlink, lower_mkdir, lower_rmdir,
     lower_chdir, lower_copy, lower_rename, lower_tempnam,
-    lower_scandir, lower_glob, lower_chmod, lower_chown,
+    lower_glob, lower_chmod, lower_chown,
     lower_chgrp, lower_lchown, lower_lchgrp, lower_umask,
     lower_touch, lower_basename, lower_dirname, lower_fnmatch,
     lower_pathinfo,

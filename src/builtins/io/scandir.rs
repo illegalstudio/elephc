@@ -9,8 +9,10 @@
 //! - `check` returns `Array<Str>` (the directory entries). PHP's type is `array|false`, but the
 //!   checker refuses such a union where an array is required (`sort()`, `array_diff()`), so a
 //!   directory that does not open answers an empty array after php's warnings.
-//! - `$context` is checked as `dir()` checks it; an accepted one is not used.
+//! - The arguments lower with `PreserveValues` and bind by PHP's rules at run time, as those of
+//!   `dir()` do. An accepted `$context` is not used.
 
+use crate::builtins::semantics::{runtime_fn_semantics, BuiltinArgumentLowering, BuiltinSemantics};
 use crate::builtins::spec::BuiltinCheckCtx;
 use crate::errors::CompileError;
 use crate::types::PhpType;
@@ -18,9 +20,10 @@ use crate::types::PhpType;
 builtin! {
     contract: "scandir",
     check: check,
-    semantics: crate::builtins::semantics::runtime_fn_semantics(
-        crate::ir::RuntimeFnId::Scandir,
-    ),
+    semantics: BuiltinSemantics {
+        argument_lowering: BuiltinArgumentLowering::PreserveValues,
+        ..runtime_fn_semantics(crate::ir::RuntimeFnId::Scandir)
+    },
 }
 
 /// Returns `Array<Str>` reflecting that `scandir` yields directory entry names.

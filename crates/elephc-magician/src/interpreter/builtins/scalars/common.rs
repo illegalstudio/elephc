@@ -207,6 +207,49 @@ pub(in crate::interpreter) fn eval_int_param(
     )
 }
 
+/// Binds a `string` parameter by PHP's rules and returns its bytes.
+///
+/// Under `strict_types=1` only a string binds. Otherwise a scalar binds as its string form,
+/// `null` as `""` after PHP's deprecation, and a `Stringable` object through `__toString()`. Any
+/// other value throws PHP's `TypeError`.
+pub(in crate::interpreter) fn eval_string_param(
+    value: RuntimeCellHandle,
+    name: &str,
+    number: usize,
+    parameter: &str,
+    context: &mut ElephcEvalContext,
+    values: &mut impl RuntimeValueOps,
+) -> Result<Vec<u8>, EvalStatus> {
+    let tag = values.type_tag(value)?;
+    let binds = match tag {
+        EVAL_TAG_STRING => true,
+        _ if context.strict_types() => false,
+        EVAL_TAG_ARRAY | EVAL_TAG_ASSOC | EVAL_TAG_RESOURCE | EVAL_TAG_CALLABLE => false,
+        EVAL_TAG_OBJECT => eval_object_has_to_string(value, context, values)?,
+        _ => true,
+    };
+    if !binds {
+        let given = eval_given_type_name(value, context, values)?;
+        return eval_throw_type_error(
+            &format!("{name}(): Argument #{number} (${parameter}) must be of type string, {given} given"),
+            context,
+            values,
+        );
+    }
+    if tag == EVAL_TAG_NULL {
+        values.warning(&format!(
+            "Deprecated: {name}(): Passing null to parameter #{number} (${parameter}) of type string is deprecated\n"
+        ))?;
+    }
+    if tag != EVAL_TAG_OBJECT {
+        return values.string_bytes(value);
+    }
+    let text = eval_string_context_value(value, context, values)?;
+    let bytes = values.string_bytes(text);
+    values.release(text)?;
+    bytes
+}
+
 /// Mirrors Zend's inclusive lower bound and exclusive rounded upper bound for doubles.
 fn eval_float_fits_php_int(value: f64) -> bool {
     value.is_finite() && value >= i64::MIN as f64 && value < -(i64::MIN as f64)

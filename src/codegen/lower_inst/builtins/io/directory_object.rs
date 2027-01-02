@@ -22,7 +22,9 @@
 //!   copy of the handle reads as closed and scope cleanup does not close it twice.
 
 use super::*;
-use crate::codegen::lower_inst::scalar_param_guard::{emit_builtin_string_argument, BuiltinScalarParam};
+use crate::codegen::lower_inst::scalar_param_guard::{
+    emit_builtin_int_argument, emit_builtin_string_argument, BuiltinScalarParam,
+};
 use crate::ir::{Immediate, RuntimeCallTarget};
 
 /// The `?resource $context` parameter of a builtin, as its refusals name it.
@@ -63,29 +65,95 @@ pub(super) enum ContextCheck {
 // The temporary stack area the arguments bind into, in bytes from its base.
 const ARG_TEXT: usize = 0;
 const ARG_TEXT_LEN: usize = 8;
-/// The boxed answer of `__rt_dir` while an owned text is released.
+/// The answer of the runtime helper while an owned text is released.
 const ARG_RESULT: usize = 16;
 /// An owned `Stringable` text, or 0.
 const ARG_OWNER: usize = 24;
+/// The bound `$sorting_order` of `scandir()`.
+const ARG_ORDER: usize = 32;
 /// The cleanup record that releases that text if anything throws before it is freed.
-const ARG_RECORD: usize = 32;
+const ARG_RECORD: usize = 48;
 const ARG_AREA: usize = ARG_RECORD + crate::codegen_support::try_handlers::EXCEPTION_GUARD_SLOT_SIZE;
 
 /// Lowers `dir(directory, context = null)` to `__rt_dir`, binding `$directory` by PHP's rules and
 /// checking a context whose type is only known at run time.
 pub(crate) fn lower_dir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     super::super::ensure_arg_count_between(inst, "dir", 1, 2)?;
+    bind_directory(ctx, inst, "dir")?;
+    if inst.operands.len() == 2 {
+        let param = ContextParam { function: "dir", position: 2 };
+        check_runtime_context(ctx, expect_operand(inst, 1)?, &param, ContextCheck::Whole)?;
+    }
+    call_with_directory(ctx, inst, "__rt_dir")
+}
+
+/// Lowers `scandir(directory, sorting_order = SCANDIR_SORT_ASCENDING, context = null)` to
+/// `__rt_scandir`, which takes the order in the first argument register beside the path.
+///
+/// The arguments bind left to right, then php's own checks follow: an empty path, and a resource
+/// that is no stream context.
+pub(crate) fn lower_scandir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    super::super::ensure_arg_count_between(inst, "scandir", 1, 3)?;
+    bind_directory(ctx, inst, "scandir")?;
+    let result = abi::int_result_reg(ctx.emitter);
+    match inst.operands.get(1).copied() {
+        Some(order) => {
+            let strict = calls_strictly(inst);
+            let param = BuiltinScalarParam { function: "scandir", position: 2, name: "sorting_order", strict };
+            emit_builtin_int_argument(ctx, order, &param)?;
+        }
+        None => abi::emit_load_int_immediate(
+            ctx.emitter,
+            result,
+            crate::codegen_support::runtime::SCANDIR_SORT_ASCENDING,
+        ),
+    }
+    abi::emit_store_to_sp(ctx.emitter, result, ARG_ORDER);
+    let context = inst.operands.get(2).copied();
+    let param = ContextParam { function: "scandir", position: 3 };
+    if let Some(context) = context {
+        check_runtime_context(ctx, context, &param, ContextCheck::Type)?;
+    }
+    let named = ctx.next_label("scandir_path_given");
+    abi::emit_load_temporary_stack_slot(ctx.emitter, result, ARG_TEXT_LEN);
+    abi::emit_branch_if_int_result_nonzero(ctx.emitter, &named);
+    crate::codegen::lower_inst::exceptions::emit_value_error(
+        ctx,
+        "scandir(): Argument #1 ($directory) must not be empty",
+    );
+    ctx.emitter.label(&named);
+    if let Some(context) = context {
+        check_runtime_context(ctx, context, &param, ContextCheck::Kind)?;
+    }
+    let order = abi::int_arg_reg_name(ctx.emitter.target, 0);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, order, ARG_ORDER);
+    call_with_directory(ctx, inst, "__rt_scandir")
+}
+
+/// Returns whether the call was written in a file with `strict_types=1`. A direct call carries
+/// its file's mode; a callable wrapper reads its caller's.
+fn calls_strictly(inst: &Instruction) -> bool {
+    matches!(
+        inst.immediate,
+        Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { strict_types: Some(true), .. }))
+    )
+}
+
+/// Reserves the argument area and binds the first operand of `inst` into it as the `string
+/// $directory` of `function`, refusing a NUL byte. [`call_with_directory`] releases the area;
+/// until then a cleanup record frees the text of a `Stringable` object if anything throws.
+fn bind_directory(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    function: &'static str,
+) -> Result<()> {
     let subject = expect_operand(inst, 0)?;
     crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
     let result = abi::int_result_reg(ctx.emitter);
-    // A direct call carries its file's `strict_types`; a callable wrapper reads its caller's.
-    let strict = matches!(
-        inst.immediate,
-        Some(Immediate::RuntimeCall(RuntimeCallTarget::ProfiledFunction { strict_types: Some(true), .. }))
-    );
-    assert!(ARG_AREA % 16 == 0 && ARG_OWNER + 8 <= ARG_RECORD);
+    assert!(ARG_AREA % 16 == 0 && ARG_ORDER + 8 <= ARG_RECORD);
     abi::emit_reserve_temporary_stack(ctx.emitter, ARG_AREA);
-    let param = BuiltinScalarParam { function: "dir", position: 1, name: "directory", strict };
+    let strict = calls_strictly(inst);
+    let param = BuiltinScalarParam { function, position: 1, name: "directory", strict };
     emit_builtin_string_argument(ctx, inst, subject, &param, ARG_OWNER)?;
     let (pointer, length) = abi::string_result_regs(ctx.emitter);
     abi::emit_store_to_sp(ctx.emitter, pointer, ARG_TEXT);
@@ -109,16 +177,24 @@ pub(crate) fn lower_dir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Re
     ctx.emitter.label(&nul);
     crate::codegen::lower_inst::exceptions::emit_value_error(
         ctx,
-        "dir(): Argument #1 ($directory) must not contain any null bytes",
+        &format!("{function}(): Argument #1 ($directory) must not contain any null bytes"),
     );
     ctx.emitter.label(&clean);
-    if inst.operands.len() == 2 {
-        let param = ContextParam { function: "dir", position: 2 };
-        check_runtime_context(ctx, expect_operand(inst, 1)?, &param, ContextCheck::Whole)?;
-    }
+    Ok(())
+}
+
+/// Calls `helper` with the directory [`bind_directory`] bound, releases the text and the argument
+/// area, and stores the answer.
+fn call_with_directory(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    helper: &str,
+) -> Result<()> {
+    let result = abi::int_result_reg(ctx.emitter);
+    let (pointer, length) = abi::string_result_regs(ctx.emitter);
     abi::emit_load_temporary_stack_slot(ctx.emitter, pointer, ARG_TEXT);
     abi::emit_load_temporary_stack_slot(ctx.emitter, length, ARG_TEXT_LEN);
-    abi::emit_call_label(ctx.emitter, "__rt_dir");
+    abi::emit_call_label(ctx.emitter, helper);
     // -- the text was only lent: drop the record, then an owned text, keeping the answer --
     abi::emit_store_to_sp(ctx.emitter, result, ARG_RESULT);
     abi::emit_unguard_owned_at_stack(ctx.emitter, ARG_RECORD);

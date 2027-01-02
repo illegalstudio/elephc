@@ -68,53 +68,6 @@ pub(crate) fn lower_tempnam(ctx: &mut FunctionContext<'_>, inst: &Instruction) -
     lower_binary_path_call(ctx, inst, "tempnam", "__rt_tempnam")
 }
 
-/// Lowers `scandir(directory, sorting_order = SCANDIR_SORT_ASCENDING, context = null)` to
-/// `__rt_scandir`. The refusals come first, in php's order: a context that is no resource, an
-/// empty path, a resource that is no stream context.
-pub(crate) fn lower_scandir(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    ensure_arg_count_between(inst, "scandir", 1, 3)?;
-    let path = expect_operand(inst, 0)?;
-    crate::codegen::lower_inst::core_builtins::publish_diagnostic_site(ctx, inst);
-    let context = inst.operands.get(2).copied();
-    let param = directory_object::ContextParam { function: "scandir", position: 3 };
-    if let Some(context) = context {
-        directory_object::check_runtime_context(ctx, context, &param, directory_object::ContextCheck::Type)?;
-    }
-    let result = abi::int_result_reg(ctx.emitter);
-    match inst.operands.get(1).copied() {
-        Some(order) => resolve_int_operand_to_result(ctx, order, "scandir sorting order")?,
-        None => abi::emit_load_int_immediate(
-            ctx.emitter,
-            result,
-            crate::codegen_support::runtime::SCANDIR_SORT_ASCENDING,
-        ),
-    }
-    abi::emit_push_reg(ctx.emitter, result);
-    load_string_to_result(ctx, path, "scandir")?;
-    let named = ctx.next_label("scandir_path_given");
-    let (pointer, length) = abi::string_result_regs(ctx.emitter);
-    match ctx.emitter.target.arch {
-        Arch::AArch64 => ctx.emitter.instruction(&format!("cbnz {length}, {named}")), // a path was given
-        Arch::X86_64 => {
-            ctx.emitter.instruction(&format!("test {length}, {length}"));       // is the path empty?
-            ctx.emitter.instruction(&format!("jnz {named}"));                   // a path was given
-        }
-    }
-    crate::codegen::lower_inst::exceptions::emit_value_error(
-        ctx,
-        "scandir(): Argument #1 ($directory) must not be empty",
-    );
-    ctx.emitter.label(&named);
-    if let Some(context) = context {
-        abi::emit_push_reg_pair(ctx.emitter, pointer, length);
-        directory_object::check_runtime_context(ctx, context, &param, directory_object::ContextCheck::Kind)?;
-        abi::emit_pop_reg_pair(ctx.emitter, pointer, length);
-    }
-    abi::emit_pop_reg(ctx.emitter, abi::int_arg_reg_name(ctx.emitter.target, 0));
-    abi::emit_call_label(ctx.emitter, "__rt_scandir");
-    store_if_result(ctx, inst)
-}
-
 /// Lowers `glob(pattern)` through the target-aware runtime glob expansion helper.
 pub(crate) fn lower_glob(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     lower_unary_path_array(ctx, inst, "glob", "__rt_glob")

@@ -257,6 +257,9 @@ fn emit_warnings(a: &mut Asm<'_>) {
     send_symbol(a, OPEN_REASON.0, OPEN_REASON.1.len());
     send_strerror(a, ERRNO, TEXT);
     finish(a);
+    // -- php reads errno again for the second warning: a handler may have changed it --
+    load_errno(a, t0);
+    a.store(t0, ERRNO);
     restore_line(a);
     send_symbol(a, ERRNO_PREFIX.0, ERRNO_PREFIX.1.len());
     let ret = a.ret;

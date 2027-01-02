@@ -1767,8 +1767,8 @@ impl RuntimeFnId {
             }
             // `cli_get_process_title()` boxes its `?string`.
             RuntimeFnId::CliGetProcessTitle => sig.return_type = PhpType::Mixed,
-            // `openlog()`, `syslog()` and `mail()` bind every parameter the same way.
-            RuntimeFnId::Openlog | RuntimeFnId::Syslog | RuntimeFnId::Mail => {
+            // `openlog()`, `syslog()`, `mail()` and `scandir()` bind every parameter the same way.
+            RuntimeFnId::Openlog | RuntimeFnId::Syslog | RuntimeFnId::Mail | RuntimeFnId::Scandir => {
                 for index in 0..sig.params.len() {
                     set_callable_param_type(sig, index, PhpType::Mixed);
                     if let Some(type_expr) = sig.param_type_exprs.get_mut(index) {
@@ -1797,6 +1797,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::TimeSleepUntil
                 | RuntimeFnId::Chroot
                 | RuntimeFnId::Dir
+                | RuntimeFnId::Scandir
                 | RuntimeFnId::CliSetProcessTitle
                 | RuntimeFnId::Openlog
                 | RuntimeFnId::Syslog
@@ -1835,6 +1836,7 @@ impl RuntimeFnId {
                 | RuntimeFnId::Chroot
                 | RuntimeFnId::CliSetProcessTitle
                 | RuntimeFnId::Dir
+                | RuntimeFnId::Scandir
                 | RuntimeFnId::Openlog
                 | RuntimeFnId::Syslog
                 | RuntimeFnId::GetBrowser

@@ -40,8 +40,9 @@ pub(in crate::interpreter) fn eval_scandir_declared_call(
 
 /// Lists a directory from evaluated arguments: `$directory`, `$sorting_order` and `$context`.
 ///
-/// The checks run in php-src's order: a `$context` that is no resource, the empty path, then a
-/// resource that is no stream context. A directory that does not open answers `false` after php's two warnings.
+/// The checks run in php-src's order: the three arguments bind left to right, then the empty path
+/// and a resource that is no stream context are refused. A directory that does not open answers
+/// `false` after php's two warnings.
 pub(in crate::interpreter) fn eval_scandir_declared_values_result(
     evaluated_args: &[RuntimeCellHandle],
     context: &mut ElephcEvalContext,
@@ -53,9 +54,13 @@ pub(in crate::interpreter) fn eval_scandir_declared_values_result(
         [directory, order, stream_context] => (*directory, Some(*order), Some(*stream_context)),
         _ => return Err(EvalStatus::RuntimeFatal),
     };
-    let directory = values.string_bytes(directory)?;
+    let directory = eval_string_param(directory, "scandir", 1, "directory", context, values)?;
+    if directory.contains(&0) {
+        let message = "scandir(): Argument #1 ($directory) must not contain any null bytes";
+        return eval_throw_builtin_value_error(message, context, values);
+    }
     let order = match order {
-        Some(order) => eval_int_value(order, values)?,
+        Some(order) => eval_int_param(order, "scandir", 2, "sorting_order", context, values)?,
         None => SORT_ASCENDING,
     };
     let refusal = match stream_context {
@@ -192,8 +197,24 @@ fn eval_scandir_warnings(
         version if version < 80_600 => String::from_utf8_lossy(directory),
         _ => "".into(),
     };
+    set_last_errno(errno);
     values.warning(&format!("scandir({named}): Failed to open directory: {reason}"))?;
+    // php reads errno again for the second warning: a handler may have changed it.
+    let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(errno);
+    let reason = unsafe { std::ffi::CStr::from_ptr(libc::strerror(errno)) }.to_string_lossy();
     values.warning(&format!("scandir(): (errno {errno}): {reason}"))
+}
+
+/// Sets this thread's `errno`.
+fn set_last_errno(errno: i32) {
+    #[cfg(target_os = "linux")]
+    unsafe {
+        *libc::__errno_location() = errno;
+    }
+    #[cfg(target_vendor = "apple")]
+    unsafe {
+        *libc::__error() = errno;
+    }
 }
 
 /// Writes one byte-string value into an indexed runtime array at a zero-based position.

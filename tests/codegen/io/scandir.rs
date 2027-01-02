@@ -132,6 +132,109 @@ fn test_scandir_user_wrappers_inside_eval() {
     assert_eq!(output.stdout, WRAPPERS_EXPECTED);
 }
 
+/// Arguments whose types are only known at run time, and a warning handler that changes `errno`.
+const BINDINGS: &str = r###"class Path { public function __construct(private string $text) {} public function __toString(): string { echo "cast\n"; return $this->text; } }
+function bind(mixed $directory, mixed $order = 0, mixed $context = null): void {
+    try { echo count(scandir($directory, $order, $context)) > 1 ? "listed\n" : "empty\n"; }
+    catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+}
+touch("plain");
+bind(new Path("."));
+bind(new Path("."), 0, json_decode("5"));
+bind(new Path("a\0b"));
+bind(new Path("a\0b"), json_decode("[]"), 5);
+bind(new Path(""));
+bind(new Path(""), json_decode("[]"));
+bind(json_decode("[]"));
+bind(new stdClass());
+bind(".", json_decode("[]"));
+bind(".", json_decode("[]"), json_decode("5"));
+bind(".", "1");
+bind(".", "x", 5);
+bind(".", 1.0);
+bind(".", true);
+bind(".", new Path("1"));
+set_error_handler(function ($n, $m) { echo "[$n] $m\n"; return true; });
+bind(".", null);
+bind(".", 1.5);
+bind(null);
+restore_error_handler();
+set_error_handler(function ($n, $m) { echo "[$n] $m\n"; @opendir("plain"); return true; });
+scandir("missing");
+restore_error_handler();
+"###;
+
+/// What [`BINDINGS`] prints.
+const BINDINGS_EXPECTED: &str = "cast\n\
+listed\n\
+cast\n\
+TypeError: scandir(): Argument #3 ($context) must be of type resource or null, int given\n\
+cast\n\
+ValueError: scandir(): Argument #1 ($directory) must not contain any null bytes\n\
+cast\n\
+ValueError: scandir(): Argument #1 ($directory) must not contain any null bytes\n\
+cast\n\
+ValueError: scandir(): Argument #1 ($directory) must not be empty\n\
+cast\n\
+TypeError: scandir(): Argument #2 ($sorting_order) must be of type int, array given\n\
+TypeError: scandir(): Argument #1 ($directory) must be of type string, array given\n\
+TypeError: scandir(): Argument #1 ($directory) must be of type string, stdClass given\n\
+TypeError: scandir(): Argument #2 ($sorting_order) must be of type int, array given\n\
+TypeError: scandir(): Argument #2 ($sorting_order) must be of type int, array given\n\
+listed\n\
+TypeError: scandir(): Argument #2 ($sorting_order) must be of type int, string given\n\
+listed\n\
+listed\n\
+TypeError: scandir(): Argument #2 ($sorting_order) must be of type int, Path given\n\
+[8192] scandir(): Passing null to parameter #2 ($sorting_order) of type int is deprecated\n\
+listed\n\
+[8192] Implicit conversion from float 1.5 to int loses precision\n\
+listed\n\
+[8192] scandir(): Passing null to parameter #1 ($directory) of type string is deprecated\n\
+ValueError: scandir(): Argument #1 ($directory) must not be empty\n\
+[2] scandir(missing): Failed to open directory: No such file or directory\n\
+[2] scandir(): (errno 20): Not a directory\n";
+
+/// Verifies that `scandir()` binds its arguments left to right by PHP's rules, before its own
+/// checks, and that the second warning reads `errno` after the first one's handler ran.
+#[test]
+fn test_scandir_binds_its_arguments_like_php() {
+    assert_eq!(run_clean(&format!("<?php\n{BINDINGS}")), BINDINGS_EXPECTED);
+}
+
+/// Verifies the same inside `eval()`.
+#[test]
+fn test_scandir_binds_its_arguments_like_php_inside_eval() {
+    assert_eq!(compile_and_run(&inside_eval(BINDINGS)), BINDINGS_EXPECTED);
+}
+
+/// Verifies that only a string and an int bind under `strict_types=1`.
+#[test]
+fn test_scandir_binds_strictly() {
+    let out = compile_and_run(
+        r#"<?php
+declare(strict_types=1);
+function bind(mixed $directory, mixed $order = 0): void {
+    try { echo count(scandir($directory, $order)) > 1 ? "listed\n" : "empty\n"; }
+    catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+}
+bind(".");
+bind(".", "1");
+bind(".", 1.0);
+bind(5);
+bind(null);
+"#,
+    );
+    assert_eq!(
+        out,
+        "listed\n\
+scandir(): Argument #2 ($sorting_order) must be of type int, string given\n\
+scandir(): Argument #2 ($sorting_order) must be of type int, float given\n\
+scandir(): Argument #1 ($directory) must be of type string, int given\n\
+scandir(): Argument #1 ($directory) must be of type string, null given\n"
+    );
+}
+
 /// Verifies both warnings and the empty array of a directory that does not open, and that a
 /// handler may throw from the first one.
 #[test]
