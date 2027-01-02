@@ -297,7 +297,6 @@ fn lower_foreach_selected(
     // an iterated-and-mutated array is loaded with its stable payload representation.
     apply_loop_storage_contracts(ctx, loop_span, Some(array.span));
     apply_null_entry_boxing(ctx, None, body, None);
-    let boxed = apply_null_store_boxing(ctx, None, body, None, loop_span);
     if value_by_ref {
         if let ExprKind::Variable(name) = &array.kind {
             if let Some(view) = ctx.live_native_mutation_locals.get(name).cloned() {
@@ -322,6 +321,10 @@ fn lower_foreach_selected(
         is_borrowed_fetch: source_is_borrowed_fetch,
         receiver: source_receiver,
     } = lower_foreach_source(ctx, array, value_by_ref);
+    // The source is read once, before the first iteration, so it keeps the type the local has on
+    // entry: `foreach ($it as $v) { $it = null; }` iterates the object, which the loop pins, and
+    // only the body's reads of `$it` go through the box.
+    let boxed = apply_null_store_boxing(ctx, None, body, None, loop_span);
     if value_by_ref
         && by_ref_origin.is_none()
         && matches!(

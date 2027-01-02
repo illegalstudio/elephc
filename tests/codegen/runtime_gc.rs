@@ -252,6 +252,8 @@ mod descriptor_reference_args;
 mod typed_reference_storage;
 #[path = "runtime_gc/null_into_scalar_local.rs"]
 mod null_into_scalar_local;
+#[path = "runtime_gc/object_cursor_loops.rs"]
+mod object_cursor_loops;
 mod descriptor_callable_owners;
 mod descriptor_unpack_keys;
 mod descriptor_variadic_container;

@@ -45,7 +45,7 @@ impl Checker {
             _ => true,
         };
         if crate::types::checker::type_may_be_null(&value_type) {
-            self.record_null_store(value_name);
+            self.record_null_store(value_name, &value_type);
         }
         env.insert(value_name.to_string(), value_type);
         self.definitely_bound_locals.insert(value_name.to_string());
