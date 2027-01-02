@@ -616,3 +616,42 @@ string(3) "aaa"
     );
     assert!(out.stderr.contains("HEAP DEBUG: leak summary: clean"), "{}", out.stderr);
 }
+
+/// An untyped parent whose inferred return is a scalar must not convert a declared override's
+/// result when the call goes through the parent type: PHP runs the override and returns its
+/// value unconverted (#3323).
+#[test]
+fn test_declared_override_not_converted_through_untyped_parent() {
+    let out = compile_and_run(
+        r#"<?php
+class ParentValue {
+    public function value(int $n) { return "z"; }
+}
+class ChildValue extends ParentValue {
+    public function value(int $n): int { return 7; }
+}
+class RecursiveParent {
+    public function value(int $n) {
+        if ($n == 0) { return "z"; }
+        return $this->value($n - 1);
+    }
+}
+class RecursiveChild extends RecursiveParent {
+    public function value(int $n): int { return 7; }
+}
+class FloatParent {
+    public function value(int $n) { return 1.5; }
+}
+class IntChild extends FloatParent {
+    public function value(int $n): int { return 3; }
+}
+function show(ParentValue $p) { var_dump($p->value(1)); }
+function showRecursive(RecursiveParent $p) { var_dump($p->value(1)); }
+function showFloat(FloatParent $p) { var_dump($p->value(1)); }
+show(new ChildValue());
+showRecursive(new RecursiveChild());
+showFloat(new IntChild());
+"#,
+    );
+    assert_eq!(out, "int(7)\nint(7)\nint(3)\n");
+}

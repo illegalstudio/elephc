@@ -57,11 +57,14 @@ impl Checker {
         })
     }
 
-    /// Returns whether a declared override returning `effective` replaces an untyped abstract
-    /// declaration whose guessed return travels in another shape.
+    /// Returns whether a declared override returning `effective` replaces an untyped ancestor
+    /// declaration whose return travels in another shape.
     ///
-    /// No body inference ever corrects that guess, and with only declared overrides no untyped
-    /// member reports the disagreement either, so the adapter would convert through the guess.
+    /// An abstract untyped declaration is never corrected by body inference, and a concrete
+    /// one is only widened when ITS pass runs after the override's declared signature is known —
+    /// a check order that is not guaranteed — so with only declared overrides no untyped member
+    /// may report the disagreement. Without the widening the narrowed-slot adapter would convert
+    /// the override's result through the ancestor's inferred type (#3323).
     pub(super) fn declared_return_disagrees_with_abstract(
         &self,
         class_name: &str,
@@ -76,14 +79,16 @@ impl Checker {
         }
         let mut current = self.classes.get(class_name).and_then(|info| info.parent.as_deref());
         while let Some(info) = current.and_then(|name| self.classes.get(name)) {
-            let abstract_methods =
-                if is_static { &info.abstract_static_methods } else { &info.abstract_methods };
-            let guess_disagrees = abstract_methods.contains(method_key)
-                && method_table(info, is_static).get(method_key).is_some_and(|sig| {
-                    !sig.declared_return
-                        && !sig.by_ref_return
-                        && return_shapes_disagree(&sig.return_type, effective)
-                });
+            let visibilities = if is_static { &info.static_method_visibilities } else { &info.method_visibilities };
+            // A private ancestor method is not overridden, so it is not part of the family.
+            if matches!(visibilities.get(method_key), Some(Visibility::Private)) {
+                break;
+            }
+            let guess_disagrees = method_table(info, is_static).get(method_key).is_some_and(|sig| {
+                !sig.declared_return
+                    && !sig.by_ref_return
+                    && return_shapes_disagree(&sig.return_type, effective)
+            });
             if guess_disagrees {
                 return true;
             }
