@@ -1096,6 +1096,24 @@ fn array_literal_element_type_for_ir_unboxed(
                 .cloned())
                 .unwrap_or_else(|| infer_expr_type_syntactic(item)),
         ),
+        // `[$x++]` keeps the type `$x` held before the update (a float param yields a float
+        // element); the syntactic `Int` fallback would stamp the literal `array<int>` and
+        // cast the float away (#3288). The pre-form yields the updated value, which for an
+        // int may promote to `int|float`, so it boxes like the checker's `mixed`.
+        ExprKind::PostIncrement(name) | ExprKind::PostDecrement(name) => ir_array_storage_type(
+            local_values::projected_local_value_type(ctx, name, item.span)
+                .or_else(|| ctx.local_types.get(name.as_str()).cloned())
+                .unwrap_or_else(|| infer_expr_type_syntactic(item)),
+        ),
+        ExprKind::PreIncrement(name) | ExprKind::PreDecrement(name) => {
+            match local_values::projected_local_value_type(ctx, name, item.span)
+                .or_else(|| ctx.local_types.get(name.as_str()).cloned())
+            {
+                Some(PhpType::Int) => PhpType::Mixed,
+                Some(ty) => ir_array_storage_type(ty),
+                None => ir_array_storage_type(infer_expr_type_syntactic(item)),
+            }
+        }
         ExprKind::FunctionCall { name, .. } => {
             let canonical = name.as_str();
             if let Some(sig) = ctx.functions.get(canonical) {

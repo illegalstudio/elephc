@@ -251,3 +251,59 @@ echo render([new Nav(), new Foot()]), "\n";
     );
     assert_eq!(out, "2:<nav>/x<nav>/y<nav>/z|2:<foot>/x<foot>/y<foot>/z|\n");
 }
+
+/// Issue #3288: `[$x++]` keeps the type `$x` held before the update; a float param must yield a
+/// float element, not an int-stamped literal that casts the float away.
+#[test]
+fn test_indexed_literal_of_post_increment_keeps_float_type() {
+    let out = compile_and_run_with_heap_debug(
+        r#"<?php
+function k(float $x) { $y = [$x++]; return $y; }
+var_dump(k(1.5));
+"#,
+    );
+    assert!(out.success, "{}", out.stderr);
+    assert!(out.stdout.contains("float(1.5)"), "got: {}", out.stdout);
+    assert!(out.stderr.contains("leak summary: clean"), "{}", out.stderr);
+}
+
+/// All four inc/dec forms inside a literal keep the pre/post semantics and the element type.
+#[test]
+fn test_indexed_literal_of_inc_dec_forms_match_host() {
+    let out = compile_and_run(
+        r#"<?php
+function post_inc(float $x) { return [$x++]; }
+function post_dec(float $x) { return [$x--]; }
+function pre_inc(float $x) { return [++$x]; }
+function pre_dec(float $x) { return [--$x]; }
+function post_inc_int(int $x) { return [$x++]; }
+function post_inc_mixed($x) { return [$x++]; }
+var_dump(post_inc(1.5));
+var_dump(post_dec(2.5));
+var_dump(pre_inc(1.5));
+var_dump(pre_dec(2.5));
+var_dump(post_inc_int(3));
+var_dump(post_inc_mixed(7));
+var_dump(post_inc_mixed(1.25));
+"#,
+    );
+    assert_eq!(
+        out,
+        "array(1) {\n  [0]=>\n  float(1.5)\n}\narray(1) {\n  [0]=>\n  float(2.5)\n}\narray(1) {\n  [0]=>\n  float(2.5)\n}\narray(1) {\n  [0]=>\n  float(1.5)\n}\narray(1) {\n  [0]=>\n  int(3)\n}\narray(1) {\n  [0]=>\n  int(7)\n}\narray(1) {\n  [0]=>\n  float(1.25)\n}\n"
+    );
+}
+
+/// Nested literals with inc/dec elements keep the float element at depth two.
+#[test]
+fn test_nested_literal_of_post_increment_keeps_float_element() {
+    let out = compile_and_run(
+        r#"<?php
+function nested(float $x) { return [[$x++], [$x + 1]]; }
+var_dump(nested(1.5));
+"#,
+    );
+    assert_eq!(
+        out,
+        "array(2) {\n  [0]=>\n  array(1) {\n    [0]=>\n    float(1.5)\n  }\n  [1]=>\n  array(1) {\n    [0]=>\n    float(3.5)\n  }\n}\n"
+    );
+}
