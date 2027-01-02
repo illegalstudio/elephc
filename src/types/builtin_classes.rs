@@ -181,7 +181,12 @@ pub(crate) fn class_allows_clone(name: &str, classes: &HashMap<String, crate::ty
     for _ in 0..=classes.len() {
         let Some(info) = classes.get(current) else { return true; };
         if info.is_internal && lookup_class(current).is_some_and(|contract| !contract.cloneable) {
-            return false;
+            // PHP 8.5 made `Directory` uncloneable; 8.0 to 8.4 allow cloning it (#3282).
+            if !(current.eq_ignore_ascii_case("Directory")
+                && crate::types::checker::builtin_directory::directory_legacy_profile())
+            {
+                return false;
+            }
         }
         let Some(parent) = info.parent.as_deref() else { return true; };
         current = parent.trim_start_matches('\\');

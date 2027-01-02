@@ -52,6 +52,11 @@ pub(super) fn refuse_runtime_directory_name(
     span: Span,
     before_throw: impl FnOnce(&mut LoweringContext<'_, '_>) -> Option<LoweredValue>,
 ) {
+    // PHP 8.0 to 8.4 allow `new Directory()` (methods then throw "Unable to find my handle
+    // property"): no refusal edge is built at all under those profiles (#3282).
+    if crate::types::checker::builtin_directory::directory_direct_construction_allowed() {
+        return;
+    }
     let names_directory = ctx.emit_value(
         Op::RuntimeCall,
         vec![class_name.value],
@@ -157,8 +162,11 @@ pub(super) fn lower_new_object(
     expr: &Expr,
 ) -> LoweredValue {
     let object_type = PhpType::Object(class_name.as_str().to_string());
-    if is_internal_directory(ctx, class_name.as_str()) {
-        // php-src's `get_constructor` handler for Directory throws before any argument runs.
+    if is_internal_directory(ctx, class_name.as_str())
+        && !crate::types::checker::builtin_directory::directory_direct_construction_allowed()
+    {
+        // php-src's `get_constructor` handler for Directory throws before any argument runs
+        // (PHP 8.5+); 8.0 to 8.4 construct it and let the methods throw instead (#3282).
         return crate::ir_lower::stmt::lower_throw_access_error_expr_as(
             ctx,
             crate::types::checker::builtin_directory::CONSTRUCTION_ERROR,

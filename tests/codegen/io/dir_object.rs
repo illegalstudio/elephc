@@ -819,3 +819,48 @@ dir(): Argument #1 ($directory) must be of type string, int given
 string(1) "1"
 "#);
 }
+
+/// PHP 8.0 to 8.4 treat `Directory` as a plain internal class: extendable, cloneable,
+/// serializable, and directly constructible (its methods then throw "Unable to find my handle
+/// property") (#3282). PHP 8.5 keeps refusing all four.
+#[test]
+fn test_directory_class_rules_follow_the_php_version_profile() {
+    use elephc::php_version::PhpVersion;
+    let legacy = r#"<?php
+class D extends Directory {}
+$d = dir(".");
+$c = clone $d;
+$s = serialize($d);
+echo "clone-ok\n";
+echo str_starts_with($s, 'O:9:"Directory":2:{') ? "ser-ok\n" : "ser-bad\n";
+$n = new Directory();
+echo "new-ok\n";
+try { $n->read(); } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+echo "extends-ok\n";
+"#;
+    let out = compile_and_run_with_php_version(
+        legacy,
+        PhpVersion::Php84,
+    );
+    assert_eq!(
+        out,
+        "clone-ok\nser-ok\nnew-ok\nError: Unable to find my handle property\nextends-ok\n"
+    );
+
+    let modern = r#"<?php
+$d = dir(".");
+try { clone $d; echo "clone-ok\n"; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { serialize($d); echo "ser-ok\n"; } catch (Exception $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { new Directory(); echo "new-ok\n"; } catch (Error $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+"#;
+    let out = compile_and_run_with_php_version(
+        modern,
+        PhpVersion::Php85,
+    );
+    assert_eq!(
+        out,
+        "Error: Trying to clone an uncloneable object of class Directory\n\
+         Exception: Serialization of 'Directory' is not allowed\n\
+         Error: Cannot directly construct Directory, use dir() instead\n"
+    );
+}
