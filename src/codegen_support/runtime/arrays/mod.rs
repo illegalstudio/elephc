@@ -25,6 +25,7 @@ mod container_refusal_owner;
 mod array_count_values;
 mod array_column;
 mod array_column_boxed;
+mod array_keys_filtered;
 mod array_column_mixed;
 mod array_column_ref;
 mod array_column_str;
@@ -274,6 +275,7 @@ pub use call_argument_unpack::emit_call_argument_unpack;
 /// Emit key-preserving array chunk helper (array_chunk preserve_keys).
 pub use array_column::emit_array_column;
 pub use array_column_boxed::emit_array_column_boxed;
+pub use array_keys_filtered::emit_array_keys_filtered;
 pub use array_count_values::{emit_array_count_values, ARRAY_COUNT_VALUES_SKIPPED_MESSAGES};
 /// Emit array column extraction helper.
 pub use array_column_mixed::emit_array_column_mixed;

@@ -1521,6 +1521,13 @@ impl RuntimeFnId {
                 // contract typed as array while widening only the callable ABI.
                 set_callable_param_type(sig, 1, PhpType::Mixed);
             }
+            RuntimeFnId::ArrayKeys => {
+                // PHP declares `$filter_value` optional without a default, and null is a value to
+                // look for. The wrapper passes the omitted-argument marker instead.
+                if let Some(default) = sig.defaults.get_mut(1) {
+                    *default = Some(crate::builtins::convert::omitted_argument_marker());
+                }
+            }
             RuntimeFnId::Getenv => {
                 // Preserve null in both direct operands and generated callable wrappers.
                 if let Some((_, name_ty)) = sig.params.get_mut(0) {

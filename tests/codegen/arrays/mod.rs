@@ -62,3 +62,4 @@ mod object_element_literals;
 mod object_element_upcasts;
 mod sparse_int_keys;
 mod uksort_mixed_keys;
+mod array_keys_filter;

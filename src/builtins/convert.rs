@@ -99,6 +99,18 @@ pub fn default_spec_to_expr(d: &DefaultSpec) -> Expr {
     }
 }
 
+/// Returns the expression a callable wrapper passes for an omitted argument without a default.
+pub fn omitted_argument_marker() -> Expr {
+    let bits = crate::codegen_support::sentinels::OMITTED_ARGUMENT_NAN_BITS as u64;
+    Expr::new(ExprKind::FloatLiteral(f64::from_bits(bits)), Span::dummy())
+}
+
+/// Returns whether `expr` is the marker `omitted_argument_marker` builds.
+pub fn is_omitted_argument_marker(expr: &Expr) -> bool {
+    let bits = crate::codegen_support::sentinels::OMITTED_ARGUMENT_NAN_BITS as u64;
+    matches!(expr.kind, ExprKind::FloatLiteral(value) if value.to_bits() == bits)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

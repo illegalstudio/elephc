@@ -71,6 +71,14 @@ pub(crate) const NULL_SENTINEL: i64 = 0x7fff_ffff_ffff_fffe;
 /// `0x7fff_ffff_ffff_fffd` (= `PHP_INT_MAX - 2`).
 pub(crate) const UNINITIALIZED_TYPED_PROPERTY_SENTINEL: i64 = 0x7fff_ffff_ffff_fffd;
 
+/// Bits of the float a builtin's callable wrapper receives for an argument PHP declares optional
+/// without a default (`array_keys(array $array, mixed $filter_value = UNKNOWN)`).
+///
+/// A wrapper always materializes one operand per parameter, and `null` is a real value for such
+/// a parameter. This quiet NaN spells `elephc` in its payload: no PHP arithmetic, literal or
+/// conversion produces it, since `NAN` itself has an empty payload.
+pub(crate) const OMITTED_ARGUMENT_NAN_BITS: i64 = 0x7ff8_656c_6570_6863;
+
 /// Runtime value tag carried by a tagged scalar holding a PHP int (matches
 /// `runtime_value_tag(PhpType::Int)`).
 pub(crate) const TAGGED_SCALAR_TAG_INT: i64 = 0;

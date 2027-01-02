@@ -21,7 +21,7 @@
 //!   raising PHP's `TypeError` when the box does not hold an array.
 //! - EIR resolves key storage from its actual operand after reference/call coercions.
 //!   Boxed receivers and promotable Mixed-element arrays need boxed int-or-string keys.
-//! - Arity (exactly 1 argument) is validated by the registry's `check_arity` before
+//! - Arity (1 to 3 arguments) is validated by the registry's `check_arity` before
 //!   the hook fires; the inline arity check from the legacy arm is not reproduced here.
 
 use crate::builtins::spec::BuiltinCheckCtx;
@@ -46,6 +46,10 @@ const fn array_keys_semantics() -> BuiltinSemantics {
 
 /// Selects boxed keys for dynamic layouts and preserves concrete key storage when proven.
 fn eir_result_type(input: &BuiltinSemanticInput<'_>) -> PhpType {
+    // The filtered form boxes every key it keeps, whatever the source layout.
+    if input.arg_types.len() > 1 {
+        return PhpType::Array(Box::new(PhpType::Mixed));
+    }
     let key = match input.arg_types.first().map(PhpType::codegen_repr) {
         Some(PhpType::Array(elem)) if elem.codegen_repr() != PhpType::Mixed => PhpType::Int,
         // A hash key is int-or-string at RUN TIME whatever the declared key type says: a
@@ -70,7 +74,20 @@ fn eir_result_type(input: &BuiltinSemanticInput<'_>) -> PhpType {
 /// inferred it once for side effects, and arity is pre-validated by the registry.
 fn check(cx: &mut BuiltinCheckCtx) -> Result<PhpType, CompileError> {
     let ty = cx.checker.infer_type(&cx.args[0], cx.env)?;
-    if ty.is_php_array() {
+    // An unpack known only at run time may carry a filter value: its type is not the source's.
+    let args = crate::types::call_args::expand_planned_positional_spreads(cx.args);
+    if args.as_deref().unwrap_or(cx.args).iter()
+        .any(|arg| matches!(arg.kind, crate::parser::ast::ExprKind::Spread(_)))
+    {
+        return Ok(PhpType::Array(Box::new(PhpType::Mixed)));
+    }
+    let is_array = ty.is_php_array()
+        || matches!(
+            ty,
+            PhpType::Array(_) | PhpType::AssocArray { .. } | PhpType::Mixed | PhpType::Union(_)
+        );
+    // With a filter value the keys are collected into boxed cells for every layout.
+    if ty.is_php_array() || (is_array && cx.args.len() > 1) {
         return Ok(PhpType::Array(Box::new(PhpType::Mixed)));
     }
     match ty {

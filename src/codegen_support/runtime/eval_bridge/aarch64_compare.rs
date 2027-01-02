@@ -149,6 +149,13 @@ pub(super) fn emit_aarch64_compare(emitter: &mut Emitter) {
     emitter.instruction("b.eq __elephc_eval_mixed_loose_eq_bool");              // bool comparisons use truthiness on both operands
     emitter.instruction("cmp x0, #3");                                          // does the right operand have PHP bool semantics?
     emitter.instruction("b.eq __elephc_eval_mixed_loose_eq_bool");              // bool comparisons use truthiness on both operands
+    // -- a list or hash operand compares by its entries, as in compiled code --
+    emitter.instruction("sub x10, x9, #4");                                     // map the list and hash tags to zero and one
+    emitter.instruction("cmp x10, #1");                                         // is the left operand a list or a hash?
+    emitter.instruction("b.ls __elephc_eval_mixed_loose_eq_container");         // compare the entries of a container
+    emitter.instruction("sub x10, x0, #4");                                     // map the list and hash tags to zero and one
+    emitter.instruction("cmp x10, #1");                                         // is the right operand a list or a hash?
+    emitter.instruction("b.ls __elephc_eval_mixed_loose_eq_container");         // compare the entries of a container
     emitter.instruction("cmp x9, x0");                                          // do the operands have the same runtime tag?
     emitter.instruction("b.eq __elephc_eval_mixed_loose_eq_same_tag");          // same-tag scalars use focused payload comparisons
     emitter.instruction("cmp x9, #8");                                          // is the left operand null?
@@ -176,6 +183,10 @@ pub(super) fn emit_aarch64_compare(emitter: &mut Emitter) {
     emitter.instruction("cmp x10, x11");                                        // compare high payload words for pointer-like scalars
     emitter.instruction("cset x0, eq");                                         // materialize same-tag payload equality
     emitter.instruction("b __elephc_eval_mixed_loose_eq_done");                 // return the payload equality result
+    emitter.label("__elephc_eval_mixed_loose_eq_container");
+    emitter.instruction("ldp x0, x1, [sp, #0]");                                // pass both boxed operands
+    emitter.instruction("bl __rt_mixed_loose_eq");                              // compare the containers as compiled code does
+    emitter.instruction("b __elephc_eval_mixed_loose_eq_done");                 // return the container equality result
     emitter.label("__elephc_eval_mixed_loose_eq_strings");
     emitter.instruction("ldp x1, x2, [sp, #24]");                               // reload the left string pointer and length
     emitter.instruction("ldp x3, x4, [sp, #48]");                               // reload the right string pointer and length

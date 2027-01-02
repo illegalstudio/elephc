@@ -329,7 +329,7 @@ fn test_error_in_array_wrong_args() {
 fn test_error_array_keys_wrong_args() {
     expect_error(
         "<?php array_keys();",
-        "array_keys() takes exactly 1 argument",
+        "array_keys() takes 1 to 3 arguments",
     );
 }
 

@@ -9,6 +9,7 @@
 //! - Associative keys are collected in insertion order through the raw `__rt_hash_iter_next`.
 //!   Only keys are read, so there is no payload to dereference through a reference cell.
 //! - String keys are copied out of hash-owned storage before entering the result array.
+//! - A filter value selects the keys of equal elements through `__rt_array_keys_filtered`.
 //! - Mixed key arrays box each normalized int/string key into an owned Mixed cell.
 
 use crate::codegen::abi;
@@ -25,8 +26,11 @@ const INDEXED_KEY_ELEMENT_SIZE: usize = 8;
 
 /// Lowers `array_keys()` for indexed arrays and associative arrays.
 pub(super) fn lower_array_keys(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
-    super::super::ensure_arg_count(inst, "array_keys", 1)?;
+    super::ensure_arg_count_between(inst, "array_keys", 1, 3)?;
     let array = expect_operand(inst, 0)?;
+    if let Some(filter) = inst.operands.get(1).copied() {
+        return lower_filtered_array_keys(ctx, inst, array, filter);
+    }
     let array_ty = ctx.value_php_type(array)?;
     let result_elem_ty = result_array_element_type(&inst.result_php_type.codegen_repr())?;
     match array_ty.codegen_repr() {
@@ -43,6 +47,52 @@ pub(super) fn lower_array_keys(ctx: &mut FunctionContext<'_>, inst: &Instruction
             other
         ))),
     }
+}
+
+/// Lowers `array_keys($array, $filter_value, $strict)`: the keys of the equal elements, boxed.
+///
+/// Every layout goes through `__rt_array_keys_filtered`, which borrows both operands as stack
+/// cells and compares as `in_array()` does. A boxed source is checked first, so PHP's TypeError
+/// names the rejected type before the scan runs.
+fn lower_filtered_array_keys(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+    array: ValueId,
+    filter: ValueId,
+) -> Result<()> {
+    const ARRAY_CELL: usize = 32;
+    const STRICT_SLOT: usize = 64;
+    const STACK_BYTES: usize = 80;
+    let result_elem_ty = result_array_element_type(&inst.result_php_type.codegen_repr())?;
+    if result_elem_ty != PhpType::Mixed {
+        return Err(CodegenIrError::unsupported(format!(
+            "filtered array_keys result element PHP type {:?}",
+            result_elem_ty
+        )));
+    }
+    let result = abi::int_result_reg(ctx.emitter);
+    if ctx.value_php_type(array)?.codegen_repr() == PhpType::Mixed {
+        ctx.load_value_to_result(array)?;
+        super::emit_mixed_array_argument_guard(ctx, "array_keys", "#1 ($array)", result)?;
+    }
+    abi::emit_reserve_temporary_stack(ctx.emitter, STACK_BYTES);
+    super::boxed_membership::store_borrowed_cell(ctx, filter, 0)?;
+    super::boxed_membership::store_borrowed_cell(ctx, array, ARRAY_CELL)?;
+    match inst.operands.get(2).copied() {
+        Some(strict) => ctx.load_value_to_result(strict).map(|_| ())?,
+        None => abi::emit_load_int_immediate(ctx.emitter, result, 0),
+    }
+    abi::emit_store_to_sp(ctx.emitter, result, STRICT_SLOT);
+    for (index, offset) in [(0, 0), (1, ARRAY_CELL)] {
+        let register = abi::int_arg_reg_name(ctx.emitter.target, index);
+        abi::emit_temporary_stack_address(ctx.emitter, register, offset);
+    }
+    let strict_register = abi::int_arg_reg_name(ctx.emitter.target, 2);
+    abi::emit_load_temporary_stack_slot(ctx.emitter, strict_register, STRICT_SLOT);
+    abi::emit_call_label(ctx.emitter, "__rt_array_keys_filtered");
+    abi::emit_release_temporary_stack(ctx.emitter, STACK_BYTES);
+    super::box_array_result_for_mixed_builtin(ctx, inst, &result_elem_ty);
+    store_if_result(ctx, inst)
 }
 
 /// Lowers `array_keys()` for a BOXED Mixed receiver: a value whose static type is `mixed`

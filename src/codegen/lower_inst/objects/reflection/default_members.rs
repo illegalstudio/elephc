@@ -240,7 +240,9 @@ pub(super) fn reflection_parameter_members_with_declaring_function(
             ty,
         )
         .filter(|_| has_type);
-        let default_expr = sig.defaults.get(index).and_then(Option::as_ref);
+        // An omitted-argument marker makes the parameter optional without a default to report.
+        let default_expr = sig.defaults.get(index).and_then(Option::as_ref)
+            .filter(|default| !crate::builtins::convert::is_omitted_argument_marker(default));
         let default_value = default_expr
             .map(|default| {
                 reflection_parameter_default_value(ctx, current_class, current_info, default)
