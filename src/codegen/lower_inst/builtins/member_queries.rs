@@ -162,9 +162,100 @@ pub(in crate::codegen::lower_inst) fn emit_branch_if_saved_string_matches_ci(
     }
 }
 
-/// Lowers `is_callable(value)` through static lookup or runtime callable-shape helpers.
+/// Lowers `is_callable(value)`, and `is_callable(value, syntax_only)` when the flag is passed.
+///
+/// A set flag asks the syntax check first: it settles strings, arrays and scalars, and leaves
+/// objects and closures to the full check.
 pub(crate) fn lower_is_callable(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
+    ensure_arg_count_between(inst, "is_callable", 1, 2)?;
+    if inst.operands.len() == 1 {
+        return lower_full_is_callable(ctx, inst);
+    }
+    let value = expect_operand(inst, 0)?;
+    let full = ctx.next_label("is_callable_full");
+    let done = ctx.next_label("is_callable_done");
+    if !emit_is_callable_syntax_verdict(ctx, value, expect_operand(inst, 1)?, &full)? {
+        return lower_full_is_callable(ctx, inst);
+    }
+    store_if_result(ctx, inst)?;
+    abi::emit_jump(ctx.emitter, &done);
+    ctx.emitter.label(&full);
+    lower_full_is_callable(ctx, inst)?;
+    ctx.emitter.label(&done);
+    Ok(())
+}
+
+/// Leaves the syntax-only answer in the integer result register, or branches to `full` when
+/// the flag is not set or the full check must answer. Returns false, emitting nothing, for a
+/// type whose answer the flag does not change.
+fn emit_is_callable_syntax_verdict(
+    ctx: &mut FunctionContext<'_>,
+    value: ValueId,
+    syntax_only: ValueId,
+    full: &str,
+) -> Result<bool> {
+    use crate::codegen_support::runtime::callables::callable_name::{SYNTAX, TAG_HEAP};
+    let value_ty = ctx.value_php_type(value)?.codegen_repr();
+    let raw_tag = match value_ty {
+        PhpType::Str => None,
+        PhpType::Array(_) => Some(4),
+        PhpType::AssocArray { .. } => Some(5),
+        PhpType::Iterable => Some(TAG_HEAP),
+        PhpType::Mixed | PhpType::DeclaredCallable | PhpType::Union(_) => None,
+        _ => return Ok(false),
+    };
+    let result = abi::int_result_reg(ctx.emitter);
+    ctx.load_value_to_reg(syntax_only, result)?;
+    abi::emit_branch_if_int_result_zero(ctx.emitter, full);
+    if value_ty == PhpType::Str {
+        emit_static_bool(ctx, true);
+        return Ok(true);
+    }
+    let target = ctx.emitter.target;
+    let (tag_arg, low_arg) = (abi::int_arg_reg_name(target, 0), abi::int_arg_reg_name(target, 1));
+    ctx.load_value_to_result(value)?;
+    match raw_tag {
+        Some(tag) => {
+            abi::emit_reg_move(ctx.emitter, low_arg, result);
+            abi::emit_load_int_immediate(ctx.emitter, tag_arg, tag);
+        }
+        None => {
+            abi::emit_call_label(ctx.emitter, "__rt_mixed_unbox");
+            if target.arch == Arch::X86_64 {
+                ctx.emitter.instruction("mov rsi, rdi");                        // pass the unboxed low word; AArch64 already has both in place
+                ctx.emitter.instruction("mov rdi, rax");                        // pass the unboxed runtime tag
+            }
+        }
+    }
+    abi::emit_call_label(ctx.emitter, SYNTAX);
+    match target.arch {
+        Arch::AArch64 => {
+            ctx.emitter.instruction(&format!("tbnz x0, #63, {full}"));          // a negative verdict leaves the answer to the full check
+        }
+        Arch::X86_64 => {
+            ctx.emitter.instruction("test rax, rax");                           // did the syntax check settle the answer?
+            ctx.emitter.instruction(&format!("js {full}"));                     // a negative verdict leaves the answer to the full check
+        }
+    }
+    Ok(true)
+}
+
+/// Lowers the text `is_callable()` assigns to `$callable_name`, from the boxed value.
+pub(crate) fn lower_is_callable_name(
+    ctx: &mut FunctionContext<'_>,
+    inst: &Instruction,
+) -> Result<()> {
     ensure_arg_count(inst, "is_callable", 1)?;
+    ctx.load_value_to_result(expect_operand(inst, 0)?)?;
+    emit_is_callable_pointer_lookup(
+        ctx,
+        crate::codegen_support::runtime::callables::callable_name::NAME,
+    );
+    store_if_result(ctx, inst)
+}
+
+/// Lowers `is_callable(value)` through static lookup or runtime callable-shape helpers.
+fn lower_full_is_callable(ctx: &mut FunctionContext<'_>, inst: &Instruction) -> Result<()> {
     let strict_php = super::instruction_strict_php_profile(inst);
     set_is_callable_strict_profile(ctx, strict_php);
     let value = expect_operand(inst, 0)?;

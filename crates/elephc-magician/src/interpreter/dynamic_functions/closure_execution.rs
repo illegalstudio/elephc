@@ -386,14 +386,14 @@ struct EvalClosureBinding {
     called_class: String,
 }
 
-/// Returns the name PHP gives a closure in diagnostics.
+/// Returns the name PHP gives a closure in diagnostics and in `is_callable()`'s `$callable_name`.
 ///
 /// PHP 8.4 names a closure after where it is declared, `{closure:<file>:<line>}`; earlier
 /// profiles print `{closure}`. Eval records the declaration line but neither the enclosing
 /// function (PHP names a closure declared inside `f` as `{closure:f():<line>}`) nor the eval
 /// site it was declared in, so this uses the current eval site. That is exact for a closure
 /// declared at the top level of the eval fragment calling it.
-fn eval_closure_display_name(function: &EvalFunction, context: &ElephcEvalContext) -> String {
+pub(in crate::interpreter) fn eval_closure_display_name(function: &EvalFunction, context: &ElephcEvalContext) -> String {
     let file = context.eval_file_magic();
     match function.source_location() {
         Some(location)

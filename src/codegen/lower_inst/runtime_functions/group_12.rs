@@ -99,6 +99,9 @@ pub(super) fn lower(
         RuntimeFnId::IsCallable => Some({
             crate::codegen::lower_inst::builtins::lower_is_callable(ctx, inst)
         }),
+        RuntimeFnId::IsCallableName => Some({
+            crate::codegen::lower_inst::builtins::lower_is_callable_name(ctx, inst)
+        }),
         RuntimeFnId::IsFinite => Some({
             crate::codegen::lower_inst::builtins::math::lower_is_finite(ctx, inst)
         }),

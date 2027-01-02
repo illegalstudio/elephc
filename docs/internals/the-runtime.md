@@ -1046,7 +1046,7 @@ strings, float formatting, `unserialize()`, JSON) rather than a builtin.
 
 ## Callable routines
 
-**Source:** `src/codegen_support/runtime/callables/` (9 files including `mod.rs`)
+**Source:** `src/codegen_support/runtime/callables/` (10 files including `mod.rs`)
 
 These routines implement the runtime fallback path for `is_callable()` when the argument is not a compile-time literal or statically known callable value, plus the `Closure::bind` family helper. They consult generated metadata for builtins, user functions, public methods, public static methods, and `__invoke` objects.
 
@@ -1075,6 +1075,10 @@ Extern callback trampolines use the same descriptor invoker from a C-facing entr
 | `__rt_is_callable_assoc` | Validate associative callable-array payloads produced through boxed or dynamic data paths | hash pointer | `x0` = bool |
 | `__rt_is_callable_mixed` | Unbox a Mixed value and dispatch string, array, hash, or object callable checks | mixed pointer | `x0` = bool |
 | `__rt_is_callable_heap` | Dispatch callable checks from a raw heap pointer by inspecting its heap-kind tag | heap pointer | `x0` = bool |
+| `__rt_is_callable_syntax` | Answer `is_callable()` under `$syntax_only`: a string or an array shaped like a callable is accepted, other arrays and scalars are not, and an object or a closure is left to the full check. Written once for both architectures | `x0`/`rdi` = runtime tag (-1 for a raw `iterable` heap pointer), `x1`/`rsi` = value low word | `x0`/`rax` = 1, 0, or -1 when the full check must answer |
+| `__rt_callable_name` | Build the text `is_callable()` assigns to `$callable_name`, a port of php-src's `zend_get_callable_name_ex()`, as a copy the value does not own | `x0`/`rdi` = borrowed mixed pointer | `x1`/`x2`, `rax`/`rdx` = string |
+| `__rt_callable_array_parts` | Read the receiver and the method of an array of exactly two elements under the keys 0 and 1, packed or hash by its header | `x0`/`rdi` = array or hash pointer, `x1`/`rsi` = address of a five-word record (receiver tag, low and high words, method pointer and length) | `x0`/`rax` = 1 when it has the shape of a callable, else 0 |
+| `__rt_callable_class_name` | Name the class of a raw object; with the eval bridge, a class declared by `eval()` is asked for first | `x0`/`rdi` = object pointer, `x1`/`rsi` = address of a zeroed word for the owned eval cell holding the name | `x1`/`x2`, `rax`/`rdx` = borrowed string |
 | `__rt_invoker_exit_normal` / `__rt_invoker_exit_escape` | Shared exit routines of the descriptor-based callable invokers: retire the argument owner slots (clearing each slot before its release), pop the native exception boundary and unlink the call operand record, on the normal return and on the exception escape | owner-slot base, owner count, descriptor-slot bitmask, boundary record, call operand record | boxed result (normal) |
 | `__rt_callable_descriptor_release` | Free a heap-backed callable descriptor copy plus the by-value capture slots appended after its static header; static `.data` descriptors are ignored | `x0` = descriptor pointer | — |
 | `__rt_closure_bind` | Bind a closure whose first capture is `$this` to a new receiver for `Closure::bind` / `Closure::bindTo` / `Closure::call`: copy the 80-byte `$this`-only descriptor or the 96-byte class-scope descriptor whose second capture is the compiler-owned `__elephc_called_class_id`, overwrite the captured object, and incref it. Any user-capture shape aborts with a fatal diagnostic | `x0` = source closure descriptor, `x1` = new `$this` object | `x0` = bound descriptor copy |

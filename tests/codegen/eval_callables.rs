@@ -1385,7 +1385,7 @@ echo $name . "|";
 
 $name = "seed";
 echo is_callable($closure, false, $name) ? "C:" : "c:";
-echo $name . "|";
+echo (str_starts_with($name, "{closure:") ? "{closure}" : $name) . "|";
 
 $name = "seed";
 echo is_callable(value: [$box, "method"], callable_name: $name) ? "NO:" : "no:";
@@ -1408,7 +1408,7 @@ P:EvalCallableNameBox::hidden|\
 A:NoSuchEvalCallable::missing|\
 N:NoSuchEvalCallable::missing|\
 I:EvalCallableNameBox::__invoke|\
-C:Closure::__invoke|\
+C:{closure}|\
 NO:EvalCallableNameBox::method|\
 D:NoSuchDynamicCallable::missing"
     );

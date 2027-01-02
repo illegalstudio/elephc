@@ -439,6 +439,13 @@ echo "is_callable method array: " . (is_callable($method_callback) ? "yes" : "no
 echo "is_callable static method array: " . (is_callable($static_method_callback) ? "yes" : "no") . "\n";
 echo "is_callable invokable object: " . (is_callable($invokable_runner) ? "yes" : "no") . "\n";
 
+// is_callable: $syntax_only accepts a well-formed callable without looking it up, and
+// $callable_name receives a printable name for it
+$planned_callback = ["Plugin", "boot"];
+echo "is_callable by syntax: " . (is_callable($planned_callback, true, $callable_name) ? "yes" : "no") . " ($callable_name)\n";
+is_callable($invokable_runner, false, $callable_name);
+echo "is_callable name of an object: $callable_name\n";
+
 // array_map over a heterogeneous (mixed) array: each element keeps its own runtime type.
 // A closure that returns its parameter infers a `mixed` return type, so the string element
 // survives instead of being coerced to an integer.

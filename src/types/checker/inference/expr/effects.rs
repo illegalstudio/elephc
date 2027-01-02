@@ -1045,12 +1045,13 @@ fn prelude_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpTyp
 }
 
 /// Returns the post-call type of a write-only scalar output that a builtin's lowering
-/// assigns: `similar_text()`'s `$percent` is a `float` and `getopt()`'s `$rest_index` an
-/// `int` after the call.
+/// assigns: `similar_text()`'s `$percent` is a `float`, `getopt()`'s `$rest_index` an `int`
+/// and `is_callable()`'s `$callable_name` a `string` after the call.
 fn scalar_output_type(builtin: &str, arg: &Expr, index: usize) -> Option<PhpType> {
     let (parameter, position, output) = match php_symbol_key(builtin).as_str() {
         "similar_text" => ("percent", 2, PhpType::Float),
         "getopt" => ("rest_index", 2, PhpType::Int),
+        "is_callable" => ("callable_name", 2, PhpType::Str),
         _ => return None,
     };
     let is_output = match &arg.kind {
